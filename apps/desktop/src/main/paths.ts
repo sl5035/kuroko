@@ -7,7 +7,6 @@ export interface DataPaths {
   home: string
   log: string
   settings: string
-  meetings: string
   windowPosition: string
   transcripts: string
   chromium: string
@@ -31,7 +30,6 @@ export function dataPaths({ appData, packaged, env }: DataPathsInput): DataPaths
     home,
     log: path.join(home, "logs", "shell.log"),
     settings: path.join(shell, "settings.json"),
-    meetings: path.join(shell, "meetings.json"),
     windowPosition: path.join(shell, "window-position.json"),
     transcripts: path.join(shell, "transcripts"),
     chromium: path.join(shell, "chromium")

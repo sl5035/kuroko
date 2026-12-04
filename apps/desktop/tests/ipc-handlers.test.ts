@@ -38,7 +38,7 @@ function bridge() {
     broadcast: () => {}
   })
   const session = Object.assign(new EventEmitter(), { state: () => ({}) })
-  registerIpc({ settings, windows, session, chat: new EventEmitter(), meetings: new EventEmitter() } as never)
+  registerIpc({ settings, windows, session, chat: new EventEmitter() } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)

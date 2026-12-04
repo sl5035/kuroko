@@ -93,7 +93,6 @@ export interface EventMap {
   "chat:chunk": ChatChunk
   "chat:busy": boolean
   "chat:cleared": undefined
-  "meetings:changed": undefined
   /** The tray asked for the own-key form. */
   "ownkey:open": undefined
   /** The user asked to type: put the cursor in the answer box. */
@@ -153,7 +152,6 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "chat:chunk",
   "chat:busy",
   "chat:cleared",
-  "meetings:changed",
   "ownkey:open",
   "panel:focus-input"
 ]

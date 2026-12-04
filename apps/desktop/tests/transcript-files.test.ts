@@ -12,10 +12,8 @@ afterEach(() => {
 
 const start = new Date(2026, 9, 15, 14, 5).getTime()
 const meeting = (over: Partial<Meeting> = {}): Meeting => ({
-  id: "m1",
   title: "Weekly sync: Q4 plan?",
   startTime: start,
-  endTime: start + 125_000,
   duration: 125_000,
   transcript: [
     { text: "What did we ship?", timestamp: start, confidence: 1, speaker: null, channel: "them" },
@@ -23,8 +21,6 @@ const meeting = (over: Partial<Meeting> = {}): Meeting => ({
     { text: "And the docs.", timestamp: start + 7000, confidence: 1, speaker: null, channel: "you" }
   ],
   fullTranscriptText: "",
-  createdAt: start,
-  updatedAt: start,
   ...over
 })
 

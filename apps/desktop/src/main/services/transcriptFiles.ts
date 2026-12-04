@@ -5,9 +5,8 @@ import { t } from "../../shared/i18n"
 import { formatTranscript } from "./session"
 
 /**
- * Every finished session is also written as a plain text file in the data folder, so the transcript is
- * there to read, search and copy without any AI: Kuroko works as a transcription tool on its own.
- * The app's own copy (meetings.json) stays the source of truth.
+ * Writes a finished session as a plain text file in the data folder, to read, search and copy without any AI.
+ * It is the only copy Kuroko keeps, so deleting the file deletes the transcript.
  */
 export function writeTranscriptFile(dir: string, meeting: Meeting): string {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })

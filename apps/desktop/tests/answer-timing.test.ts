@@ -86,7 +86,6 @@ describe("when the last word was heard", () => {
     const socket = Object.assign(new EventEmitter(), { isOpen: true, connect: async () => {}, sendAudio: () => {}, close: () => {} })
     const session = new RecordingSession({
       settings: { get: () => ({ audioSource: "both", audioDeviceId: "" }) } as never,
-      meetings: {} as never,
       createSocket: () => socket as never
     })
     const utterances: Utterance[] = []

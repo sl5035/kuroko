@@ -199,17 +199,14 @@ export interface ChatChunk {
   text: string
 }
 
+/** A finished session, as it is saved to its text file. */
 export interface Meeting {
-  id: string
   title: string
   startTime: number
-  endTime: number
   /** Milliseconds. */
   duration: number
   transcript: TranscriptSegment[]
   fullTranscriptText: string
-  createdAt: number
-  updatedAt: number
 }
 
 /** Hands-free answering needs answers to work at all, and they need the user's own key. */

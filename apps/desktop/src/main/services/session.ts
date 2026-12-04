@@ -9,16 +9,14 @@ import {
   type Utterance
 } from "../../shared/types"
 import { EchoFilter } from "./echo"
-import type { MeetingStore } from "./meetings"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
 
 interface Deps {
   settings: SettingsStore
-  meetings: MeetingStore
   /** Opens a transcription engine. Left out while none is set up: starting a session then fails saying so. */
   createSocket?: () => TranscriptionSocket
-  /** A finished session was saved (main writes it as a text file); errors are the caller's to handle. */
+  /** A session finished with something said, for the shell to save as a text file; its errors are the caller's. */
   onFinished?: (meeting: Meeting) => void
 }
 
@@ -168,17 +166,12 @@ export class RecordingSession extends EventEmitter {
     if (segments.length === 0) return null
     const text = formatTranscript(segments)
     const meeting: Meeting = {
-      id: `meeting_${startTime}_${Math.random().toString(36).slice(2, 8)}`,
       title: titleFromTranscript(segments.map((s) => s.text).join(" ")),
       startTime,
-      endTime,
       duration: endTime - startTime,
       transcript: segments,
-      fullTranscriptText: text,
-      createdAt: endTime,
-      updatedAt: endTime
+      fullTranscriptText: text
     }
-    this.deps.meetings.save(meeting)
     this.deps.onFinished?.(meeting)
     return meeting
   }

@@ -9,7 +9,6 @@ import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
 import { Llm } from "./services/llm"
-import { MeetingStore } from "./services/meetings"
 import { RecordingSession } from "./services/session"
 import { SettingsStore } from "./services/settings"
 import { saveTranscriptFile } from "./services/transcriptFiles"
@@ -69,8 +68,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const settings = new SettingsStore(paths.settings, { version: app.getVersion() })
   const box = keychainBox(safeStorage)
   const llm = new Llm(settings, box)
-  const meetings = new MeetingStore(paths.meetings)
-  // Each finished session is also a .txt under transcripts/ in the data folder.
+  // Each finished session is a .txt under transcripts/ in the data folder.
   let lastTranscript: string | null = null
   const openTranscripts = () => {
     fs.mkdirSync(paths.transcripts, { recursive: true, mode: 0o700 })
@@ -82,7 +80,6 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   }
   const session = new RecordingSession({
     settings,
-    meetings,
     onFinished: (meeting) => {
       lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
     }
@@ -121,7 +118,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
     })
     installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, meetings, logger, ownKey, transcripts })
+    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts })
     instrument({ logger, settings, session, chat, windows })
     applySettings()
     settings.onChange(applySettings)

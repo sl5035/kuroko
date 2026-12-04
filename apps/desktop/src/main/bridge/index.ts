@@ -3,7 +3,6 @@ import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../share
 import type { ChatService } from "../services/chat"
 import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
-import type { MeetingStore } from "../services/meetings"
 import type { RecordingSession } from "../services/session"
 import type { SettingsStore } from "../services/settings"
 import type { WindowManager } from "../windows/WindowManager"
@@ -14,7 +13,6 @@ export interface IpcDeps {
   windows: WindowManager
   session: RecordingSession
   chat: ChatService
-  meetings: MeetingStore
   logger: Logger
   ownKey: OwnKeyService
   transcripts: { reveal: () => void }
@@ -64,7 +62,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, meetings, logger, ownKey, transcripts } = deps
+  const { settings, windows, session, chat, logger, ownKey, transcripts } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -161,7 +159,6 @@ export function registerIpc(deps: IpcDeps): void {
   chat.on("chunk", (chunk) => windows.send("chat", "chat:chunk", chunk))
   chat.on("busy", (busy) => windows.broadcast("chat:busy", busy))
   chat.on("cleared", () => windows.broadcast("chat:cleared", undefined))
-  meetings.on("changed", () => windows.broadcast("meetings:changed", undefined))
   windows.on("state", (state) => windows.broadcast("windows:state", state))
   settings.onChange(() => {
     windows.broadcast("settings:changed", settings.view())
