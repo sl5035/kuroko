@@ -1,11 +1,11 @@
 import { EventEmitter } from "node:events"
 import {
   ANSWER_FORMAT,
-  ANSWER_LENGTHS,
+  ANSWER_INSTRUCTIONS,
+  ANSWER_LANGUAGE,
+  ANSWER_LENGTH,
   type ChatMessage,
-  type Prompt,
   type ScreenshotResult,
-  type Settings,
   type Utterance
 } from "../../shared/types"
 import type { Capture } from "./capture"
@@ -99,9 +99,9 @@ export class ChatService extends EventEmitter {
 
   /**
    * Hands-free answering, called for every finished utterance while listening. The model
-   * decides whether it calls for an answer ("questions" mode) and answers in the same call;
-   * when it does not, nothing appears in chat. "always" answers every utterance. The user's
-   * own speech (microphone channel) is context only and never answered.
+   * decides whether it calls for an answer and answers in the same call; when it does not,
+   * nothing appears in chat. The user's own speech (microphone channel) is context only and
+   * never answered.
    */
   async autoAnswer(utterance: Utterance): Promise<void> {
     if (this.deps.settings.get().autoAnswer === "off" || this.deps.canAutoAnswer?.() === false) return
@@ -131,7 +131,7 @@ export class ChatService extends EventEmitter {
     try {
       const shot = await this.deps.capture()
       restore?.()
-      const { text, tokens } = await this.deps.llm.vision(shot.base64, prompt?.trim() || SCREENSHOT_PROMPT, this.systemPrompt())
+      const { text, tokens } = await this.deps.llm.vision(shot.base64, prompt?.trim() || SCREENSHOT_PROMPT, SYSTEM_PROMPT)
       this.push({ role: "assistant", kind: "screenshot", text: text || t("(no description)") })
       return { text, tokens, dimensions: `${shot.width}x${shot.height}` }
     } catch (err) {
@@ -153,9 +153,8 @@ export class ChatService extends EventEmitter {
         const next = this.queued
         const at = this.queuedAt
         this.queued = null
-        const mode = this.deps.settings.get().autoAnswer
-        if (mode === "off" || this.deps.canAutoAnswer?.() === false) break
-        await this.answerUtterance(next, mode === "questions", at)
+        if (this.deps.settings.get().autoAnswer === "off" || this.deps.canAutoAnswer?.() === false) break
+        await this.answerUtterance(next, true, at)
       }
     } finally {
       this.draining = false
@@ -193,7 +192,7 @@ export class ChatService extends EventEmitter {
   ): Promise<ChatMessage | null> {
     // send() has already pushed the user's message; an auto-answer has not pushed anything yet.
     const history = opts.heard === undefined ? this.history.slice(0, -1) : this.history
-    const messages = buildMessages({ system: this.systemPrompt(), history, transcript: this.deps.session.transcriptText() })
+    const messages = buildMessages({ system: SYSTEM_PROMPT, history, transcript: this.deps.session.transcriptText() })
     messages.push({ role: "user", content: userContent })
 
     const id = newId()
@@ -259,10 +258,6 @@ export class ChatService extends EventEmitter {
     }
   }
 
-  private systemPrompt(): string {
-    return composeSystemPrompt(this.deps.settings.activePrompt(), this.deps.settings.get(), this.deps.llm.languageInstruction())
-  }
-
   private push(partial: Omit<ChatMessage, "id" | "timestamp"> & { id?: string }): ChatMessage {
     const message: ChatMessage = { id: partial.id ?? newId(), timestamp: Date.now(), ...partial }
     this.history.push(message)
@@ -283,16 +278,8 @@ export interface PromptParts {
   transcript: string
 }
 
-/** The active prompt plus the user's background notes, the answer layout and length, and the language. */
-export function composeSystemPrompt(prompt: Prompt, settings: Pick<Settings, "answerLength">, languageInstruction: string): string {
-  const parts = [prompt.content.trim()]
-  const notes = prompt.notes?.trim()
-  if (notes) parts.push(`Background about the user, use it whenever relevant:\n${notes}`)
-  parts.push(ANSWER_FORMAT)
-  parts.push(ANSWER_LENGTHS[settings.answerLength]?.instruction ?? ANSWER_LENGTHS.auto.instruction)
-  parts.push(languageInstruction)
-  return parts.join("\n\n")
-}
+/** What every request starts with: the assistant's instructions, then an answer's layout, length and language. */
+export const SYSTEM_PROMPT = [ANSWER_INSTRUCTIONS, ANSWER_FORMAT, ANSWER_LENGTH, ANSWER_LANGUAGE].join("\n\n")
 
 /** Assemble the LLM message list: system prompt, live-meeting context, recent history. */
 export function buildMessages(parts: PromptParts): LlmMessage[] {

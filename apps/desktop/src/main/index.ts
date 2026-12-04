@@ -212,8 +212,6 @@ function instrument({ logger, settings, session, chat, windows }: InstrumentDeps
       source: s.audioSource,
       device: s.audioDeviceId || "default",
       autoAnswer: s.autoAnswer,
-      answerLength: s.answerLength,
-      outputLanguage: s.outputLanguage,
       stealth: s.stealth
     })
   )

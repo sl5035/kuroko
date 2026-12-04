@@ -1,4 +1,4 @@
-import { isAudioSource, type DragStep, type WindowSettings } from "../../shared/types"
+import { isAudioSource, isAutoAnswerMode, type DragStep, type WindowSettings } from "../../shared/types"
 
 /** Only an owned top-level renderer may invoke privileged main-process handlers. */
 export function trustedFrame(owned: boolean, senderFrame: unknown, mainFrame: unknown): boolean {
@@ -15,8 +15,7 @@ const EDITABLE: Record<keyof WindowSettings, { valid: (value: unknown) => boolea
     valid: (value) => typeof value === "string" && value.length <= DEVICE_ID_MAX,
     expected: `a device id of at most ${DEVICE_ID_MAX} characters`
   },
-  // The panel's switch turns answering questions on and off; no control offers any other mode.
-  autoAnswer: { valid: (value) => value === "off" || value === "questions", expected: "off or questions" }
+  autoAnswer: { valid: isAutoAnswerMode, expected: "off or questions" }
 }
 
 /** What a window asks to change, reduced to those settings. Any other key is dropped; a value that fails its check is an error. */

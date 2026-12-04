@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { SettingsStore } from "../src/main/services/settings"
-import { DEFAULT_PROMPT, DEFAULT_SHORTCUTS } from "../src/shared/types"
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS } from "../src/shared/types"
 
 const dirs: string[] = []
 function tmpFile(): string {
@@ -19,19 +19,19 @@ describe("SettingsStore", () => {
   it("starts from defaults and persists updates", () => {
     const file = tmpFile()
     const store = new SettingsStore(file)
-    expect(store.get().outputLanguage).toBe("en")
-    store.update({ outputLanguage: "ru", stealth: false })
+    expect(store.get()).toEqual(DEFAULT_SETTINGS)
+    store.update({ audioSource: "system", stealth: false })
     const reloaded = new SettingsStore(file)
-    expect(reloaded.get().outputLanguage).toBe("ru")
+    expect(reloaded.get().audioSource).toBe("system")
     expect(reloaded.get().stealth).toBe(false)
   })
 
   it("tightens an existing settings file without requiring an update", () => {
     const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ outputLanguage: "fr" }), { mode: 0o644 })
+    fs.writeFileSync(file, JSON.stringify({ audioSource: "system" }), { mode: 0o644 })
     fs.chmodSync(path.dirname(file), 0o755)
     const store = new SettingsStore(file)
-    expect(store.get().outputLanguage).toBe("fr")
+    expect(store.get().audioSource).toBe("system")
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700)
   })
@@ -43,16 +43,32 @@ describe("SettingsStore", () => {
       cloud: { token: "fixture-token", email: "fixture@example.invalid" },
       transcriptionEngine: "cloud",
       shortcuts: { dashboard: "Alt+D", listen: "Alt+L" },
-      outputLanguage: "fr"
+      audioSource: "system"
     }
     fs.writeFileSync(file, JSON.stringify(saved))
     const store = new SettingsStore(file)
-    expect(store.get()).toMatchObject({ outputLanguage: "fr", shortcuts: { listen: "Alt+L" } })
+    expect(store.get()).toMatchObject({ audioSource: "system", shortcuts: { listen: "Alt+L" } })
     const gone = /existing-device-id|fixture-token|fixture@example\.invalid|transcriptionEngine|dashboard/
     expect(JSON.stringify(store.get())).not.toMatch(gone)
     expect(JSON.stringify(store.view())).not.toMatch(gone)
-    store.update({ outputLanguage: "de" })
+    store.update({ audioSource: "both" })
     expect(fs.readFileSync(file, "utf8")).not.toMatch(gone)
+  })
+  // Nothing in the app could set these, so they held whatever was written into the file.
+  it("drops an answer language, an answer length and prompts that an earlier build kept", () => {
+    const file = tmpFile()
+    const saved = {
+      outputLanguage: "ru",
+      answerLength: "short",
+      prompts: [{ id: "mine", title: "Mine", content: "Answer like a pirate.", notes: "Planted notes." }],
+      activePromptId: "mine",
+      audioSource: "system"
+    }
+    fs.writeFileSync(file, JSON.stringify(saved))
+    const store = new SettingsStore(file)
+    expect(store.get()).toEqual({ ...DEFAULT_SETTINGS, audioSource: "system" })
+    store.update({ audioSource: "both" })
+    expect(fs.readFileSync(file, "utf8")).not.toMatch(/outputLanguage|answerLength|prompts|activePromptId|pirate|Planted/)
   })
   it("normalizes malformed saved native boolean settings", () => {
     const file = tmpFile()
@@ -62,45 +78,27 @@ describe("SettingsStore", () => {
     expect(store.get().stealth).toBe(true)
   })
 
-  it("never ends up without a prompt or with a dangling active id", () => {
-    const store = new SettingsStore(tmpFile())
-    store.update({ prompts: [], activePromptId: "nope" })
-    expect(store.get().prompts).toEqual([DEFAULT_PROMPT])
-    expect(store.get().activePromptId).toBe(DEFAULT_PROMPT.id)
-    store.update({
-      prompts: [
-        { id: "a", title: "A", content: "x" },
-        { id: "b", title: "B", content: "y" }
-      ],
-      activePromptId: "b"
-    })
-    expect(store.activePrompt().id).toBe("b")
-    store.update({ prompts: [{ id: "a", title: "A", content: "x" }] })
-    expect(store.activePrompt().id).toBe("a")
+  it("takes the default for a saved value its setting cannot hold", () => {
+    const file = tmpFile()
+    fs.writeFileSync(file, JSON.stringify({ audioSource: 42, audioDeviceId: { id: "usb" }, autoAnswer: "always" }))
+    expect(new SettingsStore(file).get()).toEqual(DEFAULT_SETTINGS)
   })
 
   it("survives a corrupt file", () => {
     const file = tmpFile()
     fs.writeFileSync(file, "{not json")
     const store = new SettingsStore(file)
-    expect(store.get().outputLanguage).toBe("en")
-  })
-
-  it("recovers when every saved prompt is malformed", () => {
-    const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ prompts: [null, { id: 5 }, { content: false }], activePromptId: "missing" }))
-    const store = new SettingsStore(file)
-    expect(store.activePrompt()).toEqual(DEFAULT_PROMPT)
+    expect(store.get()).toEqual(DEFAULT_SETTINGS)
   })
 
   it("notifies listeners", () => {
     const store = new SettingsStore(tmpFile())
     const seen: string[] = []
-    const off = store.onChange((s) => seen.push(s.outputLanguage))
-    store.update({ outputLanguage: "fr" })
+    const off = store.onChange((s) => seen.push(s.audioSource))
+    store.update({ audioSource: "system" })
     off()
-    store.update({ outputLanguage: "de" })
-    expect(seen).toEqual(["fr"])
+    store.update({ audioSource: "microphone" })
+    expect(seen).toEqual(["system"])
   })
 })
 

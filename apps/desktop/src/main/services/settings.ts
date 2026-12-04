@@ -2,11 +2,10 @@ import fs from "node:fs"
 import path from "node:path"
 import { EventEmitter } from "node:events"
 import {
-  DEFAULT_PROMPT,
   DEFAULT_SETTINGS,
   DEFAULT_SHORTCUTS,
-  LANGUAGES,
-  type Prompt,
+  isAudioSource,
+  isAutoAnswerMode,
   type Settings,
   type SettingsView,
   type ShortcutAction
@@ -28,7 +27,7 @@ export class SettingsStore extends EventEmitter {
   }
 
   get(): Settings {
-    return { ...this.data, prompts: this.data.prompts.map((p) => ({ ...p })) }
+    return { ...this.data }
   }
 
   update(patch: Partial<Settings>): Settings {
@@ -42,10 +41,6 @@ export class SettingsStore extends EventEmitter {
   onChange(listener: (settings: Settings) => void): () => void {
     this.on("change", listener)
     return () => this.off("change", listener)
-  }
-
-  activePrompt(): Prompt {
-    return this.data.prompts.find((p) => p.id === this.data.activePromptId) ?? this.data.prompts[0] ?? DEFAULT_PROMPT
   }
 
   /** Recorded by the shortcut manager; not persisted. */
@@ -102,13 +97,8 @@ export class SettingsStore extends EventEmitter {
 /** Saved in the file as __v, so that a later change to what is saved can tell which files it has to upgrade. */
 const SETTINGS_VERSION = 4
 
+/** Settings in which every value is one its setting can hold: a saved value that is not becomes the default. */
 export function normalize(s: Settings): Settings {
-  const prompts =
-    Array.isArray(s.prompts) && s.prompts.length > 0
-      ? s.prompts.filter((p) => p && typeof p.id === "string" && typeof p.content === "string")
-      : [DEFAULT_PROMPT]
-  if (prompts.length === 0) prompts.push({ ...DEFAULT_PROMPT })
-  const activePromptId = prompts.some((p) => p.id === s.activePromptId) ? s.activePromptId : prompts[0].id
   const shortcuts = { ...DEFAULT_SHORTCUTS }
   for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutAction[]) {
     const v = s.shortcuts?.[key]
@@ -116,12 +106,9 @@ export function normalize(s: Settings): Settings {
   }
   // Named key by key: whatever else an earlier build saved (its account, its device id) is dropped.
   return {
-    audioSource: s.audioSource,
-    audioDeviceId: s.audioDeviceId,
-    autoAnswer: s.autoAnswer,
-    answerLength: s.answerLength,
-    prompts: prompts.length > 0 ? prompts : [DEFAULT_PROMPT],
-    activePromptId,
+    audioSource: isAudioSource(s.audioSource) ? s.audioSource : DEFAULT_SETTINGS.audioSource,
+    audioDeviceId: typeof s.audioDeviceId === "string" ? s.audioDeviceId : DEFAULT_SETTINGS.audioDeviceId,
+    autoAnswer: isAutoAnswerMode(s.autoAnswer) ? s.autoAnswer : DEFAULT_SETTINGS.autoAnswer,
     shortcuts,
     ownKey:
       s.ownKey &&
@@ -131,7 +118,6 @@ export function normalize(s: Settings): Settings {
       s.ownKey.model
         ? { baseUrl: s.ownKey.baseUrl, model: s.ownKey.model, key: typeof s.ownKey.key === "string" ? s.ownKey.key : "" }
         : null,
-    outputLanguage: LANGUAGES.some((l) => l.code === s.outputLanguage) ? s.outputLanguage : "en",
     autoLaunch: s.autoLaunch === true,
     stealth: s.stealth !== false
   }

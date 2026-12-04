@@ -1,5 +1,5 @@
 import OpenAI from "openai"
-import { getLanguage, type LanguageCode, type OwnKey } from "../../shared/types"
+import type { OwnKey } from "../../shared/types"
 import { describeOwnKeyError, PLAIN_BOX, reasoningFor, type SecretBox } from "./ownKey"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
@@ -70,10 +70,6 @@ export class Llm {
     private readonly box: SecretBox = PLAIN_BOX,
     private readonly limits: LlmLimits = LIMITS
   ) {}
-
-  languageInstruction(code?: LanguageCode): string {
-    return getLanguage(code ?? this.settings.get().outputLanguage).instruction
-  }
 
   /** Read per request: the own key can be set or removed at any time. */
   private route(): Route {

@@ -6,78 +6,6 @@ export type WindowKind = "main" | "chat"
 /** Tabs of the attached panel (window kind "chat"). */
 export type PanelTab = "answers" | "transcript"
 
-export type LanguageCode =
-  | "en"
-  | "ar"
-  | "bg"
-  | "zh"
-  | "hr"
-  | "cs"
-  | "da"
-  | "nl"
-  | "et"
-  | "fi"
-  | "fr"
-  | "de"
-  | "hi"
-  | "hu"
-  | "it"
-  | "ja"
-  | "ko"
-  | "no"
-  | "pl"
-  | "pt"
-  | "ro"
-  | "ru"
-  | "sk"
-  | "es"
-  | "sv"
-  | "tr"
-  | "uk"
-  | "vi"
-
-export interface Language {
-  code: LanguageCode
-  /** Instruction appended to LLM prompts. */
-  instruction: string
-}
-
-/** English first, then alphabetical. */
-export const LANGUAGES: Language[] = [
-  { code: "en", instruction: "Respond in English." },
-  { code: "ar", instruction: "Respond in Arabic (العربية)." },
-  { code: "bg", instruction: "Respond in Bulgarian (Български)." },
-  { code: "zh", instruction: "Respond in Chinese (中文)." },
-  { code: "hr", instruction: "Respond in Croatian (Hrvatski)." },
-  { code: "cs", instruction: "Respond in Czech (Čeština)." },
-  { code: "da", instruction: "Respond in Danish (Dansk)." },
-  { code: "nl", instruction: "Respond in Dutch (Nederlands)." },
-  { code: "et", instruction: "Respond in Estonian (Eesti)." },
-  { code: "fi", instruction: "Respond in Finnish (Suomi)." },
-  { code: "fr", instruction: "Respond in French (Français)." },
-  { code: "de", instruction: "Respond in German (Deutsch)." },
-  { code: "hi", instruction: "Respond in Hindi (हिन्दी)." },
-  { code: "hu", instruction: "Respond in Hungarian (Magyar)." },
-  { code: "it", instruction: "Respond in Italian (Italiano)." },
-  { code: "ja", instruction: "Respond in Japanese (日本語)." },
-  { code: "ko", instruction: "Respond in Korean (한국어)." },
-  { code: "no", instruction: "Respond in Norwegian Bokmål (Norsk)." },
-  { code: "pl", instruction: "Respond in Polish (Polski)." },
-  { code: "pt", instruction: "Respond in Portuguese (Português)." },
-  { code: "ro", instruction: "Respond in Romanian (Română)." },
-  { code: "ru", instruction: "Respond in Russian (Русский язык)." },
-  { code: "sk", instruction: "Respond in Slovak (Slovenčina)." },
-  { code: "es", instruction: "Respond in Spanish (Español)." },
-  { code: "sv", instruction: "Respond in Swedish (Svenska)." },
-  { code: "tr", instruction: "Respond in Turkish (Türkçe)." },
-  { code: "uk", instruction: "Respond in Ukrainian (Українська)." },
-  { code: "vi", instruction: "Respond in Vietnamese (Tiếng Việt)." }
-]
-
-export function getLanguage(code: string): Language {
-  return LANGUAGES.find((l) => l.code === code) ?? LANGUAGES[0]
-}
-
 /**
  * "microphone" also covers virtual devices (BlackHole) picked by id.
  * "system" is what the user hears (the other side of the call). "both" mixes the two.
@@ -94,42 +22,21 @@ export function isAudioSource(value: unknown): value is AudioSource {
   return typeof value === "string" && Object.hasOwn(AUDIO_SOURCE_LABELS, value)
 }
 
-export type AutoAnswerMode = "off" | "questions" | "always"
+/** Whether what is heard in the meeting is answered unasked: never, or when it is a question. */
+export type AutoAnswerMode = "off" | "questions"
 
-export const AUTO_ANSWER_LABELS: Record<AutoAnswerMode, string> = {
-  off: "Off",
-  questions: "When a question is asked",
-  always: "After every pause"
+export function isAutoAnswerMode(value: unknown): value is AutoAnswerMode {
+  return value === "off" || value === "questions"
 }
 
-export type AnswerLength = "short" | "medium" | "auto"
-
-/** How every answer is laid out, whatever the prompt: readable at a glance while speaking. */
+/** How every answer is laid out: readable at a glance while speaking. */
 export const ANSWER_FORMAT =
   "Lay out every answer to be read at a glance while speaking: first the answer itself as one bold sentence, then 2 to 4 catch points as bullets the user can expand on out loud, each a fragment of 3 to 8 words, not a sentence. No headings."
 
-export const ANSWER_LENGTHS: Record<AnswerLength, { label: string; instruction: string }> = {
-  short: {
-    label: "Short",
-    instruction: "Stop after the catch points."
-  },
-  medium: {
-    label: "Medium",
-    instruction: "After the catch points, add one short paragraph with the key details."
-  },
-  auto: {
-    label: "Automatic",
-    instruction: "Usually stop after the catch points; add code or a few steps after them only when the question needs it."
-  }
-}
+export const ANSWER_LENGTH = "Usually stop after the catch points; add code or a few steps after them only when the question needs it."
 
-export interface Prompt {
-  id: string
-  title: string
-  content: string
-  /** Background the assistant should know (CV, job description, product facts). */
-  notes?: string
-}
+/** Kuroko is English only. */
+export const ANSWER_LANGUAGE = "Respond in English."
 
 export type ShortcutAction =
   "showToolbar" | "toggleAll" | "listen" | "chat" | "screenshot" | "moveLeft" | "moveRight" | "moveUp" | "moveDown"
@@ -149,29 +56,15 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   moveDown: ""
 }
 
-export const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
-  showToolbar: "Show and center the toolbar",
-  toggleAll: "Hide / show all windows",
-  listen: "Start / pause / resume listening",
-  chat: "Toggle chat",
-  screenshot: "Analyze the screen in chat",
-  moveLeft: "Move toolbar left",
-  moveRight: "Move toolbar right",
-  moveUp: "Move toolbar up",
-  moveDown: "Move toolbar down"
-}
-
 export interface Settings {
-  outputLanguage: LanguageCode
   audioSource: AudioSource
   /** Input device id for "microphone"; empty = system default. */
   audioDeviceId: string
   autoAnswer: AutoAnswerMode
-  answerLength: AnswerLength
+  // The next three have no control yet. Each keeps its default (hidden from screen capture, not started at
+  // login, no key bound) until a settings window can change it.
   stealth: boolean
   autoLaunch: boolean
-  prompts: Prompt[]
-  activePromptId: string | null
   shortcuts: Shortcuts
   /** The user's own OpenAI-compatible endpoint, where every AI request goes; null until the user sets one. */
   ownKey: OwnKey | null
@@ -209,7 +102,8 @@ export const OWN_KEY_PRESETS = [
   { label: "Ollama", baseUrl: "http://localhost:11434/v1" }
 ] as const
 
-export const DEFAULT_SYSTEM_PROMPT = `You are a real-time assistant for meetings and interviews. Give the actual answer to what was asked, the way a knowledgeable person would say it out loud.
+/** What the assistant is and how it answers; every request to the model starts with it. */
+export const ANSWER_INSTRUCTIONS = `You are a real-time assistant for meetings and interviews. Give the actual answer to what was asked, the way a knowledgeable person would say it out loud.
 
 - Answer the question itself. Never coach or describe how to answer.
 - If the question is about the user, answer in the first person as the user, from their background and what they said earlier. Put a short [placeholder] for a personal detail you don't know.
@@ -217,24 +111,13 @@ export const DEFAULT_SYSTEM_PROMPT = `You are a real-time assistant for meetings
 - For code, give the code with brief comments.
 - If the question is ambiguous, answer the most likely meaning.`
 
-export const DEFAULT_PROMPT: Prompt = {
-  id: "default",
-  title: "Meeting assistant",
-  content: DEFAULT_SYSTEM_PROMPT,
-  notes: ""
-}
-
 export const DEFAULT_SETTINGS: Settings = {
-  outputLanguage: "en",
   audioSource: "both",
   audioDeviceId: "",
   // Off until the user turns it on; it needs the user's own key (autoAnswerAllowed).
   autoAnswer: "off",
-  answerLength: "auto",
   stealth: true,
   autoLaunch: false,
-  prompts: [DEFAULT_PROMPT],
-  activePromptId: DEFAULT_PROMPT.id,
   shortcuts: DEFAULT_SHORTCUTS,
   ownKey: null
 }

@@ -1,7 +1,17 @@
-import { describe, expect, it, vi } from "vitest"
-import { buildMessages, composeSystemPrompt, gateDecision, SKIP_TOKEN } from "../src/main/services/chat"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { buildMessages, gateDecision, SKIP_TOKEN, SYSTEM_PROMPT } from "../src/main/services/chat"
+import { Llm, type LlmMessage } from "../src/main/services/llm"
 import { formatTranscript } from "../src/main/services/session"
-import { ANSWER_FORMAT, DEFAULT_PROMPT, type ChatMessage } from "../src/shared/types"
+import { SettingsStore } from "../src/main/services/settings"
+import { ANSWER_FORMAT, ANSWER_INSTRUCTIONS, type ChatMessage } from "../src/shared/types"
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+})
 
 const msg = (role: ChatMessage["role"], text: string, kind: ChatMessage["kind"] = "text"): ChatMessage => ({
   id: text,
@@ -47,24 +57,44 @@ describe("buildMessages", () => {
   })
 })
 
-describe("composeSystemPrompt", () => {
-  it("adds background notes, the catch-point layout, the length rule and the language", () => {
-    const out = composeSystemPrompt(
-      { ...DEFAULT_PROMPT, notes: "I am a data engineer at Acme." },
-      { answerLength: "short" },
-      "Respond in English."
-    )
-    expect(out.startsWith(DEFAULT_PROMPT.content)).toBe(true)
-    expect(out).toContain("Background about the user")
-    expect(out).toContain("I am a data engineer at Acme.")
-    expect(out).toContain(ANSWER_FORMAT)
-    expect(out).toContain("Stop after the catch points.")
-    expect(out.endsWith("Respond in English.")).toBe(true)
+describe("the instructions every request starts with", () => {
+  it("are the assistant's own, then the catch-point layout, the length rule and the language", () => {
+    expect(SYSTEM_PROMPT.startsWith(ANSWER_INSTRUCTIONS)).toBe(true)
+    expect(SYSTEM_PROMPT).toContain(ANSWER_FORMAT)
+    expect(SYSTEM_PROMPT).toContain("Usually stop after the catch points")
+    expect(SYSTEM_PROMPT.endsWith("Respond in English.")).toBe(true)
   })
 
-  it("omits the background block when notes are empty", () => {
-    const out = composeSystemPrompt(DEFAULT_PROMPT, { answerLength: "auto" }, "L")
-    expect(out).not.toContain("Background about the user")
+  // A settings file could once name another prompt, notes, a length and a language, and none had a control.
+  it("are the same whatever a settings file holds, and what is heard is still answered only when it asks", async () => {
+    const { ChatService } = await import("../src/main/services/chat")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-chat-"))
+    dirs.push(dir)
+    const file = path.join(dir, "settings.json")
+    const saved = {
+      outputLanguage: "ru",
+      answerLength: "short",
+      autoAnswer: "always",
+      prompts: [{ id: "mine", title: "Mine", content: "Answer like a pirate.", notes: "Planted notes." }],
+      activePromptId: "mine"
+    }
+    fs.writeFileSync(file, JSON.stringify(saved))
+    const settings = new SettingsStore(file)
+    const llm = new Llm(settings)
+    const sent: LlmMessage[][] = []
+    vi.spyOn(llm, "chat").mockImplementation(async (messages) => {
+      sent.push(messages)
+      return { text: "Kafka is a distributed log.", tokens: 0 }
+    })
+    const chat = new ChatService({ settings, llm, session: { transcriptText: () => "" } as never, capture: async () => ({}) as never })
+
+    await chat.send("What is Kafka?")
+    expect(sent[0][0]).toEqual({ role: "system", content: SYSTEM_PROMPT })
+    await chat.autoAnswer({ text: "We moved the standup to Thursday.", speaker: null, channel: "them", timestamp: Date.now() })
+    expect(sent).toHaveLength(1)
+    settings.update({ autoAnswer: "questions" })
+    await chat.autoAnswer({ text: "We moved the standup to Thursday.", speaker: null, channel: "them", timestamp: Date.now() })
+    expect(sent[1].at(-1)?.content).toContain(SKIP_TOKEN)
   })
 })
 
@@ -108,7 +138,6 @@ describe("formatTranscript", () => {
 describe("ChatService priorities", () => {
   it("a screen analysis is not blocked by an auto-answer check still deciding", async () => {
     const { ChatService, SKIP_TOKEN } = await import("../src/main/services/chat")
-    const { DEFAULT_PROMPT } = await import("../src/shared/types")
     let finishCheck = (): void => {
       throw new Error("the auto-answer check has not reached the model")
     }
@@ -121,11 +150,10 @@ describe("ChatService priorities", () => {
             resolve({ text: SKIP_TOKEN })
           }
         }),
-      vision: async () => ({ text: "A code editor with a failing test.", tokens: 10 }),
-      languageInstruction: () => ""
+      vision: async () => ({ text: "A code editor with a failing test.", tokens: 10 })
     }
     const chat = new ChatService({
-      settings: { get: () => ({ autoAnswer: "questions", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
+      settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: llm as never,
       session: { transcriptText: () => "", getLastUtterance: () => null } as never,
       capture: async () => ({ base64: "x", width: 10, height: 10 }) as never
@@ -143,7 +171,7 @@ describe("ChatService priorities", () => {
     const { ChatService } = await import("../src/main/services/chat")
     let calls = 0
     const chat = new ChatService({
-      settings: { get: () => ({ autoAnswer: "always", answerLength: "auto" }) } as never,
+      settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: {
         chat: async () => {
           calls++
@@ -160,13 +188,12 @@ describe("ChatService priorities", () => {
     const { ChatService } = await import("../src/main/services/chat")
     const asked: string[] = []
     const chat = new ChatService({
-      settings: { get: () => ({ autoAnswer: "off", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
+      settings: { get: () => ({ autoAnswer: "off" }) } as never,
       llm: {
         chat: async (messages: { content: string }[]) => {
           asked.push(messages[messages.length - 1].content)
           return { text: "Shard by merchant." }
-        },
-        languageInstruction: () => ""
+        }
       } as never,
       // The session's last closed utterance is the user's own, older line.
       session: { transcriptText: () => "", getLastUtterance: () => ({ text: "I think we ship Friday.", channel: "you" }) } as never,
@@ -186,13 +213,12 @@ describe("ChatService priorities", () => {
     const { ChatService } = await import("../src/main/services/chat")
     const asked: string[] = []
     const chat = new ChatService({
-      settings: { get: () => ({ autoAnswer: "off", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
+      settings: { get: () => ({ autoAnswer: "off" }) } as never,
       llm: {
         chat: async (messages: { content: string }[]) => {
           asked.push(messages[messages.length - 1].content)
           return { text: "Start with the slow queries." }
-        },
-        languageInstruction: () => ""
+        }
       } as never,
       session: { transcriptText: () => "", getLastUtterance: () => null } as never,
       capture: async () => ({}) as never
@@ -213,13 +239,12 @@ describe("ChatService priorities", () => {
     let calls = 0
     let allowed = false
     const chat = new ChatService({
-      settings: { get: () => ({ autoAnswer: "questions", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
+      settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: {
         chat: async () => {
           calls++
           return { text: SKIP_TOKEN }
-        },
-        languageInstruction: () => ""
+        }
       } as never,
       session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never,
@@ -237,15 +262,13 @@ describe("ChatService priorities", () => {
 describe("ChatService logs", () => {
   it("logs a declined auto-answer by length, never the words heard", async () => {
     const { ChatService, SKIP_TOKEN } = await import("../src/main/services/chat")
-    const { DEFAULT_PROMPT } = await import("../src/shared/types")
     const chat = new ChatService({
-      settings: { get: () => ({ autoAnswer: "questions", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
+      settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: {
         chat: async (_m: unknown, onChunk?: (d: string) => void) => {
           onChunk?.(SKIP_TOKEN)
           return { text: SKIP_TOKEN }
-        },
-        languageInstruction: () => ""
+        }
       } as never,
       session: { transcriptText: () => "", getLastUtterance: () => null } as never,
       capture: async () => ({}) as never

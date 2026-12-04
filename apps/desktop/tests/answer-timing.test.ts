@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ChatService, describeTiming, SKIP_TOKEN, type AnswerTiming } from "../src/main/services/chat"
 import { RecordingSession } from "../src/main/services/session"
-import { DEFAULT_PROMPT, type TranscriptEvent, type Utterance } from "../src/shared/types"
+import type { TranscriptEvent, Utterance } from "../src/shared/types"
 
 afterEach(() => vi.useRealTimers())
 
@@ -16,14 +16,13 @@ function streamingLlm(steps: Array<[at: number, delta: string]>, doneAt: number)
       }
       vi.setSystemTime(doneAt)
       return { text: steps.map(([, delta]) => delta).join("") }
-    },
-    languageInstruction: () => ""
+    }
   }
 }
 
 function timedChat(llm: unknown): { chat: ChatService; timings: AnswerTiming[] } {
   const chat = new ChatService({
-    settings: { get: () => ({ autoAnswer: "questions", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
+    settings: { get: () => ({ autoAnswer: "questions" }) } as never,
     llm: llm as never,
     session: { transcriptText: () => "", getLastUtterance: () => null } as never,
     capture: async () => ({}) as never
