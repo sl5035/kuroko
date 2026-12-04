@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { keychainBox, sealLegacyOwnKey, type KeychainStorage } from "../src/main/services/secretBox"
+import { keychainBox, type KeychainStorage } from "../src/main/services/secretBox"
 
 function storage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
   return {
@@ -31,31 +31,11 @@ describe("own-key storage boundary", () => {
     )
     expect(() => box.decrypt("enc:YQ==")).toThrow(/Re-enter/)
   })
-  it("migrates legacy plaintext and preserves the account configuration", () => {
-    const own = { baseUrl: "https://provider.example/v1", model: "fixture-model", key: "legacy-fixture-key" }
-    const update = vi.fn()
-    expect(sealLegacyOwnKey({ get: () => ({ ownKey: own }), update }, keychainBox(storage()))).toBe(true)
-    expect(update).toHaveBeenCalledWith({ ownKey: { ...own, key: expect.stringMatching(/^enc:/) } })
-    expect(own.key).toBe("legacy-fixture-key")
-  })
-  it("does not erase a legacy key if the keychain is unavailable", () => {
-    const update = vi.fn()
-    expect(() =>
-      sealLegacyOwnKey(
-        { get: () => ({ ownKey: { baseUrl: "https://provider.example/v1", model: "x", key: "legacy" } }), update },
-        keychainBox(storage({ isEncryptionAvailable: () => false }))
-      )
-    ).toThrow()
-    expect(update).not.toHaveBeenCalled()
-  })
-  it("does not require a keychain for a key-free local model", () => {
-    const update = vi.fn()
-    expect(
-      sealLegacyOwnKey(
-        { get: () => ({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "local", key: "" } }), update },
-        keychainBox(storage({ isEncryptionAvailable: () => false }))
-      )
-    ).toBe(false)
-    expect(update).not.toHaveBeenCalled()
+  // A key is saved only sealed, so text without the seal's mark was put in the file some other way.
+  it("refuses a saved value it did not seal, rather than use it as the key", () => {
+    const decryptString = vi.fn()
+    const box = keychainBox(storage({ decryptString }))
+    expect(() => box.decrypt("sk-typed-into-the-file")).toThrow(/Re-enter/)
+    expect(decryptString).not.toHaveBeenCalled()
   })
 })

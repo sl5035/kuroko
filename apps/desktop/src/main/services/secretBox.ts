@@ -18,6 +18,7 @@ export function keychainBox(storage: KeychainStorage): SecretBox {
       )
     }
   }
+  const unreadable = () => new Error(t("The saved API key cannot be opened on this computer. Re-enter it in Use your own API key."))
   return {
     encrypt(plain) {
       requireKeychain()
@@ -25,28 +26,13 @@ export function keychainBox(storage: KeychainStorage): SecretBox {
     },
     decrypt(stored) {
       requireKeychain()
-      // Older builds saved unencrypted values. The startup migration seals them
-      // without deleting the original setting if the OS keychain is unavailable.
-      if (!stored.startsWith("enc:")) return stored
+      // Only what this box sealed is a key: any other saved text is refused, never sent as one.
+      if (!stored.startsWith("enc:")) throw unreadable()
       try {
         return storage.decryptString(Buffer.from(stored.slice(4), "base64"))
       } catch {
-        throw new Error(t("The saved API key cannot be opened on this computer. Re-enter it in Use your own API key."))
+        throw unreadable()
       }
     }
   }
-}
-
-export function sealLegacyOwnKey(
-  settings: {
-    get(): { ownKey: { baseUrl: string; model: string; key: string } | null }
-    update(patch: { ownKey: { baseUrl: string; model: string; key: string } }): unknown
-  },
-  box: SecretBox
-): boolean {
-  const own = settings.get().ownKey
-  if (!own?.key || own.key.startsWith("enc:")) return false
-  const key = box.encrypt(own.key)
-  settings.update({ ownKey: { ...own, key } })
-  return true
 }

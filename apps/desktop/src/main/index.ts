@@ -16,7 +16,7 @@ import { saveTranscriptFile } from "./services/transcriptFiles"
 import { autoAnswerAllowed } from "../shared/types"
 import { t } from "../shared/i18n"
 import { OwnKeyService } from "./services/ownKey"
-import { keychainBox, sealLegacyOwnKey } from "./services/secretBox"
+import { keychainBox } from "./services/secretBox"
 import { ShortcutManager } from "./shortcuts"
 import { saveSessionOnQuit } from "./quit"
 import { createTray } from "./tray"
@@ -113,11 +113,6 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   }
 
   const onReady = (): void => {
-    try {
-      sealLegacyOwnKey(settings, box)
-    } catch {
-      logger.warn("settings", "The existing API key needs an available OS keychain; the saved setting was retained.")
-    }
     app.dock?.hide()
     installPermissionHandlers({
       session: electronSession.defaultSession,

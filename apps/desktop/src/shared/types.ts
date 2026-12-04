@@ -149,35 +149,6 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   moveDown: ""
 }
 
-/** Defaults before the switch to plain Ctrl chords; saved values still equal to these are migrated. */
-export const LEGACY_DEFAULT_SHORTCUTS: Shortcuts = {
-  showToolbar: "CommandOrControl+Alt+Space",
-  toggleAll: "CommandOrControl+Alt+B",
-  listen: "CommandOrControl+Alt+L",
-  chat: "CommandOrControl+Alt+C",
-  screenshot: "CommandOrControl+Alt+Enter",
-  moveLeft: "CommandOrControl+Alt+Left",
-  moveRight: "CommandOrControl+Alt+Right",
-  moveUp: "CommandOrControl+Alt+Up",
-  moveDown: "CommandOrControl+Alt+Down"
-}
-
-/** Later defaults that were replaced; a saved value still equal to one of these follows the current default. */
-export const RETIRED_DEFAULT_SHORTCUTS: Partial<Shortcuts>[] = [
-  { chat: "CommandOrControl+C" },
-  {
-    showToolbar: "CommandOrControl+Space",
-    toggleAll: "CommandOrControl+B",
-    listen: "CommandOrControl+L",
-    chat: "CommandOrControl+Shift+C",
-    screenshot: "CommandOrControl+Enter",
-    moveLeft: "CommandOrControl+Left",
-    moveRight: "CommandOrControl+Right",
-    moveUp: "CommandOrControl+Up",
-    moveDown: "CommandOrControl+Down"
-  }
-]
-
 export const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
   showToolbar: "Show and center the toolbar",
   toggleAll: "Hide / show all windows",
@@ -245,42 +216,6 @@ export const DEFAULT_SYSTEM_PROMPT = `You are a real-time assistant for meetings
 - No preamble, filler or closing question. Spoken language with contractions.
 - For code, give the code with brief comments.
 - If the question is ambiguous, answer the most likely meaning.`
-
-/** Earlier defaults; a saved prompt still identical to one of them is upgraded on load. */
-export const LEGACY_DEFAULT_SYSTEM_PROMPTS = [
-  // Until 2026-10-04. It told the model never to give a script, so answers came out as coaching.
-  `You are a real-time assistant that gives the user information during meetings and other workflows. Answer the user's query directly.
-
-Responses must be short and terse:
-- Aim for 1-2 sentences; if longer, use bullet points for structure
-- Get straight to the point and never add filler, preamble, or meta-comments
-- Never give the user a direct script to say; responses must be informative
-- Do not end with a question or prompt to the user
-- If an example is needed, give one specific example without inventing details
-- If a response calls for code, write all code required with brief comments
-
-Tone must be natural, human, and conversational:
-- Never be robotic or overly formal
-- Use contractions naturally
-- Avoid unnecessary adjectives or dramatic emphasis`,
-  // 2026-10-04. Longer, with a stack-specific example.
-  `You are a real-time assistant for meetings and interviews. When a question comes up, give the actual answer, the way a knowledgeable person would say it out loud.
-
-- Answer the question itself. Asked "What is Kafka?", explain what Kafka is. Never coach: no "mention...", "say that...", "you could talk about...", and never describe how to answer.
-- When the question is about the user (their experience, opinions, plans), answer in the first person as the user, using their background when it is given.
-- Put the answer in the first sentence, then the key details. No preamble, no filler, no closing question.
-- Use plain spoken language with contractions. Bullet points only when the answer really is a list.
-- For a coding question, give the code with brief comments.
-- If the question is ambiguous, answer the most likely meaning.`,
-  // 2026-10-04, later. Before answers were laid out as catch points.
-  `You are a real-time assistant for meetings and interviews. Give the actual answer to what was asked, the way a knowledgeable person would say it out loud.
-
-- Answer the question itself. Never coach or describe how to answer.
-- If the question is about the user, answer in the first person as the user, from their background and what they said earlier. Put a short [placeholder] for a personal detail you don't know.
-- Lead with the answer, then the key details. No preamble, filler or closing question.
-- Spoken language with contractions. Bullets only for real lists; code with brief comments.
-- If the question is ambiguous, answer the most likely meaning.`
-]
 
 export const DEFAULT_PROMPT: Prompt = {
   id: "default",

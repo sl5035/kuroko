@@ -6,14 +6,10 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_SHORTCUTS,
   LANGUAGES,
-  LEGACY_DEFAULT_SHORTCUTS,
-  RETIRED_DEFAULT_SHORTCUTS,
-  LEGACY_DEFAULT_SYSTEM_PROMPTS,
   type Prompt,
   type Settings,
   type SettingsView,
-  type ShortcutAction,
-  type Shortcuts
+  type ShortcutAction
 } from "../../shared/types"
 
 /**
@@ -81,13 +77,7 @@ export class SettingsStore extends EventEmitter {
         } catch {
           console.warn("[settings] could not tighten existing settings permissions")
         }
-        const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings> & { __v?: number }
-        // v2: "microphone" used to be the silent default; nobody chose it. Move to mic + system.
-        if ((raw.__v ?? 1) < 2 && raw.audioSource === "microphone") raw.audioSource = "both"
-        // v3 (1.2.5): auto-answer is off until turned on. It used to be on by default, so turn it off once.
-        if ((raw.__v ?? 1) < 3) raw.autoAnswer = "off"
-        // v4: no global keys by default. Unbind shortcuts still on an earlier default once; keys picked later stay.
-        if ((raw.__v ?? 1) < 4) raw.shortcuts = withoutEarlierDefaults(raw.shortcuts)
+        const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings>
         return normalize({ ...DEFAULT_SETTINGS, ...raw })
       }
     } catch (err) {
@@ -109,30 +99,14 @@ export class SettingsStore extends EventEmitter {
   }
 }
 
+/** Saved in the file as __v, so that a later change to what is saved can tell which files it has to upgrade. */
 const SETTINGS_VERSION = 4
 
-/** Saved shortcuts with every key still on an earlier default (Ctrl+Alt chords, plain Ctrl chords) unbound. */
-function withoutEarlierDefaults(saved: Shortcuts | undefined): Shortcuts | undefined {
-  if (!saved || typeof saved !== "object") return saved
-  const earlierDefaults = [LEGACY_DEFAULT_SHORTCUTS, ...RETIRED_DEFAULT_SHORTCUTS]
-  const out = { ...saved }
-  for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutAction[]) {
-    const v = out[key]
-    if (typeof v === "string" && earlierDefaults.some((d) => d[key] === v.trim())) out[key] = ""
-  }
-  return out
-}
-
 export function normalize(s: Settings): Settings {
-  const squash = (t: string) => t.replace(/\s+/g, " ").trim()
-  const prompts = (
+  const prompts =
     Array.isArray(s.prompts) && s.prompts.length > 0
       ? s.prompts.filter((p) => p && typeof p.id === "string" && typeof p.content === "string")
       : [DEFAULT_PROMPT]
-  ).map((p) =>
-    // A prompt still on an earlier default follows the current one; edited prompts stay as they are.
-    LEGACY_DEFAULT_SYSTEM_PROMPTS.some((old) => squash(p.content) === squash(old)) ? { ...p, content: DEFAULT_PROMPT.content } : p
-  )
   if (prompts.length === 0) prompts.push({ ...DEFAULT_PROMPT })
   const activePromptId = prompts.some((p) => p.id === s.activePromptId) ? s.activePromptId : prompts[0].id
   const shortcuts = { ...DEFAULT_SHORTCUTS }

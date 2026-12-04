@@ -104,30 +104,6 @@ describe("SettingsStore", () => {
   })
 })
 
-describe("prompt migration", () => {
-  it("upgrades a saved copy of any earlier default, keeps custom prompts", async () => {
-    const { LEGACY_DEFAULT_SYSTEM_PROMPTS, DEFAULT_SYSTEM_PROMPT } = await import("../src/shared/types")
-    expect(LEGACY_DEFAULT_SYSTEM_PROMPTS).toHaveLength(3)
-    for (const old of LEGACY_DEFAULT_SYSTEM_PROMPTS) {
-      const file = tmpFile()
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          prompts: [
-            // CRLF line endings must not defeat the comparison.
-            { id: "default", title: "Meeting assistant", content: old.replace(/\n/g, "\r\n") },
-            { id: "mine", title: "Mine", content: "Answer like a pirate." }
-          ],
-          activePromptId: "default"
-        })
-      )
-      const prompts = new SettingsStore(file).get().prompts
-      expect(prompts[0].content).toBe(DEFAULT_SYSTEM_PROMPT)
-      expect(prompts[1].content).toBe("Answer like a pirate.")
-    }
-  })
-})
-
 describe("shortcuts", () => {
   const unbound = (keys: object) => Object.entries(keys).filter(([, key]) => key !== "")
 
@@ -139,23 +115,7 @@ describe("shortcuts", () => {
     expect(store.get().shortcuts.listen).toBe("")
   })
 
-  it("unbinds shortcuts still on the old Ctrl+Alt defaults, keeping custom keys", () => {
-    const file = tmpFile()
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        shortcuts: {
-          toggleAll: "CommandOrControl+Alt+B",
-          chat: "CommandOrControl+Alt+C",
-          listen: "Shift+F9",
-          moveLeft: "CommandOrControl+Alt+Left"
-        }
-      })
-    )
-    expect(unbound(new SettingsStore(file).get().shortcuts)).toEqual([["listen", "Shift+F9"]])
-  })
-
-  it("keeps a key the user binds, even one that used to be a default, across a reload", () => {
+  it("keeps the keys a user binds across a reload", () => {
     const file = tmpFile()
     const store = new SettingsStore(file)
     store.update({ shortcuts: { ...DEFAULT_SHORTCUTS, toggleAll: "CommandOrControl+B", moveUp: "CommandOrControl+Up" } })
@@ -167,33 +127,6 @@ describe("shortcuts", () => {
       ["toggleAll", "CommandOrControl+B"],
       ["moveUp", "CommandOrControl+Up"]
     ])
-  })
-
-  it("unbinds shortcuts still on the plain Ctrl defaults, keeping custom keys", () => {
-    const file = tmpFile()
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        __v: 3,
-        shortcuts: {
-          showToolbar: "CommandOrControl+Space",
-          toggleAll: "CommandOrControl+B",
-          listen: "CommandOrControl+L",
-          chat: "CommandOrControl+Shift+C",
-          screenshot: "CommandOrControl+Enter",
-          dashboard: "CommandOrControl+D",
-          moveLeft: "CommandOrControl+Left",
-          moveRight: "CommandOrControl+Right",
-          moveUp: "Alt+Up",
-          moveDown: "CommandOrControl+Down"
-        }
-      })
-    )
-    expect(unbound(new SettingsStore(file).get().shortcuts)).toEqual([["moveUp", "Alt+Up"]])
-
-    const retired = tmpFile()
-    fs.writeFileSync(retired, JSON.stringify({ shortcuts: { chat: "CommandOrControl+C" } }))
-    expect(new SettingsStore(retired).get().shortcuts.chat).toBe("")
   })
 })
 
@@ -237,19 +170,8 @@ describe("logger", () => {
 })
 
 describe("auto-answer", () => {
-  it("is off for a new install, and turned off once for settings saved before 1.2.5", () => {
-    const file = tmpFile()
-    expect(new SettingsStore(file).get().autoAnswer).toBe("off")
-    fs.writeFileSync(file, JSON.stringify({ autoAnswer: "questions", __v: 2 }))
-    expect(new SettingsStore(file).get().autoAnswer).toBe("off")
-  })
-
-  it("keeps the user's choice made after that", () => {
-    const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ autoAnswer: "questions", __v: 2 }))
-    const store = new SettingsStore(file)
-    store.update({ autoAnswer: "always" })
-    expect(new SettingsStore(file).get().autoAnswer).toBe("always")
+  it("is off for a new install", () => {
+    expect(new SettingsStore(tmpFile()).get().autoAnswer).toBe("off")
   })
 
   it("is available only with the user's own key", async () => {
