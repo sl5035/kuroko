@@ -1,9 +1,21 @@
+import { builtinModules } from "node:module"
 import js from "@eslint/js"
 import globals from "globals"
 import tseslint from "typescript-eslint"
 
+// The desktop app's parts: the shell is its main process and preload, the interface is what its windows draw.
+const SHELL = ["apps/desktop/src/main/**", "apps/desktop/src/preload/**"]
 const INTERFACE = ["apps/desktop/src/renderer/**"]
 const SHARED = ["apps/desktop/src/shared/**"]
+
+// Import paths those parts are refused, as patterns for no-restricted-imports.
+const ELECTRON = { regex: "^electron(/|$)", message: "A window has no Electron: its code reaches the shell through window.api." }
+const NODE_BUILT_INS = { regex: `^(node:|(${builtinModules.join("|")})$)`, message: "A window has no Node." }
+const SEPARATE =
+  "The shell (src/main, src/preload) and the interface (src/renderer) share code only through src/shared, which imports from neither."
+// A relative path that climbs into the other side's folder, and for the interface's folder its @/ alias as well.
+const SHELL_CODE = { regex: String.raw`(^|/)\.\./(src/)?(main|preload)(/|$)`, message: SEPARATE }
+const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(src/)?renderer(/|$)`, message: SEPARATE }
 
 export default tseslint.config(
   {
@@ -64,13 +76,19 @@ export default tseslint.config(
     languageOptions: { globals: globals.node }
   },
   {
-    // The interface runs in a sandboxed window: a browser's globals and none of Node's.
+    // The interface runs in a sandboxed window: a browser's globals, and no Node, Electron or shell code to import.
     files: INTERFACE,
-    languageOptions: { globals: globals.browser }
+    languageOptions: { globals: globals.browser },
+    rules: { "no-restricted-imports": ["error", { patterns: [ELECTRON, NODE_BUILT_INS, SHELL_CODE] }] }
   },
   {
-    // The main process and the interface both run this, so it gets only what Node and a browser share.
+    // The shell and the interface both run this, so it is held to the limits of both.
     files: SHARED,
-    languageOptions: { globals: globals["shared-node-browser"] }
+    languageOptions: { globals: globals["shared-node-browser"] },
+    rules: { "no-restricted-imports": ["error", { patterns: [ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE] }] }
+  },
+  {
+    files: SHELL,
+    rules: { "no-restricted-imports": ["error", { patterns: [INTERFACE_CODE] }] }
   }
 )

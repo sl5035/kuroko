@@ -112,6 +112,7 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 
 - **Windows hold no state.** Services in `src/main/services` take their collaborators in a `deps` object, so tests pass stand-ins.
 - **One typed contract for the bridge.** `src/shared/ipc.ts` lists every channel. The preload forwards only those. Every handler rejects senders that are not the app's own top-level frames (`src/main/bridge/guard.ts`).
+- **The shell and the interface share code only through `src/shared`.** Neither imports from the other, and `src/shared` imports from neither. A window runs the interface and `src/shared`, so they import no `electron` and no Node built-in. The lint enforces it (`eslint.config.js`).
 - **The overlay windows are non-activating panels** (`src/main/windows`).
 - **Only the window manager makes windows** (`src/main/windows/WindowManager.ts`): each is sandboxed, cannot leave the app's page and cannot open another window. A test fails when a window is made anywhere else.
 - **The page loads only the app's own files.** The content security policy in `src/renderer/index.html` allows the app's own script, stylesheet and fonts and no connections, and it is what a packaged window gets. The development server's page gets a looser one (`developmentPolicy.ts`), so anything new the interface loads must be allowed in `index.html`, or it works in development and fails in the packaged app.
