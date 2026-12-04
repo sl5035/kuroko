@@ -1,7 +1,13 @@
 import { builtinModules } from "node:module"
+import path from "node:path"
 import js from "@eslint/js"
 import globals from "globals"
 import tseslint from "typescript-eslint"
+
+const ROOT = import.meta.dirname
+const CORE_SRC = "packages/core/src"
+const PLATFORM = `${CORE_SRC}/platform/**`
+const PLATFORM_TESTS = "packages/core/test/platform/**"
 
 // The desktop app's parts: the shell is its main process and preload, the interface is what its windows draw.
 const SHELL = ["apps/desktop/src/main/**", "apps/desktop/src/preload/**"]
@@ -17,10 +23,12 @@ const SEPARATE =
 const SHELL_CODE = { regex: String.raw`(^|/)\.\./(src/)?(main|preload)(/|$)`, message: SEPARATE }
 const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(src/)?renderer(/|$)`, message: SEPARATE }
 
-const SYNTAX = [
+// Kept in one place: a block that sets no-restricted-syntax again replaces these instead of adding to them.
+const RESTRICTED_SYNTAX = [
   { selector: "ExportDefaultDeclaration", message: "Use named exports only." },
   { selector: "TSEnumDeclaration", message: "Use a string-literal union instead of an enum." }
 ]
+
 // An import() whose path is not written out cannot be checked against any pattern.
 const UNREADABLE_IMPORT = {
   selector: "ImportExpression[source.type!='Literal']",
@@ -37,7 +45,246 @@ function refuseImports(...patterns) {
   return {
     "no-restricted-imports": ["error", { patterns }],
     // A rule's options here replace the ones set for every file, so those are repeated.
-    "no-restricted-syntax": ["error", ...SYNTAX, UNREADABLE_IMPORT, ...expressions]
+    "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, UNREADABLE_IMPORT, ...expressions]
+  }
+}
+
+/**
+ * What each part of packages/core/src may import from the rest of it. A part is a folder, or a file directly in
+ * src named without its extension; a part with no row may import only itself.
+ */
+const CORE_LAYERS = {
+  platform: { only: [] },
+  connectors: { only: ["platform"] },
+  store: { only: ["platform"] },
+  models: { only: ["platform", "store"] },
+  index: { only: ["platform", "store", "models"] },
+  ledger: { only: ["platform", "store", "models"] },
+  ingest: { only: ["platform", "store", "models", "connectors", "index", "ledger"] },
+  answer: { only: ["platform", "store", "models", "index", "ledger"] },
+  live: { only: ["platform", "store", "models", "answer"] },
+  // What other processes import to reach a running core: it goes over the socket, so the core's internals stay out of it.
+  client: { only: ["platform"] },
+  // The wiring: no row above lists it, and it stays clear of the test doubles, which never ship.
+  server: { except: ["testing"] },
+  cli: { except: ["testing"] },
+  main: { except: ["testing"] },
+  entry: { except: ["testing"] },
+  // The test doubles stand in for seams, so they stay clear of whatever starts or serves a real core.
+  testing: { except: ["server", "cli", "main", "entry"] }
+}
+
+// The libraries the core may import besides Node's own modules. A model SDK added here must also be confined to the
+// one file that hands it the Http seam's fetch: this list cannot see what a library is given once it is imported.
+const CORE_LIBRARIES = ["@kuroko/protocol", "sqlite-vec", "ws", "zod"]
+
+// The built-in modules that leave time, randomness, the network and other processes alone, with their subpaths.
+// Every other one is platform/'s only: a list of the dangerous ones would miss the next one Node adds.
+const INERT_BUILTINS = ["crypto", "fs", "os", "path", "sqlite", "url", "util"]
+const BARE_BUILTINS = builtinModules.filter((name) => !name.startsWith("node:"))
+
+const USE_CLOCK = "Only platform/ may read the clock or set a timer: use the Clock seam."
+const USE_RANDOM = "Only platform/ may draw random numbers: use the Random seam."
+const USE_HTTP = "Only platform/ may reach the network: use the Http seam."
+const USE_WEBSOCKETS = "Only platform/ may open a socket: use the WebSockets seam."
+const USE_NAMES = "Reach it by its own name, not through the global object: the rules here read names."
+const USE_LOGGER = "Only the command line writes to its process's streams: everything else goes through the Logger seam."
+const USE_IMPORT = "Load modules with import and a plain string, so the import rules can judge what is loaded."
+const USE_WIRING =
+  "Only the wiring builds the real seams and takes a data folder: everything else is handed a clock, a random source and a network client."
+
+const TIMERS = ["setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate"]
+const CRYPTO_RANDOM = ["randomUUID", "getRandomValues", "randomBytes", "randomInt", "randomFill", "randomFillSync"]
+// What builds a real seam, a whole platform of them, or takes hold of a data folder and its socket.
+const REAL_SEAMS = ["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"]
+const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
+const WIRING = [...REAL_SEAMS, ...FOLDER_AND_SOCKET]
+// What loads a module from a string the import rules never see.
+const LOADERS = ["createRequire", "getBuiltinModule"]
+
+const GLOBAL_OBJECT = "/^(globalThis|global)$/"
+
+/** A pattern that matches any one of the names, whole. */
+function anyOf(names) {
+  return `/^(${names.join("|")})$/`
+}
+
+/** A selector for a member of the global object that has one of the names, written with a dot or with brackets. */
+function viaGlobalObject(names) {
+  return `MemberExpression[object.name=${GLOBAL_OBJECT}]:matches([property.name=${anyOf(names)}], [property.value=${anyOf(names)}])`
+}
+
+/**
+ * A selector for the names being imported or re-exported, from the modules whose specifier matches `source` or from
+ * anywhere. Taking them as properties is no-restricted-properties' business; this covers the forms that rule cannot see.
+ */
+function taken(names, source) {
+  const from = source === undefined ? "" : `[source.value=${source}]`
+  // A name in an import or export list is an identifier, or a string when it is written in quotes.
+  const named = (member) => `:matches([${member}.name=${anyOf(names)}], [${member}.value=${anyOf(names)}])`
+  return [
+    `ImportDeclaration${from} > ImportSpecifier${named("imported")}`,
+    `ExportNamedDeclaration[source]${from} > ExportSpecifier${named("local")}`
+  ].join(", ")
+}
+
+const SEAM_GLOBALS = {
+  checkGlobalObject: true,
+  // Node's own name for the global object, beside the three the rule knows.
+  globalObjects: ["global"],
+  globals: [
+    ...["performance", ...TIMERS].map((name) => ({ name, message: USE_CLOCK })),
+    ...["fetch", "XMLHttpRequest", "EventSource"].map((name) => ({ name, message: USE_HTTP })),
+    { name: "WebSocket", message: USE_WEBSOCKETS }
+  ]
+}
+
+const SEAM_PROPERTIES = [
+  { object: "Date", property: "now", message: USE_CLOCK },
+  { object: "process", property: "hrtime", message: USE_CLOCK },
+  { object: "process", property: "uptime", message: USE_CLOCK },
+  { object: "AbortSignal", property: "timeout", message: USE_CLOCK },
+  { object: "Math", property: "random", message: USE_RANDOM },
+  ...CRYPTO_RANDOM.map((property) => ({ property, message: USE_RANDOM }))
+]
+
+const SEAM_SYNTAX = [
+  { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: `'new Date()' reads the clock. ${USE_CLOCK}` },
+  { selector: "CallExpression[callee.name='Date']", message: `'Date()' reads the clock. ${USE_CLOCK}` },
+  // The rules above know these objects by name, so each has to be named where it is used.
+  { selector: viaGlobalObject(["Date", "Math", "crypto", "process", "AbortSignal"]), message: USE_NAMES },
+  {
+    selector: `VariableDeclarator[init.name=${GLOBAL_OBJECT}], AssignmentExpression[right.name=${GLOBAL_OBJECT}]`,
+    message: `The global object may not be copied or taken apart. ${USE_NAMES}`
+  },
+  {
+    selector: taken(CRYPTO_RANDOM, "/^(node:)?crypto$/"),
+    message: `The random functions of node:crypto may not be imported or passed on here. ${USE_RANDOM}`
+  },
+  {
+    selector: "ExportAllDeclaration[source.value=/^(node:)?crypto$/]:not([exported])",
+    message: `Re-exporting all of node:crypto passes its random functions on. ${USE_RANDOM}`
+  }
+]
+
+const STREAM_PROPERTIES = ["stdout", "stderr"].map((property) => ({ object: "process", property, message: USE_LOGGER }))
+const STREAM_SYNTAX = [{ selector: viaGlobalObject(["console"]), message: USE_LOGGER }]
+
+/**
+ * The three restriction rules for one kind of file, built whole: ESLint keeps a single setting per rule and file.
+ * `seams` adds time, randomness and the network; `streams` the process's output; `wiring` the names only the wiring uses.
+ */
+function restrict({ seams = false, streams = false, wiring = [] }) {
+  return {
+    "no-restricted-globals": seams ? ["error", SEAM_GLOBALS] : "off",
+    "no-restricted-properties": [
+      "error",
+      ...(seams ? SEAM_PROPERTIES : []),
+      ...(streams ? STREAM_PROPERTIES : []),
+      ...LOADERS.map((property) => ({ property, message: USE_IMPORT })),
+      ...wiring.map((property) => ({ property, message: USE_WIRING }))
+    ],
+    "no-restricted-syntax": [
+      "error",
+      ...RESTRICTED_SYNTAX,
+      ...(seams ? SEAM_SYNTAX : []),
+      ...(streams ? STREAM_SYNTAX : []),
+      { selector: taken(LOADERS), message: USE_IMPORT },
+      ...(wiring.length > 0 ? [{ selector: taken(wiring), message: USE_WIRING }] : [])
+    ]
+  }
+}
+
+// The modules only platform/ may import. The last pattern is every built-in that is not known to be inert.
+const SEAM_MODULES = [
+  { target: "^(node:)?(timers|timers/promises|perf_hooks)$", message: USE_CLOCK },
+  { target: "^(node:)?(http|https|http2)$", message: USE_HTTP },
+  { target: "^ws(/.*)?$", message: USE_WEBSOCKETS },
+  { target: "^(node:)?(net|tls|dgram)$", message: "Only platform/ may open a socket: use the Http or WebSockets seam." },
+  {
+    target: `^(?!(node:)?(${INERT_BUILTINS.join("|")})(/.*)?$)(node:.+|${BARE_BUILTINS.join("|")})$`,
+    message: `Only platform/ may import this Node module. Any other file may import ${INERT_BUILTINS.join(", ")}.`
+  }
+]
+// Where no list of libraries applies, the HTTP client that ships with Node has to be named.
+const UNLISTED_CLIENTS = [{ target: "^undici(/.*)?$", message: USE_HTTP }]
+
+// The module an import names when it is written as a string or as a template with nothing in it, else undefined.
+function specifierOf(source) {
+  if (source.type === "Literal" && typeof source.value === "string") return source.value
+  if (source.type === "TemplateLiteral" && source.expressions.length === 0) return source.quasis[0].value.cooked
+  return undefined
+}
+
+/**
+ * Visits the module named by every import, re-export and import() whose module can be read from the source text,
+ * calling `judge` with the node and the name.
+ */
+function onImports(judge) {
+  const visit = (node) => {
+    const specifier = specifierOf(node)
+    if (specifier !== undefined) judge(node, specifier)
+  }
+  // A string that is some node's `source` is the module of an import, a re-export, or an import() call or type.
+  return { "Literal.source": visit, "ImportExpression > TemplateLiteral.source": visit }
+}
+
+/** Where an import points: the path from the repository root for a relative specifier, or the specifier itself. */
+function importTarget(filename, specifier) {
+  if (!specifier.startsWith(".")) return specifier
+  return path.relative(ROOT, path.resolve(path.dirname(filename), specifier))
+}
+
+/** The part of the core a repository path is in, or undefined for a path outside packages/core/src. */
+function corePart(repoPath) {
+  if (repoPath !== CORE_SRC && !repoPath.startsWith(`${CORE_SRC}/`)) return undefined
+  return repoPath
+    .slice(CORE_SRC.length + 1)
+    .split("/")[0]
+    .replace(/\.[cm]?[jt]sx?$/, "")
+}
+
+/** Reports an import that points at a forbidden target; each option pairs a `target` pattern with a `message`. */
+function forbidImports(context) {
+  const forbidden = context.options.map(({ target, message }) => ({ pattern: new RegExp(target), message }))
+  return onImports((node, specifier) => {
+    const target = importTarget(context.filename, specifier)
+    const reason = forbidden.find(({ pattern }) => pattern.test(target))?.message
+    if (reason) context.report({ node, message: `'${specifier}' may not be imported here. ${reason}` })
+  })
+}
+
+/** Reports an import from a part of the core that the importing file's part may not use; its option is the table. */
+function enforceCoreLayers(context) {
+  const [layers] = context.options
+  const part = corePart(path.relative(ROOT, context.filename))
+  const row = Object.hasOwn(layers, part) ? layers[part] : { only: [] }
+  const allowance = row.except ? `anything but ${row.except.join(", ")}` : `only ${row.only.join(", ") || "itself"}`
+  return onImports((node, specifier) => {
+    const target = corePart(importTarget(context.filename, specifier))
+    if (target === undefined || target === part) return
+    if (row.except ? !row.except.includes(target) : row.only.includes(target)) return
+    context.report({ node, message: `'${specifier}' may not be imported here. In the core, ${part} may import ${allowance}.` })
+  })
+}
+
+/** Reports an import() whose module is worked out at run time, which no import rule can judge. */
+function requireStaticImports(context) {
+  return {
+    ImportExpression(node) {
+      if (specifierOf(node.source) === undefined)
+        context.report({ node: node.source, message: `import() must name its module. ${USE_IMPORT}` })
+    }
+  }
+}
+
+// One check under two names: a file can fall under both, and ESLint keeps one set of options per rule name.
+const KUROKO_PLUGIN = {
+  rules: {
+    "package-imports": { meta: { schema: { type: "array" } }, create: forbidImports },
+    "seam-imports": { meta: { schema: { type: "array" } }, create: forbidImports },
+    "core-layers": { meta: { schema: [{ type: "object" }] }, create: enforceCoreLayers },
+    "static-imports": { meta: { schema: [] }, create: requireStaticImports }
   }
 }
 
@@ -47,6 +294,7 @@ export default tseslint.config(
       "**/node_modules/**",
       "**/out/**",
       "**/release/**",
+      "**/test-results/**",
       // Generated by apps/desktop/scripts/i18n.mjs.
       "apps/desktop/src/shared/i18n/catalogs.ts"
     ]
@@ -68,14 +316,15 @@ export default tseslint.config(
           ],
           defaultProject: "tsconfig.base.json"
         },
-        tsconfigRootDir: import.meta.dirname
+        tsconfigRootDir: ROOT
       }
     },
+    plugins: { kuroko: KUROKO_PLUGIN },
     rules: {
       eqeqeq: "error",
       "no-var": "error",
       "prefer-const": "error",
-      "no-restricted-syntax": ["error", ...SYNTAX],
+      "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX],
       // By default the rule lets @ts-expect-error through when a description follows it.
       "@typescript-eslint/ban-ts-comment": ["error", { "ts-expect-error": true }],
       "@typescript-eslint/consistent-type-imports": ["error", { fixStyle: "inline-type-imports" }],
@@ -85,6 +334,102 @@ export default tseslint.config(
       "@typescript-eslint/no-non-null-assertion": "error",
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }]
     }
+  },
+  {
+    files: ["packages/**/*.{ts,tsx,mts,cts}"],
+    rules: {
+      // Code built from a string is code none of the rules below can read.
+      "no-eval": "error",
+      "no-new-func": "error"
+    }
+  },
+  {
+    files: ["packages/protocol/src/**"],
+    rules: {
+      "kuroko/package-imports": [
+        "error",
+        // Anything that is neither zod nor one of the package's own source files.
+        { target: "^(?!zod$|packages/protocol/src/)", message: "The protocol package may import only zod and its own source files." }
+      ]
+    }
+  },
+  {
+    files: [`${CORE_SRC}/**`],
+    rules: {
+      "kuroko/package-imports": [
+        "error",
+        { target: "^electron(/|$)", message: "The core runs without Electron." },
+        { target: "^apps/", message: "The core never imports from an app." },
+        { target: "^(@kuroko/evals|packages/evals)(/|$)", message: "The core never imports the evaluation code." },
+        // By its own name the core could reach its test doubles from code that ships.
+        { target: "^@kuroko/core(/|$)", message: "Code inside the core imports its own files by relative path." },
+        {
+          // Everything else must be on the list: the core's own source and manifest, a built-in module, or a listed library.
+          target: `^(?!${CORE_SRC}(/|$)|packages/core/package\\.json$|node:|(${[...BARE_BUILTINS, ...CORE_LIBRARIES].join("|")})$)`,
+          message: `The core may import only its own source files, Node's built-in modules and ${CORE_LIBRARIES.join(", ")}.`
+        }
+      ],
+      "kuroko/core-layers": ["error", CORE_LAYERS]
+    }
+  },
+  {
+    // The test harness starts a whole core, so it alone among the test doubles may import main.ts.
+    files: [`${CORE_SRC}/testing/core.ts`],
+    rules: {
+      "kuroko/core-layers": ["error", { ...CORE_LAYERS, testing: { except: CORE_LAYERS.testing.except.filter((part) => part !== "main") } }]
+    }
+  },
+  {
+    files: ["packages/evals/**"],
+    rules: {
+      "kuroko/package-imports": ["error", { target: "^apps/", message: "The evaluation code never imports from an app." }]
+    }
+  },
+  {
+    // Replays are deterministic only while nothing outside platform/ reaches time, randomness or the network.
+    files: ["packages/*/src/**"],
+    ignores: [PLATFORM],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING })
+  },
+  {
+    files: [PLATFORM],
+    rules: restrict({ streams: true })
+  },
+  {
+    // The one place that builds the real seams and takes a data folder.
+    files: [`${CORE_SRC}/main.ts`],
+    rules: restrict({ seams: true, streams: true })
+  },
+  {
+    // What other processes use to reach a core connects to its socket, and builds nothing else.
+    files: [`${CORE_SRC}/client/index.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "connectUnixSocket") })
+  },
+  {
+    // The command line's process entry hands the command the streams of its own process.
+    files: [`${CORE_SRC}/cli/main.ts`],
+    rules: restrict({ seams: true, wiring: WIRING })
+  },
+  {
+    // A test may listen on a socket of its own and hold a folder's lock, but it builds no real seam.
+    files: ["packages/*/test/**"],
+    ignores: [PLATFORM_TESTS],
+    rules: restrict({ seams: true, wiring: REAL_SEAMS })
+  },
+  {
+    files: ["packages/*/src/**"],
+    rules: { "no-console": "error", "kuroko/static-imports": "error" }
+  },
+  {
+    // The protocol's source is left out: its own list already refuses every module but zod.
+    files: [`${CORE_SRC}/**`],
+    ignores: [PLATFORM],
+    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES] }
+  },
+  {
+    files: ["packages/evals/src/**", "packages/*/test/**"],
+    ignores: [PLATFORM_TESTS],
+    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS] }
   },
   {
     // Tool configuration files must default-export their settings.
