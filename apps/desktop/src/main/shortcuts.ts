@@ -56,7 +56,7 @@ export class ShortcutManager {
     for (const action of Object.keys(this.actions) as ShortcutAction[]) {
       const accelerator = shortcuts[action]?.trim()
       if (!accelerator) continue
-      let ok = false
+      let ok: boolean
       try {
         const run = this.actions[action]
         // Bound to the copy chord: selected text in a Kuroko window is copied instead (the key goes to

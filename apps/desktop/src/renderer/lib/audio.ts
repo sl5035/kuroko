@@ -297,10 +297,10 @@ async function getMicrophoneStream(deviceId: string): Promise<MediaStream> {
   } catch (err) {
     const name = (err as Error).name
     if (name === "NotAllowedError")
-      throw new Error("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.")
+      throw new Error("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.", { cause: err })
     if (name === "NotFoundError" || name === "OverconstrainedError")
-      throw new Error("The selected microphone was not found. Pick another one in Settings.")
-    throw new Error(`Microphone error: ${(err as Error).message}`)
+      throw new Error("The selected microphone was not found. Pick another one in Settings.", { cause: err })
+    throw new Error(`Microphone error: ${(err as Error).message}`, { cause: err })
   }
 }
 

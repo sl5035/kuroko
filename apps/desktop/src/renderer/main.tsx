@@ -20,7 +20,10 @@ const kind = currentKind()
 document.body.dataset.window = kind
 const Root = WINDOWS[kind]
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+const mountPoint = document.getElementById("root")
+if (!mountPoint) throw new Error("index.html has no #root element to draw the interface in")
+
+ReactDOM.createRoot(mountPoint).render(
   <React.StrictMode>
     <Root />
   </React.StrictMode>

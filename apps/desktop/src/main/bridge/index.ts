@@ -36,7 +36,7 @@ function registerHandler<K extends InvokeChannel>(channel: K, fn: Handler<K>, wi
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (channel !== "session:audio") console.error(`[ipc] ${channel}: ${message}`)
-      throw new Error(message)
+      throw new Error(message, { cause: err })
     }
   })
 }

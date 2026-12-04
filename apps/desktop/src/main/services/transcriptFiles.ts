@@ -41,6 +41,7 @@ export function transcriptFileName(meeting: Pick<Meeting, "startTime" | "title">
   const pad = (n: number) => String(n).padStart(2, "0")
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`
   const title = meeting.title
+    // eslint-disable-next-line no-control-regex -- control characters are among those a file name cannot hold
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ")
     .replace(/\s+/g, " ")
     .trim()

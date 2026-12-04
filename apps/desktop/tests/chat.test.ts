@@ -109,7 +109,9 @@ describe("ChatService priorities", () => {
   it("a screen analysis is not blocked by an auto-answer check still deciding", async () => {
     const { ChatService, SKIP_TOKEN } = await import("../src/main/services/chat")
     const { DEFAULT_PROMPT } = await import("../src/shared/types")
-    let finishCheck: (() => void) | null = null
+    let finishCheck = (): void => {
+      throw new Error("the auto-answer check has not reached the model")
+    }
     const llm = {
       // The auto-answer check streams nothing for a while, then declines.
       chat: (_m: unknown, onChunk?: (d: string) => void) =>
@@ -131,7 +133,7 @@ describe("ChatService priorities", () => {
     const check = chat.autoAnswer({ text: "We moved the standup to Thursday.", speaker: null, channel: "them", timestamp: Date.now() })
     const shot = await chat.screenshot()
     expect(shot.text).toContain("code editor")
-    finishCheck!()
+    finishCheck()
     await check
     const kinds = chat.getHistory().map((m) => m.kind)
     expect(kinds).toEqual(["screenshot"])
