@@ -1,5 +1,14 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/renderer/lib/devices"
+import {
+  microphoneError,
+  microphoneFor,
+  recheckAfterPermission,
+  shouldReplaceMicrophone,
+  type AudioDevice
+} from "../src/renderer/lib/devices"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
 const builtIn: AudioDevice = { kind: "audioinput", deviceId: "mac", groupId: "g-mac", label: "MacBook Pro Microphone (Built-in)" }
@@ -75,5 +84,34 @@ describe("the first open, before mic permission shows labels", () => {
   it("leaves a default that wasn't Bluetooth alone", () => {
     const devices = [defaultOf(builtIn), builtIn, airPods]
     expect(recheckAfterPermission("", hidden(devices), devices, { readyState: "live", groupId: "g-mac" })).toBeNull()
+  })
+})
+
+describe("what the user is told when a mic cannot be opened", () => {
+  /** How Chromium refuses to open one: an error whose name says why. */
+  const refusal = (name: string): Error => Object.assign(new Error("refused by the stand-in"), { name })
+
+  // The app has no settings screen: a mic is picked in the source menu of the transcript tab.
+  it.each(["OverconstrainedError", "NotFoundError"])("a picked mic that is gone (%s): pick another in the source menu", (name) => {
+    const cause = refusal(name)
+    const told = microphoneError(cause)
+    expect(told.message).toBe("The selected microphone was not found. Pick another one in the source menu.")
+    expect(told.cause).toBe(cause)
+  })
+
+  it("a mic macOS will not let Kuroko use: where to allow it", () => {
+    expect(microphoneError(refusal("NotAllowedError")).message).toMatch(/^Microphone access was denied\. Allow Kuroko in System Settings/)
+  })
+
+  it("any other failure: what the system said", () => {
+    expect(microphoneError(refusal("AbortError")).message).toBe("Microphone error: refused by the stand-in")
+  })
+
+  // scripts/i18n.mjs lists every text passed to t(), so a message in that list is one a translation can replace.
+  it("always in text the interface lists for translation", () => {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+    for (const name of ["NotAllowedError", "NotFoundError"]) expect(listed).toContain(microphoneError(refusal(name)).message)
+    expect(listed).toContain("Microphone error: {message}")
   })
 })

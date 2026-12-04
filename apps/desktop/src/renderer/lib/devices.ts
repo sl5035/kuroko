@@ -1,3 +1,5 @@
+import { t } from "@shared/i18n"
+
 /** The parts of a MediaDeviceInfo the mic choice needs. */
 export interface AudioDevice {
   kind: string
@@ -52,4 +54,16 @@ export function recheckAfterPermission(
   if (chosen || !labelsHidden(before)) return null
   const wanted = microphoneFor(chosen, after)
   return shouldReplaceMicrophone(track, wanted) ? wanted : null
+}
+
+/** Why a mic could not be opened, in words for the user. Chromium says why in the name of the error it throws. */
+export function microphoneError(err: Error): Error {
+  if (err.name === "NotAllowedError") {
+    return new Error(t("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone."), { cause: err })
+  }
+  // The id asked for names no device: a microphone picked earlier is unplugged.
+  if (err.name === "NotFoundError" || err.name === "OverconstrainedError") {
+    return new Error(t("The selected microphone was not found. Pick another one in the source menu."), { cause: err })
+  }
+  return new Error(t("Microphone error: {message}", { message: err.message }), { cause: err })
 }

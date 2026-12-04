@@ -1,7 +1,7 @@
 import type { AudioSource } from "@shared/types"
 import { t } from "@shared/i18n"
 import { log } from "./api"
-import { labelsHidden, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone } from "./devices"
+import { labelsHidden, microphoneError, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone } from "./devices"
 import { SourceNotices } from "./notices"
 import { MicWatchdog } from "./silence"
 import { SwapGate } from "./swap-gate"
@@ -72,7 +72,7 @@ export async function startAudioCapture(
     }
   }
   const kinds = (["microphone", "system"] as const).filter((kind) => opened[kind])
-  if (kinds.length === 0) throw new Error("No audio source could be opened")
+  if (kinds.length === 0) throw new Error(t("No audio source could be opened"))
   log("info", "audio", "capture started", {
     requested: source,
     opened: kinds,
@@ -278,7 +278,7 @@ export async function listAudioInputs(): Promise<AudioInputDevice[]> {
     .filter((d) => d.kind === "audioinput" && d.deviceId !== "default")
     .map((d, i) => ({
       id: d.deviceId,
-      label: d.label || `Microphone ${i + 1}`,
+      label: d.label || t("Microphone {n}", { n: i + 1 }),
       isMonitor: /blackhole|loopback/i.test(d.label)
     }))
 }
@@ -295,12 +295,7 @@ async function getMicrophoneStream(deviceId: string): Promise<MediaStream> {
       }
     })
   } catch (err) {
-    const name = (err as Error).name
-    if (name === "NotAllowedError")
-      throw new Error("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.", { cause: err })
-    if (name === "NotFoundError" || name === "OverconstrainedError")
-      throw new Error("The selected microphone was not found. Pick another one in Settings.", { cause: err })
-    throw new Error(`Microphone error: ${(err as Error).message}`, { cause: err })
+    throw microphoneError(err as Error)
   }
 }
 
@@ -326,6 +321,8 @@ async function getSystemStream(): Promise<MediaStream> {
     log("warn", "audio", "legacy desktop audio failed", (err as Error).message)
   }
   throw new Error(
-    "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
+    t(
+      "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
+    )
   )
 }

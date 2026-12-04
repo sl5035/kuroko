@@ -15,9 +15,8 @@ interface Deps {
 }
 
 /**
- * Global shortcuts, read from settings and re-registered whenever they change.
- * Conflicts (another app already owns the key) are recorded on the settings
- * store so the Settings page can show them.
+ * Global shortcuts, read from settings and re-registered whenever they change. A key that another app already
+ * owns is recorded on the settings store, so that the panel can say so.
  */
 export class ShortcutManager {
   private readonly actions: Record<ShortcutAction, () => void>

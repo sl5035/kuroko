@@ -1,7 +1,7 @@
 import type { ContextMenuParams, MenuItemConstructorOptions } from "electron"
 import { t } from "../shared/i18n"
 
-/** Ctrl+C / Cmd+C, however the user wrote it in Settings. */
+/** Ctrl+C / Cmd+C, however the shortcut's setting spells it. */
 export function isCopyChord(accelerator: string): boolean {
   return /^(CommandOrControl|CmdOrCtrl|Control|Ctrl|Command|Cmd)\+C$/i.test(accelerator.replace(/\s+/g, ""))
 }
