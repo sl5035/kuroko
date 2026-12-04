@@ -17,6 +17,30 @@ const SEPARATE =
 const SHELL_CODE = { regex: String.raw`(^|/)\.\./(src/)?(main|preload)(/|$)`, message: SEPARATE }
 const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(src/)?renderer(/|$)`, message: SEPARATE }
 
+const SYNTAX = [
+  { selector: "ExportDefaultDeclaration", message: "Use named exports only." },
+  { selector: "TSEnumDeclaration", message: "Use a string-literal union instead of an enum." }
+]
+// An import() whose path is not written out cannot be checked against any pattern.
+const UNREADABLE_IMPORT = {
+  selector: "ImportExpression[source.type!='Literal']",
+  message: "Write the path of an import() out as a string, so that the lint can check it."
+}
+
+// no-restricted-imports reads import and export statements only, so the same patterns are also given to
+// no-restricted-syntax for import() expressions. A slash inside a selector's regular expression takes a backslash.
+function refuseImports(...patterns) {
+  const expressions = patterns.map(({ regex, message }) => ({
+    selector: `ImportExpression[source.value=/${regex.replaceAll("/", String.raw`\/`)}/]`,
+    message
+  }))
+  return {
+    "no-restricted-imports": ["error", { patterns }],
+    // A rule's options here replace the ones set for every file, so those are repeated.
+    "no-restricted-syntax": ["error", ...SYNTAX, UNREADABLE_IMPORT, ...expressions]
+  }
+}
+
 export default tseslint.config(
   {
     ignores: [
@@ -51,12 +75,9 @@ export default tseslint.config(
       eqeqeq: "error",
       "no-var": "error",
       "prefer-const": "error",
-      "no-restricted-syntax": [
-        "error",
-        { selector: "ExportDefaultDeclaration", message: "Use named exports only." },
-        { selector: "TSEnumDeclaration", message: "Use a string-literal union instead of an enum." }
-      ],
-      "@typescript-eslint/ban-ts-comment": "error",
+      "no-restricted-syntax": ["error", ...SYNTAX],
+      // By default the rule lets @ts-expect-error through when a description follows it.
+      "@typescript-eslint/ban-ts-comment": ["error", { "ts-expect-error": true }],
       "@typescript-eslint/consistent-type-imports": ["error", { fixStyle: "inline-type-imports" }],
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-floating-promises": "error",
@@ -79,16 +100,16 @@ export default tseslint.config(
     // The interface runs in a sandboxed window: a browser's globals, and no Node, Electron or shell code to import.
     files: INTERFACE,
     languageOptions: { globals: globals.browser },
-    rules: { "no-restricted-imports": ["error", { patterns: [ELECTRON, NODE_BUILT_INS, SHELL_CODE] }] }
+    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE)
   },
   {
     // The shell and the interface both run this, so it is held to the limits of both.
     files: SHARED,
     languageOptions: { globals: globals["shared-node-browser"] },
-    rules: { "no-restricted-imports": ["error", { patterns: [ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE] }] }
+    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE)
   },
   {
     files: SHELL,
-    rules: { "no-restricted-imports": ["error", { patterns: [INTERFACE_CODE] }] }
+    rules: refuseImports(INTERFACE_CODE)
   }
 )
