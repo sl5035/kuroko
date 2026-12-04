@@ -31,7 +31,7 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs the lint, the format check, the typecheck and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`.
+`pnpm check` runs the lint, the format check, the typecheck and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`. `pnpm e2e` builds it and starts it under Playwright on a temporary data folder.
 
 `pnpm build:local` builds the app, signs it and installs it as `/Applications/Kuroko.app`. It needs an Apple Development certificate in your keychain, which Xcode makes under Settings > Accounts > Manage Certificates, and it refuses to run while Kuroko is running.
 
