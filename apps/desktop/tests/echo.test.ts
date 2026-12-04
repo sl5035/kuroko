@@ -36,7 +36,7 @@ describe("echo filter", () => {
   })
 
   it("waits for their words that arrive just after your line ends", () => {
-    // The worker sends the "you" channel first, so the other side's last words can come a moment later.
+    // The two sides are transcribed apart, so the other side's last words can come a moment after yours.
     const verdicts = run([
       [1_000, "them", "Yeah"],
       [1_100, "you", "yeah exactly", true],

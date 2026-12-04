@@ -1,6 +1,5 @@
 import { EventEmitter } from "node:events"
 import {
-  getLanguage,
   segmentLabel,
   type Meeting,
   type SessionState,
@@ -19,8 +18,8 @@ interface Deps {
   settings: SettingsStore
   meetings: MeetingStore
   reports: ReportGenerator
-  /** Opens a transcription engine for the audio language, given as its on-device locale ("en-US"). */
-  createSocket: (language: string) => TranscriptionSocket
+  /** Opens a transcription engine. Left out while none is set up: starting a session then fails saying so. */
+  createSocket?: () => TranscriptionSocket
   /** A finished session was saved (main writes it as a text file); errors are the caller's to handle. */
   onFinished?: (meeting: Meeting) => void
 }
@@ -36,7 +35,7 @@ export interface TranscriptionSocket extends EventEmitter {
 const MAX_RECONNECTS = 5
 /** An utterance is also closed when the speaker keeps talking this long without a pause. */
 const UTTERANCE_MAX_MS = 20000
-/** How long Stop waits for the lines the engine was still hearing; the local worker is killed after 1.5 s. */
+/** How long Stop waits for the lines the engine was still hearing. */
 const STOP_FLUSH_MS = 2500
 
 /**
@@ -223,16 +222,12 @@ export class RecordingSession extends EventEmitter {
   /** Opens a new engine. Resolves false when Stop or a newer engine replaced it while it was starting. */
   private async openSocket(): Promise<boolean> {
     if (this.socket) discard(this.socket)
-    const language = getLanguage(this.deps.settings.get().audioLanguage)
-    const socket = this.deps.createSocket(language.asr)
+    if (!this.deps.createSocket) throw new Error(t("Speech-to-text is not set up yet, so listening can't start."))
+    const socket = this.deps.createSocket()
     this.socket = socket
 
     socket.on("transcript", (event: TranscriptEvent) => this.onTranscript(event))
-    socket.on("error", (err: Error) => console.warn("[asr]", err.message))
-    socket.on("progress", (percent: number) => {
-      this.notice = t("Downloading the speech model, {percent}%. This happens once.", { percent })
-      this.emitState()
-    })
+    socket.on("error", (err: Error) => console.warn("[session] engine error:", err.message))
     socket.on("close", (_code: number, _reason: string, byUs: boolean) => {
       if (byUs || this.status === "idle") return
       this.emitState()

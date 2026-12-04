@@ -6,11 +6,9 @@ import { Logger, type LogLevel } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
 import { Llm } from "./services/llm"
-import { LocalAsrSocket } from "./services/localAsr"
 import { MeetingStore } from "./services/meetings"
 import { ReportGenerator } from "./services/reports"
 import { RecordingSession } from "./services/session"
-import { AsrModel } from "./services/asrModel"
 import { SettingsStore } from "./services/settings"
 import { saveTranscriptFile } from "./services/transcriptFiles"
 import { setLocale } from "../shared/i18n"
@@ -51,7 +49,6 @@ function bootstrap(): void {
   const llm = new Llm(settings, box)
   const meetings = new MeetingStore(path.join(userData, "meetings.json"))
   const reports = new ReportGenerator({ llm, meetings, settings })
-  const asrModel = new AsrModel(process.env.MEETINGLY_MODEL_DIR || path.join(userData, "models"))
   // Each finished session is also a .txt in Documents/Meetingly.
   const transcriptDir = path.join(app.getPath("documents"), "Meetingly")
   let lastTranscript: string | null = null
@@ -67,7 +64,6 @@ function bootstrap(): void {
     settings,
     meetings,
     reports,
-    createSocket: (language) => new LocalAsrSocket({ language, model: asrModel }),
     onFinished: (meeting) => {
       lastTranscript = saveTranscriptFile(transcriptDir, meeting, logger) ?? lastTranscript
     }
@@ -119,20 +115,6 @@ function bootstrap(): void {
       ownKey: () => openOwnKeyForm(windows)
     })
     shortcuts.register()
-    // Fetch the on-device speech model in the background so the first Listen does not wait for it.
-    if (!asrModel.isReady()) {
-      let last = -10
-      asrModel.on("progress", (p: number) => {
-        if (p >= last + 10) {
-          last = p
-          logger.info("asr", `model download ${p}%`)
-        }
-      })
-      void asrModel.ensure().then(
-        () => logger.info("asr", "model ready"),
-        (err) => logger.warn("asr", "model download failed", err)
-      )
-    }
 
     // MEETINGLY_AUTOSTART=listen opens the live transcript and starts recording once the windows are up
     // (manual testing; the user stops it from the toolbar).

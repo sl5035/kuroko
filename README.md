@@ -4,7 +4,7 @@ Kuroko is an open-source meeting copilot for software teams that runs on your ow
 
 No bot joins the call: Kuroko sits beside it on your screen. The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-**Status: early.** The desktop app transcribes a call and answers from the transcript alone. The core that reads a team's sources and answers with citations is being built in this repository. Nothing here connects to a real workspace yet.
+**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet, because it has no speech-to-text engine. The core that reads a team's sources and answers with citations is being built in this repository. Nothing here connects to a real workspace yet.
 
 ## How it works
 

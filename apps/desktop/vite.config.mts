@@ -21,8 +21,7 @@ export default defineConfig({
     react(),
     electron({
       main: {
-        // The speech worker is its own entry: it runs in an Electron utility process.
-        entry: { main: "electron/main.ts", "asr-worker": "electron/asr-worker.ts" },
+        entry: "electron/main.ts",
         vite: { build: { outDir: "dist-electron", rolldownOptions: { external } } }
       },
       preload: {

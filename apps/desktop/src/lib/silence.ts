@@ -1,4 +1,4 @@
-/** Below this RMS a mic is sending digital silence; the speech worker uses the same line. A live mic stays above it. */
+/** Below this RMS a mic is sending digital silence. A live mic stays above it. */
 export const SILENCE_RMS = 1e-4
 /** How long a mic may send only digital silence before it counts as dead. */
 export const DEAD_MIC_MS = 2000

@@ -13,8 +13,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "dist": "vite build && electron-builder",
-    "dist:win": "vite build && electron-builder --win",
-    "fetch:asr": "node scripts/fetch-asr-native.mjs"
+    "dist:win": "vite build && electron-builder --win"
   },
   "build": {
     "appId": "com.dawnxr.copilot",
@@ -40,13 +39,7 @@
         "nsis",
         "portable"
       ],
-      "icon": "build/icon.ico",
-      "extraResources": [
-        {
-          "from": "vendor/transcribe/win-${arch}",
-          "to": "transcribe"
-        }
-      ]
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -75,13 +68,7 @@
         "NSAudioCaptureUsageDescription": "Meetingly can transcribe the other side of the call from system audio.",
         "NSScreenCaptureUsageDescription": "Meetingly can analyze what is on your screen when you ask it to.",
         "LSUIElement": true
-      },
-      "extraResources": [
-        {
-          "from": "vendor/transcribe/mac-${arch}",
-          "to": "transcribe"
-        }
-      ]
+      }
     },
     "linux": {
       "target": [
@@ -90,23 +77,13 @@
       ],
       "icon": "build/icon-1024.png",
       "artifactName": "Meetingly-${version}-${arch}.${ext}",
-      "category": "Office",
-      "extraResources": [
-        {
-          "from": "vendor/transcribe/linux-${arch}",
-          "to": "transcribe"
-        }
-      ]
-    },
-    "asarUnpack": [
-      "node_modules/koffi/**"
-    ]
+      "category": "Office"
+    }
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "koffi": "^2.16.3",
     "lucide-react": "^1.57.0",
     "openai": "^7.34.0",
     "react": "^19.3.1",

@@ -11,42 +11,40 @@ export type LanguageCode = "en" | "ar" | "bg" | "zh" | "hr" | "cs" | "da" | "nl"
 export interface Language {
   code: LanguageCode
   name: string
-  /** Nemotron 3.5 locale (on-device transcription). All 32 production locales are covered by these 28 languages. */
-  asr: string
   /** Instruction appended to LLM prompts. */
   instruction: string
 }
 
 /** English first, then alphabetical. */
 export const LANGUAGES: Language[] = [
-  { code: "en", name: "English", asr: "en-US", instruction: "Respond in English." },
-  { code: "ar", name: "Arabic (العربية)", asr: "ar-AR", instruction: "Respond in Arabic (العربية)." },
-  { code: "bg", name: "Bulgarian (Български)", asr: "bg-BG", instruction: "Respond in Bulgarian (Български)." },
-  { code: "zh", name: "Chinese (中文)", asr: "zh-CN", instruction: "Respond in Chinese (中文)." },
-  { code: "hr", name: "Croatian (Hrvatski)", asr: "hr-HR", instruction: "Respond in Croatian (Hrvatski)." },
-  { code: "cs", name: "Czech (Čeština)", asr: "cs-CZ", instruction: "Respond in Czech (Čeština)." },
-  { code: "da", name: "Danish (Dansk)", asr: "da-DK", instruction: "Respond in Danish (Dansk)." },
-  { code: "nl", name: "Dutch (Nederlands)", asr: "nl-NL", instruction: "Respond in Dutch (Nederlands)." },
-  { code: "et", name: "Estonian (Eesti)", asr: "et-EE", instruction: "Respond in Estonian (Eesti)." },
-  { code: "fi", name: "Finnish (Suomi)", asr: "fi-FI", instruction: "Respond in Finnish (Suomi)." },
-  { code: "fr", name: "French (Français)", asr: "fr-FR", instruction: "Respond in French (Français)." },
-  { code: "de", name: "German (Deutsch)", asr: "de-DE", instruction: "Respond in German (Deutsch)." },
-  { code: "hi", name: "Hindi (हिन्दी)", asr: "hi-IN", instruction: "Respond in Hindi (हिन्दी)." },
-  { code: "hu", name: "Hungarian (Magyar)", asr: "hu-HU", instruction: "Respond in Hungarian (Magyar)." },
-  { code: "it", name: "Italian (Italiano)", asr: "it-IT", instruction: "Respond in Italian (Italiano)." },
-  { code: "ja", name: "Japanese (日本語)", asr: "ja-JP", instruction: "Respond in Japanese (日本語)." },
-  { code: "ko", name: "Korean (한국어)", asr: "ko-KR", instruction: "Respond in Korean (한국어)." },
-  { code: "no", name: "Norwegian (Norsk)", asr: "nb-NO", instruction: "Respond in Norwegian Bokmål (Norsk)." },
-  { code: "pl", name: "Polish (Polski)", asr: "pl-PL", instruction: "Respond in Polish (Polski)." },
-  { code: "pt", name: "Portuguese (Português)", asr: "pt-BR", instruction: "Respond in Portuguese (Português)." },
-  { code: "ro", name: "Romanian (Română)", asr: "ro-RO", instruction: "Respond in Romanian (Română)." },
-  { code: "ru", name: "Russian (Русский)", asr: "ru-RU", instruction: "Respond in Russian (Русский язык)." },
-  { code: "sk", name: "Slovak (Slovenčina)", asr: "sk-SK", instruction: "Respond in Slovak (Slovenčina)." },
-  { code: "es", name: "Spanish (Español)", asr: "es-US", instruction: "Respond in Spanish (Español)." },
-  { code: "sv", name: "Swedish (Svenska)", asr: "sv-SE", instruction: "Respond in Swedish (Svenska)." },
-  { code: "tr", name: "Turkish (Türkçe)", asr: "tr-TR", instruction: "Respond in Turkish (Türkçe)." },
-  { code: "uk", name: "Ukrainian (Українська)", asr: "uk-UA", instruction: "Respond in Ukrainian (Українська)." },
-  { code: "vi", name: "Vietnamese (Tiếng Việt)", asr: "vi-VN", instruction: "Respond in Vietnamese (Tiếng Việt)." }
+  { code: "en", name: "English", instruction: "Respond in English." },
+  { code: "ar", name: "Arabic (العربية)", instruction: "Respond in Arabic (العربية)." },
+  { code: "bg", name: "Bulgarian (Български)", instruction: "Respond in Bulgarian (Български)." },
+  { code: "zh", name: "Chinese (中文)", instruction: "Respond in Chinese (中文)." },
+  { code: "hr", name: "Croatian (Hrvatski)", instruction: "Respond in Croatian (Hrvatski)." },
+  { code: "cs", name: "Czech (Čeština)", instruction: "Respond in Czech (Čeština)." },
+  { code: "da", name: "Danish (Dansk)", instruction: "Respond in Danish (Dansk)." },
+  { code: "nl", name: "Dutch (Nederlands)", instruction: "Respond in Dutch (Nederlands)." },
+  { code: "et", name: "Estonian (Eesti)", instruction: "Respond in Estonian (Eesti)." },
+  { code: "fi", name: "Finnish (Suomi)", instruction: "Respond in Finnish (Suomi)." },
+  { code: "fr", name: "French (Français)", instruction: "Respond in French (Français)." },
+  { code: "de", name: "German (Deutsch)", instruction: "Respond in German (Deutsch)." },
+  { code: "hi", name: "Hindi (हिन्दी)", instruction: "Respond in Hindi (हिन्दी)." },
+  { code: "hu", name: "Hungarian (Magyar)", instruction: "Respond in Hungarian (Magyar)." },
+  { code: "it", name: "Italian (Italiano)", instruction: "Respond in Italian (Italiano)." },
+  { code: "ja", name: "Japanese (日本語)", instruction: "Respond in Japanese (日本語)." },
+  { code: "ko", name: "Korean (한국어)", instruction: "Respond in Korean (한국어)." },
+  { code: "no", name: "Norwegian (Norsk)", instruction: "Respond in Norwegian Bokmål (Norsk)." },
+  { code: "pl", name: "Polish (Polski)", instruction: "Respond in Polish (Polski)." },
+  { code: "pt", name: "Portuguese (Português)", instruction: "Respond in Portuguese (Português)." },
+  { code: "ro", name: "Romanian (Română)", instruction: "Respond in Romanian (Română)." },
+  { code: "ru", name: "Russian (Русский)", instruction: "Respond in Russian (Русский язык)." },
+  { code: "sk", name: "Slovak (Slovenčina)", instruction: "Respond in Slovak (Slovenčina)." },
+  { code: "es", name: "Spanish (Español)", instruction: "Respond in Spanish (Español)." },
+  { code: "sv", name: "Swedish (Svenska)", instruction: "Respond in Swedish (Svenska)." },
+  { code: "tr", name: "Turkish (Türkçe)", instruction: "Respond in Turkish (Türkçe)." },
+  { code: "uk", name: "Ukrainian (Українська)", instruction: "Respond in Ukrainian (Українська)." },
+  { code: "vi", name: "Vietnamese (Tiếng Việt)", instruction: "Respond in Vietnamese (Tiếng Việt)." }
 ]
 
 export function getLanguage(code: string): Language {
@@ -312,7 +310,7 @@ export interface SessionState {
 
 /**
  * Who said it, from the audio channel: "you" is the microphone, "them" is system audio
- * (the other side of the call). Known when the two are transcribed separately (on-device).
+ * (the other side of the call). Known when the two are transcribed separately.
  */
 export type Channel = "you" | "them"
 
@@ -333,7 +331,7 @@ export interface TranscriptEvent {
   confidence: number
   speaker: number | null
   channel?: Channel | null
-  /** On-device engine, finals only: when the text last changed (Date.now()), i.e. the last word was recognized. */
+  /** Finals only, when the engine reports it: when the text last changed (Date.now()), i.e. the last word was recognized. */
   heardAt?: number
   /** Finals from the session: when the line ended, so a line shown late still goes in where it was said. */
   at?: number
@@ -345,7 +343,7 @@ export interface Utterance {
   speaker: number | null
   channel?: Channel | null
   timestamp: number
-  /** When its last word was recognized (on-device engine only); for the latency log. */
+  /** When its last word was recognized, if the engine reported it; for the latency log. */
   heardAt?: number
 }
 

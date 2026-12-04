@@ -11,4 +11,3 @@ release/
 .idea/
 .vscode/
 *.local
-apps/desktop/vendor/transcribe/

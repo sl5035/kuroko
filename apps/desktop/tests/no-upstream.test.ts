@@ -6,8 +6,8 @@ import { Llm } from "../electron/services/llm"
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 const APP_ROOT = path.resolve(path.dirname(THIS_FILE), "..")
-/** Installed packages, build output and the downloaded speech library are not the app's source. */
-const NOT_SOURCE = new Set(["node_modules", "dist", "dist-electron", "release", "vendor"])
+/** Installed packages and build output are not the app's source. */
+const NOT_SOURCE = new Set(["node_modules", "dist", "dist-electron", "release"])
 
 /** How upstream's app reached upstream's servers. None of it may come back. */
 const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
@@ -21,8 +21,6 @@ const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
 /** Every host the app's own code names, and why. A new destination fails the test until it is added here. */
 const PINNED_HOSTS: Record<string, string> = {
   "api.openai.com": "an own-key preset",
-  "github.com": "the developer script that downloads the speech library",
-  "huggingface.co": "the speech model download",
   localhost: "the Ollama own-key preset, and the development server in the page's content security policy",
   "openrouter.ai": "an own-key preset",
   "www.apple.com": "the property-list DTD named in the entitlements file; nothing fetches it"

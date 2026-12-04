@@ -41,8 +41,8 @@ export class EchoFilter {
   private held: Held[] = []
 
   /**
-   * Records the event. A finished "you" line is held for ECHO_WINDOW_MS, since the worker sends the "you"
-   * channel first. Returns whether "you" words in progress already look like an echo, to keep them off screen.
+   * Records the event. A finished "you" line is held for ECHO_WINDOW_MS, since the "them" speech it echoes
+   * can arrive after it. Returns whether "you" words in progress already look like an echo, to keep them off screen.
    */
   feed(event: TranscriptEvent, now = Date.now()): boolean {
     if (event.channel === "them") {

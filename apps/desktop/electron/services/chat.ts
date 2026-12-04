@@ -32,7 +32,7 @@ const SCREENSHOT_PROMPT =
 /** Wall-clock milestones (Date.now()) of one reply, for the latency log. */
 export interface AnswerTiming {
   outcome: "answer" | "skip" | "error"
-  /** Hands-free, on-device engine: the transcript last changed, i.e. the last word was recognized. */
+  /** Hands-free, when the engine reports it: the transcript last changed, i.e. the last word was recognized. */
   heardAt?: number
   /** Hands-free: the utterance was closed and handed to chat. */
   closedAt?: number

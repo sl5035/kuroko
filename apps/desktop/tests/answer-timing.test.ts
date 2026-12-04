@@ -4,22 +4,6 @@ import { ChatService, describeTiming, SKIP_TOKEN, type AnswerTiming } from "../e
 import { RecordingSession } from "../electron/services/session"
 import { DEFAULT_PROMPT, type TranscriptEvent, type Utterance } from "../shared/types"
 
-// The on-device engine runs in an Electron utility process; these stand-ins record what it forks.
-const fork = vi.hoisted(() => ({ children: [] as EventEmitter[] }))
-vi.mock("electron", async () => {
-  const { EventEmitter } = await import("node:events")
-  return {
-    app: { isPackaged: false, getAppPath: () => "/app" },
-    utilityProcess: {
-      fork: () => {
-        const child = Object.assign(new EventEmitter(), { postMessage: () => {}, kill: () => {} })
-        fork.children.push(child)
-        return child
-      }
-    }
-  }
-})
-
 afterEach(() => vi.useRealTimers())
 
 /** A model that streams each delta at the given wall-clock time, then finishes at `doneAt`. */
@@ -89,21 +73,6 @@ describe("answer timing", () => {
 })
 
 describe("when the last word was heard", () => {
-  it("the on-device engine passes it on with each finished utterance", async () => {
-    const { LocalAsrSocket } = await import("../electron/services/localAsr")
-    const model = { ensure: async () => "/models/asr.gguf", on: () => {}, off: () => {} }
-    const socket = new LocalAsrSocket({ language: "en-US", model: model as never })
-    const events: TranscriptEvent[] = []
-    socket.on("transcript", (event: TranscriptEvent) => events.push(event))
-    const connected = socket.connect()
-    await vi.waitFor(() => expect(fork.children).toHaveLength(1))
-    const child = fork.children[0]
-    child.emit("message", { type: "ready" })
-    await connected
-    child.emit("message", { type: "final", channel: 1, text: "What is Kafka?", speechFinal: true, heardAt: 1_234 })
-    expect(events).toEqual([expect.objectContaining({ text: "What is Kafka?", channel: "them", speechFinal: true, heardAt: 1_234 })])
-  })
-
   it("the session keeps it on the utterance it hands to chat", async () => {
     const socket = Object.assign(new EventEmitter(), { isOpen: true, connect: async () => {}, sendAudio: () => {}, close: () => {} })
     const session = new RecordingSession({

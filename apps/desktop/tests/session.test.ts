@@ -1,29 +1,10 @@
 import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RecordingSession, titleFromTranscript } from "../electron/services/session"
-import { LocalAsrSocket } from "../electron/services/localAsr"
 import type { Meeting, SessionState, TranscriptEvent, Utterance } from "../shared/types"
-
-// The on-device engine runs in an Electron utility process; these stand-ins record what it forks.
-const fork = vi.hoisted(() => ({ children: [] as Array<EventEmitter & { postMessage: ReturnType<typeof vi.fn> }> }))
-vi.mock("electron", async () => {
-  const { EventEmitter } = await import("node:events")
-  const { vi } = await import("vitest")
-  return {
-    app: { isPackaged: false, getAppPath: () => "/app" },
-    utilityProcess: {
-      fork: () => {
-        const child = Object.assign(new EventEmitter(), { postMessage: vi.fn(), kill: vi.fn() })
-        fork.children.push(child)
-        return child
-      }
-    }
-  }
-})
 
 afterEach(() => {
   vi.useRealTimers()
-  fork.children.length = 0
 })
 
 /** An engine whose start the test finishes (or fails) when it chooses. */
@@ -60,7 +41,8 @@ function makeSession(...sockets: EventEmitter[]) {
     settings: { get: () => ({ audioLanguage: "en", audioSource: "both", audioDeviceId: "" }) } as never,
     meetings: { save: (m: Meeting) => saved.push(m) } as never,
     reports: { generate: async () => {} } as never,
-    createSocket: () => sockets.shift() as never
+    // No engine handed in means none is set up.
+    createSocket: sockets.length > 0 ? () => sockets.shift() as never : undefined
   })
   session.on("state", (s: SessionState) => states.push(s))
   return { session, saved, states }
@@ -70,23 +52,37 @@ const final = (text: string): TranscriptEvent => ({ text, isFinal: true, speechF
 const partial = (text: string): TranscriptEvent => ({ ...final(text), isFinal: false, speechFinal: false })
 const mine = (text: string, isFinal = true): TranscriptEvent => ({ ...final(text), isFinal, speechFinal: isFinal, channel: "you" })
 
+describe("starting with no speech-to-text engine set up", () => {
+  it("fails with one message for the user and leaves the session idle", async () => {
+    vi.useFakeTimers()
+    const message = "Speech-to-text is not set up yet, so listening can't start."
+    const { session, saved, states } = makeSession()
+
+    await expect(session.start()).rejects.toThrow(message)
+    expect(session.state()).toEqual({ status: "idle", startedAt: null, notice: message, connected: false, audioSource: "both", audioDeviceId: "" })
+    expect(states.map((s) => s.status)).toEqual(["connecting", "idle"])
+    // Nothing is left running: no retry is pending, quitting does not wait, and Stop has nothing to save.
+    expect(vi.getTimerCount()).toBe(0)
+    expect(session.hasUnsavedSession()).toBe(false)
+    await expect(session.finish()).resolves.toBeNull()
+    expect(saved).toEqual([])
+  })
+})
+
 describe("Stop", () => {
   it("keeps the line the speech engine flushes on its way out", async () => {
-    const model = { on: () => {}, off: () => {}, ensure: async () => "/model.bin" }
-    const engine = new LocalAsrSocket({ language: "en-US", model: model as never })
+    const engine = new FakeSocket()
     const { session, saved } = makeSession(engine)
     const started = session.start()
-    await vi.waitFor(() => expect(fork.children).toHaveLength(1))
-    const worker = fork.children[0]
-    worker.emit("message", { type: "ready" })
+    engine.ready()
     await started
-    worker.emit("message", { type: "final", channel: 1, text: "We ship on Friday.", speechFinal: true })
+    engine.emit("transcript", final("We ship on Friday."))
 
     const finishing = session.finish()
-    expect(worker.postMessage).toHaveBeenCalledWith({ type: "stop" })
-    // What the worker does on "stop": flush the line it was still hearing, then exit.
-    worker.emit("message", { type: "final", channel: 1, text: "Any questions?", speechFinal: true })
-    worker.emit("exit", 0)
+    expect(engine.isOpen).toBe(false)
+    // What an engine does when it is closed: flush the line it was still hearing, then say it closed.
+    engine.emit("transcript", final("Any questions?"))
+    engine.emit("close", 1000, "", true)
 
     const meeting = await finishing
     expect(meeting?.transcript.map((s) => s.text)).toEqual(["We ship on Friday.", "Any questions?"])
@@ -368,7 +364,7 @@ describe("stopping while the speech engine starts", () => {
     await started
     session.pause()
     first.isOpen = false
-    first.emit("close", 1006, "speech worker exited", false)
+    first.emit("close", 1006, "engine exited", false)
 
     session.resume()
     expect(session.state().status).toBe("connecting")
@@ -384,8 +380,8 @@ describe("stopping while the speech engine starts", () => {
     const { session } = makeSession(engine)
     const started = session.start()
     await session.finish()
-    expect(() => engine.emit("error", new Error("could not load the model"))).not.toThrow()
-    engine.fail(new Error("could not load the model"))
+    expect(() => engine.emit("error", new Error("could not start"))).not.toThrow()
+    engine.fail(new Error("could not start"))
     await expect(started).resolves.toMatchObject({ status: "idle" })
   })
 })

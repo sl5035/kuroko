@@ -37,7 +37,7 @@ type SourceKind = "microphone" | "system"
 
 /**
  * Capture audio and deliver 16 kHz stereo PCM16 chunks, interleaved: left = microphone
- * (you), right = system audio (them). Keeping the two apart lets on-device transcription
+ * (you), right = system audio (them). Keeping the two apart lets transcription
  * label who said what.
  *
  * "microphone": the default or chosen input device (also how BlackHole on macOS
