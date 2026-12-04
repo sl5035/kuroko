@@ -53,6 +53,15 @@ describe("the electron-builder configuration", () => {
   })
 })
 
+describe("the resources folder", () => {
+  // electron-builder leaves this folder out of the app, so a file its configuration does not name goes nowhere.
+  it("holds only files the configuration names", () => {
+    const named = read(APP_ROOT, "electron-builder.yml")
+    const unused = fs.readdirSync(path.join(APP_ROOT, "resources")).filter((file) => !named.includes(`resources/${file}`))
+    expect(unused).toEqual([])
+  })
+})
+
 describe("the entitlements", () => {
   it("are the two the app needs under the hardened runtime, and no more", () => {
     const plist = read(APP_ROOT, ENTITLEMENTS).replace(/<!--[\s\S]*?-->/g, "")
