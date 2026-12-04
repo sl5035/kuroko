@@ -12,7 +12,7 @@ const dirs: string[] = []
 function store(): SettingsStore {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-ownkey-"))
   dirs.push(dir)
-  return new SettingsStore(path.join(dir, "settings.json"), { version: "1.2.0" })
+  return new SettingsStore(path.join(dir, "settings.json"))
 }
 afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
@@ -164,7 +164,7 @@ describe("Llm with an own key", () => {
     settings.update({ ownKey: { baseUrl: base, model: "alpha", key: box.encrypt("sk-test") } })
     const llm = new Llm(settings, box)
     const res = await llm.chat([{ role: "user", content: "hi" }])
-    expect(res).toEqual({ text: "OK", tokens: 4 })
+    expect(res).toEqual({ text: "OK" })
     expect(seen[0].auth).toBe("Bearer sk-test")
     expect(seen[0].body.model).toBe("alpha")
     // The client library labels its requests with x-stainless-* headers. The app adds no label of its own.
@@ -178,7 +178,9 @@ describe("Llm with an own key", () => {
     const chunks: string[] = []
     const res = await llm.chat([{ role: "user", content: "hi" }], (d) => chunks.push(d))
     expect(chunks.join("")).toBe("Hello")
-    expect(res.tokens).toBe(5)
+    expect(res).toEqual({ text: "Hello" })
+    // Nothing reads how many tokens a reply took, so the provider is not asked to count them.
+    expect(seen[0].body).not.toHaveProperty("stream_options")
     expect(seen[0].body.reasoning_effort).toBe("low")
     expect(seen[0].auth).toBe("Bearer none")
     reply = { status: 429, text: "" }

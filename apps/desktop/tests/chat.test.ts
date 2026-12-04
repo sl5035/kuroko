@@ -84,7 +84,7 @@ describe("the instructions every request starts with", () => {
     const sent: LlmMessage[][] = []
     vi.spyOn(llm, "chat").mockImplementation(async (messages) => {
       sent.push(messages)
-      return { text: "Kafka is a distributed log.", tokens: 0 }
+      return { text: "Kafka is a distributed log." }
     })
     const chat = new ChatService({ settings, llm, session: { transcriptText: () => "" } as never, capture: async () => ({}) as never })
 
@@ -125,7 +125,7 @@ describe("gateDecision", () => {
 })
 
 describe("formatTranscript", () => {
-  const seg = (text: string, speaker: number | null) => ({ text, timestamp: 0, confidence: 1, speaker })
+  const seg = (text: string, speaker: number | null) => ({ text, timestamp: 0, speaker })
   it("joins plain segments with spaces when there is no diarization", () => {
     expect(formatTranscript([seg("hello", null), seg("world", null)])).toBe("hello world")
   })
@@ -150,21 +150,19 @@ describe("ChatService priorities", () => {
             resolve({ text: SKIP_TOKEN })
           }
         }),
-      vision: async () => ({ text: "A code editor with a failing test.", tokens: 10 })
+      vision: async () => ({ text: "A code editor with a failing test." })
     }
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: llm as never,
       session: { transcriptText: () => "", getLastUtterance: () => null } as never,
-      capture: async () => ({ base64: "x", width: 10, height: 10 }) as never
+      capture: async () => ({ base64: "x" })
     })
     const check = chat.autoAnswer({ text: "We moved the standup to Thursday.", speaker: null, channel: "them", timestamp: Date.now() })
-    const shot = await chat.screenshot()
-    expect(shot.text).toContain("code editor")
+    await chat.screenshot()
     finishCheck()
     await check
-    const kinds = chat.getHistory().map((m) => m.kind)
-    expect(kinds).toEqual(["screenshot"])
+    expect(chat.getHistory().map((m) => [m.kind, m.text])).toEqual([["screenshot", "A code editor with a failing test."]])
   })
 
   it("never auto-answers the user's own microphone", async () => {

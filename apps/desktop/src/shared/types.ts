@@ -122,10 +122,9 @@ export const DEFAULT_SETTINGS: Settings = {
   ownKey: null
 }
 
-/** Settings as seen by the renderer, plus resolved facts about the environment. */
+/** Settings as a window sees them: whether a key is saved in place of the key. */
 export interface SettingsView extends Omit<Settings, "ownKey"> {
   ownKey: OwnKeyView | null
-  version: string
   /** Shortcuts that could not be registered because another app owns them. */
   shortcutConflicts: ShortcutAction[]
 }
@@ -152,7 +151,6 @@ export type Channel = "you" | "them"
 export interface TranscriptSegment {
   text: string
   timestamp: number
-  confidence: number
   /** Diarized speaker index (0-based) when known. */
   speaker: number | null
   channel?: Channel | null
@@ -163,7 +161,6 @@ export interface TranscriptEvent {
   isFinal: boolean
   /** The engine detected the end of an utterance (a pause). */
   speechFinal: boolean
-  confidence: number
   speaker: number | null
   channel?: Channel | null
   /** Finals only, when the engine reports it: when the text last changed (Date.now()), i.e. the last word was recognized. */
@@ -222,12 +219,6 @@ export interface WindowsState {
 
 /** One step of dragging the toolbar (and the panel with it): offsets are from where the pointer went down. */
 export type DragStep = { phase: "start" } | { phase: "move"; dx: number; dy: number } | { phase: "end" }
-
-export interface ScreenshotResult {
-  text: string
-  tokens: number
-  dimensions: string
-}
 
 export function speakerLabel(speaker: number | null): string {
   return speaker === null ? "" : `Speaker ${speaker + 1}`

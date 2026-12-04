@@ -1,4 +1,4 @@
-import { app, ipcMain, shell, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../shared/ipc"
 import type { ChatService } from "../services/chat"
 import type { OwnKeyService } from "../services/ownKey"
@@ -75,10 +75,7 @@ export function registerIpc(deps: IpcDeps): void {
 
   // Windows
   handle("windows:state", () => windows.state())
-  handle("windows:show", (_e, kind) => windows.show(kind))
   handle("windows:hide", (_e, kind) => windows.hide(kind))
-  handle("windows:toggle", (_e, kind) => windows.toggle(kind))
-  handle("windows:toggle-all", () => windows.toggleAll())
   handle("panel:show", (_e, tab) => windows.showPanel(tab))
   handle("panel:toggle", (_e, tab) => windows.togglePanel(tab))
   handle("panel:set-tab", (_e, tab) => windows.setPanelTab(tab))
@@ -96,10 +93,6 @@ export function registerIpc(deps: IpcDeps): void {
   })
   handle("windows:center-toolbar", () => windows.centerMain())
   handle("transcripts:reveal", () => transcripts.reveal())
-  handle("app:quit", () => app.quit())
-  handle("app:open-logs", () => {
-    shell.showItemInFolder(logger.file)
-  })
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.
     logger[entry.level]?.(`ui:${entry.scope}`, entry.message, entry.data)
@@ -110,7 +103,8 @@ export function registerIpc(deps: IpcDeps): void {
   handle("session:start", () => session.start())
   handle("session:pause", () => session.pause())
   handle("session:resume", () => session.resume())
-  handle("session:finish", () => session.finish())
+  // The toolbar asks only whether there was a transcript to save, so that is all Stop answers with.
+  handle("session:finish", async () => (await session.finish()) !== null)
   handle("session:cancel", () => session.cancel())
   handle("session:audio", (_e, pcm16) => session.sendAudio(pcm16))
   handle("session:transcript", () => session.transcriptText())
@@ -126,7 +120,7 @@ export function registerIpc(deps: IpcDeps): void {
     return heard ? chat.answer(heard) : false
   })
   handle("chat:clear", () => chat.clear())
-  handle("chat:screenshot", (_e, prompt) => chat.screenshot(prompt))
+  handle("chat:screenshot", () => chat.screenshot())
 
   // Your own API key
   handle("ownkey:models", (_e, input) => ownKey.models(input))

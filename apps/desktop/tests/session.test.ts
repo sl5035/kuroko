@@ -47,7 +47,7 @@ function makeSession(...sockets: EventEmitter[]) {
   return { session, saved, states }
 }
 
-const final = (text: string): TranscriptEvent => ({ text, isFinal: true, speechFinal: true, confidence: 1, speaker: null, channel: "them" })
+const final = (text: string): TranscriptEvent => ({ text, isFinal: true, speechFinal: true, speaker: null, channel: "them" })
 const partial = (text: string): TranscriptEvent => ({ ...final(text), isFinal: false, speechFinal: false })
 const mine = (text: string, isFinal = true): TranscriptEvent => ({ ...final(text), isFinal, speechFinal: isFinal, channel: "you" })
 

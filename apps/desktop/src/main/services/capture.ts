@@ -2,10 +2,8 @@ import { desktopCapturer, screen } from "electron"
 import { t } from "../../shared/i18n"
 
 export interface Capture {
+  /** A JPEG. */
   base64: string
-  width: number
-  height: number
-  bytes: number
 }
 
 const MAX_WIDTH = 1280
@@ -42,5 +40,5 @@ export async function captureScreen(): Promise<Capture> {
     quality -= 10
     jpeg = resized.toJPEG(quality)
   }
-  return { base64: jpeg.toString("base64"), width, height, bytes: jpeg.length }
+  return { base64: jpeg.toString("base64") }
 }

@@ -16,9 +16,9 @@ const meeting = (over: Partial<Meeting> = {}): Meeting => ({
   startTime: start,
   duration: 125_000,
   transcript: [
-    { text: "What did we ship?", timestamp: start, confidence: 1, speaker: null, channel: "them" },
-    { text: "The new onboarding.", timestamp: start + 5000, confidence: 1, speaker: null, channel: "you" },
-    { text: "And the docs.", timestamp: start + 7000, confidence: 1, speaker: null, channel: "you" }
+    { text: "What did we ship?", timestamp: start, speaker: null, channel: "them" },
+    { text: "The new onboarding.", timestamp: start + 5000, speaker: null, channel: "you" },
+    { text: "And the docs.", timestamp: start + 7000, speaker: null, channel: "you" }
   ],
   fullTranscriptText: "",
   ...over

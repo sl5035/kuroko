@@ -95,7 +95,6 @@ describe("when the last word was heard", () => {
       text: "What is Kafka?",
       isFinal: true,
       speechFinal: true,
-      confidence: 1,
       speaker: null,
       channel: "them",
       heardAt: 1_234

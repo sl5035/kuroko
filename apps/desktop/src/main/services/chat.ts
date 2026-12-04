@@ -1,13 +1,5 @@
 import { EventEmitter } from "node:events"
-import {
-  ANSWER_FORMAT,
-  ANSWER_INSTRUCTIONS,
-  ANSWER_LANGUAGE,
-  ANSWER_LENGTH,
-  type ChatMessage,
-  type ScreenshotResult,
-  type Utterance
-} from "../../shared/types"
+import { ANSWER_FORMAT, ANSWER_INSTRUCTIONS, ANSWER_LANGUAGE, ANSWER_LENGTH, type ChatMessage, type Utterance } from "../../shared/types"
 import type { Capture } from "./capture"
 import type { Llm, LlmMessage } from "./llm"
 import type { RecordingSession } from "./session"
@@ -123,7 +115,8 @@ export class ChatService extends EventEmitter {
     return true
   }
 
-  async screenshot(prompt?: string): Promise<ScreenshotResult> {
+  /** Captures the screen and asks the model about it; the reply, or the error, is pushed to the conversation. */
+  async screenshot(): Promise<void> {
     if (this.busy) throw new Error(t("Wait for the current answer to finish."))
     this.supersedeProbe()
     this.setBusy(true)
@@ -131,9 +124,8 @@ export class ChatService extends EventEmitter {
     try {
       const shot = await this.deps.capture()
       restore?.()
-      const { text, tokens } = await this.deps.llm.vision(shot.base64, prompt?.trim() || SCREENSHOT_PROMPT, SYSTEM_PROMPT)
+      const { text } = await this.deps.llm.vision(shot.base64, SCREENSHOT_PROMPT, SYSTEM_PROMPT)
       this.push({ role: "assistant", kind: "screenshot", text: text || t("(no description)") })
-      return { text, tokens, dimensions: `${shot.width}x${shot.height}` }
     } catch (err) {
       restore?.()
       this.push({ role: "assistant", kind: "error", text: errorText(err) })

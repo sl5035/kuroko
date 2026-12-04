@@ -65,7 +65,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
-  const settings = new SettingsStore(paths.settings, { version: app.getVersion() })
+  const settings = new SettingsStore(paths.settings)
   const box = keychainBox(safeStorage)
   const llm = new Llm(settings, box)
   // Each finished session is a .txt under transcripts/ in the data folder.

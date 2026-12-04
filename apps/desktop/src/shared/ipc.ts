@@ -4,8 +4,6 @@
 import type {
   ChatChunk,
   ChatMessage,
-  Meeting,
-  ScreenshotResult,
   SessionState,
   OwnKeyInput,
   SettingsView,
@@ -24,10 +22,7 @@ export interface InvokeMap {
   "settings:update": (patch: Partial<WindowSettings>) => SettingsView
 
   "windows:state": () => WindowsState
-  "windows:show": (kind: WindowKind) => void
   "windows:hide": (kind: WindowKind) => void
-  "windows:toggle": (kind: WindowKind) => boolean
-  "windows:toggle-all": () => void
   /** Show the panel on a tab; toggle hides it when it is already showing that tab. */
   "panel:show": (tab: PanelTab) => void
   "panel:toggle": (tab: PanelTab) => void
@@ -41,9 +36,6 @@ export interface InvokeMap {
   "windows:center-toolbar": () => void
   /** Show the last saved transcript (.txt) in the file manager, or the transcripts folder when there is none. */
   "transcripts:reveal": () => void
-  "app:quit": () => void
-  /** Reveal the log file in the OS file manager. */
-  "app:open-logs": () => void
   /** Write a renderer diagnostic into the app log. */
   "app:log": (entry: { level: "debug" | "info" | "warn" | "error"; scope: string; message: string; data?: unknown }) => void
 
@@ -51,21 +43,20 @@ export interface InvokeMap {
   "session:start": () => SessionState
   "session:pause": () => SessionState
   "session:resume": () => SessionState
-  /** Stops transcription, saves the meeting, returns it (null when nothing was said). */
-  "session:finish": () => Meeting | null
+  /** Stops transcription and saves the transcript. False when nothing was said, so there is nothing to save. */
+  "session:finish": () => boolean
   "session:cancel": () => SessionState
   "session:audio": (pcm16: ArrayBuffer) => void
   "session:transcript": () => string
-  /** The most recent finished utterance, if any. */
 
   "chat:history": () => ChatMessage[]
   /** Streams the reply through chat:chunk / chat:message events. */
   "chat:send": (text: string) => void
-  /** Answer the last thing heard in the meeting right now, whatever the hands-free setting. */
   /** Answer the words the user picked in the transcript (a long row is quoted from its end); false while a reply runs. */
   "chat:answer": (heard: string) => boolean
   "chat:clear": () => void
-  "chat:screenshot": (prompt?: string) => ScreenshotResult
+  /** Captures the screen and asks the model about it. The reply arrives as a chat:message event. */
+  "chat:screenshot": () => void
 
   /** The models an OpenAI-compatible endpoint offers (empty key: the saved one, or none). */
   "ownkey:models": (input: OwnKeyInput) => string[]
@@ -107,10 +98,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "settings:get",
   "settings:update",
   "windows:state",
-  "windows:show",
   "windows:hide",
-  "windows:toggle",
-  "windows:toggle-all",
   "panel:show",
   "panel:toggle",
   "panel:set-tab",
@@ -118,8 +106,6 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "windows:fit",
   "windows:center-toolbar",
   "transcripts:reveal",
-  "app:quit",
-  "app:open-logs",
   "app:log",
   "session:state",
   "session:start",

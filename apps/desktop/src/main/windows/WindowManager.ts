@@ -155,15 +155,6 @@ export class WindowManager extends EventEmitter {
     this.emitState()
   }
 
-  toggle(kind: WindowKind): boolean {
-    if (!this.restoreSet && this.isVisible(kind)) {
-      this.hide(kind)
-      return false
-    }
-    this.show(kind)
-    return true
-  }
-
   /** Hide everything, or bring back what was visible before. */
   toggleAll(): void {
     if (this.isVisible("main")) this.hideAll()

@@ -6,7 +6,6 @@ const event = (channel: Channel, text: string, isFinal: boolean): TranscriptEven
   text,
   isFinal,
   speechFinal: isFinal,
-  confidence: 1,
   speaker: null,
   channel
 })

@@ -17,6 +17,8 @@ vi.mock("electron", () => ({
 
 import { registerIpc } from "../src/main/bridge"
 import { SettingsStore } from "../src/main/services/settings"
+import { INVOKE_CHANNELS, SEND_CHANNELS } from "../src/shared/ipc"
+import type { Meeting } from "../src/shared/types"
 
 const dirs: string[] = []
 afterEach(() => {
@@ -37,15 +39,58 @@ function bridge() {
     kindOf: (contents: unknown) => (contents === panel ? "chat" : null),
     broadcast: () => {}
   })
-  const session = Object.assign(new EventEmitter(), { state: () => ({}) })
-  registerIpc({ settings, windows, session, chat: new EventEmitter() } as never)
+  const session = Object.assign(new EventEmitter(), { state: () => ({}), finish: vi.fn(async (): Promise<Meeting | null> => null) })
+  const chat = Object.assign(new EventEmitter(), { screenshot: vi.fn(async () => {}) })
+  registerIpc({ settings, windows, session, chat } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
     return handler({ sender: panel, senderFrame: frame }, ...args)
   }
-  return { settings, invoke }
+  return { settings, session, chat, invoke }
 }
+
+describe("what the bridge answers", () => {
+  it("is every channel the contract lists, and no other", () => {
+    bridge()
+    expect([...fake.handlers.keys()].sort()).toEqual([...INVOKE_CHANNELS].sort())
+    expect([...fake.listeners.keys()].sort()).toEqual([...SEND_CHANNELS].sort())
+  })
+})
+
+describe("what a window is told", () => {
+  // The key itself stays in the shell: a window learns whether one is saved.
+  it("of the settings: each one, whether a key is saved, and the shortcuts that could not be bound", async () => {
+    const { settings, invoke } = bridge()
+    settings.update({ ownKey: { baseUrl: "https://models.invalid/v1", model: "any", key: "enc:sealed" } })
+    const view = await invoke("settings:get")
+    expect(view).toEqual({
+      ...settings.get(),
+      ownKey: { baseUrl: "https://models.invalid/v1", model: "any", hasKey: true },
+      shortcutConflicts: []
+    })
+  })
+
+  it("of Stop: whether there was a transcript to save, never the transcript", async () => {
+    const { session, invoke } = bridge()
+    expect(await invoke("session:finish")).toBe(false)
+    const transcript = [{ text: "We ship on Friday.", timestamp: 1, speaker: null, channel: "them" as const }]
+    session.finish.mockResolvedValue({
+      title: "We ship on Friday",
+      startTime: 0,
+      duration: 1,
+      transcript,
+      fullTranscriptText: "Them: We ship on Friday."
+    })
+    expect(await invoke("session:finish")).toBe(true)
+  })
+
+  it("of a screen analysis: nothing, and nothing a window sends becomes part of what the model is asked", async () => {
+    const { chat, invoke } = bridge()
+    expect(await invoke("chat:screenshot", "Planted prompt.")).toBeUndefined()
+    expect(chat.screenshot).toHaveBeenCalledExactlyOnceWith()
+  })
+})
 
 describe("settings:update from a window", () => {
   it("changes the settings the window has a control for", async () => {

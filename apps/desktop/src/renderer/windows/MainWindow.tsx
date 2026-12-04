@@ -46,8 +46,8 @@ export function MainWindow() {
   const finish = () =>
     void run(async () => {
       // Every finished session becomes a .txt in the data folder; the file manager opens on it.
-      const meeting = await api.invoke("session:finish")
-      if (meeting) await api.invoke("transcripts:reveal")
+      const saved = await api.invoke("session:finish")
+      if (saved) await api.invoke("transcripts:reveal")
     })
   const showing = (tab: "answers" | "transcript") => windows.chat && windows.panelTab === tab
 

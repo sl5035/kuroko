@@ -364,7 +364,7 @@ function discard(socket: TranscriptionSocket): void {
 }
 
 function segmentOf(event: TranscriptEvent, at = Date.now()): TranscriptSegment {
-  return { text: event.text, timestamp: at, confidence: event.confidence, speaker: event.speaker, channel: event.channel ?? null }
+  return { text: event.text, timestamp: at, speaker: event.speaker, channel: event.channel ?? null }
 }
 
 /** Lines of yours are added after the echo check, so each goes in by when it was said. */

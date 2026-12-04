@@ -18,10 +18,7 @@ export class SettingsStore extends EventEmitter {
   private data: Settings
   private shortcutConflicts: ShortcutAction[] = []
 
-  constructor(
-    private readonly file: string,
-    private readonly meta: { version: string } = { version: "0.0.0" }
-  ) {
+  constructor(private readonly file: string) {
     super()
     this.data = this.load()
   }
@@ -57,7 +54,6 @@ export class SettingsStore extends EventEmitter {
       ownKey: settings.ownKey
         ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) }
         : null,
-      version: this.meta.version,
       shortcutConflicts: [...this.shortcutConflicts]
     }
   }

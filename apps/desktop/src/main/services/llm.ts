@@ -11,7 +11,6 @@ export interface LlmMessage {
 
 export interface LlmResult {
   text: string
-  tokens: number
 }
 
 /** Cut-offs the SDK lacks: its own 90 s timeout stops counting once response headers arrive. */
@@ -93,14 +92,10 @@ ${key}`
       if (!onChunk) {
         stall.arm(this.limits.requestMs)
         const res = await route.client.chat.completions.create(params, { signal: stall.signal })
-        return { text: res.choices[0]?.message?.content ?? "", tokens: res.usage?.total_tokens ?? 0 }
+        return { text: res.choices[0]?.message?.content ?? "" }
       }
-      const stream = await route.client.chat.completions.create(
-        { ...params, stream: true, stream_options: { include_usage: true } },
-        { signal: stall.signal }
-      )
+      const stream = await route.client.chat.completions.create({ ...params, stream: true }, { signal: stall.signal })
       let text = ""
-      let tokens = 0
       stall.arm(this.limits.streamIdleMs)
       for await (const chunk of stream) {
         stall.arm(this.limits.streamIdleMs)
@@ -109,11 +104,10 @@ ${key}`
           text += delta
           onChunk(delta)
         }
-        if (chunk.usage?.total_tokens) tokens = chunk.usage.total_tokens
       }
       // The SDK ends an aborted stream quietly, as if the reply were complete.
       if (stall.fired) throw new LlmStalledError()
-      return { text, tokens }
+      return { text }
     } catch (err) {
       if (stall.fired) throw err instanceof LlmStalledError ? err : new LlmStalledError()
       throw describeOwnKeyError(err, route.own)
@@ -145,7 +139,7 @@ ${key}`
         },
         { signal: stall.signal }
       )
-      return { text: res.choices[0]?.message?.content ?? "", tokens: res.usage?.total_tokens ?? 0 }
+      return { text: res.choices[0]?.message?.content ?? "" }
     } catch (err) {
       if (stall.fired) throw new LlmStalledError()
       throw describeOwnKeyError(err, route.own)
