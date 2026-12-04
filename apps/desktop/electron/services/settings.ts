@@ -1,6 +1,5 @@
 import fs from "node:fs"
 import path from "node:path"
-import { randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
 import {
   DEFAULT_PROMPT,
@@ -32,42 +31,28 @@ export class SettingsStore extends EventEmitter {
   ) {
     super()
     this.data = this.load()
-    if (!this.data.deviceId) {
-      this.data.deviceId = randomUUID().replace(/-/g, "")
-      this.persist()
-    }
   }
 
   get(): Settings {
     return { ...this.data, prompts: this.data.prompts.map((p) => ({ ...p })) }
   }
 
-  /** `origin` tells listeners where a change came from so sync never echoes its own writes. */
-  update(patch: Partial<Settings>, origin: "local" | "cloud" = "local"): Settings {
+  update(patch: Partial<Settings>): Settings {
     const next = normalize({ ...this.data, ...patch })
     this.data = next
     this.persist()
-    this.emit("change", this.get(), origin)
+    this.emit("change", this.get())
     return this.get()
   }
 
-  onChange(listener: (settings: Settings, origin: "local" | "cloud") => void): () => void {
+  onChange(listener: (settings: Settings) => void): () => void {
     this.on("change", listener)
     return () => this.off("change", listener)
-  }
-
-  deviceId(): string {
-    return this.data.deviceId
   }
 
   /** The interface language: the system language when Meetingly speaks it, else English. */
   uiLocale(): LanguageCode {
     return resolveLocale("auto", this.meta.locale ?? "en")
-  }
-
-  /** This build's version (sent to the relay, which treats builds before accounts as guests). */
-  appVersion(): string {
-    return this.meta.version
   }
 
   activePrompt(): Prompt {
@@ -84,9 +69,7 @@ export class SettingsStore extends EventEmitter {
     const settings = this.get()
     return {
       ...settings,
-      // The device token never leaves the main process.
-      cloud: settings.cloud ? { ...settings.cloud, token: "" } : null,
-      // Nor does the API key.
+      // The API key never leaves the main process.
       ownKey: settings.ownKey ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) } : null,
       version: this.meta.version,
       platform: this.meta.platform,
@@ -99,15 +82,14 @@ export class SettingsStore extends EventEmitter {
     try {
       if (fs.existsSync(this.file)) {
         if (process.platform !== "win32") {
-          // Upgrade permissions even when a valid existing device id means no write is needed.
+          // Tighten permissions on load: nothing is written until a setting changes.
           try { fs.chmodSync(this.file, 0o600); fs.chmodSync(path.dirname(this.file), 0o700) }
           catch { console.warn("[settings] could not tighten existing settings permissions") }
         }
         const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings> & { __v?: number }
         // v2: "microphone" used to be the silent default; nobody chose it. Move to mic + system.
         if ((raw.__v ?? 1) < 2 && raw.audioSource === "microphone") raw.audioSource = "both"
-        // v3 (1.2.5): auto-answer became a Pro feature, off until turned on. It used to be on by default, so turn it
-        // off once; on a paying account the next sync brings back what the account has.
+        // v3 (1.2.5): auto-answer is off until turned on. It used to be on by default, so turn it off once.
         if ((raw.__v ?? 1) < 3) raw.autoAnswer = "off"
         // v4: no global keys by default. Unbind shortcuts still on an earlier default once; keys picked later stay.
         if ((raw.__v ?? 1) < 4) raw.shortcuts = withoutEarlierDefaults(raw.shortcuts)
@@ -162,20 +144,21 @@ export function normalize(s: Settings): Settings {
     const v = s.shortcuts?.[key]
     if (typeof v === "string") shortcuts[key] = v.trim()
   }
+  // Named key by key: whatever else an earlier build saved (its account, its device id) is dropped.
   return {
-    ...s,
-    deviceId: typeof s.deviceId === "string" && /^[a-zA-Z0-9_-]{8,64}$/.test(s.deviceId) ? s.deviceId : "",
+    audioSource: s.audioSource,
+    audioDeviceId: s.audioDeviceId,
+    autoAnswer: s.autoAnswer,
+    answerLength: s.answerLength,
     prompts: prompts.length > 0 ? prompts : [DEFAULT_PROMPT],
     activePromptId,
     shortcuts,
-    cloud: s.cloud && typeof s.cloud.token === "string" && s.cloud.token ? s.cloud : null,
     ownKey:
       s.ownKey && typeof s.ownKey.baseUrl === "string" && /^https?:\/\//i.test(s.ownKey.baseUrl) && typeof s.ownKey.model === "string" && s.ownKey.model
         ? { baseUrl: s.ownKey.baseUrl, model: s.ownKey.model, key: typeof s.ownKey.key === "string" ? s.ownKey.key : "" }
         : null,
     outputLanguage: LANGUAGES.some((l) => l.code === s.outputLanguage) ? s.outputLanguage : "en",
     audioLanguage: LANGUAGES.some((l) => l.code === s.audioLanguage) ? s.audioLanguage : "en",
-    transcriptionEngine: s.transcriptionEngine === "cloud" ? "cloud" : "local",
     suggestions: s.suggestions !== false,
     autoLaunch: s.autoLaunch === true,
     stealth: s.stealth !== false

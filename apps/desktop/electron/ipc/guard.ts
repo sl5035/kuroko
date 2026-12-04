@@ -6,11 +6,11 @@ export function trustedFrame(owned: boolean, senderFrame: unknown, mainFrame: un
 }
 
 const EDITABLE = new Set([
-  "outputLanguage", "audioLanguage", "audioSource", "transcriptionEngine", "audioDeviceId",
+  "outputLanguage", "audioLanguage", "audioSource", "audioDeviceId",
   "autoAnswer", "answerLength", "suggestions", "stealth", "autoLaunch", "prompts", "activePromptId", "shortcuts"
 ])
 
-/** Account identity and credentials can only change through their dedicated main-process flows. */
+/** Credentials can only change through their dedicated main-process flow. */
 export function rendererSettingsPatch(input: unknown): Partial<Settings> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid settings update")
   const entries = Object.entries(input).filter(([key]) => EDITABLE.has(key))

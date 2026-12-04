@@ -1,8 +1,6 @@
 import { app, ipcMain, shell, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../shared/ipc"
 import type { ChatService } from "../services/chat"
-import type { CloudSync } from "../services/cloud"
-import type { PlanService } from "../services/plan"
 import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
 import type { MeetingStore } from "../services/meetings"
@@ -23,8 +21,6 @@ export interface IpcDeps {
   meetings: MeetingStore
   reports: ReportGenerator
   logger: Logger
-  cloud: CloudSync
-  plan: PlanService
   ownKey: OwnKeyService
   transcripts: { reveal: () => void }
 }
@@ -73,7 +69,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, suggestions, meetings, logger, cloud, plan, ownKey, transcripts } = deps
+  const { settings, windows, session, chat, suggestions, meetings, logger, ownKey, transcripts } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -149,19 +145,6 @@ export function registerIpc(deps: IpcDeps): void {
     if (suggestions.use(id)) windows.showPanel("answers")
   })
 
-  // Account / sync
-  handle("cloud:state", () => cloud.state())
-  handle("cloud:link-start", () => cloud.linkStart())
-  handle("cloud:link-cancel", () => cloud.linkCancel())
-  handle("cloud:unlink", () => cloud.unlink())
-  handle("cloud:open-web", (_e, page) => cloud.openWeb(page))
-  handle("cloud:sync-now", () => cloud.syncNow())
-
-  // Plan and usage
-  handle("plan:state", () => plan.getState())
-  handle("plan:refresh", () => plan.refresh())
-  handle("plan:upgrade", () => cloud.openWeb("billing"))
-
   // Your own API key
   handle("ownkey:models", (_e, input) => ownKey.models(input))
   handle("ownkey:save", async (_e, input) => {
@@ -199,21 +182,6 @@ export function registerIpc(deps: IpcDeps): void {
   chat.on("busy", (busy) => windows.broadcast("chat:busy", busy))
   chat.on("cleared", () => windows.broadcast("chat:cleared", undefined))
   meetings.on("changed", () => windows.broadcast("meetings:changed", undefined))
-  meetings.on("changed-quiet", () => windows.broadcast("meetings:changed", undefined))
-  cloud.on("state", (state) => windows.broadcast("cloud:state", state))
-  plan.on("state", (state) => windows.broadcast("plan:state", state))
-  // Usage moves with every answer and every limit error; linking or unlinking changes the plan itself.
-  chat.on("message", (message) => {
-    if (message.role === "assistant") plan.refreshSoon()
-  })
-  const identity = (s: ReturnType<SettingsStore["get"]>) => `${s.cloud?.token ?? ""}|${s.ownKey ? "own" : ""}`
-  let lastIdentity = identity(settings.get())
-  settings.onChange((s) => {
-    if (identity(s) !== lastIdentity) {
-      lastIdentity = identity(s)
-      plan.refreshSoon(500)
-    }
-  })
   windows.on("state", (state) => windows.broadcast("windows:state", state))
   settings.onChange(() => {
     // Turned on mid-session: start from what was said so far.

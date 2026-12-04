@@ -7,8 +7,6 @@ import type { WindowManager } from "./windows/WindowManager"
 let tray: Tray | null = null
 
 interface TrayActions {
-  /** The web dashboard (signed in): the overview, or a page such as the guide. */
-  openWeb: (page?: "guide") => void
   openLogs: () => void
   /** The folder with every finished session as a text file. */
   openTranscripts: () => void
@@ -35,8 +33,6 @@ export function createTray(windows: WindowManager, settings: SettingsStore, acti
         { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
         { label: t("Open saved transcripts"), click: () => actions.openTranscripts() },
         { type: "separator" },
-        { label: t("Open web dashboard"), click: () => actions.openWeb() },
-        { label: t("Guide"), click: () => actions.openWeb("guide") },
         { label: t("Use your own API key…"), click: () => actions.ownKey() },
         { label: t("Open the log folder"), click: () => actions.openLogs() },
         { type: "separator" },

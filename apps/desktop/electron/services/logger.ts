@@ -104,7 +104,6 @@ function format(data: unknown): string {
 export function redact(text: string): string {
   return text
     .replace(/\b(sk-[A-Za-z0-9_-]{8})[A-Za-z0-9_-]+/g, "$1…")
-    .replace(/\b(igpt_v1_[A-Za-z0-9]{4})[A-Za-z0-9]+/g, "$1…")
     .replace(/\b(Bearer\s+[A-Za-z0-9_-]{6})[A-Za-z0-9_.-]+/gi, "$1…")
     .replace(/\b(Token\s+[A-Za-z0-9]{6})[A-Za-z0-9]+/gi, "$1…")
 }

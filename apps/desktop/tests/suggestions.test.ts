@@ -46,14 +46,14 @@ describe("SuggestionService", () => {
   function setup(opts: { enabled?: boolean; busy?: boolean } = {}) {
     let transcript = ""
     const history: { role: string; kind: string; text: string }[] = []
-    const calls: { messages: { role: string; content: string }[]; task?: string }[] = []
+    const calls: { messages: { role: string; content: string }[] }[] = []
     const sent: { text: string; opts: unknown }[] = []
     let next: () => Promise<{ text: string; tokens: number }> = async () => reply(["What is a consumer group?"])
     const service = new SuggestionService({
       settings: { get: () => ({ suggestions: opts.enabled !== false }), activePrompt: () => DEFAULT_PROMPT } as never,
       llm: {
-        chat: async (messages: { role: string; content: string }[], _onChunk?: unknown, task?: string) => {
-          calls.push({ messages, task })
+        chat: async (messages: { role: string; content: string }[]) => {
+          calls.push({ messages })
           return next()
         },
         languageInstruction: () => "Respond in Russian."
@@ -93,7 +93,6 @@ describe("SuggestionService", () => {
     t.say(sentence)
     await vi.advanceTimersByTimeAsync(3000)
     expect(t.calls).toHaveLength(1)
-    expect(t.calls[0].task).toBe("suggest")
     expect(t.calls[0].messages[0].content).toContain("Respond in Russian.")
     expect(t.calls[0].messages[1].content).toContain("exactly-once")
     expect(t.service.state()).toMatchObject({ topic: "Kafka", items: [{ text: "What is a consumer group?" }], updating: false })

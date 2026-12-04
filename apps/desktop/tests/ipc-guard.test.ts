@@ -9,9 +9,8 @@ describe("IPC boundaries", () => {
     expect(trustedFrame(true, {}, main)).toBe(false)
     expect(trustedFrame(true, null, null)).toBe(false)
   })
-  it("preserves user preferences without allowing credential or device replacement", () => {
-    expect(rendererSettingsPatch({ outputLanguage: "ru", suggestions: false, cloud: { token: "attacker" },
-      deviceId: "replacement", ownKey: { baseUrl: "https://example.invalid" }, unexpected: true }))
+  it("preserves user preferences without allowing credential replacement", () => {
+    expect(rendererSettingsPatch({ outputLanguage: "ru", suggestions: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true }))
       .toEqual({ outputLanguage: "ru", suggestions: false })
   })
   it("rejects malformed patch containers", () => {

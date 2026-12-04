@@ -25,7 +25,6 @@ import { createTray } from "../electron/tray"
 function openTray(): void {
   const settings = { onChange: () => () => {} }
   createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {} } as never, settings as never, {
-    openWeb: () => {},
     openLogs: () => {},
     openTranscripts: () => {},
     ownKey: () => {}

@@ -6,8 +6,8 @@ import { formatTranscript } from "./session"
 
 /**
  * Every finished session is also written as a plain text file (Documents/Meetingly by default), so the
- * transcript is there to read, search and copy without an account and without any AI: Meetingly works as a
- * transcription tool on its own. The app's own copy (meetings.json) stays the source of truth.
+ * transcript is there to read, search and copy without any AI: Meetingly works as a transcription tool
+ * on its own. The app's own copy (meetings.json) stays the source of truth.
  */
 export function writeTranscriptFile(dir: string, meeting: Meeting): string {
   fs.mkdirSync(dir, { recursive: true })

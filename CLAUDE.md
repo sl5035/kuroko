@@ -104,7 +104,7 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 - **The overlay windows are non-activating panels** (`electron/windows`).
 - **Audio has two channels, and the channel is the speaker.** The microphone is the user; system audio is everyone else.
 - **Keys live in the Keychain** through `safeStorage` (`electron/services/secretBox.ts`).
-- It still carries upstream's name (Meetingly), a local speech engine and upstream services that talk to servers that do not exist. They are being removed.
+- It still carries upstream's name (Meetingly) and a local speech engine. They are being removed.
 
 ## Non-negotiables
 

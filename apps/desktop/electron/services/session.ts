@@ -1,5 +1,4 @@
 import { EventEmitter } from "node:events"
-import { relayIdentity } from "./relayAuth"
 import {
   getLanguage,
   segmentLabel,
@@ -10,10 +9,7 @@ import {
   type TranscriptSegment,
   type Utterance
 } from "../../shared/types"
-import { DeepgramSocket } from "./deepgram"
 import { EchoFilter } from "./echo"
-import type { AsrModel } from "./asrModel"
-import { LocalAsrSocket } from "./localAsr"
 import type { MeetingStore } from "./meetings"
 import type { ReportGenerator } from "./reports"
 import type { SettingsStore } from "./settings"
@@ -23,21 +19,15 @@ interface Deps {
   settings: SettingsStore
   meetings: MeetingStore
   reports: ReportGenerator
-  /** The on-device model; without it the session always uses the cloud. */
-  asrModel?: AsrModel
-  /** Whether the account's plan includes cloud transcription (Unlimited); otherwise the setting is ignored. */
-  cloudTranscription?: () => boolean
-  /** Injectable for tests. */
-  createSocket?: (deviceId: string, language: string) => TranscriptionSocket
+  /** Opens a transcription engine for the audio language, given as its on-device locale ("en-US"). */
+  createSocket: (language: string) => TranscriptionSocket
   /** A finished session was saved (main writes it as a text file); errors are the caller's to handle. */
   onFinished?: (meeting: Meeting) => void
 }
 
-/** What the session needs from a transcription engine (Deepgram over the relay, or on-device Nemotron). */
+/** What the session needs from a transcription engine, which transcribes each side of the stereo capture. */
 export interface TranscriptionSocket extends EventEmitter {
   readonly isOpen: boolean
-  /** Takes the capture's stereo stream (left = microphone, right = system audio) and transcribes each side. */
-  readonly stereo?: boolean
   connect(): Promise<void>
   sendAudio(pcm16: ArrayBuffer): void
   close(): void
@@ -144,7 +134,7 @@ export class RecordingSession extends EventEmitter {
   /** Capture delivers 16 kHz stereo PCM16: left = microphone (you), right = system audio (them). */
   sendAudio(pcm16: ArrayBuffer): void {
     if (this.status !== "recording" || !this.socket) return
-    this.socket.sendAudio(this.socket.stereo ? pcm16 : downmix(pcm16))
+    this.socket.sendAudio(pcm16)
   }
 
   /** Whether quitting now would lose a session: one is running, or a Stop is still saving it. */
@@ -195,7 +185,7 @@ export class RecordingSession extends EventEmitter {
     }
     this.deps.meetings.save(meeting)
     this.deps.onFinished?.(meeting)
-    // Report generation runs in the background; the meeting syncs to the web dashboard when it's done.
+    // Report generation runs in the background.
     void this.deps.reports.generate(meeting.id).catch((err) => console.error("[session] report failed:", err))
     return meeting
   }
@@ -233,22 +223,12 @@ export class RecordingSession extends EventEmitter {
   /** Opens a new engine. Resolves false when Stop or a newer engine replaced it while it was starting. */
   private async openSocket(): Promise<boolean> {
     if (this.socket) discard(this.socket)
-    const settings = this.deps.settings.get()
-    const language = getLanguage(settings.audioLanguage)
-    const deviceId = this.deps.settings.deviceId()
-    // Cloud transcription runs through Meetingly's server and is part of Unlimited: on any other plan (or with
-    // only an own key) the session stays on this computer, whatever the setting says.
-    const cloudAllowed = (this.deps.cloudTranscription?.() ?? true) && !(settings.ownKey !== null && !settings.cloud)
-    const local = Boolean(this.deps.asrModel) && (settings.transcriptionEngine === "local" || !cloudAllowed)
-    const socket: TranscriptionSocket = this.deps.createSocket
-      ? this.deps.createSocket(deviceId, language.deepgram)
-      : local
-        ? new LocalAsrSocket({ language: language.asr, model: this.deps.asrModel! })
-        : new DeepgramSocket({ deviceId, language: language.deepgram, headers: relayIdentity(this.deps.settings) })
+    const language = getLanguage(this.deps.settings.get().audioLanguage)
+    const socket = this.deps.createSocket(language.asr)
     this.socket = socket
 
     socket.on("transcript", (event: TranscriptEvent) => this.onTranscript(event))
-    socket.on("error", (err: Error) => console.warn(local ? "[asr]" : "[deepgram]", err.message))
+    socket.on("error", (err: Error) => console.warn("[asr]", err.message))
     socket.on("progress", (percent: number) => {
       this.notice = t("Downloading the speech model, {percent}%. This happens once.", { percent })
       this.emitState()
@@ -427,14 +407,6 @@ export function formatTranscript(segments: TranscriptSegment[]): string {
     }
   }
   return lines.join("\n")
-}
-
-/** Stereo PCM16 (interleaved) to mono by averaging, for engines that take one stream (Deepgram). */
-export function downmix(stereo: ArrayBuffer): ArrayBuffer {
-  const input = new Int16Array(stereo, 0, (stereo.byteLength >> 2) << 1)
-  const out = new Int16Array(input.length >> 1)
-  for (let i = 0; i < out.length; i++) out[i] = (input[2 * i] + input[2 * i + 1]) >> 1
-  return out.buffer
 }
 
 export function titleFromTranscript(text: string, fallback = t("Untitled meeting")): string {

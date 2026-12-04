@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events"
 import { QUICK_ACTIONS, type Suggestion, type SuggestionsState } from "../../shared/types"
 import type { ChatService } from "./chat"
-import { describeRelayError, type Llm, type LlmMessage } from "./llm"
+import type { Llm, LlmMessage } from "./llm"
 import type { RecordingSession } from "./session"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
@@ -26,7 +26,7 @@ const MIN_INTERVAL_MS = 20_000
 /** New transcript text needed before asking again: the first run, then each later one. */
 const FIRST_RUN_CHARS = 80
 const GROWTH_CHARS = 120
-/** After a failure (daily limit, network), wait this long before trying again on its own. */
+/** After a failure (rate limit, network), wait this long before trying again on its own. */
 const BACKOFF_MS = 60_000
 
 const SUGGEST_PROMPT = `You help someone in a live conversation (a job interview, a sales call, a meeting) by suggesting questions for their AI assistant to answer right now. "Them" is the other side, "You" is the user. A click on a suggestion shows the AI's answer, so every suggestion is a question with a real answer. Do not suggest questions for the user to ask Them.
@@ -167,7 +167,7 @@ export class SuggestionService extends EventEmitter {
     this.seenChars = transcript.length
     this.emitState()
     try {
-      const { text } = await this.deps.llm.chat(this.messages(transcript, since), undefined, "suggest")
+      const { text } = await this.deps.llm.chat(this.messages(transcript, since))
       if (generation !== this.generation) return
       const parsed = parseSuggestions(text)
       if (parsed) {
@@ -181,7 +181,7 @@ export class SuggestionService extends EventEmitter {
     } catch (err) {
       if (generation !== this.generation) return
       this.failedAt = Date.now()
-      console.warn("[suggestions] failed:", describeRelayError(err))
+      console.warn("[suggestions] failed:", err instanceof Error ? err.message : String(err))
     } finally {
       if (generation === this.generation) {
         this.updating = false

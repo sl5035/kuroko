@@ -31,7 +31,7 @@ export function reasoningFor(model: string): { reasoning_effort?: "low" } {
   return /^(gpt-5|o[1-9])/i.test(name) ? { reasoning_effort: "low" } : {}
 }
 
-/** A provider error in words a person can act on. Marked so the relay's wording is never applied to it. */
+/** A provider error in words a person can act on. */
 export function describeOwnKeyError(err: unknown, own: Pick<OwnKey, "baseUrl" | "model">): Error {
   const status = (err as { status?: number })?.status
   const host = hostOf(own.baseUrl)
@@ -43,7 +43,7 @@ export function describeOwnKeyError(err: unknown, own: Pick<OwnKey, "baseUrl" | 
   else if (status === 429) message = t("{host} says you are over your rate limit or out of credits.", { host })
   else if (status) message = t("{host} answered with an error ({status}): {detail}", { host, status, detail })
   else message = t("Cannot reach {host}: {detail}", { host, detail })
-  return Object.assign(new Error(message), { ownKey: true })
+  return new Error(message)
 }
 
 interface Deps {
@@ -54,7 +54,7 @@ interface Deps {
 
 /**
  * The "use your own API key" setup: list the endpoint's models, check a choice with one tiny request,
- * save it. The key never reaches the renderer and never syncs to the account.
+ * save it. The key never reaches the renderer.
  */
 export class OwnKeyService {
   constructor(private readonly deps: Deps) {}

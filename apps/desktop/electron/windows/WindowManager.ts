@@ -12,7 +12,7 @@ const KINDS: WindowKind[] = ["main", "chat"]
 
 /**
  * Creates and positions the windows: the toolbar (main) and the panel attached right under it
- * (window kind "chat": answers and live transcript as tabs). Settings live on the web dashboard.
+ * (window kind "chat": answers and live transcript as tabs).
  *
  * Events: "state" (WindowsState)
  */

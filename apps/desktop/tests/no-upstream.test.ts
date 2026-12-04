@@ -1,73 +1,79 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { CloudSync } from "../electron/services/cloud"
-import { DeepgramSocket } from "../electron/services/deepgram"
 import { Llm } from "../electron/services/llm"
-import { PlanService } from "../electron/services/plan"
-import { CLOUD_URL, type CloudAccount } from "../shared/cloud"
-import { APP_TOKEN, RELAY_URL } from "../shared/relay"
 
-/** The account service stand-ins: a stored account (or none), and the URLs the app would open. */
-function cloudSync(account: CloudAccount | null, opened: string[] = []): CloudSync {
-  return new CloudSync({
-    settings: { get: () => ({ cloud: account }), deviceId: () => "device1234", onChange: () => () => {}, update: () => {} } as never,
-    meetings: { on: () => {}, list: () => [] } as never,
-    appVersion: "1.2.8",
-    openExternal: async (url) => {
-      opened.push(url)
-    }
+const THIS_FILE = fileURLToPath(import.meta.url)
+const APP_ROOT = path.resolve(path.dirname(THIS_FILE), "..")
+/** Installed packages, build output and the downloaded speech library are not the app's source. */
+const NOT_SOURCE = new Set(["node_modules", "dist", "dist-electron", "release", "vendor"])
+
+/** How upstream's app reached upstream's servers. None of it may come back. */
+const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
+  ["the relay's host", /aiprimetech/i],
+  ["the account service's and the update feed's host", /meetinglyai/i],
+  ["the relay's shared token", /igpt_v1_/i],
+  ["a relay endpoint", /\/v1\/(usage|listen)\b/],
+  ["an account service endpoint", /\/api\/app\//]
+]
+
+/** Every host the app's own code names, and why. A new destination fails the test until it is added here. */
+const PINNED_HOSTS: Record<string, string> = {
+  "api.openai.com": "an own-key preset",
+  "github.com": "the developer script that downloads the speech library",
+  "huggingface.co": "the speech model download",
+  localhost: "the Ollama own-key preset, and the development server in the page's content security policy",
+  "openrouter.ai": "an own-key preset",
+  "www.apple.com": "the property-list DTD named in the entitlements file; nothing fetches it"
+}
+
+interface SourceFile {
+  /** Its path inside the app. */
+  name: string
+  text: string
+}
+
+/** Every text file of the app, tests included, except this one: it has to spell out what it forbids. */
+function sourceFiles(folder = APP_ROOT): SourceFile[] {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry): SourceFile[] => {
+    const file = path.join(folder, entry.name)
+    if (entry.isDirectory()) return NOT_SOURCE.has(entry.name) ? [] : sourceFiles(file)
+    if (!entry.isFile() || file === THIS_FILE) return []
+    const text = fs.readFileSync(file, "utf8")
+    // A NUL byte marks an image or another binary: not source, and its metadata may hold addresses of its own.
+    return text.includes("\0") ? [] : [{ name: path.relative(APP_ROOT, file), text }]
   })
 }
 
-// This build ships with no hosted relay and no account service: AI answers need the user's own key.
-describe("no upstream services configured", () => {
+// There is no Kuroko server: a request goes to the endpoint the user configured, or nowhere.
+describe("network destinations", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  it("ships no relay address, app token or account service", () => {
-    expect(RELAY_URL).toBe("")
-    expect(APP_TOKEN).toBe("")
-    expect(CLOUD_URL).toBe("")
+  it("upstream's hosts, endpoints and shared token appear nowhere in the app's source", () => {
+    const found = sourceFiles().flatMap(({ name, text }) =>
+      UPSTREAM.filter(([, pattern]) => pattern.test(text)).map(([what]) => `${name}: ${what}`)
+    )
+    expect(found).toEqual([])
+  })
+
+  it("the app's own code names only the pinned hosts", () => {
+    const hosts = new Set<string>()
+    for (const { name, text } of sourceFiles()) {
+      if (name.startsWith(`tests${path.sep}`)) continue
+      for (const [, host] of text.matchAll(/\b(?:https?|wss?):\/\/([a-z0-9.-]+)/gi)) hosts.add(host.toLowerCase())
+    }
+    expect([...hosts].sort()).toEqual(Object.keys(PINNED_HOSTS).sort())
   })
 
   it("answers without an own key point to the own-key setup, and nothing is sent", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch")
-    const llm = new Llm({ get: () => ({ ownKey: null, outputLanguage: "en" }) as never, deviceId: () => "device1234", appVersion: () => "1.2.8" })
+    const llm = new Llm({ get: () => ({ ownKey: null, outputLanguage: "en" }) as never })
     await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/own API key/)
     await expect(llm.chat([{ role: "user", content: "hi" }], () => {})).rejects.toThrow(/own API key/)
     await expect(llm.vision("AAAA", "What is on screen?")).rejects.toThrow(/own API key/)
     expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it("there is no plan to read, so nothing is fetched", async () => {
-    let called = false
-    const plan = new PlanService({
-      settings: { get: () => ({ cloud: { token: "tok" }, ownKey: null }) as never, deviceId: () => "device1234", appVersion: () => "1.2.8" },
-      fetch: (async () => ((called = true), new Response("{}"))) as never
-    })
-    expect((await plan.refresh()).status).toBe("unknown")
-    expect(called).toBe(false)
-  })
-
-  it("cloud transcription refuses to connect", async () => {
-    await expect(new DeepgramSocket({ deviceId: "device1234", language: "en" }).connect()).rejects.toThrow(/not available/)
-  })
-
-  it("linking an account is refused and nothing is fetched", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch")
-    await expect(cloudSync(null).linkStart()).rejects.toThrow(/not available/)
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it("an account linked by an earlier build is never contacted", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch")
-    const opened: string[] = []
-    const sync = cloudSync({ url: "https://old-account.example", token: "tok", userId: "u1", email: "a@example.com", linkedAt: 1 }, opened)
-    await sync.start()
-    await sync.syncNow()
-    await sync.openWeb("billing")
-    await sync.unlink()
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(opened).toEqual([])
   })
 })

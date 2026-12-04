@@ -195,7 +195,7 @@ describe("ChatService priorities", () => {
     expect(row.endsWith(heard.slice(1))).toBe(true)
   })
 
-  it("asks nothing when the plan has no auto-answer (Free)", async () => {
+  it("asks nothing while auto-answer is not available (no own key)", async () => {
     const { ChatService } = await import("../electron/services/chat")
     let calls = 0
     let allowed = false

@@ -54,7 +54,7 @@ export class ReportGenerator {
       const { text } = await this.deps.llm.chat([
         { role: "system", content: `You are an expert meeting analyst. ${getLanguage(language).instruction}` },
         { role: "user", content: buildReportPrompt(meeting) }
-      ], undefined, "report")
+      ])
       const summary = parseReport(text, language)
       this.deps.meetings.save({
         ...meeting,

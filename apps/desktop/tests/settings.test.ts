@@ -36,24 +36,37 @@ describe("SettingsStore", () => {
     expect(new SettingsStore(file).get().suggestions).toBe(false)
   })
 
-  it("creates a stable device id on first run", () => {
-    const file = tmpFile()
-    const first = new SettingsStore(file).deviceId()
-    expect(first).toMatch(/^[a-f0-9]{32}$/)
-    expect(new SettingsStore(file).deviceId()).toBe(first)
-  })
   it.skipIf(process.platform === "win32")("tightens an existing settings file without requiring an update", () => {
     const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ deviceId: "existing-device-id", cloud: { token: "fixture", email: "fixture@example.invalid" } }), { mode: 0o644 })
+    fs.writeFileSync(file, JSON.stringify({ outputLanguage: "fr" }), { mode: 0o644 })
     fs.chmodSync(path.dirname(file), 0o755)
     const store = new SettingsStore(file)
-    expect(store.deviceId()).toBe("existing-device-id")
+    expect(store.get().outputLanguage).toBe("fr")
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700)
   })
+  // An earlier build kept an account token and a device id here; a window must never be handed either.
+  it("drops what an earlier build saved for its account, device id and web dashboard", () => {
+    const file = tmpFile()
+    const saved = {
+      deviceId: "existing-device-id",
+      cloud: { token: "fixture-token", email: "fixture@example.invalid" },
+      transcriptionEngine: "cloud",
+      shortcuts: { dashboard: "Alt+D", listen: "Alt+L" },
+      outputLanguage: "fr"
+    }
+    fs.writeFileSync(file, JSON.stringify(saved))
+    const store = new SettingsStore(file)
+    expect(store.get()).toMatchObject({ outputLanguage: "fr", shortcuts: { listen: "Alt+L" } })
+    const gone = /existing-device-id|fixture-token|fixture@example\.invalid|transcriptionEngine|dashboard/
+    expect(JSON.stringify(store.get())).not.toMatch(gone)
+    expect(JSON.stringify(store.view())).not.toMatch(gone)
+    store.update({ outputLanguage: "de" })
+    expect(fs.readFileSync(file, "utf8")).not.toMatch(gone)
+  })
   it("normalizes malformed saved native boolean settings", () => {
     const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ deviceId: "existing-device-id", autoLaunch: "yes", stealth: null }))
+    fs.writeFileSync(file, JSON.stringify({ autoLaunch: "yes", stealth: null }))
     const store = new SettingsStore(file)
     expect(store.get().autoLaunch).toBe(false)
     expect(store.get().stealth).toBe(true)
@@ -75,7 +88,6 @@ describe("SettingsStore", () => {
     fs.writeFileSync(file, "{not json")
     const store = new SettingsStore(file)
     expect(store.get().outputLanguage).toBe("en")
-    expect(store.deviceId()).toHaveLength(32)
   })
 
   it("recovers when every saved prompt is malformed", () => {
@@ -184,13 +196,13 @@ describe("logger", () => {
     expect(text).toContain('"opened":["microphone","system"]')
     expect(text).toContain("ERROR [chat] failed Error: boom")
 
-    expect(redact("Authorization: Bearer igpt_v1_FixtureFixtureFixtureFixtTail0")).not.toContain("Tail0")
+    expect(redact("Authorization: Bearer FixtureFixtureFixtureFixtureTail0")).not.toContain("Tail0")
     expect(redact("key=sk-or-v1-0123456789abcdef01234567")).toBe("key=sk-or-v1-01…")
     expect(redact("nothing secret here")).toBe("nothing secret here")
   })
 })
 
-describe("auto-answer (Pro since 1.2.5)", () => {
+describe("auto-answer", () => {
   it("is off for a new install, and turned off once for settings saved before 1.2.5", () => {
     const file = tmpFile()
     expect(new SettingsStore(file).get().autoAnswer).toBe("off")
@@ -206,16 +218,12 @@ describe("auto-answer (Pro since 1.2.5)", () => {
     expect(new SettingsStore(file).get().autoAnswer).toBe("always")
   })
 
-  it("is available on Lite, Pro, Unlimited and the user's own key only", async () => {
+  it("is available only with the user's own key", async () => {
     const { autoAnswerAllowed } = await import("../shared/types")
-    expect(autoAnswerAllowed({ status: "ok", plan: "lite" })).toBe(true)
-    expect(autoAnswerAllowed({ status: "ok", plan: "pro" })).toBe(true)
-    expect(autoAnswerAllowed({ status: "ok", plan: "unlimited" })).toBe(true)
-    expect(autoAnswerAllowed({ status: "own-key" })).toBe(true)
-    expect(autoAnswerAllowed({ status: "ok", plan: "free" })).toBe(false)
-    expect(autoAnswerAllowed({ status: "ok", plan: "guest" })).toBe(false)
-    expect(autoAnswerAllowed({ status: "signed-out" })).toBe(false)
-    expect(autoAnswerAllowed({ status: "unknown" })).toBe(false)
-    expect(autoAnswerAllowed({ status: "offline" })).toBe(false)
+    expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", key: "" } })).toBe(true)
+    expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", hasKey: false } })).toBe(true)
+    expect(autoAnswerAllowed({ ownKey: null })).toBe(false)
+    // A window asks before its settings have loaded.
+    expect(autoAnswerAllowed(null)).toBe(false)
   })
 })

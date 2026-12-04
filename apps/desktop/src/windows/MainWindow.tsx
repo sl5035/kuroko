@@ -4,8 +4,7 @@ import { t } from "@shared/i18n"
 import { api } from "@/lib/api"
 import { DiscardPrompt } from "@/lib/discard"
 import { useWindowDrag } from "@/lib/drag"
-import { useCloudState, useElapsed, useEvent, useFitWindow, useSessionState, useWindowsState } from "@/lib/hooks"
-import type { UpdateState } from "@shared/types"
+import { useElapsed, useFitWindow, useSessionState, useWindowsState } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 import { Dot } from "@/components/ui/badge"
 import { Mark } from "@/components/Mark"
@@ -18,17 +17,8 @@ export function MainWindow() {
   const drag = useWindowDrag()
   const session = useSessionState()
   const windows = useWindowsState()
-  const cloud = useCloudState()
   const elapsed = useElapsed(session.startedAt)
   const [error, setError] = useState<string | null>(null)
-  const [update, setUpdate] = useState<UpdateState | null>(null)
-  useEvent("update:state", setUpdate)
-  const updateNotice =
-    update?.status === "installing"
-      ? t("Updating Meetingly to {version}…", { version: update.version ?? "" })
-      : update?.status === "needs-move"
-        ? t("Move Meetingly to the Applications folder to get updates.")
-        : null
 
   // The bin asks before throwing a meeting away; a session that ended some other way closes the question.
   const [askingDiscard, setAskingDiscard] = useState(false)
@@ -55,12 +45,9 @@ export function MainWindow() {
     })
   const finish = () =>
     run(async () => {
-      // Every finished session becomes a meeting and a .txt in Documents/Meetingly. Signed in, its report shows on
-      // the web dashboard's Meetings page; otherwise the file manager opens on the saved transcript.
+      // Every finished session becomes a meeting and a .txt in Documents/Meetingly; the file manager opens on it.
       const meeting = await api.invoke("session:finish")
-      if (!meeting) return
-      if (cloud.status === "online") await api.invoke("cloud:open-web", "meetings")
-      else await api.invoke("transcripts:reveal")
+      if (meeting) await api.invoke("transcripts:reveal")
     })
   const showing = (tab: "answers" | "transcript") => windows.chat && windows.panelTab === tab
 
@@ -148,8 +135,8 @@ export function MainWindow() {
           </div>
         )}
       </div>
-      {(error || session.notice || updateNotice) && (
-        <div className="glass mt-1 max-w-[520px] animate-fade-in truncate rounded-xl px-3 py-1 text-ui text-amber-200">{error ?? session.notice ?? updateNotice}</div>
+      {(error || session.notice) && (
+        <div className="glass mt-1 max-w-[520px] animate-fade-in truncate rounded-xl px-3 py-1 text-ui text-amber-200">{error ?? session.notice}</div>
       )}
     </div>
   )

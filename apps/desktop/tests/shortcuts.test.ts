@@ -19,7 +19,7 @@ import { DEFAULT_SHORTCUTS, type Shortcuts } from "../shared/types"
 
 function register(shortcuts: Shortcuts): string[] {
   const settings = { get: () => ({ shortcuts }), setShortcutConflicts: () => {} }
-  new ShortcutManager({ settings, windows: {}, session: {}, chat: {}, openWeb: () => {} } as never).register()
+  new ShortcutManager({ settings, windows: {}, session: {}, chat: {} } as never).register()
   return [...fake.registered]
 }
 

@@ -11,7 +11,7 @@ export async function copyFocusedSelection(): Promise<boolean> {
 }
 
 /** Copies the window's selected text; false when nothing is selected. */
-export async function copySelection(win: BrowserWindow | null): Promise<boolean> {
+async function copySelection(win: BrowserWindow | null): Promise<boolean> {
   if (!win || win.isDestroyed()) return false
   const selected = await win.webContents.executeJavaScript(HAS_SELECTION_JS, true).catch(() => false)
   if (!selected) return false

@@ -4,9 +4,8 @@ import os from "node:os"
 import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import { Llm, describeRelayError } from "../electron/services/llm"
+import { Llm } from "../electron/services/llm"
 import { OwnKeyService, describeOwnKeyError, normalizeBaseUrl, reasoningFor, type SecretBox } from "../electron/services/ownKey"
-import { PlanService } from "../electron/services/plan"
 import { SettingsStore } from "../electron/services/settings"
 
 const dirs: string[] = []
@@ -95,11 +94,10 @@ describe("own key helpers", () => {
     expect(reasoningFor("llama3.2")).toEqual({})
   })
 
-  it("words provider errors, and the relay wording leaves them alone", () => {
+  it("words provider errors", () => {
     const err = describeOwnKeyError({ status: 401 }, { baseUrl: "https://api.openai.com/v1", model: "x" })
     expect(err.message).toContain("api.openai.com")
     expect(err.message).toMatch(/key/i)
-    expect(describeRelayError(err)).toBe(err.message)
     expect(describeOwnKeyError({ status: 404 }, { baseUrl: base, model: "nope-1" }).message).toContain("nope-1")
   })
 })
@@ -146,11 +144,11 @@ describe("OwnKeyService", () => {
 })
 
 describe("Llm with an own key", () => {
-  it("sends requests straight to the endpoint with the user's key and model, without relay headers", async () => {
+  it("sends requests straight to the endpoint with the user's key and model, and no header of the app's own", async () => {
     const settings = store()
     settings.update({ ownKey: { baseUrl: base, model: "alpha", key: box.encrypt("sk-test") } })
-    const llm = new Llm(settings, "http://127.0.0.1:1", box)
-    const res = await llm.chat([{ role: "user", content: "hi" }], undefined, "answer")
+    const llm = new Llm(settings, box)
+    const res = await llm.chat([{ role: "user", content: "hi" }])
     expect(res).toEqual({ text: "OK", tokens: 4 })
     expect(seen[0].auth).toBe("Bearer sk-test")
     expect(seen[0].body.model).toBe("alpha")
@@ -161,7 +159,7 @@ describe("Llm with an own key", () => {
   it("streams, and words a refusal for the user", async () => {
     const settings = store()
     settings.update({ ownKey: { baseUrl: base, model: "gpt-5.5", key: "" } })
-    const llm = new Llm(settings, "http://127.0.0.1:1", box)
+    const llm = new Llm(settings, box)
     const chunks: string[] = []
     const res = await llm.chat([{ role: "user", content: "hi" }], (d) => chunks.push(d))
     expect(chunks.join("")).toBe("Hello")
@@ -169,7 +167,7 @@ describe("Llm with an own key", () => {
     expect(seen[0].body.reasoning_effort).toBe("low")
     expect(seen[0].auth).toBe("Bearer none")
     reply = { status: 429, text: "" }
-    await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toMatchObject({ ownKey: true })
+    await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/rate limit/)
   })
 })
 
@@ -179,7 +177,7 @@ describe("Llm when the endpoint stops sending", () => {
     stall = "stream"
     const settings = store()
     settings.update({ ownKey: { baseUrl: base, model: "alpha", key: "" } })
-    const llm = new Llm(settings, "http://127.0.0.1:1", box, { streamIdleMs: 100, requestMs: 2_000 })
+    const llm = new Llm(settings, box, { streamIdleMs: 100, requestMs: 2_000 })
     const chunks: string[] = []
     await expect(llm.chat([{ role: "user", content: "hi" }], (d) => chunks.push(d))).rejects.toThrow(/stopped responding/)
     expect(chunks).toEqual(["Hel"])
@@ -189,19 +187,8 @@ describe("Llm when the endpoint stops sending", () => {
     stall = "body"
     const settings = store()
     settings.update({ ownKey: { baseUrl: base, model: "alpha", key: "" } })
-    const llm = new Llm(settings, "http://127.0.0.1:1", box, { streamIdleMs: 2_000, requestMs: 100 })
+    const llm = new Llm(settings, box, { streamIdleMs: 2_000, requestMs: 100 })
     await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/stopped responding/)
     await expect(llm.vision("aGk=", "What is on screen?")).rejects.toThrow(/stopped responding/)
-  })
-})
-
-describe("PlanService with an own key", () => {
-  it("reports own-key without asking the relay", async () => {
-    const settings = store()
-    settings.update({ ownKey: { baseUrl: base, model: "alpha", key: "" } })
-    let called = false
-    const plan = new PlanService({ settings, fetch: (async () => ((called = true), new Response("{}"))) as never })
-    expect((await plan.refresh()).status).toBe("own-key")
-    expect(called).toBe(false)
   })
 })

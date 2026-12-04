@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { RecordingSession } from "../electron/services/session"
+import { RecordingSession, titleFromTranscript } from "../electron/services/session"
 import { LocalAsrSocket } from "../electron/services/localAsr"
 import type { Meeting, SessionState, TranscriptEvent, Utterance } from "../shared/types"
 
@@ -29,7 +29,6 @@ afterEach(() => {
 /** An engine whose start the test finishes (or fails) when it chooses. */
 class FakeSocket extends EventEmitter {
   isOpen = false
-  readonly stereo = true
   private settle: { resolve: () => void; reject: (err: Error) => void } | null = null
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -58,10 +57,7 @@ function makeSession(...sockets: EventEmitter[]) {
   const saved: Meeting[] = []
   const states: SessionState[] = []
   const session = new RecordingSession({
-    settings: {
-      get: () => ({ audioLanguage: "en", transcriptionEngine: "local", ownKey: null, cloud: null, audioSource: "both", audioDeviceId: "" }),
-      deviceId: () => "device"
-    } as never,
+    settings: { get: () => ({ audioLanguage: "en", audioSource: "both", audioDeviceId: "" }) } as never,
     meetings: { save: (m: Meeting) => saved.push(m) } as never,
     reports: { generate: async () => {} } as never,
     createSocket: () => sockets.shift() as never
@@ -391,5 +387,15 @@ describe("stopping while the speech engine starts", () => {
     expect(() => engine.emit("error", new Error("could not load the model"))).not.toThrow()
     engine.fail(new Error("could not load the model"))
     await expect(started).resolves.toMatchObject({ status: "idle" })
+  })
+})
+
+describe("titleFromTranscript", () => {
+  it("uses the first sentence when it is a sensible length", () => {
+    expect(titleFromTranscript("Let us talk about the migration plan. Then budgets.")).toBe("Let us talk about the migration plan")
+  })
+  it("truncates long openers and falls back when empty", () => {
+    expect(titleFromTranscript("a".repeat(100))).toHaveLength(58)
+    expect(titleFromTranscript("   ")).toBe("Untitled meeting")
   })
 })

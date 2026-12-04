@@ -12,8 +12,6 @@ interface Deps {
   windows: WindowManager
   session: RecordingSession
   chat: ChatService
-  /** Opens the web dashboard in the browser, signed in. */
-  openWeb: () => void
 }
 
 /**
@@ -31,7 +29,6 @@ export class ShortcutManager {
       toggleAll: () => windows.toggleAll(),
       // The one shortcut that means "I want to type": it focuses the answer box.
       chat: () => windows.togglePanel("answers", { focusInput: true }),
-      dashboard: () => deps.openWeb(),
       screenshot: () => {
         windows.showPanel("answers")
         void chat.screenshot().catch(() => {})

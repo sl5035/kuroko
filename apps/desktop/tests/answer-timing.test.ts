@@ -105,12 +105,9 @@ describe("when the last word was heard", () => {
   })
 
   it("the session keeps it on the utterance it hands to chat", async () => {
-    const socket = Object.assign(new EventEmitter(), { isOpen: true, stereo: true, connect: async () => {}, sendAudio: () => {}, close: () => {} })
+    const socket = Object.assign(new EventEmitter(), { isOpen: true, connect: async () => {}, sendAudio: () => {}, close: () => {} })
     const session = new RecordingSession({
-      settings: {
-        get: () => ({ audioLanguage: "en", transcriptionEngine: "local", ownKey: null, cloud: null, audioSource: "both", audioDeviceId: "" }),
-        deviceId: () => "device"
-      } as never,
+      settings: { get: () => ({ audioLanguage: "en", audioSource: "both", audioDeviceId: "" }) } as never,
       meetings: {} as never,
       reports: {} as never,
       createSocket: () => socket as never

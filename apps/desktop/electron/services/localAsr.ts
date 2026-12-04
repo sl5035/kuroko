@@ -16,9 +16,8 @@ export function nativeLibDir(): string {
 }
 
 /**
- * On-device transcription with the same surface as DeepgramSocket, so the
- * recording session can use either. The model runs in a utility process
- * (dist-electron/asr-worker.js); see electron/asr-worker.ts.
+ * On-device transcription, as the recording session's engine. The model runs in
+ * a utility process (dist-electron/asr-worker.js); see electron/asr-worker.ts.
  *
  * Events: "open", "close" (code, reason, byUs), "error" (Error), "transcript" (TranscriptEvent),
  *         "progress" (percent while the model downloads)
@@ -26,8 +25,6 @@ export function nativeLibDir(): string {
 export class LocalAsrSocket extends EventEmitter {
   private child: UtilityProcess | null = null
   private ready = false
-  /** Takes the capture's stereo stream and transcribes microphone and system audio separately. */
-  readonly stereo = true
   private closedByUs = false
 
   constructor(private readonly opts: { language: string; model: AsrModel }) {

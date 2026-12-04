@@ -23,23 +23,14 @@ export class MeetingStore extends EventEmitter {
     return found ? { ...found } : null
   }
 
-  /** `quiet` writes without bumping updatedAt or emitting "changed" (used by sync to avoid echo loops). */
-  save(meeting: Meeting, quiet = false): void {
+  save(meeting: Meeting): void {
     const all = this.all()
     const index = all.findIndex((m) => m.id === meeting.id)
-    const stamped = quiet ? { ...meeting } : { ...meeting, updatedAt: Date.now() }
+    const stamped = { ...meeting, updatedAt: Date.now() }
     if (index >= 0) all[index] = stamped
     else all.unshift(stamped)
     all.sort((a, b) => b.startTime - a.startTime)
-    this.persist(all, quiet)
-  }
-
-  delete(id: string): boolean {
-    const all = this.all()
-    const next = all.filter((m) => m.id !== id)
-    if (next.length === all.length) return false
-    this.persist(next)
-    return true
+    this.persist(all)
   }
 
   private all(): Meeting[] {
@@ -58,7 +49,7 @@ export class MeetingStore extends EventEmitter {
     return this.cache
   }
 
-  private persist(all: Meeting[], quiet = false): void {
+  private persist(all: Meeting[]): void {
     this.cache = all
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
@@ -68,7 +59,6 @@ export class MeetingStore extends EventEmitter {
     } catch (err) {
       console.error("[meetings] failed to write store:", err)
     }
-    // Windows still need to refresh their lists; only sync ignores quiet writes.
-    this.emit(quiet ? "changed-quiet" : "changed")
+    this.emit("changed")
   }
 }

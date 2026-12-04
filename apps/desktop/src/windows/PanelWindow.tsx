@@ -22,7 +22,7 @@ import { plainError } from "@/lib/errors"
 import type { LevelStore } from "@/lib/levels"
 import { answerRow, composerChips, toExchanges, type Chip, type Exchange } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
-import { useEvent, usePlanState, useSessionState, useSettings, useSuggestions } from "@/lib/hooks"
+import { useEvent, useSessionState, useSettings, useSuggestions } from "@/lib/hooks"
 import { listAudioInputs, type AudioInputDevice, type AudioLevels } from "@/lib/audio"
 import { cn, copyText } from "@/lib/utils"
 import { markdownToPlain } from "@/lib/plain-text"
@@ -42,7 +42,6 @@ export function PanelWindow() {
   const capture = useAudioCapture(session)
   const transcript = useLiveTranscript(session)
   const suggestions = useSuggestions()
-  const plan = usePlanState()
 
   useEffect(() => {
     void api.invoke("windows:state").then((s) => setTab(s.panelTab))
@@ -61,7 +60,7 @@ export function PanelWindow() {
     void api.invoke("panel:set-tab", next)
   }
   // Hands-free answering needs answers to work at all: the user's own key.
-  const autoAllowed = autoAnswerAllowed(plan)
+  const autoAllowed = autoAnswerAllowed(settings)
   const handsFree = autoAllowed && settings ? settings.autoAnswer !== "off" : false
   const listening = session.status !== "idle"
   const expanded = tab === "transcript" || hasAnswers
@@ -104,7 +103,7 @@ export function PanelWindow() {
         {settings && settings.shortcutConflicts.length > 0 && (
           <div className="mx-3 mt-2 flex animate-fade-in items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20">
             <span className="min-w-0 flex-1 truncate">
-              {t("Another app already uses {keys}. Pick other keys on the web dashboard.", { keys: settings.shortcutConflicts.map((a) => shortcutLabel(settings.shortcuts[a])).join(", ") })}
+              {t("Another app already uses {keys}.", { keys: settings.shortcutConflicts.map((a) => shortcutLabel(settings.shortcuts[a])).join(", ") })}
             </span>
           </div>
         )}
@@ -382,7 +381,7 @@ function KeyArea({ ownKey }: { ownKey: OwnKeyView | null }) {
 }
 
 /**
- * Answers from your own OpenAI-compatible endpoint: no account, no limits.
+ * Answers from your own OpenAI-compatible endpoint.
  * The model list loads from the endpoint when it offers one; Save checks everything with one tiny request.
  */
 function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose: () => void }) {

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs"
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { dependencies: Record<string, string> }
 
 // Node-side dependencies stay external: electron-builder ships node_modules,
-// and bundling them (openai, ws) buys nothing.
+// and bundling them (openai) buys nothing.
 const external = [
   "electron",
   ...builtinModules,

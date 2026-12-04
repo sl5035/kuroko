@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events"
 import { ANSWER_FORMAT, ANSWER_LENGTHS, type ChatMessage, type Prompt, type ScreenshotResult, type Settings, type Utterance } from "../../shared/types"
 import type { Capture } from "./capture"
-import { describeRelayError, type Llm, type LlmMessage } from "./llm"
+import type { Llm, LlmMessage } from "./llm"
 import type { RecordingSession } from "./session"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
@@ -13,7 +13,7 @@ interface Deps {
   capture: () => Promise<Capture>
   /** Hide / restore the app's own windows around a capture when they are not content-protected. */
   hideForCapture?: () => () => void
-  /** Whether hands-free answering is available now (Pro, Unlimited or the user's own key); always, when not given. */
+  /** Whether hands-free answering is available now (it needs the user's own key); always, when not given. */
   canAutoAnswer?: () => boolean
 }
 
@@ -228,7 +228,7 @@ export class ChatService extends EventEmitter {
         }
         timing.shownAt ??= now
         this.emit("chunk", { id, text: delta })
-      }, probe ? "auto" : "answer")
+      })
       // `state` is changed inside the stream callback, which TypeScript's narrowing cannot see.
       const outcome = state as "wait" | "skip" | "answer"
       if (outcome !== "answer") {
@@ -366,7 +366,7 @@ function letterCount(text: string): number {
 }
 
 function errorText(err: unknown): string {
-  return describeRelayError(err)
+  return err instanceof Error ? err.message : String(err)
 }
 
 function newId(): string {
