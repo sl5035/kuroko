@@ -11,6 +11,4 @@ catalog:
   vitest: ^5.0.5
 
 allowBuilds:
-  electron: true
   electron-winstaller: false
-  esbuild: true

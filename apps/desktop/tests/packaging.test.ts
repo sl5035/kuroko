@@ -100,6 +100,22 @@ describe("the Electron that is packaged", () => {
   })
 })
 
+describe("the install scripts pnpm is told about", () => {
+  /** Whether a package is installed and runs something when it is: a script of its own, or a native build. */
+  function runsAtInstall(name: string): boolean {
+    const folder = path.join(REPO_ROOT, "node_modules", name)
+    if (!fs.existsSync(path.join(folder, "package.json"))) return false
+    const { scripts = {} } = JSON.parse(read(folder, "package.json")) as { scripts?: Record<string, string> }
+    return ["preinstall", "install", "postinstall"].some((script) => script in scripts) || fs.existsSync(path.join(folder, "binding.gyp"))
+  }
+
+  // An entry for anything else decides nothing today, and would decide for whichever package later takes the name.
+  it("are all scripts that an installed package has", () => {
+    const workspace = load(read(REPO_ROOT, "pnpm-workspace.yaml")) as { allowBuilds: Record<string, boolean> }
+    expect(Object.keys(workspace.allowBuilds).filter((name) => !runsAtInstall(name))).toEqual([])
+  })
+})
+
 describe("pnpm build:local", () => {
   const script = path.join(REPO_ROOT, "scripts/build-local.sh")
 
