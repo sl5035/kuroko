@@ -392,6 +392,48 @@ describe("stopping while the speech engine starts", () => {
   })
 })
 
+describe("losing the speech engine while recording", () => {
+  async function recordingWith(...engines: FakeSocket[]) {
+    const { session } = makeSession(...engines)
+    const started = session.start()
+    engines[0].ready()
+    await started
+    engines[0].isOpen = false
+    engines[0].emit("close", 1006, "engine exited", false)
+    return session
+  }
+
+  it("opens a new engine after a moment and carries on", async () => {
+    vi.useFakeTimers()
+    const second = new FakeSocket()
+    const session = await recordingWith(new FakeSocket(), second)
+    expect(session.state()).toMatchObject({ status: "recording", connected: false, notice: "Connection lost, reconnecting (1/5)…" })
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    second.ready()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(session.state()).toMatchObject({ status: "recording", connected: true, notice: null })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("tries again when the new engine fails to start, waiting twice as long each time, and pauses after five tries", async () => {
+    vi.useFakeTimers()
+    const retries = Array.from({ length: 5 }, () => new FakeSocket())
+    const session = await recordingWith(new FakeSocket(), ...retries)
+
+    for (const [index, engine] of retries.entries()) {
+      expect(session.state().notice).toBe(`Connection lost, reconnecting (${index + 1}/5)…`)
+      await vi.advanceTimersByTimeAsync(1_000 * 2 ** index - 1)
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      engine.fail(new Error("could not start"))
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(session.state()).toMatchObject({ status: "paused", notice: "Connection lost. Press resume to reconnect." })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
 describe("titleFromTranscript", () => {
   it("uses the first sentence when it is a sensible length", () => {
     expect(titleFromTranscript("Let us talk about the migration plan. Then budgets.")).toBe("Let us talk about the migration plan")

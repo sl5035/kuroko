@@ -112,7 +112,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     }
   }
 
-  app.whenReady().then(() => {
+  const onReady = (): void => {
     try {
       sealLegacyOwnKey(settings, box)
     } catch {
@@ -148,7 +148,11 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
         )
       }, 2500)
     }
-  })
+  }
+  void app
+    .whenReady()
+    .then(onReady)
+    .catch((err: unknown) => logger.error("app", "start-up failed", err))
 
   app.on("second-instance", () => windows.showMain())
   app.on("activate", () => {

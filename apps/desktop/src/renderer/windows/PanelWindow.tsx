@@ -343,7 +343,7 @@ function Reply({ message }: { message: ChatMessage }) {
       <Markdown text={message.text} className="md-answer" />
       <button
         type="button"
-        onClick={copy}
+        onClick={() => void copy()}
         title={t("Copy")}
         className="absolute -right-1 top-0 rounded-md p-1 text-fg-4 opacity-0 transition-opacity hover:bg-white/10 hover:text-white group-hover:opacity-100"
       >
@@ -635,7 +635,14 @@ function Transcript(props: {
       <footer className="flex h-10 shrink-0 items-center gap-3 border-t border-white/[0.06] pl-2 pr-1.5">
         <SourceMenu {...props} />
         <Levels store={levels} />
-        <Button variant="ghost" size="icon-sm" className="ml-auto text-fg-3" onClick={copy} disabled={!text} title={t("Copy transcript")}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="ml-auto text-fg-3"
+          onClick={() => void copy()}
+          disabled={!text}
+          title={t("Copy transcript")}
+        >
           {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
         </Button>
       </footer>

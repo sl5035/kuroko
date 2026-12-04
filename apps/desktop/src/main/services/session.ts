@@ -250,15 +250,13 @@ export class RecordingSession extends EventEmitter {
     const delay = Math.min(30000, 1000 * 2 ** (this.reconnects - 1))
     this.notice = t("Connection lost, reconnecting ({n}/{max})…", { n: this.reconnects, max: MAX_RECONNECTS })
     this.emitState()
-    this.reconnectTimer = setTimeout(async () => {
+    this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       if (this.status === "idle") return
-      try {
-        await this.openSocket()
-      } catch (err) {
+      void this.openSocket().catch((err) => {
         console.warn("[session] reconnect failed:", (err as Error).message)
         this.scheduleReconnect()
-      }
+      })
     }, delay)
   }
 

@@ -39,12 +39,12 @@ export function MainWindow() {
   }
 
   const listen = () =>
-    run(async () => {
+    void run(async () => {
       await api.invoke("panel:show", "transcript")
       await api.invoke("session:start")
     })
   const finish = () =>
-    run(async () => {
+    void run(async () => {
       // Every finished session becomes a meeting and a .txt in the data folder; the file manager opens on it.
       const meeting = await api.invoke("session:finish")
       if (meeting) await api.invoke("transcripts:reveal")
@@ -65,7 +65,7 @@ export function MainWindow() {
           variant={showing("answers") ? "secondary" : "primary"}
           size="md"
           className="h-8 min-w-[72px] rounded-full px-3"
-          onClick={() => api.invoke("panel:toggle", "answers")}
+          onClick={() => void run(() => api.invoke("panel:toggle", "answers"))}
           title={t("Answers and chat")}
         >
           {showing("answers") ? (
@@ -108,7 +108,7 @@ export function MainWindow() {
               variant={showing("transcript") ? "secondary" : "ghost"}
               size="md"
               className={cn("h-8 gap-1.5 rounded-full px-3 text-ui tabular-nums", live ? "text-accent" : "text-fg-2")}
-              onClick={() => api.invoke("panel:toggle", "transcript")}
+              onClick={() => void run(() => api.invoke("panel:toggle", "transcript"))}
               title={showing("transcript") ? t("Hide the live transcript") : t("Show the live transcript")}
             >
               <Dot
@@ -126,7 +126,7 @@ export function MainWindow() {
                 variant="ghost"
                 size="icon"
                 className="rounded-full"
-                onClick={() => run(() => api.invoke("session:pause"))}
+                onClick={() => void run(() => api.invoke("session:pause"))}
                 title={t("Pause")}
               >
                 <Pause className="h-4 w-4" />
@@ -137,7 +137,7 @@ export function MainWindow() {
                 variant="ghost"
                 size="icon"
                 className="rounded-full"
-                onClick={() => run(() => api.invoke("session:resume"))}
+                onClick={() => void run(() => api.invoke("session:resume"))}
                 title={t("Resume")}
               >
                 <Play className="h-4 w-4" />

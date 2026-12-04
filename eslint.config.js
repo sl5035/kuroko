@@ -18,6 +18,23 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    languageOptions: {
+      parserOptions: {
+        // The promise rules below need types. A file takes them from the tsconfig that includes it; the files
+        // named here are in no tsconfig, so they are checked against the base options every package extends.
+        projectService: {
+          allowDefaultProject: [
+            "eslint.config.js",
+            "vitest.config.ts",
+            "apps/desktop/postcss.config.js",
+            "apps/desktop/tailwind.config.js",
+            "apps/desktop/scripts/i18n.mjs"
+          ],
+          defaultProject: "tsconfig.base.json"
+        },
+        tsconfigRootDir: import.meta.dirname
+      }
+    },
     rules: {
       eqeqeq: "error",
       "no-var": "error",
@@ -30,6 +47,8 @@ export default tseslint.config(
       "@typescript-eslint/ban-ts-comment": "error",
       "@typescript-eslint/consistent-type-imports": ["error", { fixStyle: "inline-type-imports" }],
       "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/no-non-null-assertion": "error",
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }]
     }
