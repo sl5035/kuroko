@@ -70,8 +70,10 @@ const CORE_LAYERS = {
   cli: { except: ["testing"] },
   main: { except: ["testing"] },
   entry: { except: ["testing"] },
+  // The two files a process starts from: the core's own and the command line's.
+  bin: { except: ["testing"] },
   // The test doubles stand in for seams, so they stay clear of whatever starts or serves a real core.
-  testing: { except: ["server", "cli", "main", "entry"] }
+  testing: { except: ["server", "cli", "main", "entry", "bin"] }
 }
 
 // The libraries the core may import besides Node's own modules. A model SDK added here must also be confined to the
@@ -406,8 +408,8 @@ export default tseslint.config(
     rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "connectUnixSocket") })
   },
   {
-    // The command line's process entry hands the command the streams of its own process.
-    files: [`${CORE_SRC}/cli/main.ts`],
+    // A process's first file hands the command the streams of its own process.
+    files: [`${CORE_SRC}/bin/**`],
     rules: restrict({ seams: true, wiring: WIRING })
   },
   {

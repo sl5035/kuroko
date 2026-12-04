@@ -1,4 +1,3 @@
-import os from "node:os"
 import path from "node:path"
 import type { Client, MethodResult } from "@kuroko/protocol"
 import { connectCore } from "../client/index"
@@ -113,15 +112,4 @@ async function closingAfter<T>(client: Client, use: (client: Client) => Promise<
   } finally {
     client.close()
   }
-}
-
-if (import.meta.main) {
-  // Set rather than forced, so what was written to stdout has left before the process ends.
-  process.exitCode = await run(process.argv.slice(2), {
-    env: process.env,
-    homedir: os.homedir(),
-    stdout: process.stdout,
-    stderr: process.stderr,
-    once: (signal, listener) => process.once(signal, listener)
-  })
 }

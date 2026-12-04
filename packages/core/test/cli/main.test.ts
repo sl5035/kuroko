@@ -262,7 +262,7 @@ describe("the command run as a process of its own", () => {
     async () => {
       const { home, paths } = ownTempHome()
 
-      const ended = await runProcess("src/cli/main.ts", ["status", ...homeFlag(home), "--json"])
+      const ended = await runProcess("src/bin/kuroko.ts", ["status", ...homeFlag(home), "--json"])
 
       expect({ status: ended.status, stderr: ended.stderr }).toEqual({ status: 0, stderr: "" })
       expect(METHODS.health.result.parse(JSON.parse(ended.stdout))).toMatchObject({

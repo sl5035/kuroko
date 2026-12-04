@@ -162,6 +162,7 @@ const CORE_PARTS = [
   "client",
   "main",
   "entry",
+  "bin",
   "testing"
 ]
 
@@ -185,8 +186,10 @@ const LAYERING: [file: string, mayImport: string[]][] = [
   ["client/index.ts", ["platform"]],
   ["main.ts", allBut("testing")],
   ["entry.ts", allBut("testing")],
-  ["testing/fakeClock.ts", allBut("server", "cli", "main", "entry")],
-  ["testing/core.ts", allBut("server", "cli", "entry")]
+  ["bin/core.ts", allBut("testing")],
+  ["bin/kuroko.ts", allBut("testing")],
+  ["testing/fakeClock.ts", allBut("server", "cli", "main", "entry", "bin")],
+  ["testing/core.ts", allBut("server", "cli", "entry", "bin")]
 ]
 
 function specifierFrom(file: string, part: string): string {
@@ -583,18 +586,20 @@ describe("what a process writes out", () => {
   })
 
   it.each(["globalThis.console.log('a line')", "global.console.log('a line')"])("%s is an error in source", async (code) => {
-    for (const file of SOURCE.filter((file) => !file.endsWith("cli/main.ts"))) {
+    for (const file of SOURCE) {
       expect(await lint(UNTYPED, file, code), file).toEqual([finding("no-restricted-syntax", "goes through the Logger seam.")])
     }
   })
 
   it.each(["process.stdout.write('a line')", "process.stderr.write('a line')", "export const { stdout } = process"])(
-    "%s is an error in source, but not in the command line's own entry",
+    "%s is an error in source, but not in the two files a process starts from",
     async (code) => {
-      for (const file of SOURCE.filter((file) => !file.endsWith("cli/main.ts"))) {
+      for (const file of SOURCE) {
         expect(await lint(UNTYPED, file, code), file).toEqual([finding("no-restricted-properties", "goes through the Logger seam.")])
       }
-      expect(await lint(UNTYPED, "packages/core/src/cli/main.ts", code)).toEqual([])
+      for (const file of ["packages/core/src/bin/core.ts", "packages/core/src/bin/kuroko.ts"]) {
+        expect(await lint(UNTYPED, file, code), file).toEqual([])
+      }
     }
   )
 

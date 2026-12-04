@@ -74,6 +74,3 @@ export async function runEntry(args: string[], host: EntryHost, platform?: Parti
   }
   return runCore(parsed, host, platform)
 }
-
-// Forced rather than left to an empty event loop, so nothing still open can keep a stopped core's process alive.
-if (import.meta.main) process.exit(await runEntry(process.argv.slice(2), process))

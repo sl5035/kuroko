@@ -195,7 +195,7 @@ describe("the entry run as a process of its own", () => {
     async () => {
       const untouched = path.join(ownTempHome().home, "untouched")
 
-      const ended = await runProcess("src/entry.ts", [...homeFlag(untouched), "--wombat-value"])
+      const ended = await runProcess("src/bin/core.ts", [...homeFlag(untouched), "--wombat-value"])
 
       expect(ended).toEqual({
         status: 2,

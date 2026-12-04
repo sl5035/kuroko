@@ -18,7 +18,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "e2e": "pnpm --filter @kuroko/desktop e2e",
-    "kuroko": "tsx packages/core/src/cli/main.ts"
+    "kuroko": "tsx packages/core/src/bin/kuroko.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
