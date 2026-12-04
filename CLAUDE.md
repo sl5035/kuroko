@@ -41,7 +41,7 @@ fixtures/            made-up test data shared by the packages
 docs/                architecture and per-source setup pages
 ```
 
-Only `apps/desktop` exists so far. The packages are added as the core is built.
+`packages/evals`, `fixtures/` and `docs/` do not exist yet. Folders of the core appear as each is built.
 
 Inside `packages/core/src`:
 
@@ -84,10 +84,12 @@ Inside the core:
 - `live/` imports `answer/`, `models/` and `store/`.
 - `server/` and `cli/` wire the others together. Nothing imports them.
 - **Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket.** Everything else is handed a clock, a random source and a network client. This is what makes replay tests deterministic.
+- The core imports only the libraries listed in `eslint.config.js` (`CORE_LIBRARIES`). Adding one is a deliberate change to that list.
 
 ### How the core is built
 
 - **The core runs without a window.** It starts from a command line with a data folder.
+- **A data folder has one owner.** A core takes the folder's lock (`run/core.lock`) before it opens anything, and a second start on the same folder fails with `HomeInUseError`. The socket accepting a connection is the signal that the core is ready.
 - **The event log is the truth.** Connectors yield events and a cursor. Ingest stores both in one transaction. Chunks, vectors and facts are derived from the log and can be rebuilt.
 - **Write before you act.** An event is stored before it is acknowledged; a transcript line is stored when it is final.
 - **Live work never waits for background work.**
@@ -158,6 +160,7 @@ Rules for the evaluation code:
 - `pnpm build` builds the desktop app into `apps/desktop/out`.
 - `pnpm e2e` builds the desktop app and starts it under Playwright (`apps/desktop/e2e`), on a temporary data folder. The app's windows appear on screen while it runs.
 - `pnpm build:local` builds the desktop app, packages it, signs it with the first Apple Development certificate in the keychain, and replaces `/Applications/Kuroko.app` with it. It refuses to run while Kuroko is running.
+- `pnpm kuroko <command>` runs the command line: `status` prints the core's health, `serve` runs the core in the foreground. `--home <dir>` names the data folder; without it the command line uses the development folder, never the installed app's.
 
 ## Testing
 
