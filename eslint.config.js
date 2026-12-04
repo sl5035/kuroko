@@ -22,6 +22,17 @@ const SEPARATE =
 // A relative path that climbs into the other side's folder, and for the interface's folder its @/ alias as well.
 const SHELL_CODE = { regex: String.raw`(^|/)\.\./(src/)?(main|preload)(/|$)`, message: SEPARATE }
 const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(src/)?renderer(/|$)`, message: SEPARATE }
+// What the app may take from this workspace's packages: the contract, and for the shell the one file that connects to
+// a core's socket. Each is imported by its name; a relative path into a package's folder would reach everything in it.
+const BY_PATH = String.raw`^\.\.?/(.*/)?(packages|node_modules)/`
+const WINDOW_PACKAGES = {
+  regex: `^@kuroko/(?!protocol$)|${BY_PATH}`,
+  message: "Of this workspace's packages a window may import only @kuroko/protocol: it reaches the core through the shell."
+}
+const SHELL_PACKAGES = {
+  regex: `^@kuroko/(?!(protocol|core/client)$)|${BY_PATH}`,
+  message: "Of this workspace's packages the shell may import only @kuroko/protocol and @kuroko/core/client: the core is another process."
+}
 
 // Kept in one place: a block that sets no-restricted-syntax again replaces these instead of adding to them.
 const RESTRICTED_SYNTAX = [
@@ -444,19 +455,19 @@ export default tseslint.config(
     languageOptions: { globals: globals.node }
   },
   {
-    // The interface runs in a sandboxed window: a browser's globals, and no Node, Electron or shell code to import.
+    // The interface runs in a sandboxed window: a browser's globals, and no Node, Electron, shell or core code to import.
     files: INTERFACE,
     languageOptions: { globals: globals.browser },
-    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE)
+    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE, WINDOW_PACKAGES)
   },
   {
     // The shell and the interface both run this, so it is held to the limits of both.
     files: SHARED,
     languageOptions: { globals: globals["shared-node-browser"] },
-    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE)
+    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE, WINDOW_PACKAGES)
   },
   {
     files: SHELL,
-    rules: refuseImports(INTERFACE_CODE)
+    rules: refuseImports(INTERFACE_CODE, SHELL_PACKAGES)
   }
 )

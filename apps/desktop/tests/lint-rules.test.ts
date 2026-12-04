@@ -17,8 +17,20 @@ async function refused(file: string, lines: string[]): Promise<string[]> {
   return [...new Set(found.map((message) => lines[message.line - 1]))]
 }
 
-// The lint is what keeps a window's code from Electron, Node and the shell. A path is refused the same way
-// whether an import statement names it or an import() expression does.
+/** The core by its package's name, whichever of its files is asked for, and by paths that lead into its folder. */
+const CORE_IN_ANY_FORM = [
+  `import { startCore } from "@kuroko/core"`,
+  `void import("@kuroko/core")`,
+  `import { connectCore } from "@kuroko/core/client"`,
+  `void import("@kuroko/core/client")`,
+  `void import("@kuroko/core/process")`,
+  `void import("@kuroko/core/testing")`,
+  `void import("../../../../packages/core/src/main")`,
+  `void import("../../node_modules/@kuroko/core/src/main")`
+]
+
+// The lint is what keeps a window's code from Electron, Node, the shell and the core. A path is refused the same
+// way whether an import statement names it or an import() expression does.
 describe("what the lint refuses the interface to import", () => {
   const CROSSING = [
     `import { safeStorage } from "electron"`,
@@ -27,11 +39,19 @@ describe("what the lint refuses the interface to import", () => {
     `void import("fs")`,
     `import { dataPaths } from "../../main/paths"`,
     `void import("../../main/paths")`,
-    `void import("../../preload")`
+    `void import("../../preload")`,
+    ...CORE_IN_ANY_FORM
   ]
-  const OWN = [`void import("./levels")`, `void import("@shared/types")`, `void import("electron-store")`]
+  const OWN = [
+    `void import("./levels")`,
+    `void import("@shared/types")`,
+    `void import("electron-store")`,
+    `void import("some-library/packages/part")`,
+    `import type { MethodName } from "@kuroko/protocol"`,
+    `void import("@kuroko/protocol")`
+  ]
 
-  it("is Electron, Node and the shell's code, in a statement or in an import()", async () => {
+  it("is Electron, Node, the shell's code and the core, in a statement or in an import()", async () => {
     expect(await refused("src/renderer/lib/utils.ts", [...OWN, ...CROSSING])).toEqual(CROSSING)
   })
 
@@ -53,6 +73,25 @@ describe("what the lint refuses the shell to import", () => {
   it.each(["src/main/tray.ts", "src/preload/index.ts"])("is the interface's code, in a statement or in an import() (%s)", async (file) => {
     expect(await refused(file, [...OWN, ...CROSSING])).toEqual(CROSSING)
   })
+
+  // The core is another process: the shell speaks the protocol with it over the socket that one file connects to.
+  it.each(["src/main/supervisor/index.ts", "src/preload/index.ts"])(
+    "is everything of the core but the file that connects to its socket (%s)",
+    async (file) => {
+      const reaching = [
+        `import type { Client } from "@kuroko/protocol"`,
+        `void import("@kuroko/protocol")`,
+        `import { connectCore } from "@kuroko/core/client"`,
+        `void import("@kuroko/core/client")`
+      ]
+      const inside = CORE_IN_ANY_FORM.filter((line) => !reaching.includes(line))
+      expect(inside).toHaveLength(CORE_IN_ANY_FORM.length - 2)
+      expect(await refused(file, [...reaching, ...inside, `void import("@kuroko/core/client/index")`])).toEqual([
+        ...inside,
+        `void import("@kuroko/core/client/index")`
+      ])
+    }
+  )
 })
 
 describe("what the lint refuses the code both sides share to import", () => {
@@ -64,6 +103,12 @@ describe("what the lint refuses the code both sides share to import", () => {
       `void import("../renderer/lib/utils")`
     ]
     expect(await refused("src/shared/ipc.ts", [`void import("./types")`, ...crossing])).toEqual(crossing)
+  })
+
+  // A window runs this code too, and a window reaches the core only through the shell.
+  it("is the core in any form, while the protocol's contract is its to import", async () => {
+    const own = [`import type { MethodName } from "@kuroko/protocol"`, `void import("@kuroko/protocol")`]
+    expect(await refused("src/shared/ipc.ts", [...own, ...CORE_IN_ANY_FORM])).toEqual(CORE_IN_ANY_FORM)
   })
 })
 
