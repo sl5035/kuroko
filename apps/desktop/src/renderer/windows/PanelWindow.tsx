@@ -69,14 +69,22 @@ export function PanelWindow() {
       <div ref={surface} className={cn("glass flex w-full flex-col overflow-hidden", expanded ? "h-full" : "shrink-0")}>
         {expanded && (
           <header {...drag} className="flex h-10 shrink-0 cursor-grab select-none items-center gap-4 pl-4 pr-3">
-            <TabButton active={tab === "answers"} onClick={() => choose("answers")}>{t("Answers")}</TabButton>
+            <TabButton active={tab === "answers"} onClick={() => choose("answers")}>
+              {t("Answers")}
+            </TabButton>
             <TabButton active={tab === "transcript"} onClick={() => choose("transcript")}>
               {t("Transcript")}
               {session.status === "recording" && <span className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" />}
             </TabButton>
             <div className="ml-auto flex items-center gap-2">
               {tab === "answers" && hasAnswers && (
-                <Button variant="ghost" size="icon-sm" className="h-7 w-7 text-fg-3" onClick={() => void api.invoke("chat:clear")} title={t("New chat")}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-7 w-7 text-fg-3"
+                  onClick={() => void api.invoke("chat:clear")}
+                  title={t("New chat")}
+                >
                   <SquarePen className="h-3.5 w-3.5" />
                 </Button>
               )}
@@ -91,7 +99,13 @@ export function PanelWindow() {
                 }
               >
                 {t("Auto-answer")}
-                <Toggle size="sm" checked={handsFree} disabled={!autoAllowed} onChange={(on) => void update({ autoAnswer: on ? "questions" : "off" })} label={t("Auto-answer")} />
+                <Toggle
+                  size="sm"
+                  checked={handsFree}
+                  disabled={!autoAllowed}
+                  onChange={(on) => void update({ autoAnswer: on ? "questions" : "off" })}
+                  label={t("Auto-answer")}
+                />
               </label>
             </div>
           </header>
@@ -99,7 +113,9 @@ export function PanelWindow() {
         {settings && settings.shortcutConflicts.length > 0 && (
           <div className="mx-3 mt-2 flex animate-fade-in items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20">
             <span className="min-w-0 flex-1 truncate">
-              {t("Another app already uses {keys}.", { keys: settings.shortcutConflicts.map((a) => shortcutLabel(settings.shortcuts[a])).join(", ") })}
+              {t("Another app already uses {keys}.", {
+                keys: settings.shortcutConflicts.map((a) => shortcutLabel(settings.shortcuts[a])).join(", ")
+              })}
             </span>
           </div>
         )}
@@ -160,7 +176,10 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
     <button
       type="button"
       onClick={onClick}
-      className={cn("flex h-7 items-center gap-1.5 text-body font-medium transition-colors", active ? "text-white" : "text-fg-3 hover:text-fg-2")}
+      className={cn(
+        "flex h-7 items-center gap-1.5 text-body font-medium transition-colors",
+        active ? "text-white" : "text-fg-3 hover:text-fg-2"
+      )}
     >
       {children}
     </button>
@@ -244,7 +263,15 @@ function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: 
             send(input)
           }}
         >
-          <Button type="button" variant="ghost" size="icon-sm" className="text-fg-3" title={t("Analyze my screen")} disabled={busy} onClick={() => void api.invoke("chat:screenshot").catch(() => {})}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-fg-3"
+            title={t("Analyze my screen")}
+            disabled={busy}
+            onClick={() => void api.invoke("chat:screenshot").catch(() => {})}
+          >
             <Monitor className="h-4 w-4" />
           </Button>
           <input
@@ -270,7 +297,15 @@ function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: 
 }
 
 /** A question and what answered it. Older exchanges fade back so the newest answer is the brightest thing on screen. */
-const ExchangeView = memo(function ExchangeView({ exchange, dim, stream }: { exchange: Exchange<ChatMessage>; dim: boolean; stream: React.ReactNode }) {
+const ExchangeView = memo(function ExchangeView({
+  exchange,
+  dim,
+  stream
+}: {
+  exchange: Exchange<ChatMessage>
+  dim: boolean
+  stream: React.ReactNode
+}) {
   return (
     <div className={cn("py-3 transition-opacity duration-150 ease-out", dim && "opacity-50 hover:opacity-100")}>
       {exchange.question && (
@@ -279,7 +314,9 @@ const ExchangeView = memo(function ExchangeView({ exchange, dim, stream }: { exc
           {exchange.question.text}
         </p>
       )}
-      {exchange.replies.map((m) => <Reply key={m.id} message={m} />)}
+      {exchange.replies.map((m) => (
+        <Reply key={m.id} message={m} />
+      ))}
       {stream}
     </div>
   )
@@ -389,7 +426,8 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
     }
   }
 
-  const field = "h-6 min-w-0 rounded border border-white/[0.12] bg-white/5 px-2 text-ui text-white placeholder:text-fg-4 focus:border-accent/70 focus:outline-none"
+  const field =
+    "h-6 min-w-0 rounded border border-white/[0.12] bg-white/5 px-2 text-ui text-white placeholder:text-fg-4 focus:border-accent/70 focus:outline-none"
   return (
     <form
       className="mx-3 mt-3 rounded-lg bg-white/[0.04] px-3 py-2.5 text-ui text-fg-2"
@@ -406,7 +444,10 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
             <button
               key={p.label}
               type="button"
-              className={cn("rounded px-1.5 py-0.5 text-meta", baseUrl === p.baseUrl ? "bg-white/15 text-white" : "text-fg-3 hover:bg-white/10 hover:text-white")}
+              className={cn(
+                "rounded px-1.5 py-0.5 text-meta",
+                baseUrl === p.baseUrl ? "bg-white/15 text-white" : "text-fg-3 hover:bg-white/10 hover:text-white"
+              )}
               onClick={() => {
                 setBaseUrl(p.baseUrl)
                 setModels([])
@@ -419,9 +460,20 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
         </span>
       </div>
       <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-        <label htmlFor="own-url" className="text-fg-3">{t("API address")}</label>
-        <input id="own-url" className={field} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} onBlur={() => void loadModels()} spellCheck={false} />
-        <label htmlFor="own-key" className="text-fg-3">{t("API key")}</label>
+        <label htmlFor="own-url" className="text-fg-3">
+          {t("API address")}
+        </label>
+        <input
+          id="own-url"
+          className={field}
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          onBlur={() => void loadModels()}
+          spellCheck={false}
+        />
+        <label htmlFor="own-key" className="text-fg-3">
+          {t("API key")}
+        </label>
         <input
           id="own-key"
           type="password"
@@ -432,8 +484,18 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
           placeholder={keepsSavedKey ? t("Saved. Leave empty to keep it.") : t("Not needed for Ollama")}
           autoComplete="off"
         />
-        <label htmlFor="own-model" className="text-fg-3">{t("Model")}</label>
-        <input id="own-model" className={field} value={model} onChange={(e) => setModel(e.target.value)} list="own-models" placeholder={t("Pick or type a model")} spellCheck={false} />
+        <label htmlFor="own-model" className="text-fg-3">
+          {t("Model")}
+        </label>
+        <input
+          id="own-model"
+          className={field}
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          list="own-models"
+          placeholder={t("Pick or type a model")}
+          spellCheck={false}
+        />
         <datalist id="own-models">
           {models.map((m) => (
             <option key={m} value={m} />
@@ -443,7 +505,9 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
       {modelsNote && <p className="mt-1 text-meta text-fg-3">{modelsNote}</p>}
       {error && <p className="selectable mt-1 text-ui text-amber-300">{error}</p>}
       <div className="mt-1.5 flex items-center gap-1">
-        <span className="min-w-0 flex-1 text-meta leading-snug text-fg-4">{t("Answers go straight to this provider. The key stays on this computer.")}</span>
+        <span className="min-w-0 flex-1 text-meta leading-snug text-fg-4">
+          {t("Answers go straight to this provider. The key stays on this computer.")}
+        </span>
         {current && (
           <Button
             variant="ghost"
@@ -460,7 +524,13 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
         <Button variant="ghost" size="sm" className="h-6 px-2 text-ui" onClick={onClose}>
           {t("Cancel")}
         </Button>
-        <Button type="submit" variant="primary" size="sm" className="h-6 px-2.5 text-ui" disabled={saving || !model.trim() || !baseUrl.trim()}>
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          className="h-6 px-2.5 text-ui"
+          disabled={saving || !model.trim() || !baseUrl.trim()}
+        >
           {saving ? t("Checking…") : t("Save")}
         </Button>
       </div>
@@ -526,11 +596,20 @@ function Transcript(props: {
 
   return (
     <>
-      {notice && <div className="mx-3 mt-2 animate-fade-in rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20">{notice}</div>}
+      {notice && (
+        <div className="mx-3 mt-2 animate-fade-in rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20">
+          {notice}
+        </div>
+      )}
       {status === "idle" ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
           <p className="text-body text-fg-3">{t("The live transcript shows here while listening.")}</p>
-          <Button variant="primary" size="sm" className="rounded-full px-3" onClick={() => void api.invoke("session:start").catch(() => {})}>
+          <Button
+            variant="primary"
+            size="sm"
+            className="rounded-full px-3"
+            onClick={() => void api.invoke("session:start").catch(() => {})}
+          >
             <Mic className="h-3.5 w-3.5" /> {t("Start listening")}
           </Button>
         </div>
@@ -539,7 +618,11 @@ function Transcript(props: {
           {/* One grid for every row, so the names line up however long the longest is. */}
           <div className="grid grid-cols-[auto_1fr] gap-x-3">
             {turns.map((turn, i) => (
-              <TurnRow key={i} turn={turn} answer={i === answerAt ? <AnswerChip busy={busy} onAnswer={() => onAnswer(turn.texts.join(" "))} /> : null} />
+              <TurnRow
+                key={i}
+                turn={turn}
+                answer={i === answerAt ? <AnswerChip busy={busy} onAnswer={() => onAnswer(turn.texts.join(" "))} /> : null}
+              />
             ))}
             {(["them", "other", "you"] as const).map((side) => {
               const words = interim[side]
@@ -569,7 +652,9 @@ function TurnRow({ turn, live, answer }: { turn: Turn; live?: boolean; answer?: 
       <span className={cn("py-1 text-ui font-medium leading-[22px]", mine ? "text-fg-2" : "text-fg-3")}>{name}</span>
       <div className={cn("flex items-start gap-3 py-1 text-content", live ? "text-fg-3" : mine ? "text-fg-2" : "text-fg")}>
         <div className="min-w-0 flex-1 space-y-1">
-          {turn.texts.map((line, i) => <p key={i}>{line}</p>)}
+          {turn.texts.map((line, i) => (
+            <p key={i}>{line}</p>
+          ))}
         </div>
         {answer}
       </div>
@@ -596,7 +681,12 @@ const MENU_MAX_HEIGHT = 288
 const MENU_CLEARANCE = 20
 
 /** What to listen to and which microphone: one button, one small menu. */
-function SourceMenu({ source, onSource, deviceId, onDevice }: {
+function SourceMenu({
+  source,
+  onSource,
+  deviceId,
+  onDevice
+}: {
   source: AudioSource
   onSource: (s: AudioSource) => void
   deviceId: string
@@ -615,7 +705,9 @@ function SourceMenu({ source, onSource, deviceId, onDevice }: {
   useEffect(() => {
     if (!open) return
     // Read the microphones again each time, so new devices show up.
-    void listAudioInputs().then(setDevices).catch(() => setDevices([]))
+    void listAudioInputs()
+      .then(setDevices)
+      .catch(() => setDevices([]))
     const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false)
     }
@@ -649,7 +741,11 @@ function SourceMenu({ source, onSource, deviceId, onDevice }: {
         <ChevronDown className="h-3.5 w-3.5 text-fg-4" />
       </button>
       {open && (
-        <div role="menu" style={{ maxHeight }} className="absolute bottom-9 left-0 z-10 w-72 animate-fade-in overflow-y-auto rounded-xl bg-popover p-1 ring-1 ring-inset ring-white/10">
+        <div
+          role="menu"
+          style={{ maxHeight }}
+          className="absolute bottom-9 left-0 z-10 w-72 animate-fade-in overflow-y-auto rounded-xl bg-popover p-1 ring-1 ring-inset ring-white/10"
+        >
           <p className="px-2 pb-1 pt-1.5 text-meta font-medium text-fg-4">{t("Listen to")}</p>
           {(Object.keys(AUDIO_SOURCE_LABELS) as AudioSource[]).map((s) => (
             <button key={s} type="button" role="menuitemradio" aria-checked={s === source} className={item} onClick={() => onSource(s)}>
@@ -661,12 +757,21 @@ function SourceMenu({ source, onSource, deviceId, onDevice }: {
             <>
               <p className="px-2 pb-1 pt-2.5 text-meta font-medium text-fg-4">{t("Microphone")}</p>
               {[{ id: "", label: t("Default microphone"), isMonitor: false }, ...devices].map((d) => (
-                <button key={d.id || "default"} type="button" role="menuitemradio" aria-checked={d.id === deviceId} className={item} onClick={() => onDevice(d.id)}>
+                <button
+                  key={d.id || "default"}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={d.id === deviceId}
+                  className={item}
+                  onClick={() => onDevice(d.id)}
+                >
                   <span className="min-w-0 flex-1 truncate">{d.isMonitor ? t("{label} (system audio)", { label: d.label }) : d.label}</span>
                   {d.id === deviceId && <Check className="h-3.5 w-3.5 shrink-0 text-fg" />}
                 </button>
               ))}
-              {deviceId && !devices.some((d) => d.id === deviceId) && <p className="px-2 py-1.5 text-body text-fg-4">{t("Previously selected device (unplugged)")}</p>}
+              {deviceId && !devices.some((d) => d.id === deviceId) && (
+                <p className="px-2 py-1.5 text-body text-fg-4">{t("Previously selected device (unplugged)")}</p>
+              )}
             </>
           )}
         </div>
@@ -690,10 +795,16 @@ function Meter({ icon, level, title }: { icon: React.ReactNode; level: number | 
   const active = level !== null
   const pct = Math.round((level ?? 0) * 100)
   return (
-    <div className={cn("flex items-center gap-1", active ? "text-fg-3" : "text-fg-4")} title={active ? `${title}: ${pct}%` : t("{title}: not captured", { title })}>
+    <div
+      className={cn("flex items-center gap-1", active ? "text-fg-3" : "text-fg-4")}
+      title={active ? `${title}: ${pct}%` : t("{title}: not captured", { title })}
+    >
       {icon}
       <div className="h-1 w-6 overflow-hidden rounded-full bg-white/10">
-        <div className={cn("h-full rounded-full transition-[width] duration-100", pct > 70 ? "bg-amber-400" : "bg-white/60")} style={{ width: `${active ? Math.max(pct, 2) : 0}%` }} />
+        <div
+          className={cn("h-full rounded-full transition-[width] duration-100", pct > 70 ? "bg-amber-400" : "bg-white/60")}
+          style={{ width: `${active ? Math.max(pct, 2) : 0}%` }}
+        />
       </div>
     </div>
   )

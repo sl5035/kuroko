@@ -37,10 +37,20 @@ describe("answer timing", () => {
   it("times a hands-free answer from the last word heard to the first word shown", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     // The opening "**" alone could still become the skip marker, so the gate holds it back until the next delta.
-    const { chat, timings } = timedChat(streamingLlm([[11_000, "**"], [11_200, "Kafka is a distributed log.**"]], 12_500))
+    const { chat, timings } = timedChat(
+      streamingLlm(
+        [
+          [11_000, "**"],
+          [11_200, "Kafka is a distributed log.**"]
+        ],
+        12_500
+      )
+    )
     vi.setSystemTime(9_710)
     await chat.autoAnswer({ text: "So, what is Kafka used for?", speaker: null, channel: "them", timestamp: 9_700, heardAt: 9_000 })
-    expect(timings).toEqual([{ outcome: "answer", heardAt: 9_000, closedAt: 9_700, sentAt: 9_710, firstTokenAt: 11_000, shownAt: 11_200, doneAt: 12_500 }])
+    expect(timings).toEqual([
+      { outcome: "answer", heardAt: 9_000, closedAt: 9_700, sentAt: 9_710, firstTokenAt: 11_000, shownAt: 11_200, doneAt: 12_500 }
+    ])
     expect(describeTiming(timings[0])).toBe(
       "auto-answer: first word 2.20 s after the last word was heard (endpoint 0.70 s, queue 0.01 s, model 1.29 s, gate 0.20 s), complete 3.50 s"
     )
@@ -83,7 +93,15 @@ describe("when the last word was heard", () => {
     const utterances: Utterance[] = []
     session.on("utterance", (u: Utterance) => utterances.push(u))
     await session.start()
-    const final: TranscriptEvent = { text: "What is Kafka?", isFinal: true, speechFinal: true, confidence: 1, speaker: null, channel: "them", heardAt: 1_234 }
+    const final: TranscriptEvent = {
+      text: "What is Kafka?",
+      isFinal: true,
+      speechFinal: true,
+      confidence: 1,
+      speaker: null,
+      channel: "them",
+      heardAt: 1_234
+    }
     socket.emit("transcript", final)
     expect(utterances).toEqual([expect.objectContaining({ text: "What is Kafka?", channel: "them", heardAt: 1_234 })])
   })

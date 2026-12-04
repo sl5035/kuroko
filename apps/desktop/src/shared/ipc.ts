@@ -73,7 +73,6 @@ export interface InvokeMap {
   "ownkey:clear": () => SettingsView
   /** True once after the tray asked for the own-key form (the panel takes it when it loads). */
   "ownkey:pending": () => boolean
-
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -160,10 +159,7 @@ export const EVENT_CHANNELS: EventChannel[] = [
 
 /** Shape exposed on `window.api` by the preload script. */
 export interface RendererApi {
-  invoke<K extends InvokeChannel>(
-    channel: K,
-    ...args: Parameters<InvokeMap[K]>
-  ): Promise<Awaited<ReturnType<InvokeMap[K]>>>
+  invoke<K extends InvokeChannel>(channel: K, ...args: Parameters<InvokeMap[K]>): Promise<Awaited<ReturnType<InvokeMap[K]>>>
   send<K extends SendChannel>(channel: K, ...args: Parameters<SendMap[K]>): void
   on<K extends EventChannel>(channel: K, listener: (payload: EventMap[K]) => void): () => void
 }

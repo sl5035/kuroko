@@ -36,9 +36,15 @@ const fake = vi.hoisted(() => {
       sent: [] as string[],
       openHandler: null as ((details: { url: string }) => unknown) | null,
       listeners: [] as Array<[string, Handler]>,
-      send(channel: string) { this.sent.push(channel) },
-      setWindowOpenHandler(handler: (details: { url: string }) => unknown) { this.openHandler = handler },
-      on(event: string, fn: Handler) { this.listeners.push([event, fn]) }
+      send(channel: string) {
+        this.sent.push(channel)
+      },
+      setWindowOpenHandler(handler: (details: { url: string }) => unknown) {
+        this.openHandler = handler
+      },
+      on(event: string, fn: Handler) {
+        this.listeners.push([event, fn])
+      }
     }
     constructor(options: Record<string, unknown>) {
       this.options = options
@@ -116,7 +122,8 @@ const fake = vi.hoisted(() => {
     }
   }
   const overlap = (a: Rect, b: Rect) =>
-    Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+    Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
+    Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
   const distance = (p: { x: number; y: number }, r: Rect) => Math.hypot(p.x - (r.x + r.width / 2), p.y - (r.y + r.height / 2))
   const nearest = (p: { x: number; y: number }) => [...state.displays].sort((a, b) => distance(p, a.bounds) - distance(p, b.bounds))[0]
   const screen = {

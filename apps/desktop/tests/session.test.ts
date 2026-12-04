@@ -58,7 +58,14 @@ describe("starting with no speech-to-text engine set up", () => {
     const { session, saved, states } = makeSession()
 
     await expect(session.start()).rejects.toThrow(message)
-    expect(session.state()).toEqual({ status: "idle", startedAt: null, notice: message, connected: false, audioSource: "both", audioDeviceId: "" })
+    expect(session.state()).toEqual({
+      status: "idle",
+      startedAt: null,
+      notice: message,
+      connected: false,
+      audioSource: "both",
+      audioDeviceId: ""
+    })
     expect(states.map((s) => s.status)).toEqual(["connecting", "idle"])
     // Nothing is left running: no retry is pending, quitting does not wait, and Stop has nothing to save.
     expect(vi.getTimerCount()).toBe(0)

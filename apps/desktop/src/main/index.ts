@@ -62,7 +62,6 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   process.on("uncaughtException", (err) => console.error("[main] uncaught:", err))
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
-
   const logger = new Logger(paths.log, switches.logLevel)
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })

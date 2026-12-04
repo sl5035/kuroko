@@ -27,7 +27,10 @@ describe("the microphone to open", () => {
   })
 
   it("is the system default when labels are hidden, before mic permission", () => {
-    const hidden = [{ ...defaultOf(airPods), label: "" }, { ...builtIn, label: "" }]
+    const hidden = [
+      { ...defaultOf(airPods), label: "" },
+      { ...builtIn, label: "" }
+    ]
     expect(microphoneFor("", hidden)).toEqual({ deviceId: "", groupId: "g-pods" })
   })
 })

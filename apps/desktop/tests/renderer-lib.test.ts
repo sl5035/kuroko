@@ -33,8 +33,12 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("<img src=x onerror=alert(1)>")).toBe("<p>&lt;img src=x onerror=alert(1)&gt;</p>")
   })
   it("renders a bold answer line directly followed by catch points", () => {
-    const html = renderMarkdown("**Kafka is a distributed log.**\n- topics and partitions\n- consumers read at their own pace\n\nMore detail here.")
-    expect(html).toBe("<p><strong>Kafka is a distributed log.</strong></p><ul><li>topics and partitions</li><li>consumers read at their own pace</li></ul><p>More detail here.</p>")
+    const html = renderMarkdown(
+      "**Kafka is a distributed log.**\n- topics and partitions\n- consumers read at their own pace\n\nMore detail here."
+    )
+    expect(html).toBe(
+      "<p><strong>Kafka is a distributed log.</strong></p><ul><li>topics and partitions</li><li>consumers read at their own pace</li></ul><p>More detail here.</p>"
+    )
   })
   it("renders numbered lists, also right after a line", () => {
     expect(renderMarkdown("Steps:\n1. measure\n2) fix")).toBe("<p>Steps:</p><ol><li>measure</li><li>fix</li></ol>")
@@ -89,4 +93,3 @@ describe("isNearBottom", () => {
     expect(isNearBottom({ scrollTop: 0, scrollHeight: 200, clientHeight: 400 })).toBe(true)
   })
 })
-

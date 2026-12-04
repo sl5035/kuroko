@@ -8,7 +8,11 @@ const quietRoom = () => new Float32Array(4096).map((_, i) => (i % 2 ? 1 : -1) * 
 
 function watch() {
   const calls: string[] = []
-  const watchdog = new MicWatchdog({ reopen: () => calls.push("reopen"), dead: () => calls.push("dead"), recovered: () => calls.push("recovered") })
+  const watchdog = new MicWatchdog({
+    reopen: () => calls.push("reopen"),
+    dead: () => calls.push("dead"),
+    recovered: () => calls.push("recovered")
+  })
   const feed = (samples: () => Float32Array, ms: number) => {
     for (let t = 0; t < ms; t += BUFFER_MS) watchdog.feed(samples(), BUFFER_MS)
   }

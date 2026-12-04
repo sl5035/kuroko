@@ -6,7 +6,35 @@ export type WindowKind = "main" | "chat"
 /** Tabs of the attached panel (window kind "chat"). */
 export type PanelTab = "answers" | "transcript"
 
-export type LanguageCode = "en" | "ar" | "bg" | "zh" | "hr" | "cs" | "da" | "nl" | "et" | "fi" | "fr" | "de" | "hi" | "hu" | "it" | "ja" | "ko" | "no" | "pl" | "pt" | "ro" | "ru" | "sk" | "es" | "sv" | "tr" | "uk" | "vi"
+export type LanguageCode =
+  | "en"
+  | "ar"
+  | "bg"
+  | "zh"
+  | "hr"
+  | "cs"
+  | "da"
+  | "nl"
+  | "et"
+  | "fi"
+  | "fr"
+  | "de"
+  | "hi"
+  | "hu"
+  | "it"
+  | "ja"
+  | "ko"
+  | "no"
+  | "pl"
+  | "pt"
+  | "ro"
+  | "ru"
+  | "sk"
+  | "es"
+  | "sv"
+  | "tr"
+  | "uk"
+  | "vi"
 
 export interface Language {
   code: LanguageCode
@@ -100,15 +128,7 @@ export interface Prompt {
 }
 
 export type ShortcutAction =
-  | "showToolbar"
-  | "toggleAll"
-  | "listen"
-  | "chat"
-  | "screenshot"
-  | "moveLeft"
-  | "moveRight"
-  | "moveUp"
-  | "moveDown"
+  "showToolbar" | "toggleAll" | "listen" | "chat" | "screenshot" | "moveLeft" | "moveRight" | "moveUp" | "moveDown"
 
 export type Shortcuts = Record<ShortcutAction, string>
 

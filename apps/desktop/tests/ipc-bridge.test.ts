@@ -5,7 +5,12 @@ import type { RendererApi } from "../src/shared/ipc"
 const bridge = vi.hoisted(() => ({ api: null as unknown, sent: [] as unknown[][] }))
 vi.mock("electron", () => ({
   contextBridge: { exposeInMainWorld: (_name: string, api: unknown) => (bridge.api = api) },
-  ipcRenderer: { send: (...args: unknown[]) => bridge.sent.push(args), invoke: async () => undefined, on: () => {}, removeListener: () => {} }
+  ipcRenderer: {
+    send: (...args: unknown[]) => bridge.sent.push(args),
+    invoke: async () => undefined,
+    on: () => {},
+    removeListener: () => {}
+  }
 }))
 
 let api: RendererApi

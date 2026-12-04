@@ -111,32 +111,64 @@ export function MainWindow() {
               onClick={() => api.invoke("panel:toggle", "transcript")}
               title={showing("transcript") ? t("Hide the live transcript") : t("Show the live transcript")}
             >
-              <Dot className={cn(live && "bg-accent motion-safe:animate-pulse", paused && "bg-amber-400", connecting && "bg-sky-400 motion-safe:animate-pulse")} />
+              <Dot
+                className={cn(
+                  live && "bg-accent motion-safe:animate-pulse",
+                  paused && "bg-amber-400",
+                  connecting && "bg-sky-400 motion-safe:animate-pulse"
+                )}
+              />
               {elapsed}
               <Captions className="h-4 w-4 opacity-80" />
             </Button>
             {live && (
-              <Button variant="ghost" size="icon" className="rounded-full" onClick={() => run(() => api.invoke("session:pause"))} title={t("Pause")}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="rounded-full"
+                onClick={() => run(() => api.invoke("session:pause"))}
+                title={t("Pause")}
+              >
                 <Pause className="h-4 w-4" />
               </Button>
             )}
             {paused && (
-              <Button variant="ghost" size="icon" className="rounded-full" onClick={() => run(() => api.invoke("session:resume"))} title={t("Resume")}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="rounded-full"
+                onClick={() => run(() => api.invoke("session:resume"))}
+                title={t("Resume")}
+              >
                 <Play className="h-4 w-4" />
               </Button>
             )}
-            <Button variant="secondary" size="md" className="h-8 gap-1.5 rounded-full px-3" onClick={finish} title={t("Stop and save the meeting")}>
+            <Button
+              variant="secondary"
+              size="md"
+              className="h-8 gap-1.5 rounded-full px-3"
+              onClick={finish}
+              title={t("Stop and save the meeting")}
+            >
               <Square className="h-3 w-3 fill-current" />
               {t("Stop")}
             </Button>
-            <Button variant="ghost" size="icon" className="rounded-full text-fg-4 hover:text-fg-2" onClick={() => discardPrompt.ask()} title={t("Discard this meeting")}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="rounded-full text-fg-4 hover:text-fg-2"
+              onClick={() => discardPrompt.ask()}
+              title={t("Discard this meeting")}
+            >
               <Trash className="h-4 w-4" />
             </Button>
           </div>
         )}
       </div>
       {(error || session.notice) && (
-        <div className="glass mt-1 max-w-[520px] animate-fade-in truncate rounded-xl px-3 py-1 text-ui text-amber-200">{error ?? session.notice}</div>
+        <div className="glass mt-1 max-w-[520px] animate-fade-in truncate rounded-xl px-3 py-1 text-ui text-amber-200">
+          {error ?? session.notice}
+        </div>
       )}
     </div>
   )

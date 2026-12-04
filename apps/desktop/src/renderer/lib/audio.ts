@@ -115,7 +115,13 @@ export async function startAudioCapture(
     input.stream.getTracks().forEach((track) => track.stop())
     delete inputs[kind]
   }
-  const replace = (kind: SourceKind) => (stopped ? Promise.resolve() : gates[kind].run(() => swap(kind), () => recheck(kind)))
+  const replace = (kind: SourceKind) =>
+    stopped
+      ? Promise.resolve()
+      : gates[kind].run(
+          () => swap(kind),
+          () => recheck(kind)
+        )
   const recheck = async (kind: SourceKind) => {
     if (kind === "microphone") return checkMicrophone()
     const track = inputs.system?.stream.getAudioTracks()[0]
@@ -142,7 +148,12 @@ export async function startAudioCapture(
       notices.set(kind, notice)
     } catch (err) {
       log("warn", "audio", "could not reopen a source", { kind, message: (err as Error).message })
-      notices.set(kind, kind === "microphone" ? t("Lost the microphone. Pick another one in the source menu.") : t("Lost system audio. Stop and start listening again."))
+      notices.set(
+        kind,
+        kind === "microphone"
+          ? t("Lost the microphone. Pick another one in the source menu.")
+          : t("Lost system audio. Stop and start listening again.")
+      )
     }
   }
   for (const kind of kinds) {
@@ -169,7 +180,11 @@ export async function startAudioCapture(
       log("warn", "audio", "mic sent only digital silence, reopening it")
       void replace("microphone")
     },
-    dead: () => notices.set("microphone", t("The microphone isn't sending any sound. Check that it isn't muted, or pick another one in the source menu.")),
+    dead: () =>
+      notices.set(
+        "microphone",
+        t("The microphone isn't sending any sound. Check that it isn't muted, or pick another one in the source menu.")
+      ),
     recovered: () => notices.set("microphone", null)
   })
 
@@ -281,8 +296,10 @@ async function getMicrophoneStream(deviceId: string): Promise<MediaStream> {
     })
   } catch (err) {
     const name = (err as Error).name
-    if (name === "NotAllowedError") throw new Error("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.")
-    if (name === "NotFoundError" || name === "OverconstrainedError") throw new Error("The selected microphone was not found. Pick another one in Settings.")
+    if (name === "NotAllowedError")
+      throw new Error("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.")
+    if (name === "NotFoundError" || name === "OverconstrainedError")
+      throw new Error("The selected microphone was not found. Pick another one in Settings.")
     throw new Error(`Microphone error: ${(err as Error).message}`)
   }
 }

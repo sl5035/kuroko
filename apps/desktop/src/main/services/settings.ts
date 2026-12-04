@@ -63,7 +63,9 @@ export class SettingsStore extends EventEmitter {
     return {
       ...settings,
       // The API key never leaves the main process.
-      ownKey: settings.ownKey ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) } : null,
+      ownKey: settings.ownKey
+        ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) }
+        : null,
       version: this.meta.version,
       shortcutConflicts: [...this.shortcutConflicts]
     }
@@ -73,8 +75,12 @@ export class SettingsStore extends EventEmitter {
     try {
       if (fs.existsSync(this.file)) {
         // Tighten permissions on load: nothing is written until a setting changes.
-        try { fs.chmodSync(this.file, 0o600); fs.chmodSync(path.dirname(this.file), 0o700) }
-        catch { console.warn("[settings] could not tighten existing settings permissions") }
+        try {
+          fs.chmodSync(this.file, 0o600)
+          fs.chmodSync(path.dirname(this.file), 0o700)
+        } catch {
+          console.warn("[settings] could not tighten existing settings permissions")
+        }
         const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings> & { __v?: number }
         // v2: "microphone" used to be the silent default; nobody chose it. Move to mic + system.
         if ((raw.__v ?? 1) < 2 && raw.audioSource === "microphone") raw.audioSource = "both"
@@ -119,9 +125,10 @@ function withoutEarlierDefaults(saved: Shortcuts | undefined): Shortcuts | undef
 
 export function normalize(s: Settings): Settings {
   const squash = (t: string) => t.replace(/\s+/g, " ").trim()
-  const prompts = (Array.isArray(s.prompts) && s.prompts.length > 0
-    ? s.prompts.filter((p) => p && typeof p.id === "string" && typeof p.content === "string")
-    : [DEFAULT_PROMPT]
+  const prompts = (
+    Array.isArray(s.prompts) && s.prompts.length > 0
+      ? s.prompts.filter((p) => p && typeof p.id === "string" && typeof p.content === "string")
+      : [DEFAULT_PROMPT]
   ).map((p) =>
     // A prompt still on an earlier default follows the current one; edited prompts stay as they are.
     LEGACY_DEFAULT_SYSTEM_PROMPTS.some((old) => squash(p.content) === squash(old)) ? { ...p, content: DEFAULT_PROMPT.content } : p
@@ -143,7 +150,11 @@ export function normalize(s: Settings): Settings {
     activePromptId,
     shortcuts,
     ownKey:
-      s.ownKey && typeof s.ownKey.baseUrl === "string" && /^https?:\/\//i.test(s.ownKey.baseUrl) && typeof s.ownKey.model === "string" && s.ownKey.model
+      s.ownKey &&
+      typeof s.ownKey.baseUrl === "string" &&
+      /^https?:\/\//i.test(s.ownKey.baseUrl) &&
+      typeof s.ownKey.model === "string" &&
+      s.ownKey.model
         ? { baseUrl: s.ownKey.baseUrl, model: s.ownKey.model, key: typeof s.ownKey.key === "string" ? s.ownKey.key : "" }
         : null,
     outputLanguage: LANGUAGES.some((l) => l.code === s.outputLanguage) ? s.outputLanguage : "en",

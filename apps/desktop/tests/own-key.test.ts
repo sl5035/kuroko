@@ -46,7 +46,9 @@ beforeAll(async () => {
         held.push(res)
         res.writeHead(200, { "Content-Type": stall === "stream" ? "text/event-stream" : "application/json" })
         if (stall === "stream") {
-          res.write(`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 0, model: body.model, choices: [{ index: 0, delta: { content: "Hel" }, finish_reason: null }] })}\n\n`)
+          res.write(
+            `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 0, model: body.model, choices: [{ index: 0, delta: { content: "Hel" }, finish_reason: null }] })}\n\n`
+          )
         } else res.flushHeaders()
         return
       }
@@ -61,13 +63,26 @@ beforeAll(async () => {
       if (body.stream) {
         res.writeHead(200, { "Content-Type": "text/event-stream" })
         for (const part of ["Hel", "lo"]) {
-          res.write(`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 0, model: body.model, choices: [{ index: 0, delta: { content: part }, finish_reason: null }] })}\n\n`)
+          res.write(
+            `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 0, model: body.model, choices: [{ index: 0, delta: { content: part }, finish_reason: null }] })}\n\n`
+          )
         }
-        res.write(`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 0, model: body.model, choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}\n\n`)
+        res.write(
+          `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 0, model: body.model, choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}\n\n`
+        )
         return res.end("data: [DONE]\n\n")
       }
       res.writeHead(200, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ id: "1", object: "chat.completion", created: 0, model: body.model, choices: [{ index: 0, message: { role: "assistant", content: reply.text }, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } }))
+      res.end(
+        JSON.stringify({
+          id: "1",
+          object: "chat.completion",
+          created: 0,
+          model: body.model,
+          choices: [{ index: 0, message: { role: "assistant", content: reply.text }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 }
+        })
+      )
     })
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))

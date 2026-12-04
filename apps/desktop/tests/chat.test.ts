@@ -49,7 +49,11 @@ describe("buildMessages", () => {
 
 describe("composeSystemPrompt", () => {
   it("adds background notes, the catch-point layout, the length rule and the language", () => {
-    const out = composeSystemPrompt({ ...DEFAULT_PROMPT, notes: "I am a data engineer at Acme." }, { answerLength: "short" }, "Respond in English.")
+    const out = composeSystemPrompt(
+      { ...DEFAULT_PROMPT, notes: "I am a data engineer at Acme." },
+      { answerLength: "short" },
+      "Respond in English."
+    )
     expect(out.startsWith(DEFAULT_PROMPT.content)).toBe(true)
     expect(out).toContain("Background about the user")
     expect(out).toContain("I am a data engineer at Acme.")
@@ -73,8 +77,10 @@ describe("gateDecision", () => {
   })
   it("skips on the marker, answers on anything else", () => {
     expect(gateDecision(SKIP_TOKEN)).toBe("skip")
-    expect(gateDecision(` ${SKIP_TOKEN}
-`)).toBe("skip")
+    expect(
+      gateDecision(` ${SKIP_TOKEN}
+`)
+    ).toBe("skip")
     expect(gateDecision("Kafka is a distributed log")).toBe("answer")
     expect(gateDecision("Kafka — это распределённый лог")).toBe("answer")
     expect(gateDecision("[1] first point")).toBe("answer")
@@ -136,7 +142,12 @@ describe("ChatService priorities", () => {
     let calls = 0
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "always", answerLength: "auto" }) } as never,
-      llm: { chat: async () => { calls++; return { text: "x" } } } as never,
+      llm: {
+        chat: async () => {
+          calls++
+          return { text: "x" }
+        }
+      } as never,
       session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
@@ -201,7 +212,13 @@ describe("ChatService priorities", () => {
     let allowed = false
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "questions", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
-      llm: { chat: async () => { calls++; return { text: SKIP_TOKEN } }, languageInstruction: () => "" } as never,
+      llm: {
+        chat: async () => {
+          calls++
+          return { text: SKIP_TOKEN }
+        },
+        languageInstruction: () => ""
+      } as never,
       session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never,
       canAutoAnswer: () => allowed

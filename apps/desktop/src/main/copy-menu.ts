@@ -18,7 +18,9 @@ export const HAS_SELECTION_JS = `(() => {
 })()`
 
 /** The right-click menu: the usual editing items in text boxes, Copy on selected text, nothing elsewhere. */
-export function contextMenuTemplate(params: Pick<ContextMenuParams, "isEditable" | "selectionText" | "editFlags">): MenuItemConstructorOptions[] {
+export function contextMenuTemplate(
+  params: Pick<ContextMenuParams, "isEditable" | "selectionText" | "editFlags">
+): MenuItemConstructorOptions[] {
   if (params.isEditable) {
     return [
       { role: "cut", label: t("Cut"), enabled: params.editFlags.canCut },

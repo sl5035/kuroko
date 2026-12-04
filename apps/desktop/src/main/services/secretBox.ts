@@ -11,7 +11,11 @@ export interface KeychainStorage {
 export function keychainBox(storage: KeychainStorage): SecretBox {
   const requireKeychain = () => {
     if (!storage.isEncryptionAvailable()) {
-      throw new Error(t("Secure key storage is unavailable. Enable your operating system's keychain before saving or using an API key. Key-free local models still work."))
+      throw new Error(
+        t(
+          "Secure key storage is unavailable. Enable your operating system's keychain before saving or using an API key. Key-free local models still work."
+        )
+      )
     }
   }
   return {
@@ -34,7 +38,10 @@ export function keychainBox(storage: KeychainStorage): SecretBox {
 }
 
 export function sealLegacyOwnKey(
-  settings: { get(): { ownKey: { baseUrl: string; model: string; key: string } | null }; update(patch: { ownKey: { baseUrl: string; model: string; key: string } }): unknown },
+  settings: {
+    get(): { ownKey: { baseUrl: string; model: string; key: string } | null }
+    update(patch: { ownKey: { baseUrl: string; model: string; key: string } }): unknown
+  },
   box: SecretBox
 ): boolean {
   const own = settings.get().ownKey

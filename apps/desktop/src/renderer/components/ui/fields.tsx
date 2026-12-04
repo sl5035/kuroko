@@ -11,7 +11,9 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
 Input.displayName = "Input"
 
 export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  ({ className, ...props }, ref) => <textarea ref={ref} className={cn(fieldClass, "min-h-[96px] resize-y leading-relaxed", className)} {...props} />
+  ({ className, ...props }, ref) => (
+    <textarea ref={ref} className={cn(fieldClass, "min-h-[96px] resize-y leading-relaxed", className)} {...props} />
+  )
 )
 Textarea.displayName = "Textarea"
 
@@ -49,7 +51,13 @@ export function Toggle({ checked, onChange, disabled, label, size }: ToggleProps
         className={cn(
           "inline-block rounded-full shadow transition-transform",
           checked ? "bg-[#111215]" : "bg-white",
-          size === "sm" ? (checked ? "h-2.5 w-2.5 translate-x-3.5" : "h-2.5 w-2.5 translate-x-0.5") : checked ? "h-4 w-4 translate-x-6" : "h-4 w-4 translate-x-1"
+          size === "sm"
+            ? checked
+              ? "h-2.5 w-2.5 translate-x-3.5"
+              : "h-2.5 w-2.5 translate-x-0.5"
+            : checked
+              ? "h-4 w-4 translate-x-6"
+              : "h-4 w-4 translate-x-1"
         )}
       />
     </button>

@@ -81,7 +81,10 @@ export class ShortcutManager {
 }
 
 export function isValidAccelerator(value: string): boolean {
-  const parts = value.split("+").map((p) => p.trim()).filter(Boolean)
+  const parts = value
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean)
   if (parts.length < 2) return false
   const modifiers = new Set(["CommandOrControl", "Command", "Control", "Ctrl", "Cmd", "Alt", "Option", "Shift", "Super", "Meta"])
   const key = parts[parts.length - 1]

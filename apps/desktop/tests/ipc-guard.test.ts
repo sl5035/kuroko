@@ -10,8 +10,9 @@ describe("IPC boundaries", () => {
     expect(trustedFrame(true, null, null)).toBe(false)
   })
   it("preserves user preferences without allowing credential replacement", () => {
-    expect(rendererSettingsPatch({ outputLanguage: "ru", stealth: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true }))
-      .toEqual({ outputLanguage: "ru", stealth: false })
+    expect(
+      rendererSettingsPatch({ outputLanguage: "ru", stealth: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true })
+    ).toEqual({ outputLanguage: "ru", stealth: false })
   })
   it("rejects malformed patch containers", () => {
     for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input)).toThrow()
@@ -26,8 +27,15 @@ describe("IPC boundaries", () => {
     expect(dragStep({ phase: "start" })).toEqual({ phase: "start" })
     expect(dragStep({ phase: "move", dx: 12.5, dy: -40 })).toEqual({ phase: "move", dx: 12.5, dy: -40 })
     expect(dragStep({ phase: "end", extra: "ignored" })).toEqual({ phase: "end" })
-    for (const input of [null, "move", { phase: "jump" }, { phase: "move", dx: "1", dy: 0 }, { phase: "move", dx: 1 },
-      { phase: "move", dx: Number.NaN, dy: 0 }, { phase: "move", dx: 1e9, dy: 0 }]) {
+    for (const input of [
+      null,
+      "move",
+      { phase: "jump" },
+      { phase: "move", dx: "1", dy: 0 },
+      { phase: "move", dx: 1 },
+      { phase: "move", dx: Number.NaN, dy: 0 },
+      { phase: "move", dx: 1e9, dy: 0 }
+    ]) {
       expect(dragStep(input)).toBeNull()
     }
   })
@@ -39,8 +47,14 @@ describe("IPC boundaries", () => {
   it("accepts only a sane panel layout", () => {
     expect(panelLayout({ expanded: true, readyHeight: 108.4 })).toEqual({ expanded: true, readyHeight: 109 })
     expect(panelLayout({ expanded: false, readyHeight: 60 })).toEqual({ expanded: false, readyHeight: 60 })
-    for (const input of [null, { expanded: "yes", readyHeight: 100 }, { expanded: true }, { expanded: false, readyHeight: Number.NaN },
-      { expanded: false, readyHeight: 12 }, { expanded: false, readyHeight: 5000 }]) {
+    for (const input of [
+      null,
+      { expanded: "yes", readyHeight: 100 },
+      { expanded: true },
+      { expanded: false, readyHeight: Number.NaN },
+      { expanded: false, readyHeight: 12 },
+      { expanded: false, readyHeight: 5000 }
+    ]) {
       expect(panelLayout(input)).toBeNull()
     }
   })

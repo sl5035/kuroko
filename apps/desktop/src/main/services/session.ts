@@ -283,21 +283,24 @@ export class RecordingSession extends EventEmitter {
   private scheduleEchoCheck(): void {
     const due = this.echo.nextRelease()
     if (this.echoTimer || due === null) return
-    this.echoTimer = setTimeout(() => {
-      this.echoTimer = null
-      for (const { event, echo, at } of this.echo.release()) {
-        const newer = this.liveYou
-        if (!echo) this.accept(event, at)
-        else {
-          if (!newer) this.clearLive(event)
-          // The echo is kept out, but where speech ended still closes what was said before it.
-          if (event.speechFinal) this.closeUtterance(event.channel ?? "all", event.heardAt)
+    this.echoTimer = setTimeout(
+      () => {
+        this.echoTimer = null
+        for (const { event, echo, at } of this.echo.release()) {
+          const newer = this.liveYou
+          if (!echo) this.accept(event, at)
+          else {
+            if (!newer) this.clearLive(event)
+            // The echo is kept out, but where speech ended still closes what was said before it.
+            if (event.speechFinal) this.closeUtterance(event.channel ?? "all", event.heardAt)
+          }
+          // A finished line clears the words in progress on screen, so put a newer line's back.
+          if (newer) this.emit("transcript", newer)
         }
-        // A finished line clears the words in progress on screen, so put a newer line's back.
-        if (newer) this.emit("transcript", newer)
-      }
-      this.scheduleEchoCheck()
-    }, Math.max(0, due - Date.now()))
+        this.scheduleEchoCheck()
+      },
+      Math.max(0, due - Date.now())
+    )
   }
 
   /** Clears words in progress on the event's side from the panel, for an echo kept out of the transcript. */

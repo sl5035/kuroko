@@ -62,7 +62,9 @@ describe("transcript lines on screen", () => {
 
 describe("plain error text", () => {
   it("drops Electron's remote-method wrapper", () => {
-    expect(plainError(new Error("Error invoking remote method 'chat:send': Error: Add your own API key first."))).toBe("Add your own API key first.")
+    expect(plainError(new Error("Error invoking remote method 'chat:send': Error: Add your own API key first."))).toBe(
+      "Add your own API key first."
+    )
     expect(plainError(new Error("Error invoking remote method 'session:start': Microphone is busy"))).toBe("Microphone is busy")
   })
 

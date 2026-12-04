@@ -68,7 +68,8 @@ describe("logging a saved transcript", () => {
     const calls: unknown[][] = []
     return { calls, log: { info: (...args: unknown[]) => calls.push(args), warn: (...args: unknown[]) => calls.push(args) } }
   }
-  const words = (m: Meeting) => [m.title, ...m.transcript.map((s) => s.text)].flatMap((text) => text.split(/\W+/)).filter((w) => w.length > 3)
+  const words = (m: Meeting) =>
+    [m.title, ...m.transcript.map((s) => s.text)].flatMap((text) => text.split(/\W+/)).filter((w) => w.length > 3)
 
   it("names the folder and the size, never the words: the file name is the meeting's first words", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-transcripts-"))
@@ -77,7 +78,9 @@ describe("logging a saved transcript", () => {
     const saved = meeting({ fullTranscriptText: "Them: Weekly sync: Q4 plan?\nYou: Sounds good." })
     const file = saveTranscriptFile(dir, saved, log)
     expect(file !== null && fs.existsSync(file)).toBe(true)
-    expect(calls).toEqual([["session", "transcript saved", { folder: dir, lines: saved.transcript.length, chars: saved.fullTranscriptText.length }]])
+    expect(calls).toEqual([
+      ["session", "transcript saved", { folder: dir, lines: saved.transcript.length, chars: saved.fullTranscriptText.length }]
+    ])
     for (const word of words(saved)) expect(JSON.stringify(calls)).not.toContain(word)
   })
 
@@ -88,7 +91,9 @@ describe("logging a saved transcript", () => {
     fs.writeFileSync(blocked, "")
     const { calls, log } = recorder()
     expect(saveTranscriptFile(blocked, meeting(), log)).toBeNull()
-    expect(calls).toEqual([["session", "could not save the transcript file", { folder: blocked, code: expect.stringMatching(/^E[A-Z]+$/) }]])
+    expect(calls).toEqual([
+      ["session", "could not save the transcript file", { folder: blocked, code: expect.stringMatching(/^E[A-Z]+$/) }]
+    ])
     for (const word of words(meeting())) expect(JSON.stringify(calls)).not.toContain(word)
   })
 })

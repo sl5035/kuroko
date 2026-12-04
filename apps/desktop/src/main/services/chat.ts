@@ -1,5 +1,13 @@
 import { EventEmitter } from "node:events"
-import { ANSWER_FORMAT, ANSWER_LENGTHS, type ChatMessage, type Prompt, type ScreenshotResult, type Settings, type Utterance } from "../../shared/types"
+import {
+  ANSWER_FORMAT,
+  ANSWER_LENGTHS,
+  type ChatMessage,
+  type Prompt,
+  type ScreenshotResult,
+  type Settings,
+  type Utterance
+} from "../../shared/types"
 import type { Capture } from "./capture"
 import type { Llm, LlmMessage } from "./llm"
 import type { RecordingSession } from "./session"
@@ -178,7 +186,11 @@ export class ChatService extends EventEmitter {
    * reply commits to answering; with `gate`, the start of the stream is held back until it
    * is clear whether the model answered or returned SKIP_TOKEN, so a skip shows nothing at all.
    */
-  private async reply(userContent: string, kind: "text" | "auto", opts: { heard?: string; gate?: boolean; at?: HeardTiming } = {}): Promise<ChatMessage | null> {
+  private async reply(
+    userContent: string,
+    kind: "text" | "auto",
+    opts: { heard?: string; gate?: boolean; at?: HeardTiming } = {}
+  ): Promise<ChatMessage | null> {
     // send() has already pushed the user's message; an auto-answer has not pushed anything yet.
     const history = opts.heard === undefined ? this.history.slice(0, -1) : this.history
     const messages = buildMessages({ system: this.systemPrompt(), history, transcript: this.deps.session.transcriptText() })

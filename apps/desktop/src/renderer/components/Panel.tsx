@@ -19,7 +19,12 @@ interface PanelProps {
 /** Standard glass window: header with title and close, scrollable body. */
 export function Panel({ title, aside, onClose, children, className, bodyClassName, solid }: PanelProps) {
   return (
-    <div className={cn(solid ? "flex h-full w-full flex-col overflow-hidden bg-[#141416]" : "glass flex h-full w-full flex-col overflow-hidden", className)}>
+    <div
+      className={cn(
+        solid ? "flex h-full w-full flex-col overflow-hidden bg-[#141416]" : "glass flex h-full w-full flex-col overflow-hidden",
+        className
+      )}
+    >
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-white/10 px-3">
         <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-white">{title}</div>
         <div className="flex items-center gap-2">

@@ -4,7 +4,8 @@ import { markdownToPlain } from "../src/renderer/lib/plain-text"
 
 describe("copying an answer", () => {
   it("drops markdown markers and keeps the content", () => {
-    const answer = "**Kafka is a distributed event-streaming platform.**\n- Producers write to `topics`\n* Consumers *read* at their own pace\n## Notes\nSee [docs](https://kafka.apache.org)"
+    const answer =
+      "**Kafka is a distributed event-streaming platform.**\n- Producers write to `topics`\n* Consumers *read* at their own pace\n## Notes\nSee [docs](https://kafka.apache.org)"
     expect(markdownToPlain(answer)).toBe(
       "Kafka is a distributed event-streaming platform.\n- Producers write to topics\n- Consumers read at their own pace\nNotes\nSee docs (https://kafka.apache.org)"
     )
@@ -22,12 +23,22 @@ describe("copying an answer", () => {
 describe("Ctrl+C as a shortcut", () => {
   it("is recognised however it is written", () => {
     for (const a of ["CommandOrControl+C", "CmdOrCtrl+c", "Ctrl+C", "Control + C", "Command+C"]) expect(isCopyChord(a)).toBe(true)
-    for (const a of ["CommandOrControl+Shift+C", "Alt+C", "CommandOrControl+V", "CommandOrControl+Space"]) expect(isCopyChord(a)).toBe(false)
+    for (const a of ["CommandOrControl+Shift+C", "Alt+C", "CommandOrControl+V", "CommandOrControl+Space"])
+      expect(isCopyChord(a)).toBe(false)
   })
 })
 
 describe("right-click menu", () => {
-  const flags = { canCut: true, canCopy: true, canPaste: true, canUndo: false, canRedo: false, canDelete: false, canSelectAll: true, canEditRichly: false }
+  const flags = {
+    canCut: true,
+    canCopy: true,
+    canPaste: true,
+    canUndo: false,
+    canRedo: false,
+    canDelete: false,
+    canSelectAll: true,
+    canEditRichly: false
+  }
 
   it("offers Copy on selected text and nothing on plain clicks", () => {
     expect(contextMenuTemplate({ isEditable: false, selectionText: "an answer", editFlags: flags }).map((i) => i.role)).toEqual(["copy"])

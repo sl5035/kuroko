@@ -14,7 +14,10 @@ export const PLAIN_BOX: SecretBox = { encrypt: (s) => s, decrypt: (s) => s }
 
 /** The base URL as people paste it: with or without a trailing slash or /chat/completions. */
 export function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/, "")
+  return url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/chat\/completions$/, "")
 }
 
 export function hostOf(url: string): string {
@@ -39,7 +42,8 @@ export function describeOwnKeyError(err: unknown, own: Pick<OwnKey, "baseUrl" | 
   const detail = raw.replace(/\s+/g, " ").slice(0, 200)
   let message: string
   if (status === 401 || status === 403) message = t("{host} rejected the API key. Check the key and try again.", { host })
-  else if (status === 404) message = t("{host} answered 404: check the API address and the model name ({model}).", { host, model: own.model })
+  else if (status === 404)
+    message = t("{host} answered 404: check the API address and the model name ({model}).", { host, model: own.model })
   else if (status === 429) message = t("{host} says you are over your rate limit or out of credits.", { host })
   else if (status) message = t("{host} answered with an error ({status}): {detail}", { host, status, detail })
   else message = t("Cannot reach {host}: {detail}", { host, detail })
@@ -93,7 +97,11 @@ export class OwnKeyService {
     const storedKey = key ? this.deps.box.encrypt(key) : ""
     const client = new OpenAI({ apiKey: key || "none", baseURL: baseUrl, maxRetries: 0, timeout: 30_000, fetch: this.deps.fetch })
     try {
-      await client.chat.completions.create({ model, messages: [{ role: "user", content: "Reply with the word OK." }], ...reasoningFor(model) })
+      await client.chat.completions.create({
+        model,
+        messages: [{ role: "user", content: "Reply with the word OK." }],
+        ...reasoningFor(model)
+      })
     } catch (err) {
       throw describeOwnKeyError(err, { baseUrl, model })
     }
