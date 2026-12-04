@@ -41,7 +41,8 @@ function bridge() {
   })
   const session = Object.assign(new EventEmitter(), { state: () => ({}), finish: vi.fn(async (): Promise<Meeting | null> => null) })
   const chat = Object.assign(new EventEmitter(), { screenshot: vi.fn(async () => {}) })
-  registerIpc({ settings, windows, session, chat } as never)
+  const core = { state: "stopped", client: null, onChange: () => {} }
+  registerIpc({ settings, windows, session, chat, core } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)

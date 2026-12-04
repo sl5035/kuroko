@@ -1,7 +1,8 @@
 import { app, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from "electron"
 import path from "node:path"
 import { t } from "../shared/i18n"
-import type { CoreState, Supervisor } from "./supervisor/supervisor"
+import type { CoreState } from "../shared/types"
+import type { Supervisor } from "./supervisor/supervisor"
 import type { WindowManager } from "./windows/WindowManager"
 
 let tray: Tray | null = null

@@ -1,0 +1,447 @@
+import { EventEmitter } from "node:events"
+import { startTestCore } from "@kuroko/core/testing"
+import { EVENT_NAMES, EVENTS, METHOD_NAMES, METHODS, RpcError, WINDOW_EVENTS, WINDOW_METHODS, type Client } from "@kuroko/protocol"
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
+
+type Handler = (event: unknown, ...args: unknown[]) => unknown
+
+// Electron's ipcMain, reduced to keeping the handlers it is given.
+const fake = vi.hoisted(() => ({ handlers: new Map<string, Handler>() }))
+vi.mock("electron", () => ({
+  ipcMain: { handle: (channel: string, handler: Handler) => fake.handlers.set(channel, handler), on: () => {} }
+}))
+
+import { registerIpc } from "../src/main/bridge"
+import { relayCore } from "../src/main/bridge/core"
+import { Supervisor } from "../src/main/supervisor/supervisor"
+import type { CoreCallReply } from "../src/shared/ipc"
+
+afterEach(() => {
+  fake.handlers.clear()
+  vi.restoreAllMocks()
+})
+
+const HEALTH = {
+  status: "ok",
+  coreVersion: "1.2.3",
+  uptimeMs: 5,
+  schemaVersion: 1,
+  vectorSearch: true,
+  eventLoopDelayMs: { p50: 1, p99: 2 }
+}
+/** The methods the protocol has and keeps from windows, which is most of them. */
+const KEPT_FROM_WINDOWS = METHOD_NAMES.filter((name) => !WINDOW_METHODS.includes(name))
+const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
+
+/** Lets everything that promises already settled have set off run. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/**
+ * A connection to the core, as much of one as the shell touches. `answer` is what the core makes of a call, and
+ * `emit` what the connection does when the core sends an event: it tells whoever listens for that event.
+ */
+function fakeClient(answer: (method: string, params: unknown) => Promise<unknown> = async () => ({})) {
+  const listeners = new Map<string, Array<(params: unknown) => void>>()
+  let close = (): void => {}
+  const closed = new Promise<void>((resolve) => {
+    close = resolve
+  })
+  return {
+    call: vi.fn(answer),
+    on: vi.fn((event: string, listener: (params: unknown) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener])
+      return () => {}
+    }),
+    subscribe: vi.fn(async (_topics: string[]): Promise<void> => {}),
+    close: vi.fn(() => close()),
+    closed,
+    emit(event: string, params: unknown): void {
+      for (const listener of listeners.get(event) ?? []) listener(params)
+    },
+    /** The events somebody listens for on this connection. */
+    heard: (): string[] => [...listeners.keys()]
+  }
+}
+
+type FakeClient = ReturnType<typeof fakeClient>
+
+/** The real supervisor over stand-ins: a process the test ends, a socket the test answers, and timers the test runs. */
+function supervised() {
+  const timers: Array<() => void> = []
+  const exits: Array<(code: number) => void> = []
+  const attempts: Array<(client: Client) => void> = []
+  const supervisor = new Supervisor({
+    fork: () => ({ stop: () => {}, kill: () => {}, onExit: (listener) => void exits.push(listener) }),
+    connect: () => new Promise<Client>((answer) => attempts.push(answer)),
+    setTimer: (fn) => {
+      timers.push(fn)
+      return () => {
+        if (timers.includes(fn)) timers.splice(timers.indexOf(fn), 1)
+      }
+    },
+    now: () => 0,
+    logger: { info: () => {}, warn: () => {}, error: () => {} }
+  })
+
+  /** The core answers on its socket, so the supervisor has `client` for its connection and the core is ready. */
+  async function ready(client: FakeClient = fakeClient()): Promise<FakeClient> {
+    attempts.at(-1)?.(client as unknown as Client)
+    await settle()
+    return client
+  }
+
+  /** The core's process ends by itself. */
+  async function exit(): Promise<void> {
+    exits.at(-1)?.(1)
+    await settle()
+  }
+
+  /** The wait before the core is started again is over: the timer set last, at its exit, runs. */
+  async function startAgain(): Promise<void> {
+    timers.pop()?.()
+    await settle()
+  }
+
+  return { supervisor, ready, exit, startAgain }
+}
+
+/** The bridge's handlers over that supervisor, with `invoke` calling one as the panel's own top-level frame does. */
+function bridge(core = supervised()) {
+  const frame = {}
+  const panel = { mainFrame: frame }
+  const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
+  const logged: string[] = []
+  const log = (level: string) => (scope: string, message: string, data?: unknown) =>
+    void logged.push(`${level} [${scope}] ${message} ${JSON.stringify(data)}`)
+  registerIpc({
+    core: core.supervisor,
+    windows: { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast, on: () => {} },
+    logger: { warn: log("warn"), error: log("error") },
+    settings: { onChange: () => {}, on: () => {} },
+    session: new EventEmitter(),
+    chat: new EventEmitter()
+  } as never)
+
+  const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+    const handler = fake.handlers.get(channel)
+    if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
+    return handler({ sender: panel, senderFrame: frame }, ...args)
+  }
+  const call = async (method: unknown, params: unknown): Promise<CoreCallReply> =>
+    (await invoke("core:call", method, params)) as CoreCallReply
+  /** What every window was sent on a channel, oldest first. */
+  const sent = (channel: string): unknown[] => broadcast.mock.calls.filter(([to]) => to === channel).map(([, payload]) => payload)
+
+  return { core, invoke, call, sent, logged }
+}
+
+/** A bridge whose core is ready, with the connection the supervisor has to it. */
+async function readyBridge(answer?: (method: string, params: unknown) => Promise<unknown>) {
+  const made = bridge()
+  made.core.supervisor.start()
+  const client = await made.core.ready(fakeClient(answer))
+  return { ...made, client }
+}
+
+describe("a window's call to the core", () => {
+  it("reaches the core with what the method's schema made of the params, and comes back with the core's result", async () => {
+    const { call, client, logged } = await readyBridge(async () => HEALTH)
+    const sentByWindow = {}
+
+    expect(await call("health", sentByWindow)).toStrictEqual({ ok: true, result: HEALTH })
+
+    expect(client.call).toHaveBeenCalledExactlyOnceWith("health", {})
+    // The schema's own object goes on, never the one the window sent.
+    expect(client.call.mock.calls[0][1]).not.toBe(sentByWindow)
+    expect(logged).toEqual([])
+  })
+
+  it.each(KEPT_FROM_WINDOWS)("is refused for %s, which the protocol keeps from windows, and never reaches the core", async (method) => {
+    const { call, client, logged } = await readyBridge()
+
+    expect(await call(method, {})).toStrictEqual({ ok: false, error: { code: "method_not_found" } })
+
+    expect(client.call).not.toHaveBeenCalled()
+    expect(logged).toEqual([`warn [bridge] call refused {"code":"method_not_found","method":"${method}"}`])
+  })
+
+  // The name is the window's own text, so the log does not repeat it.
+  it.each(["no.such.method", "", "constructor", "__proto__", "HEALTH", " health"])(
+    "is refused for %j, which the protocol does not have, the same way",
+    async (method) => {
+      const { call, client, logged } = await readyBridge()
+
+      expect(await call(method, {})).toStrictEqual({ ok: false, error: { code: "method_not_found" } })
+
+      expect(client.call).not.toHaveBeenCalled()
+      expect(logged).toEqual(['warn [bridge] call refused {"code":"method_not_found"}'])
+    }
+  )
+
+  it.each([[undefined], [null], [7], [["health"]], [{ method: "health" }]])(
+    "is refused when what names the method is %j, which is not a text",
+    async (method) => {
+      const { call, client, logged } = await readyBridge()
+
+      expect(await call(method, {})).toStrictEqual({ ok: false, error: { code: "invalid_request" } })
+
+      expect(client.call).not.toHaveBeenCalled()
+      expect(logged).toEqual(['warn [bridge] call refused {"code":"invalid_request"}'])
+    }
+  )
+
+  it.each([[undefined], [null], ["text"], [[]], [{ planted: "Where is the launch plan?" }]])(
+    "is refused with params %j, which the method's schema does not take, before it reaches the core",
+    async (params) => {
+      const { call, client, logged } = await readyBridge()
+
+      expect(await call("health", params)).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+
+      expect(client.call).not.toHaveBeenCalled()
+      expect(logged).toEqual(['warn [bridge] call refused {"code":"invalid_params","method":"health"}'])
+    }
+  )
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { client } = await readyBridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("core:call")?.(stranger, "health", {})).rejects.toThrow("Untrusted IPC sender")
+    await expect(fake.handlers.get("core:state")?.(stranger)).rejects.toThrow("Untrusted IPC sender")
+
+    expect(client.call).not.toHaveBeenCalled()
+  })
+})
+
+describe("what a window is told when the core refuses or fails", () => {
+  it("is the code of the core's error and the key of the words for it, and not a word of the developer's message", async () => {
+    const { call, logged } = await readyBridge(async () => {
+      throw new RpcError("not_configured", "no key is set for the role answer.fast", {
+        messageKey: "errors.modelNotConfigured",
+        details: { role: "answer.fast" }
+      })
+    })
+
+    const reply = await call("health", {})
+
+    expect(reply).toStrictEqual({ ok: false, error: { code: "not_configured", messageKey: "errors.modelNotConfigured" } })
+    expect(JSON.stringify(reply)).not.toContain("answer.fast")
+    expect(logged).toEqual([])
+  })
+
+  it("is the code alone when the core's error has no key", async () => {
+    const { call } = await readyBridge(async () => {
+      throw new RpcError("rate_limited", "the provider answered 429 to request 12")
+    })
+
+    expect(await call("health", {})).toStrictEqual({ ok: false, error: { code: "rate_limited" } })
+  })
+
+  it("is internal for any other failure, of which the log keeps the name and nothing it says", async () => {
+    class SocketGoneError extends Error {
+      override name = "SocketGoneError"
+    }
+    const { call, logged } = await readyBridge(async () => {
+      throw new SocketGoneError("lost while asking: where is the launch plan?")
+    })
+
+    const reply = await call("health", {})
+
+    expect(reply).toStrictEqual({ ok: false, error: { code: "internal" } })
+    expect(logged).toEqual(['error [bridge] call failed {"method":"health","error":"SocketGoneError"}'])
+  })
+
+  it("is unavailable whenever the core is not ready: before it starts, while it starts, and once it has gone", async () => {
+    const { core, call, logged } = bridge()
+    expect(await call("health", {})).toStrictEqual(UNAVAILABLE)
+
+    core.supervisor.start()
+    expect(await call("health", {})).toStrictEqual(UNAVAILABLE)
+
+    const client = await core.ready(fakeClient(async () => HEALTH))
+    expect(await call("health", {})).toStrictEqual({ ok: true, result: HEALTH })
+
+    await core.exit()
+    expect(core.supervisor.state).toBe("restarting")
+    expect(await call("health", {})).toStrictEqual(UNAVAILABLE)
+    expect(client.call).toHaveBeenCalledOnce()
+    // The window did nothing wrong, so none of this is logged as a refusal.
+    expect(logged).toEqual([])
+  })
+})
+
+describe("the core's state, for a window", () => {
+  it("is what the supervisor says when the window asks", async () => {
+    const { core, invoke } = bridge()
+    expect(await invoke("core:state")).toBe("stopped")
+
+    core.supervisor.start()
+    expect(await invoke("core:state")).toBe("starting")
+
+    await core.ready()
+    expect(await invoke("core:state")).toBe("ready")
+  })
+
+  it("is sent to every window at each change", async () => {
+    const { core, sent } = bridge()
+
+    core.supervisor.start()
+    await core.ready()
+    await core.exit()
+    await core.startAgain()
+    await core.ready()
+    void core.supervisor.stop()
+
+    expect(sent("core:state")).toEqual(["starting", "ready", "restarting", "starting", "ready", "stopped"])
+  })
+})
+
+describe("the core's events, for the windows", () => {
+  it.each(WINDOW_EVENTS)("pass on %s, which the protocol marks for windows, with what it says", async (event) => {
+    const { client, sent } = await readyBridge()
+    const said = { said: "by the core" }
+
+    client.emit(event, said)
+
+    expect(sent("core:event")).toEqual([{ event, params: said }])
+  })
+
+  // Another part of the shell may have this connection send it an event that no window may hear.
+  it("pass on no other event, though the connection tells of one", async () => {
+    const { client, sent } = await readyBridge()
+    const others = [...EVENT_NAMES.filter((name) => !WINDOW_EVENTS.includes(name)), "an.event.the.protocol.lacks"]
+
+    for (const event of others) client.emit(event, { said: "by the core" })
+
+    expect(sent("core:event")).toEqual([])
+    expect(client.heard()).toEqual([...WINDOW_EVENTS])
+  })
+
+  it("are asked of the core when it is ready: exactly the ones the protocol marks for windows", async () => {
+    const { client, logged } = await readyBridge()
+
+    expect(client.subscribe).toHaveBeenCalledExactlyOnceWith([...WINDOW_EVENTS])
+    expect(logged).toEqual([])
+  })
+
+  it("are asked for again after the core's process has gone and another has been started", async () => {
+    const { core, client: first, sent } = await readyBridge()
+    const [event] = WINDOW_EVENTS
+
+    await core.exit()
+    await core.startAgain()
+    const second = await core.ready()
+
+    expect(second.subscribe).toHaveBeenCalledExactlyOnceWith([...WINDOW_EVENTS])
+    expect(first.subscribe).toHaveBeenCalledOnce()
+    second.emit(event, { from: "the second core" })
+    expect(sent("core:event")).toEqual([{ event, params: { from: "the second core" } }])
+  })
+
+  it("are asked for again when a connection that was lost has been made again", async () => {
+    const { core, client: first } = await readyBridge()
+
+    first.close()
+    await settle()
+    expect(core.supervisor.state).toBe("starting")
+    const second = await core.ready()
+
+    expect(second.subscribe).toHaveBeenCalledExactlyOnceWith([...WINDOW_EVENTS])
+    expect(first.subscribe).toHaveBeenCalledOnce()
+  })
+
+  it("are asked of a core that was ready before the bridge was there", async () => {
+    const core = supervised()
+    core.supervisor.start()
+    const client = await core.ready()
+
+    bridge(core)
+
+    expect(client.subscribe).toHaveBeenCalledExactlyOnceWith([...WINDOW_EVENTS])
+    expect(client.heard()).toEqual([...WINDOW_EVENTS])
+  })
+
+  it("leave a line in the log when the core will not send them: the code of its refusal, and no more", async () => {
+    const made = bridge()
+    const client = fakeClient()
+    client.subscribe.mockRejectedValue(new RpcError("unavailable", "connection closed before events.subscribe call 2 got a response"))
+    made.core.supervisor.start()
+
+    await made.core.ready(client)
+
+    expect(made.logged).toEqual(['warn [bridge] events not subscribed to {"error":"unavailable"}'])
+  })
+})
+
+// The bridge names no method and no event of its own. These read the protocol's tables on both sides, so marking
+// a method or an event for windows there is all it takes, and a bridge that carried more or less would fail here.
+describe("what the bridge carries, against what the protocol marks for windows", () => {
+  it("is every method marked for windows, and no other", async () => {
+    const { call, client } = await readyBridge()
+    const carried: string[] = []
+
+    for (const method of METHOD_NAMES) {
+      client.call.mockClear()
+      // Without params the call is judged all the same: a method the bridge carries gets as far as its schema.
+      const reply = await call(method, undefined)
+      const turnedAway = !reply.ok && reply.error.code === "method_not_found"
+      if (!turnedAway) carried.push(method)
+      else expect(client.call).not.toHaveBeenCalled()
+    }
+
+    expect(carried).toEqual(METHOD_NAMES.filter((name) => METHODS[name].window))
+  })
+
+  it("is every event marked for windows, and no other", async () => {
+    const { client, sent } = await readyBridge()
+    const marked = EVENT_NAMES.filter((name) => EVENTS[name].window)
+
+    for (const event of EVENT_NAMES) client.emit(event, { from: event })
+
+    expect(sent("core:event")).toEqual(marked.map((event) => ({ event, params: { from: event } })))
+    expect(client.subscribe).toHaveBeenCalledExactlyOnceWith(marked)
+  })
+
+  // With nothing marked, every test above that runs through the marked ones would pass without testing anything.
+  it("is not nothing: the protocol marks health for windows, and at least one event", () => {
+    expect(WINDOW_METHODS).toContain("health")
+    expect(WINDOW_EVENTS.length).toBeGreaterThan(0)
+  })
+})
+
+// No stand-in for the connection here: the protocol's own client, on the socket of a core started for the test.
+describe("the relay on a real connection to a core", () => {
+  async function relayed() {
+    const core = await startTestCore()
+    onTestFinished(() => core.stop())
+    const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
+    const logger = { warn: vi.fn(), error: vi.fn() }
+    const relay = relayCore({ core: { client: core.client, onChange: () => {} }, windows: { broadcast } as never, logger })
+    return { core, relay, broadcast, logger }
+  }
+
+  it("answers a window's call with the core's own answer, and leaves a core alone that a window asks to shut down", async () => {
+    const { core, relay, logger } = await relayed()
+
+    expect(await relay.call("health", {})).toMatchObject({ ok: true, result: { status: "ok", vectorSearch: true } })
+    expect(await relay.call("shutdown", {})).toStrictEqual({ ok: false, error: { code: "method_not_found" } })
+
+    expect(await core.client.call("health", {})).toMatchObject({ status: "ok" })
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it("has the core send its events, and passes on what a core that stops says of itself", async () => {
+    const { core, relay, broadcast, logger } = await relayed()
+    // The core answers in order, so this answer shows that it has dealt with the subscription sent before it.
+    await relay.call("health", {})
+
+    await core.core.stop()
+    await core.client.closed
+
+    expect(broadcast.mock.calls).toContainEqual(["core:event", { event: "core.status", params: { status: "stopping" } }])
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+})

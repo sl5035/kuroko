@@ -1,6 +1,7 @@
 import type { Client } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
-import { Supervisor, type CoreProcess, type CoreState, type CoreStateReason } from "../src/main/supervisor/supervisor"
+import { Supervisor, type CoreProcess, type CoreStateReason } from "../src/main/supervisor/supervisor"
+import type { CoreState } from "../src/shared/types"
 
 const SECOND = 1_000
 const MINUTE = 60 * SECOND

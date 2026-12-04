@@ -66,7 +66,7 @@ function loggedStates(shellLog: string): string[] {
   return [...lines].map(([, state, reason]) => `${state} ${reason}`)
 }
 
-test("the app starts its core, starts it again when it is killed, and stops it before it quits", async () => {
+test("the app starts its core, lets a window reach it, starts it again when it is killed, and stops it before it quits", async () => {
   // A short path, resolved: the folder holds the core's Unix socket, whose path length is limited.
   const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "kk-e2e-"))
   const paths = homePaths(home)
@@ -79,7 +79,6 @@ test("the app starts its core, starts it again when it is killed, and stops it b
   try {
     const first = await connectWhenServed(paths.socket)
     expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
-    first.close()
     await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0])
 
     expect(mode(paths.socket)).toBe(0o600)
@@ -91,6 +90,22 @@ test("the app starts its core, starts it again when it is killed, and stops it b
     const started = ["starting start_requested", "ready connected"]
     await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(started)
 
+    // A window reaches the core through the shell, which passes on what the protocol marks for windows and no more.
+    const toolbar = await app.firstWindow()
+    await expect(toolbar.getByRole("button", { name: "Ask" })).toBeVisible()
+    const stopping: string[] = []
+    first.on("core.status", ({ status }) => stopping.push(status))
+    await first.subscribe(["core.status"])
+    expect(await toolbar.evaluate(`window.api.invoke("core:state")`)).toBe("ready")
+    const healthy = { ok: true, result: { status: "ok", vectorSearch: true } }
+    expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
+    // The protocol has shutdown, but not for a window: the core is never asked, and goes on answering.
+    expect(await toolbar.evaluate(`window.api.core.call("shutdown", {})`)).toEqual({ ok: false, error: { code: "method_not_found" } })
+    expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
+    expect(stopping).toEqual([])
+    first.close()
+    await toolbar.evaluate(`void (window.coreStates = [], window.api.on("core:state", (state) => window.coreStates.push(state)))`)
+
     process.kill(firstPid, "SIGKILL")
     const second = await connectWhenServed(paths.socket)
     expect(await second.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
@@ -100,6 +115,9 @@ test("the app starts its core, starts it again when it is killed, and stops it b
     const restarted = [...started, "restarting process_exited", "starting restart_due", "ready connected"]
     await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(restarted)
     await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0, 0])
+    // The window was told of each change, and its calls now go to the core that was started in the first one's place.
+    await expect.poll(() => toolbar.evaluate(`window.coreStates`)).toEqual(["restarting", "starting", "ready"])
+    expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
 
     await app.close()
     closed = true

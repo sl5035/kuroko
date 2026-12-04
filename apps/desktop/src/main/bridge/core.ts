@@ -1,0 +1,104 @@
+import {
+  isMethodName,
+  METHODS,
+  RpcError,
+  WINDOW_EVENTS,
+  WINDOW_METHODS,
+  type Client,
+  type ErrorCode,
+  type EventName,
+  type MethodName,
+  type MethodParams
+} from "@kuroko/protocol"
+import type { CoreCallReply, CoreEvent, CoreFailure, WindowMethod } from "../../shared/ipc"
+import type { Logger } from "../services/logger"
+import type { Supervisor } from "../supervisor/supervisor"
+import type { WindowManager } from "../windows/WindowManager"
+
+export interface CoreRelayDeps {
+  /** The core's supervisor: its connection to the core while the core is ready, and each change of the core's state. */
+  core: Pick<Supervisor, "client" | "onChange">
+  windows: Pick<WindowManager, "broadcast">
+  logger: Pick<Logger, "warn" | "error">
+}
+
+export interface CoreRelay {
+  /** Answers a window's call with the core's result, or with the code of what went wrong. It never rejects. */
+  call(method: unknown, params: unknown): Promise<CoreCallReply>
+}
+
+type Failed = Extract<CoreCallReply, { ok: false }>
+
+const SCOPE = "bridge"
+
+function isWindowMethod(method: string): method is WindowMethod {
+  return isMethodName(method) && WINDOW_METHODS.includes(method)
+}
+
+/** What a window is told of an error of the core's. The error's message is a developer's, and stays in the shell. */
+function failure(err: RpcError): CoreFailure {
+  return err.messageKey === undefined ? { code: err.code } : { code: err.code, messageKey: err.messageKey }
+}
+
+/** What may be logged of an error: its name. Its message could quote anything. */
+function nameOf(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err
+}
+
+/**
+ * Stands between the windows and the core. A window's call goes to the core only for a method the protocol marks
+ * for windows, and the core's events and its state go to every window, the events only if marked likewise.
+ */
+export function relayCore({ core, windows, logger }: CoreRelayDeps): CoreRelay {
+  /** Ends a call here. `method` is given only when it is a name from the protocol's table, never a window's text. */
+  function refuse(code: ErrorCode, method?: MethodName): Failed {
+    logger.warn(SCOPE, "call refused", { code, method })
+    return { ok: false, error: { code } }
+  }
+
+  async function forward<M extends WindowMethod>(method: M, params: unknown): Promise<CoreCallReply<M>> {
+    const parsed = METHODS[method].params.safeParse(params)
+    if (!parsed.success) return refuse("invalid_params", method)
+    const client = core.client
+    if (client === null) return { ok: false, error: { code: "unavailable" } }
+    try {
+      // What a schema returns is what it takes: the client and the core each parse it again.
+      return { ok: true, result: await client.call(method, parsed.data as MethodParams<M>) }
+    } catch (err) {
+      if (err instanceof RpcError) return { ok: false, error: failure(err) }
+      logger.error(SCOPE, "call failed", { method, error: nameOf(err) })
+      return { ok: false, error: { code: "internal" } }
+    }
+  }
+
+  function pass<E extends EventName>(client: Client, event: E): void {
+    client.on(event, (params) => windows.broadcast("core:event", { event, params } as CoreEvent))
+  }
+
+  /** Subscriptions are a connection's own, so each new connection is asked for the events windows may hear. */
+  function follow(client: Client): void {
+    for (const event of WINDOW_EVENTS) pass(client, event)
+    void client.subscribe([...WINDOW_EVENTS]).catch((err: unknown) => {
+      logger.warn(SCOPE, "events not subscribed to", { error: err instanceof RpcError ? err.code : nameOf(err) })
+    })
+  }
+
+  // The supervisor has a connection only while the core is ready, and a new one each time the core becomes so.
+  const followConnection = (): void => {
+    if (core.client !== null) follow(core.client)
+  }
+  followConnection()
+  core.onChange((state) => {
+    windows.broadcast("core:state", state)
+    followConnection()
+  })
+
+  return {
+    async call(method, params) {
+      if (typeof method !== "string") return refuse("invalid_request")
+      // A method the protocol keeps from windows is refused as one it does not have.
+      if (!isWindowMethod(method)) return refuse("method_not_found", isMethodName(method) ? method : undefined)
+      return forward(method, params)
+    }
+  }
+}

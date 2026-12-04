@@ -138,7 +138,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
     })
     installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts })
+    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, core })
     instrument({ logger, settings, session, chat, windows })
     applySettings()
     settings.onChange(applySettings)

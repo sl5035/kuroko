@@ -2,12 +2,21 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { RendererApi } from "../src/shared/ipc"
 
 // The preload exposes `window.api`; these stand-ins capture it and record what reaches the main process.
-const bridge = vi.hoisted(() => ({ api: null as unknown, sent: [] as unknown[][] }))
+const bridge = vi.hoisted(() => ({
+  api: null as unknown,
+  sent: [] as unknown[][],
+  invoked: [] as unknown[][],
+  /** What the main process answers the next request with. */
+  answer: undefined as unknown
+}))
 vi.mock("electron", () => ({
   contextBridge: { exposeInMainWorld: (_name: string, api: unknown) => (bridge.api = api) },
   ipcRenderer: {
     send: (...args: unknown[]) => bridge.sent.push(args),
-    invoke: async () => undefined,
+    invoke: async (...args: unknown[]) => {
+      bridge.invoked.push(args)
+      return bridge.answer
+    },
     on: () => {},
     removeListener: () => {}
   }
@@ -30,5 +39,38 @@ describe("one-way messages from a window", () => {
     const send = api.send as (channel: string, payload: unknown) => void
     expect(() => send("session:start", undefined)).toThrow("Unknown IPC channel")
     expect(bridge.sent.length).toBe(before)
+  })
+})
+
+describe("a window's call to the core", () => {
+  it("reaches the main process on the core:call channel, with the method and its params, and resolves to the answer", async () => {
+    bridge.answer = { ok: true, result: { status: "ok" } }
+
+    expect(await api.core.call("health", {})).toEqual({ ok: true, result: { status: "ok" } })
+
+    expect(bridge.invoked.at(-1)).toEqual(["core:call", "health", {}])
+  })
+
+  // The core has no channel but the listed ones: nothing a window names becomes a channel of its own.
+  it("has no other way in: a request on a channel the contract does not list is refused", async () => {
+    const before = bridge.invoked.length
+    const invoke = api.invoke as (channel: string, ...args: unknown[]) => Promise<unknown>
+
+    await expect(invoke("core:shutdown")).rejects.toThrow("Unknown IPC channel")
+    await expect(invoke("shutdown", {})).rejects.toThrow("Unknown IPC channel")
+
+    expect(bridge.invoked.length).toBe(before)
+  })
+})
+
+describe("what the core tells a window", () => {
+  it("is heard on the two channels the contract lists for it, and on no other", () => {
+    const listened = vi.fn()
+    expect(api.on("core:event", listened)).toBeTypeOf("function")
+    expect(api.on("core:state", listened)).toBeTypeOf("function")
+
+    const on = api.on as (channel: string, listener: () => void) => unknown
+    expect(() => on("core.status", listened)).toThrow("Unknown IPC event")
+    expect(() => on("core:call", listened)).toThrow("Unknown IPC event")
   })
 })

@@ -5,7 +5,9 @@ import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
 import type { RecordingSession } from "../services/session"
 import type { SettingsStore } from "../services/settings"
+import type { Supervisor } from "../supervisor/supervisor"
 import type { WindowManager } from "../windows/WindowManager"
+import { relayCore } from "./core"
 import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
 
 export interface IpcDeps {
@@ -16,6 +18,7 @@ export interface IpcDeps {
   logger: Logger
   ownKey: OwnKeyService
   transcripts: { reveal: () => void }
+  core: Pick<Supervisor, "state" | "client" | "onChange">
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -62,7 +65,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, logger, ownKey, transcripts } = deps
+  const { settings, windows, session, chat, logger, ownKey, transcripts, core } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -137,6 +140,11 @@ export function registerIpc(deps: IpcDeps): void {
     ownKey.clear()
     return settings.view()
   })
+
+  // The core. The relay also sends the core's events and each change of its state to every window.
+  const relay = relayCore({ core, windows, logger })
+  handle("core:call", (_e, method, params) => relay.call(method, params))
+  handle("core:state", () => core.state)
 
   // Push events from services to every window.
   session.on("state", (state) => {

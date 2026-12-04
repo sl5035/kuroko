@@ -1,9 +1,11 @@
 // Single source of truth for IPC channel names and their signatures.
 // The preload only forwards channels listed here; the renderer gets full typing.
 
+import type { ErrorCode, EventName, EventParams, EVENTS, MethodName, MethodParams, MethodResult, METHODS } from "@kuroko/protocol"
 import type {
   ChatChunk,
   ChatMessage,
+  CoreState,
   SessionState,
   OwnKeyInput,
   SettingsView,
@@ -14,6 +16,24 @@ import type {
   PanelTab,
   DragStep
 } from "./types"
+
+/** The methods of the core's that a window may call: the ones the protocol marks for windows. */
+export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
+
+/** The events of the core's that a window may hear: the ones the protocol marks for windows. */
+export type WindowEvent = { [E in EventName]: (typeof EVENTS)[E]["window"] extends true ? E : never }[EventName]
+
+/** What a window is told of a call that failed: the protocol's code for it, and the key of the words to show if the core gave one. */
+export interface CoreFailure {
+  code: ErrorCode
+  messageKey?: string
+}
+
+/** The answer to a call. A failure is a value as well: an error thrown across the bridge would keep only its message. */
+export type CoreCallReply<M extends WindowMethod = WindowMethod> = { ok: true; result: MethodResult<M> } | { ok: false; error: CoreFailure }
+
+/** One of the core's events, as the shell passes it on to the windows. */
+export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
 
 /** Renderer -> main request/response. */
 export interface InvokeMap {
@@ -65,6 +85,14 @@ export interface InvokeMap {
   "ownkey:clear": () => SettingsView
   /** True once after the tray asked for the own-key form (the panel takes it when it loads). */
   "ownkey:pending": () => boolean
+
+  /**
+   * Calls a method of the core's. The shell passes on only a method the protocol marks for windows, and only with
+   * parameters that match its schema. `api.core.call` makes this request with the types of the method it names.
+   */
+  "core:call": (method: WindowMethod, params: unknown) => CoreCallReply
+  /** How the core is doing now. */
+  "core:state": () => CoreState
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -88,6 +116,10 @@ export interface EventMap {
   "ownkey:open": undefined
   /** The user asked to type: put the cursor in the answer box. */
   "panel:focus-input": undefined
+  /** An event of the core's that the protocol marks for windows. */
+  "core:event": CoreEvent
+  /** How the core is doing, at each change. */
+  "core:state": CoreState
 }
 
 export type InvokeChannel = keyof InvokeMap
@@ -123,7 +155,9 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "ownkey:models",
   "ownkey:save",
   "ownkey:clear",
-  "ownkey:pending"
+  "ownkey:pending",
+  "core:call",
+  "core:state"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]
@@ -139,7 +173,9 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "chat:busy",
   "chat:cleared",
   "ownkey:open",
-  "panel:focus-input"
+  "panel:focus-input",
+  "core:event",
+  "core:state"
 ]
 
 /** Shape exposed on `window.api` by the preload script. */
@@ -147,4 +183,8 @@ export interface RendererApi {
   invoke<K extends InvokeChannel>(channel: K, ...args: Parameters<InvokeMap[K]>): Promise<Awaited<ReturnType<InvokeMap[K]>>>
   send<K extends SendChannel>(channel: K, ...args: Parameters<SendMap[K]>): void
   on<K extends EventChannel>(channel: K, listener: (payload: EventMap[K]) => void): () => void
+  core: {
+    /** The core:call request, typed by the method it names: the answer holds that method's result. */
+    call<M extends WindowMethod>(method: M, params: MethodParams<M>): Promise<CoreCallReply<M>>
+  }
 }

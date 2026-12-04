@@ -18,7 +18,7 @@ vi.mock("electron", () => ({
 }))
 
 import { coreSupervisor } from "../src/main/supervisor"
-import type { CoreState } from "../src/main/supervisor/supervisor"
+import type { CoreState } from "../src/shared/types"
 
 /** One turn of the event loop, in which a socket gets on with what it was doing. */
 function turn(): Promise<void> {

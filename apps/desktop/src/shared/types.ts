@@ -217,6 +217,12 @@ export interface WindowsState {
   panelTab: PanelTab
 }
 
+/**
+ * How the core is doing: `starting` until it answers on its socket, `ready` while it does, `restarting` while a
+ * process that went is waited to be started again, `failed` once that is given up, `stopped` otherwise.
+ */
+export type CoreState = "starting" | "ready" | "restarting" | "failed" | "stopped"
+
 /** One step of dragging the toolbar (and the panel with it): offsets are from where the pointer went down. */
 export type DragStep = { phase: "start" } | { phase: "move"; dx: number; dy: number } | { phase: "end" }
 

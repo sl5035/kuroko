@@ -12,6 +12,8 @@ function named(call: RegExp): Set<string> {
 describe("the channels the bridge lists", () => {
   it("are all requests the interface makes", () => {
     const made = named(/\binvoke\(\s*"([^"]+)"/g)
+    // One request has a function of its own on the bridge, for the sake of its types: api.core.call makes core:call.
+    if (interfaceSource().some(({ text }) => /\bapi\.core\.call\(/.test(text))) made.add("core:call")
     expect(INVOKE_CHANNELS.filter((channel) => !made.has(channel))).toEqual([])
   })
 
@@ -21,7 +23,8 @@ describe("the channels the bridge lists", () => {
   })
 
   it("are all events the interface listens for", () => {
-    const heard = named(/\buseEvent\(\s*"([^"]+)"/g)
+    // A component listens with the hook. Code outside one listens with api.on, which the hook itself calls.
+    const heard = named(/\b(?:useEvent|api\.on)\(\s*"([^"]+)"/g)
     expect(EVENT_CHANNELS.filter((channel) => !heard.has(channel))).toEqual([])
   })
 })

@@ -38,8 +38,9 @@ vi.mock("electron", () => ({
   }
 }))
 
-import type { CoreState, Supervisor } from "../src/main/supervisor/supervisor"
+import type { Supervisor } from "../src/main/supervisor/supervisor"
 import { createTray } from "../src/main/tray"
+import type { CoreState } from "../src/shared/types"
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

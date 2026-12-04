@@ -1,12 +1,7 @@
 import type { Client } from "@kuroko/protocol"
+import type { CoreState } from "../../shared/types"
 import type { Logger } from "../services/logger"
 import { restartPolicy } from "./restartPolicy"
-
-/**
- * How the core is doing: `starting` until it answers on its socket, `ready` while it does, `restarting` while a
- * process that went is waited to be started again, `failed` once that is given up, `stopped` otherwise.
- */
-export type CoreState = "starting" | "ready" | "restarting" | "failed" | "stopped"
 
 /** Why the state changed. */
 export type CoreStateReason =
