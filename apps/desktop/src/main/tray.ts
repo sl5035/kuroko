@@ -1,6 +1,7 @@
-import { app, Menu, nativeImage, Tray } from "electron"
+import { app, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from "electron"
 import path from "node:path"
 import { t } from "../shared/i18n"
+import type { CoreState, Supervisor } from "./supervisor/supervisor"
 import type { WindowManager } from "./windows/WindowManager"
 
 let tray: Tray | null = null
@@ -13,7 +14,7 @@ interface TrayActions {
   ownKey: () => void
 }
 
-export function createTray(windows: WindowManager, actions: TrayActions): Tray {
+export function createTray(windows: WindowManager, core: Pick<Supervisor, "state" | "onChange">, actions: TrayActions): Tray {
   const iconPath = app.isPackaged ? path.join(process.resourcesPath, "tray.png") : path.join(app.getAppPath(), "resources", "tray.png")
   let icon = nativeImage.createFromPath(iconPath)
   if (icon.isEmpty()) icon = nativeImage.createEmpty()
@@ -21,19 +22,43 @@ export function createTray(windows: WindowManager, actions: TrayActions): Tray {
 
   tray = new Tray(icon)
   tray.setToolTip(t("Kuroko"))
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: t("Show toolbar"), click: () => windows.showMain() },
-      { label: t("Show / hide all windows"), click: () => windows.toggleAll() },
-      { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
-      { label: t("Open saved transcripts"), click: () => actions.openTranscripts() },
-      { type: "separator" },
-      { label: t("Use your own API key…"), click: () => actions.ownKey() },
-      { label: t("Open the log folder"), click: () => actions.openLogs() },
-      { type: "separator" },
-      { label: t("Quit Kuroko"), click: () => app.quit() }
-    ])
-  )
+  // A menu is fixed once it is set, so it is set again whenever what it says of the core changes.
+  const setMenu = (): void => tray?.setContextMenu(Menu.buildFromTemplate(menuItems(windows, actions, core.state)))
+  setMenu()
+  core.onChange(setMenu)
   tray.on("double-click", () => windows.showMain())
   return tray
+}
+
+function menuItems(windows: WindowManager, actions: TrayActions, coreState: CoreState): MenuItemConstructorOptions[] {
+  return [
+    { label: t("Show toolbar"), click: () => windows.showMain() },
+    { label: t("Show / hide all windows"), click: () => windows.toggleAll() },
+    { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
+    { label: t("Open saved transcripts"), click: () => actions.openTranscripts() },
+    { type: "separator" },
+    { label: t("Use your own API key…"), click: () => actions.ownKey() },
+    { label: t("Open the log folder"), click: () => actions.openLogs() },
+    { type: "separator" },
+    { label: coreStateText(coreState), enabled: false },
+    ...(coreState === "failed" ? [{ label: t("Open the logs to see why"), click: () => actions.openLogs() }] : []),
+    { type: "separator" },
+    { label: t("Quit Kuroko"), click: () => app.quit() }
+  ]
+}
+
+/** The core's state as the menu puts it. */
+function coreStateText(state: CoreState): string {
+  switch (state) {
+    case "starting":
+      return t("Core: starting…")
+    case "ready":
+      return t("Core: running")
+    case "restarting":
+      return t("Core: stopped, starting again…")
+    case "failed":
+      return t("Core: stopped after failing repeatedly")
+    case "stopped":
+      return t("Core: stopped")
+  }
 }

@@ -4,7 +4,7 @@ Kuroko is an open-source meeting copilot for software teams that runs on your ow
 
 No bot joins the call: Kuroko sits beside it on your screen. The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet, because it has no speech-to-text engine. The core that reads a team's sources and answers with citations is being built in this repository. Nothing here connects to a real workspace yet.
+**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet, because it has no speech-to-text engine. The core that reads a team's sources and answers with citations is being built in this repository. The app starts the core and keeps it running, but does not use it for answers yet. Nothing here connects to a real workspace yet.
 
 ## How it works
 
@@ -15,6 +15,16 @@ No bot joins the call: Kuroko sits beside it on your screen. The name comes from
 ## Layout
 
 - `apps/desktop`: the Electron app. It started as [meetingly-ai](https://github.com/iskandaryv/meetingly-ai) 1.2.8 under Apache-2.0; see [NOTICE](NOTICE).
+- `packages/core`: the core, a process of its own with no window. Everything Kuroko stores and all of its work are moving there; today it keeps a database and answers for its own health.
+- `packages/protocol`: the contract the core and its clients speak over a private socket.
+
+## The app and its core
+
+The app starts the core when it starts and stops it when it quits. The two talk over a socket inside Kuroko's data folder, which only your user can reach. There is no network port.
+
+- **The data folder** is `~/Library/Application Support/Kuroko` for the installed app, and `Kuroko-dev` beside it for a run from the source tree.
+- **Each keeps a log there:** `logs/shell.log` is the app's and `logs/core.log` is the core's.
+- **If the core stops by itself, the app starts it again:** after 1 second, then 2, then 5, then 10. If it stops five times within two minutes, the app leaves it stopped. Kuroko's menu in the menu bar then says so and offers to open the logs. Quit Kuroko and start it again to have another try.
 
 ## The research question
 

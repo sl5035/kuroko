@@ -12,6 +12,10 @@ asar: true
 extraResources:
   - from: resources/tray.png
     to: tray.png
+  # The library the core loads into SQLite for vector search. It sits beside app.asar, not inside it: the
+  # system loads a library from a file of its own, and cannot load one from inside an archive.
+  - from: ../../node_modules/sqlite-vec-darwin-arm64/vec0.dylib
+    to: vec0.dylib
 publish: null
 # An app left unsigned could not start: the fuses below change the Electron binary after its maker signed it,
 # and Apple Silicon runs a changed binary only once it is signed again. So packaging fails instead.

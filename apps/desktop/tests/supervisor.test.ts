@@ -1,0 +1,630 @@
+import type { Client } from "@kuroko/protocol"
+import { describe, expect, it, vi } from "vitest"
+import { Supervisor, type CoreProcess, type CoreState, type CoreStateReason } from "../src/main/supervisor/supervisor"
+
+const SECOND = 1_000
+const MINUTE = 60 * SECOND
+
+/** A process that ends when the test says so, and counts how often it was asked to end and how often killed. */
+class FakeProcess implements CoreProcess {
+  stops = 0
+  kills = 0
+  private listener: (code: number) => void = () => {}
+
+  stop(): void {
+    this.stops += 1
+  }
+  kill(): void {
+    this.kills += 1
+  }
+  onExit(listener: (code: number) => void): void {
+    this.listener = listener
+  }
+  exit(code = 0): void {
+    this.listener(code)
+  }
+}
+
+/** A connection to the core, as much of one as the supervisor touches. */
+function fakeClient(shutdown: () => Promise<object> = async () => ({})) {
+  let close = (): void => {}
+  const closed = new Promise<void>((resolve) => {
+    close = resolve
+  })
+  return { call: vi.fn((_method: string, _params: object) => shutdown()), close: vi.fn(() => close()), closed }
+}
+
+type FakeClient = ReturnType<typeof fakeClient>
+
+/** Lets everything that promises already settled have set off run. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/** A supervisor on stand-ins: processes that the test ends, connection attempts it answers, and a clock it moves. */
+function setup(options: { forkFails?: () => boolean } = {}) {
+  let now = 0
+  const timers: Array<{ due: number; fn: () => void }> = []
+  const processes: FakeProcess[] = []
+  const attempts: Array<{ answer(client: Client): void; refuse(err: Error): void }> = []
+  const logged: string[] = []
+  const heard: Array<`${CoreState} ${CoreStateReason}`> = []
+  /** While `silent`, every connection attempt is refused as it is made; `asked` counts them all. */
+  const socket = { silent: false, asked: 0 }
+  const log = (level: string) => (scope: string, message: string, data?: unknown) =>
+    void logged.push(`${level} [${scope}] ${message} ${JSON.stringify(data)}`)
+
+  const supervisor = new Supervisor({
+    fork: () => {
+      if (options.forkFails?.()) throw Object.assign(new Error("too many processes"), { code: "EAGAIN" })
+      const forked = new FakeProcess()
+      processes.push(forked)
+      return forked
+    },
+    connect: () => {
+      socket.asked += 1
+      if (socket.silent) return Promise.reject(Object.assign(new Error("nothing listens"), { code: "ECONNREFUSED" }))
+      return new Promise<Client>((answer, refuse) => attempts.push({ answer, refuse }))
+    },
+    setTimer: (fn, ms) => {
+      const timer = { due: now + ms, fn }
+      timers.push(timer)
+      return () => {
+        if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1)
+      }
+    },
+    now: () => now,
+    logger: { info: log("info"), warn: log("warn"), error: log("error") }
+  })
+  supervisor.onChange((state, reason) => heard.push(`${state} ${reason}`))
+
+  /** Moves the clock on, running each timer when it falls due and whatever that sets off. */
+  async function pass(ms: number): Promise<void> {
+    const end = now + ms
+    await settle()
+    for (;;) {
+      const [next] = timers.filter((timer) => timer.due <= end).sort((a, b) => a.due - b.due)
+      if (next === undefined) break
+      timers.splice(timers.indexOf(next), 1)
+      now = next.due
+      next.fn()
+      await settle()
+    }
+    now = end
+  }
+
+  /** A core answers the connection attempt that is waiting. */
+  async function answer(client: FakeClient = fakeClient()): Promise<FakeClient> {
+    attempts.at(-1)?.answer(client as unknown as Client)
+    await settle()
+    return client
+  }
+
+  /** Nothing listens yet for the connection attempt that is waiting. */
+  async function refuse(code = "ECONNREFUSED"): Promise<void> {
+    attempts.at(-1)?.refuse(Object.assign(new Error("nothing listens"), { code }))
+    await settle()
+  }
+
+  /** The newest process ends. */
+  async function exit(code = 1): Promise<void> {
+    processes.at(-1)?.exit(code)
+    await settle()
+  }
+
+  /** Whether a stop has finished, read once everything already settled has run. */
+  async function finished(stopping: Promise<void>): Promise<boolean> {
+    let done = false
+    void stopping.then(() => (done = true))
+    await settle()
+    return done
+  }
+
+  return { supervisor, processes, attempts, logged, heard, socket, pass, answer, refuse, exit, finished }
+}
+
+describe("starting the core", () => {
+  it("starts its process, and hands out no connection until the core answers", () => {
+    const { supervisor, processes, attempts, heard } = setup()
+    expect(supervisor.state).toBe("stopped")
+
+    supervisor.start()
+
+    expect(processes).toHaveLength(1)
+    expect(attempts).toHaveLength(1)
+    expect(supervisor.state).toBe("starting")
+    expect(supervisor.client).toBeNull()
+    expect(heard).toEqual(["starting start_requested"])
+  })
+
+  it("is ready once a connection is accepted, however many were refused before it", async () => {
+    const { supervisor, attempts, heard, pass, answer, refuse } = setup()
+    supervisor.start()
+
+    for (const code of ["ENOENT", "ENOENT", "ECONNREFUSED"]) {
+      await refuse(code)
+      expect(supervisor.state).toBe("starting")
+      await pass(50)
+    }
+    expect(attempts).toHaveLength(4)
+    const client = await answer()
+
+    expect(supervisor.state).toBe("ready")
+    expect(supervisor.client).toBe(client)
+    expect(heard).toEqual(["starting start_requested", "ready connected"])
+  })
+
+  it("tries the socket again a twentieth of a second after a refusal, not sooner", async () => {
+    const { supervisor, attempts, pass, refuse } = setup()
+    supervisor.start()
+    await refuse()
+
+    await pass(49)
+    expect(attempts).toHaveLength(1)
+    await pass(1)
+    expect(attempts).toHaveLength(2)
+  })
+
+  it("starts one process however often it is asked to", () => {
+    const { supervisor, processes } = setup()
+    supervisor.start()
+    supervisor.start()
+    expect(processes).toHaveLength(1)
+  })
+})
+
+describe("a core that never becomes ready", () => {
+  it("is killed after 15 seconds, and counted as a start that failed", async () => {
+    const { supervisor, processes, heard, logged, socket, pass, exit } = setup()
+    socket.silent = true
+    supervisor.start()
+
+    await pass(15 * SECOND - 1)
+    expect(processes[0].kills).toBe(0)
+    await pass(1)
+    expect(processes[0].kills).toBe(1)
+    expect(processes[0].stops).toBe(0)
+    expect(supervisor.state).toBe("starting")
+    expect(socket.asked).toBe(300)
+
+    await pass(1 * SECOND)
+    expect(socket.asked).toBe(300)
+    await exit(9)
+    expect(heard).toEqual(["starting start_requested", "restarting start_timed_out"])
+    expect(logged).toContain('warn [core] not ready in time {"waitedMs":15000,"refusals":300,"last":"ECONNREFUSED"}')
+    await pass(1 * SECOND)
+    expect(processes).toHaveLength(2)
+  })
+
+  it("is not ready when a connection is accepted after it was killed: that connection is closed", async () => {
+    const { supervisor, heard, pass, answer, exit } = setup()
+    supervisor.start()
+    await pass(15 * SECOND)
+
+    const late = await answer()
+
+    expect(late.close).toHaveBeenCalledOnce()
+    expect(supervisor.state).toBe("starting")
+    expect(supervisor.client).toBeNull()
+    await exit(9)
+    expect(heard).toEqual(["starting start_requested", "restarting start_timed_out"])
+  })
+})
+
+describe("a core whose process goes without being asked to", () => {
+  it("is started again after 1 second, then 2, then 5, then 10", async () => {
+    const { supervisor, processes, heard, pass, exit } = setup()
+    supervisor.start()
+
+    for (const [index, seconds] of [1, 2, 5, 10].entries()) {
+      await exit()
+      expect(supervisor.state).toBe("restarting")
+      await pass(seconds * SECOND - 1)
+      expect(processes).toHaveLength(index + 1)
+      await pass(1)
+      expect(processes).toHaveLength(index + 2)
+      expect(supervisor.state).toBe("starting")
+    }
+    expect(heard.slice(0, 3)).toEqual(["starting start_requested", "restarting process_exited", "starting restart_due"])
+  })
+
+  it("is no longer looked for on the socket: a refusal that arrives after it went is not followed by another try", async () => {
+    const { supervisor, processes, socket, pass, refuse, exit } = setup()
+    supervisor.start()
+
+    await exit()
+    await refuse()
+
+    await pass(1 * SECOND - 1)
+    expect(socket.asked).toBe(1)
+    await pass(1)
+    expect(processes).toHaveLength(2)
+    expect(socket.asked).toBe(2)
+  })
+
+  it("takes its timers with it: no try that was due is made, and its deadline kills nothing", async () => {
+    const { supervisor, processes, logged, socket, pass, refuse, exit } = setup()
+    supervisor.start()
+    await refuse()
+
+    await exit()
+    await pass(1 * SECOND - 1)
+    expect(socket.asked).toBe(1)
+
+    await pass(19 * SECOND + 1)
+    expect(processes).toHaveLength(2)
+    expect(processes[0].kills).toBe(0)
+    expect(logged.filter((line) => line.includes("not ready in time"))).toHaveLength(1)
+  })
+
+  it("is started again whatever its exit status was, a clean one included", async () => {
+    const { supervisor, processes, pass, answer, exit } = setup()
+    supervisor.start()
+    await answer()
+
+    await exit(0)
+
+    expect(supervisor.state).toBe("restarting")
+    await pass(1 * SECOND)
+    expect(processes).toHaveLength(2)
+  })
+
+  it("hands out no connection once the process has gone, and closes the one it had", async () => {
+    const { supervisor, answer, exit } = setup()
+    supervisor.start()
+    const client = await answer()
+
+    await exit()
+
+    expect(supervisor.client).toBeNull()
+    expect(client.close).toHaveBeenCalledOnce()
+  })
+
+  it("is given up on at the fifth exit inside two minutes, and stays failed", async () => {
+    const { supervisor, processes, heard, logged, pass, exit } = setup()
+    supervisor.start()
+    for (const seconds of [1, 2, 5, 10]) {
+      await exit()
+      await pass(seconds * SECOND)
+    }
+    expect(processes).toHaveLength(5)
+
+    await exit(1)
+
+    expect(supervisor.state).toBe("failed")
+    expect(heard.at(-1)).toBe("failed too_many_exits")
+    expect(logged.at(-1)).toBe('error [core] state failed {"reason":"too_many_exits","code":1,"exits":5}')
+    await pass(10 * MINUTE)
+    expect(processes).toHaveLength(5)
+    expect(supervisor.state).toBe("failed")
+    expect(supervisor.client).toBeNull()
+  })
+
+  it("is not given up on when its earlier exits are more than two minutes old: the count starts again", async () => {
+    const { supervisor, processes, pass, answer, exit } = setup()
+    supervisor.start()
+    for (const seconds of [1, 2, 5, 10]) {
+      await exit()
+      await pass(seconds * SECOND)
+    }
+    await answer()
+    await pass(2 * MINUTE)
+
+    await exit()
+
+    expect(supervisor.state).toBe("restarting")
+    await pass(1 * SECOND - 1)
+    expect(processes).toHaveLength(5)
+    await pass(1)
+    expect(processes).toHaveLength(6)
+  })
+
+  it("counts a process that could not be started like one that went", async () => {
+    let failing = true
+    const { supervisor, processes, heard, logged, pass } = setup({ forkFails: () => failing })
+
+    supervisor.start()
+
+    expect(heard).toEqual(["restarting spawn_failed"])
+    expect(logged).toContain('error [core] the process could not be started {"error":"EAGAIN"}')
+    failing = false
+    await pass(1 * SECOND)
+    expect(processes).toHaveLength(1)
+    expect(supervisor.state).toBe("starting")
+  })
+})
+
+describe("a connection that closes while the process lives on", () => {
+  it("is made again, with no connection handed out meanwhile", async () => {
+    const { supervisor, processes, heard, answer } = setup()
+    supervisor.start()
+    const first = await answer()
+
+    first.close()
+    await settle()
+
+    expect(supervisor.state).toBe("starting")
+    expect(supervisor.client).toBeNull()
+    const second = await answer()
+    expect(supervisor.client).toBe(second)
+    expect(processes).toHaveLength(1)
+    expect(heard).toEqual(["starting start_requested", "ready connected", "starting connection_lost", "ready connected"])
+  })
+
+  it("ends the process when it cannot be made again within 15 seconds", async () => {
+    const { supervisor, processes, socket, pass, answer } = setup()
+    supervisor.start()
+    const client = await answer()
+    await pass(1 * MINUTE)
+
+    socket.silent = true
+    client.close()
+    await pass(15 * SECOND - 1)
+    expect(processes[0].kills).toBe(0)
+    await pass(1)
+
+    expect(processes[0].kills).toBe(1)
+  })
+})
+
+describe("stopping the core", () => {
+  it("asks a ready core to shut down, and is done when its process has gone", async () => {
+    const { supervisor, processes, heard, pass, answer, exit, finished } = setup()
+    supervisor.start()
+    const client = await answer()
+
+    const stopping = supervisor.stop()
+
+    expect(client.call).toHaveBeenCalledExactlyOnceWith("shutdown", {})
+    expect(supervisor.state).toBe("stopped")
+    expect(supervisor.client).toBeNull()
+    expect(await finished(stopping)).toBe(false)
+
+    await exit(0)
+
+    expect(await finished(stopping)).toBe(true)
+    await pass(1 * MINUTE)
+    expect(processes).toHaveLength(1)
+    expect(processes[0]).toMatchObject({ stops: 0, kills: 0 })
+    expect(heard).toEqual(["starting start_requested", "ready connected", "stopped stop_requested"])
+  })
+
+  it("takes the connection closing as part of the stop, not as a connection to make again", async () => {
+    const { supervisor, heard, socket, pass, answer, exit, finished } = setup()
+    supervisor.start()
+    const client = await answer()
+
+    const stopping = supervisor.stop()
+    client.close()
+    await pass(1 * SECOND)
+
+    expect(supervisor.state).toBe("stopped")
+    expect(socket.asked).toBe(1)
+    await exit(0)
+    expect(await finished(stopping)).toBe(true)
+    expect(heard).toEqual(["starting start_requested", "ready connected", "stopped stop_requested"])
+  })
+
+  it("kills a core that ignores the request, five seconds after making it", async () => {
+    const { supervisor, processes, pass, answer, exit, finished } = setup()
+    supervisor.start()
+    await answer()
+
+    const stopping = supervisor.stop()
+    await pass(5 * SECOND - 1)
+    expect(processes[0].kills).toBe(0)
+    await pass(1)
+
+    expect(processes[0].kills).toBe(1)
+    expect(await finished(stopping)).toBe(false)
+    await exit(9)
+    expect(await finished(stopping)).toBe(true)
+  })
+
+  it("asks by signal when the request cannot be made, and still kills a core that ignores that too", async () => {
+    const { supervisor, processes, logged, pass, answer, exit, finished } = setup()
+    supervisor.start()
+    await answer(fakeClient(() => Promise.reject(Object.assign(new Error("connection closed"), { code: "unavailable" }))))
+
+    const stopping = supervisor.stop()
+
+    expect(await finished(stopping)).toBe(false)
+    expect(logged).toContain('warn [core] shutdown was not accepted {"error":"unavailable"}')
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
+    await pass(5 * SECOND)
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 1 })
+    await exit(9)
+    expect(await finished(stopping)).toBe(true)
+  })
+
+  it("sends no signal to a core that had gone before its refusal of the request was heard", async () => {
+    let refuse = (): void => {}
+    const refused = new Promise<object>((_resolve, reject) => {
+      refuse = () => reject(Object.assign(new Error("connection closed"), { code: "unavailable" }))
+    })
+    const { supervisor, processes, answer, exit, finished } = setup()
+    supervisor.start()
+    await answer(fakeClient(() => refused))
+
+    const stopping = supervisor.stop()
+    await exit(0)
+    refuse()
+
+    expect(await finished(stopping)).toBe(true)
+    expect(processes[0]).toMatchObject({ stops: 0, kills: 0 })
+  })
+
+  it("asks a core that is still starting to end by signal, and ignores the connection it accepts afterwards", async () => {
+    const { supervisor, processes, heard, socket, pass, answer, exit, finished } = setup()
+    supervisor.start()
+
+    const stopping = supervisor.stop()
+
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
+    expect(await finished(stopping)).toBe(false)
+    const late = await answer()
+    expect(late.close).toHaveBeenCalledOnce()
+    expect(late.call).not.toHaveBeenCalled()
+    expect(supervisor.client).toBeNull()
+    expect(socket.asked).toBe(1)
+
+    await exit(0)
+
+    expect(await finished(stopping)).toBe(true)
+    await pass(1 * MINUTE)
+    expect(processes).toHaveLength(1)
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
+    expect(heard).toEqual(["starting start_requested", "stopped stop_requested"])
+  })
+
+  it("kills a core that was still starting and ignores the signal, five seconds after sending it and once only", async () => {
+    const { supervisor, processes, logged, pass, exit, finished } = setup()
+    supervisor.start()
+
+    const stopping = supervisor.stop()
+    await pass(5 * SECOND - 1)
+    expect(processes[0].kills).toBe(0)
+    await pass(1)
+    expect(processes[0].kills).toBe(1)
+
+    await pass(1 * MINUTE)
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 1 })
+    expect(logged.filter((line) => line.includes("not ready in time"))).toEqual([])
+    expect(await finished(stopping)).toBe(false)
+    await exit(9)
+    expect(await finished(stopping)).toBe(true)
+  })
+
+  it("stops trying the socket of a core that is still starting, whatever the try under way comes to", async () => {
+    const { supervisor, socket, pass, refuse } = setup()
+    supervisor.start()
+
+    void supervisor.stop()
+    await refuse()
+    await pass(1 * MINUTE)
+
+    expect(socket.asked).toBe(1)
+  })
+
+  it("makes no try that was already due when the stop was asked for", async () => {
+    const { supervisor, socket, pass, refuse } = setup()
+    supervisor.start()
+    await refuse()
+
+    void supervisor.stop()
+    await pass(1 * MINUTE)
+
+    expect(socket.asked).toBe(1)
+  })
+
+  it("is done at once while the core waits to be started again, and that start never comes", async () => {
+    const { supervisor, processes, heard, pass, exit, finished } = setup()
+    supervisor.start()
+    await exit()
+    expect(supervisor.state).toBe("restarting")
+
+    expect(await finished(supervisor.stop())).toBe(true)
+
+    await pass(1 * MINUTE)
+    expect(processes).toHaveLength(1)
+    expect(heard.at(-1)).toBe("stopped stop_requested")
+  })
+
+  it("does not start the core again when its process goes by itself during the stop", async () => {
+    const { supervisor, processes, logged, pass, answer, exit, finished } = setup()
+    supervisor.start()
+    await answer()
+
+    const stopping = supervisor.stop()
+    await exit(1)
+
+    expect(await finished(stopping)).toBe(true)
+    expect(supervisor.state).toBe("stopped")
+    expect(logged.at(-1)).toBe('info [core] process exited {"code":1}')
+    await pass(1 * MINUTE)
+    expect(processes).toHaveLength(1)
+    expect(processes[0].kills).toBe(0)
+  })
+
+  it("only waits for a core it had already set about killing: no signal, and no second kill", async () => {
+    const { supervisor, processes, socket, pass, exit, finished } = setup()
+    socket.silent = true
+    supervisor.start()
+    await pass(15 * SECOND)
+    expect(processes[0].kills).toBe(1)
+
+    const stopping = supervisor.stop()
+    await pass(1 * MINUTE)
+
+    expect(processes[0]).toMatchObject({ stops: 0, kills: 1 })
+    expect(await finished(stopping)).toBe(false)
+    await exit(9)
+    expect(await finished(stopping)).toBe(true)
+  })
+
+  it("is the same stop however often it is asked for", async () => {
+    const { supervisor, answer } = setup()
+    supervisor.start()
+    const client = await answer()
+
+    expect(supervisor.stop()).toBe(supervisor.stop())
+    expect(client.call).toHaveBeenCalledOnce()
+  })
+
+  it("leaves nothing to start: neither a later start nor a core that was never started", async () => {
+    const started = setup()
+    started.supervisor.start()
+    await started.answer()
+    void started.supervisor.stop()
+    await started.exit(0)
+    started.supervisor.start()
+    await started.pass(1 * MINUTE)
+    expect(started.processes).toHaveLength(1)
+
+    const never = setup()
+    expect(await never.finished(never.supervisor.stop())).toBe(true)
+    never.supervisor.start()
+    await never.pass(1 * MINUTE)
+    expect(never.processes).toHaveLength(0)
+    expect(never.heard).toEqual(["stopped stop_requested"])
+  })
+
+  it("leaves a core that had failed stopped, with nothing to wait for", async () => {
+    const { supervisor, heard, pass, exit, finished } = setup()
+    supervisor.start()
+    for (const seconds of [1, 2, 5, 10]) {
+      await exit()
+      await pass(seconds * SECOND)
+    }
+    await exit()
+    expect(supervisor.state).toBe("failed")
+
+    expect(await finished(supervisor.stop())).toBe(true)
+    expect(heard.at(-1)).toBe("stopped stop_requested")
+  })
+})
+
+describe("what the supervisor logs", () => {
+  it("is every change of state with its reason, and no more than counts and codes beside it", async () => {
+    const { supervisor, logged, pass, answer, refuse, exit } = setup()
+    supervisor.start()
+    await refuse("ENOENT")
+    await pass(50)
+    await answer()
+    await exit(1)
+    await pass(1 * SECOND)
+    await answer()
+    void supervisor.stop()
+    await exit(0)
+
+    expect(logged).toEqual([
+      'info [core] state starting {"reason":"start_requested"}',
+      'info [core] state ready {"reason":"connected","refusals":1}',
+      'warn [core] state restarting {"reason":"process_exited","code":1,"delayMs":1000}',
+      'info [core] state starting {"reason":"restart_due"}',
+      'info [core] state ready {"reason":"connected","refusals":0}',
+      'info [core] state stopped {"reason":"stop_requested"}',
+      'info [core] process exited {"code":0}'
+    ])
+  })
+})

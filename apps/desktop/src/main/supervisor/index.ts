@@ -1,0 +1,55 @@
+import path from "node:path"
+import { utilityProcess } from "electron"
+import { connectCore, homePaths } from "@kuroko/core/client"
+import type { Logger } from "../services/logger"
+import { CORE_PROCESS_FILE, SocketFromBeforeError, socketFromBefore, startCoreProcess, vecExtensionPath } from "./coreProcess"
+import { Supervisor } from "./supervisor"
+
+/** The name the shell gives when it says hello to the core. */
+const CLIENT_NAME = "kuroko-shell"
+
+export interface CoreSupervisorOptions {
+  /** The data folder, which the core is started on and whose socket it serves. */
+  home: string
+  /** The folder of the shell's own built file. */
+  mainFolder: string
+  packaged: boolean
+  resourcesPath: string
+  appPath: string
+  env: NodeJS.ProcessEnv
+  logger: Logger
+}
+
+/** The supervisor of the app's own core: a utility process of Electron's, reached over the data folder's socket. */
+export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
+  const { home, env, logger } = options
+  const file = path.join(options.mainFolder, CORE_PROCESS_FILE)
+  const vecExtension = vecExtensionPath(options)
+  const socketPath = homePaths(home).socket
+  // Set again at each start of the core's process, so that the shell connects only to the socket that process makes.
+  let isFromBefore = (): boolean => false
+  return new Supervisor({
+    fork: () => {
+      isFromBefore = socketFromBefore(socketPath)
+      return startCoreProcess(
+        { file, home, vecExtension, env },
+        {
+          fork: (...args) => utilityProcess.fork(...args),
+          kill: (pid, signal) => void process.kill(pid, signal),
+          stderr: process.stderr,
+          logger
+        }
+      )
+    },
+    connect: async () => {
+      if (isFromBefore()) throw new SocketFromBeforeError(`the socket ${socketPath} was there before the core's process started`)
+      return connectCore({ socketPath, client: CLIENT_NAME })
+    },
+    setTimer: (fn, ms) => {
+      const timer = setTimeout(fn, ms)
+      return () => clearTimeout(timer)
+    },
+    now: () => performance.now(),
+    logger
+  })
+}

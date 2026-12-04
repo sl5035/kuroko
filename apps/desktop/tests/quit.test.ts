@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events"
 import { describe, expect, it, vi } from "vitest"
-import { saveSessionOnQuit } from "../src/main/quit"
+import { finishBeforeQuit } from "../src/main/quit"
 
 /**
  * Electron's quit, reduced to what the hook depends on: quit() is ignored while a quit is under way, and
@@ -31,22 +31,37 @@ function session(running: boolean, finish: () => Promise<null>) {
   }
 }
 
+/** The core's supervisor, reduced to its stop: the core has gone once `gone` is called, or at once without it. */
+function core(stops: "at once" | "when told" = "at once") {
+  let gone = (): void => {}
+  const stopped = new Promise<void>((resolve) => (gone = resolve))
+  if (stops === "at once") gone()
+  return { stop: vi.fn(() => stopped), gone }
+}
+
+function turn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
 describe("quitting", () => {
-  it("exits at once when nothing is recording", async () => {
+  it("saves nothing when nothing is recording: it stops the core and exits", async () => {
     const app = electronApp()
     const idle = session(false, async () => null)
-    saveSessionOnQuit(app as never, idle as never)
+    const supervisor = core()
+    finishBeforeQuit(app as never, idle as never, supervisor)
     app.quit()
     await vi.waitFor(() => expect(app.exited).toBe(true))
     expect(idle.finish).not.toHaveBeenCalled()
-    expect(app.willQuit).toBe(1)
+    expect(supervisor.stop).toHaveBeenCalledOnce()
+    // The first quit waits for the core, and the second goes through.
+    expect(app.willQuit).toBe(2)
   })
 
   it("saves a running session like Stop, then exits", async () => {
     const app = electronApp()
     let saved = (): void => {}
     const running = session(true, () => new Promise<null>((resolve) => (saved = () => resolve(null))))
-    saveSessionOnQuit(app as never, running as never)
+    finishBeforeQuit(app as never, running as never, core())
 
     app.quit()
     await new Promise((resolve) => setImmediate(resolve))
@@ -61,7 +76,7 @@ describe("quitting", () => {
   it("exits even when the save finishes at once", async () => {
     const app = electronApp()
     const running = session(true, async () => null)
-    saveSessionOnQuit(app as never, running as never)
+    finishBeforeQuit(app as never, running as never, core())
     app.quit()
     await vi.waitFor(() => expect(app.exited).toBe(true))
   })
@@ -69,8 +84,59 @@ describe("quitting", () => {
   it("still exits when saving fails", async () => {
     const app = electronApp()
     const running = session(true, async () => Promise.reject(new Error("disk full")))
-    saveSessionOnQuit(app as never, running as never)
+    const supervisor = core()
+    finishBeforeQuit(app as never, running as never, supervisor)
     app.quit()
     await vi.waitFor(() => expect(app.exited).toBe(true))
+    expect(supervisor.stop).toHaveBeenCalledOnce()
+  })
+})
+
+describe("the core on quitting", () => {
+  it("is stopped last: only once the session has been saved", async () => {
+    const app = electronApp()
+    let saved = (): void => {}
+    const running = session(true, () => new Promise<null>((resolve) => (saved = () => resolve(null))))
+    const supervisor = core()
+    finishBeforeQuit(app as never, running as never, supervisor)
+
+    app.quit()
+    await turn()
+    expect(supervisor.stop).not.toHaveBeenCalled()
+
+    saved()
+    await vi.waitFor(() => expect(app.exited).toBe(true))
+    expect(supervisor.stop).toHaveBeenCalledOnce()
+  })
+
+  it("is waited for: the app exits once the core has gone, and not before", async () => {
+    const app = electronApp()
+    const supervisor = core("when told")
+    finishBeforeQuit(app as never, session(false, async () => null) as never, supervisor)
+
+    app.quit()
+    await turn()
+    await turn()
+    expect(supervisor.stop).toHaveBeenCalledOnce()
+    expect(app.exited).toBe(false)
+
+    supervisor.gone()
+    await vi.waitFor(() => expect(app.exited).toBe(true))
+  })
+
+  it("is stopped once, however often quit is asked for while it stops", async () => {
+    const app = electronApp()
+    const supervisor = core("when told")
+    finishBeforeQuit(app as never, session(false, async () => null) as never, supervisor)
+
+    app.quit()
+    await turn()
+    app.quit()
+    await turn()
+    expect(app.exited).toBe(false)
+
+    supervisor.gone()
+    await vi.waitFor(() => expect(app.exited).toBe(true))
+    expect(supervisor.stop).toHaveBeenCalledOnce()
   })
 })

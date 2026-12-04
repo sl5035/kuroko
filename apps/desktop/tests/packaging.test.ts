@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { load } from "js-yaml"
 import { describe, expect, it } from "vitest"
 import { dropRuntimeSettings } from "../src/main/environment"
+import { vecExtensionPath } from "../src/main/supervisor/coreProcess"
 import { shellSource } from "./shellSource"
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -78,12 +79,40 @@ describe("the electron-builder configuration", () => {
 })
 
 describe("the app's dependencies", () => {
+  /** The package an import names: the first part of its path, or the first two under a scope. */
+  const packageOf = (from: string): string =>
+    from
+      .split("/")
+      .slice(0, from.startsWith("@") ? 2 : 1)
+      .join("/")
+  const imports = shellSource().flatMap(({ text }) => [...text.matchAll(/\bfrom "([^"]+)"/g)].map(([, from]) => from))
+  const outside = imports.filter((from) => !from.startsWith(".") && !from.startsWith("node:") && from !== "electron")
+  const packages = [...new Set(outside.map(packageOf))].sort()
+  const ownPackages = packages.filter((name) => name.startsWith("@kuroko/"))
+
   // electron-builder packs every package listed as a dependency, with all it depends on, whatever `files` says.
   // What the interface imports is already inside its built script, so that belongs under devDependencies.
-  it("are exactly the packages the shell imports", () => {
-    const imports = shellSource().flatMap(({ text }) => [...text.matchAll(/\bfrom "([^"]+)"/g)].map(([, from]) => from))
-    const packages = imports.filter((from) => !from.startsWith(".") && !from.startsWith("node:") && from !== "electron")
-    expect(Object.keys(appPackage.dependencies).sort()).toEqual([...new Set(packages)].sort())
+  it("are exactly the packages the shell imports from outside this workspace", () => {
+    expect(Object.keys(appPackage.dependencies).sort()).toEqual(packages.filter((name) => !ownPackages.includes(name)))
+  })
+
+  // The build leaves out of the shell's file only what is listed as a dependency, so these are built into it,
+  // and packing them as well would put the core's source and its libraries into the app a second time.
+  it("leave out this workspace's own packages, which the build puts inside the shell's file", () => {
+    expect(ownPackages).toEqual(["@kuroko/core", "@kuroko/protocol"])
+    for (const name of ownPackages) expect(appPackage.devDependencies[name]).toBe("workspace:*")
+  })
+})
+
+describe("the sqlite-vec library", () => {
+  // The core is handed the library's path, and a file inside app.asar is not one the system can load.
+  it("is copied from where a run from the source tree finds it to where the packaged app looks for it", () => {
+    const { extraResources } = config as { extraResources: Array<{ from: string; to: string }> }
+    const copied = extraResources.map(({ from, to }) => ({ from: path.resolve(APP_ROOT, from), to: path.join("/Resources", to) }))
+    expect(copied).toContainEqual({
+      from: vecExtensionPath({ packaged: false, resourcesPath: "/Resources", appPath: APP_ROOT }),
+      to: vecExtensionPath({ packaged: true, resourcesPath: "/Resources", appPath: APP_ROOT })
+    })
   })
 })
 

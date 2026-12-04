@@ -17,7 +17,8 @@ import { t } from "../shared/i18n"
 import { OwnKeyService } from "./services/ownKey"
 import { keychainBox } from "./services/secretBox"
 import { ShortcutManager } from "./shortcuts"
-import { saveSessionOnQuit } from "./quit"
+import { finishBeforeQuit } from "./quit"
+import { coreSupervisor } from "./supervisor"
 import { createTray } from "./tray"
 import { appPage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
@@ -105,6 +106,15 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   })
   const shortcuts = new ShortcutManager({ settings, windows, session, chat })
   const ownKey = new OwnKeyService({ settings, box })
+  const core = coreSupervisor({
+    home: paths.home,
+    mainFolder: __dirname,
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    env: process.env,
+    logger
+  })
 
   let lastShortcuts = JSON.stringify(settings.get().shortcuts)
   const applySettings = () => {
@@ -120,6 +130,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
 
   const onReady = (): void => {
     app.dock?.hide()
+    core.start()
     installPermissionHandlers({
       session: electronSession.defaultSession,
       windows,
@@ -132,7 +143,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     applySettings()
     settings.onChange(applySettings)
     windows.createMain()
-    createTray(windows, {
+    createTray(windows, core, {
       openLogs: () => shell.showItemInFolder(logger.file),
       openTranscripts,
       ownKey: () => openOwnKeyForm(windows)
@@ -166,7 +177,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     logger.info("app", "quitting")
     shortcuts.unregister()
   })
-  saveSessionOnQuit(app, session)
+  finishBeforeQuit(app, session, core)
 }
 
 /** Everything already written with console.* lands in the log file too. */
