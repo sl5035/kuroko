@@ -114,6 +114,7 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 - **One typed contract for the bridge.** `src/shared/ipc.ts` lists every channel. The preload forwards only those. Every handler rejects senders that are not the app's own top-level frames (`src/main/bridge/guard.ts`).
 - **The overlay windows are non-activating panels** (`src/main/windows`).
 - **Only the window manager makes windows** (`src/main/windows/WindowManager.ts`): each is sandboxed, cannot leave the app's page and cannot open another window. A test fails when a window is made anywhere else.
+- **The page loads only the app's own files.** The content security policy in `src/renderer/index.html` allows the app's own script, stylesheet and fonts and no connections, and it is what a packaged window gets. The development server's page gets a looser one (`developmentPolicy.ts`), so anything new the interface loads must be allowed in `index.html`, or it works in development and fails in the packaged app.
 - **A window is given no permission it does not need** (`src/main/permissions.ts`). Every request and check is refused except the panel's, while it shows the app's own page, for audio capture (never the camera), display capture and writing to the clipboard. A new use of a permission-gated web API needs a line there and a test.
 - **Audio has two channels, and the channel is the speaker.** The microphone is the user; system audio is everyone else.
 - **Keys live in the Keychain** through `safeStorage` (`src/main/services/secretBox.ts`).
