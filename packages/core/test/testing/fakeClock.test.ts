@@ -14,6 +14,18 @@ describe("FakeClock", () => {
     expect(new FakeClock(1_700_000_000_000).monotonic()).toBe(0)
   })
 
+  test("turn gives the event loop a real turn without moving time: what waits on it goes on by itself", async () => {
+    const clock = new FakeClock(1_000)
+    const order: string[] = []
+    const turned = clock.turn().then(() => order.push("the turn"))
+    order.push("the same moment")
+
+    await turned
+
+    expect(order).toEqual(["the same moment", "the turn"])
+    expect([clock.now(), clock.monotonic()]).toEqual([1_000, 0])
+  })
+
   test("time moves only when the test advances it", () => {
     const clock = new FakeClock(1_000)
     clock.setTimeout(() => {}, 10)

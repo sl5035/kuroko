@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/main.ts",
     "./client": "./src/client/index.ts",
+    "./events": "./src/connectors/contract.ts",
     "./process": "./src/bin/core.ts",
     "./testing": "./src/testing/index.ts"
   },

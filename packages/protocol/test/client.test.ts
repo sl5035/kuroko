@@ -16,7 +16,8 @@ const HEALTH_RESULT: MethodResult<"health"> = {
   uptimeMs: 1200,
   schemaVersion: 3,
   vectorSearch: true,
-  eventLoopDelayMs: { p50: 0.4, p99: 7.9 }
+  eventLoopDelayMs: { p50: 0.4, p99: 7.9 },
+  jobs: { pending: 0, running: 0, failed: 0 }
 }
 
 interface Connection {

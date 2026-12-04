@@ -13,6 +13,7 @@ import {
   greetedPeer,
   HEALTH,
   requestOf,
+  SEEDED,
   serveRpc,
   STAND_IN_HANDLERS,
   successOf
@@ -442,6 +443,66 @@ describe("a call", () => {
     expect(await peer.request(1, "shutdown", {})).toEqual(errorOf(1, "conflict", "the stand-in is busy"))
     expect(await peer.request(2, "health", {})).toEqual(successOf(2, HEALTH))
     expect(ran).toEqual([])
+  })
+})
+
+describe("a development method", () => {
+  const WORKSPACE = { path: "/made-up/wombat-workspace" }
+
+  test("is answered exactly as a method that does not exist while the server does not serve development methods", async () => {
+    let calls = 0
+    const { socketPath, logger } = await serveRpc({
+      "dev.seed": () => {
+        calls += 1
+        return SEEDED
+      }
+    })
+    const peer = await greetedPeer(socketPath)
+
+    const refusal = await peer.request(1, "dev.seed", WORKSPACE)
+
+    expect(refusal).toEqual(errorOf(1, "method_not_found", NO_SUCH_METHOD))
+    expect(refusal).toEqual(await peer.request(1, "quokka.method", WORKSPACE))
+    expect(calls).toBe(0)
+    logger.assertNoContent(["wombat-workspace"])
+  })
+
+  test("that is off is no more told apart by its params: a wrong shape is still method_not_found, not invalid_params", async () => {
+    const { socketPath } = await serveRpc()
+    const peer = await greetedPeer(socketPath)
+
+    expect(await peer.request(1, "dev.seed", { path: 7, numbatKey: true })).toEqual(errorOf(1, "method_not_found", NO_SUCH_METHOD))
+    expect(await peer.request(2, "dev.seed")).toEqual(errorOf(2, "method_not_found", NO_SUCH_METHOD))
+  })
+
+  test("that is off leaves the connection serving every other method", async () => {
+    const { socketPath } = await serveRpc()
+    const peer = await greetedPeer(socketPath)
+    await peer.request(1, "dev.seed", WORKSPACE)
+
+    expect(await peer.request(2, "health", {})).toEqual(successOf(2, HEALTH))
+    expect(await peer.request(3, "sources.list", {})).toEqual(successOf(3, { accounts: [] }))
+  })
+
+  test("is served like any other method once the server is told to serve development methods", async () => {
+    const { socketPath } = await serveRpc({}, undefined, { devMethods: true })
+    const peer = await greetedPeer(socketPath)
+
+    expect(await peer.request(1, "dev.seed", WORKSPACE)).toEqual(successOf(1, SEEDED))
+    expect(await peer.request(2, "dev.seed", { path: "relative/wombat-workspace" })).toEqual(
+      errorOf(2, "invalid_params", "dev.seed params are invalid: path: invalid_format", {
+        details: { issues: [{ path: ["path"], code: "invalid_format" }] }
+      })
+    )
+  })
+
+  test("still waits for hello, on or off", async () => {
+    for (const devMethods of [false, true]) {
+      const { socketPath } = await serveRpc({}, undefined, { devMethods })
+      const peer = await connectPeer(socketPath)
+
+      expect(await peer.request(1, "dev.seed", WORKSPACE)).toEqual(errorOf(1, "invalid_request", NOT_GREETED))
+    }
   })
 })
 

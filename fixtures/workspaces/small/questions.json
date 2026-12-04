@@ -1,0 +1,239 @@
+[
+  {
+    "id": "owner",
+    "kind": "changed",
+    "question": "Who owns the billing migration now?",
+    "answer": "Theo Brandt",
+    "previous": "Maya Okafor",
+    "evidence": [
+      {
+        "source": "linear",
+        "objectId": "issue:ENG-101"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C01/1791626820.000000"
+      }
+    ],
+    "previousEvidence": [
+      {
+        "source": "slack",
+        "objectId": "message:C01/1790847900.000000"
+      }
+    ],
+    "terms": ["billing", "migration", "assignee"]
+  },
+  {
+    "id": "due-date",
+    "kind": "changed",
+    "question": "When is the billing migration due?",
+    "answer": "2026-11-21",
+    "previous": "2026-11-14",
+    "evidence": [
+      {
+        "source": "linear",
+        "objectId": "issue:ENG-101"
+      },
+      {
+        "source": "meeting",
+        "objectId": "transcript_segment:billing-sync-2026-11-04/5"
+      }
+    ],
+    "previousEvidence": [
+      {
+        "source": "slack",
+        "objectId": "message:C01/1790847900.000000"
+      }
+    ],
+    "terms": ["billing", "migration", "due"]
+  },
+  {
+    "id": "webhook-retries",
+    "kind": "changed",
+    "question": "What is the cap on webhook retries?",
+    "answer": "3",
+    "previous": "5",
+    "evidence": [
+      {
+        "source": "slack",
+        "objectId": "message:C01/1793197800.000000"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C01/1793197980.000000"
+      }
+    ],
+    "previousEvidence": [
+      {
+        "source": "slack",
+        "objectId": "message:C01/1793196000.000000"
+      },
+      {
+        "source": "gdrive",
+        "objectId": "document:billing-migration-design"
+      }
+    ],
+    "terms": ["webhook", "retries"]
+  },
+  {
+    "id": "status",
+    "kind": "changed",
+    "question": "What is the status of ENG-101?",
+    "answer": "In Review",
+    "previous": "In Progress",
+    "evidence": [
+      {
+        "source": "linear",
+        "objectId": "issue:ENG-101"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C01/1793700300.000000"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["ENG-101", "status"]
+  },
+  {
+    "id": "dual-write-period",
+    "kind": "changed",
+    "question": "How long does dual-write run before the cutover?",
+    "answer": "two weeks",
+    "previous": "one week",
+    "evidence": [
+      {
+        "source": "gdrive",
+        "objectId": "document:billing-migration-design"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C01/1792078500.000000"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["dual-write", "cutover"]
+  },
+  {
+    "id": "pdf-export-owner",
+    "kind": "unchanged",
+    "question": "Who is doing the invoice PDF export?",
+    "answer": "Sam Whitlock",
+    "previous": null,
+    "evidence": [
+      {
+        "source": "linear",
+        "objectId": "issue:ENG-102"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C02/1791278400.000000"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C02/1793376300.000000"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["invoice", "PDF", "export"]
+  },
+  {
+    "id": "reviewer",
+    "kind": "unchanged",
+    "question": "Who reviewed the ledger write path?",
+    "answer": "Maya Okafor",
+    "previous": null,
+    "evidence": [
+      {
+        "source": "github",
+        "objectId": "pull_request:tallybrook/ledger-service#214"
+      },
+      {
+        "source": "github",
+        "objectId": "comment:review-one-transaction"
+      },
+      {
+        "source": "github",
+        "objectId": "comment:review-idempotency-key"
+      },
+      {
+        "source": "github",
+        "objectId": "comment:review-approved"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["ledger", "write", "path"]
+  },
+  {
+    "id": "feature-flag",
+    "kind": "unchanged",
+    "question": "Which feature flag switches the ledger writes on?",
+    "answer": "ledger_writes",
+    "previous": null,
+    "evidence": [
+      {
+        "source": "github",
+        "objectId": "pull_request:tallybrook/ledger-service#214"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["feature", "flag"]
+  },
+  {
+    "id": "read-only-window",
+    "kind": "unchanged",
+    "question": "How long is the read-only window during the cutover?",
+    "answer": "30 minutes",
+    "previous": null,
+    "evidence": [
+      {
+        "source": "meeting",
+        "objectId": "transcript_segment:billing-sync-2026-11-04/6"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["read-only", "window"]
+  },
+  {
+    "id": "design-author",
+    "kind": "unchanged",
+    "question": "Who wrote the billing migration design?",
+    "answer": "Maya Okafor",
+    "previous": null,
+    "evidence": [
+      {
+        "source": "gdrive",
+        "objectId": "document:billing-migration-design"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C01/1791210000.000000"
+      },
+      {
+        "source": "slack",
+        "objectId": "message:C01/1793196360.000000"
+      }
+    ],
+    "previousEvidence": [],
+    "terms": ["billing", "migration", "design"]
+  },
+  {
+    "id": "budget",
+    "kind": "unanswerable",
+    "question": "What is the budget for the billing migration?",
+    "answer": null,
+    "previous": null,
+    "evidence": [],
+    "previousEvidence": [],
+    "terms": ["budget"]
+  },
+  {
+    "id": "account-manager",
+    "kind": "unanswerable",
+    "question": "Who is the account manager at the payment processor?",
+    "answer": null,
+    "previous": null,
+    "evidence": [],
+    "previousEvidence": [],
+    "terms": ["account", "manager"]
+  }
+]

@@ -11,14 +11,15 @@
     "dev": "pnpm --filter @kuroko/desktop dev",
     "build": "pnpm --filter @kuroko/desktop build",
     "build:local": "bash scripts/build-local.sh",
-    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm eval fixtures --check && pnpm test",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "e2e": "pnpm --filter @kuroko/desktop e2e",
-    "kuroko": "tsx packages/core/src/bin/kuroko.ts"
+    "kuroko": "tsx packages/core/src/bin/kuroko.ts",
+    "eval": "tsx packages/evals/src/cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

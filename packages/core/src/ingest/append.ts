@@ -1,0 +1,245 @@
+import { z } from "zod"
+import { sourceEventSchema, type Batch, type ItemFailure, type SourceEvent } from "../connectors/contract"
+import type { Clock } from "../platform/clock"
+import type { Random } from "../platform/random"
+import { clearFailure, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
+import type { UnitRef } from "../store/chunks"
+import type { Db } from "../store/database"
+import {
+  erasePayloadsBefore,
+  hasLaterVersion,
+  insertEvent,
+  liveComments,
+  liveName,
+  readHead,
+  readPlacement,
+  writeHead,
+  type ObjectHead,
+  type ObjectRef
+} from "../store/events"
+import { enqueueDerivation } from "./derive"
+import { isoTime, sha256 } from "./encoding"
+import { parentLabel, unitKeyOf } from "./units"
+
+export interface AppendRequest {
+  accountId: string
+  stream: string
+  batch: Batch
+  /** The end of the window the batch was read in. */
+  windowEnd: string
+}
+
+export interface AppendResult {
+  /** Events the log did not hold yet. */
+  inserted: number
+  /** Events the log already held; they changed nothing. */
+  duplicates: number
+  /** Items recorded as failed: those the connector reported, and events that do not match the schema. */
+  failures: number
+}
+
+/** Names one item of a source: what a failure is recorded against. */
+type Item = Pick<ItemFailure, "source" | "kind" | "objectId">
+
+/** A unit an event of the batch left stale, and whether a removal was among what did. */
+interface StaleUnit {
+  unit: UnitRef
+  removal: boolean
+}
+
+const HOUR_MS = 3_600_000
+// An item is set aside at its third failure and tried again after each of these waits; after the last it is given up.
+const HELD_FROM_ATTEMPT = 3
+const RETRY_AFTER_HOURS: readonly number[] = [1, 6, 24]
+const INVALID_EVENT = "invalid_event"
+const UNKNOWN = "unknown"
+// What can still be told of an event that does not match the schema, to name it among the failures.
+const EVENT_LABELS_SCHEMA = z
+  .object({ source: z.string().min(1).catch(UNKNOWN), kind: z.string().min(1).catch(UNKNOWN), objectId: z.string().min(1).catch(UNKNOWN) })
+  .catch({ source: UNKNOWN, kind: UNKNOWN, objectId: UNKNOWN })
+// The kinds a comment can be made on: its title names them.
+const COMMENTED_KINDS: ReadonlySet<string> = new Set(["issue", "pull_request", "document"])
+
+/** An event's identity: appending one the log already holds does nothing, which is what makes every stage safe to repeat. */
+export function eventIdOf(accountId: string, event: Pick<SourceEvent, "source" | "kind" | "objectId" | "sourceVersion">): string {
+  return sha256(JSON.stringify([accountId, event.source, event.kind, event.objectId, event.sourceVersion]))
+}
+
+/**
+ * How long an item that failed for the `attempts`th time waits for its next try, or null when none is planned:
+ * before its third failure the next run reads it again anyway, and after its sixth it is given up.
+ */
+export function failureRetryDelayMs(attempts: number): number | null {
+  const hours = RETRY_AFTER_HOURS[attempts - HELD_FROM_ATTEMPT]
+  return hours === undefined ? null : hours * HOUR_MS
+}
+
+/**
+ * Stores a batch in one transaction: its events, the heads they move, the derivations they make due, its failures and its
+ * cursor. If anything throws, nothing of the batch is stored, the cursor included.
+ */
+export function appendBatch(
+  { db, clock, random }: { db: Db; clock: Clock; random: Random },
+  { accountId, stream, batch, windowEnd }: AppendRequest
+): AppendResult {
+  const now = clock.now()
+  const receivedAt = isoTime(now)
+  return db.transaction(() => {
+    const counts = { inserted: 0, duplicates: 0 }
+    const invalid: ItemFailure[] = []
+    const read = new Map<string, Item>()
+    const stale = new Map<string, StaleUnit>()
+    for (const candidate of batch.events) {
+      const parsed = sourceEventSchema.safeParse(candidate)
+      if (!parsed.success) {
+        invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
+        continue
+      }
+      const { source, kind, objectId, op } = parsed.data
+      read.set(itemKey(parsed.data), { source, kind, objectId })
+      const staleKeys = appendEvent(db, accountId, parsed.data, receivedAt)
+      if (staleKeys === undefined) counts.duplicates += 1
+      else counts.inserted += 1
+      for (const unitKey of staleKeys ?? []) {
+        const key = JSON.stringify([source, unitKey])
+        stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
+      }
+    }
+    const failures = distinctItems([...batch.failures, ...invalid])
+    // An item that was read is failing no longer, unless this very batch says that something of it still is.
+    for (const failure of failures) read.delete(itemKey(failure))
+    for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
+    for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now)
+    for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
+    saveCursor(db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: receivedAt })
+    return { ...counts, failures: failures.length }
+  })
+}
+
+/** Stores one event, and returns the keys of the units it leaves stale; undefined when the log already holds it. */
+function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: string): string[] | undefined {
+  const ref = { accountId, source: event.source, objectId: event.objectId }
+  const head = readHead(db, ref)
+  const newest = head === undefined || isNewer(event, head)
+  // A version from before a deletion is logged without its content, whenever it turns up: the deletion stands.
+  const withoutContent = event.payload === null || (!newest && hasLaterVersion(db, ref, event, "tombstone"))
+  const seq = insertEvent(db, {
+    ...ref,
+    eventId: eventIdOf(accountId, event),
+    kind: event.kind,
+    sourceVersion: event.sourceVersion,
+    op: event.op,
+    via: event.via,
+    occurredAt: event.occurredAt,
+    receivedAt,
+    actorRef: event.actorRef,
+    contentHash: sha256(canonicalJson(event.payload)),
+    visibility: event.visibility,
+    payloadJson: withoutContent ? null : JSON.stringify(event.payload)
+  })
+  if (seq === undefined) return undefined
+  const stale = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
+  // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
+  if (event.op === "tombstone") erasePayloadsBefore(db, ref, event)
+  return stale
+}
+
+/** Takes in a version older than the head: it is kept in the log, moves no head and leaves no unit stale. */
+function keepHead(db: Db, ref: ObjectRef, head: ObjectHead, event: SourceEvent): string[] {
+  // A removal's head keeps what placed the newest version before it, also when that version arrives after the removal.
+  if (event.payload !== null && head.op !== "upsert" && !hasLaterVersion(db, ref, event, "upsert")) {
+    writeHead(db, { ...head, ...placementOf(event.payload) })
+  }
+  return []
+}
+
+/** Makes an event its object's newest version, and returns the keys of the units that are stale because of it. */
+function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number): string[] {
+  const next = headAfter(ref, head, event, seq)
+  // A message that gains its first reply leaves its channel's window for its own thread, and goes back when it loses the last.
+  const parents = event.kind === "message" ? [head?.parentId, next.parentId] : []
+  const watched = new Set([ref.objectId, ...parents].filter((id) => typeof id === "string"))
+  const unitsBefore = unitKeysOf(db, ref, watched)
+  const labelBefore = commentLabel(db, ref, event.kind)
+  writeHead(db, next)
+  const stale = new Set([...unitsBefore, ...unitKeysOf(db, ref, watched)])
+  // A comment's title names what it was made on, so a new name there leaves the comments' units stale.
+  if (commentLabel(db, ref, event.kind) !== labelBefore) for (const comment of liveComments(db, ref)) stale.add(unitKeyOf(comment))
+  return [...stale]
+}
+
+function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number): ObjectHead {
+  const version = {
+    ...ref,
+    kind: event.kind,
+    latestSeq: seq,
+    op: event.op,
+    occurredAt: event.occurredAt,
+    sourceVersion: event.sourceVersion
+  }
+  if (event.payload !== null) return { ...version, ...placementOf(event.payload) }
+  // A removal says nothing of where the object was, so the head keeps what it knew: the unit it was in can still be found.
+  const { createdAt, parentId, containerId, key } = head ?? { createdAt: null, parentId: null, containerId: null, key: null }
+  return { ...version, createdAt, parentId, containerId, key }
+}
+
+/** What places an object among the others, as its content says it. */
+function placementOf(payload: NonNullable<SourceEvent["payload"]>): Pick<ObjectHead, "createdAt" | "parentId" | "containerId" | "key"> {
+  return {
+    createdAt: payload.createdAt,
+    parentId: "parentId" in payload ? payload.parentId : null,
+    // A transcript line's container is its meeting.
+    containerId: "containerId" in payload ? payload.containerId : "meetingId" in payload ? payload.meetingId : null,
+    key: "key" in payload ? payload.key : null
+  }
+}
+
+/** The head is the version with the greatest time, and among versions of one time the greatest version name. */
+function isNewer(event: SourceEvent, head: ObjectHead): boolean {
+  return event.occurredAt > head.occurredAt || (event.occurredAt === head.occurredAt && event.sourceVersion > head.sourceVersion)
+}
+
+/** The unit keys of those of the objects that are live. */
+function unitKeysOf(db: Db, { accountId, source }: ObjectRef, objectIds: Iterable<string>): string[] {
+  const keys: string[] = []
+  for (const objectId of objectIds) {
+    const placement = readPlacement(db, { accountId, source, objectId })
+    if (placement !== undefined) keys.push(unitKeyOf(placement))
+  }
+  return keys
+}
+
+/** How the titles of an object's comments name it now; null for an object that is not live or that comments are not made on. */
+function commentLabel(db: Db, ref: ObjectRef, kind: string): string | null {
+  return COMMENTED_KINDS.has(kind) ? parentLabel(liveName(db, ref)) : null
+}
+
+/** Counts a failed item once more and plans its next try. */
+function recordFailure(db: Db, stream: StreamRef, { source, kind, objectId, reason }: ItemFailure, now: number): void {
+  const ref = { ...stream, source, kind, objectId }
+  const before = readFailure(db, ref)
+  const at = isoTime(now)
+  // An item that is set aside is not counted again before the time planned for it, whatever a run reports meanwhile.
+  if (before !== undefined && before.nextAt !== null && at < before.nextAt) return
+  const attempts = (before?.attempts ?? 0) + 1
+  const delayMs = failureRetryDelayMs(attempts)
+  saveFailure(db, ref, { reason, attempts, at, nextAt: delayMs === null ? null : isoTime(now + delayMs) })
+}
+
+/** One failure per item, the last one named: an item fails once per batch however often it is reported. */
+function distinctItems(failures: ItemFailure[]): ItemFailure[] {
+  return [...new Map(failures.map((failure) => [itemKey(failure), failure])).values()]
+}
+
+function itemKey({ source, kind, objectId }: Item): string {
+  return JSON.stringify([source, kind, objectId])
+}
+
+/** JSON with every object's keys in sorted order, so equal content always gives the same text. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) =>
+    typeof inner === "object" && inner !== null && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : inner
+  )
+}

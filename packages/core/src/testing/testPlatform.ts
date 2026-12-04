@@ -1,3 +1,5 @@
+import path from "node:path"
+import { isInside, nodeFiles, realPathOf, type Files } from "../platform/files"
 import { createAllowList, type AllowList } from "../platform/http"
 import type { Platform } from "../platform/index"
 import type { LoopDelay } from "../platform/loopDelay"
@@ -8,6 +10,7 @@ import { fakeLoopDelay } from "./fakeLoopDelay"
 import { MemoryLogger } from "./memoryLogger"
 import { RecordedHttp, type RecordedExchange } from "./recordedHttp"
 import { ScriptedSockets } from "./scriptedSockets"
+import { assertTemporaryHome } from "./tempHome"
 
 /** A platform whose seams are known to be the doubles, so a test can advance its clock, read its log and drive its network. */
 export type TestPlatform = Platform & { clock: FakeClock; logger: MemoryLogger; http: RecordedHttp; sockets: ScriptedSockets }
@@ -27,7 +30,13 @@ export interface TestPlatformOptions {
   recordings?: RecordedExchange[]
 }
 
-/** A platform that touches nothing real: time stands still, the random sequence is fixed and the network refuses. */
+// Found from this file's own place, not the working directory, so it is the same folder wherever the tests are run from.
+const FIXTURES = path.resolve(import.meta.dirname, "../../../../fixtures")
+
+/**
+ * A platform that touches nothing real: time stands still, the random sequence is fixed, the network refuses, and
+ * files are opened only in a temporary folder or in the repository's fixtures.
+ */
 export function createTestPlatform(options: TestPlatformOptions = {}): TestPlatform {
   const clock = options.clock ?? new FakeClock()
   const logger = options.logger ?? new MemoryLogger()
@@ -40,6 +49,13 @@ export function createTestPlatform(options: TestPlatformOptions = {}): TestPlatf
     http: new RecordedHttp(options.recordings ?? [], { allowList, clock, logger }),
     sockets: new ScriptedSockets({ allowList, logger }),
     secrets: options.secrets ?? memorySecrets(),
-    loopDelay: options.loopDelay ?? fakeLoopDelay()
+    loopDelay: options.loopDelay ?? fakeLoopDelay(),
+    files: testFiles
   }
+}
+
+/** The real files, for a folder that is temporary or among the repository's fixtures, so that no test can reach real data. */
+function testFiles(root: string): Files {
+  if (!isInside(realPathOf(FIXTURES), realPathOf(path.resolve(root)))) assertTemporaryHome(root)
+  return nodeFiles(root)
 }

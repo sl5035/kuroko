@@ -1,0 +1,136 @@
+import { z } from "zod"
+import type { Db } from "./database"
+import type { Visibility } from "./events"
+
+/** Names one unit: the thing chunks are cut from. */
+export interface UnitRef {
+  accountId: string
+  source: string
+  unitKey: string
+}
+
+/** The part of a chunk's text that came from one object, `text.slice(start, end)`, in the version the event at `eventSeq` holds. */
+export interface ChunkSpan {
+  objectId: string
+  eventSeq: number
+  start: number
+  end: number
+}
+
+export interface ChunkRow extends UnitRef {
+  id: string
+  ordinal: number
+  unitKind: string
+  title: string
+  text: string
+  spans: ChunkSpan[]
+  textHash: string
+  metaHash: string
+  url: string | null
+  ts: string
+  visibility: Visibility
+  derivationId: string
+}
+
+/** What tells whether a stored chunk still says what its unit says, and whether it was cut from the versions the unit now holds. */
+export interface ChunkHashes {
+  ordinal: number
+  textHash: string
+  metaHash: string
+  /** The chunk's spans as they are stored. */
+  spansJson: string
+}
+
+interface StoredChunk extends Omit<ChunkRow, "spans"> {
+  spansJson: string
+}
+
+const SPANS_SCHEMA = z.array(z.strictObject({ objectId: z.string(), eventSeq: z.int(), start: z.int(), end: z.int() }))
+
+/** The chunk with this id, or undefined when its unit no longer has one there. */
+export function readChunk(db: Db, id: string): ChunkRow | undefined {
+  const row = db.get<StoredChunk>(
+    `SELECT id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
+       spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId
+     FROM chunk WHERE id = ?`,
+    id
+  )
+  if (row === undefined) return undefined
+  const { spansJson, ...chunk } = row
+  return { ...chunk, spans: SPANS_SCHEMA.parse(JSON.parse(spansJson)) }
+}
+
+/** The hashes and spans of a unit's chunks, in order. */
+export function unitChunkHashes(db: Db, { accountId, source, unitKey }: UnitRef): ChunkHashes[] {
+  return db.all<ChunkHashes>(
+    `SELECT ordinal, text_hash AS textHash, meta_hash AS metaHash, spans_json AS spansJson FROM chunk
+     WHERE account_id = ? AND source = ? AND unit_key = ? ORDER BY ordinal`,
+    accountId,
+    source,
+    unitKey
+  )
+}
+
+/** Stores a chunk in its unit's place for that ordinal. A chunk already there keeps its row, so what points at the row still does. */
+export function writeChunk(db: Db, chunk: ChunkRow): void {
+  db.run(
+    `INSERT INTO chunk (id, account_id, source, unit_key, ordinal, unit_kind, title, text, spans_json, text_hash, meta_hash,
+       url, ts, visibility, derivation_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
+       unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
+       text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
+       visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
+    chunk.id,
+    chunk.accountId,
+    chunk.source,
+    chunk.unitKey,
+    chunk.ordinal,
+    chunk.unitKind,
+    chunk.title,
+    chunk.text,
+    JSON.stringify(chunk.spans),
+    chunk.textHash,
+    chunk.metaHash,
+    chunk.url,
+    chunk.ts,
+    chunk.visibility,
+    chunk.derivationId
+  )
+}
+
+/**
+ * Renews the note of which versions a chunk was cut from, for one whose title and text stay as they are: neither is
+ * written, so the full-text index is left alone.
+ */
+export function writeChunkSpans(
+  db: Db,
+  { accountId, source, unitKey }: UnitRef,
+  ordinal: number,
+  cut: { spans: ChunkSpan[]; derivationId: string }
+): void {
+  db.run(
+    "UPDATE chunk SET spans_json = ?, derivation_id = ? WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ?",
+    JSON.stringify(cut.spans),
+    cut.derivationId,
+    accountId,
+    source,
+    unitKey,
+    ordinal
+  )
+}
+
+/** Deletes a unit's chunks from `firstOrdinal` on, and returns how many there were. */
+export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef, firstOrdinal: number): number {
+  return db.run(
+    "DELETE FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal >= ?",
+    accountId,
+    source,
+    unitKey,
+    firstOrdinal
+  ).changes
+}
+
+export function deleteAccountChunks(db: Db, accountId: string): void {
+  db.run("DELETE FROM chunk WHERE account_id = ?", accountId)
+}

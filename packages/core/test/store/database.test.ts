@@ -38,6 +38,32 @@ describe("openDatabase", () => {
     expect(db.get("PRAGMA synchronous")).toEqual({ synchronous: 1 })
     expect(db.get("PRAGMA foreign_keys")).toEqual({ foreign_keys: 1 })
     expect(db.get("PRAGMA busy_timeout")).toEqual({ timeout: 5000 })
+    expect(db.get("PRAGMA secure_delete")).toEqual({ secure_delete: 1 })
+    expect(db.get("PRAGMA recursive_triggers")).toEqual({ recursive_triggers: 1 })
+  })
+
+  test("overwrites what it deletes, so that a deleted text is not left in the file", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    db.run("INSERT INTO note (body) VALUES (?)", "the okapi-word note ".repeat(40))
+
+    db.run("DELETE FROM note")
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    expect(fs.readFileSync(file).includes("okapi-word")).toBe(false)
+  })
+
+  test("fires a table's delete triggers for a row that REPLACE removes", () => {
+    const db = openWithNotes(path.join(tempDir(), "kuroko.db"))
+    db.exec(`
+      CREATE TABLE keyed (name TEXT PRIMARY KEY, body TEXT) STRICT;
+      CREATE TRIGGER keyed_gone AFTER DELETE ON keyed BEGIN INSERT INTO note (body) VALUES ('removed ' || OLD.body); END;
+    `)
+    db.run("INSERT INTO keyed (name, body) VALUES (?, ?)", "alpha", "first")
+
+    db.run("INSERT OR REPLACE INTO keyed (name, body) VALUES (?, ?)", "alpha", "second")
+
+    expect(bodies(db)).toEqual(["removed first"])
   })
 
   test("creates the file, its write-ahead log and its shared-memory file for the owner only", () => {

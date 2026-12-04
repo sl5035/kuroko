@@ -1,0 +1,120 @@
+import { describe, expect, test } from "vitest"
+import { enqueue } from "../../src/ingest/jobs"
+import { countJobs, leaseJob, nextRunAt, openJob, recordJobFailure, releaseJobs } from "../../src/store/index"
+import { at, HOUR, MINUTE, openBench, type Bench } from "../ingest/support"
+
+/** Asks for a job of the made-up kind "tidy" unless another kind is named, and returns its id. */
+function ask(bench: Bench, key: string, delayMs = 0, kind = "tidy"): string {
+  enqueue(bench, { kind, key, payload: key, delayMs })
+  const job = openJob(bench.db, kind, key)
+  if (job === undefined) throw new Error(`no ${kind} job was queued for ${key}`)
+  return job.id
+}
+
+function statuses(bench: Bench): unknown[] {
+  return bench.db.all("SELECT key, status, locked_until AS lockedUntil, updated_at AS updatedAt FROM job ORDER BY key")
+}
+
+describe("countJobs", () => {
+  test("counts the jobs that wait, that a runner holds and that have failed for good, and zero where there are none", () => {
+    const bench = openBench()
+    const before = countJobs(bench.db)
+    ask(bench, "attic")
+    ask(bench, "loft", HOUR)
+    leaseJob(bench.db, ask(bench, "cellar"), { until: at(5), at: at(0) })
+    recordJobFailure(bench.db, ask(bench, "shed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+    recordJobFailure(bench.db, ask(bench, "barn"), { attempts: 1, error: "TypeError", runAt: at(1), at: at(0) })
+
+    expect(before).toEqual({ pending: 0, running: 0, failed: 0 })
+    expect(countJobs(bench.db)).toEqual({ pending: 3, running: 1, failed: 1 })
+  })
+})
+
+describe("nextRunAt", () => {
+  test("gives the earliest time at which a pending job of the given kinds may run", () => {
+    const bench = openBench()
+    ask(bench, "loft", HOUR)
+    ask(bench, "attic", 2 * MINUTE)
+    ask(bench, "cellar", MINUTE, "polish")
+
+    expect(nextRunAt(bench.db, ["tidy"])).toBe(at(2))
+    expect(nextRunAt(bench.db, ["tidy", "polish"])).toBe(at(1))
+    expect(nextRunAt(bench.db, ["polish"])).toBe(at(1))
+  })
+
+  test("gives a job's time also once that time has come, so that no reading of the clock can lose sight of the job", () => {
+    const bench = openBench()
+    ask(bench, "attic", MINUTE)
+    ask(bench, "loft", HOUR)
+    bench.clock.advance(2 * MINUTE)
+
+    expect(nextRunAt(bench.db, ["tidy"])).toBe(at(1))
+  })
+
+  test("looks only at jobs that wait: one a runner holds or one that failed for good has no next run", () => {
+    const bench = openBench()
+    leaseJob(bench.db, ask(bench, "cellar", MINUTE), { until: at(5), at: at(0) })
+    recordJobFailure(bench.db, ask(bench, "shed", MINUTE), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+
+    expect(nextRunAt(bench.db, ["tidy"])).toBeUndefined()
+  })
+
+  test("for a job asked for again while its runner holds it, gives the end of the hold when that comes after the job's own time", () => {
+    const bench = openBench()
+    leaseJob(bench.db, ask(bench, "cellar"), { until: at(5), at: at(0) })
+    ask(bench, "cellar", MINUTE)
+    const held = nextRunAt(bench.db, ["tidy"])
+    leaseJob(bench.db, ask(bench, "loft"), { until: at(2), at: at(0) })
+    ask(bench, "loft", HOUR)
+
+    expect(held).toBe(at(5))
+    expect(nextRunAt(bench.db, ["tidy"])).toBe(at(5))
+    expect(statuses(bench).map((job) => job)).toMatchObject([
+      { key: "cellar", status: "pending", lockedUntil: at(5) },
+      { key: "loft", status: "pending", lockedUntil: at(2) }
+    ])
+  })
+
+  test("gives undefined when no job waits, and for no kinds at all", () => {
+    const bench = openBench()
+    const before = nextRunAt(bench.db, ["tidy"])
+    ask(bench, "loft", MINUTE)
+
+    expect(before).toBeUndefined()
+    expect(nextRunAt(bench.db, [])).toBeUndefined()
+    expect(nextRunAt(bench.db, ["polish"])).toBeUndefined()
+  })
+})
+
+describe("releaseJobs", () => {
+  test("makes every job a runner holds pending and free again, leaves the others as they were, and says how many it let go", () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    leaseJob(bench.db, ask(bench, "cellar"), { until: at(5), at: at(0) })
+    // Asked for again while it was held: pending already, yet still under its runner's lease.
+    leaseJob(bench.db, ask(bench, "loft"), { until: at(5), at: at(0) })
+    ask(bench, "loft")
+    recordJobFailure(bench.db, ask(bench, "shed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+
+    expect(releaseJobs(bench.db, at(9))).toBe(2)
+
+    expect(statuses(bench)).toEqual([
+      { key: "attic", status: "pending", lockedUntil: null, updatedAt: at(0) },
+      { key: "cellar", status: "pending", lockedUntil: null, updatedAt: at(9) },
+      { key: "loft", status: "pending", lockedUntil: null, updatedAt: at(9) },
+      { key: "shed", status: "failed", lockedUntil: null, updatedAt: at(0) }
+    ])
+    expect(releaseJobs(bench.db, at(10))).toBe(0)
+  })
+
+  test("keeps what a released job had counted and when it was due", () => {
+    const bench = openBench()
+    const id = ask(bench, "cellar", MINUTE)
+    recordJobFailure(bench.db, id, { attempts: 2, error: "TypeError", runAt: at(3), at: at(0) })
+    leaseJob(bench.db, id, { until: at(8), at: at(4) })
+
+    releaseJobs(bench.db, at(5))
+
+    expect(openJob(bench.db, "tidy", "cellar")).toMatchObject({ status: "pending", attempts: 2, runAt: at(3), lastError: "TypeError" })
+  })
+})

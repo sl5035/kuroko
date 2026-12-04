@@ -1,28 +1,34 @@
 import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { enqueue } from "../../src/ingest/jobs"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
-import { FakeClock, fakeLoopDelay } from "../../src/testing/index"
+import { leaseJob, openJob, recordJobFailure } from "../../src/store/index"
+import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
+import { at, HOUR, openBench } from "../ingest/support"
 import { connectPeer, errorOf, greetedPeer, serveRpc, successOf } from "./support"
 
 const NOT_GREETED = "hello must succeed on a connection before it calls any other method"
+const NO_JOBS = { pending: 0, running: 0, failed: 0 }
 
-/** The core's own handlers on a socket, over seams the test controls; the core is taken to have started 250 ms into the clock. */
+/** The core's own handlers on a socket, over a store and seams the test controls; the core is taken to have started 250 ms in. */
 async function serveHandlers(overrides: Partial<HandlerDependencies> = {}) {
-  const clock = new FakeClock()
-  clock.advance(250)
+  const bench = openBench()
+  bench.clock.advance(250)
   const loopDelay = fakeLoopDelay()
   const stops: string[] = []
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     schemaVersion: 3,
     vectorSearch: true,
-    clock,
+    ...bench,
     loopDelay,
-    startedAt: clock.monotonic(),
+    files: createTestPlatform().files,
+    startedAt: bench.clock.monotonic(),
+    wake: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
   }
-  return { ...(await serveRpc(createHandlers(dependencies))), clock, loopDelay, stops }
+  return { ...(await serveRpc(createHandlers(dependencies), undefined, { devMethods: true })), bench, clock: bench.clock, loopDelay, stops }
 }
 
 describe("hello", () => {
@@ -55,7 +61,8 @@ describe("health", () => {
   test("reports the core's version, its schema version and how long it has been up", async () => {
     const { socketPath, clock } = await serveHandlers()
     const peer = await greetedPeer(socketPath)
-    const health = { status: "ok", coreVersion: "9.8.7", schemaVersion: 3, vectorSearch: true, eventLoopDelayMs: { p50: 0, p99: 0 } }
+    const delay = { p50: 0, p99: 0 }
+    const health = { status: "ok", coreVersion: "9.8.7", schemaVersion: 3, vectorSearch: true, eventLoopDelayMs: delay, jobs: NO_JOBS }
 
     expect(await peer.request(1, "health", {})).toEqual(successOf(1, { ...health, uptimeMs: 0 }))
     clock.advance(1_499.6)
@@ -76,6 +83,18 @@ describe("health", () => {
     const peer = await greetedPeer(socketPath)
 
     expect(await peer.request(1, "health", {})).toMatchObject({ result: { status: "degraded", vectorSearch: false } })
+  })
+
+  test("reports how many jobs wait, how many a runner holds and how many have failed for good, as the queue stands", async () => {
+    const { socketPath, bench } = await serveHandlers()
+    const peer = await greetedPeer(socketPath)
+    for (const key of ["attic", "cellar", "shed", "loft"])
+      enqueue(bench, { kind: "tidy", key, payload: {}, delayMs: key === "loft" ? HOUR : 0 })
+    const idOf = (key: string): string => openJob(bench.db, "tidy", key)?.id ?? ""
+    leaseJob(bench.db, idOf("cellar"), { until: at(5), at: at(0) })
+    recordJobFailure(bench.db, idOf("shed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+
+    expect(await peer.request(1, "health", {})).toMatchObject({ result: { jobs: { pending: 2, running: 1, failed: 1 } } })
   })
 })
 

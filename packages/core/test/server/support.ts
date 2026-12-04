@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import {
   type ErrorCode,
   JSON_RPC_ERROR_NUMBERS,
@@ -7,10 +9,12 @@ import {
   PROTOCOL_VERSION
 } from "@kuroko/protocol"
 import { onTestFinished } from "vitest"
+import { z } from "zod"
+import { isoTimeSchema } from "../../src/connectors/contract"
 import { seededRandom } from "../../src/platform/random"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
-import { FakeClock, MemoryLogger, startTestCore, type TempHome, type TestCore, type TestPlatformOptions } from "../../src/testing/index"
+import { FakeClock, MemoryLogger, startTestCore, type TempHome, type TestCore, type TestCoreOptions } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 
 export type Frame = string | Uint8Array
@@ -37,14 +41,56 @@ export const HEALTH: MethodResult<"health"> = {
   uptimeMs: 0,
   schemaVersion: 1,
   vectorSearch: true,
-  eventLoopDelayMs: { p50: 0, p99: 0 }
+  eventLoopDelayMs: { p50: 0, p99: 0 },
+  jobs: { pending: 0, running: 0, failed: 0 }
+}
+
+/** What the stand-in for search.open answers with, whatever chunk is asked for. */
+export const OPENED: MethodResult<"search.open"> = {
+  text: "The rollout starts on Monday.",
+  title: "A made-up chunk",
+  url: null,
+  source: "slack",
+  ts: "2026-03-02T09:00:00.000Z",
+  visibility: "public",
+  spans: []
+}
+
+/** What the stand-in for dev.seed answers with, whatever folder is named. */
+export const SEEDED: MethodResult<"dev.seed"> = {
+  accountId: "fixture-stand-in",
+  streams: 0,
+  events: 0,
+  chunks: 0,
+  rejected: 0,
+  heldBack: 0
 }
 
 /** Handlers that answer at once with fixed values; a test replaces the ones it is about. */
 export const STAND_IN_HANDLERS: ServiceHandlers = {
   hello: () => ({ protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [] }),
   health: () => HEALTH,
-  shutdown: () => ({})
+  shutdown: () => ({}),
+  "search.query": () => ({ hits: [], vectorSearch: "off" }),
+  "search.open": () => OPENED,
+  "sources.list": () => ({ accounts: [] }),
+  "dev.seed": () => SEEDED
+}
+
+/** The small made-up workspace kept in the repository, found from this file's own place. */
+export const SMALL_WORKSPACE = path.resolve(import.meta.dirname, "../../../../fixtures/workspaces/small")
+
+const WORKSPACE_SCHEMA = z.object({ end: isoTimeSchema })
+
+/** A clock set just after the last moment of a workspace, as its workspace.json gives it: a seed then loads all of it. */
+export function clockAfter(workspace: string): FakeClock {
+  const { end } = WORKSPACE_SCHEMA.parse(JSON.parse(fs.readFileSync(path.join(workspace, "workspace.json"), "utf8")))
+  return new FakeClock(Date.parse(end) + 1)
+}
+
+/** Lets everything that is ready to run do so: one turn of the event loop, taken without a timer. */
+export async function eventLoopTurn(): Promise<void> {
+  await fs.promises.stat(import.meta.dirname)
 }
 
 export interface RpcFixture {
@@ -53,19 +99,24 @@ export interface RpcFixture {
   socketPath: string
 }
 
-/** A JSON-RPC server on a socket of the test's own, closed when the test finishes. */
-export async function serveRpc(handlers: Partial<ServiceHandlers> = {}, onAudio?: RpcServerOptions["onAudio"]): Promise<RpcFixture> {
+/** A JSON-RPC server on a socket of the test's own, closed when the test finishes; it serves the development methods only if told to. */
+export async function serveRpc(
+  handlers: Partial<ServiceHandlers> = {},
+  onAudio?: RpcServerOptions["onAudio"],
+  { devMethods }: Pick<RpcServerOptions, "devMethods"> = {}
+): Promise<RpcFixture> {
   const { paths } = ownTempHome()
   const logger = new MemoryLogger()
   const clock = new FakeClock()
-  const rpc = createRpcServer({ handlers: { ...STAND_IN_HANDLERS, ...handlers }, logger, clock, random: seededRandom(1), onAudio })
+  const random = seededRandom(1)
+  const rpc = createRpcServer({ handlers: { ...STAND_IN_HANDLERS, ...handlers }, devMethods, logger, clock, random, onAudio })
   const server = await listenUnixSocket(paths.socket, (connection) => rpc.accept(connection), clock)
   onTestFinished(() => server.close())
   return { rpc, logger, socketPath: paths.socket }
 }
 
 /** A whole core on a data folder of the test's own, stopped and removed when the test finishes. */
-export async function ownTestCore(options?: TestPlatformOptions, temp?: TempHome): Promise<TestCore> {
+export async function ownTestCore(options?: TestCoreOptions, temp?: TempHome): Promise<TestCore> {
   const testCore = await startTestCore(options, temp)
   onTestFinished(() => testCore.stop())
   return testCore

@@ -46,6 +46,8 @@ export type ServiceHandlers = Omit<Handlers, "events.subscribe" | "events.unsubs
 
 export interface RpcServerOptions {
   handlers: ServiceHandlers
+  /** Whether the methods the protocol marks as development ones are served; when omitted they are not. */
+  devMethods?: boolean
   logger: Logger
   /** With `random`, names each connection. */
   clock: Clock
@@ -82,7 +84,7 @@ const EVENT_SCHEMAS: { [E in EventName]: { params: z.ZodType<EventParams<E>> } }
 
 /** Speaks JSON-RPC with every connection it is handed; a client waits for `hello` to be answered before it calls anything else. */
 export function createRpcServer(options: RpcServerOptions): RpcServer {
-  const { logger, clock, random, onAudio } = options
+  const { devMethods = false, logger, clock, random, onAudio } = options
   const connections = new Map<string, Connection>()
 
   function topicsOf(connectionId: string): Set<EventName> {
@@ -130,8 +132,10 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
     if (method !== HANDSHAKE_METHOD && !connection.greeted) {
       throw new RpcError("invalid_request", `${HANDSHAKE_METHOD} must succeed on a connection before it calls any other method`)
     }
-    // The name is the client's text, so the message does not repeat it.
-    if (!isMethodName(method)) throw new RpcError("method_not_found", "the request names a method that is not in the method table")
+    // The name is the client's text, so the message does not repeat it. A development method that is off is no method at all.
+    if (!isMethodName(method) || (METHODS[method].dev && !devMethods)) {
+      throw new RpcError("method_not_found", "the request names a method that is not in the method table")
+    }
     try {
       const result = await invoke(connection, method, params, context)
       if (method === HANDSHAKE_METHOD) connection.greeted = true

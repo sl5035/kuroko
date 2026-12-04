@@ -37,7 +37,8 @@ const HEALTH = {
   uptimeMs: 5,
   schemaVersion: 1,
   vectorSearch: true,
-  eventLoopDelayMs: { p50: 1, p99: 2 }
+  eventLoopDelayMs: { p50: 1, p99: 2 },
+  jobs: { pending: 0, running: 0, failed: 0 }
 }
 /** The methods the protocol has and keeps from windows, which is most of them. */
 const KEPT_FROM_WINDOWS = METHOD_NAMES.filter((name) => !WINDOW_METHODS.includes(name))

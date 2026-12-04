@@ -1,0 +1,425 @@
+import { describe, expect, test } from "vitest"
+import { z } from "zod"
+import { type Connector, sourceEventSchema, type SourceEvent, type SyncWindow } from "../../src/connectors/contract"
+import { HostNotAllowedError } from "../../src/platform/http"
+import {
+  type ConnectorSubject,
+  connectorSuite,
+  type RecordedExchange,
+  type RecordedVersion,
+  type TestPlatform
+} from "../../src/testing/index"
+import { at, issue, message, removal } from "../ingest/support"
+
+const ALWAYS = [
+  "stores all the recorded source holds, and adds no event when it syncs again, whether from its cursors or from the start",
+  "loses nothing and repeats nothing when a sync stops after any batch and another follows",
+  "stops at the window's end: a sync inside the recording stores nothing that happened later, and the next brings the rest",
+  "yields events that fit the event schema, with the versions of each object in order",
+  "sends no request to a host it has not declared"
+]
+const [TWICE, STOPPED, WINDOW, SCHEMA, HOSTS] = ALWAYS
+const EDIT = "turns an edit into a second version of its object, and the version edited last is the one that is live"
+const DELETION = "turns a deletion into a tombstone"
+const ABSENCE = "turns an item that went out of sight into an absence"
+const PASSED = "passed"
+
+const FIRST = message("m1", { text: "The rollout starts on Monday." })
+const EDITED = message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(5) })
+const DOOMED = message("m2", { createdAt: at(1) })
+const HIDDEN = message("m3", { createdAt: at(2) })
+const TICKET = issue("issue-1", { createdAt: at(3) })
+
+/** A made-up source as its recording shows it: each stream's pages, oldest first. One message is edited, one deleted, one lost. */
+const PAGES: Record<string, SourceEvent[][]> = {
+  chat: [[FIRST, DOOMED], [HIDDEN, EDITED], [removal("tombstone", DOOMED, at(6))], [removal("absent", HIDDEN, at(7))]],
+  tracker: [[TICKET]]
+}
+
+function versionOf({ source, objectId, sourceVersion }: SourceEvent): RecordedVersion {
+  return { source, objectId, sourceVersion }
+}
+
+const CONTENTS = {
+  at: at(60),
+  // After the first four things happened, and before the edit, the deletion and the loss.
+  during: at(4),
+  holds: Object.values(PAGES).flat(2).map(versionOf),
+  edited: [versionOf(EDITED)],
+  deleted: [{ source: "slack", objectId: "m2" }],
+  missing: [{ source: "slack", objectId: "m3" }]
+}
+
+/** How a connector over pages misbehaves, if it does. */
+interface Quirks {
+  /** Changes an event on its way out; `read` counts the connectors built so far, as a process counts its starts. */
+  alter?(event: SourceEvent, read: number, window: SyncWindow): SourceEvent
+  /** The cursor that follows a page, given how many pages the stream has had read in all and in this run alone. */
+  cursorAfter?(pagesRead: number, pagesReadThisRun: number): number
+  /** Something to do, such as a request, before each page is yielded. */
+  beforePage?(platform: TestPlatform): Promise<void>
+  /** Reads on whatever the window says. */
+  ignoresWindow?: boolean
+}
+
+/**
+ * Builds connectors over pages held in memory, each with a cursor that counts the pages read: what a correct connector looks
+ * like to the suite, unless `quirks` make it misbehave. A page that reaches past the window is yielded as far as the window goes.
+ */
+function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): ConnectorSubject["build"] {
+  let built = 0
+  return (platform) => {
+    const read = ++built
+    return {
+      source: "made-up",
+      capabilities: { incremental: true, fidelity: "upsert", push: false },
+      streams: () => Promise.resolve(Object.keys(pages)),
+      async *sync(stream, cursor, window) {
+        const streamPages = pages[stream] ?? []
+        const from = typeof cursor === "number" ? cursor : 0
+        const cursorAt = (pagesRead: number): number => quirks.cursorAfter?.(pagesRead, pagesRead - from) ?? pagesRead
+        for (let page = from; page < streamPages.length; page++) {
+          await quirks.beforePage?.(platform)
+          const whole = streamPages[page] ?? []
+          const due = quirks.ignoresWindow === true ? whole : whole.filter((event) => event.occurredAt <= window.end)
+          const events = due.map((event) => quirks.alter?.(event, read, window) ?? event)
+          if (due.length < whole.length) {
+            if (events.length > 0) yield { events, cursor: cursorAt(page), failures: [] }
+            return
+          }
+          yield { events, cursor: cursorAt(page + 1), failures: [] }
+        }
+      }
+    }
+  }
+}
+
+function subject(
+  build: ConnectorSubject["build"],
+  recorded: Partial<ConnectorSubject["recorded"]> = {},
+  hosts: string[] = []
+): ConnectorSubject {
+  return { build, hosts, recorded: { ...CONTENTS, ...recorded } }
+}
+
+/** Runs every test the suite registers for a subject, and returns how each ended: "passed", or what it threw. */
+async function outcomes(of: ConnectorSubject): Promise<Record<string, string>> {
+  const registered: [name: string, run: () => Promise<void>][] = []
+  connectorSuite((name, run) => registered.push([name, run]), of)
+  const ended: Record<string, string> = {}
+  for (const [name, run] of registered) {
+    ended[name] = await run().then(
+      () => PASSED,
+      (err: unknown) => (err instanceof Error ? err.message : String(err))
+    )
+  }
+  return ended
+}
+
+function allPassed(...names: (string | undefined)[]): Record<string, string> {
+  return Object.fromEntries(names.map((name) => [name, PASSED]))
+}
+
+describe("connectorSuite", () => {
+  test("registers its five tests for every connector, and one more for each kind of change the recorded source declares", () => {
+    const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
+      const registered: string[] = []
+      const { at: after, during, holds } = CONTENTS
+      connectorSuite((name) => registered.push(name), {
+        build: paged(PAGES),
+        hosts: [],
+        recorded: { at: after, during, holds, ...recorded }
+      })
+      return registered
+    }
+
+    expect(names({})).toEqual(ALWAYS)
+    expect(names({ edited: [], deleted: [], missing: [] })).toEqual(ALWAYS)
+    expect(names({ deleted: CONTENTS.deleted })).toEqual([...ALWAYS, DELETION])
+    expect(names(CONTENTS)).toEqual([...ALWAYS, EDIT, DELETION, ABSENCE])
+  })
+
+  test("runs nothing when it registers: every test waits for the runner to call it", () => {
+    let built = 0
+    const build: ConnectorSubject["build"] = (platform) => {
+      built += 1
+      return paged(PAGES)(platform)
+    }
+
+    connectorSuite(() => {}, subject(build))
+
+    expect(built).toBe(0)
+  })
+
+  test("passes a connector that keeps the contract, whatever order its tests are run in", async () => {
+    const correct = subject(paged(PAGES))
+    const registered: [name: string, run: () => Promise<void>][] = []
+    connectorSuite((name, run) => registered.push([name, run]), correct)
+
+    expect(await outcomes(correct)).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+    for (const [, run] of registered.toReversed()) await expect(run()).resolves.toBeUndefined()
+  })
+
+  test("fails a connector that never yields the last page of a stream, though every run of it leaves the same log", async () => {
+    const truncating = paged({ ...PAGES, chat: PAGES.chat?.slice(0, 3) ?? [] })
+
+    const ended = await outcomes(subject(truncating, { missing: [] }))
+
+    const lost = `version ${at(7)} of slack object m3`
+    expect(ended[TWICE ?? ""]).toBe(
+      `after one sync of every stream, the log lacks 1 of the 7 events the recorded source holds, among them ${lost}`
+    )
+    expect(ended[STOPPED ?? ""]).toBe(
+      `after stream "chat" stopped at batch 1 of 3, the log lacks 1 of the 7 events the recorded source holds, among them ${lost}`
+    )
+    expect(ended[WINDOW ?? ""]).toMatch(/^after a sync at .* and one after all of it had happened, the log lacks 1 of the 7 events/)
+  })
+
+  test("fails a connector that tells of something the recorded source does not hold", async () => {
+    const inventing = paged({ ...PAGES, tracker: [[TICKET, issue("issue-2", { createdAt: at(3) })]] })
+
+    const madeUp = `version ${at(3)} of linear object issue-2`
+    expect((await outcomes(subject(inventing)))[TWICE ?? ""]).toBe(
+      `after one sync of every stream, the log holds 1 events the recorded source does not, among them ${madeUp}`
+    )
+  })
+
+  test("fails a connector whose versions change name from one read to the next, since reading again then adds events", async () => {
+    // The third connector built is the one that reads everything again: the two before it sync, from no cursor and from the stored ones.
+    const renaming = paged(PAGES, {
+      alter: (event, read) => (read < 3 ? event : { ...event, sourceVersion: `${event.sourceVersion}#${read}` })
+    })
+
+    const ended = await outcomes(subject(renaming))
+
+    expect(ended[TWICE ?? ""]).toBe("reading every stream again from the start added 7 events: a version's name must not change")
+    expect(ended[SCHEMA ?? ""]).toBe(PASSED)
+  })
+
+  test("fails such a connector at its second sync already when its cursor makes it read a page again", async () => {
+    const renaming = paged(PAGES, {
+      alter: (event, read) => (read < 2 ? event : { ...event, sourceVersion: `${event.sourceVersion}#${read}` }),
+      cursorAfter: (pagesRead) => pagesRead - 1
+    })
+
+    // The last page of each of the two streams is read again, and its one event comes back under a new name.
+    expect((await outcomes(subject(renaming)))[TWICE ?? ""]).toBe("a second sync from the stored cursors added 2 events")
+  })
+
+  test("fails a connector that names a removal after the window it was read in: a minute later the removal is another event", async () => {
+    const stamped = (event: SourceEvent, moment: string): SourceEvent =>
+      event.op === "upsert" ? event : { ...event, occurredAt: moment, sourceVersion: moment }
+    const stamping = paged(PAGES, { alter: (event, _read, window) => stamped(event, window.end) })
+    // Written down from a run at the recording's own moment, as someone would who took the connector's word for it.
+    const holds = Object.values(PAGES)
+      .flat(2)
+      .map((event) => versionOf(stamped(event, CONTENTS.at)))
+
+    const ended = await outcomes(subject(stamping, { holds }))
+
+    expect(ended[TWICE ?? ""]).toBe("reading every stream again from the start added 2 events: a version's name must not change")
+  })
+
+  test("fails a connector whose cursor runs ahead of the events it comes with, since a sync that stops there loses the rest", async () => {
+    const hasty = paged(PAGES, { cursorAfter: (pagesRead) => (pagesRead === 2 ? 3 : pagesRead) })
+
+    const ended = await outcomes(subject(hasty))
+
+    const lost = `version ${at(6)} of slack object m2`
+    expect(ended[STOPPED ?? ""]).toBe(
+      `after stream "chat" stopped at batch 2 of 4, the log lacks 1 of the 7 events the recorded source holds, among them ${lost}`
+    )
+    expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test("fails a connector whose cursor counts from where each sync began, since it then stands elsewhere after a stop", async () => {
+    const forgetful = paged(PAGES, { cursorAfter: (_pagesRead, pagesReadThisRun) => pagesReadThisRun })
+
+    const ended = await outcomes(subject(forgetful))
+
+    // Every event arrives all the same: after a stop the connector starts too early, and the log forgives what it already holds.
+    expect(ended[STOPPED ?? ""]).toBe(
+      'the cursors after stream "chat" stopped at batch 1 of 4 (2 rows) is not those of one whole sync (2 rows)'
+    )
+  })
+
+  test("passes a connector whose cursor lags, so that it reads a page again after a stop: the log holds each event once all the same", async () => {
+    const overlapping = paged(PAGES, { cursorAfter: (pagesRead) => Math.max(0, pagesRead - 1) })
+
+    expect(await outcomes(subject(overlapping))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("fails a connector that reads on past the end of its window", async () => {
+    const heedless = paged(PAGES, { ignoresWindow: true })
+
+    const ended = await outcomes(subject(heedless))
+
+    expect(ended[WINDOW ?? ""]).toBe(`a sync whose window ended at ${at(4)} stored 3 events that happened after it`)
+    expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test.each([
+    ["before all of it", at(-1), 0],
+    ["after all of it", at(30), 7]
+  ])(
+    "fails a recorded source whose moment inside the recording lies %s, since the window then cuts nothing off",
+    async (_where, during, stored) => {
+      expect((await outcomes(subject(paged(PAGES), { during })))[WINDOW ?? ""]).toBe(
+        `a sync at ${during} stored ${stored} of the 7 events the recorded source holds: ` +
+          "that moment has to lie inside the recording, after some of them and before others"
+      )
+    }
+  )
+
+  test("fails a connector that yields what is not an event, and says where the event breaks the schema without quoting it", async () => {
+    const sloppy = paged(PAGES, {
+      alter: (event) => (event.objectId === "m3" ? { ...event, occurredAt: "yesterday, about okapi-word" } : event)
+    })
+
+    const ended = await outcomes(subject(sloppy, { missing: [] }))
+
+    expect(ended[SCHEMA ?? ""]).toBe("event 3 of 7 does not fit the event schema: occurredAt: invalid_format")
+    expect(JSON.stringify(ended)).not.toContain("okapi-word")
+  })
+
+  test("fails a connector whose later version does not sort after its earlier one", async () => {
+    const backwards = paged(PAGES, {
+      alter: (event) => (event === EDITED ? { ...event, sourceVersion: "2026-01-01T00:00:00.000Z" } : event)
+    })
+
+    const ended = await outcomes(subject(backwards))
+
+    expect(ended[SCHEMA ?? ""]).toBe(
+      `slack object m1: version 2026-01-01T00:00:00.000Z of ${at(5)} does not sort after version ${at(0)} of ${at(0)}`
+    )
+  })
+
+  test("fails a connector that asks a host it has not declared, even when it carries on after the refusal", async () => {
+    const strayRequest = async (platform: TestPlatform): Promise<void> => {
+      await platform.http.fetch("https://elsewhere.example.invalid/v1/pages").catch((err: unknown) => {
+        if (!(err instanceof HostNotAllowedError)) throw err
+      })
+    }
+
+    const ended = await outcomes(subject(paged(PAGES, { beforePage: strayRequest }), {}, ["api.example.test"]))
+
+    expect(ended[HOSTS ?? ""]).toBe("5 requests went to hosts that are not declared: elsewhere.example.invalid")
+    expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test("fails a connector that tells of an edit under the old version's name, since the log then holds one version", async () => {
+    const sameName = paged(PAGES, { alter: (event) => (event === EDITED ? { ...event, sourceVersion: FIRST.sourceVersion } : event) })
+
+    const ended = await outcomes(subject(sameName))
+
+    expect(ended[EDIT]).toBe("slack object m1 was edited, but the log holds 1 versions of it")
+    expect(ended[SCHEMA ?? ""]).toBe(`slack object m1: version ${at(0)} of ${at(5)} does not sort after version ${at(0)} of ${at(0)}`)
+  })
+
+  test.each([
+    ["names the edit so that it sorts before what it replaced, both dated the same moment", "v9", "v10", FIRST.occurredAt],
+    ["gives the edit a name that tells nothing of order, both dated the same moment", "etag-c41f", "etag-0b7e", FIRST.occurredAt],
+    ["dates the edit before what it replaced", "v09", "v10", at(-5)]
+  ])("fails a connector that %s: the edit is in the log and is not what is live", async (_how, original, edit, editedAt) => {
+    const versions = new Map([
+      [FIRST, { ...FIRST, sourceVersion: original }],
+      [EDITED, { ...EDITED, sourceVersion: edit, occurredAt: editedAt }]
+    ])
+    const misordering = paged(PAGES, { alter: (event) => versions.get(event) ?? event })
+    const holds = Object.values(PAGES)
+      .flat(2)
+      .map((event) => versionOf(versions.get(event) ?? event))
+    const edited = [{ source: "slack", objectId: "m1", sourceVersion: edit }]
+
+    const ended = await outcomes(subject(misordering, { holds, edited }))
+
+    expect(ended[EDIT]).toBe(
+      `the live version of slack object m1 is ${original}, not ${edit}: ` +
+        "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
+    )
+    expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test("fails a connector that reports a deletion or a loss as something else, and one that never reports it", async () => {
+    const swapped = paged(PAGES, {
+      alter: (event) => (event.op === "upsert" ? event : { ...event, op: event.op === "absent" ? "tombstone" : "absent" })
+    })
+    const silent = paged({ chat: PAGES.chat?.slice(0, 2) ?? [] })
+
+    expect(await outcomes(subject(swapped))).toMatchObject({
+      [DELETION]: "the newest version of slack object m2 is absent, not tombstone",
+      [ABSENCE]: "the newest version of slack object m3 is tombstone, not absent"
+    })
+    expect(await outcomes(subject(silent))).toMatchObject({
+      [DELETION]: "the newest version of slack object m2 is upsert, not tombstone",
+      [ABSENCE]: "the newest version of slack object m3 is upsert, not absent"
+    })
+    expect((await outcomes(subject(silent, { deleted: [{ source: "slack", objectId: "m9" }] })))[DELETION]).toBe(
+      "the newest version of slack object m9 is nothing, not tombstone"
+    )
+  })
+
+  test("fails a recorded source too small to judge by: one said to hold no event, and one whose streams all fit in a batch", async () => {
+    expect((await outcomes(subject(paged({ chat: [] }), { holds: [], edited: [], deleted: [], missing: [] })))[TWICE ?? ""]).toBe(
+      "the recorded source holds no event, so there is nothing to judge the connector by"
+    )
+    expect(
+      (await outcomes(subject(paged({ chat: [[FIRST, DOOMED]], tracker: [[TICKET]] }), { edited: [], deleted: [], missing: [] })))[
+        STOPPED ?? ""
+      ]
+    ).toBe("no stream of the recorded source spans two batches, so stopping between batches cannot be tried")
+  })
+})
+
+describe("connectorSuite, for a connector that reads over HTTP", () => {
+  const HOST = "api.example.test"
+  const EVENTS_SCHEMA = z.array(sourceEventSchema)
+  const pageUrl = (stream: string, page: number): string => `https://${HOST}/v1/${stream}/pages/${page}`
+  const exchanges: RecordedExchange[] = Object.entries(PAGES).flatMap(([stream, pages]) =>
+    pages.map((events, page) => ({
+      request: { method: "GET", url: pageUrl(stream, page) },
+      response: { status: 200, body: JSON.stringify(events) }
+    }))
+  )
+
+  /** A connector that asks its source for each page through the platform's HTTP seam; `pagesLeftOut` are never asked for. */
+  function overHttp(host: string, pagesLeftOut = 0): ConnectorSubject["build"] {
+    return (platform): Connector => ({
+      source: "made-up",
+      capabilities: { incremental: true, fidelity: "upsert", push: false },
+      streams: () => Promise.resolve(Object.keys(PAGES)),
+      async *sync(stream, cursor, window) {
+        for (let page = typeof cursor === "number" ? cursor : 0; page < (PAGES[stream]?.length ?? 0) - pagesLeftOut; page++) {
+          const response = await platform.http.fetch(pageUrl(stream, page).replace(HOST, host))
+          const whole = EVENTS_SCHEMA.parse(await response.json())
+          const events = whole.filter((event) => event.occurredAt <= window.end)
+          if (events.length < whole.length) {
+            if (events.length > 0) yield { events, cursor: page, failures: [] }
+            return
+          }
+          yield { events, cursor: page + 1, failures: [] }
+        }
+      }
+    })
+  }
+
+  test("plays the recorded responses back to every sync, each on a platform that allows the declared hosts and no other", async () => {
+    expect(await outcomes(subject(overHttp(HOST), { exchanges }, [HOST]))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("fails a connector that never asks for the last recorded page of a stream", async () => {
+    const ended = await outcomes(subject(overHttp(HOST, 1), { exchanges }, [HOST]))
+
+    expect(ended[TWICE ?? ""]).toMatch(
+      /^after one sync of every stream, the log lacks 2 of the 7 events the recorded source holds, among them /
+    )
+  })
+
+  test("fails every test of a connector whose host was not declared: the platform refuses its requests", async () => {
+    const ended = await outcomes(subject(overHttp(HOST), { exchanges }, ["other.example.test"]))
+
+    expect(
+      Object.values(ended).every((outcome) => outcome.startsWith(`request to ${HOST} refused: the host is not on the allow-list`))
+    ).toBe(true)
+  })
+})

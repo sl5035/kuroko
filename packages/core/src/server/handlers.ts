@@ -1,13 +1,15 @@
 import { PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
-import type { Clock } from "../platform/clock"
 import type { LoopDelay } from "../platform/loopDelay"
+import { countJobs } from "../store/jobs"
+import { type DevDependencies, devHandlers } from "./dev"
 import type { ServiceHandlers } from "./rpc"
+import { searchHandlers } from "./search"
+import { sourcesHandlers } from "./sources"
 
-export interface HandlerDependencies {
+export interface HandlerDependencies extends DevDependencies {
   coreVersion: string
   schemaVersion: number
   vectorSearch: boolean
-  clock: Clock
   loopDelay: LoopDelay
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
@@ -17,9 +19,9 @@ export interface HandlerDependencies {
 
 const CAPABILITIES: readonly string[] = []
 
-/** The methods that report on the core itself and stop it. */
+/** A handler for every method a caller supplies: those that report on the core itself and stop it, and each family's own. */
 export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
-  const { coreVersion, schemaVersion, vectorSearch, clock, loopDelay, startedAt, stop } = dependencies
+  const { coreVersion, schemaVersion, vectorSearch, db, clock, loopDelay, startedAt, stop } = dependencies
   return {
     hello({ protocolVersion }) {
       if (protocolVersion !== PROTOCOL_VERSION) {
@@ -37,12 +39,16 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
         uptimeMs: Math.round(clock.monotonic() - startedAt),
         schemaVersion,
         vectorSearch,
-        eventLoopDelayMs: { p50: loopDelay.p50(), p99: loopDelay.p99() }
+        eventLoopDelayMs: { p50: loopDelay.p50(), p99: loopDelay.p99() },
+        jobs: countJobs(db)
       }
     },
     shutdown(_params, { afterResponse }) {
       afterResponse(stop)
       return {}
-    }
+    },
+    ...searchHandlers(dependencies),
+    ...sourcesHandlers(dependencies),
+    ...devHandlers(dependencies)
   }
 }

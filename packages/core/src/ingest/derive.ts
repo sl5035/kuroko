@@ -1,0 +1,160 @@
+import { z } from "zod"
+import { PAYLOAD_SCHEMAS } from "../connectors/contract"
+import type { Clock } from "../platform/clock"
+import { KurokoError } from "../platform/errors"
+import type { Random } from "../platform/random"
+import { deleteChunksFrom, unitChunkHashes, writeChunk, writeChunkSpans, type UnitRef } from "../store/chunks"
+import type { Db } from "../store/database"
+import {
+  liveMessagesCreated,
+  liveName,
+  liveObject,
+  liveThread,
+  liveTranscriptLines,
+  type LiveMember,
+  type ObjectName
+} from "../store/events"
+import { CHUNKER_VERSION, chunkUnit } from "./chunker"
+import { sha256 } from "./encoding"
+import { enqueue, type JobHandlers } from "./jobs"
+import { buildUnit, isMessageUnitKey, parseUnitKey, unitKeyOf, type Member, type Unit, type UnitSelector } from "./units"
+
+/** The kind of the jobs that derive a unit. */
+export const DERIVE_JOB = "derive"
+
+export interface DeriveResult {
+  /** Chunks stored because they are new or say something else than before. */
+  written: number
+  /** Chunks removed because the unit is shorter than it was, or gone. */
+  deleted: number
+  /** Chunks whose text and metadata are what they were: at most the note of the versions they were cut from was renewed. */
+  unchanged: number
+}
+
+// A unit of messages is derived once it has been quiet for this long, so a burst of replies becomes one derivation.
+const QUIET_MS = 10_000
+// A unit that never goes quiet is derived once it has waited this long, so that what was said in it can still be found.
+const LONGEST_WAIT_MS = 60_000
+
+const UNIT_REF_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string(), unitKey: z.string() })
+
+/**
+ * Queues a unit for derivation: at once, or for a thread or a stretch of a channel after its quiet period. A unit that
+ * lost a member to a removal never waits: what was deleted must not stay searchable for the length of a burst.
+ */
+export function enqueueDerivation(
+  seams: { db: Db; clock: Clock; random: Random },
+  { accountId, source, unitKey }: UnitRef,
+  { removal }: { removal: boolean }
+): void {
+  const whenQuiet = !removal && isMessageUnitKey(unitKey)
+  enqueue(seams, {
+    kind: DERIVE_JOB,
+    key: JSON.stringify([accountId, source, unitKey]),
+    payload: { accountId, source, unitKey },
+    ...(whenQuiet ? { delayMs: QUIET_MS, maxWaitMs: LONGEST_WAIT_MS } : {})
+  })
+}
+
+/** What a job runner needs to derive the units that were queued. */
+export function derivationHandlers(seams: { db: Db; clock: Clock }): JobHandlers {
+  return {
+    [DERIVE_JOB]: (payload) => {
+      deriveUnit(seams, UNIT_REF_SCHEMA.parse(payload))
+    }
+  }
+}
+
+/**
+ * Makes a unit's chunks say what its live members say now, and name the versions they say it in: a chunk is written only
+ * when its text or its metadata changed, and a unit with no live member loses its chunks. Running it again changes nothing.
+ */
+export function deriveUnit({ db }: { db: Db; clock: Clock }, ref: UnitRef): DeriveResult {
+  return db.transaction(() => {
+    const members = liveMembers(db, ref)
+    const parent = commentedOn(db, ref, members)
+    const unit = buildUnit({ key: ref.unitKey, source: ref.source, members, parent })
+    if (unit === undefined) return { written: 0, deleted: deleteChunksFrom(db, ref, 0), unchanged: 0 }
+    const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
+    return storeChunks(db, ref, unit, sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()])))
+  })
+}
+
+function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string): DeriveResult {
+  const stored = new Map(unitChunkHashes(db, ref).map((hashes) => [hashes.ordinal, hashes]))
+  const chunks = chunkUnit(unit)
+  const { kind: unitKind, url, visibility } = unit
+  let written = 0
+  for (const chunk of chunks) {
+    const textHash = sha256(chunk.text)
+    const metaHash = sha256(JSON.stringify([chunk.title, url, chunk.ts, visibility]))
+    const before = stored.get(chunk.ordinal)
+    if (before?.textHash === textHash && before.metaHash === metaHash) {
+      // The same words from a newer version: the chunk stays, and only says anew which versions it was cut from.
+      if (before.spansJson !== JSON.stringify(chunk.spans)) writeChunkSpans(db, ref, chunk.ordinal, { spans: chunk.spans, derivationId })
+      continue
+    }
+    const id = sha256(JSON.stringify([ref.accountId, ref.source, ref.unitKey, chunk.ordinal]))
+    writeChunk(db, { ...ref, ...chunk, id, unitKind, url, visibility, textHash, metaHash, derivationId })
+    written += 1
+  }
+  return { written, deleted: deleteChunksFrom(db, ref, chunks.length), unchanged: chunks.length - written }
+}
+
+/** The live objects whose unit is this one: the store finds the candidates, and the unit rules decide. */
+function liveMembers(db: Db, ref: UnitRef): Member[] {
+  return candidates(db, ref, parseUnitKey(ref.unitKey))
+    .filter((row) => unitKeyOf(row) === ref.unitKey)
+    .map(toMember)
+}
+
+function candidates(db: Db, { accountId, source }: UnitRef, selector: UnitSelector): LiveMember[] {
+  switch (selector.type) {
+    case "thread":
+      return liveThread(db, { accountId, source, objectId: selector.rootId })
+    case "window":
+      return liveMessagesCreated(db, { accountId, source, containerId: selector.containerId, from: selector.from, before: selector.before })
+    case "meeting":
+      return liveTranscriptLines(db, {
+        accountId,
+        source,
+        meetingId: selector.meetingId,
+        fromSeq: selector.fromSeq,
+        beforeSeq: selector.beforeSeq
+      })
+    case "object":
+    case "doc": {
+      const row = liveObject(db, { accountId, source, objectId: selector.objectId })
+      return row === undefined ? [] : [row]
+    }
+  }
+}
+
+/** What a comment was made on, for its unit's title. */
+function commentedOn(db: Db, { accountId, source }: UnitRef, members: Member[]): ObjectName | undefined {
+  const [only] = members
+  return only?.kind === "comment" ? liveName(db, { accountId, source, objectId: only.payload.parentId }) : undefined
+}
+
+/** Reads a stored version back as its kind's content; the log holds what the schema allowed when the event was appended. */
+function toMember(row: LiveMember): Member {
+  const { objectId, eventId, eventSeq, occurredAt, visibility } = row
+  const version = { objectId, eventId, eventSeq, occurredAt, visibility }
+  const payload: unknown = JSON.parse(row.payloadJson)
+  switch (row.kind) {
+    case "message":
+      return { ...version, kind: row.kind, payload: PAYLOAD_SCHEMAS.message.parse(payload) }
+    case "issue":
+      return { ...version, kind: row.kind, payload: PAYLOAD_SCHEMAS.issue.parse(payload) }
+    case "pull_request":
+      return { ...version, kind: row.kind, payload: PAYLOAD_SCHEMAS.pull_request.parse(payload) }
+    case "comment":
+      return { ...version, kind: row.kind, payload: PAYLOAD_SCHEMAS.comment.parse(payload) }
+    case "document":
+      return { ...version, kind: row.kind, payload: PAYLOAD_SCHEMAS.document.parse(payload) }
+    case "transcript_segment":
+      return { ...version, kind: row.kind, payload: PAYLOAD_SCHEMAS.transcript_segment.parse(payload) }
+    default:
+      throw new KurokoError(`a live object has the kind ${row.kind}, which this build cannot read`)
+  }
+}

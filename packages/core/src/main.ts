@@ -1,11 +1,17 @@
 import path from "node:path"
+import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
-import { type HomeLock, lockHome } from "./platform/homeLock"
+import { connectCore } from "./client/index"
+import { derivationHandlers } from "./ingest/derive"
+import { systemClock } from "./platform/clock"
+import { errorCode } from "./platform/errors"
+import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { createHandlers } from "./server/handlers"
 import { createRpcServer } from "./server/rpc"
+import { createScheduler } from "./server/scheduler"
 import { openStore, schemaVersion, type Db } from "./store/index"
 
 export interface StartCoreOptions {
@@ -17,6 +23,8 @@ export interface StartCoreOptions {
   vecExtensionPath?: string | null
   /** What `hello` and `health` report; the package's own version when omitted. */
   coreVersion?: string
+  /** Whether the core serves the methods the protocol marks as development ones; when omitted it does not. */
+  devMethods?: boolean
 }
 
 /** A running core. */
@@ -37,9 +45,75 @@ interface Parts {
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
   coreVersion: string
+  devMethods: boolean
+}
+
+export interface UseCoreOptions extends StartCoreOptions {
+  /** The name the connection to the core says hello under. */
+  client: string
 }
 
 const SCOPE = "core"
+// How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
+const HANDOVER_TRIES = 50
+const HANDOVER_WAIT_MS = 100
+
+/**
+ * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
+ * A core that is just starting or stopping there is waited for: `use` runs again, from its start, once the folder is settled.
+ */
+export async function withCore<T>(options: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+  const clock = options.platform?.clock ?? systemClock()
+  for (let tries = 1; ; tries++) {
+    try {
+      return await useOrStart(options, use)
+    } catch (err) {
+      if (tries === HANDOVER_TRIES || !isHandover(err)) throw err
+      await clock.sleep(HANDOVER_WAIT_MS)
+    }
+  }
+}
+
+async function useOrStart<T>({ client, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+  const served = await connectIfServed(homePaths(path.resolve(start.home)).socket, client)
+  if (served !== undefined) return closingAfter(served, use)
+  const core = await startCore(start)
+  try {
+    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use)
+  } finally {
+    await core.stop()
+  }
+}
+
+async function connectIfServed(socketPath: string, client: string): Promise<Client | undefined> {
+  try {
+    return await connectCore({ socketPath, client })
+  } catch (err) {
+    const code = errorCode(err)
+    // No socket file, or one that nothing serves: no core is serving this data folder.
+    if (code === "ENOENT" || code === "ECONNREFUSED") return undefined
+    throw err
+  }
+}
+
+async function closingAfter<T>(client: Client, use: (client: Client) => Promise<T>): Promise<T> {
+  try {
+    return await use(client)
+  } finally {
+    client.close()
+  }
+}
+
+/**
+ * Whether a failure is what a core in the middle of starting or stopping looks like from outside: it owns the folder
+ * and serves no socket yet, or it cut a connection off before the call on it was answered.
+ */
+function isHandover(err: unknown): boolean {
+  const code = errorCode(err)
+  // What the system reports for a connection that the other side cut off while it was being made.
+  const cutOff = code === "ECONNRESET" || code === "EPIPE"
+  return cutOff || err instanceof HomeInUseError || (err instanceof RpcError && err.code === "unavailable")
+}
 
 /**
  * Starts a core on a data folder: takes the folder's lock, opens and migrates the database, then serves the folder's socket.
@@ -67,7 +141,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   let db: Db | undefined
   try {
     db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
-    return await serve({ paths, lock, platform, db, startedAt, coreVersion: options.coreVersion ?? packageJson.version })
+    const { coreVersion = packageJson.version, devMethods = false } = options
+    return await serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods })
   } catch (err) {
     db?.close()
     // The start failure is the error to report; a log that cannot be written out on the way adds nothing to it.
@@ -77,8 +152,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion }: Parts): Promise<Core> {
-  const { clock, logger } = platform
+async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods }: Parts): Promise<Core> {
+  const { clock, logger, random } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
   const stopped = new Promise<void>((resolve) => {
@@ -94,15 +169,21 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion }: Part
   }
 
   const state = { coreVersion, schemaVersion: schemaVersion(db), vectorSearch: db.vectorSearch }
+  const scheduler = createScheduler({ db, clock, logger, handlers: derivationHandlers({ db, clock }) })
   const handlers = createHandlers({
     ...state,
+    db,
     clock,
+    random,
+    logger,
     loopDelay: platform.loopDelay,
+    files: (root) => platform.files(root),
     startedAt,
+    wake: () => scheduler.wake(),
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
     stop: () => void stop().catch(() => {})
   })
-  const rpc = createRpcServer({ handlers, logger, clock, random: platform.random })
+  const rpc = createRpcServer({ handlers, devMethods, logger, clock, random })
   const server = await listenUnixSocket(paths.socket, (connection) => rpc.accept(connection), clock)
 
   async function closeSocket(): Promise<void> {
@@ -115,6 +196,8 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion }: Part
     rpc.publish("core.status", { status: "stopping" })
     await closeSocket()
     try {
+      // The store stays open until the background work has let go of it.
+      await scheduler.stop()
       db.close()
       logger.info(SCOPE, "stopped", { uptimeMs: uptimeMs() })
     } finally {
@@ -133,5 +216,7 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion }: Part
     await closeSocket()
     throw err
   }
+  // Begun last, so that a start that fails has no background work to stop before its store is closed.
+  scheduler.start()
   return { paths, socketPath: paths.socket, stop, stopped }
 }

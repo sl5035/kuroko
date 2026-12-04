@@ -1,4 +1,5 @@
 import { homeFlag, parseFlags, UsageError } from "./cli/flags"
+import { printable } from "./cli/print"
 import { type Core, startCore } from "./main"
 import type { Platform } from "./platform/index"
 import { errorFields } from "./platform/logger"
@@ -8,6 +9,8 @@ export interface EntryArgs {
   home: string
   /** The sqlite-vec library to load; the installed package's own when omitted. */
   vecExtensionPath?: string
+  /** Whether the core serves the development methods; when omitted it does not. */
+  devMethods?: boolean
 }
 
 /** What a core's process needs from the process it runs in; Node's `process` is one. */
@@ -17,7 +20,7 @@ export interface EntryHost {
   once(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown
 }
 
-const USAGE = "usage: --home <dir> [--vec-extension <path>]"
+const USAGE = "usage: --home <dir> [--vec-extension <path>] [--dev]"
 const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const
 const EXIT_OK = 0
 const EXIT_FAILED = 1
@@ -25,18 +28,22 @@ const EXIT_USAGE = 2
 
 /** Reads the entry's arguments, or throws UsageError. */
 export function parseEntryArgs(args: string[]): EntryArgs {
-  const flags = parseFlags(args, { home: { type: "string" }, "vec-extension": { type: "string" } })
+  const flags = parseFlags(args, { home: { type: "string" }, "vec-extension": { type: "string" }, dev: { type: "boolean" } })
   if (flags.home === undefined) throw new UsageError("--home is required")
   const vecExtensionPath = flags["vec-extension"]
   if (vecExtensionPath === "") throw new UsageError("--vec-extension needs a path")
-  return vecExtensionPath === undefined ? { home: homeFlag(flags.home) } : { home: homeFlag(flags.home), vecExtensionPath }
+  const parsed: EntryArgs = { home: homeFlag(flags.home), devMethods: flags.dev ?? false }
+  return vecExtensionPath === undefined ? parsed : { ...parsed, vecExtensionPath }
 }
 
-/** What may be said of a failure on stderr: the message of an error Kuroko raised, otherwise only the error's name and code. */
+/**
+ * What may be said of a failure on stderr: the message of an error Kuroko raised, otherwise only the error's name and code.
+ * A message can name a folder or come from another process, so it is made fit to print.
+ */
 export function describeFailure(err: unknown): string {
   const { error, message, code } = errorFields(err)
-  if (message !== undefined) return `${error}: ${message}`
-  return code === undefined ? `${error}` : `${error} (${code})`
+  if (message !== undefined) return printable(`${error}: ${message}`)
+  return printable(code === undefined ? `${error}` : `${error} (${code})`)
 }
 
 /**

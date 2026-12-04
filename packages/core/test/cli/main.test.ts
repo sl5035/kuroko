@@ -1,22 +1,40 @@
 import fs from "node:fs"
 import path from "node:path"
-import { buildErrorResponse, buildSuccessResponse, METHODS, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
+import {
+  buildErrorResponse,
+  buildSuccessResponse,
+  type JsonRpcRequest,
+  type MethodResult,
+  METHODS,
+  PROTOCOL_VERSION,
+  RpcError
+} from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
+import { z } from "zod"
 import packageJson from "../../package.json"
 import { UsageError } from "../../src/cli/flags"
 import { parseCommand, run } from "../../src/cli/main"
 import { connectCore } from "../../src/client/index"
 import { MIGRATIONS } from "../../src/store/index"
-import { createTestPlatform, fakeLoopDelay, type TestPlatform } from "../../src/testing/index"
+import { lockHome } from "../../src/platform/homeLock"
+import { createTestPlatform, FakeClock, fakeLoopDelay, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
-import { leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
-import { ownTestCore } from "../server/support"
+import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
+import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 import { type FakeProcess, fakeProcess } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
 
-  status [--home <dir>] [--json]   print the health of the core
-  serve [--home <dir>]             run the core in the foreground until interrupted
+  status [--home <dir>] [--json]
+      print the health of the core, its background work and its sources
+  serve [--home <dir>] [--dev]
+      run the core in the foreground until interrupted; --dev also serves the development methods
+  seed <folder> [--home <dir>]
+      load a folder of made-up events, such as fixtures/workspaces/small, as a source
+  search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
+      search what the sources hold; --source may be given more than once
+  sources [--home <dir>] [--json]
+      list the connected sources
 
 --home defaults to KUROKO_HOME, or else to the development data folder.
 `
@@ -27,8 +45,44 @@ const HEALTHY = {
   uptimeMs: 0,
   schemaVersion: MIGRATIONS.length,
   vectorSearch: true,
-  eventLoopDelayMs: { p50: 0, p99: 0 }
+  eventLoopDelayMs: { p50: 0, p99: 0 },
+  jobs: { pending: 0, running: 0, failed: 0 }
 }
+// What `status --json` prints: the result of each of the two methods the command calls.
+const STATUS_SCHEMA = z.strictObject({ health: METHODS.health.result, sources: METHODS["sources.list"].result.shape.accounts })
+const DEV_METHODS_OFF =
+  "kuroko: KurokoError: the core running on this data folder does not serve the development methods: " +
+  "stop it, or run it with `kuroko serve --dev`\n"
+const KEYWORD_ONLY = "keyword search only: vector search is off\n"
+const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
+const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
+  (stream) => `  ${stream}: last read at 2026-11-07T00:00:00.000Z`
+)
+// A hit and an account as a stand-in for a core answers with them, unless a test says otherwise.
+const HIT = {
+  chunkId: "c0ffee",
+  source: "gdrive",
+  unitKind: "document",
+  title: "Quarterly plan",
+  snippet: "The plan is ready.",
+  url: null,
+  ts: "2026-11-01T09:00:00.000Z",
+  visibility: "private",
+  score: 1.5,
+  legs: ["keyword"]
+}
+const ACCOUNT = {
+  accountId: "fixture-plans",
+  source: "fixture",
+  label: "plans",
+  status: "connected",
+  streams: [],
+  events: 1,
+  chunks: 1,
+  failures: 0
+}
+// What the stand-in for a core answers dev.seed with, unless a test says otherwise.
+const SEEDED_ONE = { accountId: "fixture-stand-in", streams: 1, events: 1, chunks: 1, rejected: 0, heldBack: 0 }
 const EVENTS_OF_ONE_STATUS = [
   "random_seeded",
   ...MIGRATIONS.map(() => "migration_applied"),
@@ -53,6 +107,27 @@ function runCommand(argv: string[], host: FakeProcess, platform: TestPlatform = 
   return run(argv, host.io, platform)
 }
 
+/** A running core that serves the development methods and has loaded the small workspace, at a moment after all of it happened. */
+async function loadedCore() {
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  return testCore
+}
+
+/**
+ * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method.
+ * `calls` are the calls it got besides hello, oldest first.
+ */
+async function answeringCore(results: Record<string, unknown>) {
+  const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
+  const standIn = await standInCore((request, connection) => {
+    connection.send(JSON.stringify(buildSuccessResponse(request.id, request.method === "hello" ? greeting : results[request.method])))
+  })
+  const calls = (): Pick<JsonRpcRequest, "method" | "params">[] =>
+    standIn.requests.filter((request) => request.method !== "hello").map(({ method, params }) => ({ method, params }))
+  return { home: path.dirname(path.dirname(standIn.socketPath)), calls, connectionClosed: standIn.connectionClosed }
+}
+
 describe("parseCommand", () => {
   const io = { env: {}, homedir: "/Users/made-up" }
 
@@ -61,22 +136,67 @@ describe("parseCommand", () => {
     expect(parseCommand(["status", "--json", "--home=/data/kuroko"], io)).toEqual({ name: "status", home: "/data/kuroko", json: true })
   })
 
-  test("reads serve with the folder it names", () => {
-    expect(parseCommand(["serve", "--home", "relative/folder"], io)).toEqual({ name: "serve", home: "relative/folder" })
+  test("reads serve with the folder it names and whether the development methods were asked for", () => {
+    expect(parseCommand(["serve", "--home", "relative/folder"], io)).toEqual({ name: "serve", home: "relative/folder", dev: false })
+    expect(parseCommand(["serve", "--dev", "--home=/data/kuroko"], io)).toEqual({ name: "serve", home: "/data/kuroko", dev: true })
+  })
+
+  test("reads sources as it reads status", () => {
+    expect(parseCommand(["sources", "--home", "/data/kuroko"], io)).toEqual({ name: "sources", home: "/data/kuroko", json: false })
+    expect(parseCommand(["sources", "--json", "--home=/data/kuroko"], io)).toEqual({ name: "sources", home: "/data/kuroko", json: true })
+  })
+
+  test("reads seed with the folder to load, wherever among the options it stands", () => {
+    const seed = { name: "seed", home: "/data/kuroko", folder: "fixtures/made-up" }
+
+    expect(parseCommand(["seed", "fixtures/made-up", "--home", "/data/kuroko"], io)).toEqual(seed)
+    expect(parseCommand(["seed", "--home", "/data/kuroko", "fixtures/made-up"], io)).toEqual(seed)
+  })
+
+  test("reads search with its query alone, leaving the limit and the sources to the core", () => {
+    expect(parseCommand(["search", "who owns the rollout", "--home", "/data/kuroko"], io)).toEqual({
+      name: "search",
+      home: "/data/kuroko",
+      json: false,
+      query: "who owns the rollout"
+    })
+  })
+
+  test("reads search with a limit, with each source it names, and with whether JSON was asked for", () => {
+    const argv = ["search", "--limit", "5", "--source", "slack", "rollout", "--json", "--source=linear", "--home", "/data/kuroko"]
+
+    expect(parseCommand(argv, io)).toEqual({
+      name: "search",
+      home: "/data/kuroko",
+      json: true,
+      query: "rollout",
+      limit: 5,
+      sources: ["slack", "linear"]
+    })
+    expect(parseCommand(["search", "rollout", "--limit=1"], io)).toMatchObject({ limit: 1 })
+    expect(parseCommand(["search", "rollout", "--limit", "50"], io)).toMatchObject({ limit: 50 })
+  })
+
+  test("reads what follows -- as the query even when it begins with a dash", () => {
+    expect(parseCommand(["search", "--home", "/data/kuroko", "--", "-rollout"], io)).toMatchObject({ query: "-rollout" })
   })
 
   test("a command without --home gets the development data folder, never the installed app's", () => {
     const development = "/Users/made-up/Library/Application Support/Kuroko-dev"
 
     expect(parseCommand(["status"], io)).toEqual({ name: "status", home: development, json: false })
-    expect(parseCommand(["serve"], io)).toEqual({ name: "serve", home: development })
+    expect(parseCommand(["serve"], io)).toEqual({ name: "serve", home: development, dev: false })
+    expect(parseCommand(["sources"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
   })
 
   test("a command without --home gets KUROKO_HOME when it is set", () => {
     const withOverride = { env: { KUROKO_HOME: "/data/elsewhere" }, homedir: "/Users/made-up" }
 
-    expect(parseCommand(["serve"], withOverride)).toEqual({ name: "serve", home: "/data/elsewhere" })
-    expect(parseCommand(["serve", "--home", "/data/kuroko"], withOverride)).toEqual({ name: "serve", home: "/data/kuroko" })
+    expect(parseCommand(["serve"], withOverride)).toEqual({ name: "serve", home: "/data/elsewhere", dev: false })
+    expect(parseCommand(["serve", "--home", "/data/kuroko"], withOverride)).toEqual({ name: "serve", home: "/data/kuroko", dev: false })
+    expect(parseCommand(["seed", "fixtures/made-up"], withOverride)).toMatchObject({ home: "/data/elsewhere" })
   })
 
   test.each([
@@ -90,7 +210,30 @@ describe("parseCommand", () => {
     [["status", "--json=wombat-value"], "an option is missing its value, or was given one it does not take"],
     [["status", "wombat-value"], "unexpected argument"],
     [["status", "--home="], "--home needs a folder"],
-    [["serve", "--home", ""], "--home needs a folder"]
+    [["serve", "--home", ""], "--home needs a folder"],
+    [["serve", "--dev=wombat-value"], "an option is missing its value, or was given one it does not take"],
+    [["sources", "wombat-value"], "unexpected argument"],
+    [["sources", "--dev"], "unknown option"],
+    [["seed"], "seed needs a folder"],
+    [["seed", "--home", "/data/kuroko"], "seed needs a folder"],
+    [["seed", ""], "seed needs a folder"],
+    [["seed", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["seed", "wombat-value", "--json"], "unknown option"],
+    [["seed", "wombat-value", "--home="], "--home needs a folder"],
+    [["search"], "search needs a query"],
+    [["search", "--limit", "5"], "search needs a query"],
+    [["search", ""], "search needs a query"],
+    [["search", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
+    [["search", "wombat-value", "--limit", "51"], "--limit needs a whole number from 1 to 50"],
+    [["search", "wombat-value", "--limit", "2.5"], "--limit needs a whole number from 1 to 50"],
+    [["search", "wombat-value", "--limit", "numbat-value"], "--limit needs a whole number from 1 to 50"],
+    [["search", "wombat-value", "--limit="], "--limit needs a whole number from 1 to 50"],
+    [["search", "wombat-value", "--limit", "0x10"], "--limit needs a whole number from 1 to 50"],
+    [["search", "wombat-value", "--limit"], "an option is missing its value, or was given one it does not take"],
+    [["search", "wombat-value", "--source="], "--source needs a name"],
+    [["search", "wombat-value", "--source", "slack", "--source", ""], "--source needs a name"],
+    [["search", "-wombat-value"], "unknown option"]
   ])("%j is a usage error that says what is wrong without repeating what was typed", (argv, reason) => {
     expect(() => parseCommand(argv, io)).toThrow(UsageError)
     expect(() => parseCommand(argv, io)).toThrow(new RegExp(`^${reason}$`))
@@ -115,6 +258,8 @@ describe("kuroko status", () => {
         `schema version: ${MIGRATIONS.length}`,
         "vector search: available",
         "event-loop delay: p50 1.3 ms, p99 37.4 ms",
+        "background jobs: 0 waiting, 0 running, 0 failed",
+        "sources: none",
         ""
       ].join("\n")
     )
@@ -124,31 +269,70 @@ describe("kuroko status", () => {
     expect(platform.logger.records.filter((record) => record.event === "connection_opened")).toHaveLength(2)
   })
 
-  test("closes its connection to the core it found running, so the command can end", async () => {
-    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
-    const health = { ...HEALTHY, coreVersion: "9.8.7", uptimeMs: 5 }
-    const standIn = await standInCore((request, connection) => {
-      connection.send(JSON.stringify(buildSuccessResponse(request.id, request.method === "hello" ? greeting : health)))
-    })
+  test("prints the queue's depth as the core reports it, and each source with what it holds and how its streams stand", async () => {
+    const jobs = { pending: 7, running: 1, failed: 2 }
+    const accounts: MethodResult<"sources.list">["accounts"] = [
+      {
+        accountId: "acct-work",
+        source: "slack",
+        label: 'The "made-up" workspace',
+        status: "error",
+        streams: [
+          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null },
+          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET" },
+          { stream: "channel:new", lastOkAt: null, lastError: null }
+        ],
+        events: 1,
+        chunks: 2,
+        failures: 1
+      },
+      { accountId: "acct-side", source: "linear", label: "Tickets", status: "paused", streams: [], events: 0, chunks: 0, failures: 0 }
+    ]
+    const standIn = await answeringCore({ health: { ...HEALTHY, jobs }, "sources.list": { accounts } })
     const host = ownHost()
 
-    expect(await runCommand(["status", ...homeFlag(path.dirname(path.dirname(standIn.socketPath))), "--json"], host)).toBe(0)
+    expect(await runCommand(["status", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n").slice(6)).toEqual([
+      "background jobs: 7 waiting, 1 running, 2 failed",
+      "sources:",
+      '  acct-work: slack "The \\"made-up\\" workspace", error, 1 event, 2 chunks, 1 failure',
+      "    channel:launch: last read at 2026-03-02T09:00:00.000Z",
+      "    channel:random: last read at 2026-03-01T09:00:00.000Z, last run failed with ECONNRESET",
+      "    channel:new: never read through",
+      '  acct-side: linear "Tickets", paused, 0 events, 0 chunks, 0 failures',
+      ""
+    ])
+  })
+
+  test("closes its connection to the core it found running, so the command can end", async () => {
+    const health = { ...HEALTHY, coreVersion: "9.8.7", uptimeMs: 5 }
+    const standIn = await answeringCore({ health, "sources.list": { accounts: [] } })
+    const host = ownHost()
+
+    expect(await runCommand(["status", ...homeFlag(standIn.home), "--json"], host)).toBe(0)
 
     // The stand-in never closes a connection itself, so this resolves only because the command closed its own.
     await expect(standIn.connectionClosed).resolves.toBeUndefined()
-    expect(JSON.parse(host.stdout())).toEqual(health)
-    expect(standIn.requests.map((request) => request.method)).toEqual(["hello", "health"])
+    expect(JSON.parse(host.stdout())).toEqual({ health, sources: [] })
+    expect(standIn.calls()).toEqual([
+      { method: "health", params: {} },
+      { method: "sources.list", params: {} }
+    ])
   })
 
-  test("--json prints the health as one line of JSON that fits the health schema", async () => {
-    const { home, platform } = await ownTestCore()
+  test("--json prints the health and the sources as one line of JSON, each fitting the schema of its method", async () => {
+    const { home, platform } = await loadedCore()
     platform.clock.advance(12)
     const host = ownHost()
 
     expect(await runCommand(["status", ...homeFlag(home), "--json"], host)).toBe(0)
 
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
-    expect(METHODS.health.result.parse(JSON.parse(host.stdout()))).toEqual({ ...HEALTHY, uptimeMs: 12 })
+    expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toEqual({
+      health: { ...HEALTHY, uptimeMs: 12 },
+      sources: [expect.objectContaining({ accountId: "fixture-small", events: 54, chunks: 33 })]
+    })
   })
 
   test("starts a core of its own when none is running, prints its health, and leaves no socket behind", async () => {
@@ -158,7 +342,7 @@ describe("kuroko status", () => {
 
     expect(await runCommand(["status", ...homeFlag(home), "--json"], host, platform)).toBe(0)
 
-    expect(JSON.parse(host.stdout())).toEqual(HEALTHY)
+    expect(JSON.parse(host.stdout())).toEqual({ health: HEALTHY, sources: [] })
     expect(host.stderr()).toBe("")
     expect(fs.existsSync(paths.socket)).toBe(false)
     expect(fs.existsSync(`${paths.dbFile}-wal`)).toBe(false)
@@ -172,7 +356,7 @@ describe("kuroko status", () => {
 
     expect(await runCommand(["status", ...homeFlag(home), "--json"], host)).toBe(0)
 
-    expect(JSON.parse(host.stdout())).toEqual(HEALTHY)
+    expect(JSON.parse(host.stdout())).toEqual({ health: HEALTHY, sources: [] })
     expect(host.stderr()).toBe("")
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -252,6 +436,487 @@ describe("kuroko serve", () => {
 
     expect(host.stderr()).toBe(`kuroko core: start failed: HomeInUseError: a running core already owns the data folder ${home}\n`)
   })
+
+  test("serves the development methods with --dev, and does not know them without it", async () => {
+    const answers: unknown[] = []
+    for (const flags of [[], ["--dev"]]) {
+      const { home, paths } = ownTempHome()
+      const host = ownHost()
+      const exit = runCommand(["serve", ...homeFlag(home), ...flags], host)
+      await Promise.race([host.listening, exit])
+      const client = await connectCore({ socketPath: paths.socket, client: "zebra-client" })
+      onTestFinished(() => client.close())
+
+      // No folder is there, which only a core that serves the method gets as far as finding out.
+      answers.push(await client.call("dev.seed", { path: path.join(home, "no-workspace") }).catch((err: unknown) => err))
+      host.signal("SIGINT")
+      await exit
+    }
+
+    expect(answers).toMatchObject([
+      { name: "RpcError", code: "method_not_found" },
+      { name: "RpcError", code: "not_found" }
+    ])
+  })
+})
+
+describe("kuroko seed", () => {
+  test("loads the folder into the core that is running on the data folder, and prints what the account then holds", async () => {
+    const { home, client } = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(host.stderr()).toBe("")
+    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 54, chunks: 33 }] })
+  })
+
+  test("starts a core of its own when none is running, which serves the development methods, and leaves what it loaded", async () => {
+    const { home, paths } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    const seeding = ownHost()
+    const listing = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], seeding, platform())).toBe(0)
+    expect(await runCommand(["sources", ...homeFlag(home)], listing, platform())).toBe(0)
+
+    expect(seeding.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(listing.stdout()).toBe([SMALL_ACCOUNT, ...SMALL_STREAMS, ""].join("\n"))
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test("sends the folder as an absolute path, since a running core has a working directory of its own", async () => {
+    const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, accountId: "fixture-one" } })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", path.relative(process.cwd(), SMALL_WORKSPACE), ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(standIn.calls()).toEqual([{ method: "dev.seed", params: { path: SMALL_WORKSPACE } }])
+    expect(host.stdout()).toBe("seeded fixture-one: 1 stream, 1 event, 1 chunk\n")
+  })
+
+  test.each([
+    [1, "1 event was left for a later seed: a stream is read up to its first event dated after now"],
+    [7, "7 events were left for a later seed: a stream is read up to its first event dated after now"]
+  ])("says so when the load held %s back for a later one, and still exits with 0", async (heldBack, said) => {
+    const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, heldBack } })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`seeded fixture-stand-in: 1 stream, 1 event, 1 chunk\n${said}\n`)
+    expect(host.stderr()).toBe("")
+  })
+
+  test.each([
+    [1, "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"],
+    [28, "kuroko: 28 items are not events and were left out: correct their lines and seed again\n"]
+  ])("exits with 1 when the load left %s out, having printed what was loaded all the same", async (rejected, complaint) => {
+    const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, events: 0, chunks: 0, rejected } })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(standIn.home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe("seeded fixture-stand-in: 1 stream, 0 events, 0 chunks\n")
+    expect(host.stderr()).toBe(complaint)
+  })
+
+  test("through a core of its own, reports a folder whose lines are not events, and loads it once they are put right", async () => {
+    const { home } = ownTempHome()
+    const folder = path.join(ownTempHome().home, "typo")
+    const spoilt = fs.readFileSync(path.join(SMALL_WORKSPACE, "slack.jsonl"), "utf8").replaceAll('"visibility":', '"visibilty":')
+    fs.mkdirSync(folder)
+    fs.writeFileSync(path.join(folder, "slack.jsonl"), spoilt)
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    const [first, second] = [ownHost(), ownHost()]
+
+    const failed = await runCommand(["seed", folder, ...homeFlag(home)], first, platform())
+    fs.copyFileSync(path.join(SMALL_WORKSPACE, "slack.jsonl"), path.join(folder, "slack.jsonl"))
+
+    expect(failed).toBe(1)
+    expect(first.stdout()).toBe("seeded fixture-typo: 1 stream, 0 events, 0 chunks\n")
+    // The stream's 28 lines tell of 26 messages: one of them was edited, and one deleted.
+    expect(first.stderr()).toBe("kuroko: 26 items are not events and were left out: correct their lines and seed again\n")
+    expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(0)
+    expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
+  })
+
+  test("against a running core that does not serve the development methods, explains that in one line and exits with 1", async () => {
+    const { home, client } = await ownTestCore({ clock: clockAfter(SMALL_WORKSPACE) })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe(DEV_METHODS_OFF)
+    expect(host.stdout()).toBe("")
+    expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
+  })
+
+  test("prints the core's refusal on one line and exits with 1 when the folder is not there", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["seed", path.join(home, "no-workspace"), ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: RpcError: dev.seed was given a path that is no folder\n")
+    expect(host.stdout()).toBe("")
+  })
+})
+
+describe("kuroko search", () => {
+  test("prints each hit's rank, title, source and date, and under it the stretch of text that matched", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["search", "webhook retries", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "1. Billing migration design › Webhooks (gdrive, 2026-10-15)",
+      expect.stringMatching(/^ {3}## Webhooks The payment processor sends a webhook for every payment event\. .*retries/),
+      "2. #billing-migration: Webhook retries: the design doc caps them at 5. With backoff that keeps a failed (slack, 2026-10-28)",
+      expect.stringMatching(/^ {3}.*Decision: cap webhook retries at 3\./),
+      KEYWORD_ONLY.trimEnd(),
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("keeps to the limit and the sources it is given", async () => {
+    const { home } = await loadedCore()
+    const titles = async (...flags: string[]): Promise<string[]> => {
+      const host = ownHost()
+      expect(await runCommand(["search", "billing migration", ...homeFlag(home), ...flags], host)).toBe(0)
+      return host
+        .stdout()
+        .split("\n")
+        .filter((line) => /^\d+\. /.test(line))
+    }
+
+    expect(await titles()).toHaveLength(10)
+    expect(await titles("--limit", "3")).toEqual((await titles()).slice(0, 3))
+    expect(await titles("--source", "linear")).toEqual(["1. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05)"])
+    expect(
+      (await titles("--source", "linear", "--source", "gdrive", "--limit", "50")).map((line) => line.replace(/^.*\((\w+), .*$/, "$1"))
+    ).toEqual(expect.arrayContaining(["linear", "gdrive"]))
+  })
+
+  test("lines the snippet up under the title, however many digits the rank has", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    await runCommand(["search", "billing migration", ...homeFlag(home)], host)
+
+    const lines = host.stdout().split("\n")
+    expect(lines[18]).toMatch(/^10\. \S/)
+    expect(lines[19]).toMatch(/^ {4}\S/)
+    expect(lines[17]).toMatch(/^ {3}\S/)
+  })
+
+  test("says so when nothing was found, and still that only keyword search ran", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["search", "budget", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`no hits\n${KEYWORD_ONLY}`)
+  })
+
+  test("--json prints the whole result as one line of JSON that fits the method's schema", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["search", "what is the status of ENG-101", "--json", "--limit", "2", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["search.query"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      hits: [{ title: "ENG-101 Migrate billing to the new ledger service", source: "linear", legs: ["keyword"] }, {}],
+      vectorSearch: "off"
+    })
+  })
+
+  test("sends the query as it was typed, with the limit and the sources only when they were given", async () => {
+    const standIn = await answeringCore({ "search.query": { hits: [], vectorSearch: "off" } })
+
+    await runCommand(["search", "Who owns the rollout?", ...homeFlag(standIn.home)], ownHost())
+    await runCommand(["search", "rollout", "--limit", "3", "--source", "slack", "--source", "linear", ...homeFlag(standIn.home)], ownHost())
+
+    expect(standIn.calls()).toEqual([
+      { method: "search.query", params: { query: "Who owns the rollout?", limit: 10 } },
+      { method: "search.query", params: { query: "rollout", limit: 3, sources: ["slack", "linear"] } }
+    ])
+  })
+
+  test("starts a core of its own when none is running, and finds what an earlier command loaded", async () => {
+    const { home } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost(), platform())
+    const host = ownHost()
+
+    expect(await runCommand(["search", "read-only window", "--limit", "1", ...homeFlag(home)], host, platform())).toBe(0)
+
+    expect(host.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\)\n {3}.*read-only window of about 30 minutes/)
+  })
+
+  test("prints one line to stderr and exits with 1 when the query is longer than the core takes", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["search", "wombat ".repeat(80), ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: RpcError: search.query params are invalid: query: too_big\n")
+    expect(host.stdout()).toBe("")
+  })
+})
+
+describe("kuroko sources", () => {
+  test("says so when no source is connected", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["sources", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("no sources are connected\n")
+  })
+
+  test("prints each account with what it holds, and under it each stream with when it was last read", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["sources", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe([SMALL_ACCOUNT, ...SMALL_STREAMS, ""].join("\n"))
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--json prints the accounts as one line of JSON that fits the method's schema", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["sources", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["sources.list"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      accounts: [
+        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 54, chunks: 33, failures: 0 }
+      ]
+    })
+  })
+})
+
+describe("a command that meets a core in the middle of starting or stopping", () => {
+  /** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
+  async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
+    const state = { over: false }
+    const watched = commands.finally(() => (state.over = true))
+    while (!state.over) {
+      for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
+      clock.advance(100)
+    }
+    return watched
+  }
+
+  /** A stand-in for a core that hangs up on a call a number of times, as a core that stops then does, and answers after that. */
+  async function hangingUp(method: string, times: number) {
+    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
+    const results: Record<string, unknown> = { hello: greeting, health: HEALTHY, "sources.list": { accounts: [] } }
+    const asked: string[] = []
+    const standIn = await standInCore((request, connection) => {
+      asked.push(request.method)
+      if (request.method === method && asked.filter((name) => name === method).length <= times) connection.close()
+      else connection.send(JSON.stringify(buildSuccessResponse(request.id, results[request.method])))
+    })
+    return { home: path.dirname(path.dirname(standIn.socketPath)), asked }
+  }
+
+  test("commands started together on a folder no core serves all print their answer", async () => {
+    const { home } = ownTempHome()
+    const clock = new FakeClock()
+    const hosts = Array.from({ length: 6 }, () => ownHost())
+
+    const exits = await settled(
+      clock,
+      Promise.all(hosts.map((host) => runCommand(["status", ...homeFlag(home), "--json"], host, createTestPlatform({ clock }))))
+    )
+
+    expect(hosts.map((host) => host.stderr())).toEqual(["", "", "", "", "", ""])
+    expect(exits).toEqual([0, 0, 0, 0, 0, 0])
+    for (const host of hosts) expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toMatchObject({ health: { status: "ok" } })
+  })
+
+  test("a command that finds the folder owned by a core that serves nothing yet waits, and asks that core once it serves", async () => {
+    const { home, paths } = ownTempHome()
+    const clock = new FakeClock()
+    const lock = lockHome(paths)
+    const host = ownHost()
+
+    const exit = runCommand(["status", ...homeFlag(home), "--json"], host, createTestPlatform({ clock }))
+    for (let wait = 0; wait < 3; wait++) {
+      for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
+      clock.advance(100)
+    }
+    const waiting = host.stdout() + host.stderr()
+    // The core that held the folder lets go of it without ever serving: the command then starts one of its own.
+    lock.release()
+
+    expect(waiting).toBe("")
+    expect(await settled(clock, exit)).toBe(0)
+    expect(JSON.parse(host.stdout())).toEqual({ health: HEALTHY, sources: [] })
+  })
+
+  test.each(["hello", "health", "sources.list"])(
+    "a command whose connection is cut off before %s is answered asks its whole question again",
+    async (method) => {
+      const standIn = await hangingUp(method, 1)
+      const clock = new FakeClock()
+      const host = ownHost()
+
+      expect(await settled(clock, runCommand(["status", ...homeFlag(standIn.home), "--json"], host, createTestPlatform({ clock })))).toBe(0)
+
+      expect(JSON.parse(host.stdout())).toEqual({ health: HEALTHY, sources: [] })
+      expect(standIn.asked.filter((name) => name === "hello")).toHaveLength(2)
+      expect(standIn.asked.slice(-3)).toEqual(["hello", "health", "sources.list"])
+    }
+  )
+
+  test("gives up after fifty tries, five seconds on the clock, with the failure it met last", async () => {
+    const standIn = await hangingUp("hello", Number.POSITIVE_INFINITY)
+    const clock = new FakeClock()
+    const host = ownHost()
+
+    expect(await settled(clock, runCommand(["status", ...homeFlag(standIn.home)], host, createTestPlatform({ clock })))).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: RpcError: connection closed before hello call 1 got a response\n")
+    expect(standIn.asked).toHaveLength(50)
+    expect(clock.monotonic()).toBeGreaterThanOrEqual(49 * 100)
+  })
+
+  test("takes a connection that is reset as it is made for a core that is stopping, and tries again as often", async () => {
+    const { home, paths } = ownTempHome()
+    const door = await cutOffAtTheDoor(paths.socket)
+    const clock = new FakeClock()
+    const host = ownHost()
+
+    expect(await settled(clock, runCommand(["status", ...homeFlag(home)], host, createTestPlatform({ clock })))).toBe(1)
+
+    // Which of the two the system reports depends on how far the connection had got when it was cut.
+    expect(host.stderr()).toMatch(/^kuroko: Error \((ECONNRESET|EPIPE)\)\n$/)
+    expect(door.connections()).toBe(50)
+  })
+
+  test("does not try again after a refusal that waiting cannot change", async () => {
+    const refusal = new RpcError("version_mismatch", `the client speaks protocol version ${PROTOCOL_VERSION}, the core 99`)
+    const standIn = await standInCore((request, connection) => connection.send(JSON.stringify(buildErrorResponse(request.id, refusal))))
+
+    expect(await runCommand(["status", ...homeFlag(path.dirname(path.dirname(standIn.socketPath)))], ownHost())).toBe(1)
+
+    expect(standIn.requests).toHaveLength(1)
+  })
+})
+
+describe("what the commands print of text that came from elsewhere", () => {
+  // A terminal acts on these: an escape sequence that renames the window, a bell, a delete, a control of the upper range.
+  const ESCAPE = "\u001b]0;taken over\u0007"
+  const FORGED = "plan\nstatus: FAKE LINE"
+  const UPPER = "\u007f\u009b31m"
+  const SHOWN = "\\u001b]0;taken over\\u0007"
+  const controls = (text: string): string[] => text.match(/\p{Cc}/gu) ?? []
+
+  test("search prints a hit's title, source and snippet with every control character written out as its code", async () => {
+    const hit = { ...HIT, title: `Quarterly ${ESCAPE} ${FORGED}`, source: `gdrive${UPPER}`, snippet: `The plan ${ESCAPE} is ready.` }
+    const standIn = await answeringCore({ "search.query": { hits: [hit], vectorSearch: "off" } })
+    const host = ownHost()
+
+    expect(await runCommand(["search", "plan", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `1. Quarterly ${SHOWN} plan\\u000astatus: FAKE LINE (gdrive\\u007f\\u009b31m, 2026-11-01)`,
+      `   The plan ${SHOWN} is ready.`,
+      KEYWORD_ONLY.trimEnd(),
+      ""
+    ])
+    expect(controls(host.stdout())).toEqual(["\n", "\n", "\n"])
+  })
+
+  test("sources and status print an account's id, source, label, streams and errors the same way", async () => {
+    const account = {
+      ...ACCOUNT,
+      accountId: `fixture-${ESCAPE}`,
+      source: `fix${UPPER}ture`,
+      label: `the "${FORGED}" ${UPPER}`,
+      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}` }]
+    }
+    const standIn = await answeringCore({ health: { ...HEALTHY, coreVersion: `1.0${ESCAPE}` }, "sources.list": { accounts: [account] } })
+    const [sources, status] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["sources", ...homeFlag(standIn.home)], sources)).toBe(0)
+    expect(await runCommand(["status", ...homeFlag(standIn.home)], status)).toBe(0)
+
+    const label = '"the \\"plan\\nstatus: FAKE LINE\\" \\u007f\\u009b31m"'
+    expect(sources.stdout().split("\n")).toEqual([
+      `fixture-${SHOWN}: fix\\u007f\\u009b31mture ${label}, connected, 1 event, 1 chunk, 0 failures`,
+      `  st${SHOWN}: never read through, last run failed with E\\u007f\\u009b31m`,
+      ""
+    ])
+    expect(controls(sources.stdout())).toEqual(["\n", "\n"])
+    expect(status.stdout()).toContain(`core version: 1.0${SHOWN}\n`)
+    expect(controls(status.stdout()).filter((control) => control !== "\n")).toEqual([])
+  })
+
+  test("seed prints the account's id the same way", async () => {
+    const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, accountId: `fixture-${ESCAPE}${UPPER}` } })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`seeded fixture-${SHOWN}\\u007f\\u009b31m: 1 stream, 1 event, 1 chunk\n`)
+  })
+
+  test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {
+    const refusal = new RpcError("conflict", `account fixture-${ESCAPE}${UPPER} already holds another folder of that name`)
+    const standIn = await standInCore((request, connection) => {
+      const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
+      const answer = request.method === "hello" ? buildSuccessResponse(request.id, greeting) : buildErrorResponse(request.id, refusal)
+      connection.send(JSON.stringify(answer))
+    })
+    const host = ownHost()
+
+    expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(path.dirname(path.dirname(standIn.socketPath)))], host)).toBe(1)
+
+    expect(host.stderr()).toBe(`kuroko: RpcError: account fixture-${SHOWN}\\u007f\\u009b31m already holds another folder of that name\n`)
+  })
+
+  test("--json prints no control character either, and still says exactly what the core answered", async () => {
+    const hit = {
+      ...HIT,
+      title: `Quarterly ${ESCAPE} ${FORGED} ${UPPER}`,
+      snippet: `A tab\tand a quote " and a backslash \\ stay what they are.`
+    }
+    const found = { hits: [hit], vectorSearch: "off" }
+    const standIn = await answeringCore({ "search.query": found })
+    const host = ownHost()
+
+    expect(await runCommand(["search", "plan", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(controls(host.stdout())).toEqual(["\n"])
+    expect(JSON.parse(host.stdout())).toEqual(found)
+  })
+})
+
+describe("kuroko status on a core that holds a source", () => {
+  test("prints the sources under the health, as kuroko sources prints them", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["status", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n").slice(6)).toEqual([
+      "background jobs: 0 waiting, 0 running, 0 failed",
+      "sources:",
+      ...[SMALL_ACCOUNT, ...SMALL_STREAMS].map((line) => `  ${line}`),
+      ""
+    ])
+  })
 })
 
 describe("the command run as a process of its own", () => {
@@ -265,11 +930,15 @@ describe("the command run as a process of its own", () => {
       const ended = await runProcess("src/bin/kuroko.ts", ["status", ...homeFlag(home), "--json"])
 
       expect({ status: ended.status, stderr: ended.stderr }).toEqual({ status: 0, stderr: "" })
-      expect(METHODS.health.result.parse(JSON.parse(ended.stdout))).toMatchObject({
-        status: "ok",
-        coreVersion: packageJson.version,
-        schemaVersion: MIGRATIONS.length,
-        vectorSearch: true
+      expect(STATUS_SCHEMA.parse(JSON.parse(ended.stdout))).toMatchObject({
+        health: {
+          status: "ok",
+          coreVersion: packageJson.version,
+          schemaVersion: MIGRATIONS.length,
+          vectorSearch: true,
+          jobs: { pending: 0, running: 0, failed: 0 }
+        },
+        sources: []
       })
       expect(fs.existsSync(paths.socket)).toBe(false)
       expect(
@@ -289,6 +958,9 @@ describe("a command line that is not understood", () => {
     [["status", "--home"], "an option is missing its value, or was given one it does not take"],
     [["status", "wombat-value"], "unexpected argument"],
     [["serve", "--json"], "unknown option"],
+    [["seed"], "seed needs a folder"],
+    [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
+    [["sources", "wombat-value"], "unexpected argument"],
     [["--help"], "unknown command"]
   ])("%j prints what is wrong and the usage to stderr, and exits with 2", async (argv, reason) => {
     const host = ownHost()

@@ -41,7 +41,7 @@ fixtures/            made-up test data shared by the packages
 docs/                architecture and per-source setup pages
 ```
 
-`packages/evals`, `fixtures/` and `docs/` do not exist yet. Folders of the core appear as each is built.
+`docs/` does not exist yet, and `packages/evals` holds only the generator of the sample workspace in `fixtures/workspaces/small`. Folders of the core appear as each is built.
 
 Inside `packages/core/src`:
 
@@ -50,15 +50,17 @@ Inside `packages/core/src`:
 | `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, logger, paths |
 | `store/` | The one SQLite file: connection, migrations, queries |
 | `connectors/` | The connector contract and one folder per source |
-| `ingest/` | Appending events, cutting units and chunks, the embedding queue, the job scheduler |
+| `ingest/` | Appending events, cutting units and chunks, the embedding queue, the job queue |
 | `index/` | Keyword search, vector search, fusion |
 | `ledger/` | The fact timeline |
 | `answer/` | The answer engine and its prompts |
 | `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter |
 | `models/` | Model roles, one adapter per provider, the cost meter |
-| `server/` | The socket, JSON-RPC and subscriptions: wiring only |
+| `server/` | The socket, JSON-RPC, subscriptions, the method handlers and the scheduler that runs queued jobs: wiring only |
 | `cli/` | The `kuroko` command |
-| `testing/` | Test doubles, exported as `@kuroko/core/testing` |
+| `testing/` | Test doubles and the shared connector suite, exported as `@kuroko/core/testing` |
+
+Built so far: the seams, the store with the event log and the chunks derived from it, the `fixture` connector, ingest up to searchable chunks, keyword search, the server and the command line. `models/`, `ledger/`, `answer/` and `live/` do not exist yet, and neither do vector search, the embedding queue or any connector to a real source.
 
 ### Dependency rules
 
@@ -90,9 +92,11 @@ Inside the core:
 
 - **The core runs without a window.** It starts from a command line with a data folder.
 - **A data folder has one owner.** A core takes the folder's lock (`run/core.lock`) before it opens anything, and a second start on the same folder fails with `HomeInUseError`. The socket accepting a connection is the signal that the core is ready.
-- **The event log is the truth.** Connectors yield events and a cursor. Ingest stores both in one transaction. Chunks, vectors and facts are derived from the log and can be rebuilt.
+- **The event log is the truth.** Connectors yield events and a cursor. Ingest stores both in one transaction. Chunks, vectors and facts are derived from the log and can be rebuilt. Which version of an object is live, which events keep their content and what the chunks say never depend on the order the events arrived in.
+- **Deletion is real.** When a source deletes an object, the log keeps a row that says it existed and nothing of what it said. The content written before the deletion is erased whenever it arrives, the unit that held it is due to be derived again at once, and the database overwrites what it deletes, in the full-text index too.
+- **Development methods are off unless a core is started with them.** A method the protocol marks `dev: true`, today `dev.seed`, is served by the command line's own core, by `kuroko serve --dev` and by the core's entry given `--dev`. Every other core, the app's included, answers it exactly as a method that does not exist. No window may call one.
 - **Write before you act.** An event is stored before it is acknowledged; a transcript line is stored when it is final.
-- **Live work never waits for background work.**
+- **Live work never waits for background work.** Background work gives the event loop its turn after every job it runs and every batch it stores.
 - **Cite or abstain.** Only text that passed its checks is shown.
 - **Every outbound request goes through the `platform/` HTTP or WebSocket seam**, which refuses any host that is not on the allow-list. Connectors use plain HTTP through it, not vendor SDKs. A model SDK is allowed because it accepts the injected `fetch`.
 - **Code asks for a model role** (`answer.fast`, `classify`, `embed`, ...), never a model name.
@@ -162,13 +166,19 @@ Rules for the evaluation code:
 ## Commands
 
 - `pnpm install` installs everything.
-- `pnpm check` runs the lint, the format check, the typecheck and every test. It must pass before every commit.
+- `pnpm check` runs the lint, the format check, the typecheck, `pnpm eval fixtures --check` and every test. It must pass before every commit.
 - `pnpm format` rewrites files to the formatter's style.
 - `pnpm dev` runs the desktop app from the source tree, with the interface served by a development server. It fetches Electron's binary first when that is missing. With `--watch` it also rebuilds the shell as its code changes and restarts the app.
 - `pnpm build` builds the desktop app into `apps/desktop/out`.
 - `pnpm e2e` builds the desktop app and starts it under Playwright (`apps/desktop/e2e`), on a temporary data folder. The app's windows appear on screen while it runs, and the screen has to be unlocked: behind a locked screen no window takes the focus, which the settings test checks its window does.
 - `pnpm build:local` builds the desktop app, packages it, signs it with the first Apple Development certificate in the keychain, and replaces `/Applications/Kuroko.app` with it. It refuses to run while Kuroko is running.
-- `pnpm kuroko <command>` runs the command line: `status` prints the core's health, `serve` runs the core in the foreground. `--home <dir>` names the data folder; without it the command line uses the development folder, never the installed app's.
+- `pnpm kuroko <command>` runs the command line. Every command but `serve` uses the core that is running on the data folder, or starts one for the length of the call; a core that is just starting or stopping there is waited for. `--home <dir>` names the data folder; without it the command line uses the development folder, never the installed app's.
+  - `status [--json]` prints the core's health, the depth of its job queue and its sources.
+  - `serve [--dev]` runs the core in the foreground; `--dev` also serves the development methods.
+  - `seed <folder>` loads a workspace folder such as `fixtures/workspaces/small` as a source, through `dev.seed`. It says how many events dated after now it left for a later seed, and exits with 1 when the folder holds lines that are not events.
+  - `search "<query>" [--limit <n>] [--source <name>] [--json]` searches what the sources hold.
+  - `sources [--json]` lists the connected sources and what each holds.
+- `pnpm eval fixtures` writes the sample workspace from its generator; `--check` changes nothing and fails if the files differ.
 
 ## Testing
 
@@ -182,10 +192,20 @@ Rules for the evaluation code:
 
 | Change | Must include |
 |---|---|
-| A new source | Recorded responses; the shared connector suite passes; its hosts added to the allow-list test |
+| A new source | Recorded responses, with every version they hold listed by hand for the suite to check the log against; the shared connector suite (`connectorSuite`) passes; its hosts added to the allow-list test |
 | A new protocol method | Its schema; a contract test; `window: true` in the method table if windows may call it |
 | A change on the live path | The `[timing]` numbers before and after, from a replay |
 | A schema change | A numbered migration; a test that migrates a copy of the previous schema with data |
+
+The first source that reads over HTTP also records a rate-limit response, and adds to the shared connector suite the check that only that source pauses and that its sync resumes.
+
+To add a protocol method. Once the method is in the table, the compiler asks for its sample, its handler and its contract call.
+
+1. Add it to `METHODS` in `packages/protocol/src/methods.ts`: strict schemas for its parameters and its result, whether a window may call it (`window`), and whether it is for development only (`dev`).
+2. Add a valid call to `SAMPLES` in `packages/protocol/test/methods.test.ts`, tests of what its schemas must refuse, and its name to the lists that test pins. A method a window may call is one more name in the window list there.
+3. Add its handler under `packages/core/src/server/`, in the file of its family (`search.ts`, `sources.ts`, `dev.ts`), and spread a new family into `createHandlers`. A handler checks what it is asked and shapes the answer; the work is done by the folders it calls.
+4. Add a valid call to `VALID_PARAMS` in `packages/core/test/server/contract.test.ts`. The contract test then calls the method over a real socket, with that call and with parameters of every wrong shape.
+5. Test what the handler does over a socket, as `packages/core/test/server/search.test.ts` does, and through a whole core in `packages/core/test/component/` when it changes what the core stores.
 
 ## Conventions
 

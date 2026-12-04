@@ -1,0 +1,336 @@
+import { describe, expect, test } from "vitest"
+import { keywordSnippet, searchKeyword, type KeywordQuery } from "../../src/index/keyword"
+import { readChunk } from "../../src/store/chunks"
+import {
+  append,
+  at,
+  comment,
+  connect,
+  deriveQueued,
+  document,
+  issue,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  removal,
+  storedChunks,
+  type Bench
+} from "../ingest/support"
+
+type Filters = Partial<Omit<KeywordQuery, "query">>
+
+/** A made-up document of one chunk, titled and worded as given, dated so many minutes after the start. */
+function note(objectId: string, title: string, text: string, minutes = 0) {
+  return document(objectId, { title, text }, { occurredAt: at(minutes) })
+}
+
+/** A bench whose store holds the chunks of these events. */
+async function benchWith(events: Parameters<typeof append>[1]): Promise<Bench> {
+  const bench = openBench()
+  append(bench, events)
+  await deriveQueued(bench)
+  return bench
+}
+
+/** The titles of the chunks a query finds, best first. */
+function found(bench: Bench, query: string, filters: Filters = {}): string[] {
+  return searchKeyword(bench.db, { query, limit: 10, ...filters }).map((hit) => readChunk(bench.db, hit.chunkId)?.title ?? "(no chunk)")
+}
+
+function rowidOf(bench: Bench, title: string): number {
+  const chunk = storedChunks(bench.db).find((stored) => stored.title === title)
+  if (chunk === undefined) throw new Error(`no chunk is titled ${title}`)
+  return chunk.rowid
+}
+
+const KEYS = note("doc-keys", "Signing keys", "We rotate them every quarter.")
+const ROLLOUT = note("doc-rollout", "Launch plan", "The rollout starts on Monday, and the deploy follows on Tuesday.")
+const LUNCH = note("doc-lunch", "Team lunch", "Pizza on Friday.")
+
+describe("searchKeyword", () => {
+  test("finds the chunks that hold a word of the query, each with its row, its id and a score above zero", async () => {
+    const bench = await benchWith([KEYS, ROLLOUT, LUNCH])
+
+    const hits = searchKeyword(bench.db, { query: "rollout", limit: 10 })
+
+    expect(hits).toEqual([
+      { chunkRowid: rowidOf(bench, "Launch plan"), chunkId: expect.stringMatching(/^[0-9a-f]{64}$/), score: expect.any(Number) }
+    ])
+    expect(hits[0]?.score).toBeGreaterThan(0)
+    expect(readChunk(bench.db, hits[0]?.chunkId ?? "")).toMatchObject({ title: "Launch plan", unitKey: "doc:doc-rollout" })
+  })
+
+  test("finds nothing in an empty store, and nothing for a word no chunk holds", async () => {
+    const bench = await benchWith([KEYS, ROLLOUT])
+
+    expect(searchKeyword(openBench().db, { query: "rollout", limit: 10 })).toEqual([])
+    expect(found(bench, "zebra")).toEqual([])
+  })
+
+  test.each([
+    ["another form of the word", "deploying"],
+    ["capitals", "ROLLOUT"],
+    ["an accent the text does not have", "rollóut"],
+    ["punctuation around the word", "…(rollout)?!"]
+  ])("finds a word written with %s", async (_label, query) => {
+    const bench = await benchWith([KEYS, ROLLOUT, LUNCH])
+
+    expect(found(bench, query)).toEqual(["Launch plan"])
+  })
+
+  test("finds a chunk that holds any one of the words, and puts the chunk that holds more of them first", async () => {
+    const both = note("doc-both", "Friday rollout", "Pizza once the rollout is done.")
+    const bench = await benchWith([KEYS, ROLLOUT, LUNCH, both])
+
+    expect(found(bench, "pizza rollout zebra")).toEqual(["Friday rollout", "Team lunch", "Launch plan"])
+  })
+
+  test("leaves out the words a question is built with, so they find nothing by themselves", async () => {
+    const bench = await benchWith([KEYS, ROLLOUT, LUNCH])
+
+    expect(found(bench, "When is the rollout?")).toEqual(["Launch plan"])
+    // Two chunks hold "the" and "on", and none is found by them.
+    expect(found(bench, "the on")).toEqual([])
+    expect(found(bench, "What is it that does this, and for whom?")).toEqual([])
+    expect(found(bench, "we them")).toEqual(["Signing keys"])
+  })
+
+  test.each([[""], ["   "], ["?!…"], ['"" () * : ^ -'], ["the of and"]])(
+    "returns nothing for %j, which holds no word to look for",
+    async (query) => {
+      const bench = await benchWith([KEYS, ROLLOUT, LUNCH])
+
+      expect(searchKeyword(bench.db, { query, limit: 10 })).toEqual([])
+    }
+  )
+
+  // Read as query syntax, each of these would find something else, or be refused as malformed.
+  test.each([
+    ["a column filter", "title:rollout", ["Launch plan"]],
+    ["a prefix star", "roll*", []],
+    ["a star after a whole word", "rollout*", ["Launch plan"]],
+    ["NOT between two words", "pizza NOT friday", ["Team lunch"]],
+    ["a minus before a word", "pizza -friday", ["Team lunch"]],
+    ["AND between two words", "pizza AND rollout", ["Team lunch", "Launch plan"]],
+    ["NEAR around two words", "NEAR(pizza monday, 2)", ["Team lunch", "Launch plan"]],
+    ["a caret before a word", "^monday", ["Launch plan"]],
+    ["a quote that is never closed", 'pizza "rollout', ["Team lunch", "Launch plan"]],
+    ["a quoted phrase the text does not hold", '"starts on Friday"', ["Team lunch", "Launch plan"]],
+    ["brackets that do not match", "((pizza) OR", ["Team lunch"]],
+    ["a column that does not exist", "nosuchcolumn:pizza", ["Team lunch"]]
+  ])("reads %s as words, never as query syntax", async (_label, query, titles) => {
+    const bench = await benchWith([KEYS, ROLLOUT, LUNCH])
+
+    expect(found(bench, query).sort()).toEqual([...titles].sort())
+  })
+
+  test("ranks a word in a title above the same word in a text, even when the text holds it twice", async () => {
+    const inTitle = note("doc-title", "Signing keys", "We rotate them every quarter, without fail.")
+    const inText = note("doc-text", "Quarterly chores", "The keys come first, and the old keys go last.")
+    const bench = await benchWith([inText, inTitle, LUNCH, ROLLOUT])
+
+    expect(found(bench, "keys")).toEqual(["Signing keys", "Quarterly chores"])
+  })
+
+  test("returns the best hits only, up to the limit", async () => {
+    const twice = note("doc-twice", "Rollout", "The rollout, again the rollout.")
+    const bench = await benchWith([ROLLOUT, twice, note("doc-third", "Notes", "A rollout was mentioned.")])
+
+    expect(found(bench, "rollout", { limit: 2 })).toEqual(found(bench, "rollout").slice(0, 2))
+    expect(found(bench, "rollout", { limit: 1 })).toEqual(["Rollout"])
+    expect(found(bench, "rollout")).toHaveLength(3)
+  })
+
+  test("puts chunks that match equally well in the order they were stored, so the same query always gives the same list", async () => {
+    const bench = await benchWith([
+      note("doc-a", "Notes", "The rollout."),
+      note("doc-b", "Notes", "The rollout."),
+      note("doc-c", "Notes", "The rollout.")
+    ])
+
+    const rows = searchKeyword(bench.db, { query: "rollout", limit: 10 }).map((hit) => hit.chunkRowid)
+
+    expect(rows).toEqual([...rows].sort((a, b) => a - b))
+    expect(rows).toHaveLength(3)
+  })
+
+  describe("filters", () => {
+    const CHAT = message("m-rollout", { text: "The rollout is on Monday.", createdAt: at(10) })
+    const TICKET = issue("issue-rollout", {
+      key: "ENG-7",
+      title: "Rollout checklist",
+      text: "Everything the rollout needs.",
+      createdAt: at(20)
+    })
+    const PLAN = note("doc-plan", "Rollout plan", "How the rollout goes.", 30)
+
+    test("keeps only the chunks of the sources it is given", async () => {
+      const bench = await benchWith([CHAT, TICKET, PLAN])
+
+      expect(found(bench, "rollout").sort()).toEqual(["#launch, 2026-10-10 09:00", "ENG-7 Rollout checklist", "Rollout plan"])
+      expect(found(bench, "rollout", { sources: ["linear"] })).toEqual(["ENG-7 Rollout checklist"])
+      expect(found(bench, "rollout", { sources: ["gdrive", "slack"] }).sort()).toEqual(["#launch, 2026-10-10 09:00", "Rollout plan"])
+      expect(found(bench, "rollout", { sources: ["notion"] })).toEqual([])
+      expect(found(bench, "rollout", { sources: [] })).toEqual([])
+    })
+
+    test("keeps only the chunks dated at or after since and at or before until", async () => {
+      const bench = await benchWith([CHAT, TICKET, PLAN])
+
+      expect(found(bench, "rollout", { since: at(20) }).sort()).toEqual(["ENG-7 Rollout checklist", "Rollout plan"])
+      expect(found(bench, "rollout", { since: at(20, 1) })).toEqual(["Rollout plan"])
+      expect(found(bench, "rollout", { until: at(20) }).sort()).toEqual(["#launch, 2026-10-10 09:00", "ENG-7 Rollout checklist"])
+      expect(found(bench, "rollout", { until: at(19, 59) })).toEqual(["#launch, 2026-10-10 09:00"])
+      expect(found(bench, "rollout", { since: at(20), until: at(20) })).toEqual(["ENG-7 Rollout checklist"])
+      expect(found(bench, "rollout", { since: at(31) })).toEqual([])
+    })
+
+    test("applies the filters before the limit, so a hit that is filtered out makes room for the next", async () => {
+      const bench = await benchWith([CHAT, TICKET, PLAN])
+
+      expect(found(bench, "rollout", { limit: 1, sources: ["slack"] })).toEqual(["#launch, 2026-10-10 09:00"])
+      expect(found(bench, "rollout", { limit: 1, until: at(10) })).toEqual(["#launch, 2026-10-10 09:00"])
+    })
+  })
+
+  describe("a key in the query", () => {
+    const PULL_REQUEST = {
+      ...issue("pr-7", { key: "#7", title: "Add retries", text: "Retries with backoff." }),
+      source: "github",
+      kind: "pull_request" as const
+    }
+    const TICKET = issue("issue-142", { key: "ENG-142", title: "Rotate the signing keys", text: "They expire soon." })
+    const LOUD = note(
+      "doc-loud",
+      "Rollout at 7",
+      "The rollout, the whole rollout, starts at 7 and ends at 7. ENG-142 can wait for the rollout."
+    )
+
+    test("puts the chunks of the object it names first, above chunks that match the words better", async () => {
+      const bench = await benchWith([PULL_REQUEST, TICKET, LOUD, LUNCH])
+
+      // Without the sign the number is a word like any other, and the document that repeats it wins.
+      expect(found(bench, "rollout 7")).toEqual(["Rollout at 7", "#7 Add retries"])
+      expect(found(bench, "rollout #7")).toEqual(["#7 Add retries", "Rollout at 7"])
+      expect(found(bench, "rollout ENG-142")).toEqual(["ENG-142 Rotate the signing keys", "Rollout at 7"])
+    })
+
+    test("is found however it is cased and whatever stands around it", async () => {
+      const bench = await benchWith([PULL_REQUEST, TICKET, LOUD])
+
+      for (const query of ["rollout eng-142", "rollout Eng-142?", "(ENG-142) rollout", "rollout, ENG-142."]) {
+        expect(found(bench, query), query).toEqual(["ENG-142 Rotate the signing keys", "Rollout at 7"])
+      }
+      expect(found(bench, "what about #7?")).toEqual(["#7 Add retries", "Rollout at 7"])
+    })
+
+    test.each([
+      ["a key with more after its number", "rollout ENG-142-b"],
+      ["a key inside a longer word", "rollout xENG-1420"],
+      ["a key at the end of a longer word", "rollout pre-ENG-142"],
+      ["a key that follows a digit", "rollout 5ENG-142"],
+      ["a number without its sign", "rollout 142"],
+      ["a key that names nothing", "rollout ENG-999 #999"]
+    ])("is not %s: such a query is ranked by its words alone", async (_label, query) => {
+      const bench = await benchWith([PULL_REQUEST, TICKET, LOUD])
+
+      expect(found(bench, query)[0]).toBe("Rollout at 7")
+    })
+
+    test("puts every chunk of a long object first, and the object's comments only where their words put them", async () => {
+      const long = issue("issue-142", { key: "ENG-142", title: "Rotate the signing keys", text: "They expire soon. ".repeat(150) })
+      const remark = comment("comment-1", { parentId: "issue-142", text: "A remark." })
+      const bench = await benchWith([long, remark, LOUD])
+
+      const titles = found(bench, "rollout ENG-142")
+
+      expect(titles).toEqual([
+        "ENG-142 Rotate the signing keys",
+        "ENG-142 Rotate the signing keys",
+        "Rollout at 7",
+        "Comment on ENG-142 Rotate the signing keys"
+      ])
+    })
+
+    test("names every object that has it, in whichever account", async () => {
+      const bench = openBench()
+      connect(bench.db, OTHER_ACCOUNT)
+      append(bench, [TICKET, LOUD])
+      append(bench, [issue("issue-elsewhere", { key: "ENG-142", title: "Another team's ticket", text: "Unrelated." })], {
+        accountId: OTHER_ACCOUNT
+      })
+      await deriveQueued(bench)
+
+      expect(found(bench, "rollout ENG-142").slice(0, 2).sort()).toEqual([
+        "ENG-142 Another team's ticket",
+        "ENG-142 Rotate the signing keys"
+      ])
+      expect(found(bench, "rollout ENG-142")[2]).toBe("Rollout at 7")
+    })
+
+    test("does not bring back an object that a filter leaves out, or one that was deleted", async () => {
+      const bench = await benchWith([TICKET, LOUD])
+
+      expect(found(bench, "rollout ENG-142", { sources: ["gdrive"] })).toEqual(["Rollout at 7"])
+      append(bench, [removal("tombstone", TICKET, at(5))])
+      // Until its chunk is cut away the deleted object is still found by its words, but its key no longer puts it first.
+      expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7", "ENG-142 Rotate the signing keys"])
+      await deriveQueued(bench)
+      expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7"])
+    })
+  })
+})
+
+describe("keywordSnippet", () => {
+  const LONG = [
+    "The first paragraph is about nothing in particular and goes on for a while, so that what matters lies far from the start.",
+    "It is followed by a second paragraph that is no more to the point than the first one was, and just as long as that.",
+    "Only here, well into the text, does the rollout come up: it starts on Monday at nine.",
+    "And then the text goes on again, about other things, for longer than a snippet has room for, until it finally ends."
+  ].join("\n\n")
+
+  test("gives the stretch of a chunk's text around what the query matched, on one line, marked where it was cut", async () => {
+    const bench = await benchWith([note("doc-long", "Notes", LONG)])
+
+    const snippet = keywordSnippet(bench.db, "when is the rollout", rowidOf(bench, "Notes"))
+
+    expect(snippet).toContain("does the rollout come up: it starts on Monday at nine.")
+    expect(snippet).toMatch(/^….*…$/)
+    expect(snippet).not.toMatch(/\s{2,}|\n/)
+    expect(snippet.length).toBeLessThan(LONG.length / 2)
+  })
+
+  test("gives a short text whole", async () => {
+    const bench = await benchWith([ROLLOUT])
+
+    expect(keywordSnippet(bench.db, "rollout", rowidOf(bench, "Launch plan"))).toBe(
+      "The rollout starts on Monday, and the deploy follows on Tuesday."
+    )
+  })
+
+  test("is cut from the chunk it is asked for, not from another that matches the same query", async () => {
+    const bench = await benchWith([ROLLOUT, note("doc-other", "Notes", "Nobody mentioned a rollout on Friday.")])
+
+    expect(keywordSnippet(bench.db, "rollout", rowidOf(bench, "Launch plan"))).toBe(
+      "The rollout starts on Monday, and the deploy follows on Tuesday."
+    )
+    expect(keywordSnippet(bench.db, "rollout", rowidOf(bench, "Notes"))).toBe("Nobody mentioned a rollout on Friday.")
+  })
+
+  test("gives the start of the text when only the title matched", async () => {
+    const bench = await benchWith([note("doc-long", "Signing keys", LONG)])
+
+    const snippet = keywordSnippet(bench.db, "keys", rowidOf(bench, "Signing keys"))
+
+    expect(snippet).toMatch(/^The first paragraph is about nothing in particular .*…$/)
+  })
+
+  test("is empty when the query matches nothing in the chunk, or holds no word to look for", async () => {
+    const bench = await benchWith([ROLLOUT])
+    const rowid = rowidOf(bench, "Launch plan")
+
+    expect(keywordSnippet(bench.db, "zebra", rowid)).toBe("")
+    expect(keywordSnippet(bench.db, "the of", rowid)).toBe("")
+    expect(keywordSnippet(bench.db, '"rollout', rowid + 1)).toBe("")
+  })
+})

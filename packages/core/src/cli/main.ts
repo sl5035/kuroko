@@ -1,12 +1,12 @@
 import path from "node:path"
-import type { Client, MethodResult } from "@kuroko/protocol"
-import { connectCore } from "../client/index"
+import { type Client, RpcError } from "@kuroko/protocol"
 import { describeFailure, type EntryHost, runCore } from "../entry"
-import { startCore } from "../main"
-import { errorCode } from "../platform/errors"
+import { withCore } from "../main"
+import { KurokoError } from "../platform/errors"
 import type { Platform } from "../platform/index"
-import { defaultHome, homePaths } from "../platform/paths"
-import { homeFlag, parseFlags, UsageError } from "./flags"
+import { defaultHome } from "../platform/paths"
+import { homeFlag, parseFlags, parseFlagsAndArgument, UsageError } from "./flags"
+import { describeRejected, describeSearch, describeSeed, describeSources, describeStatus, printable } from "./print"
 
 /** What the command line needs from the process it runs in. */
 export interface CliIo extends EntryHost {
@@ -15,18 +15,42 @@ export interface CliIo extends EntryHost {
   stdout: { write(text: string): unknown }
 }
 
-export type Command = { name: "status"; home: string; json: boolean } | { name: "serve"; home: string }
+export type Command =
+  | { name: "status" | "sources"; home: string; json: boolean }
+  | { name: "serve"; home: string; dev: boolean }
+  | { name: "seed"; home: string; folder: string }
+  | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
+
+/** A command that asks a core something and prints the answer. */
+type Question = Exclude<Command, { name: "serve" }>
+
+/** What a command prints, and what went wrong with what it was asked to do, when something did. */
+interface Answer {
+  text: string
+  problem?: string
+}
 
 const USAGE = `usage: kuroko <command> [options]
 
-  status [--home <dir>] [--json]   print the health of the core
-  serve [--home <dir>]             run the core in the foreground until interrupted
+  status [--home <dir>] [--json]
+      print the health of the core, its background work and its sources
+  serve [--home <dir>] [--dev]
+      run the core in the foreground until interrupted; --dev also serves the development methods
+  seed <folder> [--home <dir>]
+      load a folder of made-up events, such as fixtures/workspaces/small, as a source
+  search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
+      search what the sources hold; --source may be given more than once
+  sources [--home <dir>] [--json]
+      list the connected sources
 
 --home defaults to KUROKO_HOME, or else to the development data folder.`
 const CLIENT_NAME = "kuroko-cli"
 const EXIT_OK = 0
 const EXIT_FAILED = 1
 const EXIT_USAGE = 2
+const TEXT = { type: "string" } as const
+const SWITCH = { type: "boolean" } as const
+const MOST_HITS = 50
 
 /**
  * Runs one `kuroko` command and resolves to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood.
@@ -35,9 +59,14 @@ const EXIT_USAGE = 2
 export async function run(argv: string[], io: CliIo, platform?: Partial<Platform>): Promise<number> {
   try {
     const command = parseCommand(argv, io)
-    if (command.name === "serve") return await runCore({ home: command.home }, io, platform)
-    await printStatus(command, io, platform)
-    return EXIT_OK
+    if (command.name === "serve") return await runCore({ home: command.home, devMethods: command.dev }, io, platform)
+    // A core this command starts serves the development methods, which is how `seed` loads a folder.
+    const core = { home: command.home, platform, devMethods: true, client: CLIENT_NAME }
+    const { text, problem } = await withCore(core, (client) => answer(command, client))
+    io.stdout.write(text)
+    if (problem === undefined) return EXIT_OK
+    io.stderr.write(`kuroko: ${problem}\n`)
+    return EXIT_FAILED
   } catch (err) {
     if (err instanceof UsageError) {
       io.stderr.write(`kuroko: ${err.message}\n${USAGE}\n`)
@@ -54,62 +83,83 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
   // The development folder unless told otherwise, so the command line never touches the installed app's data by accident.
   const homeOf = (flag: string | undefined): string =>
     flag === undefined ? defaultHome({ env: io.env, homedir: io.homedir, development: true }) : homeFlag(flag)
-  if (name === "status") {
-    const flags = parseFlags(rest, { home: { type: "string" }, json: { type: "boolean" } })
-    return { name, home: homeOf(flags.home), json: flags.json ?? false }
+  switch (name) {
+    case "status":
+    case "sources": {
+      const flags = parseFlags(rest, { home: TEXT, json: SWITCH })
+      return { name, home: homeOf(flags.home), json: flags.json ?? false }
+    }
+    case "serve": {
+      const flags = parseFlags(rest, { home: TEXT, dev: SWITCH })
+      return { name, home: homeOf(flags.home), dev: flags.dev ?? false }
+    }
+    case "seed": {
+      const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT }, "seed needs a folder")
+      return { name, home: homeOf(flags.home), folder: argument }
+    }
+    case "search": {
+      const options = { home: TEXT, json: SWITCH, limit: TEXT, source: { ...TEXT, multiple: true } } as const
+      const { flags, argument } = parseFlagsAndArgument(rest, options, "search needs a query")
+      const search = { name, home: homeOf(flags.home), json: flags.json ?? false, query: argument }
+      return { ...search, ...limitFlag(flags.limit), ...sourceFlags(flags.source) }
+    }
+    default:
+      throw new UsageError(name === undefined ? "no command given" : "unknown command")
   }
-  if (name === "serve") {
-    const flags = parseFlags(rest, { home: { type: "string" } })
-    return { name, home: homeOf(flags.home) }
+}
+
+function limitFlag(value: string | undefined): { limit?: number } {
+  if (value === undefined) return {}
+  const limit = Number(value)
+  if (!/^\d+$/.test(value) || limit < 1 || limit > MOST_HITS) throw new UsageError(`--limit needs a whole number from 1 to ${MOST_HITS}`)
+  return { limit }
+}
+
+function sourceFlags(values: string[] | undefined): { sources?: string[] } {
+  if (values === undefined) return {}
+  if (values.includes("")) throw new UsageError("--source needs a name")
+  return { sources: values }
+}
+
+/** Asks a core what the command wants to know, and returns what the command prints. */
+async function answer(command: Question, client: Client): Promise<Answer> {
+  switch (command.name) {
+    case "status": {
+      const health = await client.call("health", {})
+      const { accounts } = await client.call("sources.list", {})
+      return { text: command.json ? json({ health, sources: accounts }) : describeStatus(health, accounts) }
+    }
+    case "sources": {
+      const listed = await client.call("sources.list", {})
+      return { text: command.json ? json(listed) : describeSources(listed.accounts) }
+    }
+    case "seed":
+      return seed(command.folder, client)
+    case "search": {
+      const { query, limit, sources } = command
+      const found = await client.call("search.query", { query, limit, sources })
+      return { text: command.json ? json(found) : describeSearch(found) }
+    }
   }
-  throw new UsageError(name === undefined ? "no command given" : "unknown command")
 }
 
-async function printStatus(command: { home: string; json: boolean }, io: CliIo, platform?: Partial<Platform>): Promise<void> {
-  const health = await withCore(command.home, platform, (client) => client.call("health", {}))
-  io.stdout.write(command.json ? `${JSON.stringify(health)}\n` : describeHealth(health))
-}
-
-function describeHealth(health: MethodResult<"health">): string {
-  const { p50, p99 } = health.eventLoopDelayMs
-  return [
-    `status: ${health.status}`,
-    `core version: ${health.coreVersion}`,
-    `uptime: ${health.uptimeMs} ms`,
-    `schema version: ${health.schemaVersion}`,
-    `vector search: ${health.vectorSearch ? "available" : "unavailable"}`,
-    `event-loop delay: p50 ${p50.toFixed(1)} ms, p99 ${p99.toFixed(1)} ms`,
-    ""
-  ].join("\n")
-}
-
-/** Runs `use` against the core serving a data folder, or, when none is, against one started here for the length of the call. */
-async function withCore<T>(home: string, platform: Partial<Platform> | undefined, use: (client: Client) => Promise<T>): Promise<T> {
-  const running = await connectIfRunning(homePaths(path.resolve(home)).socket)
-  if (running !== undefined) return closingAfter(running, use)
-  const core = await startCore({ home, platform })
+async function seed(folder: string, client: Client): Promise<Answer> {
   try {
-    return await closingAfter(await connectCore({ socketPath: core.socketPath, client: CLIENT_NAME }), use)
-  } finally {
-    await core.stop()
-  }
-}
-
-async function connectIfRunning(socketPath: string): Promise<Client | undefined> {
-  try {
-    return await connectCore({ socketPath, client: CLIENT_NAME })
+    // Resolved here: a core that is already running has a working directory of its own.
+    const seeded = await client.call("dev.seed", { path: path.resolve(folder) })
+    const text = describeSeed(seeded)
+    // A load that left lines out has not loaded the folder, whatever else it stored.
+    return seeded.rejected === 0 ? { text } : { text, problem: describeRejected(seeded.rejected) }
   } catch (err) {
-    const code = errorCode(err)
-    // No socket file, or one that nothing serves: no core is running on this data folder.
-    if (code === "ENOENT" || code === "ECONNREFUSED") return undefined
-    throw err
+    // A core this command starts serves the development methods, so only one that was already running can refuse.
+    if (!(err instanceof RpcError) || err.code !== "method_not_found") throw err
+    throw new KurokoError(
+      "the core running on this data folder does not serve the development methods: stop it, or run it with `kuroko serve --dev`"
+    )
   }
 }
 
-async function closingAfter<T>(client: Client, use: (client: Client) => Promise<T>): Promise<T> {
-  try {
-    return await use(client)
-  } finally {
-    client.close()
-  }
+/** A value as one line of JSON, with nothing in it that a terminal would act on. */
+function json(value: unknown): string {
+  return `${printable(JSON.stringify(value))}\n`
 }

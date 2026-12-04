@@ -55,6 +55,27 @@ describe("startTestCore", () => {
     expect(await testCore.client.call("health", {})).toMatchObject({ uptimeMs: 1_500, eventLoopDelayMs: { p50: 2, p99: 31.5 } })
   })
 
+  test("serves the development methods only when the test asks for them, as a core does", async () => {
+    const plain = await startTestCore()
+    onTestFinished(() => plain.stop())
+    const forDevelopment = await startTestCore({ devMethods: true })
+    onTestFinished(() => forDevelopment.stop())
+    const nowhere = { path: path.join(plain.home, "no-workspace") }
+
+    // No folder is there, which only a core that serves the method gets as far as finding out.
+    await expect(plain.client.call("dev.seed", nowhere)).rejects.toMatchObject({ code: "method_not_found" })
+    await expect(forDevelopment.client.call("dev.seed", nowhere)).rejects.toMatchObject({ code: "not_found" })
+  })
+
+  test("hands the seams the test brings to the platform, beside what it is told of the core itself", async () => {
+    const logger = new MemoryLogger()
+    const testCore = await startTestCore({ devMethods: true, logger, clock: new FakeClock(1_700_000_000_000) })
+    onTestFinished(() => testCore.stop())
+
+    expect(testCore.platform.logger).toBe(logger)
+    expect(testCore.platform.clock.now()).toBe(1_700_000_000_000)
+  })
+
   test("runs the core on the temporary folder the test brings, when it brings one", async () => {
     const { temp } = countedHome()
     fs.writeFileSync(path.join(temp.home, "left-by-the-test"), "kept")

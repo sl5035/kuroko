@@ -89,6 +89,56 @@ describe("systemClock", () => {
     expect(timers.cleared).toEqual([2])
   })
 
+  test("a delay longer than a system timer can hold is waited out in stretches, and the function runs once all of it has passed", () => {
+    const timers = manualTimers()
+    const thirtyDays = 30 * 24 * 3_600_000
+    let runs = 0
+    systemClock(timers.functions).setTimeout(() => {
+      runs += 1
+    }, thirtyDays)
+    timers.fire(1)
+    const afterTheFirstStretch = runs
+    timers.fire(2)
+
+    // A system timer asked for more than 2^31 - 1 milliseconds fires after one millisecond instead.
+    expect([...timers.armed.values()].map((timer) => timer.ms)).toEqual([2 ** 31 - 1, thirtyDays - (2 ** 31 - 1)])
+    expect([afterTheFirstStretch, runs]).toEqual([0, 1])
+  })
+
+  test("the longest delay a system timer can hold is still one timer", () => {
+    const timers = manualTimers()
+    systemClock(timers.functions).setTimeout(() => {}, 2 ** 31 - 1)
+
+    expect([...timers.armed.values()].map((timer) => timer.ms)).toEqual([2 ** 31 - 1])
+  })
+
+  test("cancelling a delay that is waited out in stretches clears the stretch under way, and the function never runs", () => {
+    const timers = manualTimers()
+    let runs = 0
+    const cancel = systemClock(timers.functions).setTimeout(() => {
+      runs += 1
+    }, 2 ** 32)
+    timers.fire(1)
+    cancel()
+
+    expect(timers.cleared).toEqual([2])
+    expect(runs).toBe(0)
+  })
+
+  test("turn resolves once the event loop has had its turn: what was set to run in it has run by then", async () => {
+    const order: string[] = []
+    const turned = systemClock()
+      .turn()
+      .then(() => order.push("the turn"))
+    setImmediate(() => order.push("set after the turn was asked for"))
+    order.push("the same moment")
+
+    await turned
+    await systemClock().turn()
+
+    expect(order).toEqual(["the same moment", "the turn", "set after the turn was asked for"])
+  })
+
   test("runs on the system's timers unless given others: a timer is pending once set, and gone once cancelled", () => {
     const before = activeTimers()
     const cancel = systemClock().setTimeout(() => {}, 3_600_000)

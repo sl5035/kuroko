@@ -8,15 +8,30 @@ import {
   PROTOCOL_VERSION
 } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { connectPeer, greetedPeer, ownTestCore, type Peer } from "./support"
+import { clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
+
+/** What a valid call may refer to in a core that has loaded the small workspace. */
+interface Loaded {
+  /** The id of a chunk the core holds. */
+  chunkId: string
+}
 
 // One valid call for every method: adding a method to the protocol's table without adding it here does not compile.
-const VALID_PARAMS: { [M in MethodName]: MethodParams<M> } = {
-  hello: { client: "zebra-client", protocolVersion: PROTOCOL_VERSION },
-  health: {},
-  shutdown: {},
-  "events.subscribe": { topics: ["core.status"] },
-  "events.unsubscribe": { topics: ["core.status"] }
+const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } = {
+  hello: () => ({ client: "zebra-client", protocolVersion: PROTOCOL_VERSION }),
+  health: () => ({}),
+  shutdown: () => ({}),
+  "events.subscribe": () => ({ topics: ["core.status"] }),
+  "events.unsubscribe": () => ({ topics: ["core.status"] }),
+  "search.query": () => ({
+    query: "okapi-word webhook retries",
+    limit: 5,
+    sources: ["slack", "gdrive"],
+    since: "2026-10-01T00:00:00.000Z"
+  }),
+  "search.open": ({ chunkId }) => ({ chunkId }),
+  "sources.list": () => ({}),
+  "dev.seed": () => ({ path: SMALL_WORKSPACE })
 }
 
 // No method takes any of these.
@@ -29,9 +44,21 @@ const WRONG_SHAPES: [label: string, params: unknown][] = [
   ["missing", undefined]
 ]
 
+const DEV_METHODS = METHOD_NAMES.filter((method) => METHODS[method].dev)
+
 /** A connection to a whole core that may call the method: every method but hello needs hello first. */
 async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
   return method === "hello" ? connectPeer(socketPath) : greetedPeer(socketPath)
+}
+
+/** A whole core that serves every method and has loaded the small workspace, so that each has something to answer about. */
+async function loadedCore() {
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  const { hits } = await testCore.client.call("search.query", { query: "webhook retries", limit: 1 })
+  const [hit] = hits
+  if (hit === undefined) throw new Error("the small workspace gave no hit to open")
+  return { ...testCore, loaded: { chunkId: hit.chunkId } }
 }
 
 describe("the protocol's method table", () => {
@@ -42,19 +69,19 @@ describe("the protocol's method table", () => {
 
 describe.each(METHOD_NAMES)("%s, called on a core over its socket", (method) => {
   test("has a handler, whose result for a valid call fits the method's result schema", async () => {
-    const { core, platform } = await ownTestCore()
+    const { core, platform, loaded } = await loadedCore()
     const peer = await peerFor(method, core.socketPath)
 
-    const answer = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request("id-plugh-42", method, VALID_PARAMS[method]))
+    const answer = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request("id-plugh-42", method, VALID_PARAMS[method](loaded)))
 
     expect(answer.id).toBe("id-plugh-42")
     expect(METHODS[method].result.safeParse(answer.result)).toMatchObject({ success: true })
     expect(platform.logger.records.filter((record) => record.level === "error")).toEqual([])
-    platform.logger.assertNoContent(["zebra-client", "id-plugh-42"])
+    platform.logger.assertNoContent(["zebra-client", "id-plugh-42", "okapi-word"])
   })
 
   test.each(WRONG_SHAPES)("refuses params that are %s with invalid_params", async (_label, params) => {
-    const { core, platform } = await ownTestCore()
+    const { core, platform } = await ownTestCore({ devMethods: true })
     const peer = await peerFor(method, core.socketPath)
 
     const refusal = JSON_RPC_ERROR_RESPONSE_SCHEMA.parse(await peer.request(7, method, params))
@@ -64,5 +91,24 @@ describe.each(METHOD_NAMES)("%s, called on a core over its socket", (method) => 
     expect(refusal.error.message).toMatch(new RegExp(`^${method.replace(".", "\\.")} params are invalid: `))
     expect(JSON.stringify(refusal)).not.toMatch(/wombat|numbat/)
     platform.logger.assertNoContent(["wombat-value", "numbatKey"])
+  })
+})
+
+describe("the protocol's development methods", () => {
+  test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
+    expect(DEV_METHODS).toEqual(["dev.seed"])
+  })
+})
+
+describe.each(DEV_METHODS)("%s, called on a core that does not serve the development methods", (method) => {
+  test("is answered exactly as a method the protocol does not have, whatever its params", async () => {
+    const { core, platform } = await ownTestCore()
+    const peer = await greetedPeer(core.socketPath)
+    const unknown = await peer.request(7, "quokka.method", { numbatKey: "wombat-value" })
+
+    expect(await peer.request(7, method, VALID_PARAMS[method]({ chunkId: "none" }))).toEqual(unknown)
+    expect(await peer.request(7, method, { numbatKey: "wombat-value" })).toEqual(unknown)
+    expect(JSON_RPC_ERROR_RESPONSE_SCHEMA.parse(unknown).error.data.code).toBe("method_not_found")
+    expect(platform.logger.records.filter((record) => record.scope === "ingest")).toEqual([])
   })
 })

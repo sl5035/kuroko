@@ -22,7 +22,8 @@ const HEALTHY = {
   uptimeMs: 0,
   schemaVersion: MIGRATIONS.length,
   vectorSearch: true,
-  eventLoopDelayMs: { p50: 0, p99: 0 }
+  eventLoopDelayMs: { p50: 0, p99: 0 },
+  jobs: { pending: 0, running: 0, failed: 0 }
 }
 
 type Extras = Pick<StartCoreOptions, "vecExtensionPath" | "coreVersion">

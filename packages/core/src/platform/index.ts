@@ -1,4 +1,5 @@
 import { systemClock, type Clock } from "./clock"
+import { nodeFiles, type Files } from "./files"
 import { createAllowList, createHttp, type AllowList, type Http } from "./http"
 import { fileLogger, type FileLoggerOptions, type Logger, type LogLevel } from "./logger"
 import { monitorLoopDelay, type LoopDelay } from "./loopDelay"
@@ -17,6 +18,8 @@ export interface Platform {
   sockets: WebSockets
   secrets: Secrets
   loopDelay: LoopDelay
+  /** Opens one folder for reading and writing. A factory, because the folder is chosen at each use. */
+  files(root: string): Files
 }
 
 /**
@@ -46,6 +49,7 @@ export function createPlatform(options: {
     sockets: overrides.sockets ?? createWebSockets({ allowList, logger }),
     secrets,
     loopDelay,
+    files: overrides.files ?? nodeFiles,
     async close() {
       loopDelay.stop()
       await closeLog()

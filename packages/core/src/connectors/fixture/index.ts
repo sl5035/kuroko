@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto"
+import path from "node:path"
+import { describeIssues } from "@kuroko/protocol"
+import { z } from "zod"
+import { KurokoError } from "../../platform/errors"
+import type { Files } from "../../platform/files"
+import { type Batch, type Connector, type Cursor, type ItemFailure, sourceEventSchema } from "../contract"
+
+export interface FixtureConnectorOptions {
+  /** Confined to the workspace folder: each `<stream>.jsonl` file in it is a stream, and each line of one an event. */
+  files: Files
+  /** The most events a batch holds; 50 when omitted. */
+  batchSize?: number
+}
+
+/** What an account of the fixture source is configured with: the workspace folder, and the batch size if not the default. */
+export const fixtureConfigSchema = z.strictObject({
+  path: z.string().refine((folder) => path.isAbsolute(folder)),
+  batchSize: z.int().positive().optional()
+})
+
+const SOURCE = "fixture"
+const EXTENSION = ".jsonl"
+const DEFAULT_BATCH_SIZE = 50
+
+/**
+ * How many lines of a stream's file the runs before this one consumed, and the hash of those lines: a file that was
+ * rewritten since no longer begins with them, and is then read from its start.
+ */
+const cursorSchema = z.strictObject({ line: z.int().nonnegative(), hash: z.string() })
+
+// What a line that is not an event still says of its object: each member counts only if it is text and not empty.
+const nameSchema = z.string().min(1).optional().catch(undefined)
+const identitySchema = z.object({ source: nameSchema, kind: nameSchema, objectId: nameSchema })
+
+/**
+ * Reads a workspace folder as a source, so that made-up workspaces enter through the same ingest path as real ones.
+ * A line that is not an event is reported as a failure and passed over; an event later than the window ends the run.
+ */
+export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE }: FixtureConnectorOptions): Connector {
+  return {
+    source: SOURCE,
+    capabilities: { incremental: true, fidelity: "upsert", push: false },
+    async streams() {
+      const names = await files.list(".")
+      // A hidden file, such as the lock an editor keeps beside a file it has open, is no part of a workspace.
+      return names
+        .filter((name) => name.length > EXTENSION.length && name.endsWith(EXTENSION) && !name.startsWith("."))
+        .map((name) => name.slice(0, -EXTENSION.length))
+        .sort()
+    },
+    async *sync(stream, cursor, window) {
+      const consumed = consumedLines(cursor)
+      const lines = (await files.readText(`${stream}${EXTENSION}`)).split("\n")
+      // Appending is safe to repeat, so a file that no longer begins with the lines the cursor covers is read again from its start.
+      const start = consumed.line <= lines.length && hashOf(lines.slice(0, consumed.line)) === consumed.hash ? consumed.line : 0
+      const read = createHash("sha256")
+      let batch: Batch = { events: [], cursor: consumed, failures: [] }
+      for (const [index, line] of lines.entries()) {
+        read.update(index === 0 ? line : `\n${line}`)
+        if (index < start || line.trim() === "") continue
+        const value = parseJson(line)
+        const parsed = sourceEventSchema.safeParse(value)
+        // The cursor stays before the first event past the window, so a later run starts with it.
+        if (parsed.success && parsed.data.occurredAt > window.end) break
+        // A last line with no line break yet may still be being written: unless it is an event already, a later run reads it.
+        if (!parsed.success && index === lines.length - 1) break
+        if (parsed.success) batch.events.push(parsed.data)
+        else batch.failures.push(invalidEvent(value, index + 1))
+        batch.cursor = { line: index + 1, hash: read.copy().digest("hex") }
+        if (batch.events.length === batchSize) {
+          yield batch
+          batch = { events: [], cursor: batch.cursor, failures: [] }
+        }
+      }
+      if (batch.events.length > 0 || batch.failures.length > 0) yield batch
+    }
+  }
+}
+
+/** What a cursor holds; no lines for a stream never read. A cursor comes back from the database, so its shape is checked. */
+function consumedLines(cursor: Cursor | null): z.output<typeof cursorSchema> {
+  if (cursor === null) return { line: 0, hash: hashOf([]) }
+  const parsed = cursorSchema.safeParse(cursor)
+  // The stream is not named: its name is a file's, which is the user's own.
+  if (!parsed.success) throw new KurokoError(`the cursor of a fixture stream is invalid: ${describeIssues(parsed.error)}`)
+  return parsed.data
+}
+
+/** The hash of some lines as their file holds them, each joined to the next by a line break. */
+function hashOf(lines: readonly string[]): string {
+  return createHash("sha256").update(lines.join("\n")).digest("hex")
+}
+
+/** The line as JSON, or undefined, which no JSON text gives, for a line that is not JSON. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // The parser's message quotes the line, so it is dropped: the line is reported as a failure, by its number.
+    return undefined
+  }
+}
+
+/** The failure for a line that is not an event, named by what the line says of its object, or else by its line number. */
+function invalidEvent(value: unknown, lineNumber: number): ItemFailure {
+  const named = identitySchema.safeParse(value).data
+  return {
+    source: named?.source ?? SOURCE,
+    kind: named?.kind ?? "unknown",
+    objectId: named?.objectId ?? String(lineNumber),
+    reason: "invalid_event"
+  }
+}

@@ -1,4 +1,12 @@
-export { startTestCore, type TestCore } from "./core"
+export {
+  connectorSuite,
+  type ConnectorSubject,
+  type RecordedObject,
+  type RecordedSource,
+  type RecordedVersion,
+  type RegisterTest
+} from "./connectorSuite"
+export { startTestCore, type TestCore, type TestCoreOptions } from "./core"
 export { FakeClock } from "./fakeClock"
 export { fakeLoopDelay, type FakeLoopDelay } from "./fakeLoopDelay"
 export { MemoryLogger, type LogRecord } from "./memoryLogger"

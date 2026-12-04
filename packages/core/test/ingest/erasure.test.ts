@@ -1,0 +1,115 @@
+import fs from "node:fs"
+import path from "node:path"
+import { describe, expect, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
+import { disconnectAccount } from "../../src/ingest/disconnect"
+import { backupDatabase, openDatabase } from "../../src/store"
+import { closing } from "../store/support"
+import { append, at, connect, deriveQueued, document, message, openBench, OTHER_ACCOUNT, removal, search, type Bench } from "./support"
+
+// Several lines long: a text that fills more of a page than the row written in its place leaves more of itself behind.
+const SECRET = [
+  "The vault passphrase is xylophonequartzzebra, and nobody outside the team may know it.",
+  "The spare badge code is plumbobwidgetquokka; it opens the server room until Friday.",
+  "Ask Wren Okonkwo for the periwinklemongoose token if either of the two stops working."
+].join("\n")
+// Stretches of the text and of its words as the full-text index keeps them, which cuts the endings off some.
+const TRACES = ["quartzzebr", "widgetquokk", "winklemongoos", "vault passphrase is", "spare badge code is"]
+const DOOMED = message("m-secret", { text: SECRET, createdAt: at(30) })
+
+/** Twelve other messages, three to a quarter of an hour, so that the store holds more than what is deleted. */
+function others(): SourceEvent[] {
+  return Array.from({ length: 12 }, (_, n) =>
+    message(`m-other-${n}`, { text: `Made-up note ${n}: the heron count stood at ${n * 7} on that day.`, createdAt: at(60 + n * 5) })
+  )
+}
+
+/** Which traces of the deleted text some bytes hold. */
+function tracesIn(bytes: Uint8Array): string[] {
+  return TRACES.filter((trace) => Buffer.from(bytes).includes(trace))
+}
+
+/** Which traces the database file holds once everything written has reached it. */
+function tracesOnDisk({ db }: Bench): string[] {
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+  return tracesIn(fs.readFileSync(db.file))
+}
+
+/** Which traces the full-text index holds in the rows it keeps for itself. */
+function tracesInIndex({ db }: Bench): string[] {
+  return db.all<{ block: Uint8Array }>("SELECT block FROM chunk_fts_data").flatMap((row) => tracesIn(row.block))
+}
+
+describe("what a deletion leaves on disk", () => {
+  test("a deleted message leaves nothing of its text in the database file or in the full-text index's own rows", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const before = { found: search(bench.db, "xylophonequartzzebra").length, onDisk: tracesOnDisk(bench), inIndex: tracesInIndex(bench) }
+
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(bench)
+
+    expect(before).toMatchObject({ found: 1, onDisk: TRACES })
+    expect(before.inIndex).toEqual(expect.arrayContaining(TRACES.slice(0, 3)))
+    expect(search(bench.db, "xylophonequartzzebra")).toEqual([])
+    expect(tracesInIndex(bench)).toEqual([])
+    expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("a message deleted in a later session, by a connection opened anew, leaves nothing of its text in the file either", async () => {
+    const first = openBench()
+    append(first, [...others(), DOOMED])
+    await deriveQueued(first)
+    first.db.close()
+    const later = { ...first, db: closing(openDatabase({ file: first.db.file, vecExtensionPath: null, logger: first.logger })) }
+
+    append(later, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(later)
+
+    expect(tracesInIndex(later)).toEqual([])
+    expect(tracesOnDisk(later)).toEqual([])
+  })
+
+  test("a copy of the database taken after the deletion holds nothing of the text either", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(bench)
+
+    const copy = backupDatabase(bench.db, {
+      dir: path.join(path.dirname(bench.db.file), "copies"),
+      clock: bench.clock,
+      logger: bench.logger
+    })
+
+    expect(tracesIn(fs.readFileSync(copy))).toEqual([])
+  })
+
+  test("an edit that takes a text out of a document takes it out of the index's own rows too", async () => {
+    const bench = openBench()
+    append(bench, [...others(), document("doc-1", { text: `# Access\n\n${SECRET}\n` })])
+    await deriveQueued(bench)
+
+    append(bench, [document("doc-1", { text: "# Access\n\nAsk the team lead.\n" }, { occurredAt: at(31) })])
+    await deriveQueued(bench)
+
+    expect(search(bench.db, "xylophonequartzzebra")).toEqual([])
+    expect(tracesInIndex(bench)).toEqual([])
+  })
+
+  test("a removed account leaves nothing of what was read through it in the database file", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, others())
+    append(bench, [DOOMED, document("doc-1", { text: `# Access\n\n${SECRET}\n` })], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+
+    expect(tracesInIndex(bench)).toEqual([])
+    expect(tracesOnDisk(bench)).toEqual([])
+    expect(search(bench.db, "heron")).toHaveLength(4)
+  })
+})

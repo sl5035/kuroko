@@ -45,7 +45,16 @@ export interface OpenDatabaseOptions {
 const FILE_MODE = 0o600
 const SAVEPOINT = "nested_transaction"
 // The busy timeout comes first so that switching the journal mode waits for a lock instead of failing.
-const OPEN_PRAGMAS = "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON"
+const OPEN_PRAGMAS = [
+  "PRAGMA busy_timeout = 5000",
+  "PRAGMA journal_mode = WAL",
+  "PRAGMA synchronous = NORMAL",
+  "PRAGMA foreign_keys = ON",
+  // What is deleted is overwritten, so that a text erased from the log or the chunks is not left in the file.
+  "PRAGMA secure_delete = ON",
+  // A row that REPLACE removes fires its table's delete triggers too: without this the append-only log could be overwritten.
+  "PRAGMA recursive_triggers = ON"
+].join("; ")
 
 /** Opens the database file, creating it for its owner only, and applies the connection settings Kuroko relies on. */
 export function openDatabase({ file, vecExtensionPath, logger }: OpenDatabaseOptions): Db {

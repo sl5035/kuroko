@@ -1,0 +1,22 @@
+{
+  "name": "@kuroko/evals",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kuroko's evaluation code: made-up workspaces, question sets, scorers and benchmarks.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@kuroko/core": "workspace:*",
+    "@kuroko/protocol": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

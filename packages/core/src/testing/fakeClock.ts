@@ -1,4 +1,4 @@
-import { sleepUsing, type Cancel, type Clock } from "../platform/clock"
+import { eventLoopTurn, sleepUsing, type Cancel, type Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 
 interface Timer {
@@ -35,6 +35,11 @@ export class FakeClock implements Clock {
 
   sleep(ms: number, signal?: AbortSignal): Promise<void> {
     return sleepUsing((fn, delay) => this.setTimeout(fn, delay), ms, signal)
+  }
+
+  /** A real turn of the event loop, taken at once: code that gives way to other work goes on without the test moving time. */
+  turn(): Promise<void> {
+    return eventLoopTurn()
   }
 
   /**

@@ -4,7 +4,7 @@ Kuroko is an open-source meeting copilot for software teams that runs on your ow
 
 No bot joins the call: Kuroko sits beside it on your screen. The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet, because it has no speech-to-text engine. The core that reads a team's sources and answers with citations is being built in this repository. The app starts the core and keeps it running, but does not use it for answers yet. Nothing here connects to a real workspace yet.
+**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet, because it has no speech-to-text engine. The core that reads a team's sources and answers with citations is being built in this repository: so far it can load a made-up sample workspace and search it by keyword. The app starts the core and keeps it running, but does not use it for answers yet. Nothing here connects to a real workspace yet.
 
 ## How it works
 
@@ -15,8 +15,10 @@ No bot joins the call: Kuroko sits beside it on your screen. The name comes from
 ## Layout
 
 - `apps/desktop`: the Electron app. It started as [meetingly-ai](https://github.com/iskandaryv/meetingly-ai) 1.2.8 under Apache-2.0; see [NOTICE](NOTICE).
-- `packages/core`: the core, a process of its own with no window. Everything Kuroko stores and all of its work are moving there; today it keeps a database and answers for its own health.
+- `packages/core`: the core, a process of its own with no window and no Electron code, and the `kuroko` command line. Everything Kuroko stores and all of its work are moving there.
 - `packages/protocol`: the contract the core and its clients speak over a private socket.
+- `packages/evals`: the evaluation code. So far it holds the generator of the sample workspace.
+- `fixtures`: made-up test data. `fixtures/workspaces/small` is one project's history at an invented company.
 
 ## The app and its core
 
@@ -42,9 +44,25 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs the lint, the format check, the typecheck and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`. `pnpm e2e` builds it and starts it under Playwright on a temporary data folder.
+`pnpm check` runs the lint, the format check, the typecheck, the check that the sample workspace is what its generator writes, and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`. `pnpm e2e` builds it and starts it under Playwright on a temporary data folder.
 
 `pnpm build:local` builds the app, signs it and installs it as `/Applications/Kuroko.app`. It needs an Apple Development certificate in your keychain, which Xcode makes under Settings > Accounts > Manage Certificates, and it refuses to run while Kuroko is running.
+
+### The command line
+
+`pnpm kuroko <command>` talks to the core that is running on a data folder, or starts one for the length of the command. `--home <dir>` names the data folder; without it the commands use a development folder, never the installed app's.
+
+```bash
+pnpm kuroko seed fixtures/workspaces/small          # load the made-up sample workspace as a source
+pnpm kuroko search "who owns the billing migration"  # search it; --limit <n>, --source <name> and --json refine the answer
+pnpm kuroko sources                                  # list the connected sources and what each holds
+pnpm kuroko status                                   # the core's health, its background work and its sources
+pnpm kuroko serve --dev                              # run the core in the foreground; --dev also serves the development methods
+```
+
+`seed` uses a development method, which a core serves only when it was started for development: the commands' own core is, and so is `kuroko serve --dev`. It exits with 1 when the folder holds lines that are not events, and says so when it left events dated after now for a later seed.
+
+`pnpm eval fixtures` writes the sample workspace again from its generator in `packages/evals`; with `--check` it changes nothing and fails if the files differ.
 
 ## Licence
 

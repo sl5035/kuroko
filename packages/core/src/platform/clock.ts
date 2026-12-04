@@ -13,6 +13,8 @@ export interface Clock {
   setTimeout(fn: () => void, ms: number): Cancel
   /** Resolves after `ms` milliseconds, or rejects with the signal's reason if it aborts first. */
   sleep(ms: number, signal?: AbortSignal): Promise<void>
+  /** Resolves once the event loop has had its turn: whatever else was waiting to run, such as a client's call, has run. */
+  turn(): Promise<void>
 }
 
 /** Builds `Clock.sleep` on a clock's own timers, so the real clock and a test's clock abort the same way. */
@@ -34,22 +36,37 @@ export function sleepUsing(setTimer: Clock["setTimeout"], ms: number, signal?: A
   })
 }
 
+/** `Clock.turn` on the event loop itself. A test's clock takes it too: a turn is no passing of time. */
+export function eventLoopTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
 /** The two timer functions the real clock runs on. */
 export interface TimerFunctions {
   setTimeout(fn: () => void, ms: number): unknown
   clearTimeout(timer: unknown): void
 }
 
+// A system timer asked for a longer delay fires after one millisecond instead.
+const LONGEST_TIMER_MS = 2 ** 31 - 1
+
 /** The real clock: the system's time and timers. `timers` stands in for the system's in tests of the clock itself. */
 export function systemClock(timers: TimerFunctions = globalThis): Clock {
   const setTimer: Clock["setTimeout"] = (fn, ms) => {
-    const timer = timers.setTimeout(fn, ms)
+    let timer: unknown
+    // A delay no system timer can hold is waited out in stretches of the longest one that can.
+    const wait = (left: number): void => {
+      const stretch = Math.min(left, LONGEST_TIMER_MS)
+      timer = timers.setTimeout(() => (left > stretch ? wait(left - stretch) : fn()), stretch)
+    }
+    wait(ms)
     return () => timers.clearTimeout(timer)
   }
   return {
     now: () => Date.now(),
     monotonic: () => performance.now(),
     setTimeout: setTimer,
-    sleep: (ms, signal) => sleepUsing(setTimer, ms, signal)
+    sleep: (ms, signal) => sleepUsing(setTimer, ms, signal),
+    turn: eventLoopTurn
   }
 }

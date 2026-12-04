@@ -80,6 +80,22 @@ export async function leaveStaleSocket(socketPath: string): Promise<void> {
   await once(listener, "close")
 }
 
+/**
+ * Listens on a socket path and cuts every connection off the moment it is made, as a core that stops does to a client that
+ * arrives just then; closed when the test finishes. `connections` counts the clients that tried.
+ */
+export async function cutOffAtTheDoor(socketPath: string): Promise<{ connections(): number }> {
+  let made = 0
+  const listener = net.createServer((socket) => {
+    made += 1
+    socket.destroy()
+  })
+  listener.listen(socketPath)
+  await once(listener, "listening")
+  onTestFinished(() => void listener.close())
+  return { connections: () => made }
+}
+
 /** A raw client that has completed the WebSocket handshake by hand and does nothing more; closed when the test finishes. */
 export async function upgradedSocket(socketPath: string): Promise<net.Socket> {
   const raw = net.connect(socketPath)

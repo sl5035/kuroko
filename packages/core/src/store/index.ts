@@ -7,8 +7,82 @@ import { openDatabase, type Db } from "./database"
 import { migrate, schemaVersion, type Migration } from "./migrate"
 import { MIGRATIONS } from "./migrations"
 
+export {
+  clearFailure,
+  countAccountRows,
+  deleteAccount,
+  insertAccount,
+  listAccounts,
+  listStreams,
+  markStreamError,
+  markStreamOk,
+  readAccount,
+  readFailure,
+  readStream,
+  saveCursor,
+  saveFailure,
+  setAccountStatus,
+  type AccountCounts,
+  type AccountStatus,
+  type FailureCount,
+  type FailureRef,
+  type SourceAccount,
+  type StreamRef,
+  type StreamState
+} from "./accounts"
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
+export {
+  deleteAccountChunks,
+  deleteChunksFrom,
+  readChunk,
+  unitChunkHashes,
+  writeChunk,
+  writeChunkSpans,
+  type ChunkHashes,
+  type ChunkRow,
+  type ChunkSpan,
+  type UnitRef
+} from "./chunks"
 export { openDatabase, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
+export {
+  deleteAccountEvents,
+  erasePayloadsBefore,
+  hasLaterVersion,
+  insertEvent,
+  liveComments,
+  liveMessagesCreated,
+  liveName,
+  liveObject,
+  liveThread,
+  liveTranscriptLines,
+  readHead,
+  readPlacement,
+  writeHead,
+  type EventOp,
+  type LiveMember,
+  type NewEvent,
+  type ObjectHead,
+  type ObjectName,
+  type ObjectRef,
+  type Placement,
+  type VersionRef,
+  type Visibility
+} from "./events"
+export {
+  countJobs,
+  dueJobs,
+  finishJob,
+  insertJob,
+  leaseJob,
+  nextRunAt,
+  openJob,
+  recordJobFailure,
+  releaseJobs,
+  requeueJob,
+  rescheduleJob,
+  type Job,
+  type JobStatus
+} from "./jobs"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
 export { readSetting, writeSetting } from "./settings"

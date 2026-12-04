@@ -20,7 +20,8 @@ const HEALTHY = {
   uptimeMs: 0,
   schemaVersion: MIGRATIONS.length,
   vectorSearch: true,
-  eventLoopDelayMs: { p50: 0, p99: 0 }
+  eventLoopDelayMs: { p50: 0, p99: 0 },
+  jobs: { pending: 0, running: 0, failed: 0 }
 }
 
 function ownHost(env?: Record<string, string | undefined>) {
@@ -34,11 +35,18 @@ function homeFlag(folder: string): string[] {
 
 describe("parseEntryArgs", () => {
   test("reads the data folder, and the vector extension when one is named", () => {
-    expect(parseEntryArgs(["--home", "/data/kuroko"])).toEqual({ home: "/data/kuroko" })
+    expect(parseEntryArgs(["--home", "/data/kuroko"])).toEqual({ home: "/data/kuroko", devMethods: false })
     expect(parseEntryArgs(["--vec-extension=/app/vec0.dylib", "--home=/data/kuroko"])).toEqual({
       home: "/data/kuroko",
+      devMethods: false,
       vecExtensionPath: "/app/vec0.dylib"
     })
+  })
+
+  test("reads --dev as the wish to serve the development methods, which are off without it", () => {
+    expect(parseEntryArgs(["--home", "/data/kuroko", "--dev"])).toEqual({ home: "/data/kuroko", devMethods: true })
+    expect(parseEntryArgs(["--dev", "--home", "/data/kuroko"]).devMethods).toBe(true)
+    expect(parseEntryArgs(["--home", "/data/kuroko"]).devMethods).toBe(false)
   })
 
   test.each([
@@ -47,6 +55,7 @@ describe("parseEntryArgs", () => {
     [["--home="], "--home needs a folder"],
     [["--home", "/data/kuroko", "--vec-extension="], "--vec-extension needs a path"],
     [["--home"], "an option is missing its value, or was given one it does not take"],
+    [["--home", "/data/kuroko", "--dev=yes"], "an option is missing its value, or was given one it does not take"],
     [["--home", "/data/kuroko", "--wombat-value"], "unknown option"],
     [["--home", "/data/kuroko", "wombat-value"], "unexpected argument"]
   ])("%j is a usage error that says what is wrong without repeating what was given", (args, reason) => {
@@ -150,6 +159,28 @@ describe("runEntry", () => {
     })
   })
 
+  test("serves the development methods when it is given --dev, and does not know them without it", async () => {
+    const answers: unknown[] = []
+    for (const flags of [[], ["--dev"]]) {
+      const { home, paths } = ownTempHome()
+      const host = ownHost()
+      const exit = runEntry([...homeFlag(home), ...flags], host.io, createTestPlatform())
+      await Promise.race([host.listening, exit])
+      const client = await connectCore({ socketPath: paths.socket, client: "zebra-client" })
+      onTestFinished(() => client.close())
+
+      // No folder is there, which only a core that serves the method gets as far as finding out.
+      answers.push(await client.call("dev.seed", { path: path.join(home, "no-workspace") }).catch((err: unknown) => err))
+      host.signal("SIGTERM")
+      await exit
+    }
+
+    expect(answers).toMatchObject([
+      { name: "RpcError", code: "method_not_found" },
+      { name: "RpcError", code: "not_found" }
+    ])
+  })
+
   test("prints one line to stderr and exits with 1 when its core cannot start", async () => {
     const { home } = await ownTestCore()
     const host = ownHost()
@@ -182,7 +213,7 @@ describe("runEntry", () => {
 
     expect(await runEntry([...homeFlag(untouched), "--wombat-value"], host.io, createTestPlatform())).toBe(2)
 
-    expect(host.stderr()).toBe("kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>]\n")
+    expect(host.stderr()).toBe("kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev]\n")
     expect(fs.existsSync(untouched)).toBe(false)
   })
 })
@@ -200,7 +231,7 @@ describe("the entry run as a process of its own", () => {
       expect(ended).toEqual({
         status: 2,
         stdout: "",
-        stderr: "kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>]\n"
+        stderr: "kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev]\n"
       })
       expect(fs.existsSync(untouched)).toBe(false)
     }
