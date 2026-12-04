@@ -324,7 +324,9 @@ export class WindowManager extends EventEmitter {
     win.webContents.on("will-navigate", (e) => e.preventDefault())
     attachContextMenu(win.webContents)
 
-    const devUrl = process.env.ELECTRON_RENDERER_URL
+    // A window has the preload, so only a run from the source tree may load the development server:
+    // an installed app loads its own page, whatever the environment says.
+    const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
     if (devUrl) void win.loadURL(`${devUrl}#/${kind}`)
     else void win.loadFile(path.join(__dirname, "../renderer/index.html"), { hash: `/${kind}` })
 

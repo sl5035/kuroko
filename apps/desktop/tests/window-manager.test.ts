@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WindowManager } from "../src/main/windows/WindowManager"
 
 // Stand-ins for Electron's windows and screen; each window records what was done to it.
@@ -8,7 +8,8 @@ const fake = vi.hoisted(() => {
     windows: [] as FakeWindow[],
     displays: [] as Array<{ id: number; bounds: Rect; workArea: Rect }>,
     cursor: { x: 0, y: 0 },
-    screenHandlers: [] as Array<[string, Handler]>
+    screenHandlers: [] as Array<[string, Handler]>,
+    packaged: false
   }
   interface Rect {
     x: number
@@ -24,6 +25,7 @@ const fake = vi.hoisted(() => {
     calls: string[] = []
     levels: Array<string | undefined> = []
     resizable = true
+    loaded: Array<{ url: string } | { file: string; hash?: string }> = []
     handlers: Array<[string, Handler, boolean]> = []
     webContents = { sent: [] as string[], send(channel: string) { this.sent.push(channel) }, setWindowOpenHandler() {}, on() {} }
     constructor(options: Record<string, unknown>) {
@@ -92,10 +94,12 @@ const fake = vi.hoisted(() => {
     setSkipTaskbar(): void {}
     setVisibleOnAllWorkspaces(): void {}
     setHiddenInMissionControl(): void {}
-    loadURL(): Promise<void> {
+    loadURL(url: string): Promise<void> {
+      this.loaded.push({ url })
       return Promise.resolve()
     }
-    loadFile(): Promise<void> {
+    loadFile(file: string, options?: { hash?: string }): Promise<void> {
+      this.loaded.push({ file, hash: options?.hash })
       return Promise.resolve()
     }
   }
@@ -119,7 +123,16 @@ const fake = vi.hoisted(() => {
   return { state, FakeWindow, screen }
 })
 
-vi.mock("electron", () => ({ app: { on: () => {} }, BrowserWindow: fake.FakeWindow, screen: fake.screen }))
+vi.mock("electron", () => ({
+  app: {
+    on: () => {},
+    get isPackaged() {
+      return fake.state.packaged
+    }
+  },
+  BrowserWindow: fake.FakeWindow,
+  screen: fake.screen
+}))
 vi.mock("../src/main/copy", () => ({ attachContextMenu: () => {} }))
 
 const LAPTOP = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 33, width: 1512, height: 949 } }
@@ -130,6 +143,7 @@ beforeEach(() => {
   fake.state.screenHandlers.length = 0
   fake.state.displays = [LAPTOP]
   fake.state.cursor = { x: 700, y: 400 }
+  fake.state.packaged = false
 })
 
 /** `saved` is the toolbar's top centre, as the app saves it: x 2580 puts a 360-wide toolbar's left edge at 2400. */
@@ -156,6 +170,35 @@ const panelX = (toolbar: InstanceType<typeof fake.FakeWindow>, panel: InstanceTy
 const MARGIN = 4
 const GAP = 6
 const panelY = (toolbar: InstanceType<typeof fake.FakeWindow>) => toolbar.bounds.y + toolbar.bounds.height - MARGIN + GAP - MARGIN
+
+describe("what a window loads", () => {
+  const DEV_SERVER = "http://localhost:5175"
+  const OWN_PAGE = { file: expect.stringMatching(/\/renderer\/index\.html$/), hash: "/main" }
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it("is the development server in a run from the source tree that names one", () => {
+    vi.stubEnv("ELECTRON_RENDERER_URL", DEV_SERVER)
+    const { toolbar } = setup()
+    expect(toolbar.loaded).toEqual([{ url: `${DEV_SERVER}#/main` }])
+  })
+
+  it("is the app's own page in a run from the source tree that names none", () => {
+    vi.stubEnv("ELECTRON_RENDERER_URL", undefined)
+    const { toolbar } = setup()
+    expect(toolbar.loaded).toEqual([OWN_PAGE])
+  })
+
+  // A window has the preload, so an installed app must never be talked into showing it a page from elsewhere.
+  it("is the app's own page in an installed app, whatever the environment says", () => {
+    fake.state.packaged = true
+    vi.stubEnv("ELECTRON_RENDERER_URL", DEV_SERVER)
+    const { toolbar } = setup()
+    expect(toolbar.loaded).toEqual([OWN_PAGE])
+  })
+})
 
 describe("overlay windows", () => {
   it("are non-activating panels on macOS", () => {
