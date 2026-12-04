@@ -4,11 +4,8 @@ import type { ChatService } from "../services/chat"
 import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
 import type { MeetingStore } from "../services/meetings"
-import type { ReportGenerator } from "../services/reports"
 import type { RecordingSession } from "../services/session"
 import type { SettingsStore } from "../services/settings"
-import type { SuggestionService } from "../services/suggestions"
-import { suggestionsVisible } from "../../shared/types"
 import type { WindowManager } from "../windows/WindowManager"
 import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
 
@@ -17,9 +14,7 @@ export interface IpcDeps {
   windows: WindowManager
   session: RecordingSession
   chat: ChatService
-  suggestions: SuggestionService
   meetings: MeetingStore
-  reports: ReportGenerator
   logger: Logger
   ownKey: OwnKeyService
   transcripts: { reveal: () => void }
@@ -69,7 +64,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, suggestions, meetings, logger, ownKey, transcripts } = deps
+  const { settings, windows, session, chat, meetings, logger, ownKey, transcripts } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -135,16 +130,6 @@ export function registerIpc(deps: IpcDeps): void {
   handle("chat:clear", () => chat.clear())
   handle("chat:screenshot", (_e, prompt) => chat.screenshot(prompt))
 
-  // Suggestions rail
-  handle("suggestions:state", () => suggestions.state())
-  handle("suggestions:refresh", () => {
-    void suggestions.refresh()
-  })
-  handle("suggestions:use", (_e, id) => {
-    // The answer lands in the Answers tab: show it, even when the transcript tab was open.
-    if (suggestions.use(id)) windows.showPanel("answers")
-  })
-
   // Your own API key
   handle("ownkey:models", (_e, input) => ownKey.models(input))
   handle("ownkey:save", async (_e, input) => {
@@ -165,15 +150,10 @@ export function registerIpc(deps: IpcDeps): void {
   session.on("state", (state) => {
     // Audio capture lives in the panel: it must exist (shown or not) whenever a session runs.
     if (state.status !== "idle") windows.ensure("chat")
-    else suggestions.reset()
     windows.broadcast("session:state", state)
   })
   session.on("transcript", (event) => windows.broadcast("session:transcript", event))
-  session.on("utterance", (utterance) => {
-    void chat.autoAnswer(utterance)
-    suggestions.onUtterance()
-  })
-  suggestions.on("state", (state) => windows.broadcast("suggestions:state", state))
+  session.on("utterance", (utterance) => void chat.autoAnswer(utterance))
   chat.on("message", (message) => windows.broadcast("chat:message", message))
   // A hands-free answer is useless if the chat window is hidden.
   // Background: never un-hides the app on its own; the answer waits in chat until the user shows it.
@@ -184,8 +164,6 @@ export function registerIpc(deps: IpcDeps): void {
   meetings.on("changed", () => windows.broadcast("meetings:changed", undefined))
   windows.on("state", (state) => windows.broadcast("windows:state", state))
   settings.onChange(() => {
-    // Turned on mid-session: start from what was said so far.
-    if (suggestionsVisible(settings.get(), session.state().status)) suggestions.onUtterance()
     windows.broadcast("settings:changed", settings.view())
     // Session state carries the audio source, so the recording window restarts
     // its capture when the source or device changes mid-session.

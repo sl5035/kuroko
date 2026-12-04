@@ -10,7 +10,6 @@ import type {
   OwnKeyInput,
   Settings,
   SettingsView,
-  SuggestionsState,
   TranscriptEvent,
   WindowKind,
   WindowsState,
@@ -67,12 +66,6 @@ export interface InvokeMap {
   "chat:clear": () => void
   "chat:screenshot": (prompt?: string) => ScreenshotResult
 
-  "suggestions:state": () => SuggestionsState
-  /** Regenerate the suggestions from the conversation now. */
-  "suggestions:refresh": () => void
-  /** Ask a suggestion (its id) or a quick action (QuickActionId); the answer streams into chat. */
-  "suggestions:use": (id: string) => void
-
   /** The models an OpenAI-compatible endpoint offers (empty key: the saved one, or none). */
   "ownkey:models": (input: OwnKeyInput) => string[]
   /** Check the endpoint, key and model with one tiny request, then use them for every AI request. */
@@ -100,7 +93,6 @@ export interface EventMap {
   "chat:chunk": ChatChunk
   "chat:busy": boolean
   "chat:cleared": undefined
-  "suggestions:state": SuggestionsState
   "meetings:changed": undefined
   /** The tray asked for the own-key form. */
   "ownkey:open": undefined
@@ -143,9 +135,6 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "chat:answer",
   "chat:clear",
   "chat:screenshot",
-  "suggestions:state",
-  "suggestions:refresh",
-  "suggestions:use",
   "ownkey:models",
   "ownkey:save",
   "ownkey:clear",
@@ -164,7 +153,6 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "chat:chunk",
   "chat:busy",
   "chat:cleared",
-  "suggestions:state",
   "meetings:changed",
   "ownkey:open",
   "panel:focus-input"

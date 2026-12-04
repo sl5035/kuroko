@@ -10,14 +10,12 @@ import {
 } from "../../shared/types"
 import { EchoFilter } from "./echo"
 import type { MeetingStore } from "./meetings"
-import type { ReportGenerator } from "./reports"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
 
 interface Deps {
   settings: SettingsStore
   meetings: MeetingStore
-  reports: ReportGenerator
   /** Opens a transcription engine. Left out while none is set up: starting a session then fails saying so. */
   createSocket?: () => TranscriptionSocket
   /** A finished session was saved (main writes it as a text file); errors are the caller's to handle. */
@@ -178,14 +176,11 @@ export class RecordingSession extends EventEmitter {
       transcript: segments,
       fullTranscriptText: text,
       language: this.deps.settings.get().audioLanguage,
-      status: "processing",
       createdAt: endTime,
       updatedAt: endTime
     }
     this.deps.meetings.save(meeting)
     this.deps.onFinished?.(meeting)
-    // Report generation runs in the background.
-    void this.deps.reports.generate(meeting.id).catch((err) => console.error("[session] report failed:", err))
     return meeting
   }
 

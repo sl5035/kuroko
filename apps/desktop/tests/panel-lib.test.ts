@@ -1,30 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { plainError } from "../src/lib/errors"
-import { answerRow, composerChips, insertByTime, toExchanges } from "../src/lib/panel"
-
-describe("composer chips", () => {
-  it("are hidden until there is a conversation to act on", () => {
-    expect(composerChips(false, true, [{ id: "q1", text: "What is sharding?" }])).toEqual([])
-  })
-
-  it("offer the quick actions while listening", () => {
-    expect(composerChips(true, true, []).map((c) => c.id)).toEqual(["say", "ask", "recap"])
-  })
-
-  it("add only the top suggested question, after the quick actions", () => {
-    const chips = composerChips(true, true, [
-      { id: "q1", text: "What is sharding?" },
-      { id: "q2", text: "Why replicas?" }
-    ])
-    expect(chips.map((c) => c.id)).toEqual(["say", "ask", "recap", "q1"])
-    expect(chips.map((c) => c.suggestion)).toEqual([false, false, false, true])
-    expect(chips[3].label).toBe("What is sharding?")
-  })
-
-  it("drop the suggested question when suggestions are off, keeping the quick actions", () => {
-    expect(composerChips(true, false, [{ id: "q1", text: "What is sharding?" }]).map((c) => c.id)).toEqual(["say", "ask", "recap"])
-  })
-})
+import { answerRow, insertByTime, toExchanges } from "../src/lib/panel"
 
 describe("exchanges", () => {
   const user = (id: string) => ({ id, role: "user" as const })

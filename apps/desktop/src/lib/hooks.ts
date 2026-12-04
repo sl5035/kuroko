@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { EventChannel, EventMap } from "@shared/ipc"
-import type { SessionState, SettingsView, SuggestionsState, WindowsState } from "@shared/types"
+import type { SessionState, SettingsView, WindowsState } from "@shared/types"
 import { api } from "./api"
 
 /** Subscribe to a main-process event for the lifetime of the component. */
@@ -41,15 +41,6 @@ export function useWindowsState(): WindowsState {
     void api.invoke("windows:state").then(setState)
   }, [])
   useEvent("windows:state", setState)
-  return state
-}
-
-export function useSuggestions(): SuggestionsState {
-  const [state, setState] = useState<SuggestionsState>({ topic: "", items: [], updating: false })
-  useEffect(() => {
-    void api.invoke("suggestions:state").then(setState)
-  }, [])
-  useEvent("suggestions:state", setState)
   return state
 }
 

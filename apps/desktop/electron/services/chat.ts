@@ -71,11 +71,6 @@ export class ChatService extends EventEmitter {
     super()
   }
 
-  /** A visible reply or screen analysis is running; new asks are ignored until it ends. */
-  get isBusy(): boolean {
-    return this.busy
-  }
-
   getHistory(): ChatMessage[] {
     return [...this.history]
   }
@@ -85,13 +80,12 @@ export class ChatService extends EventEmitter {
     this.emit("cleared")
   }
 
-  /** `prompt`, when given, is what the model gets while chat shows `text` (quick actions). */
-  async send(text: string, opts: { prompt?: string } = {}): Promise<void> {
+  async send(text: string): Promise<void> {
     const trimmed = text.trim()
     if (!trimmed || this.busy) return
     this.supersedeProbe()
     this.push({ role: "user", kind: "text", text: trimmed })
-    await this.reply(opts.prompt?.trim() || trimmed, "text")
+    await this.reply(trimmed, "text")
     this.drainSoon()
   }
 

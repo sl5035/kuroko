@@ -1,24 +1,3 @@
-import { QUICK_ACTIONS } from "@shared/types"
-
-export interface Chip {
-  id: string
-  label: string
-  /** A question drawn from the conversation, rather than a fixed quick action. */
-  suggestion: boolean
-}
-
-/**
- * The chips above the answer box while listening: the quick actions, then the top suggested question when
- * suggestions are on (`suggestionsVisible`), so they stay on one line.
- */
-export function composerChips(listening: boolean, suggestionsOn: boolean, suggestions: { id: string; text: string }[]): Chip[] {
-  if (!listening) return []
-  return [
-    ...QUICK_ACTIONS.map((a) => ({ id: a.id, label: a.label, suggestion: false })),
-    ...(suggestionsOn ? suggestions.slice(0, 1) : []).map((s) => ({ id: s.id, label: s.text, suggestion: true }))
-  ]
-}
-
 export interface Exchange<M> {
   question: M | null
   replies: M[]

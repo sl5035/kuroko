@@ -10,14 +10,14 @@ describe("IPC boundaries", () => {
     expect(trustedFrame(true, null, null)).toBe(false)
   })
   it("preserves user preferences without allowing credential replacement", () => {
-    expect(rendererSettingsPatch({ outputLanguage: "ru", suggestions: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true }))
-      .toEqual({ outputLanguage: "ru", suggestions: false })
+    expect(rendererSettingsPatch({ outputLanguage: "ru", stealth: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true }))
+      .toEqual({ outputLanguage: "ru", stealth: false })
   })
   it("rejects malformed patch containers", () => {
     for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input)).toThrow()
   })
   it("rejects non-boolean native preferences before they can be saved", () => {
-    for (const key of ["autoLaunch", "stealth", "suggestions"]) {
+    for (const key of ["autoLaunch", "stealth"]) {
       expect(() => rendererSettingsPatch({ [key]: "yes" })).toThrow("expected a boolean")
     }
     expect(rendererSettingsPatch({ autoLaunch: false })).toEqual({ autoLaunch: false })

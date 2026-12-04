@@ -24,7 +24,6 @@ const meeting = (over: Partial<Meeting> = {}): Meeting => ({
   ],
   fullTranscriptText: "",
   language: "en",
-  status: "processing",
   createdAt: start,
   updatedAt: start,
   ...over

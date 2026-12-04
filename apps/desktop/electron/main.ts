@@ -7,13 +7,11 @@ import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
 import { Llm } from "./services/llm"
 import { MeetingStore } from "./services/meetings"
-import { ReportGenerator } from "./services/reports"
 import { RecordingSession } from "./services/session"
 import { SettingsStore } from "./services/settings"
 import { saveTranscriptFile } from "./services/transcriptFiles"
 import { setLocale } from "../shared/i18n"
 import { autoAnswerAllowed } from "../shared/types"
-import { SuggestionService } from "./services/suggestions"
 import { OwnKeyService } from "./services/ownKey"
 import { keychainBox, sealLegacyOwnKey } from "./services/secretBox"
 import { ShortcutManager } from "./shortcuts"
@@ -48,7 +46,6 @@ function bootstrap(): void {
   const box = keychainBox(safeStorage)
   const llm = new Llm(settings, box)
   const meetings = new MeetingStore(path.join(userData, "meetings.json"))
-  const reports = new ReportGenerator({ llm, meetings, settings })
   // Each finished session is also a .txt in Documents/Meetingly.
   const transcriptDir = path.join(app.getPath("documents"), "Meetingly")
   let lastTranscript: string | null = null
@@ -63,7 +60,6 @@ function bootstrap(): void {
   const session = new RecordingSession({
     settings,
     meetings,
-    reports,
     onFinished: (meeting) => {
       lastTranscript = saveTranscriptFile(transcriptDir, meeting, logger) ?? lastTranscript
     }
@@ -77,7 +73,6 @@ function bootstrap(): void {
     hideForCapture: () => windows.hideForCapture(),
     canAutoAnswer: () => autoAnswerAllowed(settings.get())
   })
-  const suggestions = new SuggestionService({ settings, llm, session, chat })
   const shortcuts = new ShortcutManager({ settings, windows, session, chat })
   const ownKey = new OwnKeyService({ settings, box })
 
@@ -102,12 +97,10 @@ function bootstrap(): void {
     }
     if (process.platform === "darwin") app.dock?.hide()
     installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, suggestions, meetings, reports, logger, ownKey, transcripts })
+    registerIpc({ settings, windows, session, chat, meetings, logger, ownKey, transcripts })
     instrument({ logger, settings, session, chat, windows })
     applySettings()
     settings.onChange(applySettings)
-    // A meeting left mid-report by a crash or a quit would sit on "processing" forever.
-    void reports.resumeUnfinished()
     windows.createMain()
     createTray(windows, settings, {
       openLogs: () => shell.showItemInFolder(logger.file),

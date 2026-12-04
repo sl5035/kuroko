@@ -159,7 +159,6 @@ export function normalize(s: Settings): Settings {
         : null,
     outputLanguage: LANGUAGES.some((l) => l.code === s.outputLanguage) ? s.outputLanguage : "en",
     audioLanguage: LANGUAGES.some((l) => l.code === s.audioLanguage) ? s.audioLanguage : "en",
-    suggestions: s.suggestions !== false,
     autoLaunch: s.autoLaunch === true,
     stealth: s.stealth !== false
   }

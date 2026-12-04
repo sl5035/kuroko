@@ -30,7 +30,7 @@ export const WINDOW_SPECS: Record<WindowKind, WindowSpec> = {
   chat: { width: 608, height: 460, minWidth: 608, minHeight: 220, maxWidth: 608, maxHeight: 800, resizable: true, focusable: true, decorated: false }
 }
 
-/** The panel's height before it has measured its composer: about the chips and the input box. */
+/** The panel's height before it has measured its composer. */
 export const READY_HEIGHT = 108
 /** The panel tucks under the toolbar: each window has a 4 px transparent margin, so this leaves a 6 px gap. */
 export const PANEL_OVERLAP = 2

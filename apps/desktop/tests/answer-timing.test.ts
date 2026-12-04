@@ -78,7 +78,6 @@ describe("when the last word was heard", () => {
     const session = new RecordingSession({
       settings: { get: () => ({ audioLanguage: "en", audioSource: "both", audioDeviceId: "" }) } as never,
       meetings: {} as never,
-      reports: {} as never,
       createSocket: () => socket as never
     })
     const utterances: Utterance[] = []

@@ -14,15 +14,6 @@ export class MeetingStore extends EventEmitter {
     super()
   }
 
-  list(): Meeting[] {
-    return this.all().map((m) => ({ ...m }))
-  }
-
-  get(id: string): Meeting | null {
-    const found = this.all().find((m) => m.id === id)
-    return found ? { ...found } : null
-  }
-
   save(meeting: Meeting): void {
     const all = this.all()
     const index = all.findIndex((m) => m.id === meeting.id)

@@ -175,8 +175,6 @@ export interface Settings {
   audioDeviceId: string
   autoAnswer: AutoAnswerMode
   answerLength: AnswerLength
-  /** Show suggested questions on the left of the panel while listening. */
-  suggestions: boolean
   stealth: boolean
   autoLaunch: boolean
   prompts: Prompt[]
@@ -274,8 +272,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // Off until the user turns it on; it needs the user's own key (autoAnswerAllowed).
   autoAnswer: "off",
   answerLength: "auto",
-  // Off until turned on (the button left of the panel's close button), so a session can be a plain transcript.
-  suggestions: false,
   stealth: true,
   autoLaunch: false,
   prompts: [DEFAULT_PROMPT],
@@ -364,61 +360,6 @@ export interface ChatChunk {
   text: string
 }
 
-/** A question the suggestions rail offers, drawn from the live conversation. */
-export interface Suggestion {
-  id: string
-  text: string
-}
-
-export interface SuggestionsState {
-  /** What the conversation is about right now, a few words; empty until the first run. */
-  topic: string
-  items: Suggestion[]
-  /** A refresh is in flight. */
-  updating: boolean
-}
-
-export type QuickActionId = "say" | "ask" | "recap"
-
-/** Fixed one-click asks under the suggestions: chat shows `label`, the model gets `prompt`. */
-export const QUICK_ACTIONS: { id: QuickActionId; label: string; prompt: string }[] = [
-  {
-    id: "say",
-    label: "What should I say?",
-    prompt: "Based on the conversation so far, what should I say next? Give the exact words to say, ready to say out loud, not advice about what to say."
-  },
-  {
-    id: "ask",
-    label: "Follow-up questions",
-    prompt: "Suggest three sharp questions I could ask the other side right now, specific to this conversation."
-  },
-  {
-    id: "recap",
-    label: "Recap",
-    prompt: "Recap the conversation so far: what was discussed, what was decided, what is still open."
-  }
-]
-
-/** The rail shows, and the panel is widened for it, only during a session with suggestions on. */
-export function suggestionsVisible(settings: Pick<Settings, "suggestions"> | null, status: SessionStatus): boolean {
-  return Boolean(settings?.suggestions) && status !== "idle"
-}
-
-export interface MeetingSummary {
-  title: string
-  overview: string
-  keyPoints: string[]
-  decisions: string[]
-  actionItems: string[]
-  nextSteps: string[]
-  followUpQuestions: string[]
-  topics: string[]
-  generatedAt: number
-  language: LanguageCode
-}
-
-export type MeetingStatus = "processing" | "completed" | "failed"
-
 export interface Meeting {
   id: string
   title: string
@@ -429,8 +370,6 @@ export interface Meeting {
   transcript: TranscriptSegment[]
   fullTranscriptText: string
   language: LanguageCode
-  status: MeetingStatus
-  summary?: MeetingSummary
   createdAt: number
   updatedAt: number
 }

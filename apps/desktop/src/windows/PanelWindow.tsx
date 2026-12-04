@@ -1,17 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import { Check, ChevronDown, CircleHelp, Copy, KeyRound, ListChecks, MessageSquareQuote, Mic, Monitor, SquarePen, Volume2 } from "lucide-react"
+import { Check, ChevronDown, Copy, KeyRound, Mic, Monitor, SquarePen, Volume2 } from "lucide-react"
 import {
   AUDIO_SOURCE_LABELS,
   autoAnswerAllowed,
   OWN_KEY_PRESETS,
   segmentLabel,
-  suggestionsVisible,
   type AudioSource,
   type ChatChunk,
   type ChatMessage,
   type OwnKeyView,
   type PanelTab,
-  type QuickActionId,
   type SessionStatus
 } from "@shared/types"
 import { t } from "@shared/i18n"
@@ -20,9 +18,9 @@ import { useAudioCapture, useLiveTranscript, type Interim, type TranscriptLine }
 import { useWindowDrag } from "@/lib/drag"
 import { plainError } from "@/lib/errors"
 import type { LevelStore } from "@/lib/levels"
-import { answerRow, composerChips, toExchanges, type Chip, type Exchange } from "@/lib/panel"
+import { answerRow, toExchanges, type Exchange } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
-import { useEvent, useSessionState, useSettings, useSuggestions } from "@/lib/hooks"
+import { useEvent, useSessionState, useSettings } from "@/lib/hooks"
 import { listAudioInputs, type AudioInputDevice, type AudioLevels } from "@/lib/audio"
 import { cn, copyText } from "@/lib/utils"
 import { markdownToPlain } from "@/lib/plain-text"
@@ -41,7 +39,6 @@ export function PanelWindow() {
   const [hasAnswers, setHasAnswers] = useState(false)
   const capture = useAudioCapture(session)
   const transcript = useLiveTranscript(session)
-  const suggestions = useSuggestions()
 
   useEffect(() => {
     void api.invoke("windows:state").then((s) => setTab(s.panelTab))
@@ -62,7 +59,6 @@ export function PanelWindow() {
   // Hands-free answering needs answers to work at all: the user's own key.
   const autoAllowed = autoAnswerAllowed(settings)
   const handsFree = autoAllowed && settings ? settings.autoAnswer !== "off" : false
-  const listening = session.status !== "idle"
   const expanded = tab === "transcript" || hasAnswers
   const surface = usePanelLayout<HTMLDivElement>(expanded)
   const drag = useWindowDrag()
@@ -109,7 +105,7 @@ export function PanelWindow() {
         )}
         {/* Both tabs stay mounted: a reply keeps streaming and scroll positions survive tab switches. */}
         <div className={cn("min-h-0 flex-1 flex-col", tab === "answers" ? "flex" : "hidden")}>
-          <Answers chips={composerChips(listening, suggestionsVisible(settings, session.status), suggestions.items)} ownKey={settings?.ownKey ?? null} onContent={setHasAnswers} />
+          <Answers ownKey={settings?.ownKey ?? null} onContent={setHasAnswers} />
         </div>
         <div className={cn("min-h-0 flex-1 flex-col", tab === "transcript" ? "flex" : "hidden")}>
           <Transcript
@@ -128,8 +124,6 @@ export function PanelWindow() {
             onSource={(s) => void update({ audioSource: s })}
             deviceId={settings?.audioDeviceId ?? ""}
             onDevice={(id) => void update({ audioDeviceId: id })}
-            suggestions={settings?.suggestions ?? false}
-            onSuggestions={(on) => void update({ suggestions: on })}
           />
         </div>
       </div>
@@ -173,13 +167,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   )
 }
 
-const CHIP_ICONS: Record<QuickActionId, React.ReactNode> = {
-  say: <MessageSquareQuote className="h-3.5 w-3.5" />,
-  ask: <CircleHelp className="h-3.5 w-3.5" />,
-  recap: <ListChecks className="h-3.5 w-3.5" />
-}
-
-function Answers({ chips, ownKey, onContent }: { chips: Chip[]; ownKey: OwnKeyView | null; onContent: (has: boolean) => void }) {
+function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: (has: boolean) => void }) {
   const [history, setHistory] = useState<ChatMessage[]>([])
   const [stream, setStream] = useState<ChatChunk | null>(null)
   const [busy, setBusy] = useState(false)
@@ -249,28 +237,6 @@ function Answers({ chips, ownKey, onContent }: { chips: Chip[]; ownKey: OwnKeyVi
       <KeyArea ownKey={ownKey} />
 
       <div {...drag} className="shrink-0 px-3 pb-3 pt-3">
-        {chips.length > 0 && (
-          <div className="mb-2 flex gap-1.5 overflow-hidden">
-            {chips.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                disabled={busy}
-                onClick={() => void api.invoke("suggestions:use", chip.id).catch(() => {})}
-                title={chip.label}
-                className={cn(
-                  "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-ui transition-[color,background-color,transform] duration-150 ease-out motion-safe:active:scale-[0.97] disabled:opacity-40",
-                  chip.suggestion
-                    ? "min-w-0 text-fg-2 ring-1 ring-inset ring-white/10 hover:bg-white/[0.06] hover:text-white"
-                    : "shrink-0 bg-white/[0.06] text-fg-2 hover:bg-white/10 hover:text-white"
-                )}
-              >
-                {!chip.suggestion && <span className="text-fg-3">{CHIP_ICONS[chip.id as QuickActionId]}</span>}
-                <span className="truncate">{chip.suggestion ? chip.label : t(chip.label)}</span>
-              </button>
-            ))}
-          </div>
-        )}
         <form
           className="flex h-10 items-center gap-1 rounded-xl bg-white/[0.06] px-1.5 ring-1 ring-inset ring-white/[0.08] transition-shadow focus-within:ring-accent/70"
           onSubmit={(e) => {
@@ -540,9 +506,6 @@ function Transcript(props: {
   onSource: (s: AudioSource) => void
   deviceId: string
   onDevice: (id: string) => void
-  /** Suggested questions while listening; off sends nothing to the AI for them. */
-  suggestions: boolean
-  onSuggestions: (on: boolean) => void
 }) {
   const { status, connected, notice, lines, interim, levels, onAnswer } = props
   const [copied, setCopied] = useState(false)
@@ -632,14 +595,12 @@ const MENU_MAX_HEIGHT = 288
 /** The gap under the menu (above its button) plus the panel's margin and padding above it. */
 const MENU_CLEARANCE = 20
 
-/** What to listen to, which microphone, and whether to suggest questions: one button, one small menu. */
-function SourceMenu({ source, onSource, deviceId, onDevice, suggestions, onSuggestions }: {
+/** What to listen to and which microphone: one button, one small menu. */
+function SourceMenu({ source, onSource, deviceId, onDevice }: {
   source: AudioSource
   onSource: (s: AudioSource) => void
   deviceId: string
   onDevice: (id: string) => void
-  suggestions: boolean
-  onSuggestions: (on: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [devices, setDevices] = useState<AudioInputDevice[]>([])
@@ -708,11 +669,6 @@ function SourceMenu({ source, onSource, deviceId, onDevice, suggestions, onSugge
               {deviceId && !devices.some((d) => d.id === deviceId) && <p className="px-2 py-1.5 text-body text-fg-4">{t("Previously selected device (unplugged)")}</p>}
             </>
           )}
-          <div className="my-1 h-px bg-white/[0.06]" />
-          <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-body text-fg-2 hover:bg-white/[0.06]" title={t("Suggested questions while listening. Off: just the transcript, nothing is sent to the AI for suggestions.")}>
-            <span className="flex-1">{t("Suggested questions")}</span>
-            <Toggle size="sm" checked={suggestions} onChange={onSuggestions} label={t("Suggested questions")} />
-          </label>
         </div>
       )}
     </div>

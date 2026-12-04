@@ -26,16 +26,6 @@ describe("SettingsStore", () => {
     expect(reloaded.get().stealth).toBe(false)
   })
 
-  it("has suggestions off by default (1.2.5), and keeps them on where they were saved on", () => {
-    const file = tmpFile()
-    expect(new SettingsStore(file).get().suggestions).toBe(false)
-    fs.writeFileSync(file, JSON.stringify({ outputLanguage: "ru", suggestions: true, __v: 2 }))
-    expect(new SettingsStore(file).get().suggestions).toBe(true)
-    const store = new SettingsStore(file)
-    store.update({ suggestions: false })
-    expect(new SettingsStore(file).get().suggestions).toBe(false)
-  })
-
   it.skipIf(process.platform === "win32")("tightens an existing settings file without requiring an update", () => {
     const file = tmpFile()
     fs.writeFileSync(file, JSON.stringify({ outputLanguage: "fr" }), { mode: 0o644 })
