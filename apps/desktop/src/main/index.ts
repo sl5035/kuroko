@@ -4,6 +4,7 @@ import path from "node:path"
 import { openOwnKeyForm, registerIpc } from "./bridge"
 import { developmentSwitches, dropLibrarySettings, type DevelopmentSwitches } from "./environment"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
+import { installPermissionHandlers } from "./permissions"
 import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
@@ -119,6 +120,12 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       logger.warn("settings", "The existing API key needs an available OS keychain; the saved setting was retained.")
     }
     app.dock?.hide()
+    installPermissionHandlers({
+      session: electronSession.defaultSession,
+      windows,
+      page,
+      refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
+    })
     installSystemAudioHandler()
     registerIpc({ settings, windows, session, chat, meetings, logger, ownKey, transcripts })
     instrument({ logger, settings, session, chat, windows })

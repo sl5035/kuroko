@@ -113,6 +113,8 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 - **Windows hold no state.** Services in `src/main/services` take their collaborators in a `deps` object, so tests pass stand-ins.
 - **One typed contract for the bridge.** `src/shared/ipc.ts` lists every channel. The preload forwards only those. Every handler rejects senders that are not the app's own top-level frames (`src/main/bridge/guard.ts`).
 - **The overlay windows are non-activating panels** (`src/main/windows`).
+- **Only the window manager makes windows** (`src/main/windows/WindowManager.ts`): each is sandboxed, cannot leave the app's page and cannot open another window. A test fails when a window is made anywhere else.
+- **A window is given no permission it does not need** (`src/main/permissions.ts`). Every request and check is refused except the panel's, while it shows the app's own page, for audio capture (never the camera), display capture and writing to the clipboard. A new use of a permission-gated web API needs a line there and a test.
 - **Audio has two channels, and the channel is the speaker.** The microphone is the user; system audio is everyone else.
 - **Keys live in the Keychain** through `safeStorage` (`src/main/services/secretBox.ts`).
 - **Everything it stores is in one data folder** (`src/main/paths.ts`): `~/Library/Application Support/Kuroko` for the installed app, `Kuroko-dev` beside it for a run from the source tree, or wherever `KUROKO_HOME` points. The log is `logs/shell.log`; settings, meetings, transcripts and Chromium's own files are under `shell/`. Folders are created `0700` and files `0600`.

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { developmentSwitches } from "../src/main/environment"
+import { WINDOW_SPECS } from "../src/main/windows/config"
 import { appPage } from "../src/main/windows/page"
 import { WindowManager } from "../src/main/windows/WindowManager"
+import type { WindowKind } from "../src/shared/types"
+import { shellSource } from "./shellSource"
 
 // Stand-ins for Electron's windows and screen; each window records what was done to it.
 const fake = vi.hoisted(() => {
@@ -29,7 +32,14 @@ const fake = vi.hoisted(() => {
     resizable = true
     loaded: Array<{ url: string } | { file: string; hash?: string }> = []
     handlers: Array<[string, Handler, boolean]> = []
-    webContents = { sent: [] as string[], send(channel: string) { this.sent.push(channel) }, setWindowOpenHandler() {}, on() {} }
+    webContents = {
+      sent: [] as string[],
+      openHandler: null as ((details: { url: string }) => unknown) | null,
+      listeners: [] as Array<[string, Handler]>,
+      send(channel: string) { this.sent.push(channel) },
+      setWindowOpenHandler(handler: (details: { url: string }) => unknown) { this.openHandler = handler },
+      on(event: string, fn: Handler) { this.listeners.push([event, fn]) }
+    }
     constructor(options: Record<string, unknown>) {
       this.options = options
       this.bounds = { x: Number(options.x ?? 0), y: Number(options.y ?? 0), width: Number(options.width), height: Number(options.height) }
@@ -198,6 +208,44 @@ describe("what a window loads", () => {
     vi.stubEnv("ELECTRON_RENDERER_URL", DEV_SERVER)
     const { toolbar } = setup()
     expect(toolbar.loaded).toEqual([OWN_PAGE])
+  })
+})
+
+describe("every window", () => {
+  function everyWindow() {
+    const { windows } = setup()
+    const kinds = Object.keys(WINDOW_SPECS) as WindowKind[]
+    for (const kind of kinds) windows.ensure(kind)
+    expect(fake.state.windows).toHaveLength(kinds.length)
+    return fake.state.windows
+  }
+
+  it("is sandboxed, keeps the page apart from the preload, has no Node, and has web security on", () => {
+    for (const w of everyWindow()) {
+      expect(w.options.webPreferences).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true })
+    }
+  })
+
+  it("refuses to open another window", () => {
+    for (const w of everyWindow()) {
+      expect(w.webContents.openHandler?.({ url: "https://elsewhere.invalid/" })).toEqual({ action: "deny" })
+    }
+  })
+
+  it("refuses to leave its page", () => {
+    for (const w of everyWindow()) {
+      const navigation = { preventDefault: vi.fn() }
+      const listeners = w.webContents.listeners.filter(([event]) => event === "will-navigate")
+      expect(listeners).toHaveLength(1)
+      listeners[0][1](navigation)
+      expect(navigation.preventDefault).toHaveBeenCalledOnce()
+    }
+  })
+
+  // The three checks above hold for every window only while the window manager is the one place that makes one.
+  it("is made by the window manager", () => {
+    const makers = shellSource().filter(({ text }) => /new BrowserWindow\b|\bBrowserView\b|\bWebContentsView\b|<webview/.test(text))
+    expect(makers.map(({ name }) => name)).toEqual(["src/main/windows/WindowManager.ts"])
   })
 })
 

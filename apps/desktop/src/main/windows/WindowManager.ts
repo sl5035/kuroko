@@ -314,6 +314,7 @@ export class WindowManager extends EventEmitter {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        webSecurity: true,
         spellcheck: false,
         backgroundThrottling: false
       }

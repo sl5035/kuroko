@@ -1,11 +1,8 @@
-import fs from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { developmentSwitches, dropLibrarySettings } from "../src/main/environment"
 import { OwnKeyService, PLAIN_BOX } from "../src/main/services/ownKey"
-
-const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+import { shellSource } from "./shellSource"
 
 /** Everything the app itself can be told through its environment. */
 const SWITCHED_ON = {
@@ -86,21 +83,6 @@ describe("what libraries packed into the app read from the environment for thems
     expect(planted).toEqual([])
   })
 })
-
-interface SourceFile {
-  name: string
-  text: string
-}
-
-/** The code that runs in the main process and in the preload. */
-function shellSource(folder = path.join(APP_ROOT, "src")): SourceFile[] {
-  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry): SourceFile[] => {
-    const file = path.join(folder, entry.name)
-    const name = path.relative(APP_ROOT, file)
-    if (entry.isDirectory()) return name === path.join("src", "renderer") ? [] : shellSource(file)
-    return /\.ts$/.test(entry.name) ? [{ name, text: fs.readFileSync(file, "utf8") }] : []
-  })
-}
 
 describe("the shell's own code", () => {
   // The entry hands the environment whole to the functions tested here and in the data folder's tests.
