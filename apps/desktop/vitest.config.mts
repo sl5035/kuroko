@@ -6,7 +6,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "src/renderer"),
-      "@shared": path.resolve(import.meta.dirname, "src/shared")
+      "@shared": path.resolve(import.meta.dirname, "src/shared"),
+      electron: path.resolve(import.meta.dirname, "tests/electronStub.ts")
     }
   }
 })

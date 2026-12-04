@@ -155,6 +155,7 @@ Rules for the evaluation code:
 - **No test reads the clock or sleeps.** Tests advance a fake clock.
 - **No test touches a real data folder.** Each test gets its own temporary folder and passes in any order.
 - **Tests replace seams and mock nothing else.** The doubles come from `@kuroko/core/testing`.
+- **No test loads Electron.** In the app's tests `electron` resolves to an empty stand-in (`apps/desktop/tests/electronStub.ts`), because the real package fetches Electron's binary when it is first loaded. A test that needs something from Electron supplies it with `vi.mock("electron", …)`.
 - **A bug fix starts with a test that fails,** and that test stays.
 - What a change must include:
 
