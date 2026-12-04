@@ -83,17 +83,12 @@ ${key}`
     return { client: this.own.client, model: own.model, own }
   }
 
-  /** Chat completion; streams through `onChunk` when provided. */
-  async chat(messages: LlmMessage[], onChunk?: (delta: string) => void): Promise<LlmResult> {
+  /** A chat completion, streamed through `onChunk`. */
+  async chat(messages: LlmMessage[], onChunk: (delta: string) => void): Promise<LlmResult> {
     const route = this.route()
     const params = { model: route.model, messages, ...reasoningFor(route.model) }
     const stall = new StallTimer()
     try {
-      if (!onChunk) {
-        stall.arm(this.limits.requestMs)
-        const res = await route.client.chat.completions.create(params, { signal: stall.signal })
-        return { text: res.choices[0]?.message?.content ?? "" }
-      }
       const stream = await route.client.chat.completions.create({ ...params, stream: true }, { signal: stall.signal })
       let text = ""
       stall.arm(this.limits.streamIdleMs)

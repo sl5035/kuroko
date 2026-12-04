@@ -163,8 +163,8 @@ describe("Llm with an own key", () => {
     const settings = store()
     settings.update({ ownKey: { baseUrl: base, model: "alpha", key: box.encrypt("sk-test") } })
     const llm = new Llm(settings, box)
-    const res = await llm.chat([{ role: "user", content: "hi" }])
-    expect(res).toEqual({ text: "OK" })
+    const res = await llm.chat([{ role: "user", content: "hi" }], () => {})
+    expect(res).toEqual({ text: "Hello" })
     expect(seen[0].auth).toBe("Bearer sk-test")
     expect(seen[0].body.model).toBe("alpha")
     // The client library labels its requests with x-stainless-* headers. The app adds no label of its own.
@@ -184,7 +184,7 @@ describe("Llm with an own key", () => {
     expect(seen[0].body.reasoning_effort).toBe("low")
     expect(seen[0].auth).toBe("Bearer none")
     reply = { status: 429, text: "" }
-    await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/rate limit/)
+    await expect(llm.chat([{ role: "user", content: "hi" }], () => {})).rejects.toThrow(/rate limit/)
   })
 })
 
@@ -205,7 +205,6 @@ describe("Llm when the endpoint stops sending", () => {
     const settings = store()
     settings.update({ ownKey: { baseUrl: base, model: "alpha", key: "" } })
     const llm = new Llm(settings, box, { streamIdleMs: 2_000, requestMs: 100 })
-    await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/stopped responding/)
     await expect(llm.vision("aGk=", "What is on screen?")).rejects.toThrow(/stopped responding/)
   })
 })

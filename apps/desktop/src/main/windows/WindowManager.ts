@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
+import { app, BrowserWindow, screen, type WebContents } from "electron"
 import { EventEmitter } from "node:events"
 import type { EventChannel, EventMap } from "../../shared/ipc"
 import type { DragStep, PanelTab, WindowKind, WindowsState } from "../../shared/types"
@@ -280,7 +280,7 @@ export class WindowManager extends EventEmitter {
       ...position,
       // A non-activating panel: it floats over full-screen apps and showing or clicking it never takes
       // focus away from the meeting app.
-      ...(spec.decorated ? {} : { type: "panel" }),
+      type: "panel",
       width: spec.width,
       height: kind === "chat" ? this.panelHeight() : spec.height,
       minWidth: spec.minWidth,
@@ -288,15 +288,14 @@ export class WindowManager extends EventEmitter {
       maxWidth: spec.maxWidth,
       maxHeight: spec.maxHeight,
       show: false,
-      title: spec.decorated ? "Kuroko" : undefined,
-      frame: spec.decorated,
-      transparent: !spec.decorated,
-      hasShadow: spec.decorated,
-      backgroundColor: spec.decorated ? "#141416" : "#00000000",
-      alwaysOnTop: !spec.decorated,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      backgroundColor: "#00000000",
+      alwaysOnTop: true,
       fullscreenable: false,
       resizable: kind === "chat" ? this.panelLayout.expanded : spec.resizable,
-      movable: kind === "main" || spec.decorated,
+      movable: kind === "main",
       focusable: spec.focusable,
       skipTaskbar: true,
       acceptFirstMouse: true,
@@ -320,14 +319,6 @@ export class WindowManager extends EventEmitter {
     if ("url" in this.page) void win.loadURL(`${this.page.url}#/${kind}`)
     else void win.loadFile(this.page.file, { hash: `/${kind}` })
 
-    if (spec.decorated) {
-      // A decorated window has a real close button: closing must hide, not destroy.
-      win.on("close", (e) => {
-        if (this.quitting) return
-        e.preventDefault()
-        this.hide(kind)
-      })
-    }
     if (kind === "chat") {
       // A drag on the expanded panel's edge sets the height it comes back to, and may need the toolbar lifted.
       win.on("resized", () => {
@@ -346,8 +337,8 @@ export class WindowManager extends EventEmitter {
   private reveal(kind: WindowKind, focusInput = false): void {
     const win = this.get(kind)
     if (!win) return
-    // Decorated windows keep wherever the user last put them; the panel lifts the toolbar if it wouldn't fit below.
-    if (kind !== "main" && !WINDOW_SPECS[kind].decorated) {
+    // The panel lifts the toolbar if it wouldn't fit below.
+    if (kind !== "main") {
       this.settle(win.getBounds())
       const pos = this.positionFor(kind)
       win.setPosition(pos.x, pos.y)
@@ -362,8 +353,6 @@ export class WindowManager extends EventEmitter {
     if (win.isDestroyed()) return
     win.setContentProtection(this.stealth)
     win.setSkipTaskbar(true)
-    const kind = this.kindOf(win.webContents)
-    if (kind && WINDOW_SPECS[kind].decorated) return
     // Above every app window, but below system menus and the dialogs that ask for permissions.
     win.setAlwaysOnTop(true, "modal-panel")
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -377,13 +366,6 @@ export class WindowManager extends EventEmitter {
     const area = main ? screen.getDisplayMatching(main.getBounds()).workArea : screen.getPrimaryDisplay().workArea
     if (!main || kind === "main") return centeredToolbar(spec, area, MAIN_TOP_MARGIN)
     const size = this.get(kind)?.getBounds() ?? { width: spec.width, height: kind === "chat" ? this.panelHeight() : spec.height }
-    if (spec.decorated) {
-      // First placement of a normal window: centered on the toolbar's display.
-      return {
-        x: Math.round(area.x + (area.width - size.width) / 2),
-        y: Math.round(area.y + (area.height - size.height) / 2)
-      }
-    }
     // The panel: attached, centered under the toolbar with only a hairline seam.
     return panelPosition(main.getBounds(), size, PANEL_OVERLAP)
   }
@@ -447,7 +429,7 @@ export class WindowManager extends EventEmitter {
 
   private layoutChildren(): void {
     for (const kind of KINDS) {
-      if (kind === "main" || WINDOW_SPECS[kind].decorated) continue
+      if (kind === "main") continue
       const win = this.get(kind)
       if (win && win.isVisible()) {
         const pos = this.positionFor(kind)
@@ -486,5 +468,3 @@ function clamp(value: number, min: number, max: number): number {
 function contains(area: Rect, point: Point): boolean {
   return point.x >= area.x && point.x < area.x + area.width && point.y >= area.y && point.y < area.y + area.height
 }
-
-export type { Rectangle }

@@ -100,7 +100,6 @@ export function PanelWindow() {
               >
                 {t("Auto-answer")}
                 <Toggle
-                  size="sm"
                   checked={handsFree}
                   disabled={!autoAllowed}
                   onChange={(on) => void update({ autoAnswer: on ? "questions" : "off" })}
@@ -454,7 +453,7 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
                 void loadModels(p.baseUrl)
               }}
             >
-              {p.label}
+              {t(p.label)}
             </button>
           ))}
         </span>

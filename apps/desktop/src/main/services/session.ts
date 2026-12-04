@@ -50,7 +50,6 @@ export class RecordingSession extends EventEmitter {
   private segments: TranscriptSegment[] = []
   /** Finished segments not yet closed into an utterance, per speaker channel. */
   private pending = new Map<string, TranscriptSegment[]>()
-  private lastUtterance: Utterance | null = null
   /** A Stop still waiting for the engine's last lines; a later finish() waits for it too. */
   private saving: Promise<Meeting | null> | null = null
   private echo = new EchoFilter()
@@ -79,15 +78,10 @@ export class RecordingSession extends EventEmitter {
     return formatTranscript(this.segments)
   }
 
-  getLastUtterance(): Utterance | null {
-    return this.lastUtterance
-  }
-
   async start(): Promise<SessionState> {
     if (this.status !== "idle") return this.state()
     this.segments = []
     this.pending.clear()
-    this.lastUtterance = null
     this.echo = new EchoFilter()
     this.liveYou = null
     this.reconnects = 0
@@ -322,7 +316,6 @@ export class RecordingSession extends EventEmitter {
       heardAt
     }
     this.pending.delete(key)
-    this.lastUtterance = utterance
     this.emit("utterance", utterance)
   }
 

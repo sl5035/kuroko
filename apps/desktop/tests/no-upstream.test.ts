@@ -73,7 +73,6 @@ describe("network destinations", () => {
   it("answers without an own key point to the own-key setup, and nothing is sent", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch")
     const llm = new Llm({ get: () => ({ ownKey: null }) as never })
-    await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/own API key/)
     await expect(llm.chat([{ role: "user", content: "hi" }], () => {})).rejects.toThrow(/own API key/)
     await expect(llm.vision("AAAA", "What is on screen?")).rejects.toThrow(/own API key/)
     expect(fetchSpy).not.toHaveBeenCalled()

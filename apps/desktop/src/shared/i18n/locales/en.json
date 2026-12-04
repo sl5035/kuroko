@@ -23,7 +23,6 @@
  "Checking…",
  "Choose a model.",
  "Click to answer questions from the meeting automatically.",
- "Close",
  "Connection lost, reconnecting ({n}/{max})…",
  "Connection lost. Press resume to reconnect.",
  "Copy",
@@ -107,6 +106,5 @@
  "{host} says you are over your rate limit or out of credits.",
  "{label} (system audio)",
  "{minutes} min",
- "{s}s",
  "{title}: not captured"
 ]

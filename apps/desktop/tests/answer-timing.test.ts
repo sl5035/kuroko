@@ -24,7 +24,7 @@ function timedChat(llm: unknown): { chat: ChatService; timings: AnswerTiming[] }
   const chat = new ChatService({
     settings: { get: () => ({ autoAnswer: "questions" }) } as never,
     llm: llm as never,
-    session: { transcriptText: () => "", getLastUtterance: () => null } as never,
+    session: { transcriptText: () => "" } as never,
     capture: async () => ({}) as never
   })
   const timings: AnswerTiming[] = []

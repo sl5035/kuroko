@@ -155,7 +155,7 @@ describe("ChatService priorities", () => {
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: llm as never,
-      session: { transcriptText: () => "", getLastUtterance: () => null } as never,
+      session: { transcriptText: () => "" } as never,
       capture: async () => ({ base64: "x" })
     })
     const check = chat.autoAnswer({ text: "We moved the standup to Thursday.", speaker: null, channel: "them", timestamp: Date.now() })
@@ -182,7 +182,7 @@ describe("ChatService priorities", () => {
     await chat.autoAnswer({ text: "What is Kafka, I would say it is a log", speaker: null, channel: "you", timestamp: Date.now() })
     expect(calls).toBe(0)
   })
-  it("Answer replies to the words the user picked, not the last utterance that closed", async () => {
+  it("Answer replies to the words the user picked", async () => {
     const { ChatService } = await import("../src/main/services/chat")
     const asked: string[] = []
     const chat = new ChatService({
@@ -193,14 +193,12 @@ describe("ChatService priorities", () => {
           return { text: "Shard by merchant." }
         }
       } as never,
-      // The session's last closed utterance is the user's own, older line.
-      session: { transcriptText: () => "", getLastUtterance: () => ({ text: "I think we ship Friday.", channel: "you" }) } as never,
+      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     expect(await chat.answer("  How would you scale the database?  ")).toBe(true)
     expect(asked).toHaveLength(1)
     expect(asked[0]).toContain("How would you scale the database?")
-    expect(asked[0]).not.toContain("ship Friday")
     expect(chat.getHistory().map((m) => [m.role, m.text])).toEqual([
       ["user", "How would you scale the database?"],
       ["assistant", "Shard by merchant."]
@@ -218,7 +216,7 @@ describe("ChatService priorities", () => {
           return { text: "Start with the slow queries." }
         }
       } as never,
-      session: { transcriptText: () => "", getLastUtterance: () => null } as never,
+      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     const row = `${"We moved the whole billing stack last quarter and it was a long story. ".repeat(80)}So how would you scale the database?`
@@ -268,7 +266,7 @@ describe("ChatService logs", () => {
           return { text: SKIP_TOKEN }
         }
       } as never,
-      session: { transcriptText: () => "", getLastUtterance: () => null } as never,
+      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     const heard = "We moved the standup to Thursday."

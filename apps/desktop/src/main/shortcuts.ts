@@ -1,5 +1,5 @@
 import { globalShortcut } from "electron"
-import type { ShortcutAction, Shortcuts } from "../shared/types"
+import type { ShortcutAction } from "../shared/types"
 import type { ChatService } from "./services/chat"
 import type { RecordingSession } from "./services/session"
 import type { SettingsStore } from "./services/settings"
@@ -79,16 +79,3 @@ export class ShortcutManager {
     globalShortcut.unregisterAll()
   }
 }
-
-export function isValidAccelerator(value: string): boolean {
-  const parts = value
-    .split("+")
-    .map((p) => p.trim())
-    .filter(Boolean)
-  if (parts.length < 2) return false
-  const modifiers = new Set(["CommandOrControl", "Command", "Control", "Ctrl", "Cmd", "Alt", "Option", "Shift", "Super", "Meta"])
-  const key = parts[parts.length - 1]
-  return parts.slice(0, -1).every((p) => modifiers.has(p)) && !modifiers.has(key) && key.length > 0
-}
-
-export type { Shortcuts }

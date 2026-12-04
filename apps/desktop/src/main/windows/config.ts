@@ -11,11 +11,6 @@ export interface WindowSpec {
   resizable: boolean
   /** Can receive keyboard focus (and be activated by a click). */
   focusable: boolean
-  /**
-   * Frameless glass panels hang off the toolbar. A decorated window is a normal
-   * OS window (title bar, movable, resizable) that the user places wherever they like.
-   */
-  decorated: boolean
 }
 
 /** One place for every window's dimensions. The renderer asks to be fitted within these. */
@@ -29,8 +24,7 @@ export const WINDOW_SPECS: Record<WindowKind, WindowSpec> = {
     maxWidth: 900,
     maxHeight: 120,
     resizable: false,
-    focusable: false,
-    decorated: false
+    focusable: false
   },
   // The attached panel: answers and live transcript as tabs, directly under the toolbar. 600 px of panel inside the
   // 4 px transparent margin each window keeps round its surface; only its height changes (see READY_HEIGHT).
@@ -42,8 +36,7 @@ export const WINDOW_SPECS: Record<WindowKind, WindowSpec> = {
     maxWidth: 608,
     maxHeight: 800,
     resizable: true,
-    focusable: true,
-    decorated: false
+    focusable: true
   }
 }
 
