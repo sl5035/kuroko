@@ -6,7 +6,7 @@ import { formatTranscript } from "./session"
 
 /**
  * Every finished session is also written as a plain text file in the data folder, so the transcript is
- * there to read, search and copy without any AI: Meetingly works as a transcription tool on its own.
+ * there to read, search and copy without any AI: Kuroko works as a transcription tool on its own.
  * The app's own copy (meetings.json) stays the source of truth.
  */
 export function writeTranscriptFile(dir: string, meeting: Meeting): string {

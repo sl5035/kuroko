@@ -281,7 +281,7 @@ async function getMicrophoneStream(deviceId: string): Promise<MediaStream> {
     })
   } catch (err) {
     const name = (err as Error).name
-    if (name === "NotAllowedError") throw new Error("Microphone access was denied. Allow Meetingly in System Settings → Privacy & Security → Microphone.")
+    if (name === "NotAllowedError") throw new Error("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.")
     if (name === "NotFoundError" || name === "OverconstrainedError") throw new Error("The selected microphone was not found. Pick another one in Settings.")
     throw new Error(`Microphone error: ${(err as Error).message}`)
   }
@@ -309,6 +309,6 @@ async function getSystemStream(): Promise<MediaStream> {
     log("warn", "audio", "legacy desktop audio failed", (err as Error).message)
   }
   throw new Error(
-    "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Meetingly (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
+    "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
   )
 }

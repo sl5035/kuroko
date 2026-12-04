@@ -10,7 +10,7 @@ import { SettingsStore } from "../electron/services/settings"
 
 const dirs: string[] = []
 function store(): SettingsStore {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meetingly-ownkey-"))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-ownkey-"))
   dirs.push(dir)
   return new SettingsStore(path.join(dir, "settings.json"), { version: "1.2.0" })
 }
@@ -152,8 +152,8 @@ describe("Llm with an own key", () => {
     expect(res).toEqual({ text: "OK", tokens: 4 })
     expect(seen[0].auth).toBe("Bearer sk-test")
     expect(seen[0].body.model).toBe("alpha")
-    expect(seen[0].headers["x-meetingly-task"]).toBeUndefined()
-    expect(seen[0].headers["x-device-id"]).toBeUndefined()
+    // The client library labels its requests with x-stainless-* headers. The app adds no label of its own.
+    expect(Object.keys(seen[0].headers).filter((name) => name.startsWith("x-") && !name.startsWith("x-stainless-"))).toEqual([])
   })
 
   it("streams, and words a refusal for the user", async () => {

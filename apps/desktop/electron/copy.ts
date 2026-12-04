@@ -2,7 +2,7 @@ import { BrowserWindow, Menu, type WebContents } from "electron"
 import { contextMenuTemplate, HAS_SELECTION_JS } from "./copy-menu"
 
 /**
- * Copies the selected text of the focused Meetingly window, if there is any. A copy chord bound as a global
+ * Copies the selected text of the focused Kuroko window, if there is any. A copy chord bound as a global
  * shortcut never reaches the window, so the shortcut handler copies here first and only runs its action
  * when nothing is selected.
  */

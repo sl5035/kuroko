@@ -1,12 +1,12 @@
 {
-  "name": "meetingly",
-  "productName": "Meetingly",
-  "version": "1.2.8",
-  "description": "Desktop AI meeting assistant: live transcription, hands-free answers and screenshot analysis.",
+  "name": "@kuroko/desktop",
+  "productName": "Kuroko",
+  "version": "0.1.0",
+  "description": "The Kuroko desktop app: the Electron shell and interface of a meeting copilot that runs on your own Mac.",
   "main": "dist-electron/main.js",
   "private": true,
   "license": "Apache-2.0",
-  "author": "Dawn",
+  "author": "The Kuroko authors",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -15,8 +15,8 @@
     "dist": "vite build && electron-builder"
   },
   "build": {
-    "appId": "com.dawnxr.copilot",
-    "productName": "Meetingly",
+    "appId": "io.github.sl5035.kuroko",
+    "productName": "Kuroko",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -40,14 +40,14 @@
         "zip"
       ],
       "icon": "build/icon-1024.png",
-      "artifactName": "Meetingly-${version}-${arch}.${ext}",
+      "artifactName": "Kuroko-${version}-${arch}.${ext}",
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Meetingly transcribes your meetings from the microphone.",
-        "NSAudioCaptureUsageDescription": "Meetingly can transcribe the other side of the call from system audio.",
-        "NSScreenCaptureUsageDescription": "Meetingly can analyze what is on your screen when you ask it to.",
+        "NSMicrophoneUsageDescription": "Kuroko transcribes your meetings from the microphone.",
+        "NSAudioCaptureUsageDescription": "Kuroko can transcribe the other side of the call from system audio.",
+        "NSScreenCaptureUsageDescription": "Kuroko can analyze what is on your screen when you ask it to.",
         "LSUIElement": true
       }
     }

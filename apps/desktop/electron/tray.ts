@@ -33,7 +33,7 @@ export function createTray(windows: WindowManager, actions: TrayActions): Tray {
       { label: t("Use your own API key…"), click: () => actions.ownKey() },
       { label: t("Open the log folder"), click: () => actions.openLogs() },
       { type: "separator" },
-      { label: t("Quit Meetingly"), click: () => app.quit() }
+      { label: t("Quit Kuroko"), click: () => app.quit() }
     ])
   )
   tray.on("double-click", () => windows.showMain())

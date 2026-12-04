@@ -46,8 +46,8 @@ describe("transcript text files", () => {
   it("never overwrites an earlier file with the same name", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mtx-"))
     dirs.push(dir)
-    const first = writeTranscriptFile(path.join(dir, "Meetingly"), meeting())
-    const second = writeTranscriptFile(path.join(dir, "Meetingly"), meeting())
+    const first = writeTranscriptFile(path.join(dir, "transcripts"), meeting())
+    const second = writeTranscriptFile(path.join(dir, "transcripts"), meeting())
     expect(path.basename(first)).toBe("2026-10-15 14-05 Weekly sync Q4 plan.txt")
     expect(path.basename(second)).toBe("2026-10-15 14-05 Weekly sync Q4 plan (2).txt")
     expect(fs.readFileSync(second, "utf8")).toContain("Them: What did we ship?")

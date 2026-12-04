@@ -7,7 +7,7 @@ import { DEFAULT_PROMPT, DEFAULT_SHORTCUTS } from "../shared/types"
 
 const dirs: string[] = []
 function tmpFile(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "igpt-settings-"))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-settings-"))
   dirs.push(dir)
   return path.join(dir, "settings.json")
 }
@@ -174,7 +174,7 @@ describe("shortcuts", () => {
 describe("logger", () => {
   it("writes lines and redacts secrets", async () => {
     const { Logger, redact } = await import("../electron/services/logger")
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "igpt-log-"))
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
     dirs.push(dir)
     const file = path.join(dir, "app.log")
     const logger = new Logger(file, "debug", false)

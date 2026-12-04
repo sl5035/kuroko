@@ -106,7 +106,6 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 - **Keys live in the Keychain** through `safeStorage` (`electron/services/secretBox.ts`).
 - **Everything it stores is in one data folder** (`electron/paths.ts`): `~/Library/Application Support/Kuroko` for the installed app, `Kuroko-dev` beside it for a run from the source tree, or wherever `KUROKO_HOME` points. The log is `logs/shell.log`; settings, meetings, transcripts and Chromium's own files are under `shell/`. Folders are created `0700` and files `0600`.
 - **There is no speech-to-text engine yet.** The session (`electron/services/session.ts`) is written against `TranscriptionSocket` and is handed no engine, so starting one fails with a message saying so.
-- It still carries upstream's name (Meetingly). It is being removed.
 
 ## Non-negotiables
 

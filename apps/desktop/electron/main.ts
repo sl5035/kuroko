@@ -58,7 +58,7 @@ function bootstrap(paths: DataPaths): void {
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
 
-  const logger = new Logger(paths.log, (process.env.IGPT_LOG_LEVEL as LogLevel) || "info")
+  const logger = new Logger(paths.log, (process.env.KUROKO_LOG_LEVEL as LogLevel) || "info")
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
@@ -127,9 +127,9 @@ function bootstrap(paths: DataPaths): void {
     })
     shortcuts.register()
 
-    // MEETINGLY_AUTOSTART=listen opens the live transcript and starts recording once the windows are up
+    // KUROKO_AUTOSTART=listen opens the live transcript and starts recording once the windows are up
     // (manual testing; the user stops it from the toolbar).
-    if (process.env.MEETINGLY_AUTOSTART === "listen") {
+    if (process.env.KUROKO_AUTOSTART === "listen") {
       setTimeout(() => {
         windows.showPanel("transcript")
         session.start().then(

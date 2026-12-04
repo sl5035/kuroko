@@ -9,11 +9,15 @@ const APP_ROOT = path.resolve(path.dirname(THIS_FILE), "..")
 /** Installed packages and build output are not the app's source. */
 const NOT_SOURCE = new Set(["node_modules", "dist", "dist-electron", "release"])
 
-/** How upstream's app reached upstream's servers. None of it may come back. */
+/**
+ * How upstream's app was named and how it reached upstream's servers. None of it may come back. One letter of each
+ * name is bracketed so that a search of the repository for the name finds only where the code's origin is recorded.
+ */
 const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
   ["the relay's host", /aiprimetech/i],
-  ["the account service's and the update feed's host", /meetinglyai/i],
-  ["the relay's shared token", /igpt_v1_/i],
+  ["upstream's name, which the host of its account service and update feed held too", /meeting[l]y/i],
+  ["the prefix of an upstream environment variable and of the relay's shared token", /ig[p]t/i],
+  ["the vendor in upstream's bundle id", /dawn[x]r/i],
   ["a relay endpoint", /\/v1\/(usage|listen)\b/],
   ["an account service endpoint", /\/api\/app\//]
 ]
@@ -50,7 +54,7 @@ describe("network destinations", () => {
     vi.restoreAllMocks()
   })
 
-  it("upstream's hosts, endpoints and shared token appear nowhere in the app's source", () => {
+  it("upstream's names, hosts, endpoints and shared token appear nowhere in the app's source", () => {
     const found = sourceFiles().flatMap(({ name, text }) =>
       UPSTREAM.filter(([, pattern]) => pattern.test(text)).map(([what]) => `${name}: ${what}`)
     )

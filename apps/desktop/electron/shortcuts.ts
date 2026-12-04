@@ -59,7 +59,7 @@ export class ShortcutManager {
       let ok = false
       try {
         const run = this.actions[action]
-        // Bound to the copy chord: selected text in a Meetingly window is copied instead (the key goes to
+        // Bound to the copy chord: selected text in a Kuroko window is copied instead (the key goes to
         // the shortcut, never to the window).
         const handler = isCopyChord(accelerator) ? () => void copyFocusedSelection().then((copied) => copied || run()) : run
         ok = globalShortcut.register(accelerator, handler)

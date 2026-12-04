@@ -296,7 +296,7 @@ export class WindowManager extends EventEmitter {
       maxWidth: spec.maxWidth,
       maxHeight: spec.maxHeight,
       show: false,
-      title: spec.decorated ? "Meetingly" : undefined,
+      title: spec.decorated ? "Kuroko" : undefined,
       frame: spec.decorated,
       transparent: !spec.decorated,
       hasShadow: spec.decorated,
