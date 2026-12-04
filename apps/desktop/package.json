@@ -12,8 +12,7 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
-    "dist": "vite build && electron-builder",
-    "dist:win": "vite build && electron-builder --win"
+    "dist": "vite build && electron-builder"
   },
   "build": {
     "appId": "com.dawnxr.copilot",
@@ -34,24 +33,6 @@
         "to": "tray.png"
       }
     ],
-    "win": {
-      "target": [
-        "nsis",
-        "portable"
-      ],
-      "icon": "build/icon.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerSidebar": "build/installerSidebar.bmp",
-      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
-      "installerHeader": "build/installerHeader.bmp",
-      "shortcutName": "Meetingly",
-      "uninstallDisplayName": "Meetingly"
-    },
     "mac": {
       "category": "public.app-category.productivity",
       "target": [
@@ -69,15 +50,6 @@
         "NSScreenCaptureUsageDescription": "Meetingly can analyze what is on your screen when you ask it to.",
         "LSUIElement": true
       }
-    },
-    "linux": {
-      "target": [
-        "AppImage",
-        "deb"
-      ],
-      "icon": "build/icon-1024.png",
-      "artifactName": "Meetingly-${version}-${arch}.${ext}",
-      "category": "Office"
     }
   },
   "dependencies": {

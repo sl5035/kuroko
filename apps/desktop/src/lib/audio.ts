@@ -1,6 +1,6 @@
 import type { AudioSource } from "@shared/types"
 import { t } from "@shared/i18n"
-import { api, log } from "./api"
+import { log } from "./api"
 import { labelsHidden, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone } from "./devices"
 import { SourceNotices } from "./notices"
 import { MicWatchdog } from "./silence"
@@ -22,7 +22,7 @@ export interface AudioCapture {
 export interface AudioInputDevice {
   id: string
   label: string
-  /** PulseAudio / PipeWire "Monitor of …" sources carry system audio on Linux. */
+  /** A virtual device, such as BlackHole, that carries system audio. */
   isMonitor: boolean
 }
 
@@ -40,10 +40,9 @@ type SourceKind = "microphone" | "system"
  * (you), right = system audio (them). Keeping the two apart lets transcription
  * label who said what.
  *
- * "microphone": the default or chosen input device (also how BlackHole on macOS
- *               and "Monitor of …" devices on Linux are used).
- * "system":     what the user hears. Windows: Chromium loopback. macOS 13+: CoreAudio
- *               tap through the same API. Falls back to the legacy desktop constraint.
+ * "microphone": the default or chosen input device (also how BlackHole is used).
+ * "system":     what the user hears: a CoreAudio tap, on macOS 13 and later. Falls back
+ *               to the legacy desktop constraint.
  * "both":       the two, one per channel. A source that is not captured stays silent.
  */
 export async function startAudioCapture(
@@ -261,11 +260,11 @@ export async function listAudioInputs(): Promise<AudioInputDevice[]> {
     }
   }
   return devices
-    .filter((d) => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications")
+    .filter((d) => d.kind === "audioinput" && d.deviceId !== "default")
     .map((d, i) => ({
       id: d.deviceId,
       label: d.label || `Microphone ${i + 1}`,
-      isMonitor: /monitor of|blackhole|loopback|stereo mix|what u hear/i.test(d.label)
+      isMonitor: /blackhole|loopback/i.test(d.label)
     }))
 }
 
@@ -282,7 +281,7 @@ async function getMicrophoneStream(deviceId: string): Promise<MediaStream> {
     })
   } catch (err) {
     const name = (err as Error).name
-    if (name === "NotAllowedError") throw new Error(permissionHint())
+    if (name === "NotAllowedError") throw new Error("Microphone access was denied. Allow Meetingly in System Settings → Privacy & Security → Microphone.")
     if (name === "NotFoundError" || name === "OverconstrainedError") throw new Error("The selected microphone was not found. Pick another one in Settings.")
     throw new Error(`Microphone error: ${(err as Error).message}`)
   }
@@ -297,7 +296,7 @@ async function getSystemStream(): Promise<MediaStream> {
   } catch (err) {
     log("warn", "audio", "getDisplayMedia system audio failed, trying legacy path", (err as Error).message)
   }
-  // Legacy Chromium constraint (Windows, and macOS with the older permission model).
+  // Legacy Chromium constraint (macOS with the older permission model).
   try {
     const constraints = {
       audio: { mandatory: { chromeMediaSource: "desktop" } },
@@ -309,27 +308,7 @@ async function getSystemStream(): Promise<MediaStream> {
   } catch (err) {
     log("warn", "audio", "legacy desktop audio failed", (err as Error).message)
   }
-  throw new Error(systemAudioHint())
-}
-
-function permissionHint(): string {
-  switch (api.platform) {
-    case "darwin":
-      return "Microphone access was denied. Allow Meetingly in System Settings → Privacy & Security → Microphone."
-    case "win32":
-      return "Microphone access was denied. Allow it in Windows Settings → Privacy → Microphone."
-    default:
-      return "Microphone access was denied by the system."
-  }
-}
-
-function systemAudioHint(): string {
-  switch (api.platform) {
-    case "darwin":
-      return "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Meetingly (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
-    case "linux":
-      return "On Linux, pick the \"Monitor of …\" input device in Settings to capture system audio."
-    default:
-      return "System audio capture is not available on this machine. It records the Windows default output device."
-  }
+  throw new Error(
+    "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Meetingly (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
+  )
 }

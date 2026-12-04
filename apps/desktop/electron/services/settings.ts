@@ -27,7 +27,7 @@ export class SettingsStore extends EventEmitter {
 
   constructor(
     private readonly file: string,
-    private readonly meta: { version: string; platform: string; locale?: string } = { version: "0.0.0", platform: process.platform }
+    private readonly meta: { version: string; locale?: string } = { version: "0.0.0" }
   ) {
     super()
     this.data = this.load()
@@ -72,7 +72,6 @@ export class SettingsStore extends EventEmitter {
       // The API key never leaves the main process.
       ownKey: settings.ownKey ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) } : null,
       version: this.meta.version,
-      platform: this.meta.platform,
       uiLocale: this.uiLocale(),
       shortcutConflicts: [...this.shortcutConflicts]
     }
@@ -81,11 +80,9 @@ export class SettingsStore extends EventEmitter {
   private load(): Settings {
     try {
       if (fs.existsSync(this.file)) {
-        if (process.platform !== "win32") {
-          // Tighten permissions on load: nothing is written until a setting changes.
-          try { fs.chmodSync(this.file, 0o600); fs.chmodSync(path.dirname(this.file), 0o700) }
-          catch { console.warn("[settings] could not tighten existing settings permissions") }
-        }
+        // Tighten permissions on load: nothing is written until a setting changes.
+        try { fs.chmodSync(this.file, 0o600); fs.chmodSync(path.dirname(this.file), 0o700) }
+        catch { console.warn("[settings] could not tighten existing settings permissions") }
         const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings> & { __v?: number }
         // v2: "microphone" used to be the silent default; nobody chose it. Move to mic + system.
         if ((raw.__v ?? 1) < 2 && raw.audioSource === "microphone") raw.audioSource = "both"
@@ -106,7 +103,7 @@ export class SettingsStore extends EventEmitter {
       fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 })
       const tmp = `${this.file}.tmp`
       fs.writeFileSync(tmp, JSON.stringify({ ...this.data, __v: SETTINGS_VERSION }, null, 2), { mode: 0o600 })
-      if (process.platform !== "win32") fs.chmodSync(tmp, 0o600)
+      fs.chmodSync(tmp, 0o600)
       fs.renameSync(tmp, this.file)
     } catch (err) {
       console.error("[settings] failed to write settings:", err)

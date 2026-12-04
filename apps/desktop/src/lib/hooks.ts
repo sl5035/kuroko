@@ -17,8 +17,8 @@ export function useSettings(): [SettingsView | null, (patch: Partial<SettingsVie
   }, [])
   useEvent("settings:changed", setSettings)
   const update = useCallback(async (patch: Partial<SettingsView>) => {
-    const { version, platform, shortcutConflicts, ownKey, ...rest } = patch
-    void version, platform, shortcutConflicts, ownKey
+    const { version, shortcutConflicts, ownKey, ...rest } = patch
+    void version, shortcutConflicts, ownKey
     setSettings(await api.invoke("settings:update", rest))
   }, [])
   return [settings, update]

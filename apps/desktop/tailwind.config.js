@@ -3,7 +3,7 @@ module.exports = {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
-      fontFamily: { sans: ["Inter Variable", "Segoe UI", "system-ui", "sans-serif"] },
+      fontFamily: { sans: ["Inter Variable", "system-ui", "sans-serif"] },
       // The overlay's colours, in one place. tests/theme.test.ts checks they stay readable over a white page.
       colors: {
         // Vermilion. `fill` is a deeper shade for buttons and `hover` deeper still, so white text reads at 4.5:1 on both.

@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { WindowManager as WindowManagerType } from "../electron/windows/WindowManager"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { WindowManager } from "../electron/windows/WindowManager"
 
 // Stand-ins for Electron's windows and screen; each window records what was done to it.
 const fake = vi.hoisted(() => {
@@ -88,7 +88,6 @@ const fake = vi.hoisted(() => {
       this.resizable = on
     }
     setMaximumSize(): void {}
-    setMenuBarVisibility(): void {}
     setContentProtection(): void {}
     setSkipTaskbar(): void {}
     setVisibleOnAllWorkspaces(): void {}
@@ -126,18 +125,6 @@ vi.mock("../electron/copy", () => ({ attachContextMenu: () => {} }))
 const LAPTOP = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 33, width: 1512, height: 949 } }
 const MONITOR = { id: 2, bounds: { x: 1512, y: 0, width: 1920, height: 1080 }, workArea: { x: 1512, y: 25, width: 1920, height: 1055 } }
 
-const realPlatform = process.platform
-let WindowManager: typeof WindowManagerType
-
-beforeAll(async () => {
-  // The window types are macOS's; the specs read the platform when they load.
-  Object.defineProperty(process, "platform", { value: "darwin" })
-  ;({ WindowManager } = await import("../electron/windows/WindowManager"))
-})
-afterAll(() => {
-  Object.defineProperty(process, "platform", { value: realPlatform })
-})
-
 beforeEach(() => {
   fake.state.windows.length = 0
   fake.state.screenHandlers.length = 0
@@ -155,7 +142,7 @@ function setup(saved: { x: number; y: number } | null = null) {
   return { windows, toolbar, placement, main }
 }
 
-function openPanel(windows: WindowManagerType, opts: { background?: boolean; focusInput?: boolean } = {}) {
+function openPanel(windows: WindowManager, opts: { background?: boolean; focusInput?: boolean } = {}) {
   windows.showPanel("answers", opts)
   const panel = fake.state.windows[1]
   panel.emit("ready-to-show")

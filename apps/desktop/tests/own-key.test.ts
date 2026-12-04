@@ -12,7 +12,7 @@ const dirs: string[] = []
 function store(): SettingsStore {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meetingly-ownkey-"))
   dirs.push(dir)
-  return new SettingsStore(path.join(dir, "settings.json"), { version: "1.2.0", platform: "win32" })
+  return new SettingsStore(path.join(dir, "settings.json"), { version: "1.2.0" })
 }
 afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })

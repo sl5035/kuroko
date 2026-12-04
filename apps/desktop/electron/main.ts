@@ -35,11 +35,10 @@ function bootstrap(): void {
   const userData = app.getPath("userData")
   const logger = new Logger(path.join(userData, "logs", "meetingly.log"), (process.env.IGPT_LOG_LEVEL as LogLevel) || "info")
   captureConsole(logger)
-  logger.info("app", "starting", { version: app.getVersion(), platform: process.platform, electron: process.versions.electron, packaged: app.isPackaged })
+  logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
   const settings = new SettingsStore(path.join(userData, "settings.json"), {
     version: app.getVersion(),
-    platform: process.platform,
     locale: app.getLocale()
   })
   setLocale(settings.uiLocale())
@@ -95,7 +94,7 @@ function bootstrap(): void {
     } catch {
       logger.warn("settings", "The existing API key needs an available OS keychain; the saved setting was retained.")
     }
-    if (process.platform === "darwin") app.dock?.hide()
+    app.dock?.hide()
     installSystemAudioHandler()
     registerIpc({ settings, windows, session, chat, meetings, logger, ownKey, transcripts })
     instrument({ logger, settings, session, chat, windows })
@@ -127,9 +126,8 @@ function bootstrap(): void {
     if (BrowserWindow.getAllWindows().length === 0) windows.createMain()
     else windows.showMain()
   })
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") app.quit()
-  })
+  // With no listener Electron quits once every window is closed; the app stays in the tray instead.
+  app.on("window-all-closed", () => {})
   app.on("will-quit", () => {
     logger.info("app", "quitting")
     shortcuts.unregister()
@@ -217,11 +215,8 @@ function safeJson(value: unknown): string {
 /**
  * Answers the renderer's getDisplayMedia({audio: true}) with system audio, without
  * showing a picker. The "video" half is the requesting window's own frame: we never
- * use the video, and a screen source would go through Windows Graphics Capture,
- * which refuses elevated processes and exclusive-fullscreen sessions (E_ACCESSDENIED).
- * Windows: Chromium loopback. macOS 13+: CoreAudio tap (needs the
+ * use the video. The audio is a CoreAudio tap, on macOS 13 and later (it needs the
  * NSAudioCaptureUsageDescription plist key, set in package.json build.mac.extendInfo).
- * Linux: no loopback here; the renderer uses PulseAudio monitor devices instead.
  */
 function installSystemAudioHandler(): void {
   electronSession.defaultSession.setDisplayMediaRequestHandler(

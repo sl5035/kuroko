@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { keychainBox, sealLegacyOwnKey, type KeychainStorage } from "../electron/services/secretBox"
 
 function storage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
-  return { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret", encryptString: value => Buffer.from(`sealed:${value}`), decryptString: value => value.toString().replace(/^sealed:/, ""), ...overrides }
+  return { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(`sealed:${value}`), decryptString: value => value.toString().replace(/^sealed:/, ""), ...overrides }
 }
 describe("own-key storage boundary", () => {
   it("round-trips the existing enc format", () => {
@@ -15,10 +15,6 @@ describe("own-key storage boundary", () => {
     const box = keychainBox(storage({ isEncryptionAvailable: () => false }))
     expect(() => box.encrypt("fixture-key")).toThrow(/keychain/i)
     expect(() => box.decrypt("old-plaintext-key")).toThrow(/keychain/i)
-  })
-  it("rejects Linux basic_text even when Electron says encryption is available", () => {
-    const box = keychainBox(storage({ getSelectedStorageBackend: () => "basic_text" }), "linux")
-    expect(() => box.encrypt("fixture-key")).toThrow(/keychain/i)
   })
   it("reports a copied or damaged credential without sending an empty key", () => {
     const box = keychainBox(storage({ decryptString() { throw new Error("OS denied") } }))

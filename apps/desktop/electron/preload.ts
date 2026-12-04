@@ -19,8 +19,7 @@ const api: RendererApi = {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => listener(payload as never)
     ipcRenderer.on(channel, wrapped)
     return () => ipcRenderer.removeListener(channel, wrapped)
-  },
-  platform: process.platform
+  }
 }
 
 contextBridge.exposeInMainWorld("api", api)

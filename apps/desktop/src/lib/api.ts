@@ -14,19 +14,16 @@ export function log(level: "debug" | "info" | "warn" | "error", scope: string, m
   void api.invoke("app:log", { level, scope, message, data }).catch(() => {})
 }
 
-export const isMac = api.platform === "darwin"
-export const modKey = isMac ? "⌘" : "Ctrl"
-
 /** Human label for an Electron accelerator. */
 export function shortcutLabel(accelerator: string): string {
   return accelerator
-    .replace("CommandOrControl", modKey)
-    .replace("Alt", isMac ? "⌥" : "Alt")
-    .replace("Shift", isMac ? "⇧" : "Shift")
+    .replace("CommandOrControl", "⌘")
+    .replace("Alt", "⌥")
+    .replace("Shift", "⇧")
     .replace("Enter", "↵")
     .replace("Left", "←")
     .replace("Right", "→")
     .replace("Up", "↑")
     .replace("Down", "↓")
-    .replace(/\+/g, isMac ? "" : "+")
+    .replace(/\+/g, "")
 }

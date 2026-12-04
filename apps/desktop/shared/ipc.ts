@@ -166,5 +166,4 @@ export interface RendererApi {
   ): Promise<Awaited<ReturnType<InvokeMap[K]>>>
   send<K extends SendChannel>(channel: K, ...args: Parameters<SendMap[K]>): void
   on<K extends EventChannel>(channel: K, listener: (payload: EventMap[K]) => void): () => void
-  platform: string
 }

@@ -20,7 +20,7 @@ export function createTray(windows: WindowManager, settings: SettingsStore, acti
     : path.join(app.getAppPath(), "build", "tray.png")
   let icon = nativeImage.createFromPath(iconPath)
   if (icon.isEmpty()) icon = nativeImage.createEmpty()
-  if (process.platform === "darwin") icon = icon.resize({ width: 18, height: 18 })
+  icon = icon.resize({ width: 18, height: 18 })
 
   tray = new Tray(icon)
   // Tooltip and menu follow the interface language, so rebuild them on settings changes.

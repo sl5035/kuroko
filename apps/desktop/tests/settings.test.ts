@@ -26,7 +26,7 @@ describe("SettingsStore", () => {
     expect(reloaded.get().stealth).toBe(false)
   })
 
-  it.skipIf(process.platform === "win32")("tightens an existing settings file without requiring an update", () => {
+  it("tightens an existing settings file without requiring an update", () => {
     const file = tmpFile()
     fs.writeFileSync(file, JSON.stringify({ outputLanguage: "fr" }), { mode: 0o644 })
     fs.chmodSync(path.dirname(file), 0o755)
@@ -106,7 +106,7 @@ describe("prompt migration", () => {
       const file = tmpFile()
       fs.writeFileSync(file, JSON.stringify({
         prompts: [
-          // Saved on Windows: CRLF line endings must not defeat the comparison.
+          // CRLF line endings must not defeat the comparison.
           { id: "default", title: "Meeting assistant", content: old.replace(/\n/g, "\r\n") },
           { id: "mine", title: "Mine", content: "Answer like a pirate." }
         ],

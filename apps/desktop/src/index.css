@@ -12,7 +12,7 @@ body,
   overflow: hidden;
   color: rgb(255 255 255 / 0.92);
   /* Bundled (offline): Inter with optical sizing, crisp at the small sizes the panel uses. */
-  font-family: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  font-family: "Inter Variable", system-ui, sans-serif;
   font-optical-sizing: auto;
   font-feature-settings: "cv11", "ss03";
   font-size: 14px;

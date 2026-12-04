@@ -52,7 +52,7 @@ export function getLanguage(code: string): Language {
 }
 
 /**
- * "microphone" also covers virtual devices (BlackHole, PulseAudio monitors) picked by id.
+ * "microphone" also covers virtual devices (BlackHole) picked by id.
  * "system" is what the user hears (the other side of the call). "both" mixes the two.
  */
 export type AudioSource = "microphone" | "system" | "both"
@@ -284,7 +284,6 @@ export const DEFAULT_SETTINGS: Settings = {
 export interface SettingsView extends Omit<Settings, "ownKey"> {
   ownKey: OwnKeyView | null
   version: string
-  platform: string
   /** The interface language in use: the system language when Meetingly speaks it, else English. */
   uiLocale: LanguageCode
   /** Shortcuts that could not be registered because another app owns them. */

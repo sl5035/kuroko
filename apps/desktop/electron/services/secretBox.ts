@@ -3,15 +3,14 @@ import { t } from "../../shared/i18n"
 
 export interface KeychainStorage {
   isEncryptionAvailable(): boolean
-  getSelectedStorageBackend?(): string
   encryptString(value: string): Buffer
   decryptString(value: Buffer): string
 }
 
-/** Never save credentials using Electron's unprotected Linux/basic_text fallback. */
-export function keychainBox(storage: KeychainStorage, platform: string = process.platform): SecretBox {
+/** Seals keys with the OS keychain, and refuses to save or read one when it is unavailable. */
+export function keychainBox(storage: KeychainStorage): SecretBox {
   const requireKeychain = () => {
-    if (!storage.isEncryptionAvailable() || (platform === "linux" && storage.getSelectedStorageBackend?.() === "basic_text")) {
+    if (!storage.isEncryptionAvailable()) {
       throw new Error(t("Secure key storage is unavailable. Enable your operating system's keychain before saving or using an API key. Key-free local models still work."))
     }
   }

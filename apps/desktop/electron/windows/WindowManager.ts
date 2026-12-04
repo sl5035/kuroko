@@ -286,9 +286,9 @@ export class WindowManager extends EventEmitter {
     const spec = WINDOW_SPECS[kind]
     const win = new BrowserWindow({
       ...position,
-      // A non-activating panel on macOS: it floats over full-screen apps and showing or clicking it never takes
+      // A non-activating panel: it floats over full-screen apps and showing or clicking it never takes
       // focus away from the meeting app.
-      ...(process.platform === "darwin" && !spec.decorated ? { type: "panel" } : {}),
+      ...(spec.decorated ? {} : { type: "panel" }),
       width: spec.width,
       height: kind === "chat" ? this.panelHeight() : spec.height,
       minWidth: spec.minWidth,
@@ -308,7 +308,6 @@ export class WindowManager extends EventEmitter {
       focusable: spec.focusable,
       skipTaskbar: true,
       acceptFirstMouse: true,
-      autoHideMenuBar: true,
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
@@ -318,7 +317,6 @@ export class WindowManager extends EventEmitter {
         backgroundThrottling: false
       }
     })
-    win.setMenuBarVisibility(false)
     this.emit("created", kind, win.webContents)
     this.applyStealth(win)
     // Never navigate away or open popups from the renderer.
@@ -376,10 +374,8 @@ export class WindowManager extends EventEmitter {
     if (kind && WINDOW_SPECS[kind].decorated) return
     // Above every app window, but below system menus and the dialogs that ask for permissions.
     win.setAlwaysOnTop(true, "modal-panel")
-    if (process.platform === "darwin") {
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-      win.setHiddenInMissionControl(this.stealth)
-    }
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    win.setHiddenInMissionControl(this.stealth)
   }
 
   /** Where a child window belongs relative to the toolbar. The toolbar is kept where the panel fits (settle). */
