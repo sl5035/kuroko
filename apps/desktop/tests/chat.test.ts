@@ -4,6 +4,7 @@ import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { buildMessages, gateDecision, SKIP_TOKEN, SYSTEM_PROMPT } from "../src/main/services/chat"
 import { Llm, type LlmMessage } from "../src/main/services/llm"
+import type { SecretBox } from "../src/main/services/ownKey"
 import { formatTranscript } from "../src/main/services/session"
 import { SettingsStore } from "../src/main/services/settings"
 import { ANSWER_FORMAT, ANSWER_INSTRUCTIONS, type ChatMessage } from "../src/shared/types"
@@ -80,7 +81,9 @@ describe("the instructions every request starts with", () => {
     }
     fs.writeFileSync(file, JSON.stringify(saved))
     const settings = new SettingsStore(file)
-    const llm = new Llm(settings)
+    // The model is stubbed below, so this stand-in for the Keychain is never asked for a key.
+    const box: SecretBox = { encrypt: (key) => key, decrypt: (key) => key }
+    const llm = new Llm(settings, box)
     const sent: LlmMessage[][] = []
     vi.spyOn(llm, "chat").mockImplementation(async (messages) => {
       sent.push(messages)

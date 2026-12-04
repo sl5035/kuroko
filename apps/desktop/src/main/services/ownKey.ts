@@ -9,9 +9,6 @@ export interface SecretBox {
   decrypt(stored: string): string
 }
 
-/** In-memory/test adapter. Production uses the guarded OS keychain implementation. */
-export const PLAIN_BOX: SecretBox = { encrypt: (s) => s, decrypt: (s) => s }
-
 /** The base URL as people paste it: with or without a trailing slash or /chat/completions. */
 export function normalizeBaseUrl(url: string): string {
   return url

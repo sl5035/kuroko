@@ -3,6 +3,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { Llm } from "../src/main/services/llm"
+import type { SecretBox } from "../src/main/services/ownKey"
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 const APP_ROOT = path.resolve(path.dirname(THIS_FILE), "..")
@@ -72,7 +73,9 @@ describe("network destinations", () => {
 
   it("answers without an own key point to the own-key setup, and nothing is sent", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch")
-    const llm = new Llm({ get: () => ({ ownKey: null }) as never })
+    // With no own key there is no key to open, so this stand-in for the Keychain is never asked.
+    const box: SecretBox = { encrypt: (key) => key, decrypt: (key) => key }
+    const llm = new Llm({ get: () => ({ ownKey: null }) as never }, box)
     await expect(llm.chat([{ role: "user", content: "hi" }], () => {})).rejects.toThrow(/own API key/)
     await expect(llm.vision("AAAA", "What is on screen?")).rejects.toThrow(/own API key/)
     expect(fetchSpy).not.toHaveBeenCalled()

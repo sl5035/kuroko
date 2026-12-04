@@ -1,6 +1,6 @@
 import OpenAI from "openai"
 import type { OwnKey } from "../../shared/types"
-import { describeOwnKeyError, PLAIN_BOX, reasoningFor, type SecretBox } from "./ownKey"
+import { describeOwnKeyError, reasoningFor, type SecretBox } from "./ownKey"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
 
@@ -66,7 +66,7 @@ export class Llm {
 
   constructor(
     private readonly settings: Pick<SettingsStore, "get">,
-    private readonly box: SecretBox = PLAIN_BOX,
+    private readonly box: SecretBox,
     private readonly limits: LlmLimits = LIMITS
   ) {}
 

@@ -1,7 +1,7 @@
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { developmentSwitches, dropLibrarySettings } from "../src/main/environment"
-import { OwnKeyService, PLAIN_BOX } from "../src/main/services/ownKey"
+import { OwnKeyService, type SecretBox } from "../src/main/services/ownKey"
 import { shellSource } from "./shellSource"
 
 /** Everything the app itself can be told through its environment. */
@@ -72,7 +72,8 @@ describe("what libraries packed into the app read from the environment for thems
       return new Response(answer, { status: 200, headers: { "Content-Type": "application/json" } })
     }
     const settings = { get: () => ({ ownKey: null }), update: () => {} }
-    await new OwnKeyService({ settings: settings as never, box: PLAIN_BOX, fetch }).save({
+    const box: SecretBox = { encrypt: (key) => key, decrypt: (key) => key }
+    await new OwnKeyService({ settings: settings as never, box, fetch }).save({
       baseUrl: "https://models.invalid/v1",
       key: "sk-test",
       model: "any"
