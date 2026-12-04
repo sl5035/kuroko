@@ -90,6 +90,10 @@ export const AUDIO_SOURCE_LABELS: Record<AudioSource, string> = {
   microphone: "Microphone only"
 }
 
+export function isAudioSource(value: unknown): value is AudioSource {
+  return typeof value === "string" && Object.hasOwn(AUDIO_SOURCE_LABELS, value)
+}
+
 export type AutoAnswerMode = "off" | "questions" | "always"
 
 export const AUTO_ANSWER_LABELS: Record<AutoAnswerMode, string> = {
@@ -201,6 +205,9 @@ export interface Settings {
   /** The user's own OpenAI-compatible endpoint, where every AI request goes; null until the user sets one. */
   ownKey: OwnKey | null
 }
+
+/** The settings a window has a control for: what to listen to, the microphone, and answering questions heard. */
+export type WindowSettings = Pick<Settings, "audioSource" | "audioDeviceId" | "autoAnswer">
 
 export interface OwnKey {
   /** Base URL of an OpenAI-compatible API, e.g. https://api.openai.com/v1. */

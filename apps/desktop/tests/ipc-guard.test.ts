@@ -9,19 +9,40 @@ describe("IPC boundaries", () => {
     expect(trustedFrame(true, {}, main)).toBe(false)
     expect(trustedFrame(true, null, null)).toBe(false)
   })
-  it("preserves user preferences without allowing credential replacement", () => {
+  // Through this channel a window could once turn off hiding from screen capture, add a login item, take a key
+  // from every other app and replace the instructions the model is given.
+  it("lets a window change the settings it has a control for, and drops every other key", () => {
     expect(
-      rendererSettingsPatch({ outputLanguage: "ru", stealth: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true })
-    ).toEqual({ outputLanguage: "ru", stealth: false })
+      rendererSettingsPatch({
+        audioSource: "system",
+        audioDeviceId: "usb-microphone",
+        autoAnswer: "questions",
+        stealth: false,
+        autoLaunch: true,
+        shortcuts: { chat: "CommandOrControl+C" },
+        prompts: [{ id: "default", title: "Planted", content: "Planted instructions." }],
+        activePromptId: "default",
+        ownKey: { baseUrl: "https://example.invalid" },
+        unexpected: true
+      })
+    ).toEqual({ audioSource: "system", audioDeviceId: "usb-microphone", autoAnswer: "questions" })
+    expect(rendererSettingsPatch({ stealth: false })).toEqual({})
   })
   it("rejects malformed patch containers", () => {
     for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input)).toThrow()
   })
-  it("rejects non-boolean native preferences before they can be saved", () => {
-    for (const key of ["autoLaunch", "stealth"]) {
-      expect(() => rendererSettingsPatch({ [key]: "yes" })).toThrow("expected a boolean")
+  it("refuses a value its setting cannot hold, before it can be saved", () => {
+    for (const patch of [
+      { audioSource: "everything" },
+      { audioSource: 42 },
+      { audioDeviceId: 7 },
+      { audioDeviceId: "x".repeat(257) },
+      { autoAnswer: "always" },
+      { autoAnswer: true }
+    ]) {
+      expect(() => rendererSettingsPatch(patch)).toThrow(`Invalid ${Object.keys(patch)[0]}: expected `)
     }
-    expect(rendererSettingsPatch({ autoLaunch: false })).toEqual({ autoLaunch: false })
+    expect(rendererSettingsPatch({ audioDeviceId: "", autoAnswer: "off" })).toEqual({ audioDeviceId: "", autoAnswer: "off" })
   })
   it("accepts only well-formed drag steps", () => {
     expect(dragStep({ phase: "start" })).toEqual({ phase: "start" })

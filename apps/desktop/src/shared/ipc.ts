@@ -8,10 +8,10 @@ import type {
   ScreenshotResult,
   SessionState,
   OwnKeyInput,
-  Settings,
   SettingsView,
   TranscriptEvent,
   WindowKind,
+  WindowSettings,
   WindowsState,
   PanelTab,
   DragStep
@@ -20,7 +20,8 @@ import type {
 /** Renderer -> main request/response. */
 export interface InvokeMap {
   "settings:get": () => SettingsView
-  "settings:update": (patch: Partial<Settings>) => SettingsView
+  /** Changes the settings a window has a control for, and no others. */
+  "settings:update": (patch: Partial<WindowSettings>) => SettingsView
 
   "windows:state": () => WindowsState
   "windows:show": (kind: WindowKind) => void
