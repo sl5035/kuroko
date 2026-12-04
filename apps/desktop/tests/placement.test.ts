@@ -1,12 +1,20 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { PlacementStore } from "../src/main/windows/placement"
 
+const folders: string[] = []
+
 function tempFile(): string {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-placement-")), "window-position.json")
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-placement-"))
+  folders.push(folder)
+  return path.join(folder, "window-position.json")
 }
+
+afterEach(() => {
+  for (const folder of folders.splice(0)) fs.rmSync(folder, { recursive: true, force: true })
+})
 
 describe("toolbar placement file", () => {
   it("round-trips a position, readable only by the user", () => {
