@@ -13,7 +13,8 @@ export const DEVELOPMENT_POLICY = [
   "connect-src 'self' ws://localhost:* http://localhost:*"
 ].join("; ")
 
-const POLICY_TAG = /(<meta http-equiv="Content-Security-Policy" content=")[^"]*(")/
+// The tag's layout is the formatter's to choose, so any white space may separate its attributes.
+const POLICY_TAG = /(<meta\s+http-equiv="Content-Security-Policy"\s+content=")[^"]*(")/
 
 /** The page with the development policy in place of its own. A page with no policy to replace is an error. */
 export function withDevelopmentPolicy(html: string): string {

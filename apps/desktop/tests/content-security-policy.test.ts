@@ -14,7 +14,7 @@ function directives(policy: string): Record<string, string[]> {
 }
 
 function policyTextOf(html: string): string {
-  return /<meta http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(html)?.[1] ?? ""
+  return /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"/.exec(html)?.[1] ?? ""
 }
 
 // A build copies the page as it is, so this is the policy a window of the packaged app gets.
@@ -76,6 +76,14 @@ describe("the policy for the page the development server serves", () => {
       .flat()
       .flatMap((source) => /^[a-z]+:\/\/([^:/]+)/.exec(source)?.[1] ?? [])
     expect([...new Set(hosts)]).toEqual(["localhost"])
+  })
+
+  // The formatter decides how the tag is laid out, so the swap must not depend on it.
+  it("finds the page's policy whether its tag is on one line or has an attribute on each", () => {
+    const oneLine = `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'" /></head>`
+    const split = `<head>\n  <meta\n    http-equiv="Content-Security-Policy"\n    content="default-src 'none'"\n  />\n</head>`
+    expect(policyTextOf(withDevelopmentPolicy(oneLine))).toBe(DEVELOPMENT_POLICY)
+    expect(policyTextOf(withDevelopmentPolicy(split))).toBe(DEVELOPMENT_POLICY)
   })
 
   it("is refused to a page that has no policy to replace", () => {
