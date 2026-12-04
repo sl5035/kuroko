@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { developmentSwitches } from "../src/main/environment"
-import { WINDOW_SPECS } from "../src/main/windows/config"
+import { SETTINGS_BACKGROUND, WINDOW_SPECS } from "../src/main/windows/config"
 import { appPage } from "../src/main/windows/page"
 import { WindowManager } from "../src/main/windows/WindowManager"
 import type { WindowKind } from "../src/shared/types"
@@ -27,6 +27,9 @@ const fake = vi.hoisted(() => {
     bounds: Rect
     visible = false
     destroyed = false
+    minimized = false
+    /** Whether the window was last hidden from screen capture; null until it has been told either way. */
+    hiddenFromCapture: boolean | null = null
     calls: string[] = []
     levels: Array<string | undefined> = []
     resizable = true
@@ -82,6 +85,13 @@ const fake = vi.hoisted(() => {
     isDestroyed(): boolean {
       return this.destroyed
     }
+    isMinimized(): boolean {
+      return this.minimized
+    }
+    restore(): void {
+      this.minimized = false
+      this.calls.push("restore")
+    }
     setAlwaysOnTop(_flag: boolean, level?: string): void {
       this.levels.push(level)
     }
@@ -93,11 +103,11 @@ const fake = vi.hoisted(() => {
       this.handlers.push([event, fn, true])
       return this
     }
-    emit(event: string): void {
+    emit(event: string, ...args: unknown[]): void {
       for (const entry of [...this.handlers]) {
         if (entry[0] !== event) continue
         if (entry[2]) this.handlers.splice(this.handlers.indexOf(entry), 1)
-        entry[1]()
+        entry[1](...args)
       }
     }
     destroy(): void {
@@ -108,7 +118,9 @@ const fake = vi.hoisted(() => {
       this.resizable = on
     }
     setMaximumSize(): void {}
-    setContentProtection(): void {}
+    setContentProtection(on: boolean): void {
+      this.hiddenFromCapture = on
+    }
     setSkipTaskbar(): void {}
     setVisibleOnAllWorkspaces(): void {}
     setHiddenInMissionControl(): void {}
@@ -181,6 +193,14 @@ function openPanel(windows: WindowManager, opts: { background?: boolean; focusIn
   return panel
 }
 
+/** The user asks for the settings window and its page becomes ready. It is the window made last. */
+function openSettings(windows: WindowManager) {
+  windows.showSettings()
+  const settings = fake.state.windows[fake.state.windows.length - 1]
+  settings.emit("ready-to-show")
+  return settings
+}
+
 const panelX = (toolbar: InstanceType<typeof fake.FakeWindow>, panel: InstanceType<typeof fake.FakeWindow>) =>
   toolbar.bounds.x + Math.round((toolbar.bounds.width - panel.bounds.width) / 2)
 
@@ -216,6 +236,12 @@ describe("what a window loads", () => {
     const { toolbar } = setup()
     expect(toolbar.loaded).toEqual([OWN_PAGE])
   })
+
+  it("is that same page for the settings window, on a route of its own", () => {
+    vi.stubEnv("ELECTRON_RENDERER_URL", undefined)
+    const { windows } = setup()
+    expect(openSettings(windows).loaded).toEqual([{ ...OWN_PAGE, hash: "/settings" }])
+  })
 })
 
 describe("every window", () => {
@@ -231,6 +257,10 @@ describe("every window", () => {
     for (const w of everyWindow()) {
       expect(w.options.webPreferences).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true })
     }
+  })
+
+  it("is given the app's one preload", () => {
+    for (const w of everyWindow()) expect(w.options.webPreferences).toMatchObject({ preload: "/preload.js" })
   })
 
   it("refuses to open another window", () => {
@@ -276,6 +306,202 @@ describe("overlay windows", () => {
     const { toolbar } = setup()
     expect(toolbar.calls).toContain("showInactive")
     expect(toolbar.calls).not.toContain("focus")
+  })
+})
+
+describe("the settings window", () => {
+  const SPEC = WINDOW_SPECS.settings
+
+  it("is an ordinary window with a frame and a title, and none of what makes the overlay's windows panels", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    expect(settings.options).toMatchObject({ title: "Kuroko Settings", backgroundColor: SETTINGS_BACKGROUND })
+    expect(settings.options.type).toBeUndefined()
+    expect(settings.options.frame).not.toBe(false)
+    expect(settings.options.transparent).not.toBe(true)
+    expect(settings.options.alwaysOnTop).not.toBe(true)
+    expect(settings.options.movable).not.toBe(false)
+    expect(settings.levels).toEqual([])
+  })
+
+  // Every window shows the same page, whose own title is the app's name.
+  it("keeps its title when its page names another", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    const titleChange = { preventDefault: vi.fn() }
+    settings.emit("page-title-updated", titleChange, "Kuroko")
+    expect(titleChange.preventDefault).toHaveBeenCalledOnce()
+  })
+
+  it("can be resized, between a smallest and a largest size", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    expect(settings.options).toMatchObject(SPEC)
+    expect(SPEC.resizable).toBe(true)
+    expect(SPEC.minWidth).toBeLessThan(SPEC.width)
+    expect(SPEC.width).toBeLessThan(SPEC.maxWidth)
+    expect(SPEC.minHeight).toBeLessThan(SPEC.height)
+    expect(SPEC.height).toBeLessThan(SPEC.maxHeight)
+  })
+
+  it("opens in the middle of the screen the pointer is on", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    fake.state.cursor = { x: 2000, y: 300 }
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    expect(settings.bounds).toMatchObject({
+      x: MONITOR.workArea.x + (MONITOR.workArea.width - SPEC.width) / 2,
+      y: Math.round(MONITOR.workArea.y + (MONITOR.workArea.height - SPEC.height) / 2)
+    })
+  })
+
+  it("takes focus when the user opens it, once its page is ready to be seen", () => {
+    const { windows } = setup()
+    windows.showSettings()
+    const settings = fake.state.windows[1]
+    expect(settings.visible).toBe(false)
+    settings.emit("ready-to-show")
+    expect(settings.calls).toEqual(["show", "focus"])
+  })
+
+  it("is the only one: asked for again it is brought forward, out of the Dock if it was put there", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    settings.calls.length = 0
+
+    windows.showSettings()
+    expect(fake.state.windows).toHaveLength(2)
+    expect(settings.calls).toEqual(["show", "focus"])
+
+    settings.minimized = true
+    settings.calls.length = 0
+    windows.showSettings()
+    expect(fake.state.windows).toHaveLength(2)
+    expect(settings.calls).toEqual(["restore", "show", "focus"])
+  })
+
+  // Nothing but a click of the user's leads to it, so no event in the background can take focus with it.
+  it("is opened in two places only: the tray's item and the request the toolbar's gear makes", () => {
+    const openers = shellSource().filter(({ text }) => /\.showSettings\(/.test(text))
+    expect(openers.map(({ name }) => name).sort()).toEqual(["src/main/bridge/index.ts", "src/main/tray.ts"])
+  })
+
+  it("really closes, leaving the toolbar and the panel as they were, and the next opening makes a new one", () => {
+    const { windows, toolbar } = setup()
+    const panel = openPanel(windows)
+    const first = openSettings(windows)
+    // The toolbar's own close is turned into hiding everything. This window's is left to happen.
+    expect(first.handlers.filter(([event]) => event === "close")).toEqual([])
+
+    first.destroyed = true
+    first.emit("closed")
+
+    expect([toolbar.destroyed, panel.destroyed]).toEqual([false, false])
+    expect([toolbar.visible, panel.visible]).toEqual([true, true])
+    expect(windows.get("settings")).toBeNull()
+    const second = openSettings(windows)
+    expect(second).not.toBe(first)
+    expect(fake.state.windows.filter((w) => !w.destroyed)).toHaveLength(3)
+  })
+
+  it("has every window's web preferences, but is throttled out of sight, where the overlay's windows are not", () => {
+    const { windows, toolbar } = setup()
+    const panel = openPanel(windows)
+    const settings = openSettings(windows)
+    const preferences = (w: typeof toolbar) => w.options.webPreferences as Record<string, unknown>
+    expect(preferences(settings)).toEqual({ ...preferences(toolbar), backgroundThrottling: true })
+    expect(preferences(toolbar).backgroundThrottling).toBe(false)
+    expect(preferences(panel)).toEqual(preferences(toolbar))
+  })
+
+  it("is hidden from screen capture like the others, and follows the setting with them", () => {
+    const { windows, toolbar } = setup()
+    const settings = openSettings(windows)
+    expect([toolbar.hiddenFromCapture, settings.hiddenFromCapture]).toEqual([true, true])
+
+    windows.setStealth(false)
+    expect([toolbar.hiddenFromCapture, settings.hiddenFromCapture]).toEqual([false, false])
+
+    windows.setStealth(true)
+    expect([toolbar.hiddenFromCapture, settings.hiddenFromCapture]).toEqual([true, true])
+  })
+
+  it("is made hidden from screen capture or not as the setting stands when it is opened", () => {
+    const { windows } = setup()
+    windows.setStealth(false)
+    expect(openSettings(windows).hiddenFromCapture).toBe(false)
+  })
+
+  it("is taken off the screen for a capture of it when it is not hidden from capture, and comes back without focus", () => {
+    const { windows } = setup()
+    windows.setStealth(false)
+    const settings = openSettings(windows)
+    settings.calls.length = 0
+
+    const restore = windows.hideForCapture()
+    expect(settings.visible).toBe(false)
+    restore()
+
+    expect(settings.calls).toEqual(["hide", "showInactive"])
+  })
+
+  it("is hidden with everything else, and comes back with it where it was and without focus", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    settings.calls.length = 0
+
+    windows.hideAll()
+    expect(settings.visible).toBe(false)
+    windows.showAll()
+
+    expect(settings.calls).toEqual(["hide", "showInactive"])
+  })
+
+  it("is opened alone while everything is hidden, and is then not raised again when the rest comes back", () => {
+    const { windows, toolbar } = setup()
+    const settings = openSettings(windows)
+    windows.hideAll()
+
+    windows.showSettings()
+    expect(settings.visible).toBe(true)
+    expect(toolbar.visible).toBe(false)
+
+    settings.calls.length = 0
+    windows.showAll()
+    expect(toolbar.visible).toBe(true)
+    expect(settings.calls).toEqual([])
+  })
+
+  it("is not opened again by a show-all once the user has shown it while everything was hidden, and then closed it", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    windows.hideAll()
+    windows.showSettings()
+    settings.destroyed = true
+    settings.emit("closed")
+
+    windows.showAll()
+
+    expect(fake.state.windows).toHaveLength(2)
+    expect(windows.get("settings")).toBeNull()
+  })
+
+  it("is not attached to the toolbar: it stays where it is when the toolbar is dragged and when the panel is shown", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    const settings = openSettings(windows)
+    const before = settings.getBounds()
+    settings.calls.length = 0
+
+    windows.drag({ phase: "start" })
+    windows.drag({ phase: "move", dx: 100, dy: 50 })
+    windows.drag({ phase: "end" })
+    windows.hide("chat")
+    windows.showPanel("answers")
+
+    expect(panel.visible).toBe(true)
+    expect(settings.bounds).toEqual(before)
+    expect(settings.calls).toEqual([])
   })
 })
 

@@ -1,5 +1,6 @@
 import { createRequire } from "node:module"
 import { describe, expect, it } from "vitest"
+import { SETTINGS_BACKGROUND } from "../src/main/windows/config"
 
 // The overlay's colours live in the Tailwind config; these checks keep its text readable wherever it floats.
 const { theme } = createRequire(import.meta.url)("../tailwind.config.js") as {
@@ -58,5 +59,14 @@ describe("overlay colours", () => {
 
   it("accent text on the panel reads at 4.5:1 over a white page", () => {
     expect(contrast(parse(colors.accent.DEFAULT), panel)).toBeGreaterThanOrEqual(4.5)
+  })
+})
+
+describe("the settings window's colour", () => {
+  // The shell fills the window and the page paints the surface over it. Two colours there would show as a seam
+  // while the window is resized, and as a flash before the page is drawn.
+  it("is the surface's own, with nothing showing through", () => {
+    const [red, green, blue] = parse(colors.surface)
+    expect(parse(SETTINGS_BACKGROUND)).toEqual([red, green, blue, 1])
   })
 })

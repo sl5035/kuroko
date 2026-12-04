@@ -18,7 +18,8 @@ export interface IpcDeps {
   logger: Logger
   ownKey: OwnKeyService
   transcripts: { reveal: () => void }
-  core: Pick<Supervisor, "state" | "client" | "onChange">
+  logs: { reveal: () => void }
+  core: Pick<Supervisor, "status" | "client" | "onChange">
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -65,7 +66,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, logger, ownKey, transcripts, core } = deps
+  const { settings, windows, session, chat, logger, ownKey, transcripts, logs, core } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -95,7 +96,9 @@ export function registerIpc(deps: IpcDeps): void {
     if (step) windows.drag(step)
   })
   handle("windows:center-toolbar", () => windows.centerMain())
+  handle("windows:show-settings", () => windows.showSettings())
   handle("transcripts:reveal", () => transcripts.reveal())
+  handle("logs:reveal", () => logs.reveal())
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.
     logger[entry.level]?.(`ui:${entry.scope}`, entry.message, entry.data)
@@ -144,7 +147,7 @@ export function registerIpc(deps: IpcDeps): void {
   // The core. The relay also sends the core's events and each change of its state to every window.
   const relay = relayCore({ core, windows, logger })
   handle("core:call", (_e, method, params) => relay.call(method, params))
-  handle("core:state", () => core.state)
+  handle("core:state", () => core.status)
 
   // Push events from services to every window.
   session.on("state", (state) => {

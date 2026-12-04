@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import type { EventParams, MethodParams } from "@kuroko/protocol"
 import type { CoreCallReply, WindowEvent, WindowMethod } from "@shared/ipc"
-import type { CoreState } from "@shared/types"
+import type { CoreStatus } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { CoreQuery, type CoreAnswer } from "@/lib/coreQuery"
 import { plainError } from "@/lib/errors"
@@ -29,18 +29,18 @@ export const core = {
     })
   },
 
-  /** How the core is doing now. */
-  state: (): Promise<CoreState> => api.invoke("core:state")
+  /** How the core is doing now, and why. */
+  status: (): Promise<CoreStatus> => api.invoke("core:state")
 }
 
-/** How the core is doing, or null until the shell has said. */
-export function useCoreState(): CoreState | null {
-  const [state, setState] = useState<CoreState | null>(null)
+/** How the core is doing and why, or null until the shell has said. */
+export function useCoreStatus(): CoreStatus | null {
+  const [status, setStatus] = useState<CoreStatus | null>(null)
   useEffect(() => {
-    void core.state().then(setState, (err: unknown) => log("error", "core", "state not read", plainError(err)))
+    void core.status().then(setStatus, (err: unknown) => log("error", "core", "state not read", plainError(err)))
   }, [])
-  useEvent("core:state", setState)
-  return state
+  useEvent("core:state", setStatus)
+  return status
 }
 
 /** What came of a call to the core, and `reload` to make it again. */
@@ -51,7 +51,7 @@ export type CoreCall<M extends WindowMethod> = CoreAnswer<M> & { reload: () => v
  * The params are compared by what they hold, so an object written out in the call does not ask again at each render.
  */
 export function useCoreCall<M extends WindowMethod>(method: M, params: MethodParams<M>): CoreCall<M> {
-  const state = useCoreState()
+  const state = useCoreStatus()?.state ?? null
   const paramsKey = JSON.stringify(params)
   const query = useMemo(() => new CoreQuery(() => core.call(method, params)), [method, paramsKey])
   useEffect(() => {

@@ -2,7 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Every window is a transparent, frameless surface; the panel draws its own glass. */
+/*
+ * The overlay's windows are transparent, frameless surfaces, and the panel draws its own glass.
+ * The settings window is opaque: its page paints the surface over the colour the shell fills the window with.
+ */
 html,
 body,
 #root {

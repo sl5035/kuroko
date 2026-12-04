@@ -1,7 +1,7 @@
 // Types shared by the Electron main process and the renderer.
 
-/** The toolbar and the attached panel (answers + live transcript). */
-export type WindowKind = "main" | "chat"
+/** The toolbar, the attached panel (answers + live transcript) and the settings window. */
+export type WindowKind = "main" | "chat" | "settings"
 
 /** Tabs of the attached panel (window kind "chat"). */
 export type PanelTab = "answers" | "transcript"
@@ -222,6 +222,24 @@ export interface WindowsState {
  * process that went is waited to be started again, `failed` once that is given up, `stopped` otherwise.
  */
 export type CoreState = "starting" | "ready" | "restarting" | "failed" | "stopped"
+
+/** Why the core came to the state it is in. */
+export type CoreStateReason =
+  | "start_requested"
+  | "connected"
+  | "connection_lost"
+  | "process_exited"
+  | "start_timed_out"
+  | "spawn_failed"
+  | "restart_due"
+  | "too_many_exits"
+  | "stop_requested"
+
+/** How the core is doing and why, as a window is told it. The reason is null for a core that was never started. */
+export interface CoreStatus {
+  state: CoreState
+  reason: CoreStateReason | null
+}
 
 /** One step of dragging the toolbar (and the panel with it): offsets are from where the pointer went down. */
 export type DragStep = { phase: "start" } | { phase: "move"; dx: number; dy: number } | { phase: "end" }

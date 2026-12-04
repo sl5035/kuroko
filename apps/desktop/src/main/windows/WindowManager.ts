@@ -1,18 +1,34 @@
-import { app, BrowserWindow, screen, type WebContents } from "electron"
+import { app, BrowserWindow, screen, type BrowserWindowConstructorOptions, type WebContents } from "electron"
 import { EventEmitter } from "node:events"
+import { t } from "../../shared/i18n"
 import type { EventChannel, EventMap } from "../../shared/ipc"
 import type { DragStep, PanelTab, WindowKind, WindowsState } from "../../shared/types"
-import { MAIN_TOP_MARGIN, MOVE_STEP, PANEL_OVERLAP, READY_HEIGHT, WINDOW_SPECS } from "./config"
-import { centeredToolbar, clampToolbar, panelPosition, type Point, type Rect } from "./layout"
+import { MAIN_TOP_MARGIN, MOVE_STEP, PANEL_OVERLAP, READY_HEIGHT, SETTINGS_BACKGROUND, WINDOW_SPECS } from "./config"
+import { centered, centeredToolbar, clampToolbar, panelPosition, type Point, type Rect } from "./layout"
 import type { AppPage } from "./page"
 import type { Placements } from "./placement"
 import { attachContextMenu } from "../copy"
 
-const KINDS: WindowKind[] = ["main", "chat"]
+const KINDS: WindowKind[] = ["main", "chat", "settings"]
 
 /**
- * Creates and positions the windows: the toolbar (main) and the panel attached right under it
- * (window kind "chat": answers and live transcript as tabs).
+ * An overlay window is a non-activating panel: it floats over full-screen apps, and showing or clicking it never
+ * takes focus away from the meeting app.
+ */
+const OVERLAY_OPTIONS: BrowserWindowConstructorOptions = {
+  type: "panel",
+  frame: false,
+  transparent: true,
+  hasShadow: false,
+  backgroundColor: "#00000000",
+  alwaysOnTop: true,
+  skipTaskbar: true,
+  acceptFirstMouse: true
+}
+
+/**
+ * Creates and positions the windows: the toolbar (main), the panel attached right under it (window kind "chat":
+ * answers and live transcript as tabs), and the settings window, an ordinary window apart from those two.
  *
  * Events: "state" (WindowsState)
  */
@@ -46,7 +62,7 @@ export class WindowManager extends EventEmitter {
 
   setStealth(enabled: boolean): void {
     this.stealth = enabled
-    for (const win of this.windows.values()) this.applyStealth(win)
+    for (const [kind, win] of this.windows) this.applyStealth(kind, win)
   }
 
   get(kind: WindowKind): BrowserWindow | null {
@@ -123,6 +139,24 @@ export class WindowManager extends EventEmitter {
     win.once("ready-to-show", () => showWindow(win, false))
     this.watchDisplays()
     return win
+  }
+
+  /**
+   * The settings window, which only the user opens: unlike the overlay it takes focus. There is only ever one,
+   * and asking for it again brings it forward.
+   */
+  showSettings(): void {
+    // Shown by the user while everything is hidden, it is no longer for a show-all to bring back: once closed, that
+    // would open it again with nobody asking.
+    if (this.restoreSet) this.restoreSet = this.restoreSet.filter((kind) => kind !== "settings")
+    const open = this.get("settings")
+    if (open) {
+      if (open.isMinimized()) open.restore()
+      showWindow(open, true)
+      return
+    }
+    const win = this.create("settings", this.positionFor("settings"))
+    win.once("ready-to-show", () => showWindow(win, true))
   }
 
   /**
@@ -278,9 +312,10 @@ export class WindowManager extends EventEmitter {
     const spec = WINDOW_SPECS[kind]
     const win = new BrowserWindow({
       ...position,
-      // A non-activating panel: it floats over full-screen apps and showing or clicking it never takes
-      // focus away from the meeting app.
-      type: "panel",
+      // The settings window is an ordinary one: a frame with its title, and nothing showing through.
+      ...(kind === "settings"
+        ? { title: t("Kuroko Settings"), backgroundColor: SETTINGS_BACKGROUND }
+        : { ...OVERLAY_OPTIONS, movable: kind === "main" }),
       width: spec.width,
       height: kind === "chat" ? this.panelHeight() : spec.height,
       minWidth: spec.minWidth,
@@ -288,17 +323,9 @@ export class WindowManager extends EventEmitter {
       maxWidth: spec.maxWidth,
       maxHeight: spec.maxHeight,
       show: false,
-      frame: false,
-      transparent: true,
-      hasShadow: false,
-      backgroundColor: "#00000000",
-      alwaysOnTop: true,
       fullscreenable: false,
       resizable: kind === "chat" ? this.panelLayout.expanded : spec.resizable,
-      movable: kind === "main",
       focusable: spec.focusable,
-      skipTaskbar: true,
-      acceptFirstMouse: true,
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
@@ -306,15 +333,19 @@ export class WindowManager extends EventEmitter {
         sandbox: true,
         webSecurity: true,
         spellcheck: false,
-        backgroundThrottling: false
+        // The panel captures audio while hidden. The settings window does nothing out of sight, and its page
+        // is told that it is out of sight only while it is throttled there.
+        backgroundThrottling: kind === "settings"
       }
     })
     this.emit("created", kind, win.webContents)
-    this.applyStealth(win)
+    this.applyStealth(kind, win)
     // Never navigate away or open popups from the renderer.
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
     win.webContents.on("will-navigate", (e) => e.preventDefault())
     attachContextMenu(win.webContents)
+    // The page's own title is the app's name, which would take the place of the window's.
+    if (kind === "settings") win.on("page-title-updated", (e) => e.preventDefault())
 
     if ("url" in this.page) void win.loadURL(`${this.page.url}#/${kind}`)
     else void win.loadFile(this.page.file, { hash: `/${kind}` })
@@ -338,20 +369,22 @@ export class WindowManager extends EventEmitter {
     const win = this.get(kind)
     if (!win) return
     // The panel lifts the toolbar if it wouldn't fit below.
-    if (kind !== "main") {
+    if (kind === "chat") {
       this.settle(win.getBounds())
       const pos = this.positionFor(kind)
       win.setPosition(pos.x, pos.y)
     }
     showWindow(win, focusInput)
     if (focusInput) this.send(kind, "panel:focus-input", undefined)
-    if (kind !== "main") this.layoutChildren()
+    if (kind === "chat") this.layoutChildren()
     this.emitState()
   }
 
-  private applyStealth(win: BrowserWindow): void {
+  /** Hiding from screen capture is for every window. Floating over the other apps is the overlay's alone. */
+  private applyStealth(kind: WindowKind, win: BrowserWindow): void {
     if (win.isDestroyed()) return
     win.setContentProtection(this.stealth)
+    if (kind === "settings") return
     win.setSkipTaskbar(true)
     // Above every app window, but below system menus and the dialogs that ask for permissions.
     win.setAlwaysOnTop(true, "modal-panel")
@@ -363,6 +396,8 @@ export class WindowManager extends EventEmitter {
   private positionFor(kind: WindowKind): Point {
     const main = this.get("main")
     const spec = WINDOW_SPECS[kind]
+    // The settings window opens where the user asked for it: in the middle of the screen the pointer is on.
+    if (kind === "settings") return centered(spec, screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea)
     const area = main ? screen.getDisplayMatching(main.getBounds()).workArea : screen.getPrimaryDisplay().workArea
     if (!main || kind === "main") return centeredToolbar(spec, area, MAIN_TOP_MARGIN)
     const size = this.get(kind)?.getBounds() ?? { width: spec.width, height: kind === "chat" ? this.panelHeight() : spec.height }
@@ -427,16 +462,13 @@ export class WindowManager extends EventEmitter {
     screen.on("display-metrics-changed", () => this.settle())
   }
 
+  /** Keeps the panel under the toolbar. The settings window is not attached to it, and stays where the user put it. */
   private layoutChildren(): void {
-    for (const kind of KINDS) {
-      if (kind === "main") continue
-      const win = this.get(kind)
-      if (win && win.isVisible()) {
-        const pos = this.positionFor(kind)
-        const b = win.getBounds()
-        if (b.x !== pos.x || b.y !== pos.y) win.setPosition(pos.x, pos.y)
-      }
-    }
+    const panel = this.get("chat")
+    if (!panel || !panel.isVisible()) return
+    const pos = this.positionFor("chat")
+    const b = panel.getBounds()
+    if (b.x !== pos.x || b.y !== pos.y) panel.setPosition(pos.x, pos.y)
   }
 
   private emitState(): void {

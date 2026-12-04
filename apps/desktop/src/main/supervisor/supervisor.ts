@@ -1,19 +1,7 @@
 import type { Client } from "@kuroko/protocol"
-import type { CoreState } from "../../shared/types"
+import type { CoreState, CoreStateReason, CoreStatus } from "../../shared/types"
 import type { Logger } from "../services/logger"
 import { restartPolicy } from "./restartPolicy"
-
-/** Why the state changed. */
-export type CoreStateReason =
-  | "start_requested"
-  | "connected"
-  | "connection_lost"
-  | "process_exited"
-  | "start_timed_out"
-  | "spawn_failed"
-  | "restart_due"
-  | "too_many_exits"
-  | "stop_requested"
 
 /** The core's process, as much of it as the supervisor uses. */
 export interface CoreProcess {
@@ -70,7 +58,7 @@ function label(err: unknown): string {
  * has gone too often. The process and the connection are the supervisor's alone to end.
  */
 export class Supervisor {
-  private current: CoreState = "stopped"
+  private current: CoreStatus = { state: "stopped", reason: null }
   private run: Run | null = null
   /** When the core's process last went unasked, as far back as the restart policy remembers. */
   private exits: number[] = []
@@ -82,12 +70,17 @@ export class Supervisor {
   constructor(private readonly deps: SupervisorDeps) {}
 
   get state(): CoreState {
+    return this.current.state
+  }
+
+  /** The state, with the reason the core came to it. */
+  get status(): CoreStatus {
     return this.current
   }
 
   /** The connection to the core while it is ready, and nothing otherwise. */
   get client(): Client | null {
-    return this.current === "ready" && this.run !== null ? this.run.client : null
+    return this.current.state === "ready" && this.run !== null ? this.run.client : null
   }
 
   /** Hears every change of state after it has been made, with the reason for it. */
@@ -97,7 +90,7 @@ export class Supervisor {
 
   /** Starts the core. It does nothing once the core has been started, or stopped. */
   start(): void {
-    if (this.current !== "stopped" || this.stopping !== null) return
+    if (this.current.state !== "stopped" || this.stopping !== null) return
     this.launch("start_requested")
   }
 
@@ -244,7 +237,7 @@ export class Supervisor {
 
   /** Listeners are told last, when everything the change involves has been done. */
   private change(state: CoreState, reason: CoreStateReason, fields: Record<string, number> = {}): void {
-    this.current = state
+    this.current = { state, reason }
     this.deps.logger[LOG_LEVELS[state]](SCOPE, `state ${state}`, { reason, ...fields })
     for (const listener of this.listeners) listener(state, reason)
   }

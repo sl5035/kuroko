@@ -5,10 +5,12 @@ import "./index.css"
 import type { WindowKind } from "@shared/types"
 import { MainWindow } from "./windows/MainWindow"
 import { PanelWindow } from "./windows/PanelWindow"
+import { SettingsWindow } from "./windows/SettingsWindow"
 
 const WINDOWS: Record<WindowKind, React.FC> = {
   main: MainWindow,
-  chat: PanelWindow
+  chat: PanelWindow,
+  settings: SettingsWindow
 }
 
 function currentKind(): WindowKind {

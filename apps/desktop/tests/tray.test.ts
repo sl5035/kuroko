@@ -57,8 +57,8 @@ function core(state: CoreState = "ready") {
   return { supervisor, become }
 }
 
-function openTray(supervisor = core().supervisor, openLogs: () => void = () => {}): void {
-  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {} } as never, supervisor, {
+function openTray(supervisor = core().supervisor, openLogs: () => void = () => {}, showSettings: () => void = () => {}): void {
+  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {}, showSettings } as never, supervisor, {
     openLogs,
     openTranscripts: () => {},
     ownKey: () => {}
@@ -75,6 +75,16 @@ describe("tray menu", () => {
     expect(quit).toBeDefined()
     quit?.click?.()
     expect(fake.quit).toHaveBeenCalledOnce()
+  })
+
+  it("opens the settings window", () => {
+    const showSettings = vi.fn()
+    openTray(core().supervisor, () => {}, showSettings)
+    fake.menus
+      .at(-1)
+      ?.find((item) => item.label === "Settings…")
+      ?.click?.()
+    expect(showSettings).toHaveBeenCalledOnce()
   })
 
   it("has a tooltip naming Kuroko, with no shortcut hint", () => {

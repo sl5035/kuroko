@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { EventChannel, EventMap } from "@shared/ipc"
 import type { SessionState, SettingsView, WindowSettings, WindowsState } from "@shared/types"
 import { api } from "./api"
+import { refreshWhileVisible } from "./refresh"
 
 /** Subscribe to a main-process event for the lifetime of the component. */
 export function useEvent<K extends EventChannel>(channel: K, handler: (payload: EventMap[K]) => void): void {
@@ -68,6 +69,11 @@ export function useFitWindow<T extends HTMLElement>(extra = { width: 0, height: 
     }
   }, [extra.width, extra.height])
   return ref
+}
+
+/** Calls `refresh` every `everyMs` while this window is in sight, and at once each time it comes back into sight. */
+export function useRefreshWhileVisible(refresh: () => void, everyMs: number): void {
+  useEffect(() => refreshWhileVisible(document, refresh, everyMs), [refresh, everyMs])
 }
 
 /** mm:ss elapsed since `since`, ticking once a second. */

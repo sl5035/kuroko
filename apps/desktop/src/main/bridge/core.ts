@@ -88,8 +88,8 @@ export function relayCore({ core, windows, logger }: CoreRelayDeps): CoreRelay {
     if (core.client !== null) follow(core.client)
   }
   followConnection()
-  core.onChange((state) => {
-    windows.broadcast("core:state", state)
+  core.onChange((state, reason) => {
+    windows.broadcast("core:state", { state, reason })
     followConnection()
   })
 

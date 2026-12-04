@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Captions, Mic, Pause, Play, Square, Trash, X } from "lucide-react"
+import { Captions, Mic, Pause, Play, Settings, Square, Trash, X } from "lucide-react"
 import { t } from "@shared/i18n"
 import { api } from "@/lib/api"
 import { DiscardPrompt } from "@/lib/discard"
@@ -164,6 +164,15 @@ export function MainWindow() {
             </Button>
           </div>
         )}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="rounded-full text-fg-3"
+          onClick={() => void run(() => api.invoke("windows:show-settings"))}
+          title={t("Settings")}
+        >
+          <Settings className="h-4 w-4" />
+        </Button>
       </div>
       {(error || session.notice) && (
         <div className="glass mt-1 max-w-[520px] animate-fade-in truncate rounded-xl px-3 py-1 text-ui text-amber-200">

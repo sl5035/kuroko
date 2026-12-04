@@ -88,6 +88,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const transcripts = {
     reveal: () => (lastTranscript && fs.existsSync(lastTranscript) ? shell.showItemInFolder(lastTranscript) : openTranscripts())
   }
+  // The log folder in the file manager, with the shell's own log selected.
+  const openLogs = (): void => shell.showItemInFolder(logger.file)
   const session = new RecordingSession({
     settings,
     onFinished: (meeting) => {
@@ -138,16 +140,12 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
     })
     installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, core })
+    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, logs: { reveal: openLogs }, core })
     instrument({ logger, settings, session, chat, windows })
     applySettings()
     settings.onChange(applySettings)
     windows.createMain()
-    createTray(windows, core, {
-      openLogs: () => shell.showItemInFolder(logger.file),
-      openTranscripts,
-      ownKey: () => openOwnKeyForm(windows)
-    })
+    createTray(windows, core, { openLogs, openTranscripts, ownKey: () => openOwnKeyForm(windows) })
     shortcuts.register()
 
     // For testing by hand: the user stops it from the toolbar.

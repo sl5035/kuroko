@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest"
 import { installPermissionHandlers, permitted, type PermissionQuestion } from "../src/main/permissions"
 import { appPage, showsAppPage } from "../src/main/windows/page"
+import type { WindowKind } from "../src/shared/types"
 
 const OWN_FILE = "/Applications/Kuroko.app/Contents/Resources/app.asar/out/renderer/index.html"
 const INSTALLED = appPage(OWN_FILE, null)
 const PANEL_URL = `file://${OWN_FILE}#/chat`
+const SETTINGS_URL = `file://${OWN_FILE}#/settings`
 
 /** The microphone, asked for by the panel on the app's own page: every case below changes one thing about it. */
 const MICROPHONE: PermissionQuestion = { permission: "media", window: "chat", url: PANEL_URL, isMainFrame: true, media: ["audio"] }
@@ -102,6 +104,14 @@ describe("who is refused everything", () => {
     expect(refusedAll({ window: "main" })).toBe(true)
   })
 
+  // It shows what the core says of itself and opens a folder: no device, screen or clipboard comes into that.
+  it("the settings window, which uses no device at all", () => {
+    const settings = { window: "settings", url: SETTINGS_URL } as const
+    expect(refusedAll(settings)).toBe(true)
+    expect(ask({ ...settings, media: ["video"] })).toBe(false)
+    expect(NEVER_GRANTED.filter((permission) => ask({ ...settings, permission, media: null }))).toEqual([])
+  })
+
   it("web contents that are not one of the app's windows", () => {
     expect(refusedAll({ window: null })).toBe(true)
   })
@@ -160,10 +170,16 @@ describe("the handlers set on the session", () => {
   type RequestHandler = (contents: unknown, permission: string, callback: (granted: boolean) => void, details: object) => void
   type CheckHandler = (contents: unknown, permission: string, origin: string, details: object) => boolean
 
-  /** The panel and the toolbar as web contents, a session that keeps the handlers it is given, and the refusals reported. */
+  /** The app's windows as web contents, a session that keeps the handlers it is given, and the refusals reported. */
   function install() {
     const panel = { name: "panel" }
     const toolbar = { name: "toolbar" }
+    const settings = { name: "settings" }
+    const kinds = new Map<unknown, WindowKind>([
+      [panel, "chat"],
+      [toolbar, "main"],
+      [settings, "settings"]
+    ])
     const handlers = { request: null as RequestHandler | null, check: null as CheckHandler | null }
     const refused: PermissionQuestion[] = []
     installPermissionHandlers({
@@ -171,7 +187,7 @@ describe("the handlers set on the session", () => {
         setPermissionRequestHandler: (handler: unknown) => (handlers.request = handler as RequestHandler),
         setPermissionCheckHandler: (handler: unknown) => (handlers.check = handler as CheckHandler)
       },
-      windows: { kindOf: (contents) => ((contents as unknown) === panel ? "chat" : (contents as unknown) === toolbar ? "main" : null) },
+      windows: { kindOf: (contents) => kinds.get(contents) ?? null },
       page: INSTALLED,
       refused: (question) => refused.push(question)
     })
@@ -183,7 +199,7 @@ describe("the handlers set on the session", () => {
     }
     const check = (contents: unknown, permission: string, details: object): boolean | undefined =>
       handlers.check?.(contents, permission, "file:///", { requestingUrl: PANEL_URL, isMainFrame: true, ...details })
-    return { panel, toolbar, request, check, refused }
+    return { panel, toolbar, settings, request, check, refused }
   }
 
   it("grant a request for the microphone and for system audio from the panel", () => {
@@ -211,6 +227,23 @@ describe("the handlers set on the session", () => {
       "media null",
       "media chat",
       "media chat"
+    ])
+  })
+
+  it("refuse the settings window everything the panel is given, as a request and as a check", () => {
+    const { settings, request, check, refused } = install()
+    const asked = { requestingUrl: SETTINGS_URL }
+    expect(request(settings, "media", { ...asked, mediaTypes: ["audio"] })).toBe(false)
+    expect(request(settings, "media", { ...asked, mediaTypes: [] })).toBe(false)
+    expect(request(settings, "display-capture", asked)).toBe(false)
+    expect(request(settings, "clipboard-sanitized-write", asked)).toBe(false)
+    expect(check(settings, "media", { ...asked, mediaType: "audio" })).toBe(false)
+    expect(check(settings, "clipboard-sanitized-write", asked)).toBe(false)
+    expect(refused.map(({ permission, window }) => `${permission} ${window}`)).toEqual([
+      "media settings",
+      "media settings",
+      "display-capture settings",
+      "clipboard-sanitized-write settings"
     ])
   })
 

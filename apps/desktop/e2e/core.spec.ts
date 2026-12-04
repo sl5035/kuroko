@@ -1,42 +1,10 @@
-import { _electron as electron, expect, test, type ElectronApplication } from "@playwright/test"
+import { _electron as electron, expect, test } from "@playwright/test"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { connectCore, homePaths } from "@kuroko/core/client"
-import type { Client } from "@kuroko/protocol"
-
-const APP_FOLDER = path.resolve(__dirname, "..")
-const CORE_SERVICE_NAME = "Kuroko Core"
-/** Long enough for the second that passes before a first restart, and for a core to start after it. */
-const CORE_READY_MS = 15_000
-
-/** Connects as a client of its own, as soon as a core serves the socket. */
-async function connectWhenServed(socketPath: string): Promise<Client> {
-  let client: Client | undefined
-  await expect(async () => {
-    client = await connectCore({ socketPath, client: "kuroko-e2e" })
-  }).toPass({ timeout: CORE_READY_MS, intervals: [50] })
-  if (client === undefined) throw new Error(`no core served ${socketPath}`)
-  return client
-}
-
-/** The id of the core's process: Electron lists it among the app's own, under the name the shell gave it. */
-async function coreProcessId(app: ElectronApplication, former?: number): Promise<number> {
-  let found: number | undefined
-  // Electron lists a process a moment after it starts, and drops one a moment after it has gone.
-  await expect(async () => {
-    const listed = await app.evaluate(({ app: electronApp }) =>
-      electronApp.getAppMetrics().map(({ pid, type, name }) => ({ pid, type, name }))
-    )
-    const cores = listed.filter(({ type, name }) => type === "Utility" && name === CORE_SERVICE_NAME).map(({ pid }) => pid)
-    expect(cores, `the processes named ${CORE_SERVICE_NAME} among ${JSON.stringify(listed)}`).toHaveLength(1)
-    expect(cores[0]).not.toBe(former)
-    found = cores[0]
-  }).toPass({ timeout: CORE_READY_MS, intervals: [50] })
-  if (found === undefined) throw new Error(`Electron lists no process named ${CORE_SERVICE_NAME}`)
-  return found
-}
+import { homePaths } from "@kuroko/core/client"
+import { APP_FOLDER, connectWhenServed, CORE_READY_MS, coreProcessId } from "./support"
 
 function parentOf(pid: number): number {
   return Number(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim())
@@ -96,7 +64,7 @@ test("the app starts its core, lets a window reach it, starts it again when it i
     const stopping: string[] = []
     first.on("core.status", ({ status }) => stopping.push(status))
     await first.subscribe(["core.status"])
-    expect(await toolbar.evaluate(`window.api.invoke("core:state")`)).toBe("ready")
+    expect(await toolbar.evaluate(`window.api.invoke("core:state")`)).toEqual({ state: "ready", reason: "connected" })
     const healthy = { ok: true, result: { status: "ok", vectorSearch: true } }
     expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
     // The protocol has shutdown, but not for a window: the core is never asked, and goes on answering.
@@ -104,7 +72,7 @@ test("the app starts its core, lets a window reach it, starts it again when it i
     expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
     expect(stopping).toEqual([])
     first.close()
-    await toolbar.evaluate(`void (window.coreStates = [], window.api.on("core:state", (state) => window.coreStates.push(state)))`)
+    await toolbar.evaluate(`void (window.coreStates = [], window.api.on("core:state", (status) => window.coreStates.push(status)))`)
 
     process.kill(firstPid, "SIGKILL")
     const second = await connectWhenServed(paths.socket)
@@ -115,8 +83,14 @@ test("the app starts its core, lets a window reach it, starts it again when it i
     const restarted = [...started, "restarting process_exited", "starting restart_due", "ready connected"]
     await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(restarted)
     await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0, 0])
-    // The window was told of each change, and its calls now go to the core that was started in the first one's place.
-    await expect.poll(() => toolbar.evaluate(`window.coreStates`)).toEqual(["restarting", "starting", "ready"])
+    // The window was told of each change and why, and its calls now go to the core that was started in the first one's place.
+    await expect
+      .poll(() => toolbar.evaluate(`window.coreStates`))
+      .toEqual([
+        { state: "restarting", reason: "process_exited" },
+        { state: "starting", reason: "restart_due" },
+        { state: "ready", reason: "connected" }
+      ])
     expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
 
     await app.close()

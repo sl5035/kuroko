@@ -1,0 +1,28 @@
+import { useState } from "react"
+import { Activity } from "lucide-react"
+import { t } from "@shared/i18n"
+import { SettingsDiagnostics } from "./SettingsDiagnostics"
+import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar"
+
+/** The window's sections, in the sidebar's order. Another section is another line here. */
+const SECTIONS: SettingsSection[] = [{ id: "diagnostics", label: t("Diagnostics"), icon: Activity, view: SettingsDiagnostics }]
+
+/** The settings window: what is not part of a live call. The sidebar chooses the section shown beside it. */
+export function SettingsWindow() {
+  const [current, setCurrent] = useState(SECTIONS[0].id)
+  const section = SECTIONS.find(({ id }) => id === current) ?? SECTIONS[0]
+  const View = section.view
+
+  return (
+    <div className="flex h-screen bg-surface text-fg">
+      <SettingsSidebar sections={SECTIONS} current={section.id} onChoose={setCurrent} />
+      <main className="scroll min-w-0 flex-1 px-8 py-6">
+        {/* A section keeps a width that reads well however wide the window is made. */}
+        <div className="max-w-2xl">
+          <h1 className="mb-5 text-base font-semibold text-white">{section.label}</h1>
+          <View />
+        </div>
+      </main>
+    </div>
+  )
+}

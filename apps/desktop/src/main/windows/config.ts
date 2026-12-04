@@ -37,8 +37,22 @@ export const WINDOW_SPECS: Record<WindowKind, WindowSpec> = {
     maxHeight: 800,
     resizable: true,
     focusable: true
+  },
+  // An ordinary window that the user sizes: never too narrow for the sidebar beside a section, nor wider than one fills.
+  settings: {
+    width: 760,
+    height: 520,
+    minWidth: 600,
+    minHeight: 400,
+    maxWidth: 1200,
+    maxHeight: 900,
+    resizable: true,
+    focusable: true
   }
 }
+
+/** What fills the settings window behind its page: the interface's surface colour, opaque, as nothing shows through it. */
+export const SETTINGS_BACKGROUND = "#101114"
 
 /** The panel's height before it has measured its composer. */
 export const READY_HEIGHT = 108

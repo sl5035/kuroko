@@ -274,18 +274,18 @@ describe("what a window is told when the core refuses or fails", () => {
 })
 
 describe("the core's state, for a window", () => {
-  it("is what the supervisor says when the window asks", async () => {
+  it("is what the supervisor says when the window asks: the state, and the reason for it", async () => {
     const { core, invoke } = bridge()
-    expect(await invoke("core:state")).toBe("stopped")
+    expect(await invoke("core:state")).toEqual({ state: "stopped", reason: null })
 
     core.supervisor.start()
-    expect(await invoke("core:state")).toBe("starting")
+    expect(await invoke("core:state")).toEqual({ state: "starting", reason: "start_requested" })
 
     await core.ready()
-    expect(await invoke("core:state")).toBe("ready")
+    expect(await invoke("core:state")).toEqual({ state: "ready", reason: "connected" })
   })
 
-  it("is sent to every window at each change", async () => {
+  it("is sent to every window at each change, with the reason for the change", async () => {
     const { core, sent } = bridge()
 
     core.supervisor.start()
@@ -295,7 +295,14 @@ describe("the core's state, for a window", () => {
     await core.ready()
     void core.supervisor.stop()
 
-    expect(sent("core:state")).toEqual(["starting", "ready", "restarting", "starting", "ready", "stopped"])
+    expect(sent("core:state")).toEqual([
+      { state: "starting", reason: "start_requested" },
+      { state: "ready", reason: "connected" },
+      { state: "restarting", reason: "process_exited" },
+      { state: "starting", reason: "restart_due" },
+      { state: "ready", reason: "connected" },
+      { state: "stopped", reason: "stop_requested" }
+    ])
   })
 })
 

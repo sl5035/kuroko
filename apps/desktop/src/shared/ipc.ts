@@ -5,7 +5,7 @@ import type { ErrorCode, EventName, EventParams, EVENTS, MethodName, MethodParam
 import type {
   ChatChunk,
   ChatMessage,
-  CoreState,
+  CoreStatus,
   SessionState,
   OwnKeyInput,
   SettingsView,
@@ -54,8 +54,12 @@ export interface InvokeMap {
   "windows:fit": (size: { width: number; height: number }) => void
   /** Put the toolbar back at the top centre of the screen the pointer is on. */
   "windows:center-toolbar": () => void
+  /** Open the settings window, or bring it forward when it is already open. */
+  "windows:show-settings": () => void
   /** Show the last saved transcript (.txt) in the file manager, or the transcripts folder when there is none. */
   "transcripts:reveal": () => void
+  /** Show the log folder in the file manager. */
+  "logs:reveal": () => void
   /** Write a renderer diagnostic into the app log. */
   "app:log": (entry: { level: "debug" | "info" | "warn" | "error"; scope: string; message: string; data?: unknown }) => void
 
@@ -91,8 +95,8 @@ export interface InvokeMap {
    * parameters that match its schema. `api.core.call` makes this request with the types of the method it names.
    */
   "core:call": (method: WindowMethod, params: unknown) => CoreCallReply
-  /** How the core is doing now. */
-  "core:state": () => CoreState
+  /** How the core is doing now, and why. */
+  "core:state": () => CoreStatus
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -118,8 +122,8 @@ export interface EventMap {
   "panel:focus-input": undefined
   /** An event of the core's that the protocol marks for windows. */
   "core:event": CoreEvent
-  /** How the core is doing, at each change. */
-  "core:state": CoreState
+  /** How the core is doing and why, at each change. */
+  "core:state": CoreStatus
 }
 
 export type InvokeChannel = keyof InvokeMap
@@ -137,7 +141,9 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "panel:layout",
   "windows:fit",
   "windows:center-toolbar",
+  "windows:show-settings",
   "transcripts:reveal",
+  "logs:reveal",
   "app:log",
   "session:state",
   "session:start",

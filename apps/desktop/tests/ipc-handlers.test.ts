@@ -37,18 +37,20 @@ function bridge() {
   const panel = { mainFrame: frame }
   const windows = Object.assign(new EventEmitter(), {
     kindOf: (contents: unknown) => (contents === panel ? "chat" : null),
-    broadcast: () => {}
+    broadcast: () => {},
+    showSettings: vi.fn()
   })
   const session = Object.assign(new EventEmitter(), { state: () => ({}), finish: vi.fn(async (): Promise<Meeting | null> => null) })
   const chat = Object.assign(new EventEmitter(), { screenshot: vi.fn(async () => {}) })
-  const core = { state: "stopped", client: null, onChange: () => {} }
-  registerIpc({ settings, windows, session, chat, core } as never)
+  const logs = { reveal: vi.fn() }
+  const core = { status: { state: "stopped", reason: null }, client: null, onChange: () => {} }
+  registerIpc({ settings, windows, session, chat, logs, core } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
     return handler({ sender: panel, senderFrame: frame }, ...args)
   }
-  return { settings, session, chat, invoke }
+  return { settings, windows, session, chat, logs, invoke }
 }
 
 describe("what the bridge answers", () => {
@@ -90,6 +92,21 @@ describe("what a window is told", () => {
     const { chat, invoke } = bridge()
     expect(await invoke("chat:screenshot", "Planted prompt.")).toBeUndefined()
     expect(chat.screenshot).toHaveBeenCalledExactlyOnceWith()
+  })
+})
+
+describe("what a window asks the shell to show", () => {
+  it("is the settings window, for the toolbar's gear", async () => {
+    const { windows, invoke } = bridge()
+    expect(await invoke("windows:show-settings")).toBeUndefined()
+    expect(windows.showSettings).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  // Which folder is the shell's to say: a window that named one could have any folder opened.
+  it("is the log folder, and nothing a window sends says which folder that is", async () => {
+    const { logs, invoke } = bridge()
+    expect(await invoke("logs:reveal", "/Users/someone/Documents")).toBeUndefined()
+    expect(logs.reveal).toHaveBeenCalledExactlyOnceWith()
   })
 })
 

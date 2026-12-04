@@ -1,7 +1,7 @@
 import type { Client } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
-import { Supervisor, type CoreProcess, type CoreStateReason } from "../src/main/supervisor/supervisor"
-import type { CoreState } from "../src/shared/types"
+import { Supervisor, type CoreProcess } from "../src/main/supervisor/supervisor"
+import type { CoreState, CoreStateReason } from "../src/shared/types"
 
 const SECOND = 1_000
 const MINUTE = 60 * SECOND
@@ -602,6 +602,33 @@ describe("stopping the core", () => {
 
     expect(await finished(supervisor.stop())).toBe(true)
     expect(heard.at(-1)).toBe("stopped stop_requested")
+  })
+})
+
+describe("what the supervisor says of the core's state", () => {
+  it("is the state with the reason the core came to it, which is none before its first start", async () => {
+    const { supervisor, pass, answer, exit } = setup()
+    expect(supervisor.status).toEqual({ state: "stopped", reason: null })
+
+    supervisor.start()
+    expect(supervisor.status).toEqual({ state: "starting", reason: "start_requested" })
+    await answer()
+    expect(supervisor.status).toEqual({ state: "ready", reason: "connected" })
+    await exit()
+    expect(supervisor.status).toEqual({ state: "restarting", reason: "process_exited" })
+    await pass(1 * SECOND)
+    expect(supervisor.status).toEqual({ state: "starting", reason: "restart_due" })
+    void supervisor.stop()
+    expect(supervisor.status).toEqual({ state: "stopped", reason: "stop_requested" })
+  })
+
+  // The start is over before anything that asks is set up, so the reason has to be there to read afterwards.
+  it("is still the reason of a start that failed at once, for whoever asks later", () => {
+    const { supervisor } = setup({ forkFails: () => true })
+
+    supervisor.start()
+
+    expect(supervisor.status).toEqual({ state: "restarting", reason: "spawn_failed" })
   })
 })
 
