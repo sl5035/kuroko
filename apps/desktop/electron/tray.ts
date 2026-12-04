@@ -1,7 +1,6 @@
 import { app, Menu, nativeImage, Tray } from "electron"
 import path from "node:path"
 import { t } from "../shared/i18n"
-import type { SettingsStore } from "./services/settings"
 import type { WindowManager } from "./windows/WindowManager"
 
 let tray: Tray | null = null
@@ -14,7 +13,7 @@ interface TrayActions {
   ownKey: () => void
 }
 
-export function createTray(windows: WindowManager, settings: SettingsStore, actions: TrayActions): Tray {
+export function createTray(windows: WindowManager, actions: TrayActions): Tray {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "tray.png")
     : path.join(app.getAppPath(), "build", "tray.png")
@@ -23,25 +22,20 @@ export function createTray(windows: WindowManager, settings: SettingsStore, acti
   icon = icon.resize({ width: 18, height: 18 })
 
   tray = new Tray(icon)
-  // Tooltip and menu follow the interface language, so rebuild them on settings changes.
-  const refresh = () => {
-    tray?.setToolTip(t("Kuroko"))
-    tray?.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: t("Show toolbar"), click: () => windows.showMain() },
-        { label: t("Show / hide all windows"), click: () => windows.toggleAll() },
-        { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
-        { label: t("Open saved transcripts"), click: () => actions.openTranscripts() },
-        { type: "separator" },
-        { label: t("Use your own API key…"), click: () => actions.ownKey() },
-        { label: t("Open the log folder"), click: () => actions.openLogs() },
-        { type: "separator" },
-        { label: t("Quit Meetingly"), click: () => app.quit() }
-      ])
-    )
-  }
-  refresh()
-  settings.onChange(refresh)
+  tray.setToolTip(t("Kuroko"))
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: t("Show toolbar"), click: () => windows.showMain() },
+      { label: t("Show / hide all windows"), click: () => windows.toggleAll() },
+      { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
+      { label: t("Open saved transcripts"), click: () => actions.openTranscripts() },
+      { type: "separator" },
+      { label: t("Use your own API key…"), click: () => actions.ownKey() },
+      { label: t("Open the log folder"), click: () => actions.openLogs() },
+      { type: "separator" },
+      { label: t("Quit Meetingly"), click: () => app.quit() }
+    ])
+  )
   tray.on("double-click", () => windows.showMain())
   return tray
 }

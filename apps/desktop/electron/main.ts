@@ -10,7 +10,6 @@ import { MeetingStore } from "./services/meetings"
 import { RecordingSession } from "./services/session"
 import { SettingsStore } from "./services/settings"
 import { saveTranscriptFile } from "./services/transcriptFiles"
-import { setLocale } from "../shared/i18n"
 import { autoAnswerAllowed } from "../shared/types"
 import { OwnKeyService } from "./services/ownKey"
 import { keychainBox, sealLegacyOwnKey } from "./services/secretBox"
@@ -37,11 +36,7 @@ function bootstrap(): void {
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
-  const settings = new SettingsStore(path.join(userData, "settings.json"), {
-    version: app.getVersion(),
-    locale: app.getLocale()
-  })
-  setLocale(settings.uiLocale())
+  const settings = new SettingsStore(path.join(userData, "settings.json"), { version: app.getVersion() })
   const box = keychainBox(safeStorage)
   const llm = new Llm(settings, box)
   const meetings = new MeetingStore(path.join(userData, "meetings.json"))
@@ -78,7 +73,6 @@ function bootstrap(): void {
   let lastShortcuts = JSON.stringify(settings.get().shortcuts)
   const applySettings = () => {
     const s = settings.get()
-    setLocale(settings.uiLocale())
     windows.setStealth(s.stealth)
     if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: s.autoLaunch })
     const serialized = JSON.stringify(s.shortcuts)
@@ -101,7 +95,7 @@ function bootstrap(): void {
     applySettings()
     settings.onChange(applySettings)
     windows.createMain()
-    createTray(windows, settings, {
+    createTray(windows, {
       openLogs: () => shell.showItemInFolder(logger.file),
       openTranscripts,
       ownKey: () => openOwnKeyForm(windows)
@@ -185,7 +179,6 @@ function instrument({ logger, settings, session, chat, windows }: InstrumentDeps
       device: s.audioDeviceId || "default",
       autoAnswer: s.autoAnswer,
       answerLength: s.answerLength,
-      audioLanguage: s.audioLanguage,
       outputLanguage: s.outputLanguage,
       stealth: s.stealth
     })

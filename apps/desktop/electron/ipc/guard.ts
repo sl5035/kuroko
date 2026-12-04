@@ -6,7 +6,7 @@ export function trustedFrame(owned: boolean, senderFrame: unknown, mainFrame: un
 }
 
 const EDITABLE = new Set([
-  "outputLanguage", "audioLanguage", "audioSource", "audioDeviceId",
+  "outputLanguage", "audioSource", "audioDeviceId",
   "autoAnswer", "answerLength", "stealth", "autoLaunch", "prompts", "activePromptId", "shortcuts"
 ])
 

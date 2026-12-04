@@ -10,41 +10,40 @@ export type LanguageCode = "en" | "ar" | "bg" | "zh" | "hr" | "cs" | "da" | "nl"
 
 export interface Language {
   code: LanguageCode
-  name: string
   /** Instruction appended to LLM prompts. */
   instruction: string
 }
 
 /** English first, then alphabetical. */
 export const LANGUAGES: Language[] = [
-  { code: "en", name: "English", instruction: "Respond in English." },
-  { code: "ar", name: "Arabic (العربية)", instruction: "Respond in Arabic (العربية)." },
-  { code: "bg", name: "Bulgarian (Български)", instruction: "Respond in Bulgarian (Български)." },
-  { code: "zh", name: "Chinese (中文)", instruction: "Respond in Chinese (中文)." },
-  { code: "hr", name: "Croatian (Hrvatski)", instruction: "Respond in Croatian (Hrvatski)." },
-  { code: "cs", name: "Czech (Čeština)", instruction: "Respond in Czech (Čeština)." },
-  { code: "da", name: "Danish (Dansk)", instruction: "Respond in Danish (Dansk)." },
-  { code: "nl", name: "Dutch (Nederlands)", instruction: "Respond in Dutch (Nederlands)." },
-  { code: "et", name: "Estonian (Eesti)", instruction: "Respond in Estonian (Eesti)." },
-  { code: "fi", name: "Finnish (Suomi)", instruction: "Respond in Finnish (Suomi)." },
-  { code: "fr", name: "French (Français)", instruction: "Respond in French (Français)." },
-  { code: "de", name: "German (Deutsch)", instruction: "Respond in German (Deutsch)." },
-  { code: "hi", name: "Hindi (हिन्दी)", instruction: "Respond in Hindi (हिन्दी)." },
-  { code: "hu", name: "Hungarian (Magyar)", instruction: "Respond in Hungarian (Magyar)." },
-  { code: "it", name: "Italian (Italiano)", instruction: "Respond in Italian (Italiano)." },
-  { code: "ja", name: "Japanese (日本語)", instruction: "Respond in Japanese (日本語)." },
-  { code: "ko", name: "Korean (한국어)", instruction: "Respond in Korean (한국어)." },
-  { code: "no", name: "Norwegian (Norsk)", instruction: "Respond in Norwegian Bokmål (Norsk)." },
-  { code: "pl", name: "Polish (Polski)", instruction: "Respond in Polish (Polski)." },
-  { code: "pt", name: "Portuguese (Português)", instruction: "Respond in Portuguese (Português)." },
-  { code: "ro", name: "Romanian (Română)", instruction: "Respond in Romanian (Română)." },
-  { code: "ru", name: "Russian (Русский)", instruction: "Respond in Russian (Русский язык)." },
-  { code: "sk", name: "Slovak (Slovenčina)", instruction: "Respond in Slovak (Slovenčina)." },
-  { code: "es", name: "Spanish (Español)", instruction: "Respond in Spanish (Español)." },
-  { code: "sv", name: "Swedish (Svenska)", instruction: "Respond in Swedish (Svenska)." },
-  { code: "tr", name: "Turkish (Türkçe)", instruction: "Respond in Turkish (Türkçe)." },
-  { code: "uk", name: "Ukrainian (Українська)", instruction: "Respond in Ukrainian (Українська)." },
-  { code: "vi", name: "Vietnamese (Tiếng Việt)", instruction: "Respond in Vietnamese (Tiếng Việt)." }
+  { code: "en", instruction: "Respond in English." },
+  { code: "ar", instruction: "Respond in Arabic (العربية)." },
+  { code: "bg", instruction: "Respond in Bulgarian (Български)." },
+  { code: "zh", instruction: "Respond in Chinese (中文)." },
+  { code: "hr", instruction: "Respond in Croatian (Hrvatski)." },
+  { code: "cs", instruction: "Respond in Czech (Čeština)." },
+  { code: "da", instruction: "Respond in Danish (Dansk)." },
+  { code: "nl", instruction: "Respond in Dutch (Nederlands)." },
+  { code: "et", instruction: "Respond in Estonian (Eesti)." },
+  { code: "fi", instruction: "Respond in Finnish (Suomi)." },
+  { code: "fr", instruction: "Respond in French (Français)." },
+  { code: "de", instruction: "Respond in German (Deutsch)." },
+  { code: "hi", instruction: "Respond in Hindi (हिन्दी)." },
+  { code: "hu", instruction: "Respond in Hungarian (Magyar)." },
+  { code: "it", instruction: "Respond in Italian (Italiano)." },
+  { code: "ja", instruction: "Respond in Japanese (日本語)." },
+  { code: "ko", instruction: "Respond in Korean (한국어)." },
+  { code: "no", instruction: "Respond in Norwegian Bokmål (Norsk)." },
+  { code: "pl", instruction: "Respond in Polish (Polski)." },
+  { code: "pt", instruction: "Respond in Portuguese (Português)." },
+  { code: "ro", instruction: "Respond in Romanian (Română)." },
+  { code: "ru", instruction: "Respond in Russian (Русский язык)." },
+  { code: "sk", instruction: "Respond in Slovak (Slovenčina)." },
+  { code: "es", instruction: "Respond in Spanish (Español)." },
+  { code: "sv", instruction: "Respond in Swedish (Svenska)." },
+  { code: "tr", instruction: "Respond in Turkish (Türkçe)." },
+  { code: "uk", instruction: "Respond in Ukrainian (Українська)." },
+  { code: "vi", instruction: "Respond in Vietnamese (Tiếng Việt)." }
 ]
 
 export function getLanguage(code: string): Language {
@@ -169,7 +168,6 @@ export const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
 
 export interface Settings {
   outputLanguage: LanguageCode
-  audioLanguage: LanguageCode
   audioSource: AudioSource
   /** Input device id for "microphone"; empty = system default. */
   audioDeviceId: string
@@ -266,7 +264,6 @@ export const DEFAULT_PROMPT: Prompt = {
 
 export const DEFAULT_SETTINGS: Settings = {
   outputLanguage: "en",
-  audioLanguage: "en",
   audioSource: "both",
   audioDeviceId: "",
   // Off until the user turns it on; it needs the user's own key (autoAnswerAllowed).
@@ -284,8 +281,6 @@ export const DEFAULT_SETTINGS: Settings = {
 export interface SettingsView extends Omit<Settings, "ownKey"> {
   ownKey: OwnKeyView | null
   version: string
-  /** The interface language in use: the system language when Meetingly speaks it, else English. */
-  uiLocale: LanguageCode
   /** Shortcuts that could not be registered because another app owns them. */
   shortcutConflicts: ShortcutAction[]
 }
@@ -368,7 +363,6 @@ export interface Meeting {
   duration: number
   transcript: TranscriptSegment[]
   fullTranscriptText: string
-  language: LanguageCode
   createdAt: number
   updatedAt: number
 }

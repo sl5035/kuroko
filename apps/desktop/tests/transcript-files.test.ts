@@ -23,7 +23,6 @@ const meeting = (over: Partial<Meeting> = {}): Meeting => ({
     { text: "And the docs.", timestamp: start + 7000, confidence: 1, speaker: null, channel: "you" }
   ],
   fullTranscriptText: "",
-  language: "en",
   createdAt: start,
   updatedAt: start,
   ...over

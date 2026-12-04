@@ -38,7 +38,7 @@ function makeSession(...sockets: EventEmitter[]) {
   const saved: Meeting[] = []
   const states: SessionState[] = []
   const session = new RecordingSession({
-    settings: { get: () => ({ audioLanguage: "en", audioSource: "both", audioDeviceId: "" }) } as never,
+    settings: { get: () => ({ audioSource: "both", audioDeviceId: "" }) } as never,
     meetings: { save: (m: Meeting) => saved.push(m) } as never,
     // No engine handed in means none is set up.
     createSocket: sockets.length > 0 ? () => sockets.shift() as never : undefined

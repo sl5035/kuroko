@@ -1,4 +1,4 @@
-import { getLocale, t } from "@shared/i18n"
+import { LOCALE, t } from "@shared/i18n"
 
 /** 1:05, 12:30, 1:02:03 */
 export function formatDuration(ms: number): string {
@@ -16,14 +16,14 @@ export function formatWhen(timestamp: number, now = Date.now()): string {
   const date = new Date(timestamp)
   const ageHours = (now - timestamp) / 3_600_000
   if (ageHours < 24 && date.getDate() === new Date(now).getDate()) {
-    return date.toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit" })
+    return date.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })
   }
-  if (ageHours < 24 * 7) return date.toLocaleDateString(getLocale(), { weekday: "short", month: "short", day: "numeric" })
-  return date.toLocaleDateString(getLocale(), { month: "short", day: "numeric" })
+  if (ageHours < 24 * 7) return date.toLocaleDateString(LOCALE, { weekday: "short", month: "short", day: "numeric" })
+  return date.toLocaleDateString(LOCALE, { month: "short", day: "numeric" })
 }
 
 export function formatDate(timestamp: number): string {
-  return new Date(timestamp).toLocaleString(getLocale(), {
+  return new Date(timestamp).toLocaleString(LOCALE, {
     weekday: "long",
     year: "numeric",
     month: "long",

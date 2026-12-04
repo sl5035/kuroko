@@ -175,7 +175,6 @@ export class RecordingSession extends EventEmitter {
       duration: endTime - startTime,
       transcript: segments,
       fullTranscriptText: text,
-      language: this.deps.settings.get().audioLanguage,
       createdAt: endTime,
       updatedAt: endTime
     }

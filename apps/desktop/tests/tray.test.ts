@@ -23,8 +23,7 @@ vi.mock("electron", () => ({
 import { createTray } from "../electron/tray"
 
 function openTray(): void {
-  const settings = { onChange: () => () => {} }
-  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {} } as never, settings as never, {
+  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {} } as never, {
     openLogs: () => {},
     openTranscripts: () => {},
     ownKey: () => {}

@@ -15,8 +15,6 @@ import {
   type ShortcutAction,
   type Shortcuts
 } from "../../shared/types"
-import type { LanguageCode } from "../../shared/types"
-import { resolveLocale } from "../../shared/i18n"
 
 /**
  * Persistent JSON settings. One file, one object, atomic writes.
@@ -27,7 +25,7 @@ export class SettingsStore extends EventEmitter {
 
   constructor(
     private readonly file: string,
-    private readonly meta: { version: string; locale?: string } = { version: "0.0.0" }
+    private readonly meta: { version: string } = { version: "0.0.0" }
   ) {
     super()
     this.data = this.load()
@@ -50,11 +48,6 @@ export class SettingsStore extends EventEmitter {
     return () => this.off("change", listener)
   }
 
-  /** The interface language: the system language when Meetingly speaks it, else English. */
-  uiLocale(): LanguageCode {
-    return resolveLocale("auto", this.meta.locale ?? "en")
-  }
-
   activePrompt(): Prompt {
     return this.data.prompts.find((p) => p.id === this.data.activePromptId) ?? this.data.prompts[0] ?? DEFAULT_PROMPT
   }
@@ -72,7 +65,6 @@ export class SettingsStore extends EventEmitter {
       // The API key never leaves the main process.
       ownKey: settings.ownKey ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) } : null,
       version: this.meta.version,
-      uiLocale: this.uiLocale(),
       shortcutConflicts: [...this.shortcutConflicts]
     }
   }
@@ -155,7 +147,6 @@ export function normalize(s: Settings): Settings {
         ? { baseUrl: s.ownKey.baseUrl, model: s.ownKey.model, key: typeof s.ownKey.key === "string" ? s.ownKey.key : "" }
         : null,
     outputLanguage: LANGUAGES.some((l) => l.code === s.outputLanguage) ? s.outputLanguage : "en",
-    audioLanguage: LANGUAGES.some((l) => l.code === s.audioLanguage) ? s.audioLanguage : "en",
     autoLaunch: s.autoLaunch === true,
     stealth: s.stealth !== false
   }
