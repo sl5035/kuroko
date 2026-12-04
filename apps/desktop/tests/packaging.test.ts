@@ -1,0 +1,87 @@
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { load } from "js-yaml"
+import { describe, expect, it } from "vitest"
+
+const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const REPO_ROOT = path.resolve(APP_ROOT, "../..")
+const ENTITLEMENTS = "resources/entitlements.mac.plist"
+
+const read = (root: string, file: string): string => fs.readFileSync(path.join(root, file), "utf8")
+/** The configuration as electron-builder sees it: it reads the file with the same parser. */
+const config: unknown = load(read(APP_ROOT, "electron-builder.yml"))
+const appPackage = JSON.parse(read(APP_ROOT, "package.json")) as { build?: unknown; devDependencies: Record<string, string> }
+
+describe("the electron-builder configuration", () => {
+  // electron-builder looks in package.json first, and with a "build" key there it never opens the file.
+  it("is the only one", () => {
+    expect(appPackage.build).toBeUndefined()
+  })
+
+  it("makes one app for an Apple Silicon Mac, with nothing to hand out, publish or notarize", () => {
+    expect(config).toHaveProperty("mac.target", [{ target: "dir", arch: "arm64" }])
+    expect(config).toHaveProperty("publish", null)
+    expect(config).toHaveProperty("mac.notarize", false)
+    for (const section of ["dmg", "pkg", "mas", "win", "linux"]) expect(config).not.toHaveProperty(section)
+  })
+
+  // With no file named for the helper processes, electron-builder signs them with a wider set of its own.
+  it("signs the app and its helper processes with the hardened runtime and the app's entitlements", () => {
+    expect(config).toHaveProperty("mac.hardenedRuntime", true)
+    expect(config).toHaveProperty("mac.entitlements", ENTITLEMENTS)
+    expect(config).toHaveProperty("mac.entitlementsInherit", ENTITLEMENTS)
+  })
+
+  it("sets the fuses that keep the binary from running anything but the app's own archive", () => {
+    expect(config).toHaveProperty("asar", true)
+    expect(config).toHaveProperty("electronFuses", {
+      runAsNode: false,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      enableEmbeddedAsarIntegrityValidation: true,
+      onlyLoadAppFromAsar: true
+    })
+  })
+
+  it("keeps Kuroko out of the Dock, and says what the microphone, system audio and the screen are used for", () => {
+    expect(config).toHaveProperty("mac.extendInfo.LSUIElement", true)
+    for (const key of ["NSMicrophoneUsageDescription", "NSAudioCaptureUsageDescription", "NSScreenCaptureUsageDescription"]) {
+      expect(config).toHaveProperty(`mac.extendInfo.${key}`, expect.stringMatching(/^Kuroko \S/))
+    }
+  })
+})
+
+describe("the entitlements", () => {
+  it("are the two the app needs under the hardened runtime, and no more", () => {
+    const plist = read(APP_ROOT, ENTITLEMENTS).replace(/<!--[\s\S]*?-->/g, "")
+    const granted = [...plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map(([, key]) => key)
+    expect(granted).toEqual(["com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input"])
+    expect(plist.match(/<key>/g)).toHaveLength(granted.length)
+  })
+})
+
+describe("the Electron that is packaged", () => {
+  // electron-builder looks for the installed package beside the app, where this workspace does not keep it.
+  // It then takes the version from package.json, and stops unless that is one exact version.
+  it("is named by an exact version", () => {
+    expect(appPackage.devDependencies.electron).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+})
+
+describe("pnpm build:local", () => {
+  const script = path.join(REPO_ROOT, "scripts/build-local.sh")
+
+  it("runs the script that builds, signs and installs the app", () => {
+    const rootPackage = JSON.parse(read(REPO_ROOT, "package.json")) as { scripts: Record<string, string> }
+    expect(rootPackage.scripts["build:local"]).toBe("bash scripts/build-local.sh")
+    expect(fs.existsSync(script)).toBe(true)
+  })
+
+  // Only a person runs the script, on their own Mac. Here bash reads it through without running any of it.
+  it("is a script bash can read, and one that stops at the first command that fails", () => {
+    execFileSync("bash", ["-n", script])
+    expect(fs.readFileSync(script, "utf8")).toMatch(/^set -euo pipefail$/m)
+  })
+})

@@ -234,7 +234,7 @@ function safeJson(value: unknown): string {
  * Answers the renderer's getDisplayMedia({audio: true}) with system audio, without
  * showing a picker. The "video" half is the requesting window's own frame: we never
  * use the video. The audio is a CoreAudio tap, on macOS 13 and later (it needs the
- * NSAudioCaptureUsageDescription plist key, set in package.json build.mac.extendInfo).
+ * NSAudioCaptureUsageDescription plist key, set in electron-builder.yml under mac.extendInfo).
  */
 function installSystemAudioHandler(): void {
   electronSession.defaultSession.setDisplayMediaRequestHandler(

@@ -33,6 +33,8 @@ pnpm check
 
 `pnpm check` runs the lint, the format check, the typecheck and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`.
 
+`pnpm build:local` builds the app, signs it and installs it as `/Applications/Kuroko.app`. It needs an Apple Development certificate in your keychain, which Xcode makes under Settings > Accounts > Manage Certificates, and it refuses to run while Kuroko is running.
+
 ## Licence
 
 [Apache-2.0](LICENSE)

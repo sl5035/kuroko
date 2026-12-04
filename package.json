@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "pnpm --filter @kuroko/desktop dev",
     "build": "pnpm --filter @kuroko/desktop build",
+    "build:local": "bash scripts/build-local.sh",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
     "lint": "eslint .",
     "format": "prettier --write .",

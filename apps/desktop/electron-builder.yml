@@ -1,0 +1,43 @@
+# How electron-builder packages Kuroko: one signed app for an Apple Silicon Mac, left in release/.
+# No installer or archive is made, and nothing is published or sent to Apple for notarization.
+appId: io.github.sl5035.kuroko
+productName: Kuroko
+directories:
+  output: release
+  buildResources: resources
+files:
+  - out/**/*
+  - package.json
+asar: true
+extraResources:
+  - from: resources/tray.png
+    to: tray.png
+publish: null
+
+mac:
+  category: public.app-category.productivity
+  icon: resources/icon-1024.png
+  target:
+    - target: dir
+      arch: arm64
+  hardenedRuntime: true
+  # The helper processes are signed with the same entitlements as the app itself.
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.plist
+  notarize: false
+  extendInfo:
+    # Kuroko lives in the menu bar and has no Dock icon.
+    LSUIElement: true
+    NSMicrophoneUsageDescription: "Kuroko transcribes your meetings from the microphone."
+    NSAudioCaptureUsageDescription: "Kuroko can transcribe the other side of the call from system audio."
+    NSScreenCaptureUsageDescription: "Kuroko can analyze what is on your screen when you ask it to."
+
+# Switches set inside the Electron binary before it is signed, so that changing one breaks the signature.
+electronFuses:
+  # The binary runs only as Kuroko: not as a plain Node, and with no Node options or debugger from outside.
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  # The app's code comes from app.asar alone, and the archive is checked against the hash kept in Info.plist.
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true

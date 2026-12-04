@@ -108,6 +108,7 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 | `resources/` | Icons and the entitlements file |
 | `tests/` | The app's tests |
 | `out/` | What `pnpm build` writes; not in the repository |
+| `release/` | The packaged app that `pnpm build:local` signs; not in the repository |
 
 - **Windows hold no state.** Services in `src/main/services` take their collaborators in a `deps` object, so tests pass stand-ins.
 - **One typed contract for the bridge.** `src/shared/ipc.ts` lists every channel. The preload forwards only those. Every handler rejects senders that are not the app's own top-level frames (`src/main/bridge/guard.ts`).
@@ -116,6 +117,7 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 - **Keys live in the Keychain** through `safeStorage` (`src/main/services/secretBox.ts`).
 - **Everything it stores is in one data folder** (`src/main/paths.ts`): `~/Library/Application Support/Kuroko` for the installed app, `Kuroko-dev` beside it for a run from the source tree, or wherever `KUROKO_HOME` points. The log is `logs/shell.log`; settings, meetings, transcripts and Chromium's own files are under `shell/`. Folders are created `0700` and files `0600`.
 - **There is no speech-to-text engine yet.** The session (`src/main/services/session.ts`) is written against `TranscriptionSocket` and is handed no engine, so starting one fails with a message saying so.
+- **It is packaged for this Mac only** (`electron-builder.yml`): one signed app for Apple Silicon, with no installer and nothing published. Fuses set in the binary stop it running as plain Node, taking Node options or a debugger from outside, or loading code from anywhere but its checked `app.asar`. The entitlements (`resources/entitlements.mac.plist`) are JIT and audio input and nothing else, so macOS refuses any native library that is signed neither by Apple nor with the app's own certificate.
 
 ## Non-negotiables
 
@@ -148,6 +150,7 @@ Rules for the evaluation code:
 - `pnpm format` rewrites files to the formatter's style.
 - `pnpm dev` runs the desktop app from the source tree, with the interface served by a development server. It fetches Electron's binary first when that is missing. With `--watch` it also rebuilds the shell as its code changes and restarts the app.
 - `pnpm build` builds the desktop app into `apps/desktop/out`.
+- `pnpm build:local` builds the desktop app, packages it, signs it with the first Apple Development certificate in the keychain, and replaces `/Applications/Kuroko.app` with it. It refuses to run while Kuroko is running.
 
 ## Testing
 
