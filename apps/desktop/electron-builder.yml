@@ -13,6 +13,9 @@ extraResources:
   - from: resources/tray.png
     to: tray.png
 publish: null
+# An app left unsigned could not start: the fuses below change the Electron binary after its maker signed it,
+# and Apple Silicon runs a changed binary only once it is signed again. So packaging fails instead.
+forceCodeSigning: true
 
 mac:
   category: public.app-category.productivity

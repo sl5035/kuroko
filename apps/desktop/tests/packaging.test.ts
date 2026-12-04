@@ -15,6 +15,7 @@ const read = (root: string, file: string): string => fs.readFileSync(path.join(r
 const config: unknown = load(read(APP_ROOT, "electron-builder.yml"))
 const appPackage = JSON.parse(read(APP_ROOT, "package.json")) as {
   build?: unknown
+  scripts: Record<string, string>
   dependencies: Record<string, string>
   devDependencies: Record<string, string>
 }
@@ -37,6 +38,11 @@ describe("the electron-builder configuration", () => {
     expect(config).toHaveProperty("mac.hardenedRuntime", true)
     expect(config).toHaveProperty("mac.entitlements", ENTITLEMENTS)
     expect(config).toHaveProperty("mac.entitlementsInherit", ENTITLEMENTS)
+  })
+
+  // Setting the fuses changes the Electron binary, which Apple Silicon then runs only once it is signed again.
+  it("fails rather than leave the app unsigned, which could not start", () => {
+    expect(config).toHaveProperty("forceCodeSigning", true)
   })
 
   it("sets the fuses that keep the binary from running anything but the app's own archive", () => {
@@ -101,6 +107,11 @@ describe("pnpm build:local", () => {
     const rootPackage = JSON.parse(read(REPO_ROOT, "package.json")) as { scripts: Record<string, string> }
     expect(rootPackage.scripts["build:local"]).toBe("bash scripts/build-local.sh")
     expect(fs.existsSync(script)).toBe(true)
+  })
+
+  // The script checks for the certificate first and names it, so every build is signed with the same one.
+  it("is the one way to package: no script of the app runs electron-builder on its own", () => {
+    expect(Object.values(appPackage.scripts).filter((command) => command.includes("electron-builder"))).toEqual([])
   })
 
   // Only a person runs the script, on their own Mac. Here bash reads it through without running any of it.

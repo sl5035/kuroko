@@ -52,8 +52,9 @@ echo "Building ${APP_NAME}"
 pnpm build
 
 echo "Packaging and signing with ${identity_name}"
-# electron-builder signs with the certificate CSC_NAME names, and here it fails rather than leave the app unsigned.
-CSC_NAME="${identity_name}" pnpm --filter @kuroko/desktop exec electron-builder --config.forceCodeSigning=true
+# electron-builder signs with the certificate CSC_NAME names. Its configuration makes it fail rather than leave
+# the app unsigned.
+CSC_NAME="${identity_name}" pnpm --filter @kuroko/desktop exec electron-builder
 
 echo "Verifying the signature"
 [[ -d "${BUILT_APP}" ]] || fail "electron-builder left no app at ${BUILT_APP}."
