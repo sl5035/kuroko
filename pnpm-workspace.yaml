@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+
+# electron-builder needs a flat node_modules to collect the app's dependencies.
+nodeLinker: hoisted
+
+catalog:
+  "@types/node": ^24.10.0
+  typescript: ^5.9.3
+  vitest: ^5.0.5
+
+allowBuilds:
+  electron: true
+  electron-winstaller: false
+  esbuild: true
+  koffi: false
