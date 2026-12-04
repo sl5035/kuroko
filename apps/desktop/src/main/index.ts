@@ -2,8 +2,9 @@ import { app, BrowserWindow, desktopCapturer, dialog, safeStorage, session as el
 import fs from "node:fs"
 import path from "node:path"
 import { openOwnKeyForm, registerIpc } from "./bridge"
+import { developmentSwitches, dropLibrarySettings, type DevelopmentSwitches } from "./environment"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
-import { Logger, type LogLevel } from "./services/logger"
+import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
 import { Llm } from "./services/llm"
@@ -18,12 +19,15 @@ import { keychainBox, sealLegacyOwnKey } from "./services/secretBox"
 import { ShortcutManager } from "./shortcuts"
 import { saveSessionOnQuit } from "./quit"
 import { createTray } from "./tray"
+import { appPage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
 
 start()
 
 function start(): void {
+  // An installed app takes one thing from its environment: where its data folder is.
+  if (app.isPackaged) dropLibrarySettings(process.env)
   const paths = dataPaths({ appData: app.getPath("appData"), packaged: app.isPackaged, env: process.env })
   // The data folder comes first: Electron keeps the single-instance lock inside it.
   if (!dataFolderOpened(paths)) {
@@ -31,7 +35,7 @@ function start(): void {
   } else if (!app.requestSingleInstanceLock()) {
     app.quit()
   } else {
-    bootstrap(paths)
+    bootstrap(paths, developmentSwitches(app.isPackaged, process.env))
   }
 }
 
@@ -52,13 +56,13 @@ function dataFolderOpened(paths: DataPaths): boolean {
   return true
 }
 
-function bootstrap(paths: DataPaths): void {
+function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   app.commandLine.appendSwitch("disable-background-timer-throttling")
   process.on("uncaughtException", (err) => console.error("[main] uncaught:", err))
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
 
-  const logger = new Logger(paths.log, (process.env.KUROKO_LOG_LEVEL as LogLevel) || "info")
+  const logger = new Logger(paths.log, switches.logLevel)
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
@@ -83,7 +87,8 @@ function bootstrap(paths: DataPaths): void {
       lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
     }
   })
-  const windows = new WindowManager(path.join(__dirname, "../preload/index.js"), new PlacementStore(paths.windowPosition))
+  const page = appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl)
+  const windows = new WindowManager(path.join(__dirname, "../preload/index.js"), new PlacementStore(paths.windowPosition), page)
   const chat = new ChatService({
     settings,
     llm,
@@ -127,9 +132,8 @@ function bootstrap(paths: DataPaths): void {
     })
     shortcuts.register()
 
-    // KUROKO_AUTOSTART=listen opens the live transcript and starts recording once the windows are up
-    // (manual testing; the user stops it from the toolbar).
-    if (process.env.KUROKO_AUTOSTART === "listen") {
+    // For testing by hand: the user stops it from the toolbar.
+    if (switches.listenAtStart) {
       setTimeout(() => {
         windows.showPanel("transcript")
         session.start().then(

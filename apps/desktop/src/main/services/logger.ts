@@ -4,6 +4,11 @@ import path from "node:path"
 export type LogLevel = "debug" | "info" | "warn" | "error"
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 }
+
+export function isLogLevel(value: unknown): value is LogLevel {
+  return typeof value === "string" && Object.hasOwn(LEVELS, value)
+}
+
 const MAX_BYTES = 5 * 1024 * 1024
 const KEEP_ROTATIONS = 3
 

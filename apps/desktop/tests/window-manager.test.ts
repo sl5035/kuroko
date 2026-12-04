@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { developmentSwitches } from "../src/main/environment"
+import { appPage } from "../src/main/windows/page"
 import { WindowManager } from "../src/main/windows/WindowManager"
 
 // Stand-ins for Electron's windows and screen; each window records what was done to it.
@@ -124,12 +126,7 @@ const fake = vi.hoisted(() => {
 })
 
 vi.mock("electron", () => ({
-  app: {
-    on: () => {},
-    get isPackaged() {
-      return fake.state.packaged
-    }
-  },
+  app: { on: () => {} },
   BrowserWindow: fake.FakeWindow,
   screen: fake.screen
 }))
@@ -146,10 +143,14 @@ beforeEach(() => {
   fake.state.packaged = false
 })
 
-/** `saved` is the toolbar's top centre, as the app saves it: x 2580 puts a 360-wide toolbar's left edge at 2400. */
+/**
+ * The page is chosen the way the app's entry chooses it. `saved` is the toolbar's top centre, as the app saves
+ * it: x 2580 puts a 360-wide toolbar's left edge at 2400.
+ */
 function setup(saved: { x: number; y: number } | null = null) {
   const placement = { load: vi.fn(() => saved), save: vi.fn() }
-  const windows = new WindowManager("/preload.js", placement)
+  const page = appPage("/app/out/renderer/index.html", developmentSwitches(fake.state.packaged, process.env).rendererUrl)
+  const windows = new WindowManager("/preload.js", placement, page)
   const main = windows.createMain()
   const toolbar = fake.state.windows[0]
   toolbar.emit("ready-to-show")

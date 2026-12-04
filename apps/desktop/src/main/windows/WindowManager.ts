@@ -1,10 +1,10 @@
 import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
-import path from "node:path"
 import { EventEmitter } from "node:events"
 import type { EventChannel, EventMap } from "../../shared/ipc"
 import type { DragStep, PanelTab, WindowKind, WindowsState } from "../../shared/types"
 import { MAIN_TOP_MARGIN, MOVE_STEP, PANEL_OVERLAP, READY_HEIGHT, WINDOW_SPECS } from "./config"
 import { centeredToolbar, clampToolbar, panelPosition, type Point, type Rect } from "./layout"
+import type { AppPage } from "./page"
 import type { Placements } from "./placement"
 import { attachContextMenu } from "../copy"
 
@@ -35,7 +35,8 @@ export class WindowManager extends EventEmitter {
 
   constructor(
     private readonly preloadPath: string,
-    private readonly placement: Placements
+    private readonly placement: Placements,
+    private readonly page: AppPage
   ) {
     super()
     app.on("before-quit", () => {
@@ -324,11 +325,8 @@ export class WindowManager extends EventEmitter {
     win.webContents.on("will-navigate", (e) => e.preventDefault())
     attachContextMenu(win.webContents)
 
-    // A window has the preload, so only a run from the source tree may load the development server:
-    // an installed app loads its own page, whatever the environment says.
-    const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
-    if (devUrl) void win.loadURL(`${devUrl}#/${kind}`)
-    else void win.loadFile(path.join(__dirname, "../renderer/index.html"), { hash: `/${kind}` })
+    if ("url" in this.page) void win.loadURL(`${this.page.url}#/${kind}`)
+    else void win.loadFile(this.page.file, { hash: `/${kind}` })
 
     if (spec.decorated) {
       // A decorated window has a real close button: closing must hide, not destroy.
