@@ -4,6 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { load } from "js-yaml"
 import { describe, expect, it } from "vitest"
+import { dropRuntimeSettings } from "../src/main/environment"
 import { shellSource } from "./shellSource"
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -54,6 +55,18 @@ describe("the electron-builder configuration", () => {
       enableEmbeddedAsarIntegrityValidation: true,
       onlyLoadAppFromAsar: true
     })
+  })
+
+  // No fuse turns off the folder of compiled code that NODE_COMPILE_CACHE names. Node leaves it alone while this
+  // variable is set, and macOS sets it before the binary starts.
+  it("has macOS start the app with Node's compile cache turned off", () => {
+    expect(config).toHaveProperty("mac.extendInfo.LSEnvironment", { NODE_DISABLE_COMPILE_CACHE: "1" })
+  })
+
+  // An installed app starts again without any other variable of Node's, so one set here would do so at every start.
+  it("has macOS set nothing that the app would start again to be rid of", () => {
+    const { mac } = config as { mac: { extendInfo: { LSEnvironment: Record<string, string> } } }
+    expect(dropRuntimeSettings({ ...mac.extendInfo.LSEnvironment }, ["/Applications/Kuroko.app/Contents/MacOS/Kuroko"])).toBe(false)
   })
 
   it("keeps Kuroko out of the Dock, and says what the microphone, system audio and the screen are used for", () => {

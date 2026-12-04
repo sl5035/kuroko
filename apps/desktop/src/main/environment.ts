@@ -24,12 +24,25 @@ export function developmentSwitches(packaged: boolean, env: NodeJS.ProcessEnv): 
   }
 }
 
+/** The one variable of Node's that an installed app keeps: its Info.plist sets it, to turn Node's compile cache off. */
+const COMPILE_CACHE_OFF = "NODE_DISABLE_COMPILE_CACHE"
+
 /**
- * Removes what libraries packed into the app read for themselves: every setting of the model client, and the
- * switch that stops Node checking certificates. An installed app does this before anything else runs.
+ * Removes every variable the Node inside Electron reads for itself and says whether the app must start again:
+ * Node has acted on those already, and Chromium takes switches from any argument. No fuse covers either.
+ */
+export function dropRuntimeSettings(env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
+  const names = Object.keys(env).filter((name) => name.startsWith("NODE_") && name !== COMPILE_CACHE_OFF)
+  for (const name of names) delete env[name]
+  return names.length > 0 || argv.length > 1
+}
+
+/**
+ * Removes what the model client packed into the app reads for itself each time one is made: its OPENAI_
+ * settings. An installed app does this before it makes one.
  */
 export function dropLibrarySettings(env: NodeJS.ProcessEnv): void {
   for (const name of Object.keys(env)) {
-    if (name.startsWith("OPENAI_") || name === "NODE_TLS_REJECT_UNAUTHORIZED") delete env[name]
+    if (name.startsWith("OPENAI_")) delete env[name]
   }
 }

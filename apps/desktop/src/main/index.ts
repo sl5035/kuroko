@@ -2,7 +2,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, safeStorage, session as el
 import fs from "node:fs"
 import path from "node:path"
 import { openOwnKeyForm, registerIpc } from "./bridge"
-import { developmentSwitches, dropLibrarySettings, type DevelopmentSwitches } from "./environment"
+import { developmentSwitches, dropLibrarySettings, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
 import { Logger } from "./services/logger"
@@ -26,8 +26,17 @@ import { WindowManager } from "./windows/WindowManager"
 start()
 
 function start(): void {
+  if (app.isPackaged) {
+    // Node has acted on its variables and Chromium is about to act on its switches, so the app starts again
+    // with neither. Nothing else has run: no debugger listens yet and the data folder is not open.
+    if (dropRuntimeSettings(process.env, process.argv)) {
+      app.relaunch({ execPath: process.execPath, args: [] })
+      app.exit(0)
+      return
+    }
+    dropLibrarySettings(process.env)
+  }
   // An installed app takes one thing from its environment: where its data folder is.
-  if (app.isPackaged) dropLibrarySettings(process.env)
   const paths = dataPaths({ appData: app.getPath("appData"), packaged: app.isPackaged, env: process.env })
   // The data folder comes first: Electron keeps the single-instance lock inside it.
   if (!dataFolderOpened(paths)) {

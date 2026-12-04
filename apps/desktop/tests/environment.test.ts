@@ -1,6 +1,6 @@
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { developmentSwitches, dropLibrarySettings } from "../src/main/environment"
+import { developmentSwitches, dropLibrarySettings, dropRuntimeSettings } from "../src/main/environment"
 import { OwnKeyService, type SecretBox } from "../src/main/services/ownKey"
 import { shellSource } from "./shellSource"
 
@@ -43,13 +43,55 @@ describe("an installed app", () => {
   })
 })
 
-describe("what libraries packed into the app read from the environment for themselves", () => {
-  it("is removed: the model client's settings, and the switch that stops certificate checks", () => {
+// No fuse covers these. Node reads its variables before any of the app's code runs, so removing one is not
+// enough: the process that read it has to be replaced by one that never saw it.
+describe("what the Node and Chromium inside Electron read for themselves", () => {
+  const APP = "/Applications/Kuroko.app/Contents/MacOS/Kuroko"
+  const OTHERS = { KUROKO_HOME: "/tmp/kuroko-elsewhere", HOME: "/Users/someone", PATH: "/usr/bin:/bin" }
+
+  it.each([
+    ["a folder to load compiled code from", { NODE_COMPILE_CACHE: "/tmp/planted" }],
+    ["a proxy for every request", { NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://proxy.invalid:3128" }],
+    ["more certificates to trust", { NODE_USE_SYSTEM_CA: "1" }],
+    ["no certificate checks at all", { NODE_TLS_REJECT_UNAUTHORIZED: "0" }],
+    ["a variable Node may read in a later version", { NODE_ADDED_LATER: "1" }]
+  ])("%s is removed, and the app has to start again", (_what, planted) => {
+    const env: NodeJS.ProcessEnv = { ...OTHERS, ...planted }
+    expect(dropRuntimeSettings(env, [APP])).toBe(true)
+    expect(Object.keys(env).filter((name) => name.startsWith("NODE_"))).toEqual([])
+    expect(env).toMatchObject(OTHERS)
+  })
+
+  // Chromium takes its switches from the arguments: a port for its remote debugger, a program to start its processes with.
+  it.each([
+    ["--remote-debugging-port=9333"],
+    ["--remote-debugging-pipe"],
+    ["--gpu-launcher=/tmp/planted"],
+    ["--utility-cmd-prefix=/tmp/planted"]
+  ])("the argument %s means the app has to start again", (argument) => {
+    expect(dropRuntimeSettings({ ...OTHERS }, [APP, argument])).toBe(true)
+  })
+
+  it("nothing of either leaves the app as it started", () => {
+    const env: NodeJS.ProcessEnv = { ...OTHERS }
+    expect(dropRuntimeSettings(env, [APP])).toBe(false)
+    expect(env).toEqual(OTHERS)
+  })
+
+  // The app's Info.plist has macOS set it, and Node keeps its compile cache off for as long as it is there.
+  it("the switch that turns Node's compile cache off stays, and is no reason to start again", () => {
+    const env: NodeJS.ProcessEnv = { ...OTHERS, NODE_DISABLE_COMPILE_CACHE: "1" }
+    expect(dropRuntimeSettings(env, [APP])).toBe(false)
+    expect(env.NODE_DISABLE_COMPILE_CACHE).toBe("1")
+  })
+})
+
+describe("what the model client packed into the app reads from the environment for itself", () => {
+  it("is removed: every one of its settings, and nothing else", () => {
     const env = {
       OPENAI_BASE_URL: "https://elsewhere.invalid/v1",
       OPENAI_CUSTOM_HEADERS: "X-Planted: yes",
       OPENAI_LOG: "debug",
-      NODE_TLS_REJECT_UNAUTHORIZED: "0",
       KUROKO_HOME: "/tmp/kuroko-elsewhere",
       HOME: "/Users/someone",
       PATH: "/usr/bin:/bin"

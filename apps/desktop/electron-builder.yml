@@ -31,16 +31,20 @@ mac:
   extendInfo:
     # Kuroko lives in the menu bar and has no Dock icon.
     LSUIElement: true
+    # Node loads compiled code from any folder NODE_COMPILE_CACHE names, and no fuse stops it: this variable does,
+    # just by being set. macOS sets it for a start from Finder, `open` or login, not for the binary run directly.
+    LSEnvironment:
+      NODE_DISABLE_COMPILE_CACHE: "1"
     NSMicrophoneUsageDescription: "Kuroko transcribes your meetings from the microphone."
     NSAudioCaptureUsageDescription: "Kuroko can transcribe the other side of the call from system audio."
     NSScreenCaptureUsageDescription: "Kuroko can analyze what is on your screen when you ask it to."
 
 # Switches set inside the Electron binary before it is signed, so that changing one breaks the signature.
 electronFuses:
-  # The binary runs only as Kuroko: not as a plain Node, and with no Node options or debugger from outside.
+  # The binary runs only as Kuroko: not as a plain Node, and with no Node options or Node inspector from outside.
   runAsNode: false
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
-  # The app's code comes from app.asar alone, and the archive is checked against the hash kept in Info.plist.
+  # The app's source comes from app.asar alone, and the archive is checked against the hash kept in Info.plist.
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
