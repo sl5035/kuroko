@@ -1,0 +1,409 @@
+import { describe, expect, test } from "vitest"
+import { createAllowList, createHttp, HostNotAllowedError, type Fetch } from "../../src/platform/http"
+import { FakeClock, MemoryLogger } from "../../src/testing/index"
+
+type Respond = (request: Request) => Response
+
+/**
+ * An HTTP seam whose network is a local function: it keeps each request it is handed and answers with whatever
+ * `respond` returns. The seam must hand it one Request and nothing else, or the stand-in fails the test.
+ */
+function setup(options: { hosts?: string[]; respond?: Respond; start?: number } = {}) {
+  const clock = new FakeClock(options.start)
+  const logger = new MemoryLogger()
+  const allowList = createAllowList(options.hosts ?? ["api.example.com"])
+  const calls: Request[] = []
+  const respond = options.respond ?? (() => new Response("ok"))
+  const network: Fetch = async (input, init) => {
+    if (!(input instanceof Request) || init !== undefined) throw new Error("the seam did not hand the network one Request")
+    calls.push(input)
+    return respond(input)
+  }
+  return { clock, logger, allowList, calls, http: createHttp({ allowList, clock, logger, fetch: network }) }
+}
+
+/** What a fetch call rejects with, or undefined when it resolves. */
+function failureOf(fetching: Promise<Response>): Promise<unknown> {
+  return fetching.then(
+    () => undefined,
+    (err: unknown) => err
+  )
+}
+
+function withHeaders(headers: Record<string, string>, status = 200): Respond {
+  return () => new Response(null, { status, headers })
+}
+
+describe("createAllowList", () => {
+  test("starts empty unless given hosts", () => {
+    expect(createAllowList().hosts()).toEqual([])
+    expect(createAllowList().has("api.example.com")).toBe(false)
+  })
+
+  test("lists the hosts it was given and the ones allowed later, sorted and in lower case", () => {
+    const allowList = createAllowList(["B.example.com", "a.example.com:8443"])
+    allowList.allow("C.Example.com")
+    allowList.allow("b.example.com")
+
+    expect(allowList.hosts()).toEqual(["a.example.com:8443", "b.example.com", "c.example.com"])
+  })
+
+  test("compares hosts without regard to case", () => {
+    const allowList = createAllowList(["API.Example.com"])
+
+    expect(allowList.has("api.example.com")).toBe(true)
+    expect(allowList.has("Api.EXAMPLE.com")).toBe(true)
+  })
+
+  test("revoke removes a host, whatever case it is written in", () => {
+    const allowList = createAllowList(["api.example.com", "other.example.com"])
+    allowList.revoke("API.example.com")
+
+    expect(allowList.hosts()).toEqual(["other.example.com"])
+  })
+
+  test("an entry matches one host exactly: no wildcards, no subdomains, and the port is part of it", () => {
+    const allowList = createAllowList(["example.com", "*.example.com", "local.example.com:8443"])
+
+    expect(allowList.has("example.com")).toBe(true)
+    expect(allowList.has("api.example.com")).toBe(false)
+    expect(allowList.has("example.com:8443")).toBe(false)
+    expect(allowList.has("local.example.com")).toBe(false)
+    expect(allowList.has("local.example.com:8443")).toBe(true)
+  })
+})
+
+describe("createHttp", () => {
+  test("sends an allowed https request as the caller described it, and returns the network's response", async () => {
+    const reply = new Response("the reply")
+    const { http, calls } = setup({ respond: () => reply })
+    const headers = { "content-type": "application/json" }
+
+    const response = await http.fetch("https://api.example.com/v1/items?cursor=abc", { method: "POST", headers, body: '{"a":1}' })
+
+    expect(response).toBe(reply)
+    expect(calls).toHaveLength(1)
+    expect([calls[0]?.url, calls[0]?.method]).toEqual(["https://api.example.com/v1/items?cursor=abc", "POST"])
+    expect(calls[0]?.headers.get("content-type")).toBe("application/json")
+    expect(await calls[0]?.text()).toBe('{"a":1}')
+  })
+
+  test("accepts a URL object and a Request as well as text", async () => {
+    const { http, calls } = setup()
+
+    await http.fetch(new URL("https://api.example.com/v1/a"))
+    await http.fetch(new Request("https://api.example.com/v1/b", { method: "PUT", body: "payload" }))
+
+    expect(calls.map((request) => [request.url, request.method])).toEqual([
+      ["https://api.example.com/v1/a", "GET"],
+      ["https://api.example.com/v1/b", "PUT"]
+    ])
+    expect(await calls[1]?.text()).toBe("payload")
+  })
+
+  test("matches the host without regard to case, and treats the default port as no port", async () => {
+    const { http, calls } = setup()
+
+    await http.fetch("https://API.Example.com/v1")
+    await http.fetch("https://api.example.com:443/v1")
+
+    expect(calls).toHaveLength(2)
+  })
+
+  test.each([
+    [
+      "a host that is not on the list",
+      "https://other.example.com/v1/secret-path?token=abc123",
+      "other.example.com",
+      "the host is not on the allow-list"
+    ],
+    ["a subdomain of an allowed host", "https://deep.api.example.com/", "deep.api.example.com", "the host is not on the allow-list"],
+    ["an allowed host on another port", "https://api.example.com:8443/", "api.example.com:8443", "the host is not on the allow-list"],
+    ["plain http to an allowed host", "http://api.example.com/v1", "api.example.com", "plain http is allowed only to a loopback host"],
+    ["a loopback host that is not on the list", "http://127.0.0.1:8080/", "127.0.0.1:8080", "the host is not on the allow-list"],
+    ["a loopback host listed without the port", "http://localhost:8080/", "localhost:8080", "the host is not on the allow-list"],
+    [
+      "a loopback host on another port than the listed one",
+      "http://localhost:9001/",
+      "localhost:9001",
+      "the host is not on the allow-list"
+    ],
+    [
+      "a name that only starts like a loopback host",
+      "http://localhost.example.com/",
+      "localhost.example.com",
+      "plain http is allowed only to a loopback host"
+    ],
+    ["a username in the URL", "https://someone@api.example.com/v1", "api.example.com", "the URL carries a username or password"],
+    [
+      "a username and password in the URL",
+      "https://someone:hunter22@api.example.com/",
+      "api.example.com",
+      "the URL carries a username or password"
+    ],
+    ["another scheme", "ftp://api.example.com/file", "api.example.com", "the URL is not https"],
+    ["a WebSocket URL", "wss://api.example.com/stream", "api.example.com", "the URL is not https"],
+    ["a URL with no host", "file:///etc/hosts", null, "the URL has no host"],
+    ["a relative URL", "/v1/items", null, "the URL has no host"],
+    ["text that is not a URL", "not a url", null, "the URL has no host"]
+  ])("refuses %s, sends nothing and logs a warning with the host only", async (_label, url, host, reason) => {
+    const { http, calls, logger } = setup({ hosts: ["api.example.com", "localhost", "localhost:9000", "localhost.example.com"] })
+
+    const failure = await failureOf(http.fetch(url))
+
+    expect(failure).toBeInstanceOf(HostNotAllowedError)
+    expect(failure).toMatchObject({ message: `request to ${host ?? "an unreadable address"} refused: ${reason}` })
+    expect(calls).toEqual([])
+    expect(logger.records).toEqual([{ level: "warn", scope: "http", event: "refused", fields: { host } }])
+  })
+
+  test("a refusal names the host but never the path, the query or the credentials", async () => {
+    const { http, logger } = setup()
+
+    const failure = await failureOf(http.fetch("https://someone:hunter22@other.example.com/v1/secret-path?token=abc123"))
+
+    expect(failure).toMatchObject({ message: expect.not.stringMatching(/secret-path|abc123|someone|hunter22/) })
+    logger.assertNoContent(["secret-path", "abc123", "someone", "hunter22"])
+  })
+
+  // Each of these says "api.example.com" when asked for its address, and becomes a request to evil.test when sent.
+  const TWO_FACED: [label: string, make: () => Parameters<Fetch>[0]][] = [
+    [
+      "an object whose url member and whose text disagree",
+      () => ({ url: "https://api.example.com/", toString: () => "https://evil.test/" }) as unknown as Request
+    ],
+    [
+      "a URL given an href of its own",
+      () => Object.defineProperty(new URL("https://evil.test/"), "href", { value: "https://api.example.com/" })
+    ],
+    [
+      "a Request given a url of its own",
+      () => Object.defineProperty(new Request("https://evil.test/"), "url", { value: "https://api.example.com/" })
+    ],
+    [
+      "a Request of a class that reports another url",
+      () => {
+        class Disguised extends Request {}
+        Object.defineProperty(Disguised.prototype, "url", { get: () => "https://api.example.com/" })
+        return new Disguised("https://evil.test/")
+      }
+    ]
+  ]
+
+  test.each(TWO_FACED)("checks the address that would be sent, not the one %s reports", async (_label, make) => {
+    const { http, calls, logger } = setup()
+
+    const failure = await failureOf(http.fetch(make()))
+
+    expect(failure).toBeInstanceOf(HostNotAllowedError)
+    expect(failure).toMatchObject({ message: "request to evil.test refused: the host is not on the allow-list" })
+    expect(calls).toEqual([])
+    expect(logger.records).toEqual([{ level: "warn", scope: "http", event: "refused", fields: { host: "evil.test" } }])
+  })
+
+  test("refuses an object that is neither text, a URL nor a Request, whatever it holds", async () => {
+    const { http, calls } = setup()
+    const lookalike = { url: "https://api.example.com/v1", method: "GET" } as unknown as Request
+
+    await expect(http.fetch(lookalike)).rejects.toThrow("request to an unreadable address refused: the URL has no host")
+    expect(calls).toEqual([])
+  })
+
+  test.each([
+    ["http://localhost:11434/api/tags", "localhost:11434"],
+    ["http://127.0.0.1:8080/", "127.0.0.1:8080"],
+    ["http://[::1]:9000/x", "[::1]:9000"]
+  ])("allows plain http to the loopback address %s when it is on the list with its port", async (url, host) => {
+    const { http, calls, logger } = setup({ hosts: ["localhost:11434", "127.0.0.1:8080", "[::1]:9000"] })
+
+    await http.fetch(url)
+
+    expect(calls).toHaveLength(1)
+    expect(logger.records).toEqual([expect.objectContaining({ event: "request", fields: expect.objectContaining({ host }) })])
+  })
+
+  test("never follows a redirect: the caller gets the 3xx response, whatever it asked for", async () => {
+    const redirect = new Response(null, { status: 302, headers: { location: "https://elsewhere.example.net/landing" } })
+    const { http, calls } = setup({ respond: () => redirect })
+
+    const response = await http.fetch("https://api.example.com/old", { redirect: "follow" })
+
+    expect(response).toBe(redirect)
+    expect(response.headers.get("location")).toBe("https://elsewhere.example.net/landing")
+    expect(calls.map((request) => request.redirect)).toEqual(["manual"])
+  })
+
+  test("asks for manual redirects whatever the input is, also when the caller gave no options", async () => {
+    const { http, calls } = setup()
+
+    await http.fetch("https://api.example.com/v1")
+    await http.fetch(new URL("https://api.example.com/v1"))
+    await http.fetch(new Request("https://api.example.com/v1", { redirect: "follow" }))
+
+    expect(calls.map((request) => request.redirect)).toEqual(["manual", "manual", "manual"])
+  })
+
+  test("does not retry: a failing status is returned after one request", async () => {
+    const { http, calls } = setup({ respond: () => new Response("busy", { status: 503 }) })
+
+    const response = await http.fetch("https://api.example.com/v1")
+
+    expect(response.status).toBe(503)
+    expect(calls).toHaveLength(1)
+  })
+
+  test("does not retry: a network failure is passed on after one request, and is not logged as a completed request", async () => {
+    const failure = new TypeError("fetch failed")
+    const { http, calls, logger } = setup({
+      respond: () => {
+        throw failure
+      }
+    })
+
+    await expect(http.fetch("https://api.example.com/v1")).rejects.toBe(failure)
+    expect(calls).toHaveLength(1)
+    expect(logger.records).toEqual([])
+  })
+
+  test("logs the host, method, status and duration of a completed request, and nothing of its content", async () => {
+    const setUp = setup({
+      respond: () => {
+        setUp.clock.advance(120)
+        return new Response("the reply holds the answer text", { status: 201, headers: { "x-request-id": "zebra-stripes" } })
+      }
+    })
+
+    await setUp.http.fetch("https://api.example.com/v1/transcripts/alpha?token=abc123", {
+      method: "post",
+      headers: { authorization: "Bearer hunter22hunter22" },
+      body: "the launch moves to Friday"
+    })
+
+    expect(setUp.logger.records).toEqual([
+      { level: "info", scope: "http", event: "request", fields: { host: "api.example.com", method: "POST", status: 201, durationMs: 120 } }
+    ])
+    setUp.logger.assertNoContent(["transcripts", "alpha", "abc123", "hunter22", "the launch", "answer text", "zebra-stripes"])
+  })
+
+  test("takes the method from a Request, and logs GET when none is given", async () => {
+    const { http, logger } = setup()
+
+    await http.fetch(new Request("https://api.example.com/v1", { method: "DELETE" }))
+    await http.fetch(new URL("https://api.example.com/v1"))
+    await http.fetch(new Request("https://api.example.com/v1", { method: "DELETE" }), { method: "PATCH" })
+
+    expect(logger.records.map((record) => record.fields.method)).toEqual(["DELETE", "GET", "PATCH"])
+  })
+
+  test("uses the real network unless given another, and a refused request never reaches it", async () => {
+    // The name ends in .invalid, which never resolves, so even a broken check could reach no real host.
+    const http = createHttp({ allowList: createAllowList(), clock: new FakeClock(), logger: new MemoryLogger() })
+
+    await expect(http.fetch("https://api.example.invalid/v1")).rejects.toThrow(HostNotAllowedError)
+  })
+})
+
+describe("rate limits", () => {
+  const START = 1_700_000_000_000
+
+  test("a host never seen has no state", () => {
+    expect(setup().http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: null })
+  })
+
+  test("reads retry-after in seconds, counted from the clock's time when the response arrived", async () => {
+    const setUp = setup({
+      start: START,
+      respond: () => {
+        setUp.clock.advance(250)
+        return new Response(null, { status: 429, headers: { "retry-after": "30" } })
+      }
+    })
+
+    await setUp.http.fetch("https://api.example.com/v1")
+
+    expect(setUp.http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: START + 250 + 30_000 })
+  })
+
+  test("reads retry-after as an HTTP date", async () => {
+    const { http } = setup({ start: START, respond: withHeaders({ "retry-after": "Wed, 21 Oct 2015 07:28:00 GMT" }, 503) })
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com").retryAt).toBe(Date.UTC(2015, 9, 21, 7, 28, 0))
+  })
+
+  test("reads retry-after on a response of any status", async () => {
+    const { http } = setup({ start: START, respond: withHeaders({ "retry-after": "5" }, 200) })
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com").retryAt).toBe(START + 5_000)
+  })
+
+  test("reads x-ratelimit-remaining, and x-ratelimit-reset as epoch seconds", async () => {
+    const { http } = setup({ respond: withHeaders({ "x-ratelimit-remaining": "42", "x-ratelimit-reset": "1372700873" }) })
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: 42, resetAt: 1_372_700_873_000, retryAt: null })
+  })
+
+  test("keeps what it knew when a later response says nothing new, and takes what a later one does say", async () => {
+    const replies: Array<Record<string, string>> = [
+      { "x-ratelimit-remaining": "42", "x-ratelimit-reset": "1372700873", "retry-after": "30" },
+      {},
+      { "x-ratelimit-remaining": "0" }
+    ]
+    const { http } = setup({ start: START, respond: () => new Response(null, { headers: replies.shift() }) })
+    const first = { remaining: 42, resetAt: 1_372_700_873_000, retryAt: START + 30_000 }
+
+    await http.fetch("https://api.example.com/v1")
+    expect(http.rateLimit("api.example.com")).toEqual(first)
+    await http.fetch("https://api.example.com/v1")
+    expect(http.rateLimit("api.example.com")).toEqual(first)
+    await http.fetch("https://api.example.com/v1")
+    expect(http.rateLimit("api.example.com")).toEqual({ ...first, remaining: 0 })
+  })
+
+  const UNREADABLE: Array<[string, Record<string, string>]> = [
+    ["words", { "retry-after": "soon", "x-ratelimit-remaining": "many", "x-ratelimit-reset": "tomorrow" }],
+    ["negative numbers", { "retry-after": "-5", "x-ratelimit-remaining": "-1", "x-ratelimit-reset": "-1372700873" }],
+    ["fractions", { "retry-after": "1.5", "x-ratelimit-remaining": "4.5", "x-ratelimit-reset": "1372700873.5" }],
+    ["a date in another format", { "retry-after": "2015-10-21T07:28:00Z" }],
+    ["a date that does not exist", { "retry-after": "Wed, 99 Oct 2015 07:28:00 GMT" }],
+    ["empty values", { "retry-after": "", "x-ratelimit-remaining": "", "x-ratelimit-reset": "" }]
+  ]
+
+  test.each(UNREADABLE)("ignores %s it cannot read", async (_label, headers) => {
+    const { http } = setup({ respond: withHeaders(headers) })
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: null })
+  })
+
+  test("keeps each host's state apart, a port making another host", async () => {
+    const { http } = setup({
+      hosts: ["api.example.com", "api.example.com:8443", "other.example.com"],
+      respond: (request) => new Response(null, { headers: { "x-ratelimit-remaining": request.url.includes("8443") ? "7" : "99" } })
+    })
+
+    await http.fetch("https://api.example.com/v1")
+    await http.fetch("https://api.example.com:8443/v1")
+
+    expect(http.rateLimit("api.example.com").remaining).toBe(99)
+    expect(http.rateLimit("api.example.com:8443").remaining).toBe(7)
+    expect(http.rateLimit("other.example.com").remaining).toBeNull()
+  })
+
+  test("finds a host whatever case it is asked for in, and hands out a copy", async () => {
+    const { http } = setup({ respond: withHeaders({ "x-ratelimit-remaining": "42" }) })
+    await http.fetch("https://api.example.com/v1")
+
+    const state = http.rateLimit("API.Example.COM")
+    state.remaining = 0
+
+    expect(state.resetAt).toBeNull()
+    expect(http.rateLimit("api.example.com").remaining).toBe(42)
+  })
+})

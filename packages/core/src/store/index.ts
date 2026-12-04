@@ -1,0 +1,73 @@
+import fs from "node:fs"
+import type { Clock } from "../platform/clock"
+import type { Logger } from "../platform/logger"
+import type { HomePaths } from "../platform/paths"
+import { backupDatabase, pruneBackups } from "./backup"
+import { openDatabase, type Db } from "./database"
+import { migrate, schemaVersion, type Migration } from "./migrate"
+import { MIGRATIONS } from "./migrations"
+
+export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
+export { openDatabase, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
+export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
+export { MIGRATIONS } from "./migrations"
+export { readSetting, writeSetting } from "./settings"
+
+const BACKUPS_KEPT = 3
+
+export interface OpenStoreOptions {
+  paths: HomePaths
+  clock: Clock
+  logger: Logger
+  /** The sqlite-vec library to load: undefined finds the installed package's, null loads none. */
+  vecExtensionPath?: string | null
+  /** Every schema change in order; this build's own list when omitted. */
+  migrations?: readonly Migration[]
+}
+
+/** A copy of the database, and the schema version the database had when the copy was taken. */
+interface Copy {
+  file: string
+  version: number
+}
+
+/** Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema. */
+export function openStore({ paths, clock, logger, vecExtensionPath, migrations = MIGRATIONS }: OpenStoreOptions): Db {
+  const db = openDatabase({ file: paths.dbFile, vecExtensionPath, logger })
+  try {
+    migrateBehindCopy(db, migrations, { dir: paths.backupsDir, clock, logger })
+  } catch (err) {
+    db.close()
+    throw err
+  }
+  return db
+}
+
+/** Migrates with a copy taken first. The copy stays only if the schema then changed, and older copies go only once all of it did. */
+function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { dir: string; clock: Clock; logger: Logger }): void {
+  const { dir, clock, logger } = backups
+  let copy: Copy | undefined
+  const takeCopy = (): void => {
+    copy = { file: backupDatabase(db, { dir, clock, logger }), version: schemaVersion(db) }
+  }
+  try {
+    migrate(db, migrations, { logger, beforeMigrate: takeCopy })
+  } catch (err) {
+    // A start that fails again and again would otherwise leave a copy each time, each the same as the database still is.
+    try {
+      if (copy !== undefined) discardIfUnused(db, copy)
+    } catch {
+      // The migration's failure is the error to report; a copy that could not be cleared away adds nothing to it.
+    }
+    throw err
+  }
+  if (copy === undefined || discardIfUnused(db, copy)) return
+  pruneBackups({ dir, keep: BACKUPS_KEPT, newest: copy.file, logger })
+}
+
+/** Deletes a copy the schema has not moved on from, which holds nothing the database does not, and says whether it did. */
+function discardIfUnused(db: Db, copy: Copy): boolean {
+  if (schemaVersion(db) !== copy.version) return false
+  fs.rmSync(copy.file)
+  return true
+}

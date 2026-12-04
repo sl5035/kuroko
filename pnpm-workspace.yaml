@@ -16,3 +16,4 @@ catalog:
 
 allowBuilds:
   electron-winstaller: false
+  esbuild: true
