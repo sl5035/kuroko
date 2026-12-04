@@ -4,6 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { load } from "js-yaml"
 import { describe, expect, it } from "vitest"
+import { shellSource } from "./shellSource"
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const REPO_ROOT = path.resolve(APP_ROOT, "../..")
@@ -12,7 +13,11 @@ const ENTITLEMENTS = "resources/entitlements.mac.plist"
 const read = (root: string, file: string): string => fs.readFileSync(path.join(root, file), "utf8")
 /** The configuration as electron-builder sees it: it reads the file with the same parser. */
 const config: unknown = load(read(APP_ROOT, "electron-builder.yml"))
-const appPackage = JSON.parse(read(APP_ROOT, "package.json")) as { build?: unknown; devDependencies: Record<string, string> }
+const appPackage = JSON.parse(read(APP_ROOT, "package.json")) as {
+  build?: unknown
+  dependencies: Record<string, string>
+  devDependencies: Record<string, string>
+}
 
 describe("the electron-builder configuration", () => {
   // electron-builder looks in package.json first, and with a "build" key there it never opens the file.
@@ -50,6 +55,16 @@ describe("the electron-builder configuration", () => {
     for (const key of ["NSMicrophoneUsageDescription", "NSAudioCaptureUsageDescription", "NSScreenCaptureUsageDescription"]) {
       expect(config).toHaveProperty(`mac.extendInfo.${key}`, expect.stringMatching(/^Kuroko \S/))
     }
+  })
+})
+
+describe("the app's dependencies", () => {
+  // electron-builder packs every package listed as a dependency, with all it depends on, whatever `files` says.
+  // What the interface imports is already inside its built script, so that belongs under devDependencies.
+  it("are exactly the packages the shell imports", () => {
+    const imports = shellSource().flatMap(({ text }) => [...text.matchAll(/\bfrom "([^"]+)"/g)].map(([, from]) => from))
+    const packages = imports.filter((from) => !from.startsWith(".") && !from.startsWith("node:") && from !== "electron")
+    expect(Object.keys(appPackage.dependencies).sort()).toEqual([...new Set(packages)].sort())
   })
 })
 
