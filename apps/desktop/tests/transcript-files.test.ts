@@ -52,6 +52,15 @@ describe("transcript text files", () => {
     expect(path.basename(second)).toBe("2026-10-15 14-05 Weekly sync Q4 plan (2).txt")
     expect(fs.readFileSync(second, "utf8")).toContain("Them: What did we ship?")
   })
+
+  it("keeps the folder it creates and the file readable only by the user", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-transcripts-"))
+    dirs.push(dir)
+    const folder = path.join(dir, "transcripts")
+    const file = writeTranscriptFile(folder, meeting())
+    expect(fs.statSync(folder).mode & 0o777).toBe(0o700)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+  })
 })
 
 describe("logging a saved transcript", () => {

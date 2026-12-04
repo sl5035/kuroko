@@ -45,7 +45,7 @@ export function MainWindow() {
     })
   const finish = () =>
     run(async () => {
-      // Every finished session becomes a meeting and a .txt in Documents/Meetingly; the file manager opens on it.
+      // Every finished session becomes a meeting and a .txt in the data folder; the file manager opens on it.
       const meeting = await api.invoke("session:finish")
       if (meeting) await api.invoke("transcripts:reveal")
     })

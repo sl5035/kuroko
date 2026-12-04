@@ -24,9 +24,9 @@ export class Logger {
   ) {
     this.minLevel = LEVELS[level]
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
       this.rotateIfNeeded()
-      this.stream = fs.createWriteStream(file, { flags: "a" })
+      this.stream = fs.createWriteStream(file, { flags: "a", mode: 0o600 })
     } catch (err) {
       console.error("[logger] cannot open log file:", err)
     }
@@ -65,7 +65,7 @@ export class Logger {
     this.bytes = 0
     this.rotateIfNeeded(true)
     try {
-      this.stream = fs.createWriteStream(this.file, { flags: "a" })
+      this.stream = fs.createWriteStream(this.file, { flags: "a", mode: 0o600 })
     } catch {
       /* keep running without a log file */
     }

@@ -43,9 +43,9 @@ export class MeetingStore extends EventEmitter {
   private persist(all: Meeting[]): void {
     this.cache = all
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true })
+      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 })
       const tmp = `${this.file}.tmp`
-      fs.writeFileSync(tmp, JSON.stringify(all, null, 2))
+      fs.writeFileSync(tmp, JSON.stringify(all, null, 2), { mode: 0o600 })
       fs.renameSync(tmp, this.file)
     } catch (err) {
       console.error("[meetings] failed to write store:", err)

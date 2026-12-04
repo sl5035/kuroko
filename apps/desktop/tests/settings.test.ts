@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { SettingsStore } from "../electron/services/settings"
 import { DEFAULT_PROMPT, DEFAULT_SHORTCUTS } from "../shared/types"
 
@@ -189,6 +189,24 @@ describe("logger", () => {
     expect(redact("Authorization: Bearer FixtureFixtureFixtureFixtureTail0")).not.toContain("Tail0")
     expect(redact("key=sk-or-v1-0123456789abcdef01234567")).toBe("key=sk-or-v1-01…")
     expect(redact("nothing secret here")).toBe("nothing secret here")
+  })
+
+  it("keeps the folder it creates and the log file readable only by the user, also after the log rotates", async () => {
+    const { Logger } = await import("../electron/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "logs", "shell.log")
+    const logger = new Logger(file, "info", false)
+    logger.info("app", "starting")
+    await vi.waitFor(() => expect(fs.statSync(file).mode & 0o777).toBe(0o600))
+    expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700)
+
+    // One line past the 5 MB limit: the full file becomes shell.log.1 at once, and a new shell.log is started.
+    logger.info("app", "x".repeat(5 * 1024 * 1024))
+    expect(fs.existsSync(`${file}.1`)).toBe(true)
+    logger.info("app", "after the rotation")
+    await vi.waitFor(() => expect(fs.readFileSync(file, "utf8")).toContain("after the rotation"))
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   })
 })
 

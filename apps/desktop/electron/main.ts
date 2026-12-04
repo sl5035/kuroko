@@ -1,7 +1,8 @@
-import { app, BrowserWindow, desktopCapturer, safeStorage, session as electronSession, shell } from "electron"
+import { app, BrowserWindow, desktopCapturer, dialog, safeStorage, session as electronSession, shell } from "electron"
 import fs from "node:fs"
 import path from "node:path"
 import { openOwnKeyForm, registerIpc } from "./ipc"
+import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { Logger, type LogLevel } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
@@ -11,6 +12,7 @@ import { RecordingSession } from "./services/session"
 import { SettingsStore } from "./services/settings"
 import { saveTranscriptFile } from "./services/transcriptFiles"
 import { autoAnswerAllowed } from "../shared/types"
+import { t } from "../shared/i18n"
 import { OwnKeyService } from "./services/ownKey"
 import { keychainBox, sealLegacyOwnKey } from "./services/secretBox"
 import { ShortcutManager } from "./shortcuts"
@@ -19,33 +21,56 @@ import { createTray } from "./tray"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
-} else {
-  bootstrap()
+start()
+
+function start(): void {
+  const paths = dataPaths({ appData: app.getPath("appData"), packaged: app.isPackaged, env: process.env })
+  // The data folder comes first: Electron keeps the single-instance lock inside it.
+  if (!dataFolderOpened(paths)) {
+    app.exit(1)
+  } else if (!app.requestSingleInstanceLock()) {
+    app.quit()
+  } else {
+    bootstrap(paths)
+  }
 }
 
-function bootstrap(): void {
+/** Opens the data folder, or tells the user why Kuroko can't start: no window, tray or log exists yet to say so. */
+function dataFolderOpened(paths: DataPaths): boolean {
+  try {
+    openDataFolder(app, paths)
+  } catch (err) {
+    dialog.showErrorBox(
+      t("Kuroko can't start"),
+      t("Its data folder, {folder}, can't be created ({code}). Check that you can write there, then start Kuroko again.", {
+        folder: paths.home,
+        code: (err as NodeJS.ErrnoException).code ?? "unknown"
+      })
+    )
+    return false
+  }
+  return true
+}
+
+function bootstrap(paths: DataPaths): void {
   app.commandLine.appendSwitch("disable-background-timer-throttling")
   process.on("uncaughtException", (err) => console.error("[main] uncaught:", err))
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
 
-  const userData = app.getPath("userData")
-  const logger = new Logger(path.join(userData, "logs", "meetingly.log"), (process.env.IGPT_LOG_LEVEL as LogLevel) || "info")
+  const logger = new Logger(paths.log, (process.env.IGPT_LOG_LEVEL as LogLevel) || "info")
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
-  const settings = new SettingsStore(path.join(userData, "settings.json"), { version: app.getVersion() })
+  const settings = new SettingsStore(paths.settings, { version: app.getVersion() })
   const box = keychainBox(safeStorage)
   const llm = new Llm(settings, box)
-  const meetings = new MeetingStore(path.join(userData, "meetings.json"))
-  // Each finished session is also a .txt in Documents/Meetingly.
-  const transcriptDir = path.join(app.getPath("documents"), "Meetingly")
+  const meetings = new MeetingStore(paths.meetings)
+  // Each finished session is also a .txt under transcripts/ in the data folder.
   let lastTranscript: string | null = null
   const openTranscripts = () => {
-    fs.mkdirSync(transcriptDir, { recursive: true })
-    void shell.openPath(transcriptDir)
+    fs.mkdirSync(paths.transcripts, { recursive: true, mode: 0o700 })
+    void shell.openPath(paths.transcripts)
   }
   // After Stop: the file manager opens with the new .txt selected.
   const transcripts = {
@@ -55,10 +80,10 @@ function bootstrap(): void {
     settings,
     meetings,
     onFinished: (meeting) => {
-      lastTranscript = saveTranscriptFile(transcriptDir, meeting, logger) ?? lastTranscript
+      lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
     }
   })
-  const windows = new WindowManager(path.join(__dirname, "preload.js"), new PlacementStore(path.join(userData, "window-position.json")))
+  const windows = new WindowManager(path.join(__dirname, "preload.js"), new PlacementStore(paths.windowPosition))
   const chat = new ChatService({
     settings,
     llm,
