@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { plainError } from "../src/lib/errors"
-import { answerRow, insertByTime, toExchanges } from "../src/lib/panel"
+import { plainError } from "../src/renderer/lib/errors"
+import { answerRow, insertByTime, toExchanges } from "../src/renderer/lib/panel"
 
 describe("exchanges", () => {
   const user = (id: string) => ({ id, role: "user" as const })

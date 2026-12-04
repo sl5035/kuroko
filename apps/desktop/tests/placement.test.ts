@@ -2,7 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
-import { PlacementStore } from "../electron/windows/placement"
+import { PlacementStore } from "../src/main/windows/placement"
 
 function tempFile(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-placement-")), "window-position.json")

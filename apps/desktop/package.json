@@ -3,33 +3,33 @@
   "productName": "Kuroko",
   "version": "0.1.0",
   "description": "The Kuroko desktop app: the Electron shell and interface of a meeting copilot that runs on your own Mac.",
-  "main": "dist-electron/main.js",
+  "main": "out/main/index.js",
   "private": true,
   "license": "Apache-2.0",
   "author": "The Kuroko authors",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "predev": "install-electron",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
-    "dist": "vite build && electron-builder"
+    "dist": "electron-vite build && electron-builder"
   },
   "build": {
     "appId": "io.github.sl5035.kuroko",
     "productName": "Kuroko",
     "directories": {
       "output": "release",
-      "buildResources": "build"
+      "buildResources": "resources"
     },
     "files": [
-      "dist/**/*",
-      "dist-electron/**/*",
+      "out/**/*",
       "package.json"
     ],
     "asar": true,
     "extraResources": [
       {
-        "from": "build/tray.png",
+        "from": "resources/tray.png",
         "to": "tray.png"
       }
     ],
@@ -39,11 +39,11 @@
         "dmg",
         "zip"
       ],
-      "icon": "build/icon-1024.png",
+      "icon": "resources/icon-1024.png",
       "artifactName": "Kuroko-${version}-${arch}.${ext}",
       "hardenedRuntime": true,
-      "entitlements": "build/entitlements.mac.plist",
-      "entitlementsInherit": "build/entitlements.mac.plist",
+      "entitlements": "resources/entitlements.mac.plist",
+      "entitlementsInherit": "resources/entitlements.mac.plist",
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Kuroko transcribes your meetings from the microphone.",
         "NSAudioCaptureUsageDescription": "Kuroko can transcribe the other side of the call from system audio.",
@@ -70,11 +70,11 @@
     "autoprefixer": "^10.6.1",
     "electron": "^44.8.0",
     "electron-builder": "^26.15.3",
+    "electron-vite": "^6.0.0",
     "postcss": "^8.5.30",
     "tailwindcss": "^3.4.17",
     "typescript": "catalog:",
     "vite": "^8.3.4",
-    "vite-plugin-electron": "^1.1.2",
     "vitest": "catalog:"
   }
 }

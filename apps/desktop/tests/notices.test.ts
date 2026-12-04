@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { SourceNotices } from "../src/lib/notices"
+import { SourceNotices } from "../src/renderer/lib/notices"
 
 function board() {
   const shown: Array<string | null> = []

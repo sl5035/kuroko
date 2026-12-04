@@ -1,6 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-  content: ["./index.html", "./src/**/*.{ts,tsx}"],
+  content: ["./src/renderer/index.html", "./src/renderer/**/*.{ts,tsx}"],
   theme: {
     extend: {
       fontFamily: { sans: ["Inter Variable", "system-ui", "sans-serif"] },

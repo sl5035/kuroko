@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { centeredToolbar, clampToolbar, panelPosition } from "../electron/windows/layout"
+import { centeredToolbar, clampToolbar, panelPosition } from "../src/main/windows/layout"
 
 // A 14-inch MacBook's work area: the menu bar takes the top 33 points.
 const AREA = { x: 0, y: 33, width: 1512, height: 949 }

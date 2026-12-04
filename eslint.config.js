@@ -5,7 +5,7 @@ import tseslint from "typescript-eslint"
 export default tseslint.config(
   {
     // The imported app joins the lint once its upstream leftovers are removed.
-    ignores: ["**/node_modules/**", "**/dist/**", "**/release/**", "apps/desktop/**"]
+    ignores: ["**/node_modules/**", "**/out/**", "**/release/**", "apps/desktop/**"]
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { keychainBox, sealLegacyOwnKey, type KeychainStorage } from "../electron/services/secretBox"
+import { keychainBox, sealLegacyOwnKey, type KeychainStorage } from "../src/main/services/secretBox"
 
 function storage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
   return { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(`sealed:${value}`), decryptString: value => value.toString().replace(/^sealed:/, ""), ...overrides }

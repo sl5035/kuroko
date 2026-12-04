@@ -2,8 +2,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { saveTranscriptFile, transcriptFileName, transcriptText, writeTranscriptFile } from "../electron/services/transcriptFiles"
-import type { Meeting } from "../shared/types"
+import { saveTranscriptFile, transcriptFileName, transcriptText, writeTranscriptFile } from "../src/main/services/transcriptFiles"
+import type { Meeting } from "../src/shared/types"
 
 const dirs: string[] = []
 afterEach(() => {

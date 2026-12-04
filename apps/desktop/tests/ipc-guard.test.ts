@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "../electron/ipc/guard"
+import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "../src/main/bridge/guard"
 
 describe("IPC boundaries", () => {
   it("refuses subframes, missing frames and unowned renderers", () => {

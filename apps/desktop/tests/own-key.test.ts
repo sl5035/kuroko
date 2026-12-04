@@ -4,9 +4,9 @@ import os from "node:os"
 import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import { Llm } from "../electron/services/llm"
-import { OwnKeyService, describeOwnKeyError, normalizeBaseUrl, reasoningFor, type SecretBox } from "../electron/services/ownKey"
-import { SettingsStore } from "../electron/services/settings"
+import { Llm } from "../src/main/services/llm"
+import { OwnKeyService, describeOwnKeyError, normalizeBaseUrl, reasoningFor, type SecretBox } from "../src/main/services/ownKey"
+import { SettingsStore } from "../src/main/services/settings"
 
 const dirs: string[] = []
 function store(): SettingsStore {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { DISCARD_PROMPT_MS, DiscardPrompt } from "../src/lib/discard"
+import { DISCARD_PROMPT_MS, DiscardPrompt } from "../src/renderer/lib/discard"
 
 afterEach(() => vi.useRealTimers())
 

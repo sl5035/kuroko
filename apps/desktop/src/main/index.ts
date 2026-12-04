@@ -1,7 +1,7 @@
 import { app, BrowserWindow, desktopCapturer, dialog, safeStorage, session as electronSession, shell } from "electron"
 import fs from "node:fs"
 import path from "node:path"
-import { openOwnKeyForm, registerIpc } from "./ipc"
+import { openOwnKeyForm, registerIpc } from "./bridge"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { Logger, type LogLevel } from "./services/logger"
 import { captureScreen } from "./services/capture"
@@ -83,7 +83,7 @@ function bootstrap(paths: DataPaths): void {
       lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
     }
   })
-  const windows = new WindowManager(path.join(__dirname, "preload.js"), new PlacementStore(paths.windowPosition))
+  const windows = new WindowManager(path.join(__dirname, "../preload/index.js"), new PlacementStore(paths.windowPosition))
   const chat = new ChatService({
     settings,
     llm,

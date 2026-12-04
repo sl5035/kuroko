@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ChatService, describeTiming, SKIP_TOKEN, type AnswerTiming } from "../electron/services/chat"
-import { RecordingSession } from "../electron/services/session"
-import { DEFAULT_PROMPT, type TranscriptEvent, type Utterance } from "../shared/types"
+import { ChatService, describeTiming, SKIP_TOKEN, type AnswerTiming } from "../src/main/services/chat"
+import { RecordingSession } from "../src/main/services/session"
+import { DEFAULT_PROMPT, type TranscriptEvent, type Utterance } from "../src/shared/types"
 
 afterEach(() => vi.useRealTimers())
 

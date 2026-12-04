@@ -324,9 +324,9 @@ export class WindowManager extends EventEmitter {
     win.webContents.on("will-navigate", (e) => e.preventDefault())
     attachContextMenu(win.webContents)
 
-    const devUrl = process.env.VITE_DEV_SERVER_URL
+    const devUrl = process.env.ELECTRON_RENDERER_URL
     if (devUrl) void win.loadURL(`${devUrl}#/${kind}`)
-    else void win.loadFile(path.join(__dirname, "../dist/index.html"), { hash: `/${kind}` })
+    else void win.loadFile(path.join(__dirname, "../renderer/index.html"), { hash: `/${kind}` })
 
     if (spec.decorated) {
       // A decorated window has a real close button: closing must hide, not destroy.

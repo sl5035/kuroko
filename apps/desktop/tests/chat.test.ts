@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
-import { buildMessages, composeSystemPrompt, gateDecision, SKIP_TOKEN } from "../electron/services/chat"
-import { formatTranscript } from "../electron/services/session"
-import { ANSWER_FORMAT, DEFAULT_PROMPT, type ChatMessage } from "../shared/types"
+import { buildMessages, composeSystemPrompt, gateDecision, SKIP_TOKEN } from "../src/main/services/chat"
+import { formatTranscript } from "../src/main/services/session"
+import { ANSWER_FORMAT, DEFAULT_PROMPT, type ChatMessage } from "../src/shared/types"
 
 const msg = (role: ChatMessage["role"], text: string, kind: ChatMessage["kind"] = "text"): ChatMessage => ({
   id: text,
@@ -101,8 +101,8 @@ describe("formatTranscript", () => {
 
 describe("ChatService priorities", () => {
   it("a screen analysis is not blocked by an auto-answer check still deciding", async () => {
-    const { ChatService, SKIP_TOKEN } = await import("../electron/services/chat")
-    const { DEFAULT_PROMPT } = await import("../shared/types")
+    const { ChatService, SKIP_TOKEN } = await import("../src/main/services/chat")
+    const { DEFAULT_PROMPT } = await import("../src/shared/types")
     let finishCheck: (() => void) | null = null
     const llm = {
       // The auto-answer check streams nothing for a while, then declines.
@@ -132,7 +132,7 @@ describe("ChatService priorities", () => {
   })
 
   it("never auto-answers the user's own microphone", async () => {
-    const { ChatService } = await import("../electron/services/chat")
+    const { ChatService } = await import("../src/main/services/chat")
     let calls = 0
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "always", answerLength: "auto" }) } as never,
@@ -144,7 +144,7 @@ describe("ChatService priorities", () => {
     expect(calls).toBe(0)
   })
   it("Answer replies to the words the user picked, not the last utterance that closed", async () => {
-    const { ChatService } = await import("../electron/services/chat")
+    const { ChatService } = await import("../src/main/services/chat")
     const asked: string[] = []
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "off", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
@@ -170,7 +170,7 @@ describe("ChatService priorities", () => {
   })
 
   it("Answer quotes the end of a long row instead of refusing it", async () => {
-    const { ChatService } = await import("../electron/services/chat")
+    const { ChatService } = await import("../src/main/services/chat")
     const asked: string[] = []
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "off", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
@@ -196,7 +196,7 @@ describe("ChatService priorities", () => {
   })
 
   it("asks nothing while auto-answer is not available (no own key)", async () => {
-    const { ChatService } = await import("../electron/services/chat")
+    const { ChatService } = await import("../src/main/services/chat")
     let calls = 0
     let allowed = false
     const chat = new ChatService({
@@ -217,8 +217,8 @@ describe("ChatService priorities", () => {
 
 describe("ChatService logs", () => {
   it("logs a declined auto-answer by length, never the words heard", async () => {
-    const { ChatService, SKIP_TOKEN } = await import("../electron/services/chat")
-    const { DEFAULT_PROMPT } = await import("../shared/types")
+    const { ChatService, SKIP_TOKEN } = await import("../src/main/services/chat")
+    const { DEFAULT_PROMPT } = await import("../src/shared/types")
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "questions", answerLength: "auto" }), activePrompt: () => DEFAULT_PROMPT } as never,
       llm: {

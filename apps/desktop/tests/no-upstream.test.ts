@@ -2,12 +2,12 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { Llm } from "../electron/services/llm"
+import { Llm } from "../src/main/services/llm"
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 const APP_ROOT = path.resolve(path.dirname(THIS_FILE), "..")
 /** Installed packages and build output are not the app's source. */
-const NOT_SOURCE = new Set(["node_modules", "dist", "dist-electron", "release"])
+const NOT_SOURCE = new Set(["node_modules", "out", "release"])
 
 /**
  * How upstream's app was named and how it reached upstream's servers. None of it may come back. One letter of each

@@ -16,7 +16,7 @@ interface TrayActions {
 export function createTray(windows: WindowManager, actions: TrayActions): Tray {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "tray.png")
-    : path.join(app.getAppPath(), "build", "tray.png")
+    : path.join(app.getAppPath(), "resources", "tray.png")
   let icon = nativeImage.createFromPath(iconPath)
   if (icon.isEmpty()) icon = nativeImage.createEmpty()
   icon = icon.resize({ width: 18, height: 18 })

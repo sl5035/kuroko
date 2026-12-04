@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { MicWatchdog } from "../src/lib/silence"
+import { MicWatchdog } from "../src/renderer/lib/silence"
 
 const BUFFER_MS = 256
 const silence = () => new Float32Array(4096)

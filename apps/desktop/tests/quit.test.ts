@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events"
 import { describe, expect, it, vi } from "vitest"
-import { saveSessionOnQuit } from "../electron/quit"
+import { saveSessionOnQuit } from "../src/main/quit"
 
 /**
  * Electron's quit, reduced to what the hook depends on: quit() is ignored while a quit is under way, and

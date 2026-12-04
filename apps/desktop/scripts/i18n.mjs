@@ -1,7 +1,7 @@
 // Interface text: collect every t("...") text and build the catalogs module.
 //
-//   node scripts/i18n.mjs extract   -> shared/i18n/locales/en.json (the English source list)
-//   node scripts/i18n.mjs build     -> shared/i18n/catalogs.ts from locales/<code>.json
+//   node scripts/i18n.mjs extract   -> src/shared/i18n/locales/en.json (the English source list)
+//   node scripts/i18n.mjs build     -> src/shared/i18n/catalogs.ts from locales/<code>.json
 //
 // The interface is English only, so en.json is the only file in locales/ and the catalogs are empty.
 // Another language would be a locales/<code>.json mapping each English text to its translation.
@@ -10,8 +10,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const dir = path.join(root, "shared", "i18n", "locales")
-const SOURCES = ["src", "electron", "shared"]
+const shared = path.join(root, "src", "shared")
+const dir = path.join(shared, "i18n", "locales")
 
 function files(d) {
   return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
@@ -21,17 +21,17 @@ function files(d) {
   })
 }
 
-/** t("..."), t('...') and t(`...`) without interpolation; labels in shared/types.ts that are shown via t(label). */
+/** t("..."), t('...') and t(`...`) without interpolation; labels in src/shared/types.ts that are shown via t(label). */
 export function extract() {
   const out = new Set()
-  for (const file of SOURCES.flatMap((s) => files(path.join(root, s)))) {
+  for (const file of files(path.join(root, "src"))) {
     const src = fs.readFileSync(file, "utf8")
     for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) out.add(JSON.parse(`"${m[1]}"`))
     for (const m of src.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)) out.add(m[1].replace(/\\'/g, "'"))
     for (const m of src.matchAll(/\bt\(\s*`([^`$]*)`/g)) out.add(m[1])
   }
-  // Labels rendered with t(x.label) / t(LABELS[k]) live as data in shared/types.ts.
-  const types = fs.readFileSync(path.join(root, "shared", "types.ts"), "utf8")
+  // Labels rendered with t(x.label) / t(LABELS[k]) live as data in src/shared/types.ts.
+  const types = fs.readFileSync(path.join(shared, "types.ts"), "utf8")
   for (const m of types.matchAll(/\blabel:\s*"((?:[^"\\]|\\.)*)"/g)) out.add(JSON.parse(`"${m[1]}"`))
   for (const block of types.matchAll(/export const \w+_LABELS[^=]*=\s*\{([\s\S]*?)\n\}/g)) {
     for (const m of block[1].matchAll(/:\s*"((?:[^"\\]|\\.)*)"/g)) out.add(JSON.parse(`"${m[1]}"`))
@@ -52,11 +52,11 @@ export function build() {
     `export const CATALOGS: Partial<Record<string, Record<string, string>>> = ${codes.length > 0 ? `{ ${codes.join(", ")} }` : "{}"}`,
     ""
   ]
-  fs.writeFileSync(path.join(root, "shared", "i18n", "catalogs.ts"), lines.join("\n"))
+  fs.writeFileSync(path.join(shared, "i18n", "catalogs.ts"), lines.join("\n"))
   return codes
 }
 
 const cmd = process.argv[2]
-if (cmd === "extract") console.log(`${extract().length} strings -> shared/i18n/locales/en.json`)
+if (cmd === "extract") console.log(`${extract().length} strings -> src/shared/i18n/locales/en.json`)
 else if (cmd === "build") console.log(`catalogs: ${build().join(", ") || "(none)"}`)
 else if (cmd) console.error("usage: node scripts/i18n.mjs extract|build")

@@ -14,8 +14,8 @@ vi.mock("electron", () => ({
   }
 }))
 
-import { ShortcutManager } from "../electron/shortcuts"
-import { DEFAULT_SHORTCUTS, type Shortcuts } from "../shared/types"
+import { ShortcutManager } from "../src/main/shortcuts"
+import { DEFAULT_SHORTCUTS, type Shortcuts } from "../src/shared/types"
 
 function register(shortcuts: Shortcuts): string[] {
   const settings = { get: () => ({ shortcuts }), setShortcutConflicts: () => {} }

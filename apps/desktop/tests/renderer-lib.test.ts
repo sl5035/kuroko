@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { formatDuration, formatWhen, truncate } from "../src/lib/format"
-import { createLevelStore } from "../src/lib/levels"
-import { markdownBlocks, renderMarkdown } from "../src/lib/markdown"
-import { isNearBottom } from "../src/lib/scroll"
+import { formatDuration, formatWhen, truncate } from "../src/renderer/lib/format"
+import { createLevelStore } from "../src/renderer/lib/levels"
+import { markdownBlocks, renderMarkdown } from "../src/renderer/lib/markdown"
+import { isNearBottom } from "../src/renderer/lib/scroll"
 
 describe("formatDuration", () => {
   it("formats seconds, minutes and hours", () => {

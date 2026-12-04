@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest"
-import type { RendererApi } from "../shared/ipc"
+import type { RendererApi } from "../src/shared/ipc"
 
 // The preload exposes `window.api`; these stand-ins capture it and record what reaches the main process.
 const bridge = vi.hoisted(() => ({ api: null as unknown, sent: [] as unknown[][] }))
@@ -10,7 +10,7 @@ vi.mock("electron", () => ({
 
 let api: RendererApi
 beforeAll(async () => {
-  await import("../electron/preload")
+  await import("../src/preload")
   api = bridge.api as RendererApi
 })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { ECHO_WINDOW_MS, EchoFilter, wordsOf } from "../electron/services/echo"
-import type { Channel, TranscriptEvent } from "../shared/types"
+import { ECHO_WINDOW_MS, EchoFilter, wordsOf } from "../src/main/services/echo"
+import type { Channel, TranscriptEvent } from "../src/shared/types"
 
 const event = (channel: Channel, text: string, isFinal: boolean): TranscriptEvent => ({
   text,

@@ -2,7 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { dataPaths, openDataFolder } from "../electron/paths"
+import { dataPaths, openDataFolder } from "../src/main/paths"
 
 const APP_DATA = "/Users/someone/Library/Application Support"
 

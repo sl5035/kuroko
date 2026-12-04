@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { RecordingSession, titleFromTranscript } from "../electron/services/session"
-import type { Meeting, SessionState, TranscriptEvent, Utterance } from "../shared/types"
+import { RecordingSession, titleFromTranscript } from "../src/main/services/session"
+import type { Meeting, SessionState, TranscriptEvent, Utterance } from "../src/shared/types"
 
 afterEach(() => {
   vi.useRealTimers()

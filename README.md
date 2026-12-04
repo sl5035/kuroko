@@ -31,7 +31,7 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs the lint, the format check, the typecheck and every test.
+`pnpm check` runs the lint, the format check, the typecheck and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`.
 
 ## Licence
 

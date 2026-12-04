@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { contextMenuTemplate, isCopyChord } from "../electron/copy-menu"
-import { markdownToPlain } from "../src/lib/plain-text"
+import { contextMenuTemplate, isCopyChord } from "../src/main/copy-menu"
+import { markdownToPlain } from "../src/renderer/lib/plain-text"
 
 describe("copying an answer", () => {
   it("drops markdown markers and keeps the content", () => {

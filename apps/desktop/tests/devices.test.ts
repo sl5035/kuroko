@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/lib/devices"
+import { microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/renderer/lib/devices"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
 const builtIn: AudioDevice = { kind: "audioinput", deviceId: "mac", groupId: "g-mac", label: "MacBook Pro Microphone (Built-in)" }

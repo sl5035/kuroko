@@ -2,8 +2,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { SettingsStore } from "../electron/services/settings"
-import { DEFAULT_PROMPT, DEFAULT_SHORTCUTS } from "../shared/types"
+import { SettingsStore } from "../src/main/services/settings"
+import { DEFAULT_PROMPT, DEFAULT_SHORTCUTS } from "../src/shared/types"
 
 const dirs: string[] = []
 function tmpFile(): string {
@@ -100,7 +100,7 @@ describe("SettingsStore", () => {
 
 describe("prompt migration", () => {
   it("upgrades a saved copy of any earlier default, keeps custom prompts", async () => {
-    const { LEGACY_DEFAULT_SYSTEM_PROMPTS, DEFAULT_SYSTEM_PROMPT } = await import("../shared/types")
+    const { LEGACY_DEFAULT_SYSTEM_PROMPTS, DEFAULT_SYSTEM_PROMPT } = await import("../src/shared/types")
     expect(LEGACY_DEFAULT_SYSTEM_PROMPTS).toHaveLength(3)
     for (const old of LEGACY_DEFAULT_SYSTEM_PROMPTS) {
       const file = tmpFile()
@@ -173,7 +173,7 @@ describe("shortcuts", () => {
 
 describe("logger", () => {
   it("writes lines and redacts secrets", async () => {
-    const { Logger, redact } = await import("../electron/services/logger")
+    const { Logger, redact } = await import("../src/main/services/logger")
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
     dirs.push(dir)
     const file = path.join(dir, "app.log")
@@ -192,7 +192,7 @@ describe("logger", () => {
   })
 
   it("keeps the folder it creates and the log file readable only by the user, also after the log rotates", async () => {
-    const { Logger } = await import("../electron/services/logger")
+    const { Logger } = await import("../src/main/services/logger")
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
     dirs.push(dir)
     const file = path.join(dir, "logs", "shell.log")
@@ -227,7 +227,7 @@ describe("auto-answer", () => {
   })
 
   it("is available only with the user's own key", async () => {
-    const { autoAnswerAllowed } = await import("../shared/types")
+    const { autoAnswerAllowed } = await import("../src/shared/types")
     expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", key: "" } })).toBe(true)
     expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", hasKey: false } })).toBe(true)
     expect(autoAnswerAllowed({ ownKey: null })).toBe(false)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { WindowManager } from "../electron/windows/WindowManager"
+import { WindowManager } from "../src/main/windows/WindowManager"
 
 // Stand-ins for Electron's windows and screen; each window records what was done to it.
 const fake = vi.hoisted(() => {
@@ -120,7 +120,7 @@ const fake = vi.hoisted(() => {
 })
 
 vi.mock("electron", () => ({ app: { on: () => {} }, BrowserWindow: fake.FakeWindow, screen: fake.screen }))
-vi.mock("../electron/copy", () => ({ attachContextMenu: () => {} }))
+vi.mock("../src/main/copy", () => ({ attachContextMenu: () => {} }))
 
 const LAPTOP = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 33, width: 1512, height: 949 } }
 const MONITOR = { id: 2, bounds: { x: 1512, y: 0, width: 1920, height: 1080 }, workArea: { x: 1512, y: 25, width: 1920, height: 1055 } }
