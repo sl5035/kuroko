@@ -1,0 +1,424 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import type { WindowManager as WindowManagerType } from "../electron/windows/WindowManager"
+
+// Stand-ins for Electron's windows and screen; each window records what was done to it.
+const fake = vi.hoisted(() => {
+  type Handler = (...args: unknown[]) => void
+  const state = {
+    windows: [] as FakeWindow[],
+    displays: [] as Array<{ id: number; bounds: Rect; workArea: Rect }>,
+    cursor: { x: 0, y: 0 },
+    screenHandlers: [] as Array<[string, Handler]>
+  }
+  interface Rect {
+    x: number
+    y: number
+    width: number
+    height: number
+  }
+  class FakeWindow {
+    readonly options: Record<string, unknown>
+    bounds: Rect
+    visible = false
+    destroyed = false
+    calls: string[] = []
+    levels: Array<string | undefined> = []
+    resizable = true
+    handlers: Array<[string, Handler, boolean]> = []
+    webContents = { sent: [] as string[], send(channel: string) { this.sent.push(channel) }, setWindowOpenHandler() {}, on() {} }
+    constructor(options: Record<string, unknown>) {
+      this.options = options
+      this.bounds = { x: Number(options.x ?? 0), y: Number(options.y ?? 0), width: Number(options.width), height: Number(options.height) }
+      state.windows.push(this)
+    }
+    getBounds(): Rect {
+      return { ...this.bounds }
+    }
+    setBounds(b: Partial<Rect>): void {
+      this.bounds = { ...this.bounds, ...b }
+    }
+    setPosition(x: number, y: number): void {
+      this.bounds = { ...this.bounds, x, y }
+      this.calls.push(`setPosition ${x},${y}`)
+    }
+    show(): void {
+      this.visible = true
+      this.calls.push("show")
+    }
+    showInactive(): void {
+      this.visible = true
+      this.calls.push("showInactive")
+    }
+    focus(): void {
+      this.calls.push("focus")
+    }
+    hide(): void {
+      this.visible = false
+      this.calls.push("hide")
+    }
+    isVisible(): boolean {
+      return this.visible
+    }
+    isDestroyed(): boolean {
+      return this.destroyed
+    }
+    setAlwaysOnTop(_flag: boolean, level?: string): void {
+      this.levels.push(level)
+    }
+    on(event: string, fn: Handler): this {
+      this.handlers.push([event, fn, false])
+      return this
+    }
+    once(event: string, fn: Handler): this {
+      this.handlers.push([event, fn, true])
+      return this
+    }
+    emit(event: string): void {
+      for (const entry of [...this.handlers]) {
+        if (entry[0] !== event) continue
+        if (entry[2]) this.handlers.splice(this.handlers.indexOf(entry), 1)
+        entry[1]()
+      }
+    }
+    destroy(): void {
+      this.destroyed = true
+    }
+    setMinimumSize(): void {}
+    setResizable(on: boolean): void {
+      this.resizable = on
+    }
+    setMaximumSize(): void {}
+    setMenuBarVisibility(): void {}
+    setContentProtection(): void {}
+    setSkipTaskbar(): void {}
+    setVisibleOnAllWorkspaces(): void {}
+    setHiddenInMissionControl(): void {}
+    loadURL(): Promise<void> {
+      return Promise.resolve()
+    }
+    loadFile(): Promise<void> {
+      return Promise.resolve()
+    }
+  }
+  const overlap = (a: Rect, b: Rect) =>
+    Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+  const distance = (p: { x: number; y: number }, r: Rect) => Math.hypot(p.x - (r.x + r.width / 2), p.y - (r.y + r.height / 2))
+  const nearest = (p: { x: number; y: number }) => [...state.displays].sort((a, b) => distance(p, a.bounds) - distance(p, b.bounds))[0]
+  const screen = {
+    getPrimaryDisplay: () => state.displays[0],
+    getAllDisplays: () => state.displays,
+    getCursorScreenPoint: () => state.cursor,
+    getDisplayNearestPoint: (p: { x: number; y: number }) => nearest(p),
+    getDisplayMatching: (r: Rect) => {
+      const best = [...state.displays].sort((a, b) => overlap(r, b.bounds) - overlap(r, a.bounds))[0]
+      return overlap(r, best.bounds) > 0 ? best : nearest({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+    },
+    on: (event: string, fn: Handler) => {
+      state.screenHandlers.push([event, fn])
+    }
+  }
+  return { state, FakeWindow, screen }
+})
+
+vi.mock("electron", () => ({ app: { on: () => {} }, BrowserWindow: fake.FakeWindow, screen: fake.screen }))
+vi.mock("../electron/copy", () => ({ attachContextMenu: () => {} }))
+
+const LAPTOP = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 33, width: 1512, height: 949 } }
+const MONITOR = { id: 2, bounds: { x: 1512, y: 0, width: 1920, height: 1080 }, workArea: { x: 1512, y: 25, width: 1920, height: 1055 } }
+
+const realPlatform = process.platform
+let WindowManager: typeof WindowManagerType
+
+beforeAll(async () => {
+  // The window types are macOS's; the specs read the platform when they load.
+  Object.defineProperty(process, "platform", { value: "darwin" })
+  ;({ WindowManager } = await import("../electron/windows/WindowManager"))
+})
+afterAll(() => {
+  Object.defineProperty(process, "platform", { value: realPlatform })
+})
+
+beforeEach(() => {
+  fake.state.windows.length = 0
+  fake.state.screenHandlers.length = 0
+  fake.state.displays = [LAPTOP]
+  fake.state.cursor = { x: 700, y: 400 }
+})
+
+/** `saved` is the toolbar's top centre, as the app saves it: x 2580 puts a 360-wide toolbar's left edge at 2400. */
+function setup(saved: { x: number; y: number } | null = null) {
+  const placement = { load: vi.fn(() => saved), save: vi.fn() }
+  const windows = new WindowManager("/preload.js", placement)
+  const main = windows.createMain()
+  const toolbar = fake.state.windows[0]
+  toolbar.emit("ready-to-show")
+  return { windows, toolbar, placement, main }
+}
+
+function openPanel(windows: WindowManagerType, opts: { background?: boolean; focusInput?: boolean } = {}) {
+  windows.showPanel("answers", opts)
+  const panel = fake.state.windows[1]
+  panel.emit("ready-to-show")
+  return panel
+}
+
+const panelX = (toolbar: InstanceType<typeof fake.FakeWindow>, panel: InstanceType<typeof fake.FakeWindow>) =>
+  toolbar.bounds.x + Math.round((toolbar.bounds.width - panel.bounds.width) / 2)
+
+// Both windows draw their surface inside a 4 px transparent margin; the surfaces sit 6 px apart.
+const MARGIN = 4
+const GAP = 6
+const panelY = (toolbar: InstanceType<typeof fake.FakeWindow>) => toolbar.bounds.y + toolbar.bounds.height - MARGIN + GAP - MARGIN
+
+describe("overlay windows", () => {
+  it("are non-activating panels on macOS", () => {
+    const { windows } = setup()
+    openPanel(windows)
+    expect(fake.state.windows.map((w) => w.options.type)).toEqual(["panel", "panel"])
+  })
+
+  it("float above other apps without covering system dialogs", () => {
+    const { windows } = setup()
+    openPanel(windows)
+    for (const w of fake.state.windows) {
+      expect(w.levels.length).toBeGreaterThan(0)
+      expect(w.levels.every((level) => level === "modal-panel")).toBe(true)
+    }
+  })
+
+  it("show the toolbar without taking focus", () => {
+    const { toolbar } = setup()
+    expect(toolbar.calls).toContain("showInactive")
+    expect(toolbar.calls).not.toContain("focus")
+  })
+})
+
+describe("panel shape", () => {
+  it("is 600 wide", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    expect(panel.bounds.width - 2 * MARGIN).toBe(600)
+  })
+
+  it("hangs 6 px under the toolbar, centred", () => {
+    const { windows, toolbar } = setup()
+    const panel = openPanel(windows)
+    expect(panel.bounds.y + MARGIN - (toolbar.bounds.y + toolbar.bounds.height - MARGIN)).toBe(GAP)
+    expect(panel.bounds.x).toBe(panelX(toolbar, panel))
+  })
+})
+
+describe("panel heights", () => {
+  // What the panel reports: the composer's height plus the window's margins.
+  const READY = 108
+
+  it("is just the composer until there is something to show", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    windows.setPanelLayout(false, READY)
+    expect(panel.bounds.height).toBe(READY)
+    expect(panel.resizable).toBe(false)
+  })
+
+  it("grows to 460 for answers and keeps a height the user drags it to", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    windows.setPanelLayout(true, READY)
+    expect(panel.bounds.height).toBe(460)
+    expect(panel.resizable).toBe(true)
+    panel.bounds = { ...panel.bounds, height: 520 }
+    panel.emit("resized")
+    windows.setPanelLayout(false, READY)
+    expect(panel.bounds.height).toBe(READY)
+    windows.setPanelLayout(true, READY)
+    expect(panel.bounds.height).toBe(520)
+  })
+
+  it("is created at the height it last had", () => {
+    const { windows } = setup()
+    windows.setPanelLayout(false, READY)
+    const panel = openPanel(windows)
+    expect(panel.bounds.height).toBe(READY)
+  })
+
+  it("lifts the toolbar so a grown panel stays on screen", () => {
+    const { windows, toolbar } = setup({ x: 756, y: 700 })
+    const panel = openPanel(windows)
+    windows.setPanelLayout(true, READY)
+    expect(panel.bounds.y + panel.bounds.height).toBeLessThanOrEqual(33 + 949)
+    expect(panel.bounds.y).toBe(panelY(toolbar))
+  })
+
+  it("stays 600 wide in both, with no way to widen it", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    for (const expanded of [false, true]) {
+      windows.setPanelLayout(expanded, READY)
+      expect(panel.bounds.width - 2 * MARGIN).toBe(600)
+    }
+    expect(panel.options.minWidth).toBe(panel.options.maxWidth)
+  })
+})
+
+describe("focus", () => {
+  it("is never taken when an auto-answer reveals the panel", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    panel.hide()
+    panel.calls.length = 0
+    windows.showPanel("answers", { background: true })
+    expect(panel.calls).toContain("showInactive")
+    expect(panel.calls).not.toContain("focus")
+    expect(panel.calls).not.toContain("show")
+  })
+
+  it("is not taken when a toolbar button opens the panel", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    expect(panel.calls).not.toContain("focus")
+  })
+
+  it("moves to the answer box only when the user asks to type", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows, { focusInput: true })
+    expect(panel.calls).toContain("focus")
+    expect(panel.webContents.sent).toContain("panel:focus-input")
+  })
+})
+
+describe("dragging", () => {
+  it("moves the toolbar and the panel together in the same step", () => {
+    const { windows, toolbar } = setup()
+    const panel = openPanel(windows)
+    const start = toolbar.getBounds()
+    toolbar.calls.length = 0
+    panel.calls.length = 0
+    windows.drag({ phase: "start" })
+    windows.drag({ phase: "move", dx: 100, dy: 50 })
+    expect(toolbar.bounds).toMatchObject({ x: start.x + 100, y: start.y + 50 })
+    expect(panel.bounds.x).toBe(panelX(toolbar, panel))
+    expect(panel.bounds.y).toBe(panelY(toolbar))
+    expect(panel.calls.filter((c) => c.startsWith("setPosition"))).toHaveLength(1)
+  })
+
+  it("keeps the pair together against the screen edges", () => {
+    const { windows, toolbar } = setup()
+    const panel = openPanel(windows)
+    windows.drag({ phase: "start" })
+    windows.drag({ phase: "move", dx: 5000, dy: 5000 })
+    expect(panel.bounds.x).toBe(panelX(toolbar, panel))
+    expect(panel.bounds.x + panel.bounds.width).toBeLessThanOrEqual(1512)
+    expect(panel.bounds.y + panel.bounds.height).toBeLessThanOrEqual(33 + 949)
+  })
+
+  it("remembers where the drag ended", () => {
+    const { windows, toolbar, placement } = setup()
+    windows.drag({ phase: "start" })
+    windows.drag({ phase: "move", dx: -200, dy: 120 })
+    windows.drag({ phase: "end" })
+    expect(placement.save).toHaveBeenLastCalledWith({ x: toolbar.bounds.x + toolbar.bounds.width / 2, y: toolbar.bounds.y })
+  })
+
+  it("ignores moves that arrive without a start", () => {
+    const { windows, toolbar } = setup()
+    const before = toolbar.getBounds()
+    windows.drag({ phase: "move", dx: 300, dy: 300 })
+    expect(toolbar.bounds).toEqual(before)
+  })
+})
+
+describe("placement", () => {
+  it("starts at the top centre the first time", () => {
+    const { toolbar } = setup()
+    expect(toolbar.bounds).toMatchObject({ x: 576, y: 73 })
+  })
+
+  it("comes back where the user left it", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    const { toolbar } = setup({ x: 2580, y: 500 })
+    expect(toolbar.bounds).toMatchObject({ x: 2400, y: 500 })
+  })
+
+  // The toolbar is created at its spec width, then shrinks to fit its buttons, keeping its centre.
+  it.each([
+    ["mid-screen", 140],
+    ["against the right edge", 5000],
+    ["against the left edge", -5000]
+  ])("comes back to the same spot %s after the toolbar sizes itself to its content", (_where, dx) => {
+    const first = setup()
+    first.windows.fit("main", 284, 42)
+    first.windows.drag({ phase: "start" })
+    first.windows.drag({ phase: "move", dx, dy: 100 })
+    first.windows.drag({ phase: "end" })
+    const left = first.toolbar.getBounds()
+    const saved = first.placement.save.mock.lastCall?.[0] ?? null
+
+    fake.state.windows.length = 0
+    const second = setup(saved)
+    second.windows.fit("main", 284, 42)
+    expect(second.toolbar.bounds).toMatchObject({ x: left.x, y: left.y })
+  })
+
+  it("comes back on the monitor it was on when it sits right at the seam", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    const first = setup()
+    first.windows.fit("main", 284, 42)
+    first.windows.drag({ phase: "start" })
+    first.windows.drag({ phase: "move", dx: 1512 - first.toolbar.bounds.x, dy: 100 })
+    first.windows.drag({ phase: "end" })
+    expect(first.toolbar.bounds.x).toBe(1512)
+    const saved = first.placement.save.mock.lastCall?.[0] ?? null
+
+    fake.state.windows.length = 0
+    const second = setup(saved)
+    second.windows.fit("main", 284, 42)
+    expect(second.toolbar.bounds.x).toBe(1512)
+  })
+
+  it("falls back to the top centre when the screen under its saved centre is gone, even if it overlaps another", () => {
+    // Centre 1654 was on the monitor; the 360-wide starting toolbar would still overlap the laptop's last 38 points.
+    const { windows, toolbar } = setup({ x: 1654, y: 173 })
+    windows.fit("main", 284, 42)
+    expect(toolbar.bounds).toMatchObject({ x: 576 + 38, y: 73 })
+  })
+
+  it("falls back to the top centre when that screen is gone", () => {
+    const { toolbar } = setup({ x: 2580, y: 500 })
+    expect(toolbar.bounds).toMatchObject({ x: 576, y: 73 })
+  })
+
+  it("shows the toolbar where it is instead of snapping it to the main screen", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    const { windows, toolbar } = setup({ x: 2580, y: 500 })
+    windows.hideAll()
+    windows.showMain()
+    expect(toolbar.bounds).toMatchObject({ x: 2400, y: 500 })
+    expect(toolbar.visible).toBe(true)
+  })
+
+  it("centres on the screen the pointer is on when asked", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    fake.state.cursor = { x: 2000, y: 300 }
+    const { windows, toolbar, placement } = setup()
+    windows.centerMain()
+    expect(toolbar.bounds).toMatchObject({ x: 1512 + (1920 - 360) / 2, y: 25 + 40 })
+    expect(placement.save).toHaveBeenCalled()
+  })
+
+  it("moves back on screen when its display goes away", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    const { toolbar } = setup({ x: 2580, y: 500 })
+    expect(toolbar.bounds.x).toBe(2400)
+    fake.state.displays = [LAPTOP]
+    for (const [event, fn] of fake.state.screenHandlers) if (event === "display-removed") fn()
+    expect(toolbar.bounds.x + toolbar.bounds.width).toBeLessThanOrEqual(1512)
+  })
+
+  it("lifts the toolbar when the panel would not fit below it", () => {
+    const { windows, toolbar } = setup({ x: 576, y: 900 })
+    expect(toolbar.bounds.y).toBe(900)
+    const panel = openPanel(windows)
+    expect(panel.bounds.y + panel.bounds.height).toBeLessThanOrEqual(33 + 949)
+    expect(panel.bounds.y).toBe(panelY(toolbar))
+  })
+})

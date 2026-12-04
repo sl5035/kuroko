@@ -1,0 +1,170 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Every window is a transparent, frameless surface; the panel draws its own glass. */
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  overflow: hidden;
+  color: rgb(255 255 255 / 0.92);
+  /* Bundled (offline): Inter with optical sizing, crisp at the small sizes the panel uses. */
+  font-family: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  font-optical-sizing: auto;
+  font-feature-settings: "cv11", "ss03";
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+body[data-window="main"] #root {
+  width: max-content;
+}
+
+/*
+ * The overlay's surface: a flat see-through fill with a lit edge (a cool ring and a top highlight). No blur and no
+ * outer shadow: there is nothing behind a transparent window to blur, and an outer shadow is clipped at its edge.
+ */
+@layer components {
+  .glass {
+    @apply rounded-2xl bg-surface;
+    box-shadow:
+      inset 0 0 0 1px theme("colors.edge"),
+      inset 0 0.5px 0 0 theme("colors.highlight");
+  }
+}
+
+/* Under reduced motion, things that appear only fade: no rise, no press scale (the buttons use motion-safe:). */
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in {
+    animation-name: fade;
+  }
+}
+
+.selectable {
+  user-select: text;
+  cursor: text;
+}
+
+/* Thin scrollbars that stay out of the way. */
+.scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.25) transparent;
+}
+.scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.25);
+  border-radius: 3px;
+}
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Rendered assistant text. */
+.md p {
+  margin: 0 0 0.5em;
+}
+.md p:last-child {
+  margin-bottom: 0;
+}
+.md ul,
+.md ol {
+  margin: 0 0 0.5em 1.1em;
+  list-style: disc;
+}
+.md ol {
+  list-style: decimal;
+}
+.md li {
+  margin: 0.15em 0;
+}
+.md code {
+  @apply rounded bg-white/10 px-1 py-0.5 font-mono text-[12px] text-amber-200;
+}
+.md pre {
+  @apply my-2 overflow-x-auto rounded-md border border-white/10 bg-black/60 p-3 font-mono text-[12px] leading-relaxed text-emerald-200;
+}
+.md pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+.md strong {
+  @apply font-semibold text-white;
+}
+
+/* An answer: its first sentence leads, the points under it read a step softer. */
+.md-answer > p:first-child {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.96);
+}
+.md-answer > p:first-child strong {
+  font-weight: inherit;
+}
+.md-answer ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.md-answer ul > li {
+  position: relative;
+  margin: 0;
+  padding-left: 14px;
+  color: theme("colors.fg.2");
+}
+.md-answer ul > li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 9px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: theme("colors.fg.4");
+}
+
+/* While an answer streams in, a caret follows its last word. */
+.md-streaming > p:last-child::after,
+.md-streaming > ul:last-child > li:last-child::after,
+.md-streaming > ol:last-child > li:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: theme("colors.fg.2");
+}
+@media (prefers-reduced-motion: no-preference) {
+  .md-streaming > p:last-child::after,
+  .md-streaming > ul:last-child > li:last-child::after,
+  .md-streaming > ol:last-child > li:last-child::after {
+    animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+}
+
+/* Scrolled text fades out under the panel's top edge instead of being cut off there. */
+.fade-top {
+  mask-image: linear-gradient(to bottom, transparent, #000 24px);
+}
+
+input[type="password"],
+input[type="text"],
+input[type="search"],
+textarea,
+select {
+  color-scheme: dark;
+}
