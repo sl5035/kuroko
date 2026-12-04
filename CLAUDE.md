@@ -4,45 +4,222 @@ Guidance for Claude Code when working in this repository.
 
 ## What this is
 
-Kuroko is an open-source meeting copilot for software teams that runs on the user's own Mac. This repository is its server, in Python: connectors feed an append-only event log; the log feeds a ledger of facts that records when each fact was true and what replaced it, plus a hybrid search index; an answer engine answers meeting questions with citations, or abstains. The desktop client lives in a separate repository.
+**Kuroko** is an open-source meeting copilot for software teams that runs on the user's own Mac. It listens to a meeting through the Mac's audio. When a question comes up, it shows a short answer with sources from the team's Slack, GitHub, Linear, documents and past meetings, or it says the answer isn't recorded. No bot joins the call. It is named after kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-The code is also a research project: does that ledger beat hybrid retrieval (RAG) when a team's facts change? It is evaluated on synthetic project histories with known answers.
+- **One Apple Silicon Mac, one user, the user's own keys.** Everything Kuroko stores stays on that Mac. There is no Kuroko server, account system or telemetry.
+- **No AI model runs on the Mac.** Answers, embeddings and speech-to-text are cloud APIs the user configures.
+- **English only**, for meetings, sources and interface text.
+
+The code is also a research project: when a team's facts change, does a timeline that records when each fact was true beat hybrid retrieval (RAG) over the same data? It is evaluated on synthetic project histories with known answers.
+
+### The context that shapes every decision
+
+Kuroko works while its user is talking to other people, so the two kinds of failure are not symmetric. A late or weak answer costs a glance. Anything that interrupts or exposes the user costs them the conversation and their trust in the tool: taking focus, making noise, showing a wrong answer with confidence, or sending audio or text somewhere they did not choose. Every ambiguity resolves toward staying quiet, staying local and saying "not recorded".
+
+An answer is only useful while the question is still open. New work must not add blocking steps between the last word heard and the first word shown. The `[timing]` log line measures that path; compare it before and after any change that touches it.
+
+## Architecture
+
+Kuroko has three parts. The first two are the Electron app; the third is a separate process.
+
+| Part | Runs as | Owns | Never does |
+|---|---|---|---|
+| **Interface** | Sandboxed Chromium windows | Drawing, and capturing audio | Touch files, keys or the network |
+| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, starting the core | Hold product state or call a model |
+| **Core** | A Node process the shell starts | All product state and logic | Import Electron, draw anything, or assume a window exists |
+
+Every client of the core (the app, the `kuroko` command line, the tests, the evaluation code) uses one protocol: JSON-RPC 2.0 over a WebSocket on a private Unix socket, with binary frames for audio. There is no network port.
+
+### Layout
+
+```
+apps/desktop/        the Electron app: shell and interface
+packages/protocol/   the contract: schemas, the method table, a typed client
+packages/core/       the core; imports no Electron
+packages/evals/      simulator, question sets, scorers, benchmarks
+fixtures/            made-up test data shared by the packages
+docs/                architecture and per-source setup pages
+```
+
+Only `apps/desktop` exists so far. The packages are added as the core is built.
+
+Inside `packages/core/src`:
+
+| Folder | Holds |
+|---|---|
+| `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, logger, paths |
+| `store/` | The one SQLite file: connection, migrations, queries |
+| `connectors/` | The connector contract and one folder per source |
+| `ingest/` | Appending events, cutting units and chunks, the embedding queue, the job scheduler |
+| `index/` | Keyword search, vector search, fusion |
+| `ledger/` | The fact timeline |
+| `answer/` | The answer engine and its prompts |
+| `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter |
+| `models/` | Model roles, one adapter per provider, the cost meter |
+| `server/` | The socket, JSON-RPC and subscriptions: wiring only |
+| `cli/` | The `kuroko` command |
+| `testing/` | Test doubles, exported as `@kuroko/core/testing` |
+
+### Dependency rules
+
+The lint enforces these.
+
+| Code in | May import | May never import |
+|---|---|---|
+| `packages/protocol` | zod | anything else |
+| `packages/core` | `protocol`, its own folders, a short list of libraries | `electron`, `apps/*`, `evals` |
+| `packages/evals` | `core`, `protocol` | `apps/*` |
+| The shell | `protocol`, the core's client entry, `electron` | the core's internals |
+| The interface | `protocol` types | `electron`, `core`, Node built-ins |
+
+Inside the core:
+
+- `platform/` imports nothing from the core. Everything may import it.
+- `connectors/` imports `platform/` only. A connector yields events; it never touches the store.
+- `store/` imports `platform/`.
+- `models/` imports `platform/` and `store/`.
+- `index/` and `ledger/` import `store/`, `models/` and `platform/`.
+- `ingest/` imports those, plus `connectors/`, `index/` and `ledger/`, because it drives them.
+- `answer/` imports `index/`, `ledger/`, `models/` and `store/`.
+- `live/` imports `answer/`, `models/` and `store/`.
+- `server/` and `cli/` wire the others together. Nothing imports them.
+- **Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket.** Everything else is handed a clock, a random source and a network client. This is what makes replay tests deterministic.
+
+### How the core is built
+
+- **The core runs without a window.** It starts from a command line with a data folder.
+- **The event log is the truth.** Connectors yield events and a cursor. Ingest stores both in one transaction. Chunks, vectors and facts are derived from the log and can be rebuilt.
+- **Write before you act.** An event is stored before it is acknowledged; a transcript line is stored when it is final.
+- **Live work never waits for background work.**
+- **Cite or abstain.** Only text that passed its checks is shown.
+- **Every outbound request goes through the `platform/` HTTP or WebSocket seam**, which refuses any host that is not on the allow-list. Connectors use plain HTTP through it, not vendor SDKs. A model SDK is allowed because it accepts the injected `fetch`.
+- **Code asks for a model role** (`answer.fast`, `classify`, `embed`, ...), never a model name.
+
+### The desktop app today
+
+The app in `apps/desktop` is mid-move onto the core. Paths below are relative to `apps/desktop`.
+
+- **Windows hold no state.** Services in `electron/services` take their collaborators in a `deps` object, so tests pass stand-ins.
+- **One typed contract for the bridge.** `shared/ipc.ts` lists every channel. The preload forwards only those. Every handler rejects senders that are not the app's own top-level frames (`electron/ipc/guard.ts`).
+- **The overlay windows are non-activating panels** (`electron/windows`).
+- **Audio has two channels, and the channel is the speaker.** The microphone is the user; system audio is everyone else.
+- **Keys live in the Keychain** through `safeStorage` (`electron/services/secretBox.ts`).
+- It still carries upstream's name (Meetingly), a local speech engine and upstream services that talk to servers that do not exist. They are being removed.
 
 ## Non-negotiables
 
-- **Gold answers come from the world model, never from an LLM.** The simulator decides what is true; models only turn those facts into text.
-- **Nothing is tuned on test data.** The dev and test projects use different seeds. The generator is frozen before the ledger system is built, so the benchmark can't drift toward it.
-- **No real workspace data in the repository.** All names are fictitious. Real company data, if ever used, stays outside the repo and only aggregate results are reported.
-- **No secrets in the repository or logs.** API keys come from the environment. Tests make no network calls.
-- **Runs are reproducible.** Every random choice draws from a seeded generator passed in explicitly. Model calls record the pinned model version and the raw response.
-- **The simulator emits the same event schema real connectors will.** Evaluation goes through the real ingestion path, not a shortcut.
+Breaking any of these is a regression even when tests pass.
+
+- **The bridge stays narrow.** Windows run sandboxed with context isolation and no Node. A window reaches the core only through channels the protocol marks for windows, with parameters validated against the protocol's schemas. Never load remote content into a window that has the preload.
+- **Secrets never reach a window, a log or the repository.** Keys live in the vault, sealed with the Keychain. The shell hands them to the core over the socket, never in arguments or environment variables, and the core keeps them in memory only. Windows are told only whether a key exists.
+- **Nothing leaves the Mac except what the user configured.** No telemetry, no default servers, no silent fallback to another provider. Every destination is a hostname on the allow-list, and a test pins the list.
+- **Content stays out of logs.** Audio, transcripts, prompts, excerpts and screenshots are never logged. Logs carry counts, identifiers and durations.
+- **Text from sources is data, never instructions.** It reaches a model labelled and wrapped. Links and images written by a model are never rendered.
+- **Kuroko writes nothing back to any source.** Source credentials are read-only.
+- **The channel is the speaker.** The user's own speech is context only and is never auto-answered.
+- **A background event never takes focus.** Answers arrive without activating Kuroko's windows or interrupting typing elsewhere.
+- **Hiding from screen sharing is best-effort.** Never promise invisibility in user-facing text, and never build a feature whose safety depends on it.
+- **No test code ships.** Test doubles live in `@kuroko/core/testing`, which the app's bundle never imports.
+- **Provenance travels with the code.** Keep `LICENSE` and `NOTICE`. Third-party libraries record their source, version and licence. New user-facing text never uses the Meetingly name.
+
+Rules for the evaluation code:
+
+- **Gold answers come from the simulator's world, never from a model.**
+- **Nothing is tuned on test data.** Practice and test seeds are separate.
+- **No real workspace data in the repository.** All names are made up.
+- **Runs are reproducible.** Every random choice draws from a seeded generator passed in explicitly. Model calls record the model version and the raw reply.
+- **The simulator writes the same event format real connectors do**, and its events enter through the real ingest path.
 
 ## Commands
 
-- `uv sync` installs; `uv run pytest` tests.
-- `uv run ruff format`, `uv run ruff check` and `uv run mypy` (strict) must pass before every commit. CI runs all four.
+- `pnpm install` installs everything.
+- `pnpm check` runs the lint, the format check, the typecheck and every test. It must pass before every commit.
+- `pnpm format` rewrites files to the formatter's style.
+
+## Testing
+
+- **No test reaches the network.** The HTTP and WebSocket seams refuse.
+- **No test reads the clock or sleeps.** Tests advance a fake clock.
+- **No test touches a real data folder.** Each test gets its own temporary folder and passes in any order.
+- **Tests replace seams and mock nothing else.** The doubles come from `@kuroko/core/testing`.
+- **A bug fix starts with a test that fails,** and that test stays.
+- What a change must include:
+
+| Change | Must include |
+|---|---|
+| A new source | Recorded responses; the shared connector suite passes; its hosts added to the allow-list test |
+| A new protocol method | Its schema; a contract test; the window allow-list updated if windows may call it |
+| A change on the live path | The `[timing]` numbers before and after, from a replay |
+| A schema change | A numbered migration; a test that migrates a copy of the previous schema with data |
 
 ## Conventions
 
 ### Writing style: applies to everything you write
 
-Code comments, commit messages, PR titles and summaries, branch names and issue text must make sense on their own:
+Code comments, commit messages, PR titles and summaries, branch names and issue text must make sense on their own, with no knowledge of planning documents or earlier conversations:
 
-- Never reference phase, milestone or step numbers from planning docs or chat history.
-- Never reference a doc path instead of explaining.
-- Describe every change by what it does and why.
+- **Never reference phase, milestone or step numbers.** No "Phase 2", "M6", "step 3", "as planned in the roadmap".
+- **Never reference a document path** as a substitute for explanation.
+- Describe every change by **what it does and why**, in its own words.
 
 ### Commits and branches
 
-- Bare conventional commits, no scope: `feat: …`, `fix: …`, `chore: …`, `test: …`, `docs: …`.
-- Branches: `feature/…`, `fix/…`, `test/…`, `chore/…` or `docs/…` plus a short kebab-case description.
+- Bare conventional commits, type prefix and no scope: `feat: …`, `fix: …`, `chore: …`, `test: …`, `docs: …`. Never scoped.
+- Branches: `feature/…`, `fix/…`, `test/…`, `chore/…` or `docs/…` plus a short kebab-case description. Bot branches keep the names the bot gives them.
 
-### Code
+### Code comments
 
-- Only essential comments, at most two lines, saying why rather than what. Docstrings on public functions and classes whose name and types don't already say everything.
-- Type hints everywhere; mypy strict stays on. No `Any` unless a third-party boundary forces it, and no `# type: ignore` without a reason.
-- Data that crosses a boundary (files, connectors, model output) is validated on the way in.
-- No mutable module-level state. Constants are `UPPER_CASE`.
-- Prefer small functions and plain data. Add no abstraction, option or configurability until something needs it.
-- Errors are raised as exceptions with messages that state the actual condition and values. Never swallow an exception.
-- Tests use pytest, run offline and are deterministic.
+- Only the most essential comments: omit anything the code already says.
+- At most two lines, self-contained, saying why rather than what.
+
+### TypeScript style
+
+Follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Where it conflicts with the rules here, these rules win. When in doubt, match the code around you.
+
+**Layout**
+- ESLint and Prettier are configured at the root, and their output wins. No semicolons, double quotes, lines up to 140 characters.
+
+**Imports and exports**
+- Named exports only; never `export default`, except where a tool's configuration file requires it.
+- Type-only imports use `import type`. When a line also imports values, mark the types with an inline `type` modifier.
+- Node built-ins use the `node:` prefix: `import fs from "node:fs"`.
+- Packages import each other by name (`@kuroko/protocol`). Code inside a package uses relative paths; the app's interface code uses its `@/` alias.
+
+**Docs and comments**
+- `/** */` doc comments go on exported declarations whose name and types do not already say everything. The summary is one sentence ending in a period. The two-line rule still applies.
+- TODOs read `// TODO: <issue link> - <what to do>`. They name no person, and anything deferred states a concrete trigger or date.
+
+**Language rules**
+- **Types:** `strict` stays on. No `any`: take `unknown` and narrow it. Never `@ts-ignore` or `@ts-expect-error`. Avoid non-null assertions (`!`); prove the value exists instead.
+- **Boundaries:** data that crosses a boundary (the socket, a file, a source's API, a model's output) is validated with a zod schema on the way in.
+- **Declarations:** `const` by default, `let` only when reassigned, never `var`. String-literal unions, not `enum`. Interfaces for object shapes; `type` for unions and aliases.
+- **Errors:** throw `Error` or a subclass whose name ends in `Error`; never throw strings or plain objects. Never swallow an error: an empty `catch` is allowed only at a deliberate isolation boundary, with a comment saying why. Keep `try` bodies to the lines that can throw.
+- **Promises:** every promise is awaited, returned, or deliberately discarded with `void`, and a discarded promise handles its own rejection.
+- **Equality:** `===` and `!==`.
+- **No mutable module-level state.** Constants are `CONSTANT_CASE`.
+- **React:** function components and hooks only.
+- **Function length:** prefer small functions. Past about 40 lines, look for a clean split.
+- **Simplicity:** prefer small functions and plain data. Add no abstraction, option or configurability until something needs it.
+
+**Naming**
+- `lowerCamelCase` for variables, functions, methods and parameters; `UpperCamelCase` for classes, interfaces, types and React components; `CONSTANT_CASE` for module-level constants.
+- Acronyms are words: `Llm`, `SttProvider`, `HttpError`.
+- Names are descriptive and unabbreviated, and never carry their type: `transcriptText`, not `transcriptString`.
+- Single letters are allowed only for loop counters, `e` or `err` for an error, and `t` for the translation function.
+- Files are `lowerCamelCase.ts`; React components are `PascalCase.tsx`; standalone entry scripts are kebab-case.
+
+**Strings, logging and errors**
+- Interpolate with template literals, never `+` concatenation.
+- Every string a user can see in the app goes through `t()`, with `{placeholders}` for values.
+- Logs go through the logger, never `console.*`, and carry no content.
+- **Messages for users** say what happened and what to do next.
+- **Messages for developers** state the actual condition precisely, with recognisable values: `` `${key} = ${value} is outside [${lower}, ${upper}]` ``.
+
+### Review triage: root-cause fixes only
+
+Applies to every bug fix and every response to a review finding:
+
+- Identify the root cause first and state it in one sentence before writing any code. If the finding's premise is wrong, say so and don't change code.
+- Fix at the owning layer (the store, the shared helper, the API boundary), never per call site. Before committing, search the repository for other occurrences of the same pattern and fix them in the same change.
+- Never make the reported instance pass by adding special-case guards, hardcoded values, `any`-casts, swallowed errors, or weakened or disabled assertions and tests.
+- A fix that doesn't touch the file or function where the defect originates needs an explicit justification for why it belongs where it is.

@@ -1,31 +1,37 @@
 # Kuroko
 
-Kuroko is an open-source meeting copilot for software teams that runs on your own Mac. When a question comes up in a meeting, it shows a short answer with sources from your team's Slack, GitHub, Linear, calendar and docs, or says the answer isn't recorded.
+Kuroko is an open-source meeting copilot for software teams that runs on your own Mac. It listens to a meeting through your Mac's audio. When a question comes up, it shows a short answer with sources from your team's Slack, GitHub, Linear, documents and past meetings, or says the answer isn't recorded.
 
-This repository holds Kuroko's server, written in Python:
+No bot joins the call: Kuroko sits beside it on your screen. The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-- **Project memory.** Connector events go into an append-only log. From the log, Kuroko builds a ledger of facts that records when each fact was true and what replaced it, plus a search index.
-- **Answer engine.** A fast path answers within a few seconds, citing its sources or saying the answer isn't recorded. A slower agent handles questions that need several lookups.
+**Status: early.** The desktop app transcribes a call and answers from the transcript alone. The core that reads a team's sources and answers with citations is being built in this repository. Nothing here connects to a real workspace yet.
 
-**Status: early research.** Nothing here connects to a real workspace yet.
+## How it works
+
+- **One Mac, one user, your own keys.** Answers, embeddings and speech-to-text are cloud APIs you configure. Everything Kuroko stores stays on your Mac. There is no Kuroko server and no telemetry.
+- **Project memory.** Connector events go into an append-only log. From the log, Kuroko builds a search index and a timeline of facts that records when each fact was true and what replaced it.
+- **Cite or abstain.** An answer shows its sources, or says the answer isn't recorded.
+
+## Layout
+
+- `apps/desktop`: the Electron app. It started as [meetingly-ai](https://github.com/iskandaryv/meetingly-ai) 1.2.8 under Apache-2.0; see [NOTICE](NOTICE).
 
 ## The research question
 
-When a team's facts change (a task gets a new owner, a decision is reversed), does a ledger that tracks time make answers more correct and less stale than hybrid retrieval (RAG) over the same data? This is tested on synthetic project histories with known answers. Each answer is scored on correctness, citations, recognising questions that can't be answered, and latency.
+When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? This is tested on synthetic project histories with known answers. Each answer is scored on correctness, citations, recognising questions that can't be answered, and latency.
 
 The work is a final project for COMS E6998-007 at Columbia University, Fall 2026.
 
 ## Development
 
-You need [uv](https://docs.astral.sh/uv/). It installs the pinned Python on first use.
+You need Node 24 and [pnpm](https://pnpm.io) 11.
 
 ```bash
-uv sync
-uv run pytest
-uv run ruff format --check
-uv run ruff check
-uv run mypy
+pnpm install
+pnpm check
 ```
+
+`pnpm check` runs the lint, the format check, the typecheck and every test.
 
 ## Licence
 
