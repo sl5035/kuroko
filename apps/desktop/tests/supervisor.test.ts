@@ -26,13 +26,13 @@ class FakeProcess implements CoreProcess {
   }
 }
 
-/** A connection to the core, as much of one as the supervisor touches. */
-function fakeClient(shutdown: () => Promise<object> = async () => ({})) {
+/** A connection to the core, as much of one as the supervisor touches, and a record of anything asked over it. */
+function fakeClient() {
   let close = (): void => {}
   const closed = new Promise<void>((resolve) => {
     close = resolve
   })
-  return { call: vi.fn((_method: string, _params: object) => shutdown()), close: vi.fn(() => close()), closed }
+  return { call: vi.fn(async (_method: string, _params: object) => ({})), close: vi.fn(() => close()), closed }
 }
 
 type FakeClient = ReturnType<typeof fakeClient>
@@ -369,14 +369,14 @@ describe("a connection that closes while the process lives on", () => {
 })
 
 describe("stopping the core", () => {
-  it("asks a ready core to shut down, and is done when its process has gone", async () => {
+  it("asks the process of a ready core to end, and is done when it has gone", async () => {
     const { supervisor, processes, heard, pass, answer, exit, finished } = setup()
     supervisor.start()
-    const client = await answer()
+    await answer()
 
     const stopping = supervisor.stop()
 
-    expect(client.call).toHaveBeenCalledExactlyOnceWith("shutdown", {})
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
     expect(supervisor.state).toBe("stopped")
     expect(supervisor.client).toBeNull()
     expect(await finished(stopping)).toBe(false)
@@ -386,8 +386,21 @@ describe("stopping the core", () => {
     expect(await finished(stopping)).toBe(true)
     await pass(1 * MINUTE)
     expect(processes).toHaveLength(1)
-    expect(processes[0]).toMatchObject({ stops: 0, kills: 0 })
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
     expect(heard).toEqual(["starting start_requested", "ready connected", "stopped stop_requested"])
+  })
+
+  // The core that answers on the socket may be another's, which took the folder as the shell's own process started.
+  it("asks nothing over the connection: a signal reaches the process the shell started, and no other core", async () => {
+    const { supervisor, pass, answer, exit } = setup()
+    supervisor.start()
+    const client = await answer()
+
+    void supervisor.stop()
+    await pass(1 * MINUTE)
+    await exit(0)
+
+    expect(client.call).not.toHaveBeenCalled()
   })
 
   it("takes the connection closing as part of the stop, not as a connection to make again", async () => {
@@ -406,7 +419,7 @@ describe("stopping the core", () => {
     expect(heard).toEqual(["starting start_requested", "ready connected", "stopped stop_requested"])
   })
 
-  it("kills a core that ignores the request, five seconds after making it", async () => {
+  it("kills a ready core that ignores the signal, five seconds after sending it and once only", async () => {
     const { supervisor, processes, pass, answer, exit, finished } = setup()
     supervisor.start()
     await answer()
@@ -416,43 +429,12 @@ describe("stopping the core", () => {
     expect(processes[0].kills).toBe(0)
     await pass(1)
 
-    expect(processes[0].kills).toBe(1)
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 1 })
     expect(await finished(stopping)).toBe(false)
-    await exit(9)
-    expect(await finished(stopping)).toBe(true)
-  })
-
-  it("asks by signal when the request cannot be made, and still kills a core that ignores that too", async () => {
-    const { supervisor, processes, logged, pass, answer, exit, finished } = setup()
-    supervisor.start()
-    await answer(fakeClient(() => Promise.reject(Object.assign(new Error("connection closed"), { code: "unavailable" }))))
-
-    const stopping = supervisor.stop()
-
-    expect(await finished(stopping)).toBe(false)
-    expect(logged).toContain('warn [core] shutdown was not accepted {"error":"unavailable"}')
-    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
-    await pass(5 * SECOND)
+    await pass(1 * MINUTE)
     expect(processes[0]).toMatchObject({ stops: 1, kills: 1 })
     await exit(9)
     expect(await finished(stopping)).toBe(true)
-  })
-
-  it("sends no signal to a core that had gone before its refusal of the request was heard", async () => {
-    let refuse = (): void => {}
-    const refused = new Promise<object>((_resolve, reject) => {
-      refuse = () => reject(Object.assign(new Error("connection closed"), { code: "unavailable" }))
-    })
-    const { supervisor, processes, answer, exit, finished } = setup()
-    supervisor.start()
-    await answer(fakeClient(() => refused))
-
-    const stopping = supervisor.stop()
-    await exit(0)
-    refuse()
-
-    expect(await finished(stopping)).toBe(true)
-    expect(processes[0]).toMatchObject({ stops: 0, kills: 0 })
   })
 
   it("asks a core that is still starting to end by signal, and ignores the connection it accepts afterwards", async () => {
@@ -564,12 +546,12 @@ describe("stopping the core", () => {
   })
 
   it("is the same stop however often it is asked for", async () => {
-    const { supervisor, answer } = setup()
+    const { supervisor, processes, answer } = setup()
     supervisor.start()
-    const client = await answer()
+    await answer()
 
     expect(supervisor.stop()).toBe(supervisor.stop())
-    expect(client.call).toHaveBeenCalledOnce()
+    expect(processes[0].stops).toBe(1)
   })
 
   it("leaves nothing to start: neither a later start nor a core that was never started", async () => {

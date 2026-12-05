@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { startTestCore, tempHome } from "@kuroko/core/testing"
+import { startTestCore, tempHome, type TestCore } from "@kuroko/core/testing"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
 // Electron's utilityProcess, reduced to a record of what was started. The core itself is a real one that the
@@ -13,6 +13,7 @@ const fake = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   utilityProcess: {
     fork: (file: string, args: string[], options: Record<string, unknown>) => {
+      // No process id: the supervisor signals a process by its id, and no process of this Mac is the test's to signal.
       const child = Object.assign(new EventEmitter(), { pid: undefined, stderr: null })
       fake.forks.push({ file, args, options, child })
       return child
@@ -63,8 +64,21 @@ function supervise(home: string, { withCoreFile = true } = {}) {
   return { supervisor, logger, heard, coreFile: path.join(mainFolder, "core.js") }
 }
 
+/** Lets the supervisor try the socket at once and at the tries that follow: ample for a connection to be opened and greeted. */
+async function tries(): Promise<void> {
+  for (let turns = 0; turns < 20; turns++) {
+    await vi.advanceTimersByTimeAsync(50)
+    await turn()
+  }
+}
+
+/** How many connections a core has had opened on its socket, the test's own among them. */
+function connections(core: TestCore): number {
+  return core.platform.logger.records.filter((record) => record.event === "connection_opened").length
+}
+
 describe("the supervisor of the app's own core", () => {
-  it("starts the core's file on the data folder, reaches the core over that folder's socket, and stops it by asking", async () => {
+  it("starts the core's file on the data folder, reaches the core over that folder's socket, and stops it for good", async () => {
     const temp = tempHome()
     const { supervisor, logger, heard, coreFile } = supervise(temp.home)
 
@@ -93,7 +107,8 @@ describe("the supervisor of the app's own core", () => {
     expect(await supervisor.client?.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
 
     const stopping = supervisor.stop()
-    await core.core.stopped
+    // What the process would do when signalled: stop its core, and end.
+    await core.core.stop()
     fake.forks[0].child.emit("exit", 0)
     await stopping
 
@@ -120,24 +135,73 @@ describe("the supervisor of the app's own core", () => {
   it("does not take a core that already served the data folder for its own", async () => {
     const other = await startTestCore()
     onTestFinished(() => other.stop())
-    const connections = (): number => other.platform.logger.records.filter((record) => record.event === "connection_opened").length
-    const before = connections()
+    const before = connections(other)
     const { supervisor, heard } = supervise(other.home)
 
     supervisor.start()
-    // Ample for a connection to be opened and greeted, were one tried at the start or at the tries that follow.
-    for (let turns = 0; turns < 20; turns++) {
-      await vi.advanceTimersByTimeAsync(50)
-      await turn()
-    }
+    await tries()
 
     expect(supervisor.state).toBe("starting")
     expect(supervisor.client).toBeNull()
-    expect(connections()).toBe(before)
+    expect(connections(other)).toBe(before)
 
     fake.forks[0].child.emit("exit", 1)
     await supervisor.stop()
     expect(heard).toEqual(["starting", "restarting", "stopped"])
     expect(await other.client.call("health", {})).toMatchObject({ status: "ok" })
+  })
+
+  // The socket is noted again at each start: one that was not there at the first start can be another core's by the next.
+  it("does not take a core for its own that took the data folder while the shell waited to start its own again", async () => {
+    const temp = tempHome()
+    const { supervisor, heard } = supervise(temp.home)
+    supervisor.start()
+    const own = await startTestCore({}, temp)
+    while (supervisor.state !== "ready") {
+      await vi.advanceTimersByTimeAsync(50)
+      await turn()
+    }
+
+    // The app's core dies, and another core is on the folder before the shell starts its own again.
+    own.client.close()
+    await own.core.stop()
+    fake.forks[0].child.emit("exit", 1)
+    const other = await startTestCore({}, temp)
+    onTestFinished(() => other.stop())
+    const before = connections(other)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await tries()
+
+    expect(fake.forks).toHaveLength(2)
+    expect(supervisor.state).toBe("starting")
+    expect(supervisor.client).toBeNull()
+    expect(connections(other)).toBe(before)
+
+    fake.forks[1].child.emit("exit", 1)
+    await supervisor.stop()
+    expect(heard).toEqual(["starting", "ready", "restarting", "starting", "restarting", "stopped"])
+    expect(await other.client.call("health", {})).toMatchObject({ status: "ok" })
+  })
+
+  // Nothing a core says tells which process answers. One that takes the folder as the shell's own process starts
+  // passes for the shell's own until that process ends, so the shell must have no way of stopping what it reached.
+  it("does not stop a core that took the data folder just after its own process was started", async () => {
+    const temp = tempHome()
+    const { supervisor } = supervise(temp.home)
+    supervisor.start()
+    const other = await startTestCore({}, temp)
+    onTestFinished(() => other.stop())
+    while (supervisor.state !== "ready") {
+      await vi.advanceTimersByTimeAsync(50)
+      await turn()
+    }
+
+    const stopping = supervisor.stop()
+    // Each answer takes a turn of the core's own, in which it would have acted on a request to shut down.
+    for (let asked = 0; asked < 3; asked++) expect(await other.client.call("health", {})).toMatchObject({ status: "ok" })
+    expect(other.platform.logger.records.map((record) => record.event)).not.toContain("stopped")
+
+    fake.forks[0].child.emit("exit", 1)
+    await stopping
   })
 })

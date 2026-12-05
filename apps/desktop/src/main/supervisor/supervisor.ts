@@ -95,8 +95,8 @@ export class Supervisor {
   }
 
   /**
-   * Stops the core for good and resolves once its process has gone. The core is asked to stop, with the shutdown
-   * method when it is connected and by signal when it is not, and killed if it has not gone five seconds later.
+   * Stops the core for good and resolves once its process has gone. The process is asked to end by signal, which
+   * reaches the one the shell started and no other core, and is killed if it has not gone five seconds later.
    */
   stop(): Promise<void> {
     if (this.stopping === null) {
@@ -224,14 +224,8 @@ export class Supervisor {
   }
 
   private askToStop(run: Run): void {
-    if (run.client === null) {
-      run.process.stop()
-    } else {
-      void run.client.call("shutdown", {}).catch((err: unknown) => {
-        this.deps.logger.warn(SCOPE, "shutdown was not accepted", { error: label(err) })
-        if (this.run === run) run.process.stop()
-      })
-    }
+    // Never over the connection: nothing a core says there tells whether it is the process the shell started.
+    run.process.stop()
     run.cancelKill = this.deps.setTimer(() => run.process.kill(), STOP_GRACE_MS)
   }
 
