@@ -71,6 +71,22 @@ describe("what a deletion leaves on disk", () => {
     expect(tracesOnDisk(later)).toEqual([])
   })
 
+  test("closing the store is enough for the file to hold nothing of a deleted text, and leaves no write-ahead log beside it", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    // The text reaches the file itself, so that the deletion has the file to overwrite and not only the write-ahead log.
+    const before = tracesOnDisk(bench)
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(bench)
+
+    bench.db.close()
+
+    expect(before).toEqual(TRACES)
+    expect(tracesIn(fs.readFileSync(bench.db.file))).toEqual([])
+    expect(fs.existsSync(`${bench.db.file}-wal`)).toBe(false)
+  })
+
   test("a copy of the database taken after the deletion holds nothing of the text either", async () => {
     const bench = openBench()
     append(bench, [...others(), DOOMED])
