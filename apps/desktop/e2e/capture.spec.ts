@@ -20,6 +20,11 @@ import { audioInputHeldBack, heardAs } from "./support/microphone"
 const FRAME_SAMPLES = 320
 /** Long enough for a window to be made, its page loaded and a microphone opened in it, on a busy machine. */
 const CAPTURE_READY_MS = 20_000
+/**
+ * The fewest frames a second that count as keeping up. A hosted runner has no audio hardware, and Chromium's stand-in
+ * for it runs behind real time there (23 a second were seen), so on one the rate is only held to going at all.
+ */
+const SLOWEST_FRAMES_PER_SECOND = process.env.CI ? 10 : 40
 
 /** Asks for a control of the meeting over the bridge, as the toolbar's buttons do. A capture runs only in a meeting. */
 function meeting(window: Page, control: "start" | "finish" | "discard", options?: { keep: boolean }): Promise<MeetingReply> {
@@ -199,7 +204,7 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
 
   // About fifty frames a second, each beginning where the one before it ended, and nothing of the other channel.
   const steady = await followed(settings, 150, await captureState(settings))
-  expect(steady.framesPerSecond).toBeGreaterThan(40)
+  expect(steady.framesPerSecond).toBeGreaterThan(SLOWEST_FRAMES_PER_SECOND)
   expect(steady.framesPerSecond).toBeLessThan(60)
   expect(steady.state).toMatchObject({ stage: "running", restarts: 0, system: { frames: 0, lastSample: null, gaps: 0 } })
   expect(steady.state.microphone.gaps).toBe(0)
