@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    // A window has no Node, so nothing of Node's may typecheck in the interface.
+    "types": [],
+    "jsx": "react-jsx",
+    // The imported code does not yet check what it reads from an array or a record by index.
+    "noUncheckedIndexedAccess": false,
+    "paths": { "@/*": ["./src/renderer/*"], "@shared/*": ["./src/shared/*"] }
+  },
+  "include": ["src/renderer", "src/shared"]
+}

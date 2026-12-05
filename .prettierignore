@@ -1,0 +1,6 @@
+pnpm-lock.yaml
+out/
+release/
+*.md
+# The imported app joins the format check once its upstream leftovers are removed.
+apps/desktop/
