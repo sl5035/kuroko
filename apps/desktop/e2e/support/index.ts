@@ -1,4 +1,5 @@
 import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -13,6 +14,11 @@ const CORE_SERVICE_NAME = "Kuroko Core"
 export const CORE_READY_MS = 15_000
 /** Longer than a quit takes that waits its five seconds for the core and then kills it. */
 const QUIT_MS = 15_000
+/**
+ * Has Chromium seal with a stand-in for the key it keeps in the Keychain. Every launch is given it: no test may read
+ * or write the keychain of whoever runs the tests.
+ */
+const MOCK_KEYCHAIN = "--use-mock-keychain"
 
 interface AppFixtures {
   /** A data folder of the test's own. It is removed when the test is over, however the test ended. */
@@ -77,7 +83,7 @@ export const test = base.extend<AppFixtures>({
     const launched = launches(quitApp)
     try {
       await use((env = process.env, switches = []) =>
-        launched.note(electron.launch({ args: [APP_FOLDER, ...switches], env: { ...env, KUROKO_HOME: home } }))
+        launched.note(electron.launch({ args: [APP_FOLDER, MOCK_KEYCHAIN, ...switches], env: { ...env, KUROKO_HOME: home } }))
       )
     } finally {
       await launched.quitAll()
@@ -144,6 +150,25 @@ export async function windowAt(app: ElectronApplication, ending: string): Promis
   return found
 }
 
+/**
+ * Opens what Chromium sealed with its stand-in for the Keychain's key, the way Chromium does: the key is derived from a
+ * fixed password, and the seal begins with the version of the scheme. A seal made with any other key does not open.
+ */
+export function openedWithStandInKey(sealed: Buffer): string {
+  const key = crypto.pbkdf2Sync("mock_password", "saltysalt", 1003, 16, "sha1")
+  const opening = crypto.createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
+  return Buffer.concat([opening.update(sealed.subarray("v10".length)), opening.final()]).toString()
+}
+
+/** The files under a folder that hold a text anywhere in them, whatever kind of file they are. */
+export function filesHolding(folder: string, text: string): string[] {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry): string[] => {
+    const file = path.join(folder, entry.name)
+    if (entry.isDirectory()) return filesHolding(file, text)
+    return entry.isFile() && fs.readFileSync(file).includes(text) ? [file] : []
+  })
+}
+
 /** Connects as a client of its own, as soon as a core serves the socket; the connection has what that core said in its hello. */
 export async function connectWhenServed(socketPath: string): Promise<CoreConnection> {
   let client: CoreConnection | undefined
@@ -156,7 +181,7 @@ export async function connectWhenServed(socketPath: string): Promise<CoreConnect
 
 /**
  * Sets the app's core up to hear, as a client of its own: a made-up key for Deepgram, and the scripted provider's
- * address in place of Deepgram's. No window can do either, and the app hands its core no key yet.
+ * address in place of Deepgram's. No window can change that address, and the key is one the vault never held.
  */
 export async function hearingCore(home: string, stt: ScriptedSttServer): Promise<CoreConnection> {
   const client = await connectWhenServed(homePaths(home).socket)

@@ -1,4 +1,3 @@
-import type { SecretBox } from "./ownKey"
 import { t } from "../../shared/i18n"
 
 export interface KeychainStorage {
@@ -7,8 +6,14 @@ export interface KeychainStorage {
   decryptString(value: Buffer): string
 }
 
+/** Seals a key into text that can be saved, and opens it again. Both throw when they cannot. */
+export interface KeychainBox {
+  encrypt(plain: string): string
+  decrypt(stored: string): string
+}
+
 /** Seals keys with the OS keychain, and refuses to save or read one when it is unavailable. */
-export function keychainBox(storage: KeychainStorage): SecretBox {
+export function keychainBox(storage: KeychainStorage): KeychainBox {
   const requireKeychain = () => {
     if (!storage.isEncryptionAvailable()) {
       throw new Error(

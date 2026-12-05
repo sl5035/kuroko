@@ -17,11 +17,26 @@ vi.mock("electron", () => ({
 
 import { registerIpc } from "../src/main/bridge"
 import { SettingsStore } from "../src/main/services/settings"
+import { keychainBox } from "../src/main/vault/secretBox"
+import { Vault } from "../src/main/vault/vault"
 import type { CaptureState } from "../src/shared/capture"
 import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS, type MeetingReply } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
+const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
+
+/** Stands in for Electron's safeStorage: what it seals holds no stretch of the key. `available` is the test's to turn off. */
+function standInKeychain() {
+  const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
+  const keychain = {
+    available: true,
+    isEncryptionAvailable: () => keychain.available,
+    encryptString: (value: string) => flipped(Buffer.from(value)),
+    decryptString: (sealed: Buffer) => flipped(sealed).toString()
+  }
+  return keychain
+}
 const dirs: string[] = []
 afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
@@ -67,13 +82,16 @@ function bridge() {
       capture.say = listener
     }
   }
-  registerIpc({ settings, windows, meeting, chat, logs, core, capture } as never)
+  const keychain = standInKeychain()
+  const vaultFile = path.join(dir, "vault.json")
+  const vault = new Vault(vaultFile, { box: keychainBox(keychain), logger: { warn: () => {} } })
+  registerIpc({ settings, windows, meeting, chat, logs, core, capture, vault } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
     return handler({ sender: panel, senderFrame: frame }, ...args)
   }
-  return { settings, windows, meeting, chat, logs, capture, invoke, frame }
+  return { settings, windows, meeting, chat, logs, capture, vault, vaultFile, keychain, invoke, frame }
 }
 
 describe("what the bridge answers", () => {
@@ -235,6 +253,106 @@ describe("settings:update from a window", () => {
     await expect(invoke("settings:update", { audioSource: 42 })).rejects.toThrow("Invalid audioSource")
     await expect(invoke("settings:update", { autoAnswer: "always" })).rejects.toThrow("Invalid autoAnswer")
     expect(settings.get()).toMatchObject({ audioSource: "both", autoAnswer: "off" })
+  })
+})
+
+describe("a key a window sends", () => {
+  it("is sealed in the vault under its name, and the window is answered that it is and with nothing else", async () => {
+    const { invoke, vault, vaultFile } = bridge()
+
+    expect(await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })).toStrictEqual({ ok: true })
+
+    expect(vault.open("openai.apiKey")).toBe(MADE_UP_KEY)
+    expect(fs.readFileSync(vaultFile, "utf8")).not.toContain(MADE_UP_KEY)
+  })
+
+  it("is removed from the vault by its name alone", async () => {
+    const { invoke, vault } = bridge()
+    await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })
+    await invoke("vault:set", { name: "deepgram.apiKey", value: "made-up-deepgram-key" })
+
+    expect(await invoke("vault:remove", { name: "openai.apiKey" })).toStrictEqual({ ok: true })
+
+    expect(vault.names()).toEqual(["deepgram.apiKey"])
+  })
+
+  // The protocol's own schemas of a key's name and of a key: the core would refuse the same.
+  const NOT_A_KEY: Array<[string, unknown]> = [
+    ["under a name the protocol lacks", { name: "other.apiKey", value: MADE_UP_KEY }],
+    ["under no name", { value: MADE_UP_KEY }],
+    ["empty", { name: "openai.apiKey", value: "" }],
+    ["blank", { name: "openai.apiKey", value: "   " }],
+    ["on two lines", { name: "openai.apiKey", value: "sk-made-up\nkey" }],
+    ["of 501 characters", { name: "openai.apiKey", value: "k".repeat(501) }],
+    ["no text", { name: "openai.apiKey", value: null }],
+    ["sent with something more", { name: "openai.apiKey", value: MADE_UP_KEY, also: "this" }],
+    ["sent as text alone", MADE_UP_KEY],
+    ["not sent at all", undefined]
+  ]
+
+  it.each(NOT_A_KEY)("is refused in words for the user when it is %s, and nothing is saved", async (_how, input) => {
+    const { invoke, vaultFile } = bridge()
+
+    const reply = await invoke("vault:set", input)
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^Kuroko can't use that as a key\. Paste it again/) })
+    expect(JSON.stringify(reply)).not.toContain(MADE_UP_KEY)
+    expect(fs.existsSync(vaultFile)).toBe(false)
+  })
+
+  it("is saved at the 500 characters the protocol takes at the most", async () => {
+    const { invoke, vault } = bridge()
+
+    expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(500) })).toStrictEqual({ ok: true })
+
+    expect(vault.open("anthropic.apiKey")).toBe("k".repeat(500))
+  })
+
+  const NOT_A_NAME: Array<[string, unknown]> = [
+    ["a name the protocol lacks", { name: "other.apiKey" }],
+    ["a name with something more", { name: "openai.apiKey", value: null }],
+    ["a name as text alone", "openai.apiKey"],
+    ["nothing", undefined]
+  ]
+
+  it.each(NOT_A_NAME)("is not removed for %s: the window is told so in words, and the vault keeps what it has", async (_what, input) => {
+    const { invoke, vault } = bridge()
+    await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })
+
+    const reply = await invoke("vault:remove", input)
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^Kuroko can't tell which key to remove\./) })
+    expect(vault.names()).toEqual(["openai.apiKey"])
+  })
+
+  it("is not saved when the Keychain cannot seal it, and the window is answered with the vault's own words for that", async () => {
+    const { invoke, keychain, vaultFile } = bridge()
+    keychain.available = false
+
+    const reply = await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^The key was not saved: .*Keychain/) })
+    expect(fs.existsSync(vaultFile)).toBe(false)
+  })
+
+  it("is refused from a sender that is not one of the app's own top-level frames, whatever it asks of the vault", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { invoke, vault } = bridge()
+    await invoke("vault:set", { name: "deepgram.apiKey", value: "made-up-deepgram-key" })
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("vault:set")?.(stranger, { name: "openai.apiKey", value: MADE_UP_KEY })).rejects.toThrow(
+      "Untrusted IPC sender"
+    )
+    await expect(fake.handlers.get("vault:remove")?.(stranger, { name: "deepgram.apiKey" })).rejects.toThrow("Untrusted IPC sender")
+
+    expect(vault.names()).toEqual(["deepgram.apiKey"])
+  })
+
+  // A window is told whether a key exists by the core, which the shell hands each one: no channel of the shell's says.
+  it("comes back on no channel: none of the vault's answers with more than how the change went", () => {
+    expect(INVOKE_CHANNELS.filter((channel) => channel.startsWith("vault:"))).toEqual(["vault:set", "vault:remove"])
+    expect(EVENT_CHANNELS.filter((channel) => channel.startsWith("vault:"))).toEqual([])
   })
 })
 

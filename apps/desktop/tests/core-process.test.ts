@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
+  coreArguments,
   coreEnvironment,
   socketFromBefore,
   startCoreProcess,
@@ -42,14 +43,14 @@ const USER_ENVIRONMENT = {
 
 /** Where the system says the user's folder and temporary files are, whatever the app's environment holds. */
 const SYSTEM = { homedir: () => "/Users/as-the-system-says", tmpdir: () => "/tmp/as-the-system-says" }
-const STARTED_ON = { file: "/app/out/main/core.js", home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib" }
+const STARTED_ON = { file: "/app/out/main/core.js", home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib", packaged: true }
 
 function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
 /** Starts the core's process on a stand-in for Electron's, and records what was asked of everything around it. */
-function start(env: NodeJS.ProcessEnv = USER_ENVIRONMENT) {
+function start(env: NodeJS.ProcessEnv = USER_ENVIRONMENT, packaged = STARTED_ON.packaged) {
   const child = Object.assign(new EventEmitter(), { pid: undefined as number | undefined, stderr: new PassThrough() })
   const forked: unknown[][] = []
   /** What was done to start the process, in order. */
@@ -73,7 +74,7 @@ function start(env: NodeJS.ProcessEnv = USER_ENVIRONMENT) {
     stderr: { write: (text) => passedOn.push(text) },
     logger: { error: (scope, message) => void logged.push(`[${scope}] ${message}`) }
   }
-  const core = startCoreProcess({ ...STARTED_ON, env }, deps)
+  const core = startCoreProcess({ ...STARTED_ON, packaged, env }, deps)
   /** The process comes up, as Electron reports it. */
   const spawn = (pid: number): void => {
     child.pid = pid
@@ -97,6 +98,30 @@ describe("where the sqlite-vec library is", () => {
   it.runIf(process.platform === "darwin" && process.arch === "arm64")("is a file this source tree has", () => {
     const library = vecExtensionPath({ packaged: false, resourcesPath: "/elsewhere", appPath: APP_ROOT })
     expect(fs.statSync(library).isFile()).toBe(true)
+  })
+})
+
+describe("the arguments of the core's process", () => {
+  const ON = { home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib" }
+
+  // A development method loads made-up data into the core, which nothing in an installed app may do.
+  it("never ask a packaged app's core for its development methods", () => {
+    expect(coreArguments({ ...ON, packaged: true })).toEqual(["--home", "/data/kuroko", "--vec-extension", "/app/Resources/vec0.dylib"])
+  })
+
+  it("ask the core of a run from the source tree for them, with the flag the core's own entry reads", () => {
+    expect(coreArguments({ ...ON, packaged: false })).toEqual([
+      "--home",
+      "/data/kuroko",
+      "--vec-extension",
+      "/app/Resources/vec0.dylib",
+      "--dev"
+    ])
+  })
+
+  it("are what the process is started with, in a packaged app and in a run from the source tree", () => {
+    expect(start(USER_ENVIRONMENT, true).forked[0][1]).toEqual(coreArguments({ ...ON, packaged: true }))
+    expect(start(USER_ENVIRONMENT, false).forked[0][1]).toEqual(coreArguments({ ...ON, packaged: false }))
   })
 })
 

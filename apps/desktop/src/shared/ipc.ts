@@ -1,7 +1,17 @@
 // Single source of truth for IPC channel names and their signatures.
 // The preload only forwards channels listed here; the renderer gets full typing.
 
-import type { ErrorCode, EventName, EventParams, EVENTS, MethodName, MethodParams, MethodResult, METHODS } from "@kuroko/protocol"
+import type {
+  ErrorCode,
+  EventName,
+  EventParams,
+  EVENTS,
+  MethodName,
+  MethodParams,
+  MethodResult,
+  METHODS,
+  SecretName
+} from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
 import type {
@@ -37,6 +47,9 @@ export type CoreCallReply<M extends WindowMethod = WindowMethod> = { ok: true; r
  * away. Where the meeting then stands is what the core says of its session, on `core:event`.
  */
 export type MeetingReply = { ok: true } | { ok: false; error: CoreFailure }
+
+/** The answer to a key being saved or removed: done, or what went wrong, in words for the user. It never holds a key. */
+export type VaultReply = { ok: true } | { ok: false; message: string }
 
 /** One of the core's events, as the shell passes it on to the windows. */
 export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
@@ -103,6 +116,14 @@ export interface InvokeMap {
 
   /** Where the audio capture stands, and what each channel has passed on. No window starts or stops a capture. */
   "capture:state": () => CaptureState
+
+  /**
+   * Seals a key in the vault and hands it to the core. A key travels this one way: no channel answers with one, and
+   * which keys exist a window asks the core (`secrets.status`).
+   */
+  "vault:set": (key: { name: SecretName; value: string }) => VaultReply
+  /** Removes a key from the vault and has the core forget it. */
+  "vault:remove": (key: { name: SecretName }) => VaultReply
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -168,7 +189,9 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "ownkey:pending",
   "core:call",
   "core:state",
-  "capture:state"
+  "capture:state",
+  "vault:set",
+  "vault:remove"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]

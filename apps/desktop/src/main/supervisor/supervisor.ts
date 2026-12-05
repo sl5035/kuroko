@@ -1,7 +1,7 @@
 import type { CoreConnection } from "@kuroko/core/client"
 import type { Client } from "@kuroko/protocol"
 import type { CoreState, CoreStateReason, CoreStatus } from "../../shared/types"
-import type { Logger } from "../services/logger"
+import { errorLabel, type Logger } from "../services/logger"
 import { restartPolicy } from "./restartPolicy"
 
 /** The core's process, as much of it as the supervisor uses. */
@@ -53,12 +53,6 @@ const NOT_OWN_CORE = "not_own_core"
 const LOG_LEVELS = { starting: "info", ready: "info", restarting: "warn", failed: "error", stopped: "info" } as const
 
 const nothing = (): void => {}
-
-/** What may be logged of an error: its code when it has one, else its name. Its message could quote anything. */
-function label(err: unknown): string {
-  if (typeof err === "object" && err !== null && "code" in err && typeof err.code === "string") return err.code
-  return err instanceof Error ? err.name : typeof err
-}
 
 /**
  * Starts the core's process, connects to it, and starts it again when it goes without being asked to, until it
@@ -121,7 +115,7 @@ export class Supervisor {
     try {
       forked = this.deps.fork()
     } catch (err) {
-      this.deps.logger.error(SCOPE, "the process could not be started", { error: label(err) })
+      this.deps.logger.error(SCOPE, "the process could not be started", { error: errorLabel(err) })
       this.restartOrGiveUp("spawn_failed")
       return
     }
@@ -157,7 +151,7 @@ export class Supervisor {
   private connect(run: Run): void {
     this.deps.connect().then(
       (client) => this.connected(run, client),
-      (err: unknown) => this.refused(run, label(err))
+      (err: unknown) => this.refused(run, errorLabel(err))
     )
   }
 

@@ -7,9 +7,11 @@ import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
 import type { Supervisor } from "../supervisor/supervisor"
+import type { Vault } from "../vault/vault"
 import type { WindowManager } from "../windows/WindowManager"
 import { relayCore } from "./core"
 import { dragStep, heardText, meetingOptions, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
+import { vaultRequests } from "./vault"
 
 export interface IpcDeps {
   settings: SettingsStore
@@ -21,6 +23,7 @@ export interface IpcDeps {
   logs: { reveal: () => void }
   core: Pick<Supervisor, "status" | "client" | "onChange">
   capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
+  vault: Pick<Vault, "set" | "remove">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
 }
@@ -69,7 +72,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, meeting, chat, logger, ownKey, logs, core, capture, setTimer } = deps
+  const { settings, windows, meeting, chat, logger, ownKey, logs, core, capture, vault, setTimer } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -154,6 +157,11 @@ export function registerIpc(deps: IpcDeps): void {
   // The audio capture. A window is told where it stands and never starts or stops it.
   handle("capture:state", () => capture.state())
   capture.onStatus(() => windows.broadcast("capture:state", capture.state()))
+
+  // Keys. A window hands one over or has one removed, and is told how that went: no channel answers with a key.
+  const keys = vaultRequests(vault)
+  handle("vault:set", (_e, input) => keys.set(input))
+  handle("vault:remove", (_e, input) => keys.remove(input))
 
   // Push events from services to every window.
   chat.on("message", (message) => windows.broadcast("chat:message", message))

@@ -37,6 +37,15 @@ export function coreEnvironment(env: NodeJS.ProcessEnv, system: SystemFolders): 
   return { HOME: env.HOME || system.homedir(), TMPDIR: env.TMPDIR || system.tmpdir() }
 }
 
+/**
+ * The arguments of the core's process: its data folder and the sqlite-vec library. A run from the source tree adds
+ * the flag that has the core serve its development methods, which a packaged app's core never does.
+ */
+export function coreArguments({ home, vecExtension, packaged }: Pick<CoreProcessOptions, "home" | "vecExtension" | "packaged">): string[] {
+  const always = ["--home", home, "--vec-extension", vecExtension]
+  return packaged ? always : [...always, "--dev"]
+}
+
 /** Thrown instead of connecting to a socket that was there before the core's process started: it is another core's. */
 export class SocketFromBeforeError extends Error {
   override name = "SocketFromBeforeError"
@@ -63,6 +72,8 @@ export interface CoreProcessOptions {
   /** The data folder. */
   home: string
   vecExtension: string
+  /** Whether the app is a packaged one, and not a run from the source tree. */
+  packaged: boolean
   env: NodeJS.ProcessEnv
 }
 
@@ -83,7 +94,7 @@ export function startCoreProcess(options: CoreProcessOptions, deps: CoreProcessD
   // A helper process checks nothing it reads from app.asar. Read here first, the core's file is checked against
   // the archive's own hash of it, and Electron ends the app over a file that has been changed.
   deps.readFile(options.file)
-  const child = deps.fork(options.file, ["--home", options.home, "--vec-extension", options.vecExtension], {
+  const child = deps.fork(options.file, coreArguments(options), {
     serviceName: CORE_SERVICE_NAME,
     env: coreEnvironment(options.env, deps.system),
     stdio: ["ignore", "inherit", "pipe"]

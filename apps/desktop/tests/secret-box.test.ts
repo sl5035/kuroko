@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { keychainBox, type KeychainStorage } from "../src/main/services/secretBox"
+import { keychainBox, type KeychainStorage } from "../src/main/vault/secretBox"
 
 function storage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
   return {

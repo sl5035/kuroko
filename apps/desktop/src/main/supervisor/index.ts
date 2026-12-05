@@ -27,7 +27,7 @@ export interface CoreSupervisorOptions {
 
 /** The supervisor of the app's own core: a utility process of Electron's, reached over the data folder's socket. */
 export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
-  const { home, env, kill, logger } = options
+  const { home, packaged, env, kill, logger } = options
   const file = path.join(options.mainFolder, CORE_PROCESS_FILE)
   const vecExtension = vecExtensionPath(options)
   const socketPath = homePaths(home).socket
@@ -37,7 +37,7 @@ export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
     fork: () => {
       isFromBefore = socketFromBefore(socketPath)
       return startCoreProcess(
-        { file, home, vecExtension, env },
+        { file, home, vecExtension, packaged, env },
         {
           fork: (...args) => utilityProcess.fork(...args),
           readFile: (asked) => fs.readFileSync(asked),

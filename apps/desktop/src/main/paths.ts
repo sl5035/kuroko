@@ -6,6 +6,8 @@ import type { App } from "electron"
 export interface DataPaths {
   home: string
   log: string
+  /** The keys the user saved, each sealed with the Keychain. */
+  vault: string
   settings: string
   windowPosition: string
   chromium: string
@@ -28,6 +30,7 @@ export function dataPaths({ appData, packaged, env }: DataPathsInput): DataPaths
   return {
     home,
     log: path.join(home, "logs", "shell.log"),
+    vault: path.join(home, "vault.json"),
     settings: path.join(shell, "settings.json"),
     windowPosition: path.join(shell, "window-position.json"),
     chromium: path.join(shell, "chromium")

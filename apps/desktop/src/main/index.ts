@@ -15,7 +15,9 @@ import { SettingsStore } from "./services/settings"
 import { autoAnswerAllowed } from "../shared/types"
 import { t } from "../shared/i18n"
 import { OwnKeyService } from "./services/ownKey"
-import { keychainBox } from "./services/secretBox"
+import { handOverKeys } from "./vault/handOver"
+import { keychainBox } from "./vault/secretBox"
+import { Vault } from "./vault/vault"
 import { ShortcutManager } from "./shortcuts"
 import { finishBeforeQuit } from "./quit"
 import { coreSupervisor } from "./supervisor"
@@ -78,6 +80,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
 
   const settings = new SettingsStore(paths.settings)
   const box = keychainBox(safeStorage)
+  const vault = new Vault(paths.vault, { box, logger })
   const llm = new Llm(settings, box)
   // The log folder in the file manager, with the shell's own log selected.
   const openLogs = (): void => shell.showItemInFolder(logger.file)
@@ -97,6 +100,9 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     kill: (pid, signal) => void process.kill(pid, signal),
     logger
   })
+  // Before the meeting's controller, which hears of a ready core after this does: a core that is started again in a
+  // meeting has been sent its keys by the time it is asked to carry the meeting on.
+  handOverKeys({ vault, core, logger })
   const capture = new CaptureManager({
     makeWindow: () => captureWindow(windows.createCapture()),
     makeChannel: captureChannel,
@@ -145,7 +151,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window }),
       granted: ({ permission, window }) => logger.info("permissions", "request granted", { permission, window })
     })
-    registerIpc({ settings, windows, meeting, chat, logger, ownKey, logs: { reveal: openLogs }, core, capture, setTimer })
+    registerIpc({ settings, windows, meeting, chat, logger, ownKey, logs: { reveal: openLogs }, core, capture, vault, setTimer })
     instrument({ logger, settings, chat, windows })
     applySettings()
     settings.onChange(applySettings)

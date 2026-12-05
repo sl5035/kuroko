@@ -105,6 +105,12 @@ function format(data: unknown): string {
   }
 }
 
+/** What may be logged of an error: its code when it has one, else its name. Its message could quote anything. */
+export function errorLabel(err: unknown): string {
+  if (typeof err === "object" && err !== null && "code" in err && typeof err.code === "string") return err.code
+  return err instanceof Error ? err.name : typeof err
+}
+
 /** Keys and tokens must never reach the log file. */
 export function redact(text: string): string {
   return text
