@@ -401,3 +401,23 @@ test("notes typed while no core runs stay as typed when their section is left, a
   expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(NOTES)
   client.close()
 })
+
+test("a key typed into the Keys section while no core runs is still in its field once a core runs", async ({ home, launchApp }) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // Keys is shown only once no core runs, so nothing has told this window yet which keys are held.
+  await showSection(settings, "Diagnostics")
+  await expect(settings.getByRole("status")).toHaveText("Running")
+
+  await coreKilledTwice(app, home)
+  await showSection(settings, "Keys")
+  await expect(settings.getByText("A key you save now is sealed all the same, and reaches the core when it starts.")).toBeVisible()
+  const deepgram = settings.getByRole("form", { name: "Deepgram" })
+  await deepgram.getByLabel("Deepgram key").fill(MADE_UP_KEY)
+
+  // The core that is started next says which keys it holds. The row then says so, and has what was typed into it.
+  await expect(deepgram.getByRole("status")).toHaveText("Not set", { timeout: CORE_READY_MS })
+  await expect(deepgram.getByLabel("Deepgram key")).toHaveValue(MADE_UP_KEY)
+  await expect(deepgram.getByRole("button", { name: "Save" })).toBeEnabled()
+})

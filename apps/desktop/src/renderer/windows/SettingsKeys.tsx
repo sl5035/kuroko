@@ -33,9 +33,10 @@ export function SettingsKeys() {
           {t("A key you save now is sealed all the same, and reaches the core when it starts.")}
         </p>
       )}
-      {/* The shell takes a key whatever the core is doing, so the rows are there unless nothing is known yet. */}
-      {unread?.kind !== "loading" &&
-        KEY_GROUPS.map((group) => <KeyGroupRows key={group.purpose} group={group} held={held} onChanged={status.changed} />)}
+      {/* The shell takes a key whatever the core is doing, and a row holds what is typed into it: the rows are always there. */}
+      {KEY_GROUPS.map((group) => (
+        <KeyGroupRows key={group.purpose} group={group} held={held} onChanged={status.changed} />
+      ))}
     </div>
   )
 }
