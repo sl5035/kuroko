@@ -206,18 +206,36 @@ describe("connectorSuite", () => {
     expect((await outcomes(subject(renaming)))[TWICE ?? ""]).toBe("a second sync from the stored cursors added 2 events")
   })
 
-  test("fails a connector that names a removal after the window it was read in: a minute later the removal is another event", async () => {
-    const stamped = (event: SourceEvent, moment: string): SourceEvent =>
-      event.op === "upsert" ? event : { ...event, occurredAt: moment, sourceVersion: moment }
-    const stamping = paged(PAGES, { alter: (event, _read, window) => stamped(event, window.end) })
-    // Written down from a run at the recording's own moment, as someone would who took the connector's word for it.
-    const holds = Object.values(PAGES)
-      .flat(2)
-      .map((event) => versionOf(stamped(event, CONTENTS.at)))
+  const stamped = (event: SourceEvent, moment: string): SourceEvent =>
+    event.op === "upsert" ? event : { ...event, occurredAt: moment, sourceVersion: moment }
+  // Written down from a run at the recording's own moment, as someone would who took the connector's word for it.
+  const HELD_AS_STAMPED = Object.values(PAGES)
+    .flat(2)
+    .map((event) => versionOf(stamped(event, CONTENTS.at)))
 
-    const ended = await outcomes(subject(stamping, { holds }))
+  test("fails a connector that names a removal after the window it was read in: a minute later the removal is another event", async () => {
+    const stamping = paged(PAGES, { alter: (event, _read, window) => stamped(event, window.end) })
+
+    const ended = await outcomes(subject(stamping, { holds: HELD_AS_STAMPED }))
 
     expect(ended[TWICE ?? ""]).toBe("reading every stream again from the start added 2 events: a version's name must not change")
+    // The sync that follows a stop runs a minute after it, so the removals it reads are no longer the ones written down.
+    const lost = `version ${CONTENTS.at} of slack object m2`
+    expect(ended[STOPPED ?? ""]).toBe(
+      `after stream "chat" stopped at batch 1 of 4, the log lacks 2 of the 7 events the recorded source holds, among them ${lost}`
+    )
+  })
+
+  test("fails such a connector at its second sync already when its cursor makes it read a removal again", async () => {
+    const stamping = paged(PAGES, {
+      alter: (event, _read, window) => stamped(event, window.end),
+      cursorAfter: (pagesRead) => pagesRead - 1
+    })
+
+    // The last page of the chat is read again a minute later, and the loss it tells of comes back under that minute's name.
+    expect((await outcomes(subject(stamping, { holds: HELD_AS_STAMPED })))[TWICE ?? ""]).toBe(
+      "a second sync from the stored cursors added 1 events"
+    )
   })
 
   test("fails a connector whose cursor runs ahead of the events it comes with, since a sync that stops there loses the rest", async () => {
