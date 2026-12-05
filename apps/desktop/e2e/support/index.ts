@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { connectCore, homePaths, type CoreConnection } from "@kuroko/core/client"
 import { launches } from "./launches"
-import { standInMicrophone, toneWav } from "./microphone"
+import { standInMicrophone, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "./microphone"
 import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
@@ -27,10 +27,10 @@ interface AppFixtures {
   /** A data folder of the test's own. It is removed when the test is over, however the test ended. */
   home: string
   /**
-   * Starts the app on that folder, with the test's own variables unless others are given and with any switches for
-   * Chromium, and quits it when the test is over, also when it is still starting then.
+   * Starts the app on that folder, with the test's own variables unless others are given, any switches for Chromium
+   * and any modules Electron is to load first, and quits it when the test is over, also when it is still starting then.
    */
-  launchApp(env?: NodeJS.ProcessEnv, switches?: string[]): Promise<ElectronApplication>
+  launchApp(env?: NodeJS.ProcessEnv, switches?: string[], loadedFirst?: string[]): Promise<ElectronApplication>
   /** A speech-to-text provider of the test's own, on this Mac. It is closed when the test is over. */
   stt: ScriptedSttServer
   /** A model provider of the test's own, on this Mac, which takes `MODEL_KEY` and no other. It is closed when the test is over. */
@@ -99,9 +99,11 @@ export const test = base.extend<AppFixtures>({
   launchApp: async ({ home }, use) => {
     const launched = launches(quitApp)
     try {
-      await use((env = process.env, switches = []) =>
-        launched.note(electron.launch({ args: [APP_FOLDER, MOCK_KEYCHAIN, ...switches], env: { ...env, KUROKO_HOME: home } }))
-      )
+      await use((env = process.env, switches = [], loadedFirst = []) => {
+        // Electron loads a module before the app only when it is named ahead of the app's folder.
+        const args = [...loadedFirst.flatMap((module) => ["--require", module]), APP_FOLDER, MOCK_KEYCHAIN, ...switches]
+        return launched.note(electron.launch({ args, env: { ...env, KUROKO_HOME: home } }))
+      })
     } finally {
       await launched.quitAll()
     }
@@ -144,7 +146,9 @@ export async function startedOnStandInMicrophone(
 ): Promise<{ app: ElectronApplication; toolbar: Page; settings: Page }> {
   const tone = base.info().outputPath("tone.wav")
   fs.writeFileSync(tone, toneWav())
-  const app = await launchApp(process.env, standInMicrophone(tone, asksTheShell))
+  const unsandboxed = base.info().outputPath("unsandboxedAudioService.cjs")
+  fs.writeFileSync(unsandboxed, UNSANDBOXED_AUDIO_SERVICE)
+  const app = await launchApp(process.env, standInMicrophone(tone, asksTheShell), [unsandboxed])
   const toolbar = await app.firstWindow()
   await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
   await toolbar.evaluate(`window.api.invoke("settings:update", { audioSource: "microphone" })`)

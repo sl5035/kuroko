@@ -1,8 +1,9 @@
 import { once } from "node:events"
+import vm from "node:vm"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
 import { launches } from "../e2e/support/launches"
-import { heardAs, toneWav } from "../e2e/support/microphone"
+import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
 import { scriptedModelServer } from "../e2e/support/modelServer"
 import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
 import { Framer } from "../src/capture/framer"
@@ -101,6 +102,36 @@ describe("what a provider is sent, measured", () => {
     expect(soundOf(new Int16Array(0), OUTPUT_RATE_HZ)).toEqual({ peak: 0, hertz: 0 })
     // Two changes of sign in eight samples, read at 8 Hz: one period a second.
     expect(soundOf(Int16Array.of(5, 0, 0, -7, -2, 0, 3, 3), 8)).toEqual({ peak: 7, hertz: 1 })
+  })
+})
+
+// Only a test of the whole app, on a Mac that is not locked, shows that Electron acts on the module. What it asks for is run here.
+describe("the module a launch on the stand-in microphone has Electron load first", () => {
+  /** Runs the module on a stand-in for Electron's command line, and gives the features that are disabled once it has run. */
+  function disabledAfter(switches: Map<string, string>): string | undefined {
+    const commandLine = {
+      // Electron answers with no text for a switch that is not set.
+      getSwitchValue: (name: string): string => switches.get(name) ?? "",
+      appendSwitch: (name: string, value: string): void => void switches.set(name, value)
+    }
+    vm.runInNewContext(UNSANDBOXED_AUDIO_SERVICE, {
+      require: (name: string) => (name === "electron" ? { app: { commandLine } } : undefined)
+    })
+    return switches.get("disable-features")
+  }
+
+  it("adds the audio service's sandbox to the features Playwright's loader disabled, and takes none of them back", () => {
+    const afterTheLoader = new Map([
+      ["disable-features", "PaintHolding,MediaRouter"],
+      ["enable-features", "CDPScreenshotNewSurface"]
+    ])
+
+    expect(disabledAfter(afterTheLoader)).toBe("PaintHolding,MediaRouter,AudioServiceSandbox")
+    expect(afterTheLoader.get("enable-features")).toBe("CDPScreenshotNewSurface")
+  })
+
+  it("disables that feature alone where none was disabled before", () => {
+    expect(disabledAfter(new Map())).toBe("AudioServiceSandbox")
   })
 })
 

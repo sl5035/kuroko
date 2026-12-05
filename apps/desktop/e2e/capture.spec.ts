@@ -50,6 +50,20 @@ function captureWindows(app: ElectronApplication): Promise<Array<{ visible: bool
   )
 }
 
+/** Whether each window's process, and that of Chromium's audio service, runs in a sandbox, as Electron tells it. */
+function sandboxed(app: ElectronApplication): Promise<{ windows: boolean[]; audioService: boolean[] }> {
+  return app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    const processes = electronApp.getAppMetrics()
+    const inSandbox = (pid: number): boolean => processes.some((process) => process.pid === pid && process.sandboxed === true)
+    return {
+      windows: BrowserWindow.getAllWindows().map((window) => inSandbox(window.webContents.getOSProcessId())),
+      audioService: processes
+        .filter((process) => process.serviceName === "audio.mojom.AudioService")
+        .map((process) => inSandbox(process.pid))
+    }
+  })
+}
+
 /** Where the capture stands, asked over the channel the Diagnostics section asks on. */
 function captureState(window: Page): Promise<CaptureState> {
   return window.evaluate<CaptureState>(`window.api.invoke("capture:state")`)
@@ -203,6 +217,9 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
     { authorization: `Token ${SCRIPTED_KEY}`, parameters: { encoding: "linear16", sample_rate: "16000" } }
   ])
   await expect.poll(() => stt.streams().map((stream) => heardAs(stream.lastSecond)), { timeout: CAPTURE_READY_MS }).toEqual(["the tone"])
+  // The audio service read the tone's file, which its sandbox refuses it: this launch runs it outside one. That is
+  // all the stand-in microphone costs: the toolbar's window, the settings window and the capture's keep their own.
+  expect(await sandboxed(app)).toEqual({ windows: [true, true, true], audioService: [false] })
   stt.say(SCRIPTED_LINE, "final")
   await expect.poll(() => said, { timeout: CAPTURE_READY_MS }).toEqual([`microphone: ${SCRIPTED_LINE}`])
   expect(stt.heard().streams).toBe(1)

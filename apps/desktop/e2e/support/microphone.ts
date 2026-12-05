@@ -52,6 +52,16 @@ export function standInMicrophone(tone: string, asksTheShell: boolean): string[]
 }
 
 /**
+ * A module Electron loads before the app, to have the audio service run outside its sandbox: inside it the service is
+ * refused every file a test can write, and the stand-in microphone plays silence in place of the file's tone.
+ */
+export const UNSANDBOXED_AUDIO_SERVICE = `const { app } = require("electron")
+// Playwright's loader sets this switch over one given as an argument: the feature is added here to those it disabled.
+const disabled = app.commandLine.getSwitchValue("disable-features")
+app.commandLine.appendSwitch("disable-features", [disabled, "AudioServiceSandbox"].filter(Boolean).join(","))
+`
+
+/**
  * Whether macOS starts no audio input just now, which it does not behind a locked screen or under a closed lid.
  * Chromium's audio service sets up the Mac's own input before it opens even its stand-in microphone, and waits
  * for that without end, so a capture then never gets as far as its first frame.
