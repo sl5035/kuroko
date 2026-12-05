@@ -92,6 +92,17 @@ export const EFFORTS: Array<{ effort: Effort; label: string }> = Object.keys(EFF
   .map((effort) => ({ effort, label: EFFORT_WORDS[effort] }))
 
 /**
+ * What to know of an effort before it is saved, or null. The core asks a model not to think only where it knows how
+ * that model is told so, and no window is told which models those are.
+ */
+export function effortNoteInWords(effort: Effort): string | null {
+  if (effort !== "none") return null
+  return t(
+    "Not every model can be asked not to think. One that cannot is asked for low effort instead, and may still think before it answers."
+  )
+}
+
+/**
  * The names the core counts its model calls under, each in the words it has in this section, in the section's order:
  * the roles, then the embedding model's own name, which no setting has.
  */

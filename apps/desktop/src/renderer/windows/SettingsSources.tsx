@@ -2,7 +2,15 @@ import { useId } from "react"
 import { t } from "@shared/i18n"
 import { useCoreCall, useCoreStatus } from "@/lib/core"
 import { useRefreshWhileVisible } from "@/lib/hooks"
-import { failuresInWords, holdingsInWords, lastReadInWords, runFailureInWords, sourceStateInWords, type Source } from "@/lib/sources"
+import {
+  failuresInWords,
+  holdingsInWords,
+  lastReadInWords,
+  NO_SOURCE_IN_WORDS,
+  runFailureInWords,
+  sourceStateInWords,
+  type Source
+} from "@/lib/sources"
 import { unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
@@ -39,13 +47,7 @@ export function SettingsSources() {
 /** Each source the core lists, in the core's order, or how one is connected while there is none. */
 function Sources({ sources }: { sources: Source[] }) {
   if (sources.length === 0) {
-    return (
-      <p className="selectable max-w-prose text-body text-fg-3">
-        {t(
-          "No source is connected yet. For now a source is connected from the command line: pnpm kuroko seed <folder> loads a workspace folder, such as the sample one in fixtures/workspaces/small."
-        )}
-      </p>
-    )
+    return <p className="selectable max-w-prose text-body text-fg-3">{NO_SOURCE_IN_WORDS}</p>
   }
   const now = new Date()
   return (

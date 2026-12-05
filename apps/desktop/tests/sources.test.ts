@@ -5,6 +5,7 @@ import {
   failuresInWords,
   holdingsInWords,
   lastReadInWords,
+  NO_SOURCE_IN_WORDS,
   runFailureInWords,
   sourceStateInWords,
   type Source
@@ -106,6 +107,18 @@ function call() {
   }
   return { query, answer }
 }
+
+describe("how a source is connected while there is none", () => {
+  it("is with the command line's command, and says which data folder that loads when it is told none", () => {
+    expect(NO_SOURCE_IN_WORDS).toContain("pnpm kuroko seed <folder>")
+    expect(NO_SOURCE_IN_WORDS).toContain("into the development data folder, which is the one Kuroko uses when it runs from the source tree")
+  })
+
+  // The command as it stands fills another folder than an installed app's, and that app's core, while it runs, refuses it.
+  it("says what an installed app needs: to be quit first, and its own data folder named", () => {
+    expect(NO_SOURCE_IN_WORDS).toContain("For the installed app, quit Kuroko first and name its data folder with --home")
+  })
+})
 
 describe("what the Sources section has of its call", () => {
   const now = new Date(2026, 11, 5, 15, 30)

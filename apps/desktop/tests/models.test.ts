@@ -2,6 +2,7 @@ import { SETTINGS, WINDOW_SETTING_CHANGES_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   CORE_CHOICE,
+  effortNoteInWords,
   EFFORTS,
   embeddingDraft,
   isEffort,
@@ -77,6 +78,22 @@ describe("the choices a control offers", () => {
   it("are not what a page could send in their place", () => {
     expect([CORE_CHOICE, "", "google", "constructor", "toString"].filter(isProvider)).toEqual([])
     expect(["", "max", "constructor", "toString"].filter(isEffort)).toEqual([])
+  })
+})
+
+describe("what is said under an effort that is chosen", () => {
+  // The core asks a model not to think only when it knows how that model is told so, and no window is told which those are.
+  it("is that not every model can be asked not to think, and what the core asks of one that cannot", () => {
+    expect(effortNoteInWords("none")).toBe(
+      "Not every model can be asked not to think. One that cannot is asked for low effort instead, and may still think before it answers."
+    )
+  })
+
+  it("is nothing for an effort that every model takes", () => {
+    const taken = EFFORTS.map(({ effort }) => effort).filter((effort) => effort !== "none")
+
+    expect(taken).toEqual(["low", "medium", "high"])
+    expect(taken.map(effortNoteInWords)).toEqual([null, null, null])
   })
 })
 

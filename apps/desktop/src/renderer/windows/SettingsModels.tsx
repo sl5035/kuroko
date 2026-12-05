@@ -4,6 +4,7 @@ import { useCoreCall, useCoreSettings, useCoreStatus, type CoreSettings } from "
 import { heldKeys, holdsKeyFor } from "@/lib/keys"
 import {
   CORE_CHOICE,
+  effortNoteInWords,
   EFFORTS,
   embeddingDraft,
   isEffort,
@@ -172,26 +173,31 @@ function ModelName({ value, onChange }: { value: string; onChange: (model: strin
 }
 
 function RoleControls({ draft, onChange }: { draft: RoleDraft; onChange: (draft: RoleDraft) => void }) {
+  const named = draft.provider !== CORE_CHOICE
+  const effortNote = named ? effortNoteInWords(draft.effort) : null
   return (
-    <div className="flex items-center gap-2">
-      <ProviderSelect value={draft.provider} onChange={(provider) => onChange(withProvider(draft, provider))} />
-      {draft.provider !== CORE_CHOICE && (
-        <>
-          <ModelName value={draft.model} onChange={(model) => onChange({ ...draft, model })} />
-          <select
-            aria-label={t("Effort")}
-            className={cn(FIELD_LOOK, "h-8")}
-            value={draft.effort}
-            onChange={(event) => onChange(isEffort(event.target.value) ? { ...draft, effort: event.target.value } : draft)}
-          >
-            {EFFORTS.map(({ effort, label }) => (
-              <option key={effort} value={effort}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </>
-      )}
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <ProviderSelect value={draft.provider} onChange={(provider) => onChange(withProvider(draft, provider))} />
+        {named && (
+          <>
+            <ModelName value={draft.model} onChange={(model) => onChange({ ...draft, model })} />
+            <select
+              aria-label={t("Effort")}
+              className={cn(FIELD_LOOK, "h-8")}
+              value={draft.effort}
+              onChange={(event) => onChange(isEffort(event.target.value) ? { ...draft, effort: event.target.value } : draft)}
+            >
+              {EFFORTS.map(({ effort, label }) => (
+                <option key={effort} value={effort}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+      </div>
+      {effortNote && <p className="max-w-prose text-ui text-fg-3">{effortNote}</p>}
     </div>
   )
 }

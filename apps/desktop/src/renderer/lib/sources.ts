@@ -13,6 +13,14 @@ const STATE_WORDS: Record<Source["status"], string> = {
   error: t("Failing")
 }
 
+/**
+ * How a source is connected while there is none: with the command line's command, which loads the development data
+ * folder unless it is told another. An installed app has a folder of its own, and a core the command cannot load through.
+ */
+export const NO_SOURCE_IN_WORDS = t(
+  "No source is connected yet. For now a source is connected from the command line: pnpm kuroko seed <folder> loads a workspace folder, such as the sample one in fixtures/workspaces/small, into the development data folder, which is the one Kuroko uses when it runs from the source tree. For the installed app, quit Kuroko first and name its data folder with --home."
+)
+
 /** A source's state, in a word. */
 export function sourceStateInWords(status: Source["status"]): string {
   return STATE_WORDS[status]
