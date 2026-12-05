@@ -1,5 +1,5 @@
 import { connectCore } from "@kuroko/core/client"
-import { ScriptedStt, startTestCore, tempHome } from "@kuroko/core/testing"
+import { ScriptedStt } from "@kuroko/core/testing"
 import {
   AUDIO_CHANNEL_MICROPHONE,
   AUDIO_CHANNEL_SYSTEM,
@@ -23,6 +23,7 @@ import type { CoreCallReply, CoreEvent, MeetingReply } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
 import type { CoreState, CoreStatus } from "../src/shared/types"
 import { manualTimers } from "./manualTimers"
+import { ownTempHome, ownTestCore } from "./ownTestCore"
 
 type Said = EventParams<"session.state">
 
@@ -1638,8 +1639,7 @@ describe("a meeting in a real core", () => {
 
   it("is refused while the core holds no key, and with one sends each channel's frames to a stream of its own, in order", async () => {
     const stt = new ScriptedStt({ scripts: [[{ fromSample: 0, toSample: 1_600, text: "We ship on Friday.", turnEnd: true }]] })
-    const core = await startTestCore({ stt })
-    onTestFinished(() => core.stop())
+    const core = await ownTestCore({ stt })
     const { connection, capture, controller } = await shellOn(core.core.socketPath)
 
     expect(await controller.start({ keep: true })).toEqual(refusedWith("not_configured"))
@@ -1672,8 +1672,8 @@ describe("a meeting in a real core", () => {
   })
 
   it("is carried on in the core that is started after its own stopped: the same meeting, with the frames kept meanwhile first", async () => {
-    const temp = tempHome()
-    const first = await startTestCore({ stt: new ScriptedStt() }, temp)
+    const temp = ownTempHome()
+    const first = await ownTestCore({ stt: new ScriptedStt() }, temp)
     await first.client.call("secrets.set", { name: "assemblyai.apiKey", value: KEY })
     const shell = await shellOn(first.core.socketPath)
     const { supervisor, capture, controller, notices, window } = shell
@@ -1696,8 +1696,7 @@ describe("a meeting in a real core", () => {
 
     // The next core starts on the same folder, and is handed its key before the shell's connection is ready.
     const stt = new ScriptedStt()
-    const second = await startTestCore({ stt }, temp)
-    onTestFinished(() => second.stop())
+    const second = await ownTestCore({ stt }, temp)
     await second.client.call("secrets.set", { name: "assemblyai.apiKey", value: KEY })
     const connection = await connectCore({ socketPath: second.core.socketPath, client: "kuroko-shell" })
     onTestFinished(() => connection.close())

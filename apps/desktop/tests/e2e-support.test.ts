@@ -1,10 +1,12 @@
 import { once } from "node:events"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
+import { launches } from "../e2e/support/launches"
 import { heardAs, toneWav } from "../e2e/support/microphone"
 import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
 import { Framer } from "../src/capture/framer"
 import { OUTPUT_RATE_HZ, Resampler } from "../src/capture/resampler"
+import { stoppedAfterTest } from "./stoppedAfterTest"
 
 // The tests of the whole app cannot hear behind a locked screen, so what they would check of the sound is checked
 // here as well, on what the capture's own resampler and framer make of the file the stand-in microphone plays.
@@ -124,8 +126,7 @@ describe("the scripted provider", () => {
   }
 
   it("keeps what each stream was opened with, and measures the last second it was sent at the rate its request gave", async () => {
-    const { stt, close } = await scriptedSttServer()
-    onTestFinished(close)
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
     const tone = captured(filePlayed(3), FILE_RATE_HZ).subarray(-OUTPUT_RATE_HZ)
 
     const asACore = await streamTo(`${stt.url}/?encoding=linear16&sample_rate=16000&model=nova-3`, { Authorization: "Token made-up-key" })
@@ -147,11 +148,44 @@ describe("the scripted provider", () => {
   })
 
   it("measures a stream that was told half the rate an octave down", async () => {
-    const { stt, close } = await scriptedSttServer()
-    onTestFinished(close)
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
     const stream = await streamTo(`${stt.url}/?encoding=linear16&sample_rate=8000`, { Authorization: "Token made-up-key" })
     await stream.send(captured(filePlayed(3), FILE_RATE_HZ).subarray(-OUTPUT_RATE_HZ), 1)
 
     expect(Math.round(stt.streams()[0].lastSecond.hertz)).toBe(220)
+  })
+})
+
+// A test of the whole app has its app quit by the fixture that launched it, when the test is over.
+describe("the apps a test of the whole app launches", () => {
+  /** What quits an app, a name here, and the names it was asked to quit. */
+  function quitting() {
+    const quit: string[] = []
+    return { quit, launched: launches(async (app: string) => void quit.push(app)) }
+  }
+
+  // A test whose time runs out while its app launches ends as this one does: with the launch still going on.
+  it("are each quit when the test is over, in the order they were launched, also one that is still starting then", async () => {
+    const { quit, launched } = quitting()
+    let starts = (_app: string): void => {}
+
+    expect(await launched.note(Promise.resolve("first"))).toBe("first")
+    void launched.note(new Promise<string>((resolve) => (starts = resolve)))
+    const over = launched.quitAll()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(quit).toEqual(["first"])
+    starts("second")
+    await over
+
+    expect(quit).toEqual(["first", "second"])
+  })
+
+  it("leave none to quit of a launch that failed, which whoever awaits the launch hears of", async () => {
+    const { quit, launched } = quitting()
+
+    await expect(launched.note(Promise.reject<string>(new Error("the app could not be started")))).rejects.toThrow("could not be started")
+    await launched.quitAll()
+
+    expect(quit).toEqual([])
   })
 })

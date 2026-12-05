@@ -74,6 +74,15 @@ const REAL_TIME_WAITS = [
   { selector: "CallExpression[callee.name=/^(setTimeout|setInterval)$/]", message: AWAIT_THE_CODE }
 ]
 
+// What starts a core or makes its data folder with nothing arranged for their end: a test that fails, or whose time
+// runs out during the start, would leave both. One file of the app's tests arranges the end first, and may import these.
+const OWN_TEST_CORE = "apps/desktop/tests/ownTestCore.ts"
+const UNARRANGED_STARTS = {
+  name: "@kuroko/core/testing",
+  importNames: ["startTestCore", "tempHome"],
+  message: "A test of the app takes its core from ownTestCore and its data folder from ownTempHome: both have gone when the test finishes."
+}
+
 // An import() whose path is not written out cannot be checked against any pattern.
 const UNREADABLE_IMPORT = {
   selector: "ImportExpression[source.type!='Literal']",
@@ -481,7 +490,14 @@ export default tseslint.config(
   {
     // The app's unit tests. Its tests of the whole app (e2e) start the real app, and have only the real clock to wait on.
     files: ["apps/desktop/tests/**"],
-    rules: { "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, ...REAL_TIME_WAITS] }
+    rules: {
+      "no-restricted-imports": ["error", { paths: [UNARRANGED_STARTS] }],
+      "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, ...REAL_TIME_WAITS]
+    }
+  },
+  {
+    files: [OWN_TEST_CORE],
+    rules: { "no-restricted-imports": "off" }
   },
   {
     // Tool configuration files must default-export their settings.

@@ -230,6 +230,23 @@ describe("what the lint refuses a test of the app", () => {
   it("and a test of the whole app is not held to that", async () => {
     expect(await refused("e2e/capture.spec.ts", WAITS_ON_REAL_TIME)).toEqual([])
   })
+
+  // A core a test starts by itself runs on when the test fails before the line that stops it, and one whose stop is
+  // arranged once it has started runs on when the test's time is up during the start. Its folder stays with it.
+  it("is a core or a data folder of its own making: the file that arranges the end of both is the only one to make them", async () => {
+    const MAKES_ITS_OWN = [
+      `import { startTestCore } from "@kuroko/core/testing"`,
+      `import { ScriptedStt, tempHome as folder } from "@kuroko/core/testing"`,
+      `import * as testing from "@kuroko/core/testing"`
+    ]
+    const HAS_THEM_ENDED = [
+      `import { ScriptedStt, type TempHome, type TestCore } from "@kuroko/core/testing"`,
+      `import { ownTempHome, ownTestCore } from "./ownTestCore"`
+    ]
+
+    expect(await refused("tests/settings.test.ts", [...HAS_THEM_ENDED, ...MAKES_ITS_OWN])).toEqual(MAKES_ITS_OWN)
+    expect(await refused("tests/ownTestCore.ts", MAKES_ITS_OWN)).toEqual([])
+  })
 })
 
 describe("what the lint refuses anywhere", () => {

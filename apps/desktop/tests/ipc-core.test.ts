@@ -1,6 +1,5 @@
 import { EventEmitter } from "node:events"
 import type { CoreConnection } from "@kuroko/core/client"
-import { startTestCore } from "@kuroko/core/testing"
 import {
   createClient,
   EVENT_NAMES,
@@ -16,7 +15,7 @@ import {
   WINDOW_METHODS,
   type Client
 } from "@kuroko/protocol"
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 
@@ -30,6 +29,7 @@ import { registerIpc } from "../src/main/bridge"
 import { relayCore } from "../src/main/bridge/core"
 import { Supervisor } from "../src/main/supervisor/supervisor"
 import type { CoreCallReply } from "../src/shared/ipc"
+import { ownTestCore } from "./ownTestCore"
 
 afterEach(() => {
   fake.handlers.clear()
@@ -596,8 +596,7 @@ describe("what the bridge carries, against what the protocol marks for windows",
 // No stand-in for the connection here: the protocol's own client, on the socket of a core started for the test.
 describe("the relay on a real connection to a core", () => {
   async function relayed() {
-    const core = await startTestCore()
-    onTestFinished(() => core.stop())
+    const core = await ownTestCore()
     const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
     const logger = { warn: vi.fn(), error: vi.fn() }
     const { setTimer } = heldTimers()

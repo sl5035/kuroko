@@ -1,0 +1,24 @@
+/**
+ * The apps a test launches, each noted the moment its launch begins: a list of the apps that have started misses one
+ * that is still starting when the test's time is up, and nobody quits that one.
+ */
+export function launches<App>(quit: (app: App) => Promise<void>) {
+  const begun: Promise<App>[] = []
+  return {
+    /** Notes a launch that has just begun, and hands it on as it is. */
+    note(launching: Promise<App>): Promise<App> {
+      begun.push(launching)
+      return launching
+    },
+    /** Quits each app once it has started, in the order they were launched. */
+    async quitAll(): Promise<void> {
+      for (const launching of begun) {
+        await launching.then(
+          quit,
+          // A launch that failed left no app to quit, and whoever awaits it hears of the failure.
+          () => {}
+        )
+      }
+    }
+  }
+}

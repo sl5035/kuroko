@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { connectCore, homePaths, type CoreConnection } from "@kuroko/core/client"
+import { launches } from "./launches"
 import { standInMicrophone, toneWav } from "./microphone"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
@@ -18,7 +19,7 @@ interface AppFixtures {
   home: string
   /**
    * Starts the app on that folder, with the test's own variables unless others are given and with any switches for
-   * Chromium, and quits it when the test is over.
+   * Chromium, and quits it when the test is over, also when it is still starting then.
    */
   launchApp(env?: NodeJS.ProcessEnv, switches?: string[]): Promise<ElectronApplication>
   /** A speech-to-text provider of the test's own, on this Mac. It is closed when the test is over. */
@@ -73,15 +74,13 @@ export const test = base.extend<AppFixtures>({
     }
   },
   launchApp: async ({ home }, use) => {
-    const started: ElectronApplication[] = []
+    const launched = launches(quitApp)
     try {
-      await use(async (env = process.env, switches = []) => {
-        const app = await electron.launch({ args: [APP_FOLDER, ...switches], env: { ...env, KUROKO_HOME: home } })
-        started.push(app)
-        return app
-      })
+      await use((env = process.env, switches = []) =>
+        launched.note(electron.launch({ args: [APP_FOLDER, ...switches], env: { ...env, KUROKO_HOME: home } }))
+      )
     } finally {
-      for (const app of started) await quitApp(app)
+      await launched.quitAll()
     }
   }
 })
