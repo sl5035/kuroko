@@ -17,7 +17,10 @@ async function refused(file: string, lines: string[]): Promise<string[]> {
   return [...new Set(found.map((message) => lines[message.line - 1]))]
 }
 
-/** The core by its package's name, whichever of its files is asked for, and by paths that lead into its folder. */
+/**
+ * The core by its package's name, whichever of its files is asked for, and by paths that lead into its folder:
+ * relative ones, and ones that climb out of the folder an alias of the app's stands for.
+ */
 const CORE_IN_ANY_FORM = [
   `import { startCore } from "@kuroko/core"`,
   `void import("@kuroko/core")`,
@@ -26,8 +29,23 @@ const CORE_IN_ANY_FORM = [
   `void import("@kuroko/core/process")`,
   `void import("@kuroko/core/testing")`,
   `void import("../../../../packages/core/src/main")`,
-  `void import("../../node_modules/@kuroko/core/src/main")`
+  `void import("../../node_modules/@kuroko/core/src/main")`,
+  `import { startCore as byAlias } from "@shared/../../../../packages/core/src/main"`,
+  `void import("@shared/../../../../packages/core/src/main")`,
+  `void import("@shared/../../../../packages/core/src/testing/index")`,
+  `void import("@/../../../../packages/core/src/client/index")`
 ]
+
+/** The protocol's code, in every form that loads it. Only `import type` and `export type` load none of it. */
+const PROTOCOL_CODE = [
+  `import { METHODS } from "@kuroko/protocol"`,
+  `import { type EventName } from "@kuroko/protocol"`,
+  `import "@kuroko/protocol"`,
+  `export { createClient } from "@kuroko/protocol"`,
+  `export * from "@kuroko/protocol"`,
+  `void import("@kuroko/protocol")`
+]
+const PROTOCOL_TYPES = [`import type { MethodName } from "@kuroko/protocol"`, `export type { ErrorCode } from "@kuroko/protocol"`]
 
 // The lint is what keeps a window's code from Electron, Node, the shell and the core. A path is refused the same
 // way whether an import statement names it or an import() expression does.
@@ -40,19 +58,25 @@ describe("what the lint refuses the interface to import", () => {
     `import { dataPaths } from "../../main/paths"`,
     `void import("../../main/paths")`,
     `void import("../../preload")`,
+    // The same folder by a way round, and from an alias.
+    `void import("../../../../desktop/src/main/paths")`,
+    `void import("@shared/../main/paths")`,
     ...CORE_IN_ANY_FORM
   ]
   const OWN = [
     `void import("./levels")`,
     `void import("@shared/types")`,
     `void import("electron-store")`,
-    `void import("some-library/packages/part")`,
-    `import type { MethodName } from "@kuroko/protocol"`,
-    `void import("@kuroko/protocol")`
+    `void import("some-library/packages/part")`
   ]
 
   it("is Electron, Node, the shell's code and the core, in a statement or in an import()", async () => {
     expect(await refused("src/renderer/lib/utils.ts", [...OWN, ...CROSSING])).toEqual(CROSSING)
+  })
+
+  // The schemas and the client are code, and with them a window's script would carry the whole contract and its library.
+  it("is the protocol's code, while the protocol's types are its to import", async () => {
+    expect(await refused("src/renderer/lib/utils.ts", [...PROTOCOL_TYPES, ...PROTOCOL_CODE])).toEqual(PROTOCOL_CODE)
   })
 
   it("is any import() whose path is not written out, since it cannot be checked", async () => {
@@ -67,7 +91,14 @@ describe("what the lint refuses the interface to import", () => {
 })
 
 describe("what the lint refuses the shell to import", () => {
-  const CROSSING = [`import { cn } from "../renderer/lib/utils"`, `void import("../renderer/lib/utils")`, `void import("@/lib/utils")`]
+  const CROSSING = [
+    `import { cn } from "../renderer/lib/utils"`,
+    `void import("../renderer/lib/utils")`,
+    `void import("@/lib/utils")`,
+    // The same folder by a way round, and from an alias.
+    `void import("../../desktop/src/renderer/lib/utils")`,
+    `void import("@shared/../renderer/lib/utils")`
+  ]
   const OWN = [`void import("./paths")`, `void import("electron")`, `void import("node:fs")`]
 
   it.each(["src/main/tray.ts", "src/preload/index.ts"])("is the interface's code, in a statement or in an import() (%s)", async (file) => {
@@ -79,8 +110,8 @@ describe("what the lint refuses the shell to import", () => {
     "is everything of the core but the file that connects to its socket (%s)",
     async (file) => {
       const reaching = [
-        `import type { Client } from "@kuroko/protocol"`,
-        `void import("@kuroko/protocol")`,
+        ...PROTOCOL_TYPES,
+        ...PROTOCOL_CODE,
         `import { connectCore } from "@kuroko/core/client"`,
         `void import("@kuroko/core/client")`
       ]
@@ -100,15 +131,17 @@ describe("what the lint refuses the code both sides share to import", () => {
       `void import("electron")`,
       `void import("node:fs")`,
       `void import("../main/paths")`,
-      `void import("../renderer/lib/utils")`
+      `void import("../renderer/lib/utils")`,
+      `void import("../../../desktop/src/main/paths")`,
+      `void import("../../src/renderer/lib/utils")`
     ]
     expect(await refused("src/shared/ipc.ts", [`void import("./types")`, ...crossing])).toEqual(crossing)
   })
 
   // A window runs this code too, and a window reaches the core only through the shell.
-  it("is the core in any form, while the protocol's contract is its to import", async () => {
-    const own = [`import type { MethodName } from "@kuroko/protocol"`, `void import("@kuroko/protocol")`]
-    expect(await refused("src/shared/ipc.ts", [...own, ...CORE_IN_ANY_FORM])).toEqual(CORE_IN_ANY_FORM)
+  it("is the core in any form and the protocol's code, while the protocol's types are its to import", async () => {
+    const crossing = [...CORE_IN_ANY_FORM, ...PROTOCOL_CODE]
+    expect(await refused("src/shared/ipc.ts", [...PROTOCOL_TYPES, ...crossing])).toEqual(crossing)
   })
 })
 

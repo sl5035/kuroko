@@ -19,15 +19,28 @@ const ELECTRON = { regex: "^electron(/|$)", message: "A window has no Electron: 
 const NODE_BUILT_INS = { regex: `^(node:|(${builtinModules.join("|")})$)`, message: "A window has no Node." }
 const SEPARATE =
   "The shell (src/main, src/preload) and the interface (src/renderer) share code only through src/shared, which imports from neither."
-// A relative path that climbs into the other side's folder, and for the interface's folder its @/ alias as well.
-const SHELL_CODE = { regex: String.raw`(^|/)\.\./(src/)?(main|preload)(/|$)`, message: SEPARATE }
-const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(src/)?renderer(/|$)`, message: SEPARATE }
+// A path that climbs into the other side's folder, by whatever way round and from an alias as from a relative
+// path, and for the interface's folder its @/ alias as well.
+const SHELL_CODE = { regex: String.raw`(^|/)\.\./(.*/)?(main|preload)(/|$)`, message: SEPARATE }
+const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(.*/)?renderer(/|$)`, message: SEPARATE }
 // What the app may take from this workspace's packages: the contract, and for the shell the one file that connects to
-// a core's socket. Each is imported by its name; a relative path into a package's folder would reach everything in it.
-const BY_PATH = String.raw`^\.\.?/(.*/)?(packages|node_modules)/`
+// a core's socket. Each is imported by its name; a path that climbs into a package's folder would reach everything in it.
+const BY_PATH = String.raw`(^|/)\.\.?/(.*/)?(packages|node_modules)/`
 const WINDOW_PACKAGES = {
   regex: `^@kuroko/(?!protocol$)|${BY_PATH}`,
   message: "Of this workspace's packages a window may import only @kuroko/protocol: it reaches the core through the shell."
+}
+// Of the contract a window takes the types alone: its schemas and its client are code, which stays in the shell.
+// Code is loaded by an import or a re-export that is not of types only, and by an import().
+const LOADS_CODE = [
+  "ImportDeclaration[importKind!='type']",
+  "ExportNamedDeclaration[exportKind!='type']",
+  "ExportAllDeclaration[exportKind!='type']",
+  "ImportExpression"
+]
+const PROTOCOL_CODE = {
+  selector: `:matches(${LOADS_CODE.join(", ")})[source.value='@kuroko/protocol']`,
+  message: "A window takes only types from @kuroko/protocol, with import type: its schemas and its client stay in the shell."
 }
 const SHELL_PACKAGES = {
   regex: `^@kuroko/(?!(protocol|core/client)$)|${BY_PATH}`,
@@ -48,7 +61,7 @@ const UNREADABLE_IMPORT = {
 
 // no-restricted-imports reads import and export statements only, so the same patterns are also given to
 // no-restricted-syntax for import() expressions. A slash inside a selector's regular expression takes a backslash.
-function refuseImports(...patterns) {
+function refuseImports(patterns, ...otherSyntax) {
   const expressions = patterns.map(({ regex, message }) => ({
     selector: `ImportExpression[source.value=/${regex.replaceAll("/", String.raw`\/`)}/]`,
     message
@@ -56,7 +69,7 @@ function refuseImports(...patterns) {
   return {
     "no-restricted-imports": ["error", { patterns }],
     // A rule's options here replace the ones set for every file, so those are repeated.
-    "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, UNREADABLE_IMPORT, ...expressions]
+    "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, UNREADABLE_IMPORT, ...expressions, ...otherSyntax]
   }
 }
 
@@ -458,16 +471,16 @@ export default tseslint.config(
     // The interface runs in a sandboxed window: a browser's globals, and no Node, Electron, shell or core code to import.
     files: INTERFACE,
     languageOptions: { globals: globals.browser },
-    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE, WINDOW_PACKAGES)
+    rules: refuseImports([ELECTRON, NODE_BUILT_INS, SHELL_CODE, WINDOW_PACKAGES], PROTOCOL_CODE)
   },
   {
     // The shell and the interface both run this, so it is held to the limits of both.
     files: SHARED,
     languageOptions: { globals: globals["shared-node-browser"] },
-    rules: refuseImports(ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE, WINDOW_PACKAGES)
+    rules: refuseImports([ELECTRON, NODE_BUILT_INS, SHELL_CODE, INTERFACE_CODE, WINDOW_PACKAGES], PROTOCOL_CODE)
   },
   {
     files: SHELL,
-    rules: refuseImports(INTERFACE_CODE, SHELL_PACKAGES)
+    rules: refuseImports([INTERFACE_CODE, SHELL_PACKAGES])
   }
 )
