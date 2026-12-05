@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest"
-import { keywordSnippet, searchKeyword, type KeywordQuery } from "../../src/index/keyword"
+import { keywordSnippet, searchKeyword, type KeywordHit, type KeywordQuery } from "../../src/index/keyword"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { readChunk } from "../../src/store/chunks"
 import {
+  ACCOUNT,
   append,
   at,
   comment,
@@ -190,6 +192,46 @@ describe("searchKeyword", () => {
 
       expect(found(bench, "rollout", { limit: 1, sources: ["slack"] })).toEqual(["#launch, 2026-10-10 09:00"])
       expect(found(bench, "rollout", { limit: 1, until: at(10) })).toEqual(["#launch, 2026-10-10 09:00"])
+    })
+  })
+
+  describe("an account that is being removed", () => {
+    const TICKET = issue("issue-rollout", { key: "ENG-7", title: "Rollout checklist", text: "Everything the rollout needs." })
+
+    /** A bench whose two accounts hold the same ticket and a note each, all of which a search for the rollout finds. */
+    async function twoAccounts(): Promise<Bench> {
+      const bench = openBench()
+      connect(bench.db, OTHER_ACCOUNT)
+      append(bench, [TICKET, note("doc-plan", "Rollout plan", "How the rollout goes.")])
+      append(bench, [TICKET, note("doc-retro", "Rollout retro", "How the rollout went.")], { accountId: OTHER_ACCOUNT })
+      await deriveQueued(bench)
+      return bench
+    }
+
+    test("is searched no more from the moment its removal is asked for, though its chunks are still in the index", async () => {
+      const bench = await twoAccounts()
+      const before = found(bench, "rollout").sort()
+
+      disconnectAccount(bench, OTHER_ACCOUNT)
+
+      expect(before).toEqual(["ENG-7 Rollout checklist", "ENG-7 Rollout checklist", "Rollout plan", "Rollout retro"])
+      expect(found(bench, "rollout").sort()).toEqual(["ENG-7 Rollout checklist", "Rollout plan"])
+      expect(storedChunks(bench.db)).toHaveLength(4)
+    })
+
+    test("makes room under the limit for the hits of the other accounts, and its key puts none of its own chunks first", async () => {
+      const bench = await twoAccounts()
+      const hits = (limit: number): KeywordHit[] => searchKeyword(bench.db, { query: "rollout went ENG-7", limit })
+      const accountOf = (hit: KeywordHit): unknown =>
+        bench.db.get<{ account: string }>("SELECT account_id AS account FROM chunk WHERE id = ?", hit.chunkId)?.account
+      const before = hits(2).map(accountOf)
+
+      disconnectAccount(bench, OTHER_ACCOUNT)
+
+      // Both tickets carry the key and come first while both accounts are in use; the retro is the best match of all in words.
+      expect(before.sort()).toEqual([OTHER_ACCOUNT, ACCOUNT].sort())
+      expect(hits(2).map(accountOf)).toEqual([ACCOUNT, ACCOUNT])
+      expect(hits(50)).toHaveLength(2)
     })
   })
 

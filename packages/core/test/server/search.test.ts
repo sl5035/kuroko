@@ -1,7 +1,22 @@
 import { METHODS, type MethodParams, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { searchHandlers } from "../../src/server/search"
-import { append, at, deriveQueued, document, issue, message, openBench, removal, storedChunks, type Bench } from "../ingest/support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  connect,
+  deriveQueued,
+  document,
+  issue,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  removal,
+  storedChunks,
+  type Bench
+} from "../ingest/support"
 import { errorOf, greetedPeer, type Peer, serveRpc } from "./support"
 
 const NO_SUCH_CHUNK = "no chunk has that id: what it was cut from has changed or gone since the search that found it"
@@ -238,6 +253,22 @@ describe("search.open", () => {
 
     expect(await peer.request(2, "search.open", { chunkId })).toEqual(errorOf(2, "not_found", NO_SUCH_CHUNK))
     expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["#launch, 2026-10-10 09:00"])
+  })
+
+  test("answers not_found for a chunk of an account that is being removed, and search.query finds nothing of that account", async () => {
+    const { bench, peer } = await searching([KICKOFF, TICKET])
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+    const chunkId = chunkIdOf(bench, "#launch, 2026-10-10 09:00")
+    const before = { opened: (await open(peer, chunkId)).text, found: (await query(peer, { query: "rollout signing keys" })).hits.length }
+
+    disconnectAccount(bench, ACCOUNT)
+
+    expect(before).toEqual({ opened: "Maya Okafor (2026-10-10 09:01): The rollout starts on Monday.", found: 3 })
+    expect(await peer.request(2, "search.open", { chunkId })).toEqual(errorOf(2, "not_found", NO_SUCH_CHUNK))
+    expect((await query(peer, { query: "rollout signing keys" })).hits.map((hit) => hit.title)).toEqual(["ENG-142 Rotate the signing keys"])
+    expect(storedChunks(bench.db)).toHaveLength(3)
   })
 
   test("writes nothing of the chunk to the log", async () => {

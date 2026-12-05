@@ -2,10 +2,24 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
-import { disconnectAccount } from "../../src/ingest/disconnect"
+import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
+import { drain } from "../../src/ingest/jobs"
 import { backupDatabase, openDatabase } from "../../src/store"
 import { closing } from "../store/support"
-import { append, at, connect, deriveQueued, document, message, openBench, OTHER_ACCOUNT, removal, search, type Bench } from "./support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  connect,
+  deriveQueued,
+  document,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  removal,
+  search,
+  type Bench
+} from "./support"
 
 // Several lines long: a text that fills more of a page than the row written in its place leaves more of itself behind.
 const SECRET = [
@@ -123,7 +137,10 @@ describe("what a deletion leaves on disk", () => {
     await deriveQueued(bench)
 
     disconnectAccount(bench, OTHER_ACCOUNT)
+    const taken = await drain(bench, disconnectHandlers(bench))
 
+    expect(taken).toMatchObject({ failed: 0 })
+    expect(bench.db.all("SELECT id FROM source_account")).toEqual([{ id: ACCOUNT }])
     expect(tracesInIndex(bench)).toEqual([])
     expect(tracesOnDisk(bench)).toEqual([])
     expect(search(bench.db, "heron")).toHaveLength(4)

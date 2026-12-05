@@ -1,45 +1,81 @@
 import { z } from "zod"
 import type { Clock } from "../platform/clock"
 import type { Random } from "../platform/random"
-import { deleteAccount, setAccountStatus } from "../store/accounts"
-import { deleteAccountChunks } from "../store/chunks"
+import {
+  deleteAccount,
+  deleteAccountRows,
+  listRemovals,
+  readAccount,
+  setAccountStatus,
+  type AccountTable,
+  type RowLimit
+} from "../store/accounts"
 import type { Db } from "../store/database"
-import { deleteAccountEvents } from "../store/events"
 import { deleteJobs } from "../store/jobs"
-import { enqueue, type JobHandlers } from "./jobs"
+import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
 
-/** The kind of the jobs that finish the removal of an account. */
+/** The kind of the jobs that take an account away, a step to a run. */
 export const DISCONNECT_JOB = "disconnect"
+
+/**
+ * What one step of a removal may take, the tables in the order they are emptied. A step holds the event loop for a few
+ * milliseconds: a chunk costs by the text the full-text index gives up, an event by the content the file overwrites.
+ */
+export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
+  { table: "chunk", rows: 8, bytes: 1_600 },
+  { table: "object_head", rows: 500 },
+  { table: "source_event", rows: 100, bytes: 1_000_000 },
+  { table: "sync_failure", rows: 500 },
+  { table: "sync_stream", rows: 500 }
+]
 
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
 
 /**
- * Removes an account and everything read through it: its events, its chunks, its cursors and its failures. The request is
- * queued first, so a removal that fails or is cut short is taken up again by the background work, after the next start if need be.
+ * Asks for an account to be removed with everything read through it. The account is marked at once, so that nothing reads it
+ * or writes to it any more, and its rows go in the background: a removal that is cut short goes on after the next start.
  */
 export function disconnectAccount(seams: { db: Db; clock: Clock; random: Random }, accountId: string): void {
-  enqueue(seams, { kind: DISCONNECT_JOB, key: accountId, payload: { accountId } })
-  removeAccount(seams.db, accountId)
+  const { db } = seams
+  db.transaction(() => {
+    // A request for an account that is not there would wait for one made later under the same id.
+    if (readAccount(db, accountId) === undefined) return
+    setAccountStatus(db, accountId, "disconnected")
+    enqueue(seams, requestFor(accountId))
+  })
 }
 
-/** What a job runner needs to finish the removals that were asked for and are not done. */
-export function disconnectHandlers({ db }: { db: Db }): JobHandlers {
+/** Asks again for every removal that is under way, so that one whose request failed for good is taken up by the next start. */
+export function resumeRemovals(seams: { db: Db; clock: Clock; random: Random }): void {
+  for (const accountId of listRemovals(seams.db)) enqueue(seams, requestFor(accountId))
+}
+
+/** What a job runner needs to take the accounts that are being removed away: each run of a request is one step of its account. */
+export function disconnectHandlers(seams: { db: Db; clock: Clock; random: Random }): JobHandlers {
   return {
     [DISCONNECT_JOB]: (payload) => {
-      removeAccount(db, REQUEST_SCHEMA.parse(payload).accountId)
+      const { accountId } = REQUEST_SCHEMA.parse(payload)
+      // Asked for again while rows are left: the queue gives the other jobs, and the event loop, their turn before the next step.
+      if (!removeStep(seams.db, accountId)) enqueue(seams, requestFor(accountId))
     }
   }
 }
 
-/** Everything goes in one transaction, so a removal that fails or is cut short leaves the account as it was, still asked for. */
-function removeAccount(db: Db, accountId: string): void {
-  db.transaction(() => {
-    // The mark is what lets the log give up its rows, and it is undone with them if the removal fails.
+function requestFor(accountId: string): JobRequest {
+  return { kind: DISCONNECT_JOB, key: accountId, payload: { accountId } }
+}
+
+/** Takes away the next rows of an account, or the account itself once it holds none, and says whether the account is gone. */
+function removeStep(db: Db, accountId: string): boolean {
+  return db.transaction(() => {
+    // The mark is what lets the log give up its rows. A request that was queued without it sets it here.
     setAccountStatus(db, accountId, "disconnected")
-    deleteAccountEvents(db, accountId)
-    deleteAccountChunks(db, accountId)
+    for (const { table, ...limit } of REMOVAL_STEPS) {
+      if (deleteAccountRows(db, accountId, table, limit) > 0) return false
+    }
     deleteAccount(db, accountId)
     // The request goes with the account: one left behind could remove an account made later under the same id.
     deleteJobs(db, DISCONNECT_JOB, accountId)
+    return true
   })
 }

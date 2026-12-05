@@ -11,9 +11,12 @@ export {
   clearFailure,
   countAccountRows,
   deleteAccount,
+  deleteAccountRows,
   insertAccount,
+  isBeingRemoved,
   listAccounts,
   listFailures,
+  listRemovals,
   listStreams,
   markStreamError,
   markStreamOk,
@@ -24,10 +27,13 @@ export {
   saveFailure,
   setAccountStatus,
   type AccountCounts,
+  type AccountInUse,
   type AccountStatus,
+  type AccountTable,
   type FailedItem,
   type FailureCount,
   type FailureRef,
+  type RowLimit,
   type SourceAccount,
   type StreamRef,
   type StreamState
@@ -35,7 +41,6 @@ export {
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
 export {
   chunkedUnits,
-  deleteAccountChunks,
   deleteChunksFrom,
   readChunk,
   unitChunkHashes,
@@ -48,7 +53,6 @@ export {
 } from "./chunks"
 export { openDatabase, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
 export {
-  deleteAccountEvents,
   erasePayloadsBefore,
   hasLaterVersion,
   insertEvent,

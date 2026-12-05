@@ -47,12 +47,12 @@ interface StoredChunk extends Omit<ChunkRow, "spans"> {
 
 const SPANS_SCHEMA = z.array(z.strictObject({ objectId: z.string(), eventSeq: z.int(), start: z.int(), end: z.int() }))
 
-/** The chunk with this id, or undefined when its unit no longer has one there. */
+/** The chunk with this id, or undefined when its unit no longer has one there, or its account is being removed. */
 export function readChunk(db: Db, id: string): ChunkRow | undefined {
   const row = db.get<StoredChunk>(
     `SELECT id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
        spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId
-     FROM chunk WHERE id = ?`,
+     FROM chunk WHERE id = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
     id
   )
   if (row === undefined) return undefined
@@ -165,8 +165,4 @@ export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef
     unitKey,
     firstOrdinal
   ).changes
-}
-
-export function deleteAccountChunks(db: Db, accountId: string): void {
-  db.run("DELETE FROM chunk WHERE account_id = ?", accountId)
 }

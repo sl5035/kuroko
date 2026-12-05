@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vitest"
-import { chunkedUnits, readChunk, unitChunkHashes, writeChunk, writeChunkSpans, type ChunkRow, type Db } from "../../src/store/index"
+import {
+  chunkedUnits,
+  readChunk,
+  setAccountStatus,
+  unitChunkHashes,
+  writeChunk,
+  writeChunkSpans,
+  type ChunkRow,
+  type Db
+} from "../../src/store/index"
 import { ACCOUNT, assertIndexInStep, at, connect, openBench, OTHER_ACCOUNT, search } from "../ingest/support"
 
 const CHUNK: ChunkRow = {
@@ -44,6 +53,21 @@ describe("readChunk", () => {
 
     expect(readChunk(db, "c0ffe")).toBeUndefined()
     expect(readChunk(db, "")).toBeUndefined()
+  })
+
+  test("gives undefined for a chunk of an account whose removal was asked for, though the chunk is still there", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    writeChunk(db, CHUNK)
+    writeChunk(db, { ...CHUNK, id: "decaf", accountId: OTHER_ACCOUNT })
+    const before = readChunk(db, "c0ffee")
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(before).toEqual(CHUNK)
+    expect(readChunk(db, "c0ffee")).toBeUndefined()
+    expect(db.all("SELECT id FROM chunk ORDER BY id")).toEqual([{ id: "c0ffee" }, { id: "decaf" }])
+    expect(readChunk(db, "decaf")).toMatchObject({ id: "decaf", accountId: OTHER_ACCOUNT })
   })
 
   test("refuses spans that are not what a chunk's spans are, instead of handing them on", () => {

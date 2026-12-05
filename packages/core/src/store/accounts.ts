@@ -14,6 +14,11 @@ export interface SourceAccount {
   createdAt: string
 }
 
+/** An account that is in use: its removal has not been asked for. */
+export interface AccountInUse extends SourceAccount {
+  status: Exclude<AccountStatus, "disconnected">
+}
+
 /** Names one stream of an account: a channel, a repository, a calendar. */
 export interface StreamRef {
   accountId: string
@@ -46,6 +51,15 @@ export interface FailureCount {
   nextAt: string | null
 }
 
+/** A table that holds rows of an account. */
+export type AccountTable = keyof typeof CONTENT_OF
+
+/** The most a bounded delete may take: so many rows, and of a table whose rows hold content, so many bytes of it. */
+export interface RowLimit {
+  rows: number
+  bytes?: number
+}
+
 /** How much the store holds for one account. */
 export interface AccountCounts {
   /** Events in the log, every version of every object. */
@@ -63,6 +77,8 @@ interface StreamRow extends Omit<StreamState, "cursor"> {
   cursorJson: string | null
 }
 
+// The tables an account's rows lie in, each with the column that holds content, which is what makes a row of it costly to delete.
+const CONTENT_OF = { chunk: "text", object_head: null, source_event: "payload_json", sync_failure: null, sync_stream: null } as const
 const ACCOUNT_COLUMNS = "id, source, label, config_json AS configJson, status, created_at AS createdAt"
 const STREAM_COLUMNS =
   "cursor_json AS cursorJson, window_end AS windowEnd, last_ok_at AS lastOkAt, last_error AS lastError, updated_at AS updatedAt"
@@ -84,9 +100,23 @@ export function readAccount(db: Db, id: string): SourceAccount | undefined {
   return row === undefined ? undefined : toAccount(row)
 }
 
-/** Every account, oldest first. */
-export function listAccounts(db: Db): SourceAccount[] {
-  return db.all<AccountRow>(`SELECT ${ACCOUNT_COLUMNS} FROM source_account ORDER BY created_at, id`).map(toAccount)
+/** Every account that is in use, oldest first: one whose removal was asked for is on its way out, and is left out. */
+export function listAccounts(db: Db): AccountInUse[] {
+  return db
+    .all<AccountRow & Pick<AccountInUse, "status">>(
+      `SELECT ${ACCOUNT_COLUMNS} FROM source_account WHERE status <> 'disconnected' ORDER BY created_at, id`
+    )
+    .map(toAccount)
+}
+
+/** The ids of the accounts whose removal was asked for and is not finished. */
+export function listRemovals(db: Db): string[] {
+  return db.all<{ id: string }>("SELECT id FROM source_account WHERE status = 'disconnected' ORDER BY id").map((account) => account.id)
+}
+
+/** Whether an account's removal was asked for and is not finished: nothing reads such an account, and nothing is written for it. */
+export function isBeingRemoved(db: Db, id: string): boolean {
+  return db.get("SELECT 1 AS found FROM source_account WHERE id = ? AND status = 'disconnected'", id) !== undefined
 }
 
 export function countAccountRows(db: Db, accountId: string): AccountCounts {
@@ -106,10 +136,28 @@ export function setAccountStatus(db: Db, id: string, status: AccountStatus): voi
   db.run("UPDATE source_account SET status = ? WHERE id = ?", status, id)
 }
 
-/** Deletes an account with its streams and failures. Its events must be gone already: the log refers to the account. */
+/**
+ * Deletes some of the rows a table holds for an account, and returns how many: at most `rows`, and where rows hold content,
+ * the first and then only as many as keep that content within `bytes`. The log gives its rows up only for a disconnected account.
+ */
+export function deleteAccountRows(db: Db, accountId: string, table: AccountTable, { rows, bytes }: RowLimit): number {
+  const content = CONTENT_OF[table]
+  const some = `SELECT rowid FROM ${table} WHERE account_id = ?1 LIMIT ?2`
+  if (content === null || bytes === undefined) return db.run(`DELETE FROM ${table} WHERE rowid IN (${some})`, accountId, rows).changes
+  return db.run(
+    `DELETE FROM ${table} WHERE rowid IN (
+       SELECT rowid FROM (
+         SELECT rowid, bytes, sum(bytes) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before
+         FROM (SELECT rowid, coalesce(octet_length(${content}), 0) AS bytes FROM ${table} WHERE account_id = ?1 LIMIT ?2)
+       ) WHERE before IS NULL OR before + bytes <= ?3)`,
+    accountId,
+    rows,
+    bytes
+  ).changes
+}
+
+/** Deletes an account's own row. Everything read through the account must be gone already: the log refers to the account. */
 export function deleteAccount(db: Db, id: string): void {
-  db.run("DELETE FROM sync_stream WHERE account_id = ?", id)
-  db.run("DELETE FROM sync_failure WHERE account_id = ?", id)
   db.run("DELETE FROM source_account WHERE id = ?", id)
 }
 
@@ -234,7 +282,7 @@ export function saveFailure(
   )
 }
 
-function toAccount({ configJson, ...account }: AccountRow): SourceAccount {
+function toAccount<Row extends AccountRow>({ configJson, ...account }: Row): Omit<Row, "configJson"> & Pick<SourceAccount, "config"> {
   return { ...account, config: JSON.parse(configJson) }
 }
 

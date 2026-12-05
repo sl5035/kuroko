@@ -1,8 +1,9 @@
 import { z } from "zod"
 import { sourceEventSchema, type Batch, type ItemFailure, type SourceEvent } from "../connectors/contract"
 import type { Clock } from "../platform/clock"
+import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
-import { clearFailure, listFailures, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
+import { clearFailure, isBeingRemoved, listFailures, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
 import type { UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
@@ -38,6 +39,9 @@ export interface AppendResult {
   /** Items recorded as failed: those the connector reported, and events that do not match the schema. */
   failures: number
 }
+
+/** Raised when a batch arrives for an account whose removal was asked for. */
+export class AccountBeingRemovedError extends KurokoError {}
 
 /** Names one item of a source: what a failure is recorded against. */
 type Item = Pick<ItemFailure, "source" | "kind" | "objectId">
@@ -80,7 +84,7 @@ export function failureRetryDelayMs(attempts: number): number | null {
 
 /**
  * Stores a batch in one transaction: its events, the heads they move, the derivations they make due, its failures and its
- * cursor. If anything throws, nothing of the batch is stored, the cursor included.
+ * cursor. If anything throws, nothing of the batch is stored, the cursor included; it throws for an account that is being removed.
  */
 export function appendBatch(
   { db, clock, random }: { db: Db; clock: Clock; random: Random },
@@ -89,6 +93,10 @@ export function appendBatch(
   const now = clock.now()
   const receivedAt = isoTime(now)
   return db.transaction(() => {
+    // What a run still brings for an account on its way out would be stored only to be taken away again.
+    if (isBeingRemoved(db, accountId)) {
+      throw new AccountBeingRemovedError(`account ${accountId} is being removed: nothing more is stored for it`)
+    }
     const counts = { inserted: 0, duplicates: 0 }
     const invalid: ItemFailure[] = []
     const read = new Map<string, Item>()

@@ -3,6 +3,7 @@ import { PAYLOAD_SCHEMAS } from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
+import { isBeingRemoved } from "../store/accounts"
 import { deleteChunksFrom, unitChunkHashes, writeChunk, writeChunkSpans, type ChunkHashes, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
@@ -76,6 +77,8 @@ export function derivationHandlers(seams: { db: Db; clock: Clock }): JobHandlers
  */
 export function deriveUnit({ db }: { db: Db; clock: Clock }, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
   return db.transaction(() => {
+    // An account on its way out is cut no more: the chunks it still has go with it, and one written now would have to go too.
+    if (isBeingRemoved(db, ref.accountId)) return { written: 0, deleted: 0, unchanged: 0 }
     const members = liveMembers(db, ref)
     const parent = commentedOn(db, ref, members)
     const unit = buildUnit({ key: ref.unitKey, source: ref.source, members, parent })

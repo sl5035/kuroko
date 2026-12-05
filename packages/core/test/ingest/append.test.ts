@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import type { ItemFailure, SourceEvent } from "../../src/connectors/contract"
-import { eventIdOf, FAILURE_PAGE_SIZE, failureRetryDelayMs, forgetOtherFailures, itemKey } from "../../src/ingest/append"
+import {
+  AccountBeingRemovedError,
+  eventIdOf,
+  FAILURE_PAGE_SIZE,
+  failureRetryDelayMs,
+  forgetOtherFailures,
+  itemKey
+} from "../../src/ingest/append"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { type Random, seededRandom } from "../../src/platform/random"
 import { readHead, readPlacement, readStream } from "../../src/store"
 import {
@@ -225,6 +233,23 @@ describe("appendBatch", () => {
     expect(() => append(bench, [message("m1")], { accountId: "acct-nobody" })).toThrow(/FOREIGN KEY constraint failed/)
 
     expect(rows(bench.db, "source_event")).toEqual([])
+  })
+
+  test("refuses a batch for an account that is being removed, whatever it brings, and stores nothing of it", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m1")], { cursor: "page-1" })
+    disconnectAccount(bench, ACCOUNT)
+    const before = WRITTEN_TABLES.map((table) => rows(bench.db, table))
+    const failed: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
+
+    expect(() => append(bench, [message("m2"), issue("issue-1")], { cursor: "page-2", failures: [failed] })).toThrow(
+      new AccountBeingRemovedError(`account ${ACCOUNT} is being removed: nothing more is stored for it`)
+    )
+    expect(() => append(bench, [], { cursor: "page-2" })).toThrow(AccountBeingRemovedError)
+
+    expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
+    expect(append(bench, [message("m2")], { accountId: OTHER_ACCOUNT })).toEqual({ inserted: 1, duplicates: 0, failures: 0 })
   })
 
   test("an edit becomes a second version, and the head moves to it", () => {

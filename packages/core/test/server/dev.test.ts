@@ -3,6 +3,8 @@ import os from "node:os"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
+import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
+import { drain } from "../../src/ingest/jobs"
 import { devHandlers } from "../../src/server/dev"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
 import { createTestPlatform } from "../../src/testing/index"
@@ -28,6 +30,7 @@ const NO_FOLDER = "dev.seed was given a path that is no folder"
 const NO_STREAM = "the folder holds no stream to load: a stream is a file named <stream>.jsonl"
 
 const NOTHING_AMISS = { rejected: 0, heldBack: 0 }
+const EVERY_TABLE = ["source_account", "sync_stream", "sync_failure", "source_event", "object_head", "chunk", "job"] as const
 
 const KICKOFF = message("m-kickoff", { text: "The rollout starts on Monday." })
 const REPLY = message("m-reply", { text: "Monday works.", parentId: "m-kickoff" })
@@ -396,6 +399,26 @@ describe("dev.seed", () => {
     expect(readAccount(bench.db, "fixture-demo")?.config).toEqual({ path: first })
     expect(rows(bench.db, "source_event")).toEqual(before)
     expect(await seed(first)).toMatchObject({ result: { events: 1 } })
+  })
+
+  test("refuses to load a folder into an account that is being removed, with conflict, and loads it as a new account once that one is gone", async () => {
+    const folder = workspace("demo", { chat: [KICKOFF] })
+    const { bench, seed } = await seeding()
+    await seed(folder)
+    fs.appendFileSync(path.join(folder, "chat.jsonl"), lines([REPLY]))
+    disconnectAccount(bench, "fixture-demo")
+    const before = EVERY_TABLE.map((table) => rows(bench.db, table))
+    bench.clock.advance(MINUTE)
+
+    const refused = await seed(folder)
+    const untouched = EVERY_TABLE.map((table) => rows(bench.db, table))
+    await drain(bench, disconnectHandlers(bench))
+
+    expect(refused).toEqual(errorOf(1, "conflict", "account fixture-demo is being removed: load the folder again once it is gone"))
+    expect(untouched).toEqual(before)
+    expect(seededAccounts(bench)).toEqual([])
+    expect(await seed(folder)).toMatchObject({ result: { accountId: "fixture-demo", events: 2, chunks: 1 } })
+    expect(readAccount(bench.db, "fixture-demo")).toMatchObject({ status: "connected", createdAt: at(1) })
   })
 
   test("gives folders of different names accounts of their own", async () => {

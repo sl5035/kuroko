@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { syncStream } from "../../src/ingest/sync"
 import { KurokoError } from "../../src/platform/errors"
 import { sourcesHandlers } from "../../src/server/sources"
-import { insertAccount, setAccountStatus } from "../../src/store/index"
+import { insertAccount } from "../../src/store/index"
 import { ACCOUNT, append, at, deriveQueued, document, message, MINUTE, openBench, pagedConnector, type Bench } from "../ingest/support"
 import { greetedPeer, serveRpc, successOf } from "./support"
 
@@ -106,7 +107,7 @@ describe("sources.list", () => {
     )
   })
 
-  test("leaves out an account that is being removed", async () => {
+  test("leaves out an account from the moment its removal is asked for, though what was read through it is still there", async () => {
     const bench = openBench()
     insertAccount(bench.db, {
       id: "acct-going",
@@ -116,12 +117,14 @@ describe("sources.list", () => {
       status: "connected",
       createdAt: at(1)
     })
+    append(bench, [message("m1"), document("doc-1")], { accountId: "acct-going" })
     const { list } = await listing(bench)
     const before = await list()
 
-    setAccountStatus(bench.db, "acct-going", "disconnected")
+    disconnectAccount(bench, "acct-going")
 
-    expect(before).toMatchObject({ result: { accounts: [{ accountId: ACCOUNT }, { accountId: "acct-going" }] } })
+    expect(before).toMatchObject({ result: { accounts: [{ accountId: ACCOUNT }, { accountId: "acct-going", events: 2 }] } })
     expect(await list()).toEqual(successOf(1, { accounts: [{ ...WORK, ...NOTHING_HELD }] }))
+    expect(bench.db.all("SELECT 1 FROM source_event WHERE account_id = 'acct-going'")).toHaveLength(2)
   })
 })

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest"
 import { eventIdOf } from "../../src/ingest/append"
 import { CHUNKER_VERSION } from "../../src/ingest/chunker"
 import { DERIVE_JOB, derivationHandlers, deriveUnit } from "../../src/ingest/derive"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { drain, enqueue } from "../../src/ingest/jobs"
 import { KurokoError } from "../../src/platform/errors"
 import {
@@ -319,6 +320,31 @@ describe("deriveUnit", () => {
       { accountId: ACCOUNT, source: "github", title: "ENG-142 Fix the flaky test" }
     ])
     expect(new Set(written(bench).map((chunk) => chunk.id)).size).toBe(3)
+  })
+
+  test("cuts nothing for an account that is being removed, asked to rewrite or not, and leaves the chunks its units still have", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), document("doc-1", { text: THREE_SECTIONS })])
+    await deriveQueued(bench)
+    append(bench, [issue("issue-1", { text: "The keys were rotated." }, { occurredAt: at(5) })])
+    disconnectAccount(bench, ACCOUNT)
+    const before = rows(bench.db, "chunk")
+    const writes = changes(bench)
+
+    const derived = [
+      deriveUnit(bench, ISSUE_UNIT),
+      deriveUnit(bench, DOCUMENT_UNIT, { rewrite: true }),
+      deriveUnit(bench, { ...ISSUE_UNIT, unitKey: "object:never-written" })
+    ]
+
+    expect(derived).toEqual([
+      { written: 0, deleted: 0, unchanged: 0 },
+      { written: 0, deleted: 0, unchanged: 0 },
+      { written: 0, deleted: 0, unchanged: 0 }
+    ])
+    expect(before).toHaveLength(4)
+    expect(rows(bench.db, "chunk")).toEqual(before)
+    expect(changes(bench)).toBe(writes)
   })
 
   test("refuses a unit key of no known form, without repeating it", () => {

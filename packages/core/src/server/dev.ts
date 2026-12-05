@@ -133,5 +133,9 @@ function fixtureAccount(db: Db, clock: Clock, folder: string): SourceAccount {
   if (JSON.stringify(existing.config) !== JSON.stringify(account.config)) {
     throw new RpcError("conflict", `account ${account.id} already holds another folder of that name`)
   }
+  // An account on its way out takes nothing more; the folder becomes a new account once that one is gone.
+  if (existing.status === "disconnected") {
+    throw new RpcError("conflict", `account ${account.id} is being removed: load the folder again once it is gone`)
+  }
   return existing
 }

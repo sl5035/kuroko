@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { indexHandlers } from "../../src/server/index"
-import { setAccountStatus } from "../../src/store/index"
 import {
   ACCOUNT,
   append,
@@ -14,9 +14,11 @@ import {
   OTHER_ACCOUNT,
   rows,
   search,
+  START,
+  TurnHoldingClock,
   type Bench
 } from "../ingest/support"
-import { greetedPeer, serveRpc, successOf } from "./support"
+import { eventLoopTurn, greetedPeer, serveRpc, successOf } from "./support"
 
 const NOT_WRITTEN = "Nobody wrote this down."
 
@@ -66,15 +68,43 @@ describe("index.rebuild", () => {
     expect(await (await rebuilding(bench)).rebuild()).toEqual(successOf(1, { accounts: [] }))
   })
 
-  test("leaves an account that is being removed out of its answer, and that account's chunks as they are", async () => {
+  test("leaves an account whose removal was asked for out of its answer, and that account's chunks as they are", async () => {
     const bench = await twoAccounts()
     bench.db.run("UPDATE chunk SET text = ?", NOT_WRITTEN)
-    setAccountStatus(bench.db, OTHER_ACCOUNT, "disconnected")
+    disconnectAccount(bench, OTHER_ACCOUNT)
     const { rebuild } = await rebuilding(bench)
 
     expect(await rebuild()).toEqual(successOf(1, { accounts: [{ accountId: ACCOUNT, units: 2, chunks: 2, failed: 0 }] }))
 
     expect(search(bench.db, "nobody")).toEqual([NOT_WRITTEN])
+  })
+
+  test("cuts nothing more of an account whose removal is asked for while it is being rebuilt", async () => {
+    const clock = new TurnHoldingClock(START)
+    const bench = { ...(await twoAccounts()), clock }
+    bench.db.run("UPDATE chunk SET text = ?", NOT_WRITTEN)
+    const { rebuild } = await rebuilding(bench)
+
+    const answered = { over: false }
+    const answer = rebuild().finally(() => (answered.over = true))
+    // The rebuild waits for its turn after the one unit of the other account; this account's two units are still to come.
+    while (clock.waiting === 0) await eventLoopTurn()
+    disconnectAccount(bench, ACCOUNT)
+    while (!answered.over) {
+      clock.release()
+      await eventLoopTurn()
+    }
+
+    expect(await answer).toMatchObject({
+      result: {
+        accounts: [
+          { accountId: OTHER_ACCOUNT, chunks: 1 },
+          { accountId: ACCOUNT, chunks: 0 }
+        ]
+      }
+    })
+    expect(search(bench.db, "nobody")).toEqual([NOT_WRITTEN, NOT_WRITTEN])
+    expect(bench.db.all("SELECT DISTINCT account_id AS id FROM chunk WHERE text <> ?", NOT_WRITTEN)).toEqual([{ id: OTHER_ACCOUNT }])
   })
 
   test("says how many units of an account could not be derived, and rebuilds the rest", async () => {

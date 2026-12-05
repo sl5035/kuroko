@@ -1,30 +1,66 @@
 import { describe, expect, test } from "vitest"
 import {
   countAccountRows,
+  deleteAccount,
+  deleteAccountRows,
   insertAccount,
+  isBeingRemoved,
   listAccounts,
   listFailures,
+  listRemovals,
   listStreams,
   markStreamError,
   markStreamOk,
+  readAccount,
   saveCursor,
-  saveFailure
+  saveFailure,
+  setAccountStatus,
+  type AccountTable
 } from "../../src/store/index"
-import { ACCOUNT, append, at, connect, deriveQueued, document, message, openBench, OTHER_ACCOUNT } from "../ingest/support"
+import {
+  ACCOUNT,
+  append,
+  assertIndexInStep,
+  at,
+  connect,
+  deriveQueued,
+  document,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  rows,
+  search,
+  type Bench
+} from "../ingest/support"
 
 describe("listAccounts", () => {
   test("gives every account with what it was connected with, oldest first and by id among those of one moment", () => {
     const { db } = openBench()
     insertAccount(db, { id: "acct-b", source: "linear", label: "Later", config: { teams: ["ENG"] }, status: "paused", createdAt: at(5) })
-    insertAccount(db, { id: "acct-a", source: "github", label: "Later too", config: null, status: "disconnected", createdAt: at(5) })
+    insertAccount(db, { id: "acct-a", source: "github", label: "Later too", config: null, status: "connected", createdAt: at(5) })
     insertAccount(db, { id: "acct-z", source: "slack", label: "Earliest", config: {}, status: "error", createdAt: at(-5) })
 
     expect(listAccounts(db)).toEqual([
       { id: "acct-z", source: "slack", label: "Earliest", config: {}, status: "error", createdAt: at(-5) },
       { id: ACCOUNT, source: "fixture", label: "A made-up workspace", config: {}, status: "connected", createdAt: at(0) },
-      { id: "acct-a", source: "github", label: "Later too", config: null, status: "disconnected", createdAt: at(5) },
+      { id: "acct-a", source: "github", label: "Later too", config: null, status: "connected", createdAt: at(5) },
       { id: "acct-b", source: "linear", label: "Later", config: { teams: ["ENG"] }, status: "paused", createdAt: at(5) }
     ])
+  })
+
+  test("leaves out an account whose removal was asked for, which the list of removals names instead, and readAccount still gives", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    insertAccount(db, { id: "acct-going", source: "linear", label: "On its way out", config: {}, status: "error", createdAt: at(-5) })
+    const before = { inUse: listAccounts(db).map((account) => account.id), removals: listRemovals(db) }
+
+    setAccountStatus(db, "acct-going", "disconnected")
+    setAccountStatus(db, OTHER_ACCOUNT, "disconnected")
+
+    expect(before).toEqual({ inUse: ["acct-going", OTHER_ACCOUNT, ACCOUNT], removals: [] })
+    expect(listAccounts(db).map((account) => account.id)).toEqual([ACCOUNT])
+    expect(listRemovals(db)).toEqual(["acct-going", OTHER_ACCOUNT])
+    expect(readAccount(db, "acct-going")).toMatchObject({ id: "acct-going", status: "disconnected" })
   })
 
   test("gives none for a store with no account", () => {
@@ -32,6 +68,153 @@ describe("listAccounts", () => {
     db.run("DELETE FROM source_account")
 
     expect(listAccounts(db)).toEqual([])
+  })
+})
+
+describe("isBeingRemoved", () => {
+  test("is true of an account whose removal was asked for, and of no other: not one in use, in error or unknown", () => {
+    const { db } = openBench()
+    insertAccount(db, { id: "acct-failing", source: "linear", label: "Failing", config: {}, status: "error", createdAt: at(1) })
+    const before = isBeingRemoved(db, ACCOUNT)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(before).toBe(false)
+    expect(isBeingRemoved(db, ACCOUNT)).toBe(true)
+    expect(isBeingRemoved(db, "acct-failing")).toBe(false)
+    expect(isBeingRemoved(db, "acct-nobody")).toBe(false)
+  })
+})
+
+describe("deleteAccountRows", () => {
+  const TABLES: AccountTable[] = ["chunk", "object_head", "source_event", "sync_failure", "sync_stream"]
+
+  /** How many rows each of the tables holds for an account. */
+  function held({ db }: Bench, accountId: string): number[] {
+    return TABLES.map(
+      (table) => db.get<{ held: number }>(`SELECT count(*) AS held FROM ${table} WHERE account_id = ?`, accountId)?.held ?? -1
+    )
+  }
+
+  /** A bench whose two accounts each hold six short notes, their chunks, a cursor and two failures, the first marked for removal. */
+  async function twoAccounts(): Promise<Bench> {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) {
+      const notes = Array.from({ length: 6 }, (_, n) => document(`note-${n}`, { text: `Note ${n} on herons.` }))
+      const failures = ["m8", "m9"].map((objectId) => ({ source: "slack", kind: "message", objectId, reason: "unreadable_item" }))
+      append(bench, notes, { accountId, cursor: "page-2", failures })
+    }
+    await deriveQueued(bench)
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    return bench
+  }
+
+  test.each(TABLES)(
+    "takes at most so many rows of %s, of the account it is given and of no other, and says how many it took",
+    async (table) => {
+      const bench = await twoAccounts()
+      const column = TABLES.indexOf(table)
+      const before = held(bench, ACCOUNT)[column] ?? 0
+      const others = TABLES.map((other) => rows(bench.db, other).filter((row) => !Object.values(row).includes(ACCOUNT)))
+
+      const taken = [
+        deleteAccountRows(bench.db, ACCOUNT, table, { rows: 1 }),
+        deleteAccountRows(bench.db, ACCOUNT, table, { rows: 50 }),
+        deleteAccountRows(bench.db, ACCOUNT, table, { rows: 50 })
+      ]
+
+      expect(before).toBeGreaterThan(0)
+      expect(taken).toEqual([1, before - 1, 0])
+      expect(held(bench, ACCOUNT)).toEqual(TABLES.map((other, index) => (other === table ? 0 : held(bench, OTHER_ACCOUNT)[index])))
+      expect(TABLES.map((other) => rows(bench.db, other).filter((row) => !Object.values(row).includes(ACCOUNT)))).toEqual(others)
+      expect(deleteAccountRows(bench.db, "acct-nobody", table, { rows: 50 })).toBe(0)
+      assertIndexInStep(bench.db)
+    }
+  )
+
+  test("of rows that hold content, takes the first and then only those that keep what it takes within so many bytes", async () => {
+    const bench = openBench()
+    // Chunks of 300, 300, 300, 1,200 and 300 bytes of text, in the order the store keeps them.
+    const sizes = [300, 300, 300, 1_200, 300]
+    append(
+      bench,
+      sizes.map((size, n) => document(`note-${n}`, { text: "heron ".repeat(size / 6) }))
+    )
+    await deriveQueued(bench)
+    const left = (): number[] =>
+      bench.db.all<{ size: number }>("SELECT octet_length(text) AS size FROM chunk ORDER BY unit_key").map((chunk) => chunk.size)
+    const before = left()
+
+    const taken = [deleteAccountRows(bench.db, ACCOUNT, "chunk", { rows: 50, bytes: 700 })]
+    const afterOne = left()
+    taken.push(deleteAccountRows(bench.db, ACCOUNT, "chunk", { rows: 50, bytes: 700 }))
+    const afterTwo = left()
+    taken.push(deleteAccountRows(bench.db, ACCOUNT, "chunk", { rows: 50, bytes: 700 }))
+
+    expect(before).toEqual(sizes)
+    // Two of 300 bytes fit and a third would not; then the third fits and the long one would not; then the long one goes alone.
+    expect([afterOne, afterTwo, left()]).toEqual([[300, 1_200, 300], [1_200, 300], [300]])
+    expect(taken).toEqual([2, 1, 1])
+    expect(search(bench.db, "heron")).toHaveLength(1)
+    assertIndexInStep(bench.db)
+  })
+
+  test("counts an event by the content it holds, an erased one as nothing, and keeps to the row limit beside the bytes", async () => {
+    const bench = openBench()
+    const edits = [0, 1, 2, 3].map((minute) => message("m1", { text: "heron ".repeat(100) }, { occurredAt: at(minute) }))
+    append(bench, [...edits, message("m2", { text: "heron ".repeat(100) }, { occurredAt: at(4) })])
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    // The first three versions of the message lose their content, as when it was deleted after them.
+    bench.db.run("UPDATE source_event SET payload_json = NULL WHERE seq <= 3")
+    const sizes = bench.db.all<{ size: number | null }>("SELECT octet_length(payload_json) AS size FROM source_event ORDER BY seq")
+    const left = (): number => bench.db.all("SELECT 1 FROM source_event").length
+
+    const taken = [
+      deleteAccountRows(bench.db, ACCOUNT, "source_event", { rows: 2, bytes: 1 }),
+      deleteAccountRows(bench.db, ACCOUNT, "source_event", { rows: 50, bytes: 1 }),
+      deleteAccountRows(bench.db, ACCOUNT, "source_event", { rows: 50, bytes: 1 }),
+      deleteAccountRows(bench.db, ACCOUNT, "source_event", { rows: 50, bytes: 5_000 })
+    ]
+
+    expect(sizes.map(({ size }) => (size === null ? null : size > 600))).toEqual([null, null, null, true, true])
+    // Two erased events, which cost nothing, at the row limit; the third alone, since the next holds more than a byte;
+    // that one as the first of its step, whatever it holds; and the last within bytes enough.
+    expect(taken).toEqual([2, 1, 1, 1])
+    expect(left()).toBe(0)
+  })
+
+  test("refuses the events of an account that is not marked for removal, as the log itself does", async () => {
+    const bench = await twoAccounts()
+
+    expect(() => deleteAccountRows(bench.db, OTHER_ACCOUNT, "source_event", { rows: 50, bytes: 1_000_000 })).toThrow(
+      "source_event is append-only: rows are removed only with a disconnected account"
+    )
+    expect(held(bench, OTHER_ACCOUNT)).toEqual([6, 6, 6, 2, 1])
+  })
+})
+
+describe("deleteAccount", () => {
+  test("deletes the account's own row and nothing else, once what was read through it is gone", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    markStreamOk(db, { accountId: OTHER_ACCOUNT, stream: "tracker" }, { windowEnd: at(1), at: at(1) })
+
+    deleteAccount(db, ACCOUNT)
+    deleteAccount(db, "acct-nobody")
+
+    expect(readAccount(db, ACCOUNT)).toBeUndefined()
+    expect(readAccount(db, OTHER_ACCOUNT)).toMatchObject({ id: OTHER_ACCOUNT })
+    expect(listStreams(db, OTHER_ACCOUNT)).toHaveLength(1)
+  })
+
+  test("refuses an account whose events are still in the log, which refers to it", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    expect(() => deleteAccount(bench.db, ACCOUNT)).toThrow(/FOREIGN KEY constraint failed/)
+
+    expect(readAccount(bench.db, ACCOUNT)).toMatchObject({ id: ACCOUNT })
   })
 })
 

@@ -295,12 +295,6 @@ export function liveComments(db: Db, { accountId, source, objectId }: ObjectRef)
     .map(unflag)
 }
 
-/** Deletes an account's events and heads. The log lets its rows go only once the account is marked disconnected. */
-export function deleteAccountEvents(db: Db, accountId: string): void {
-  db.run("DELETE FROM object_head WHERE account_id = ?", accountId)
-  db.run("DELETE FROM source_event WHERE account_id = ?", accountId)
-}
-
 // SQLite has no boolean: EXISTS answers 0 or 1.
 function unflag<T extends Placement>(row: Flagged<T>): Omit<T, "hasReplies"> & { hasReplies: boolean } {
   return { ...row, hasReplies: row.hasReplies === 1 }

@@ -41,6 +41,7 @@ export function searchKeyword(db: Db, { query, limit, sources, since, until }: K
   const match = matchExpression(query)
   if (match === undefined) return []
   const sourceList = sources === undefined ? null : JSON.stringify(sources)
+  // An account that is being removed is searched no more, though its chunks leave the index only a few at a time.
   return db.all<KeywordHit>(
     `SELECT c.rowid AS chunkRowid, c.id AS chunkId, -bm25(chunk_fts, ${TITLE_WEIGHT}, ${TEXT_WEIGHT}) AS score
      FROM chunk_fts JOIN chunk c ON c.rowid = chunk_fts.rowid
@@ -48,6 +49,7 @@ export function searchKeyword(db: Db, { query, limit, sources, since, until }: K
        AND (?2 IS NULL OR c.source IN (SELECT value FROM json_each(?2)))
        AND (?3 IS NULL OR c.ts >= ?3)
        AND (?4 IS NULL OR c.ts <= ?4)
+       AND c.account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
      ORDER BY c.rowid IN (SELECT value FROM json_each(?5)) DESC, score DESC, c.rowid
      LIMIT ?6`,
     match,
