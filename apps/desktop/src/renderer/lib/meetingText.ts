@@ -41,6 +41,13 @@ export function sourceNoticeText(said: SourceNotice): string | null {
   }
 }
 
+/** What to show of a notice of the core's about a channel's speech-to-text stream; a stream that failed for good paused the meeting. */
+export function sessionNoticeText(code: "stt_reconnecting" | "stt_failed" | "stt_auth"): string {
+  if (code === "stt_reconnecting") return t("The connection to speech-to-text was lost. Kuroko is connecting again.")
+  if (code === "stt_auth") return t("The speech-to-text provider refused the key, so the meeting is paused. Check the key, then resume.")
+  return t("Speech-to-text kept failing, so the meeting is paused. Resume to try again.")
+}
+
 /** What to show of a meeting's capture as a whole, or of a meeting whose core went away. */
 export function meetingNoticeText(said: Exclude<MeetingNotice, SourceNotice>): string {
   switch (said.code) {

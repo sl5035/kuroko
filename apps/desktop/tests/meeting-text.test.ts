@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { meetingError, meetingNoticeText, sourceNoticeText } from "../src/renderer/lib/meetingText"
+import { meetingError, meetingNoticeText, sessionNoticeText, sourceNoticeText } from "../src/renderer/lib/meetingText"
 import type { CaptureFailure } from "../src/shared/capture"
 
 const FAILURES: CaptureFailure[] = ["denied", "not_found", "unreadable", "no_audio", "failed"]
@@ -76,6 +76,20 @@ describe("what the user is told of a meeting the shell has something to say of",
   })
 })
 
+describe("what the user is told of the core's speech-to-text streams", () => {
+  it("that the connection was lost and is being made again, while a stream is opened again", () => {
+    expect(sessionNoticeText("stt_reconnecting")).toBe("The connection to speech-to-text was lost. Kuroko is connecting again.")
+  })
+
+  // The core pauses the session for both, which closes the streams a provider bills for.
+  it("why the meeting is paused, and what to do, when a stream failed for good or the provider refused the key", () => {
+    expect(sessionNoticeText("stt_failed")).toBe("Speech-to-text kept failing, so the meeting is paused. Resume to try again.")
+    expect(sessionNoticeText("stt_auth")).toBe(
+      "The speech-to-text provider refused the key, so the meeting is paused. Check the key, then resume."
+    )
+  })
+})
+
 describe("what the user is told of a control the shell refused", () => {
   it("that speech-to-text is not set up, that the core is not running, or the code of anything else", () => {
     expect(meetingError({ code: "not_configured" })).toBe("Speech-to-text is not set up yet, so listening can't start.")
@@ -103,7 +117,10 @@ describe("every one of those texts", () => {
       meetingNoticeText({ code: "capture_ended", reason: "no_source" }),
       meetingNoticeText({ code: "capture_ended", reason: "window_failed" }),
       meetingError({ code: "not_configured" }),
-      meetingError({ code: "unavailable" })
+      meetingError({ code: "unavailable" }),
+      sessionNoticeText("stt_reconnecting"),
+      sessionNoticeText("stt_failed"),
+      sessionNoticeText("stt_auth")
     ]
     for (const text of told) expect(listed).toContain(text)
     expect(listed).toContain("Kuroko couldn't do that ({code}). Try again in a moment.")
