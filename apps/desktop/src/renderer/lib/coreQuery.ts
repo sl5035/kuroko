@@ -54,11 +54,19 @@ export class CoreQuery<M extends WindowMethod> {
   }
 
   /**
-   * Asks again, unless the answer to the last call is still awaited: that answer is taken when it comes, and one
-   * more call would only wait behind it. A core that is on its way is not asked: it is when it is ready.
+   * Asks again, as a timer does, unless the answer to the last call is still awaited: that answer is taken when it
+   * comes, and one more call would only wait behind it. A core that is on its way is not asked: it is when it is ready.
    */
   readonly reload = (): void => {
     if (!onItsWay(this.coreState) && !this.asking) this.load()
+  }
+
+  /**
+   * Asks again because what the call is answered with has changed. An answer that is still awaited was asked for
+   * before the change, so it is dropped when it comes. A core that is on its way is asked when it is ready.
+   */
+  readonly changed = (): void => {
+    if (!onItsWay(this.coreState)) this.load()
   }
 
   /**

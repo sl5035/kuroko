@@ -36,11 +36,18 @@ export function useCoreStatus(): CoreStatus | null {
   return status
 }
 
-/** What came of a call to the core, `reload` to make it again, and `take` for a result that came as the answer to a change. */
-export type CoreCall<M extends WindowMethod> = CoreAnswer<M> & { reload: () => void; take: (result: MethodResult<M>) => void }
+/**
+ * What came of a call to the core, `reload` to make it again as a timer or a retry does, `changed` to make it again
+ * after a change, whatever was awaited, and `take` for a result that came as the answer to a change.
+ */
+export type CoreCall<M extends WindowMethod> = CoreAnswer<M> & {
+  reload: () => void
+  changed: () => void
+  take: (result: MethodResult<M>) => void
+}
 
 /**
- * Calls a method of the core's once the core is ready, and again each time it becomes ready or `reload` is called.
+ * Calls a method of the core's once the core is ready, and again each time it becomes ready, is reloaded or is told of a change.
  * The params are compared by what they hold, so an object written out in the call does not ask again at each render.
  */
 export function useCoreCall<M extends WindowMethod>(method: M, params: MethodParams<M>): CoreCall<M> {
@@ -51,7 +58,7 @@ export function useCoreCall<M extends WindowMethod>(method: M, params: MethodPar
     if (state !== null) query.coreIs(state)
   }, [query, state])
   const answer = useSyncExternalStore(query.subscribe, query.answer)
-  return { ...answer, reload: query.reload, take: query.take }
+  return { ...answer, reload: query.reload, changed: query.changed, take: query.take }
 }
 
 /** New values for settings a window may change. */
@@ -67,7 +74,7 @@ export type CoreSettings = CoreCall<"settings.get"> & { update: (changes: Settin
 export function useCoreSettings(): CoreSettings {
   const settings = useCoreCall("settings.get", {})
   useEvent("core:event", (said) => {
-    if (said.event === "settings.changed") settings.reload()
+    if (said.event === "settings.changed") settings.changed()
   })
   const update = async (changes: SettingsUpdate): Promise<CoreFailure | null> => {
     const reply = await core.call("settings.update", { changes })

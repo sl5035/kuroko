@@ -26,7 +26,7 @@ export function SettingsMeetings() {
   const list = useCoreCall("meetings.list", { limit: MOST_LISTED })
   // A meeting that ended or was erased changes the list, wherever that was asked for.
   useEvent("core:event", (said) => {
-    if (said.event === "meetings.changed") list.reload()
+    if (said.event === "meetings.changed") list.changed()
   })
 
   if (openId !== null) return <MeetingReader key={openId} meetingId={openId} onClose={() => setOpenId(null)} />

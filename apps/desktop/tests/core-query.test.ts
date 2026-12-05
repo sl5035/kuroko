@@ -9,6 +9,7 @@ type Reply = CoreCallReply<WindowMethod>
 // A query holds a result and looks at nothing inside it, so these stand for the result of any method.
 const FIRST = { made: "first" } as unknown as MethodResult<WindowMethod>
 const SECOND = { made: "second" } as unknown as MethodResult<WindowMethod>
+const THIRD = { made: "third" } as unknown as MethodResult<WindowMethod>
 const UNAVAILABLE: Reply = { ok: false, error: { code: "unavailable" } }
 const WAITING = { data: null, error: null, loading: true }
 
@@ -131,6 +132,54 @@ describe("a call to the core, as a window holds it", () => {
     expect(made.answer()).toEqual({ data: FIRST, error: null, loading: false })
     made.reload()
     expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  // An answer that is awaited was asked for before the change, and says how things stood then.
+  it("is made again at once after a change, also while an answer is awaited, and takes only the answer asked for since", async () => {
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+    await answer({ ok: true, result: FIRST })
+
+    made.changed()
+    expect(ask).toHaveBeenCalledTimes(2)
+    made.changed()
+    expect(ask).toHaveBeenCalledTimes(3)
+    await answer({ ok: true, result: SECOND }, 1)
+    expect(made.answer()).toEqual({ data: FIRST, error: null, loading: true })
+
+    await answer({ ok: true, result: THIRD }, 2)
+    expect(made.answer()).toEqual({ data: THIRD, error: null, loading: false })
+  })
+
+  // What a timer asks for again was asked for before the change as well.
+  it("is made again after a change while the answer to a reload is awaited, which is dropped when it comes", async () => {
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+    await answer({ ok: true, result: FIRST })
+    made.reload()
+
+    made.changed()
+    made.reload()
+    expect(ask).toHaveBeenCalledTimes(3)
+    await answer({ ok: true, result: THIRD }, 2)
+    await answer({ ok: true, result: SECOND }, 1)
+
+    expect(made.answer()).toEqual({ data: THIRD, error: null, loading: false })
+  })
+
+  it("is not made after a change while the core is on its way, or before its state is known: it is once the core is ready", () => {
+    const { query: made, ask } = query()
+
+    made.changed()
+    made.coreIs("starting")
+    made.changed()
+    made.coreIs("restarting")
+    made.changed()
+    expect(ask).not.toHaveBeenCalled()
+    expect(made.answer()).toEqual(WAITING)
+
+    made.coreIs("ready")
+    expect(ask).toHaveBeenCalledOnce()
   })
 
   it("is made again after an answer that was a failure, as after any other", async () => {

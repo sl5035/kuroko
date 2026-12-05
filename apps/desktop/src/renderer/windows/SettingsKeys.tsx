@@ -35,7 +35,7 @@ export function SettingsKeys() {
       )}
       {/* The shell takes a key whatever the core is doing, so the rows are there unless nothing is known yet. */}
       {unread?.kind !== "loading" &&
-        KEY_GROUPS.map((group) => <KeyGroupRows key={group.purpose} group={group} held={held} onChanged={status.reload} />)}
+        KEY_GROUPS.map((group) => <KeyGroupRows key={group.purpose} group={group} held={held} onChanged={status.changed} />)}
     </div>
   )
 }
