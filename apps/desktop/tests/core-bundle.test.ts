@@ -1,3 +1,4 @@
+import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -17,6 +18,11 @@ describe("the core's process as the app's build bundles it", () => {
   beforeAll(async () => {
     bundle = await bundleCoreProcess(APP_ROOT, "node24")
     files = bundle.modules.map((file) => path.relative(REPO_ROOT, file))
+  })
+
+  // The bundler also lists what it made up in place of a file, such as a stand-in for a library that is not installed.
+  it("lists the files it was made from, and nothing that is not a file", () => {
+    expect(bundle.modules.filter((file) => !path.isAbsolute(file) || !fs.existsSync(file))).toEqual([])
   })
 
   it("is made from the core's process file, the core behind it and the protocol", () => {

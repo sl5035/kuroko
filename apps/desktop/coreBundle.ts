@@ -1,3 +1,4 @@
+import path from "node:path"
 import { build, type BuildOptions, type Plugin } from "vite"
 import { CORE_PROCESS_FILE } from "./src/main/supervisor/coreProcess"
 
@@ -44,7 +45,9 @@ export async function bundleCoreProcess(root: string, target: BuildOptions["targ
   if (script?.type !== "chunk" || others.length > 0) {
     throw new Error(`The core's process was built into ${files.length} files, not into one script`)
   }
-  return { code: script.code, modules: script.moduleIds.filter((id) => !id.startsWith("\0")) }
+  // The rest are modules the bundler made up itself, which no file holds: its own runtime, and stand-ins for
+  // libraries that are not installed.
+  return { code: script.code, modules: script.moduleIds.filter((id) => path.isAbsolute(id)) }
 }
 
 /**
