@@ -5,6 +5,9 @@ packages:
 # electron-builder needs a flat node_modules to collect the app's dependencies.
 nodeLinker: hoisted
 
+# Dependencies change only when someone runs an install: a script never reinstalls them on its way.
+verifyDepsBeforeRun: false
+
 catalog:
   "@types/node": ^24.10.0
   "@types/ws": ^8.18.2
