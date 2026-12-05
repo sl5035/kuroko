@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test"
+import { homePaths } from "@kuroko/core/client"
 import {
   answeringCore,
+  connectWhenServed,
   CORE_READY_MS,
   hearingCore,
   loggedOf,
@@ -399,4 +401,43 @@ test("a panel that was made since asks a question that was heard again in its me
   core.close()
   // What was asked in the meeting and what was answered are content: no log has a word of them.
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("what the panel says of an Answer that found nothing to answer goes once it holds no more: when the meeting is paused, and when the other side speaks", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await connectWhenServed(homePaths(home).socket)
+
+  // A meeting of the test's own client in which nothing is said yet. Answer, pressed under the transcript, finds no
+  // question to take, and the panel says so there.
+  await core.call("session.start", { source: "transcript", keep: false })
+  await toolbar.getByTitle("Show the live transcript").click()
+  const panel = await windowAt(app, "#/chat")
+  await answerButton(panel).click()
+  await expect(panel.getByRole("status")).toHaveText(NOTHING_HEARD)
+
+  // The meeting is paused: nothing is heard in it, so nothing is said of what was heard. It is not said again either
+  // once the meeting is live again, on neither tab.
+  await core.call("session.pause", {})
+  await expect(answerButton(panel)).toHaveCount(0)
+  await expect(panel.getByText(NOTHING_HEARD)).toHaveCount(0)
+  await core.call("session.resume", {})
+  await expect(answerButton(panel)).toBeVisible()
+  await expect(panel.getByText(NOTHING_HEARD)).toHaveCount(0)
+
+  // Pressed again, it is refused again. Then the other side says something: there is a question to answer now, and the
+  // panel says no more that there is none.
+  await answerButton(panel).click()
+  await expect(panel.getByRole("status")).toHaveText(NOTHING_HEARD)
+  await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: BEFORE, startMs: 0, endMs: 1_500 })
+  await expect(panel.getByText(BEFORE, { exact: true })).toBeVisible()
+  await expect(panel.getByText(NOTHING_HEARD)).toHaveCount(0)
+  await core.call("session.discard", {})
+  core.close()
+  // What was said in the meeting is content: no log has a word of it.
+  expect(loggedOf(home, [BEFORE])).toEqual([])
 })

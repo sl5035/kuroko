@@ -17,6 +17,7 @@ import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
 import { boxQuestion } from "./panel"
+import { NO_REFUSAL, refusalReducer } from "./refusal"
 import { failureInWords } from "./unread"
 
 /** What is said of a request the bridge could not carry at all. */
@@ -28,7 +29,10 @@ export interface AnswersView {
   answers: AnswerView[]
   /** Whether a question is on its way to the core. */
   asking: boolean
-  /** What kept the last request from being done, in words, or null. */
+  /**
+   * What kept the last request from being done, in words, or null. Of an Answer it is said only while it holds: until
+   * the other side says a line in that meeting, or the meeting is live no more.
+   */
   refusal: string | null
   /**
    * Asks the core a question, in the meeting that is live while one is, and says whether the core took it. Its answer
@@ -64,9 +68,12 @@ export interface AnswersView {
 export function useAnswers(meetingId: string | null): AnswersView {
   const [answers, dispatch] = useReducer(answersReducer, NO_ANSWERS)
   const [asking, setAsking] = useState(false)
-  const [refusal, setRefusal] = useState<string | null>(null)
+  const [refusals, tell] = useReducer(refusalReducer, NO_REFUSAL)
   const held = useRef(answers)
   held.current = answers
+  /** Says in words what kept a request from being done, which was no Answer: it is said until the next request. */
+  const refuse = useCallback((words: string) => tell({ type: "refused", refusal: { words, heardIn: null } }), [])
+  useEffect(() => tell({ type: "live", meetingId }), [meetingId])
 
   const read = useCallback((answerId: string) => {
     void core.call("answer.get", { answerId }).then((reply) => {
@@ -85,6 +92,11 @@ export function useAnswers(meetingId: string | null): AnswersView {
     )
   }, [read])
   useEvent("core:event", (said) => {
+    // A line of the other side takes back that an Answer found none to answer.
+    if (said.event === "session.transcript") {
+      tell({ type: "said", line: said.params })
+      return
+    }
     // The core names the stored answers that are no longer what was read, and not what became of them: each is asked for.
     if (said.event === "answers.changed") {
       const named = new Set(said.params.answerIds)
@@ -118,10 +130,10 @@ export function useAnswers(meetingId: string | null): AnswersView {
       if (reply.ok) {
         dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true, heard: false })
         if (question === null) read(reply.answerId)
-      } else setRefusal("message" in reply ? reply.message : failureInWords(reply.error))
+      } else refuse("message" in reply ? reply.message : failureInWords(reply.error))
       return reply.ok
     },
-    [read]
+    [read, refuse]
   )
   // The shell asked by itself, for a shortcut, in words this window was not told. What came of it waits at the shell:
   // it is taken when the shell says so, and as this window is made, which can be after the shell said so.
@@ -136,13 +148,14 @@ export function useAnswers(meetingId: string | null): AnswersView {
 
   /** Puts a question to the core, or leaves the core to take one from a meeting, which `heard` then says of the answer. */
   const put = useCallback((request: MethodParams<"answer.ask">, heard: boolean) => {
-    setRefusal(null)
+    tell({ type: "asked" })
     setAsking(true)
     return core.call("answer.ask", request).then((reply) => {
       setAsking(false)
-      const { question = null } = request
+      const { question = null, meetingId: askedIn = null } = request
       if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false, heard })
-      else setRefusal(failureInWords(reply.error))
+      // A meeting with no question is a press on Answer: what is said of it holds for that meeting, as it stood.
+      else tell({ type: "refused", refusal: { words: failureInWords(reply.error), heardIn: question === null ? askedIn : null } })
       return reply.ok
     })
   }, [])
@@ -151,20 +164,20 @@ export function useAnswers(meetingId: string | null): AnswersView {
   const answerHeard = useMemo(() => (meetingId === null ? null : () => put({ meetingId }, true)), [put, meetingId])
   const askAboutScreen = useCallback(
     (question: string) => {
-      setRefusal(null)
+      tell({ type: "asked" })
       setAsking(true)
       return api
         .invoke("answers:ask-screen", question)
         .then(
           (reply) => asked(reply, question),
           () => {
-            setRefusal(notCarried())
+            refuse(notCarried())
             return false
           }
         )
         .finally(() => setAsking(false))
     },
-    [asked]
+    [asked, refuse]
   )
   const askAgain = useCallback(
     (answerId: string) => {
@@ -176,15 +189,18 @@ export function useAnswers(meetingId: string | null): AnswersView {
     },
     [put, askAboutScreen]
   )
-  const openSource = useCallback((answerId: string, n: number) => {
-    setRefusal(null)
-    void api.invoke("answers:open-source", { answerId, n }).then(
-      (opened) => {
-        if (!opened) setRefusal(t("Kuroko has no address for that source that it can open."))
-      },
-      () => setRefusal(notCarried())
-    )
-  }, [])
+  const openSource = useCallback(
+    (answerId: string, n: number) => {
+      tell({ type: "asked" })
+      void api.invoke("answers:open-source", { answerId, n }).then(
+        (opened) => {
+          if (!opened) refuse(t("Kuroko has no address for that source that it can open."))
+        },
+        () => refuse(notCarried())
+      )
+    },
+    [refuse]
+  )
   const describeSource = useCallback((answerId: string, chunkId: string) => {
     const answer = held.current.find((known) => known.answerId === answerId)
     // Of an answer without a line nothing is asked: its sources stay named by their kind.
@@ -198,27 +214,30 @@ export function useAnswers(meetingId: string | null): AnswersView {
   }, [])
   const stop = useCallback(
     (answerId: string) => {
-      setRefusal(null)
+      tell({ type: "asked" })
       void core.call("answer.cancel", { answerId }).then((reply) => {
-        if (!reply.ok) setRefusal(failureInWords(reply.error))
+        if (!reply.ok) refuse(failureInWords(reply.error))
         // The core was not working it out any more: it had ended, and what it came to is asked for.
         else if (!reply.result.cancelled) read(answerId)
       })
     },
-    [read]
+    [read, refuse]
   )
-  const judge = useCallback((answerId: string, verdict: AnswerVerdict) => {
-    setRefusal(null)
-    void core.call("answer.feedback", { answerId, verdict }).then((reply) => {
-      if (reply.ok) dispatch({ type: "judged", answerId, verdict })
-      else setRefusal(failureInWords(reply.error))
-    })
-  }, [])
+  const judge = useCallback(
+    (answerId: string, verdict: AnswerVerdict) => {
+      tell({ type: "asked" })
+      void core.call("answer.feedback", { answerId, verdict }).then((reply) => {
+        if (reply.ok) dispatch({ type: "judged", answerId, verdict })
+        else refuse(failureInWords(reply.error))
+      })
+    },
+    [refuse]
+  )
 
   return {
     answers: shownAnswers(answers),
     asking,
-    refusal,
+    refusal: refusals.last?.words ?? null,
     ask,
     answerHeard,
     askAboutScreen,
