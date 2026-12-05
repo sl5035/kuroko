@@ -23,8 +23,7 @@ const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
 
 /** Every host the app's own code names, and why. A new destination fails the test until it is added here. */
 const PINNED_HOSTS: Record<string, string> = {
-  localhost:
-    "the development server in the policy for the page it serves, and the scripted speech-to-text provider the end-to-end tests run on this Mac",
+  localhost: "the development server in the policy for the page it serves, and the scripted providers the end-to-end tests run on this Mac",
   "www.apple.com": "the property-list DTD named in the entitlements file; nothing fetches it"
 }
 

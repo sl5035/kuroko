@@ -8,7 +8,7 @@ const ALIASES: ReadonlyArray<[prefix: string, folder: string]> = [
   ["@shared/", "src/shared/"],
   ["@/", "src/renderer/"]
 ]
-/** The folders of the app that hold its tests: the scripted speech-to-text provider of the end-to-end tests is in one. */
+/** The folders of the app that hold its tests: the scripted providers of the end-to-end tests are in one. */
 const TEST_FOLDERS = /^(e2e|tests)(\/|$)/
 
 /** Every module a file names: in an import or an export, in an import() expression or type, and in a require(). */
@@ -47,11 +47,12 @@ function testCodeNamed(file: SourceFile): string[] {
   return modulesNamed(file).filter((module) => TEST_FOLDERS.test(placeOf(file.name, module) ?? ""))
 }
 
-// Nothing the app runs may load code of its tests: the scripted provider would ship with it, and its socket server.
+// Nothing the app runs may load code of its tests: the scripted providers would ship with it, and their servers.
 describe("the app's source", () => {
   it("would be caught naming a test's code, however it named it", () => {
     const reaching = [
       `import { scriptedSttServer } from "../../../e2e/support/sttServer"`,
+      `import { scriptedModelServer } from "../../../e2e/support/modelServer"`,
       `import type { ScriptedSttServer } from "../../../e2e/support/sttServer"`,
       `export * from "../../../e2e/support"`,
       `void import("../../../e2e/support/sttServer")`,

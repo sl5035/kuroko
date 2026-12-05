@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
 import { launches } from "../e2e/support/launches"
 import { heardAs, toneWav } from "../e2e/support/microphone"
+import { scriptedModelServer } from "../e2e/support/modelServer"
 import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
 import { Framer } from "../src/capture/framer"
 import { OUTPUT_RATE_HZ, Resampler } from "../src/capture/resampler"
@@ -153,6 +154,164 @@ describe("the scripted provider", () => {
     await stream.send(captured(filePlayed(3), FILE_RATE_HZ).subarray(-OUTPUT_RATE_HZ), 1)
 
     expect(Math.round(stt.streams()[0].lastSecond.hertz)).toBe(220)
+  })
+})
+
+// The provider a test of the whole app has its core ask in OpenAI's place, reached here on this Mac as a core reaches it.
+describe("the scripted model provider", () => {
+  const KEY = "sk-made-up-key-for-this-test"
+  const OWNER = "Who owns the billing migration?"
+  /** Excerpts as the answer engine labels and numbers them. Only the second holds both names and the day the owner changed. */
+  const EXCERPTS = [
+    [
+      "source: slack · title: #billing-migration, 2026-10-01 09:45 · date: 2026-10-01 · visibility: public",
+      "Maya Okafor (2026-10-01 10:10): The design doc is coming."
+    ],
+    [
+      "source: linear · title: ENG-101 Migrate billing to the new ledger service · date: 2026-11-05 · visibility: public",
+      "Status: In Review · Assignee: Theo Brandt\n\nHistory:\n2026-10-10: assignee Maya Okafor → Theo Brandt"
+    ],
+    [
+      "source: slack · title: #billing-migration, 2026-10-12 09:30 · date: 2026-10-12 · visibility: public",
+      "Theo Brandt (2026-10-12 09:40): Picking up the backfill."
+    ]
+  ]
+
+  /** A request for a reply as the core's adapter for OpenAI sends one: the instructions, then the answer engine's one message. */
+  function asking(question: string, excerpts: string[][]): Record<string, unknown> {
+    const evidence = excerpts.map(([label, text], index) => `[E${index + 1}] ${label}\n${text}`).join("\n\n")
+    const message = `Today's date: 2026-12-05\n\nWhat follows is quoted material.\n<evidence>\n${evidence}\n</evidence>\n\nQuestion: ${question}`
+    return {
+      model: "gpt-made-up",
+      input: [
+        { role: "developer", content: "Answer from the numbered excerpts alone." },
+        { role: "user", content: message }
+      ],
+      reasoning: { effort: "low" },
+      max_output_tokens: 1_024,
+      store: false,
+      stream: true
+    }
+  }
+
+  function post(url: string, body: unknown, authorization: string | null = `Bearer ${KEY}`): Promise<Response> {
+    const headers = { "content-type": "application/json", ...(authorization === null ? {} : { authorization }) }
+    return fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
+  }
+
+  /** The text of a streamed reply, put together from its pieces. The stream has to end by saying that the reply is complete. */
+  async function replyOf(response: Response): Promise<string> {
+    expect(response.headers.get("content-type")).toBe("text/event-stream")
+    const events = (await response.text())
+      .split("\n\n")
+      .filter((event) => event !== "")
+      .map((event) => JSON.parse(event.slice(event.indexOf("data: ") + "data: ".length)) as { type: string; delta?: string })
+    expect(events.at(-1)?.type).toBe("response.completed")
+    return events.flatMap(({ type, delta }) => (type === "response.output_text.delta" && delta !== undefined ? [delta] : [])).join("")
+  }
+
+  /** A vector as OpenAI sends one when asked for base64: the bytes of its 32-bit floats, the low byte first. */
+  function floatsOf(encoded: string): number[] {
+    const bytes = Buffer.from(encoded, "base64")
+    return Array.from({ length: bytes.length / 4 }, (_, index) => bytes.readFloatLE(index * 4))
+  }
+
+  it("reads the excerpts and the question out of a request, and cites the excerpt that holds both names and the day", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))
+
+    expect(reply).toBe("Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E2]")
+    expect(models.requests()).toEqual([
+      {
+        kind: "text",
+        model: "gpt-made-up",
+        question: OWNER,
+        excerpts: EXCERPTS.map(([label, text], index) => ({ n: index + 1, label, text })),
+        reply
+      }
+    ])
+  })
+
+  it("says that nothing is recorded to a question it has no reply for, and to its own when no excerpt holds what the reply says", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const [onlyMaya, , onlyTheo] = EXCERPTS
+
+    const unknown = await replyOf(await post(`${models.url}/responses`, asking("What is the budget for the billing migration?", EXCERPTS)))
+    const unanswered = await replyOf(await post(`${models.url}/responses`, asking(OWNER, [onlyMaya, onlyTheo])))
+    const nothingSent = await replyOf(await post(`${models.url}/responses`, asking(OWNER, [])))
+
+    expect([unknown, unanswered, nothingSent]).toEqual(["NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED"])
+    expect(models.requests().map((request) => (request.kind === "text" ? request.excerpts.length : null))).toEqual([3, 2, 0])
+  })
+
+  it("refuses a request that comes without its key, and serves nothing of it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const embedding = { model: "embedding-made-up", input: ["the billing migration"], dimensions: 4 }
+
+    const refusals = [
+      await post(`${models.url}/responses`, asking(OWNER, EXCERPTS), null),
+      await post(`${models.url}/responses`, asking(OWNER, EXCERPTS), "Bearer sk-made-up-key-of-another"),
+      await post(`${models.url}/embeddings`, embedding, KEY)
+    ]
+
+    expect(refusals.map((refusal) => refusal.status)).toEqual([401, 401, 401])
+    for (const refusal of refusals) expect(await refusal.json()).toMatchObject({ error: { code: "invalid_api_key" } })
+    expect(models.requests()).toEqual([])
+    expect(models.refused()).toBe(3)
+    // With the key, a request it does not serve is turned down too, and is no request it refused for want of the key.
+    expect((await post(`${models.url}/chat/completions`, asking(OWNER, EXCERPTS))).status).toBe(404)
+    expect((await post(`${models.url}/embeddings`, { ...embedding, dimensions: 0 })).status).toBe(400)
+    expect((await post(`${models.url}/responses`, { ...asking(OWNER, EXCERPTS), stream: false })).status).toBe(400)
+    expect(models.requests()).toEqual([])
+    expect(models.refused()).toBe(3)
+  })
+
+  it("makes of each text a vector of the length asked for and of unit length, the same for the same words, in the form asked for", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const texts = ["The billing migration!", "the MIGRATION: billing", "Webhook retries are capped", "…"]
+    const request = { model: "embedding-made-up", input: texts, dimensions: 8 }
+
+    const asBytes = (await (await post(`${models.url}/embeddings`, { ...request, encoding_format: "base64" })).json()) as {
+      data: Array<{ index: number; embedding: string }>
+      usage: { prompt_tokens: number }
+    }
+    const asNumbers = (await (await post(`${models.url}/embeddings`, request)).json()) as { data: Array<{ embedding: number[] }> }
+
+    const vectors = asBytes.data.map(({ embedding }) => floatsOf(embedding))
+    expect(asBytes.data.map(({ index }) => index)).toEqual([0, 1, 2, 3])
+    expect(vectors.map((vector) => vector.length)).toEqual([8, 8, 8, 8])
+    // A text with no word in it has a vector of unit length as well: a core refuses one that has none.
+    for (const vector of vectors) expect(Math.hypot(...vector)).toBeCloseTo(1, 6)
+    expect(vectors[1]).toEqual(vectors[0])
+    expect(vectors[2]).not.toEqual(vectors[0])
+    asNumbers.data.forEach(({ embedding }, index) => expect(embedding.map(Math.fround)).toEqual(vectors[index]))
+    expect(asBytes.usage.prompt_tokens).toBe(10)
+    expect(models.requests()).toEqual([
+      { kind: "embeddings", model: "embedding-made-up", dimensions: 8, texts },
+      { kind: "embeddings", model: "embedding-made-up", dimensions: 8, texts }
+    ])
+  })
+
+  it("keeps a reply back while a test holds the replies, serves what else it is sent meanwhile, and replies once it is let go", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const held = models.holdReplies()
+    let replied = false
+
+    const reply = post(`${models.url}/responses`, asking(OWNER, EXCERPTS)).then((response) => {
+      replied = true
+      return response
+    })
+    await held.arrived
+    // A request sent after the one that is held is answered, and the held one still is not.
+    expect((await post(`${models.url}/embeddings`, { model: "embedding-made-up", input: ["billing"], dimensions: 4 })).status).toBe(200)
+    expect(replied).toBe(false)
+    expect(models.requests().map(({ kind }) => kind)).toEqual(["text", "embeddings"])
+    held.release()
+
+    expect(await replyOf(await reply)).toContain("[E2]")
+    // Once the replies are let go, the next one is not kept back.
+    expect(await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))).toContain("[E2]")
   })
 })
 

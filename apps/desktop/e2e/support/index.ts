@@ -6,6 +6,7 @@ import path from "node:path"
 import { connectCore, homePaths, type CoreConnection } from "@kuroko/core/client"
 import { launches } from "./launches"
 import { standInMicrophone, toneWav } from "./microphone"
+import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
 const APP_FOLDER = path.resolve(__dirname, "../..")
@@ -32,6 +33,8 @@ interface AppFixtures {
   launchApp(env?: NodeJS.ProcessEnv, switches?: string[]): Promise<ElectronApplication>
   /** A speech-to-text provider of the test's own, on this Mac. It is closed when the test is over. */
   stt: ScriptedSttServer
+  /** A model provider of the test's own, on this Mac, which takes `MODEL_KEY` and no other. It is closed when the test is over. */
+  models: ScriptedModelServer
 }
 
 /** A line for the scripted provider to say. No log may hold a word of it. */
@@ -39,6 +42,9 @@ export const SCRIPTED_LINE = "the quokka ships on friday"
 
 /** The key a core is handed for the scripted provider, which is nobody's key. */
 export const SCRIPTED_KEY = "made-up-key-for-the-scripted-provider"
+
+/** The key the scripted model provider takes, which is nobody's key either. */
+export const MODEL_KEY = "sk-made-up-key-for-the-scripted-model-provider"
 
 /** The shortest word of a line that is looked for in the logs by itself: a log has "the" and "is" in lines of its own. */
 const SHORTEST_TELLING_WORD = 5
@@ -77,6 +83,15 @@ export const test = base.extend<AppFixtures>({
     const { stt, close } = await scriptedSttServer()
     try {
       await use(stt)
+    } finally {
+      await close()
+    }
+  },
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads what a fixture needs from this pattern, and this one needs nothing
+  models: async ({}, use) => {
+    const { models, close } = await scriptedModelServer(MODEL_KEY)
+    try {
+      await use(models)
     } finally {
       await close()
     }
