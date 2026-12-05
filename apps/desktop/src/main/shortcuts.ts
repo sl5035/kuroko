@@ -1,7 +1,7 @@
 import { globalShortcut } from "electron"
 import type { ShortcutAction } from "../shared/types"
+import type { MeetingController } from "./meeting/controller"
 import type { ChatService } from "./services/chat"
-import type { RecordingSession } from "./services/session"
 import type { SettingsStore } from "./services/settings"
 import type { WindowManager } from "./windows/WindowManager"
 import { copyFocusedSelection } from "./copy"
@@ -10,7 +10,7 @@ import { isCopyChord } from "./copy-menu"
 interface Deps {
   settings: SettingsStore
   windows: WindowManager
-  session: RecordingSession
+  meeting: Pick<MeetingController, "standing" | "start" | "pause" | "resume">
   chat: ChatService
 }
 
@@ -22,7 +22,7 @@ export class ShortcutManager {
   private readonly actions: Record<ShortcutAction, () => void>
 
   constructor(private readonly deps: Deps) {
-    const { windows, session, chat } = deps
+    const { windows, meeting, chat } = deps
     this.actions = {
       showToolbar: () => windows.centerMain(),
       toggleAll: () => windows.toggleAll(),
@@ -32,13 +32,14 @@ export class ShortcutManager {
         windows.showPanel("answers")
         void chat.screenshot().catch(() => {})
       },
+      // A control that is refused answers with why, which a shortcut has nowhere to show: the toolbar's own controls do.
       listen: () => {
-        const { status } = session.state()
-        if (status === "idle") {
+        const standing = meeting.standing
+        if (standing === "idle") {
           windows.showPanel("transcript")
-          void session.start().catch(() => {})
-        } else if (status === "recording") session.pause()
-        else if (status === "paused") session.resume()
+          void meeting.start({ keep: true })
+        } else if (standing === "live") void meeting.pause()
+        else if (standing === "paused") void meeting.resume()
       },
       moveLeft: () => windows.moveMain(-1, 0),
       moveRight: () => windows.moveMain(1, 0),

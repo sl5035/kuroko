@@ -39,7 +39,7 @@ describe("one-way messages from a window", () => {
   it("are refused on any other channel", () => {
     const before = bridge.sent.length
     const send = api.send as (channel: string, payload: unknown) => void
-    expect(() => send("session:start", undefined)).toThrow("Unknown IPC channel")
+    expect(() => send("meeting:start", { keep: true })).toThrow("Unknown IPC channel")
     expect(bridge.sent.length).toBe(before)
   })
 })

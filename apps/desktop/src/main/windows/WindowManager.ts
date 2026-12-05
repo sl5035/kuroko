@@ -129,11 +129,6 @@ export class WindowManager extends EventEmitter {
     return this.panelLayout.expanded ? this.expandedHeight : this.panelLayout.readyHeight
   }
 
-  /** Create a window without showing it (the panel hosts audio capture, so it must exist while recording). */
-  ensure(kind: WindowKind): void {
-    if (!this.get(kind)) this.create(kind, this.positionFor(kind))
-  }
-
   /**
    * Makes the window audio is captured in. Nothing ever shows it, so no window the user looks at can stop the audio,
    * and it is told none of what the other windows are told. It lives until the caller destroys it.

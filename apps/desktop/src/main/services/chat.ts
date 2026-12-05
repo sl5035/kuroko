@@ -2,14 +2,12 @@ import { EventEmitter } from "node:events"
 import { ANSWER_FORMAT, ANSWER_INSTRUCTIONS, ANSWER_LANGUAGE, ANSWER_LENGTH, type ChatMessage, type Utterance } from "../../shared/types"
 import type { Capture } from "./capture"
 import type { Llm, LlmMessage } from "./llm"
-import type { RecordingSession } from "./session"
 import type { SettingsStore } from "./settings"
 import { t } from "../../shared/i18n"
 
 interface Deps {
   settings: SettingsStore
   llm: Llm
-  session: RecordingSession
   capture: () => Promise<Capture>
   /** Hide / restore the app's own windows around a capture when they are not content-protected. */
   hideForCapture?: () => () => void
@@ -19,7 +17,6 @@ interface Deps {
 
 const MAX_HISTORY = 40
 const HISTORY_IN_PROMPT = 12
-const TRANSCRIPT_IN_PROMPT = 4000
 /** How much of a picked transcript row is quoted: its end, where the question is; the transcript gives the rest. */
 const HEARD_MAX_CHARS = 1000
 /** Utterances shorter than this (letters and digits) are never sent: "ok", "да", "yeah". */
@@ -184,7 +181,7 @@ export class ChatService extends EventEmitter {
   ): Promise<ChatMessage | null> {
     // send() has already pushed the user's message; an auto-answer has not pushed anything yet.
     const history = opts.heard === undefined ? this.history.slice(0, -1) : this.history
-    const messages = buildMessages({ system: SYSTEM_PROMPT, history, transcript: this.deps.session.transcriptText() })
+    const messages = buildMessages({ system: SYSTEM_PROMPT, history })
     messages.push({ role: "user", content: userContent })
 
     const id = newId()
@@ -267,25 +264,14 @@ export class ChatService extends EventEmitter {
 export interface PromptParts {
   system: string
   history: ChatMessage[]
-  transcript: string
 }
 
 /** What every request starts with: the assistant's instructions, then an answer's layout, length and language. */
 export const SYSTEM_PROMPT = [ANSWER_INSTRUCTIONS, ANSWER_FORMAT, ANSWER_LENGTH, ANSWER_LANGUAGE].join("\n\n")
 
-/** Assemble the LLM message list: system prompt, live-meeting context, recent history. */
+/** Assemble the LLM message list: system prompt, recent history. */
 export function buildMessages(parts: PromptParts): LlmMessage[] {
   const messages: LlmMessage[] = [{ role: "system", content: parts.system }]
-
-  const transcript = parts.transcript.trim()
-  if (transcript) {
-    messages.push({
-      role: "system",
-      content:
-        "Live transcript of the meeting the user is in right now (most recent last). Use it as context when relevant:\n" +
-        transcript.slice(-TRANSCRIPT_IN_PROMPT)
-    })
-  }
 
   for (const m of parts.history.slice(-HISTORY_IN_PROMPT)) {
     if (m.kind === "error") continue

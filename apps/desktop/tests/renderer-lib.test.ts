@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { createLevelStore } from "../src/renderer/lib/levels"
 import { markdownBlocks, renderMarkdown } from "../src/renderer/lib/markdown"
 import { isNearBottom } from "../src/renderer/lib/scroll"
 
@@ -43,20 +42,6 @@ describe("markdownBlocks", () => {
 
   it("never splits inside fenced code", () => {
     expect(markdownBlocks("a\n\n```\nx\n\ny\n```\n\nb")).toEqual(["a", "```\nx\n\ny\n```", "b"])
-  })
-})
-
-describe("level store", () => {
-  it("hands new levels to subscribers without anything else re-rendering", () => {
-    const store = createLevelStore<{ microphone: number | null; system: number | null }>({ microphone: null, system: null })
-    let calls = 0
-    const stop = store.subscribe(() => calls++)
-    store.set({ microphone: 0.4, system: 0.1 })
-    expect(store.get()).toEqual({ microphone: 0.4, system: 0.1 })
-    expect(calls).toBe(1)
-    stop()
-    store.set({ microphone: 0, system: 0 })
-    expect(calls).toBe(1)
   })
 })
 

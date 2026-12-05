@@ -129,45 +129,11 @@ export interface SettingsView extends Omit<Settings, "ownKey"> {
   shortcutConflicts: ShortcutAction[]
 }
 
-export type SessionStatus = "idle" | "connecting" | "recording" | "paused"
-
-export interface SessionState {
-  status: SessionStatus
-  startedAt: number | null
-  /** Non-fatal problem worth showing (connection lost, reconnecting...). */
-  notice: string | null
-  /** True when the transcription socket is open. */
-  connected: boolean
-  audioSource: AudioSource
-  audioDeviceId: string
-}
-
 /**
  * Who said it, from the audio channel: "you" is the microphone, "them" is system audio
  * (the other side of the call). Known when the two are transcribed separately.
  */
 export type Channel = "you" | "them"
-
-export interface TranscriptSegment {
-  text: string
-  timestamp: number
-  /** Diarized speaker index (0-based) when known. */
-  speaker: number | null
-  channel?: Channel | null
-}
-
-export interface TranscriptEvent {
-  text: string
-  isFinal: boolean
-  /** The engine detected the end of an utterance (a pause). */
-  speechFinal: boolean
-  speaker: number | null
-  channel?: Channel | null
-  /** Finals only, when the engine reports it: when the text last changed (Date.now()), i.e. the last word was recognized. */
-  heardAt?: number
-  /** Finals from the session: when the line ended, so a line shown late still goes in where it was said. */
-  at?: number
-}
 
 /** One finished utterance, the unit hands-free answering works on. */
 export interface Utterance {
@@ -194,16 +160,6 @@ export interface ChatMessage {
 export interface ChatChunk {
   id: string
   text: string
-}
-
-/** A finished session, as it is saved to its text file. */
-export interface Meeting {
-  title: string
-  startTime: number
-  /** Milliseconds. */
-  duration: number
-  transcript: TranscriptSegment[]
-  fullTranscriptText: string
 }
 
 /** Hands-free answering needs answers to work at all, and they need the user's own key. */

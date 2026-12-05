@@ -43,7 +43,6 @@ describe("what is inside the data folder", () => {
       log: "/home/logs/shell.log",
       settings: "/home/shell/settings.json",
       windowPosition: "/home/shell/window-position.json",
-      transcripts: "/home/shell/transcripts",
       chromium: "/home/shell/chromium"
     })
   })

@@ -1,0 +1,111 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { describe, expect, it } from "vitest"
+import { meetingError, meetingNoticeText, sourceNoticeText } from "../src/renderer/lib/meetingText"
+import type { CaptureFailure } from "../src/shared/capture"
+
+const FAILURES: CaptureFailure[] = ["denied", "not_found", "unreadable", "no_audio", "failed"]
+
+describe("what the user is told when a source of the capture cannot be opened", () => {
+  const microphone = (failure: CaptureFailure): string | null => sourceNoticeText({ code: "source_failed", source: "microphone", failure })
+
+  // The app has no settings screen for it: a microphone is picked in the source menu of the transcript tab.
+  it("a picked microphone that is gone: pick another in the source menu", () => {
+    expect(microphone("not_found")).toBe("The selected microphone was not found. Pick another one in the source menu.")
+  })
+
+  it("a microphone macOS will not let Kuroko use: where to allow it", () => {
+    expect(microphone("denied")).toMatch(/^Microphone access was denied\. Allow Kuroko in System Settings/)
+  })
+
+  it("any other failure of the microphone: that it could not be opened, and what to do", () => {
+    for (const failure of ["unreadable", "no_audio", "failed"] as const) {
+      expect(microphone(failure)).toBe("The microphone could not be opened. Pick another one in the source menu.")
+    }
+  })
+
+  it("system audio, whatever went wrong: the permission it needs, and the way round it", () => {
+    for (const failure of FAILURES) {
+      expect(sourceNoticeText({ code: "source_failed", source: "system", failure })).toMatch(
+        /^System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko/
+      )
+    }
+  })
+})
+
+describe("what the user is told of a source that runs", () => {
+  it("that the microphone they picked is gone, when the default one is open in its place", () => {
+    expect(sourceNoticeText({ code: "source_swapped", source: "microphone", fellBack: true })).toBe(
+      "The microphone you picked is gone, so Kuroko is using the default one."
+    )
+  })
+
+  it("that it sends no sound, with what to check, for either source", () => {
+    expect(sourceNoticeText({ code: "source_silent", source: "microphone" })).toMatch(/^The microphone isn't sending any sound\./)
+    expect(sourceNoticeText({ code: "source_silent", source: "system" })).toMatch(/^No sound is coming from this Mac's audio\./)
+  })
+
+  // Null takes back what was said of the source before.
+  it("nothing more once it opened, is heard again, or was swapped for the same microphone in place", () => {
+    for (const source of ["microphone", "system"] as const) {
+      expect(sourceNoticeText({ code: "source_opened", source })).toBeNull()
+      expect(sourceNoticeText({ code: "source_heard", source })).toBeNull()
+      expect(sourceNoticeText({ code: "source_swapped", source, fellBack: false })).toBeNull()
+    }
+  })
+})
+
+describe("what the user is told of a meeting the shell has something to say of", () => {
+  it("that its lines so far are saved when it ended without the core, and that nothing is when it was not kept", () => {
+    expect(meetingNoticeText({ code: "meeting_ended", kept: true })).toBe(
+      "The meeting ended because Kuroko's core is not running. Its lines so far are saved."
+    )
+    expect(meetingNoticeText({ code: "meeting_ended", kept: false })).toBe(
+      "The meeting ended because Kuroko's core is not running. It was not kept, so nothing of it is saved."
+    )
+  })
+
+  it("that it carries on once the core is back, and that a capture that ended paused it", () => {
+    expect(meetingNoticeText({ code: "core_lost" })).toBe("Kuroko's core stopped. The meeting carries on once it is running again.")
+    expect(meetingNoticeText({ code: "capture_restarting" })).toBe("The audio capture stopped by itself. Kuroko is starting it again.")
+    expect(meetingNoticeText({ code: "capture_ended", reason: "no_source" })).toMatch(/so the meeting is paused\. Resume to try again\.$/)
+    expect(meetingNoticeText({ code: "capture_ended", reason: "window_failed" })).toMatch(
+      /so the meeting is paused\. Resume to try again\.$/
+    )
+  })
+})
+
+describe("what the user is told of a control the shell refused", () => {
+  it("that speech-to-text is not set up, that the core is not running, or the code of anything else", () => {
+    expect(meetingError({ code: "not_configured" })).toBe("Speech-to-text is not set up yet, so listening can't start.")
+    expect(meetingError({ code: "unavailable" })).toBe("Kuroko's core is not running right now. Try again in a moment.")
+    expect(meetingError({ code: "conflict" })).toBe("Kuroko couldn't do that (conflict). Try again in a moment.")
+  })
+})
+
+// scripts/i18n.mjs lists every text passed to t(), so a message in that list is one a translation can replace.
+describe("every one of those texts", () => {
+  it("is in the list the interface keeps for translation", () => {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+    const told = [
+      ...FAILURES.flatMap((failure) =>
+        (["microphone", "system"] as const).map((source) => sourceNoticeText({ code: "source_failed", source, failure }))
+      ),
+      sourceNoticeText({ code: "source_swapped", source: "microphone", fellBack: true }),
+      sourceNoticeText({ code: "source_silent", source: "microphone" }),
+      sourceNoticeText({ code: "source_silent", source: "system" }),
+      meetingNoticeText({ code: "meeting_ended", kept: true }),
+      meetingNoticeText({ code: "meeting_ended", kept: false }),
+      meetingNoticeText({ code: "core_lost" }),
+      meetingNoticeText({ code: "capture_restarting" }),
+      meetingNoticeText({ code: "capture_ended", reason: "no_source" }),
+      meetingNoticeText({ code: "capture_ended", reason: "window_failed" }),
+      meetingError({ code: "not_configured" }),
+      meetingError({ code: "unavailable" })
+    ]
+    for (const text of told) expect(listed).toContain(text)
+    expect(listed).toContain("Kuroko couldn't do that ({code}). Try again in a moment.")
+  })
+})

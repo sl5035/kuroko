@@ -60,7 +60,6 @@ function core(state: CoreState = "ready") {
 function openTray(supervisor = core().supervisor, openLogs: () => void = () => {}, showSettings: () => void = () => {}): void {
   createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {}, showSettings } as never, supervisor, {
     openLogs,
-    openTranscripts: () => {},
     ownKey: () => {}
   })
 }

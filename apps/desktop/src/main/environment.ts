@@ -6,7 +6,7 @@ import { isLogLevel, type LogLevel } from "./services/logger"
  */
 export interface DevelopmentSwitches {
   logLevel: LogLevel
-  /** Open the live transcript and start listening once the windows are up, to test by hand. */
+  /** Open the live transcript and start a meeting once the windows are up, to test by hand. */
   listenAtStart: boolean
   /**
    * The development server the windows load their page from. Every window has the preload, so an installed app

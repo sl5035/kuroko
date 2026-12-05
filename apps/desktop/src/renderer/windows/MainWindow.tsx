@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react"
 import { Captions, Mic, Pause, Play, Settings, Square, Trash, X } from "lucide-react"
 import { t } from "@shared/i18n"
+import type { MeetingReply } from "@shared/ipc"
 import { api } from "@/lib/api"
 import { DiscardPrompt } from "@/lib/discard"
 import { useWindowDrag } from "@/lib/drag"
-import { useElapsed, useFitWindow, useSessionState, useWindowsState } from "@/lib/hooks"
+import { useElapsed, useFitWindow, useWindowsState } from "@/lib/hooks"
+import { useMeeting } from "@/lib/meeting"
+import { meetingError } from "@/lib/meetingText"
 import { Button } from "@/components/ui/button"
 import { Dot } from "@/components/ui/badge"
 import { Mark } from "@/components/Mark"
@@ -15,17 +18,17 @@ import { cn } from "@/lib/utils"
 export function MainWindow() {
   const ref = useFitWindow<HTMLDivElement>()
   const drag = useWindowDrag()
-  const session = useSessionState()
+  const meeting = useMeeting()
   const windows = useWindowsState()
-  const elapsed = useElapsed(session.startedAt)
+  const elapsed = useElapsed(meeting.since)
   const [error, setError] = useState<string | null>(null)
 
-  // The bin asks before throwing a meeting away; a session that ended some other way closes the question.
+  // The bin asks before throwing a meeting away; a meeting that ended some other way closes the question.
   const [askingDiscard, setAskingDiscard] = useState(false)
   const [discardPrompt] = useState(() => new DiscardPrompt(setAskingDiscard))
   useEffect(() => {
-    if (session.status === "idle") discardPrompt.close()
-  }, [session.status, discardPrompt])
+    if (meeting.state === "idle") discardPrompt.close()
+  }, [meeting.state, discardPrompt])
   useEffect(() => () => discardPrompt.close(), [discardPrompt])
 
   const run = async (action: () => Promise<unknown>) => {
@@ -38,22 +41,23 @@ export function MainWindow() {
     }
   }
 
+  /** A control the shell refused says why in its answer, which is shown like any other failure. */
+  const control = (asked: Promise<MeetingReply>) =>
+    run(async () => {
+      const reply = await asked
+      if (!reply.ok) throw new Error(meetingError(reply.error))
+    })
   const listen = () =>
     void run(async () => {
       await api.invoke("panel:show", "transcript")
-      await api.invoke("session:start")
-    })
-  const finish = () =>
-    void run(async () => {
-      // Every finished session becomes a .txt in the data folder; the file manager opens on it.
-      const saved = await api.invoke("session:finish")
-      if (saved) await api.invoke("transcripts:reveal")
+      await control(api.invoke("meeting:start", { keep: true }))
     })
   const showing = (tab: "answers" | "transcript") => windows.chat && windows.panelTab === tab
 
-  const live = session.status === "recording"
-  const paused = session.status === "paused"
-  const connecting = session.status === "connecting"
+  const live = meeting.state === "live"
+  const paused = meeting.state === "paused"
+  // A start and a finish each take a moment at the core.
+  const connecting = meeting.state === "starting" || meeting.state === "finishing"
 
   return (
     <div ref={ref} className="inline-block p-[4px]">
@@ -78,7 +82,7 @@ export function MainWindow() {
           )}
         </Button>
 
-        {session.status === "idle" ? (
+        {meeting.state === "idle" ? (
           <Button variant="ghost" size="md" className="h-8 rounded-full px-3" onClick={listen} title={t("Start listening")}>
             <Mic className="h-4 w-4" />
             {t("Listen")}
@@ -95,7 +99,7 @@ export function MainWindow() {
               className="h-8 rounded-full px-3 text-red-300 hover:text-red-200"
               onClick={() => {
                 discardPrompt.close()
-                void run(() => api.invoke("session:cancel"))
+                void control(api.invoke("meeting:discard"))
               }}
             >
               {t("Discard")}
@@ -126,7 +130,7 @@ export function MainWindow() {
                 variant="ghost"
                 size="icon"
                 className="rounded-full"
-                onClick={() => void run(() => api.invoke("session:pause"))}
+                onClick={() => void control(api.invoke("meeting:pause"))}
                 title={t("Pause")}
               >
                 <Pause className="h-4 w-4" />
@@ -137,7 +141,7 @@ export function MainWindow() {
                 variant="ghost"
                 size="icon"
                 className="rounded-full"
-                onClick={() => void run(() => api.invoke("session:resume"))}
+                onClick={() => void control(api.invoke("meeting:resume"))}
                 title={t("Resume")}
               >
                 <Play className="h-4 w-4" />
@@ -147,7 +151,7 @@ export function MainWindow() {
               variant="secondary"
               size="md"
               className="h-8 gap-1.5 rounded-full px-3"
-              onClick={finish}
+              onClick={() => void control(api.invoke("meeting:finish"))}
               title={t("Stop and save the meeting")}
             >
               <Square className="h-3 w-3 fill-current" />
@@ -174,9 +178,9 @@ export function MainWindow() {
           <Settings className="h-4 w-4" />
         </Button>
       </div>
-      {(error || session.notice) && (
+      {(error || meeting.notice) && (
         <div className="glass mt-1 max-w-[520px] animate-fade-in truncate rounded-xl px-3 py-1 text-ui text-amber-200">
-          {error ?? session.notice}
+          {error ?? meeting.notice}
         </div>
       )}
     </div>

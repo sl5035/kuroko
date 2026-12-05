@@ -29,6 +29,12 @@ export function rendererSettingsPatch(input: unknown): Partial<WindowSettings> {
   return Object.fromEntries(entries) as Partial<WindowSettings>
 }
 
+/** What a window asks a meeting to be started with, or null when it is not that. */
+export function meetingOptions(input: unknown): { keep: boolean } | null {
+  if (typeof input !== "object" || input === null || !("keep" in input) || typeof input.keep !== "boolean") return null
+  return { keep: input.keep }
+}
+
 /** Words from the transcript to answer, or null when not text. Any length: the chat service quotes only the end. */
 export function heardText(input: unknown): string | null {
   if (typeof input !== "string") return null

@@ -249,7 +249,7 @@ describe("every window", () => {
   function everyWindow() {
     const { windows } = setup()
     const kinds = Object.keys(WINDOW_SPECS) as WindowKind[]
-    for (const kind of kinds) windows.ensure(kind)
+    for (const kind of kinds) windows.show(kind)
     // And the one that is none of those kinds: the window audio is captured in.
     windows.createCapture()
     expect(fake.state.windows).toHaveLength(kinds.length + 1)

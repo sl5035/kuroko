@@ -9,8 +9,6 @@ let tray: Tray | null = null
 
 interface TrayActions {
   openLogs: () => void
-  /** The folder with every finished session as a text file. */
-  openTranscripts: () => void
   /** The panel with the "use your own API key" form. */
   ownKey: () => void
 }
@@ -36,7 +34,6 @@ function menuItems(windows: WindowManager, actions: TrayActions, coreState: Core
     { label: t("Show toolbar"), click: () => windows.showMain() },
     { label: t("Show / hide all windows"), click: () => windows.toggleAll() },
     { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
-    { label: t("Open saved transcripts"), click: () => actions.openTranscripts() },
     { type: "separator" },
     { label: t("Settings…"), click: () => windows.showSettings() },
     { label: t("Use your own API key…"), click: () => actions.ownKey() },

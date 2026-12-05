@@ -1,8 +1,5 @@
-import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ChatService, describeTiming, SKIP_TOKEN, type AnswerTiming } from "../src/main/services/chat"
-import { RecordingSession } from "../src/main/services/session"
-import type { TranscriptEvent, Utterance } from "../src/shared/types"
 
 afterEach(() => vi.useRealTimers())
 
@@ -24,7 +21,6 @@ function timedChat(llm: unknown): { chat: ChatService; timings: AnswerTiming[] }
   const chat = new ChatService({
     settings: { get: () => ({ autoAnswer: "questions" }) } as never,
     llm: llm as never,
-    session: { transcriptText: () => "" } as never,
     capture: async () => ({}) as never
   })
   const timings: AnswerTiming[] = []
@@ -78,28 +74,5 @@ describe("answer timing", () => {
   it("starts from the end of the utterance when the engine cannot say when it last heard a word", () => {
     const timing: AnswerTiming = { outcome: "error", closedAt: 5_000, sentAt: 5_002, doneAt: 6_500 }
     expect(describeTiming(timing)).toBe("auto-answer: failed 1.50 s after the utterance ended (queue 0.00 s)")
-  })
-})
-
-describe("when the last word was heard", () => {
-  it("the session keeps it on the utterance it hands to chat", async () => {
-    const socket = Object.assign(new EventEmitter(), { isOpen: true, connect: async () => {}, sendAudio: () => {}, close: () => {} })
-    const session = new RecordingSession({
-      settings: { get: () => ({ audioSource: "both", audioDeviceId: "" }) } as never,
-      createSocket: () => socket as never
-    })
-    const utterances: Utterance[] = []
-    session.on("utterance", (u: Utterance) => utterances.push(u))
-    await session.start()
-    const final: TranscriptEvent = {
-      text: "What is Kafka?",
-      isFinal: true,
-      speechFinal: true,
-      speaker: null,
-      channel: "them",
-      heardAt: 1_234
-    }
-    socket.emit("transcript", final)
-    expect(utterances).toEqual([expect.objectContaining({ text: "What is Kafka?", channel: "them", heardAt: 1_234 })])
   })
 })

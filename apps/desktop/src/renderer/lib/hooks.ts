@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { EventChannel, EventMap } from "@shared/ipc"
-import type { SessionState, SettingsView, WindowSettings, WindowsState } from "@shared/types"
+import type { SettingsView, WindowSettings, WindowsState } from "@shared/types"
 import { api } from "./api"
 import { refreshWhileVisible } from "./refresh"
 
@@ -21,17 +21,6 @@ export function useSettings(): [SettingsView | null, (patch: Partial<WindowSetti
     setSettings(await api.invoke("settings:update", patch))
   }, [])
   return [settings, update]
-}
-
-const IDLE: SessionState = { status: "idle", startedAt: null, notice: null, connected: false, audioSource: "both", audioDeviceId: "" }
-
-export function useSessionState(): SessionState {
-  const [state, setState] = useState<SessionState>(IDLE)
-  useEffect(() => {
-    void api.invoke("session:state").then(setState)
-  }, [])
-  useEvent("session:state", setState)
-  return state
 }
 
 export function useWindowsState(): WindowsState {

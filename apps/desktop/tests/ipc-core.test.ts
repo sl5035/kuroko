@@ -160,7 +160,7 @@ function bridge(core = supervised()) {
     setTimer: deadlines.setTimer,
     logger: { warn: log("warn"), error: log("error") },
     settings: { onChange: () => {}, on: () => {} },
-    session: new EventEmitter(),
+    meeting: { onNotice: () => {} },
     chat: new EventEmitter(),
     capture: { onStatus: () => {} }
   } as never)

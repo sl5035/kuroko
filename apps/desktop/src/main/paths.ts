@@ -2,13 +2,12 @@ import fs from "node:fs"
 import path from "node:path"
 import type { App } from "electron"
 
-/** Where the app keeps what it stores, all inside `home`: `transcripts` and `chromium` are folders, the rest files. */
+/** Where the app keeps what it stores, all inside `home`: `chromium` is a folder, the rest files. */
 export interface DataPaths {
   home: string
   log: string
   settings: string
   windowPosition: string
-  transcripts: string
   chromium: string
 }
 
@@ -31,7 +30,6 @@ export function dataPaths({ appData, packaged, env }: DataPathsInput): DataPaths
     log: path.join(home, "logs", "shell.log"),
     settings: path.join(shell, "settings.json"),
     windowPosition: path.join(shell, "window-position.json"),
-    transcripts: path.join(shell, "transcripts"),
     chromium: path.join(shell, "chromium")
   }
 }

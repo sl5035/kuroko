@@ -1,0 +1,1117 @@
+import { connectCore } from "@kuroko/core/client"
+import { ScriptedStt, startTestCore, tempHome } from "@kuroko/core/testing"
+import {
+  AUDIO_CHANNEL_MICROPHONE,
+  AUDIO_CHANNEL_SYSTEM,
+  buildErrorResponse,
+  buildNotification,
+  buildSuccessResponse,
+  createClient,
+  decodeAudioFrame,
+  RpcError,
+  type AudioChannel,
+  type AudioFrame,
+  type Client,
+  type EventParams
+} from "@kuroko/protocol"
+import { describe, expect, it, onTestFinished } from "vitest"
+import type { CaptureManagerStatus, CaptureOptions } from "../src/main/capture/manager"
+import { MeetingController, type MeetingStanding } from "../src/main/meeting/controller"
+import { finishBeforeQuit } from "../src/main/quit"
+import type { MeetingReply } from "../src/shared/ipc"
+import type { MeetingNotice } from "../src/shared/meeting"
+import type { CoreState } from "../src/shared/types"
+import { manualTimers } from "./manualTimers"
+
+type Said = EventParams<"session.state">
+
+const DONE: MeetingReply = { ok: true }
+const FRAME_SAMPLES = 320
+
+function refusedWith(code: string, messageKey?: string): MeetingReply {
+  return { ok: false, error: messageKey === undefined ? { code } : { code, messageKey } } as MeetingReply
+}
+
+/** Lets everything that promises already settled have set off run. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/** The frame of 20 ms with this number on the capture's clock, whose samples say where on that clock they lie. */
+function frame(channel: AudioChannel, index: number): AudioFrame {
+  const firstSample = index * FRAME_SAMPLES
+  return { channel, firstSample, samples: Int16Array.from({ length: FRAME_SAMPLES }, (_, at) => (firstSample + at) % 30_000) }
+}
+
+/**
+ * The core's end of a connection, played by the test under the protocol's own client: it answers the session's methods
+ * with the core's events in the core's order, and keeps every call it is sent and every frame, as its bytes decode.
+ */
+function scriptedCore(name = "meeting") {
+  let deliver: (data: string | Uint8Array) => void = () => {}
+  let closed = (): void => {}
+  let subscribed = false
+  let muted = false
+  let state: "idle" | "live" | "paused" | "finishing" = "idle"
+  let meetingId = ""
+  let begun = 0
+  const asked: Array<{ method: string; params: Record<string, unknown> }> = []
+  const frames: AudioFrame[] = []
+  const holding = new Set<string>()
+  const held: Array<() => void> = []
+  const refusals = new Map<string, RpcError>()
+  /** The calls to finish that wait for the session's last words. */
+  const finishing: number[] = []
+
+  const send = (message: unknown): void => deliver(JSON.stringify(message))
+  const tell = (said: Said["state"], reason: Said["reason"]): void => {
+    if (subscribed) send(buildNotification("session.state", { state: said, meetingId, reason }))
+  }
+  const conflict = (): RpcError => new RpcError("conflict", `the session is ${state}`)
+
+  function finished(): void {
+    if (state !== "finishing") return
+    state = "idle"
+    tell("idle", "finish")
+    for (const id of finishing.splice(0)) send(buildSuccessResponse(id, { meetingId, lines: 0 }))
+  }
+
+  function start(params: Record<string, unknown>): { meetingId: string } {
+    if (state !== "idle") throw conflict()
+    begun += 1
+    meetingId = typeof params.continues === "string" ? params.continues : `${name}-${begun}`
+    state = "live"
+    tell("starting", "start")
+    tell("live", "start")
+    return { meetingId }
+  }
+
+  function finish(id: number): void {
+    if (state === "idle") throw conflict()
+    finishing.push(id)
+    if (state === "finishing") return
+    state = "finishing"
+    tell("finishing", "finish")
+    if (holding.has("session.finish")) held.push(finished)
+    else finished()
+  }
+
+  function discard(): void {
+    if (state === "idle") throw conflict()
+    state = "idle"
+    tell("idle", "discard")
+    const cancelled = new RpcError("cancelled", "the session was discarded while it was finishing")
+    for (const id of finishing.splice(0)) send(buildErrorResponse(id, cancelled))
+  }
+
+  /** What the core's session makes of a call: its events, in the order the core sends them, and then its answer. */
+  function serve(id: number, method: string, params: Record<string, unknown>): void {
+    const refusal = refusals.get(method)
+    if (refusal !== undefined) throw refusal
+    let result: unknown = {}
+    if (method === "events.subscribe") {
+      subscribed = true
+      result = { topics: params.topics }
+    } else if (method === "session.start") {
+      result = start(params)
+    } else if (method === "session.pause") {
+      if (state === "live") tell((state = "paused"), "pause")
+      else if (state !== "paused") throw conflict()
+    } else if (method === "session.resume") {
+      if (state === "paused") tell((state = "live"), "resume")
+      else if (state !== "live") throw conflict()
+    } else if (method === "session.finish") {
+      finish(id)
+      return
+    } else if (method === "session.discard") {
+      discard()
+    } else {
+      throw new RpcError("method_not_found", `the scripted core has no ${method}`)
+    }
+    send(buildSuccessResponse(id, result))
+  }
+
+  function receive(text: string): void {
+    const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> }
+    asked.push({ method, params })
+    if (muted) return
+    const answer = (): void => {
+      try {
+        serve(id, method, params)
+      } catch (err) {
+        if (!(err instanceof RpcError)) throw err
+        send(buildErrorResponse(id, err))
+      }
+    }
+    // A finish that is held has begun all the same: only its end waits.
+    if (holding.has(method) && method !== "session.finish") held.push(answer)
+    // A socket answers in a later turn, never inside the call that sends.
+    else queueMicrotask(answer)
+  }
+
+  const client = createClient({
+    send(data) {
+      if (typeof data === "string") receive(data)
+      else frames.push(decodeAudioFrame(data))
+    },
+    close: () => closed(),
+    onMessage(fn) {
+      deliver = fn
+    },
+    onClose(fn) {
+      closed = fn
+    }
+  })
+
+  return {
+    client,
+    asked,
+    frames,
+    /** The methods asked for from the `from`th call on, in order. */
+    methods: (from = 0): string[] => asked.slice(from).map(({ method }) => method),
+    /** Has the core refuse a method with an error from now on, or serve it again. */
+    refuse(method: string, error: RpcError | null): void {
+      if (error === null) refusals.delete(method)
+      else refusals.set(method, error)
+    },
+    /** Has the answers to a method wait until `release`. */
+    hold: (method: string): void => void holding.add(method),
+    release(): void {
+      holding.clear()
+      for (const answer of held.splice(0)) answer()
+    },
+    /** A core that is stuck: it takes what it is sent and answers nothing more. */
+    mute(): void {
+      muted = true
+    },
+    /** The core's session changes without this connection asking: the core pauses it, or another client ends it. */
+    say(said: "live" | "paused" | "idle", reason: Said["reason"]): void {
+      state = said
+      tell(said, reason)
+    },
+    /** The connection closes, as it does when the core's process goes. */
+    close: (): void => closed()
+  }
+}
+
+type ScriptedCore = ReturnType<typeof scriptedCore>
+
+/** The core's supervisor, as much of it as the controller uses: the test says how the core is doing. */
+function supervised() {
+  const listeners: Array<(state: CoreState, reason: "connected") => void> = []
+  const core = {
+    state: "stopped" as CoreState,
+    client: null as Client | null,
+    onChange: (listener: (state: CoreState, reason: "connected") => void): void => void listeners.push(listener),
+    /** The core comes to a state, with its connection when that is ready, and every listener is told. */
+    becomes(state: CoreState, client: Client | null = null): void {
+      core.state = state
+      core.client = state === "ready" ? client : null
+      for (const listener of listeners) listener(state, "connected")
+    }
+  }
+  return core
+}
+
+/** The capture manager, as much of it as the controller uses. Like the real one it starts nothing while a capture runs. */
+function captureStandIn() {
+  let listener = (_said: CaptureManagerStatus): void => {}
+  const capture = {
+    running: null as CaptureOptions | null,
+    starts: [] as CaptureOptions[],
+    stops: 0,
+    start(options: CaptureOptions): void {
+      if (capture.running !== null) return
+      capture.running = options
+      capture.starts.push(options)
+    },
+    stop(): void {
+      if (capture.running === null) return
+      capture.running = null
+      capture.stops += 1
+      listener({ status: "stopped", reason: "asked" })
+    },
+    onStatus(heard: (said: CaptureManagerStatus) => void): void {
+      listener = heard
+    },
+    /** The capture says something of itself. One that says it stopped runs no more. */
+    say(said: CaptureManagerStatus): void {
+      if (said.status === "stopped") capture.running = null
+      listener(said)
+    }
+  }
+  return capture
+}
+
+/** A controller over stand-ins, with the core ready on a scripted connection unless the test wants it otherwise. */
+function setup({ ready = true } = {}) {
+  const core = scriptedCore()
+  const supervisor = supervised()
+  const capture = captureStandIn()
+  const timers = manualTimers()
+  const logged: string[] = []
+  const log = (level: string) => (scope: string, message: string, data?: unknown) =>
+    void logged.push(`${level} [${scope}] ${message} ${JSON.stringify(data)}`)
+  const wanted: CaptureOptions = { source: "both", deviceId: "" }
+  const controller = new MeetingController({
+    core: supervisor,
+    capture,
+    captureOptions: () => ({ ...wanted }),
+    setTimer: timers.setTimer,
+    logger: { info: log("info"), warn: log("warn"), error: log("error") }
+  })
+  const notices: MeetingNotice[] = []
+  controller.onNotice((notice) => notices.push(notice))
+  if (ready) supervisor.becomes("ready", core.client)
+  /** The core's process goes: its connection closes, and the supervisor waits to start it again. */
+  const coreGoes = (from: ScriptedCore = core): void => {
+    from.close()
+    supervisor.becomes("restarting")
+  }
+  return { core, supervisor, capture, timers, logged, wanted, controller, notices, coreGoes }
+}
+
+const CONTROLS = ["start", "pause", "resume", "finish", "discard"] as const
+type Control = (typeof CONTROLS)[number]
+
+/** A controller whose meeting stands as asked, with the calls that are still with the core by then. */
+async function standingAt(standing: MeetingStanding) {
+  const made = setup()
+  const { core, controller, coreGoes } = made
+  const pending: Array<Promise<MeetingReply>> = []
+  if (standing === "starting") {
+    core.hold("session.start")
+    pending.push(controller.start({ keep: true }))
+    await settle()
+  } else if (standing !== "idle") {
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+  }
+  if (standing === "paused") expect(await controller.pause()).toEqual(DONE)
+  if (standing === "finishing") {
+    core.hold("session.finish")
+    pending.push(controller.finish())
+    await settle()
+  }
+  if (standing === "waiting") coreGoes()
+  expect(controller.standing).toBe(standing)
+  return { ...made, pending, asked: core.asked.length }
+}
+
+function control({ controller }: { controller: MeetingController }, name: Control): Promise<MeetingReply> {
+  return name === "start" ? controller.start({ keep: true }) : controller[name]()
+}
+
+interface Outcome {
+  reply: MeetingReply
+  /** What the core is asked for it. */
+  asks: string[]
+  standing: MeetingStanding
+}
+
+const refusedHere = (standing: MeetingStanding, code = "conflict"): Outcome => ({ reply: refusedWith(code), asks: [], standing })
+const asked = (method: string, standing: MeetingStanding, reply: MeetingReply = DONE): Outcome => ({ reply, asks: [method], standing })
+
+// What each control comes to in each standing. Where the core is asked, its own rules decide: it takes a pause of a
+// session that is paused already for done, and refuses one of a session that is finishing.
+const OUTCOMES: Record<MeetingStanding, Record<Control, Outcome>> = {
+  idle: {
+    start: asked("session.start", "live"),
+    pause: refusedHere("idle"),
+    resume: refusedHere("idle"),
+    finish: refusedHere("idle"),
+    discard: refusedHere("idle")
+  },
+  starting: {
+    start: refusedHere("starting"),
+    pause: refusedHere("starting"),
+    resume: refusedHere("starting"),
+    finish: refusedHere("starting"),
+    discard: refusedHere("starting")
+  },
+  live: {
+    start: refusedHere("live"),
+    pause: asked("session.pause", "paused"),
+    resume: asked("session.resume", "live"),
+    finish: asked("session.finish", "idle"),
+    discard: asked("session.discard", "idle")
+  },
+  paused: {
+    start: refusedHere("paused"),
+    pause: asked("session.pause", "paused"),
+    resume: asked("session.resume", "live"),
+    finish: asked("session.finish", "idle"),
+    discard: asked("session.discard", "idle")
+  },
+  finishing: {
+    start: refusedHere("finishing"),
+    pause: asked("session.pause", "finishing", refusedWith("conflict")),
+    resume: asked("session.resume", "finishing", refusedWith("conflict")),
+    // It joins the finish that is under way, and is answered with it.
+    finish: asked("session.finish", "idle"),
+    discard: asked("session.discard", "idle")
+  },
+  waiting: {
+    start: refusedHere("waiting"),
+    pause: refusedHere("waiting", "unavailable"),
+    resume: refusedHere("waiting", "unavailable"),
+    // Ended in the shell, with nothing asked of a core that is not there.
+    finish: { reply: DONE, asks: [], standing: "idle" },
+    discard: refusedHere("waiting", "unavailable")
+  }
+}
+
+describe("a meeting's controls, in every standing", () => {
+  for (const standing of Object.keys(OUTCOMES) as MeetingStanding[]) {
+    for (const name of CONTROLS) {
+      const expected = OUTCOMES[standing][name]
+      it(`${name} while ${standing}: ${expected.reply.ok ? "done" : expected.reply.error.code}, then ${expected.standing}`, async () => {
+        const made = await standingAt(standing)
+        const { core, controller, capture, pending } = made
+
+        const answer = control(made, name)
+        await settle()
+        // A finish that joins one under way is answered only when that one is.
+        if (standing === "finishing" && name === "finish") core.release()
+
+        expect(await answer).toEqual(expected.reply)
+        expect(core.methods(made.asked)).toEqual(expected.asks)
+        expect(controller.standing).toBe(expected.standing)
+        // The capture runs exactly while the meeting is live, or waits for its core as a live one.
+        expect(capture.running !== null).toBe(expected.standing === "live" || (expected.standing === "waiting" && standing === "waiting"))
+
+        core.release()
+        await Promise.all(pending)
+      })
+    }
+  }
+})
+
+describe("starting a meeting", () => {
+  it("asks the core for a session that takes audio, and starts the capture only once the core has accepted it", async () => {
+    const { core, controller, capture, wanted } = setup()
+    core.hold("session.start")
+
+    const starting = controller.start({ keep: false })
+    await settle()
+    expect(core.asked.at(-1)).toEqual({ method: "session.start", params: { keep: false, source: "audio" } })
+    expect(capture.starts).toEqual([])
+
+    core.release()
+    expect(await starting).toEqual(DONE)
+    expect(capture.starts).toEqual([wanted])
+    expect(controller.standing).toBe("live")
+  })
+
+  it("listens for what the core says of its session on each connection, before it starts one there", async () => {
+    const { core } = setup()
+    await settle()
+    expect(core.asked).toEqual([{ method: "events.subscribe", params: { topics: ["session.state"] } }])
+  })
+
+  // No key for speech-to-text, or a provider that is named and not set up: the core says which, and nothing runs.
+  it("answers a start the core refuses with the core's code and message key, and leaves nothing running", async () => {
+    const { core, controller, capture, notices } = setup()
+    core.refuse("session.start", new RpcError("not_configured", "no key is set for speech-to-text", { messageKey: "stt.noKey" }))
+
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("not_configured", "stt.noKey"))
+
+    expect(controller.standing).toBe("idle")
+    expect(capture.starts).toEqual([])
+    expect(notices).toEqual([])
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
+    expect(core.frames).toEqual([])
+
+    // And the next start, once the core takes one, is a start like any other.
+    core.refuse("session.start", null)
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+    expect(capture.starts).toHaveLength(1)
+  })
+
+  it("keeps the words of the core's refusal, which are a developer's, out of what a window is told and out of the log", async () => {
+    const { core, controller, logged } = setup()
+    core.refuse("session.start", new RpcError("not_configured", "set quokka.apiKey"))
+
+    const reply = await controller.start({ keep: true })
+
+    expect(reply).toEqual(refusedWith("not_configured"))
+    expect(JSON.stringify([reply, logged])).not.toContain("quokka")
+    expect(logged).toEqual(['warn [meeting] start refused {"code":"not_configured"}'])
+  })
+
+  it("is refused as unavailable while the core is not ready, with nothing asked of it", async () => {
+    const { core, supervisor, controller, capture } = setup({ ready: false })
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("unavailable"))
+
+    supervisor.becomes("ready", core.client)
+    supervisor.becomes("restarting")
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("unavailable"))
+
+    expect(core.methods()).toEqual(["events.subscribe"])
+    expect(capture.starts).toEqual([])
+    expect(controller.standing).toBe("idle")
+  })
+
+  it("is given up as unavailable when the core has not answered within 15 seconds", async () => {
+    const { core, controller, capture, timers } = setup()
+    await settle()
+    core.mute()
+    let reply: MeetingReply | undefined
+
+    void controller.start({ keep: true }).then((answered) => (reply = answered))
+    await settle()
+    timers.advance(14_999)
+    await settle()
+    expect(reply).toBeUndefined()
+    expect(controller.standing).toBe("starting")
+
+    timers.advance(1)
+    await settle()
+    expect(reply).toEqual(refusedWith("unavailable"))
+    expect(controller.standing).toBe("idle")
+    expect(capture.starts).toEqual([])
+    expect(timers.pending()).toBe(0)
+  })
+
+  // Unheard, the core could pause or end the session and the capture would run on.
+  it("is refused when the core would not send what it says of its session", async () => {
+    const core = scriptedCore()
+    core.refuse("events.subscribe", new RpcError("internal", "no subscriptions today"))
+    const supervisor = supervised()
+    const capture = captureStandIn()
+    const controller = new MeetingController({
+      core: supervisor,
+      capture,
+      captureOptions: () => ({ source: "both", deviceId: "" }),
+      setTimer: manualTimers().setTimer,
+      logger: { info: () => {}, warn: () => {}, error: () => {} }
+    })
+    supervisor.becomes("ready", core.client)
+
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("internal"))
+    expect(core.methods()).toEqual(["events.subscribe"])
+    expect(capture.starts).toEqual([])
+  })
+
+  it("is refused as unavailable, with nothing left running, when the core goes the moment it has answered", async () => {
+    const { core, supervisor, controller, capture } = setup()
+    core.hold("session.start")
+    const starting = controller.start({ keep: true })
+    await settle()
+
+    // The answer is on its way when the supervisor says the core has gone.
+    core.release()
+    supervisor.becomes("restarting")
+
+    expect(await starting).toEqual(refusedWith("unavailable"))
+    expect(controller.standing).toBe("idle")
+    expect(capture.starts).toEqual([])
+  })
+})
+
+describe("the frames of a meeting", () => {
+  it("are each encoded as the protocol's audio frame and sent on the shell's own connection, in the order they were captured", async () => {
+    const { core, controller } = setup()
+    await controller.start({ keep: true })
+    const captured = [
+      frame(AUDIO_CHANNEL_MICROPHONE, 0),
+      frame(AUDIO_CHANNEL_SYSTEM, 0),
+      frame(AUDIO_CHANNEL_MICROPHONE, 1),
+      frame(AUDIO_CHANNEL_SYSTEM, 1),
+      frame(AUDIO_CHANNEL_SYSTEM, 2),
+      frame(AUDIO_CHANNEL_MICROPHONE, 2)
+    ]
+
+    for (const heard of captured) controller.hear(heard)
+
+    expect(core.frames).toEqual(captured)
+    // The channel is the speaker, so each frame keeps its own: the microphone is the user, system audio everyone else.
+    expect(core.frames.map(({ channel }) => channel)).toEqual([0, 1, 0, 1, 1, 0])
+  })
+
+  it("go nowhere while no meeting is live: before one starts, while one is paused, and once it has ended", async () => {
+    const { core, controller } = setup()
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
+    await controller.start({ keep: true })
+    await controller.pause()
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 1))
+    await controller.resume()
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 2))
+    await controller.finish()
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 3))
+
+    expect(core.frames).toEqual([frame(AUDIO_CHANNEL_MICROPHONE, 2)])
+  })
+
+  it("are in no log, and neither is anything else of a meeting but its id and where it stands", async () => {
+    const { controller, logged } = setup()
+    await controller.start({ keep: true })
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 0))
+    await controller.pause()
+    await controller.finish()
+
+    expect(logged).toEqual([
+      'info [meeting] started {"meetingId":"meeting-1","keep":true}',
+      'info [meeting] live {"meetingId":"meeting-1"}',
+      'info [meeting] paused {"meetingId":"meeting-1"}',
+      'info [meeting] finishing {"meetingId":"meeting-1"}',
+      'info [meeting] ended {"meetingId":"meeting-1"}'
+    ])
+  })
+})
+
+describe("the capture of a meeting", () => {
+  it("stops when the meeting is paused, starts again when it is resumed, and stops when it is finished", async () => {
+    const { controller, capture } = setup()
+    await controller.start({ keep: true })
+    expect(capture.running).not.toBeNull()
+
+    await controller.pause()
+    expect(capture.running).toBeNull()
+    await controller.resume()
+    expect(capture.running).not.toBeNull()
+    await controller.finish()
+    expect(capture.running).toBeNull()
+    expect(capture.starts).toHaveLength(2)
+    expect(capture.stops).toBe(2)
+  })
+
+  it("stops when the meeting is discarded, which the core is asked to erase", async () => {
+    const { core, controller, capture, notices } = setup()
+    await controller.start({ keep: true })
+
+    expect(await controller.discard()).toEqual(DONE)
+
+    expect(core.asked.at(-1)).toEqual({ method: "session.discard", params: {} })
+    expect(capture.running).toBeNull()
+    expect(controller.standing).toBe("idle")
+    expect(notices).toEqual([])
+    // Nothing of it is left to start from: the next meeting is another.
+    await controller.start({ keep: true })
+    expect(core.asked.at(-1)).toEqual({ method: "session.start", params: { keep: true, source: "audio" } })
+  })
+
+  // The core pauses a session whose provider refused the key or kept failing, which closes the streams it bills for.
+  it("stops when the core pauses the session by itself, and starts again when the user resumes", async () => {
+    const { core, controller, capture } = setup()
+    await controller.start({ keep: true })
+
+    core.say("paused", "stt_auth")
+    expect(controller.standing).toBe("paused")
+    expect(capture.running).toBeNull()
+
+    expect(await controller.resume()).toEqual(DONE)
+    expect(capture.running).not.toBeNull()
+  })
+
+  it("stops when another client of the core ends the session, and the meeting is over here as well", async () => {
+    const { core, controller, capture, notices } = setup()
+    await controller.start({ keep: true })
+
+    core.say("idle", "discard")
+
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+    expect(notices).toEqual([])
+    expect(await controller.pause()).toEqual(refusedWith("conflict"))
+  })
+
+  it("is left alone by what the core says of a session that is not this meeting's", async () => {
+    const { core, controller, capture } = setup()
+    await controller.start({ keep: true })
+    await controller.finish()
+    const stops = capture.stops
+
+    // Another client's session, of which this connection hears as of any.
+    core.client.on("session.state", () => {})
+    core.say("live", "start")
+    core.say("paused", "pause")
+
+    expect(controller.standing).toBe("idle")
+    expect(capture.starts).toHaveLength(1)
+    expect(capture.stops).toBe(stops)
+  })
+
+  it("is started again on what is wanted now when the source or the microphone changes while it runs, and not otherwise", async () => {
+    const { controller, capture, wanted } = setup()
+    controller.sourceChanged()
+    expect(capture.starts).toEqual([])
+    await controller.start({ keep: true })
+
+    controller.sourceChanged()
+    expect(capture.starts).toHaveLength(1)
+
+    wanted.deviceId = "usb-microphone"
+    controller.sourceChanged()
+    expect(capture.starts).toEqual([
+      { source: "both", deviceId: "" },
+      { source: "both", deviceId: "usb-microphone" }
+    ])
+    expect(capture.running).toEqual({ source: "both", deviceId: "usb-microphone" })
+
+    // While the meeting is paused nothing runs, and a resume takes what is wanted then.
+    await controller.pause()
+    wanted.source = "system"
+    controller.sourceChanged()
+    expect(capture.running).toBeNull()
+    await controller.resume()
+    expect(capture.running).toEqual({ source: "system", deviceId: "usb-microphone" })
+  })
+
+  it("tells the windows what it says of its sources and of its window, as codes, while a meeting is on", async () => {
+    const { controller, capture, notices } = setup()
+    capture.say({ status: "failed", source: "microphone", code: "denied" })
+    expect(notices).toEqual([])
+
+    await controller.start({ keep: true })
+    capture.say({ status: "starting" })
+    capture.say({ status: "opened", source: "system" })
+    capture.say({ status: "failed", source: "microphone", code: "denied" })
+    capture.say({ status: "started" })
+    capture.say({ status: "swapped", source: "microphone", fellBack: true })
+    capture.say({ status: "silent", source: "system" })
+    capture.say({ status: "heard", source: "system" })
+    capture.say({ status: "restarting", reason: "renderer_gone" })
+
+    expect(notices).toEqual([
+      { code: "source_opened", source: "system" },
+      { code: "source_failed", source: "microphone", failure: "denied" },
+      { code: "source_swapped", source: "microphone", fellBack: true },
+      { code: "source_silent", source: "system" },
+      { code: "source_heard", source: "system" },
+      { code: "capture_restarting" }
+    ])
+  })
+
+  // A session that hears nothing would keep its streams open, which a provider bills for.
+  it("pauses the meeting when it ends by itself, tells the windows why, and is tried again by a resume", async () => {
+    const { core, controller, capture, notices } = setup()
+    await controller.start({ keep: true })
+
+    capture.say({ status: "stopped", reason: "no_source" })
+    await settle()
+
+    expect(core.asked.at(-1)).toEqual({ method: "session.pause", params: {} })
+    expect(controller.standing).toBe("paused")
+    expect(notices).toEqual([{ code: "capture_ended", reason: "no_source" }])
+
+    expect(await controller.resume()).toEqual(DONE)
+    expect(capture.starts).toHaveLength(2)
+  })
+})
+
+describe("a core that goes away in a meeting", () => {
+  it("leaves the capture running and the meeting waiting, and the windows are told", async () => {
+    const { controller, capture, notices, coreGoes } = setup()
+    await controller.start({ keep: true })
+
+    coreGoes()
+
+    expect(controller.standing).toBe("waiting")
+    expect(capture.running).not.toBeNull()
+    expect(capture.stops).toBe(0)
+    expect(notices).toEqual([{ code: "core_lost" }])
+  })
+
+  it("is sent the frames kept meanwhile first, in the order they were captured, when it is back, and then the live ones", async () => {
+    const { core, supervisor, controller, capture, coreGoes } = setup()
+    await controller.start({ keep: true })
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 0))
+    coreGoes()
+
+    const kept = [
+      frame(AUDIO_CHANNEL_MICROPHONE, 1),
+      frame(AUDIO_CHANNEL_SYSTEM, 1),
+      frame(AUDIO_CHANNEL_SYSTEM, 2),
+      frame(AUDIO_CHANNEL_MICROPHONE, 2),
+      frame(AUDIO_CHANNEL_MICROPHONE, 3)
+    ]
+    for (const heard of kept) controller.hear(heard)
+    // Nothing of them went to the connection that closed.
+    expect(core.frames).toHaveLength(2)
+
+    const next = scriptedCore()
+    supervisor.becomes("starting")
+    supervisor.becomes("ready", next.client)
+    // One more is captured while the core is asked to carry the meeting on.
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 3))
+    await settle()
+
+    // The same meeting, which the core left interrupted with every line it had.
+    expect(next.asked).toEqual([
+      { method: "events.subscribe", params: { topics: ["session.state"] } },
+      { method: "session.start", params: { keep: true, source: "audio", continues: "meeting-1" } }
+    ])
+    expect(controller.standing).toBe("live")
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 4))
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 4))
+
+    // Both channels count from one clock, and at one moment of it the microphone's frame goes first.
+    expect(next.frames).toEqual([
+      frame(AUDIO_CHANNEL_MICROPHONE, 1),
+      frame(AUDIO_CHANNEL_SYSTEM, 1),
+      frame(AUDIO_CHANNEL_MICROPHONE, 2),
+      frame(AUDIO_CHANNEL_SYSTEM, 2),
+      frame(AUDIO_CHANNEL_MICROPHONE, 3),
+      frame(AUDIO_CHANNEL_SYSTEM, 3),
+      frame(AUDIO_CHANNEL_MICROPHONE, 4),
+      frame(AUDIO_CHANNEL_SYSTEM, 4)
+    ])
+    // The capture ran on through all of it: it was neither stopped nor started a second time.
+    expect(capture.starts).toHaveLength(1)
+    expect(capture.stops).toBe(0)
+  })
+
+  it("keeps the last five seconds of each channel, and lets go of what is older", async () => {
+    const { supervisor, controller, coreGoes } = setup()
+    await controller.start({ keep: true })
+    coreGoes()
+
+    // Five seconds are 250 frames of 20 ms. The microphone is sent exactly that, and system audio one frame more.
+    for (let index = 0; index < 250; index++) controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, index))
+    for (let index = 0; index < 251; index++) controller.hear(frame(AUDIO_CHANNEL_SYSTEM, index))
+    const next = scriptedCore()
+    supervisor.becomes("ready", next.client)
+    await settle()
+
+    const sent = (channel: AudioChannel): number[] =>
+      next.frames.filter((heard) => heard.channel === channel).map(({ firstSample }) => firstSample / FRAME_SAMPLES)
+    expect(sent(AUDIO_CHANNEL_MICROPHONE)).toEqual(Array.from({ length: 250 }, (_, index) => index))
+    expect(sent(AUDIO_CHANNEL_SYSTEM)).toEqual(Array.from({ length: 250 }, (_, index) => index + 1))
+  })
+
+  it("is carried on paused when it was paused: the core is asked to pause it again, and nothing is captured", async () => {
+    const { supervisor, controller, capture, coreGoes } = setup()
+    await controller.start({ keep: true })
+    await controller.pause()
+    coreGoes()
+    expect(controller.standing).toBe("waiting")
+    expect(capture.running).toBeNull()
+
+    const next = scriptedCore()
+    supervisor.becomes("ready", next.client)
+    await settle()
+
+    expect(next.methods()).toEqual(["events.subscribe", "session.start", "session.pause"])
+    expect(controller.standing).toBe("paused")
+    expect(capture.starts).toHaveLength(1)
+    expect(next.frames).toEqual([])
+    expect(await controller.resume()).toEqual(DONE)
+    expect(capture.running).not.toBeNull()
+  })
+
+  // A meeting that is not kept goes with its core, so there is nothing of it to carry on in.
+  it("begins another meeting that is not kept in place of one that was not kept, with the frames kept meanwhile", async () => {
+    const { supervisor, controller, coreGoes, logged } = setup()
+    await controller.start({ keep: false })
+    coreGoes()
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 7))
+
+    const next = scriptedCore("another")
+    supervisor.becomes("ready", next.client)
+    await settle()
+
+    expect(next.asked.at(-1)).toEqual({ method: "session.start", params: { keep: false, source: "audio" } })
+    expect(next.frames).toEqual([frame(AUDIO_CHANNEL_SYSTEM, 7)])
+    expect(controller.standing).toBe("live")
+    expect(logged.at(-2)).toBe('info [meeting] carried on {"meetingId":"another-1","kept":false,"resumeAs":"live"}')
+    // And it is that meeting the core's word is taken of from then on.
+    next.say("paused", "stt_failed")
+    expect(controller.standing).toBe("paused")
+  })
+
+  it("waits on when the core goes again before it has carried the meeting on, and asks the next one", async () => {
+    const { supervisor, controller, capture, notices, coreGoes } = setup()
+    await controller.start({ keep: true })
+    coreGoes()
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 1))
+
+    const second = scriptedCore()
+    second.hold("session.start")
+    supervisor.becomes("ready", second.client)
+    await settle()
+    coreGoes(second)
+    await settle()
+    expect(controller.standing).toBe("waiting")
+    expect(capture.running).not.toBeNull()
+
+    const third = scriptedCore()
+    supervisor.becomes("ready", third.client)
+    await settle()
+
+    expect(third.asked.at(-1)).toEqual({ method: "session.start", params: { keep: true, source: "audio", continues: "meeting-1" } })
+    expect(third.frames).toEqual([frame(AUDIO_CHANNEL_MICROPHONE, 1)])
+    expect(controller.standing).toBe("live")
+    // Told once that the core went: the meeting was waiting already when it went again.
+    expect(notices).toEqual([{ code: "core_lost" }])
+  })
+
+  it("waits for the next core from the moment its own says that it is stopping", async () => {
+    const { core, supervisor, controller, capture } = setup()
+    await controller.start({ keep: true })
+
+    // A core that is asked to stop leaves the meeting interrupted, says so, and only then goes.
+    core.say("idle", "stop")
+    expect(controller.standing).toBe("waiting")
+    expect(capture.running).not.toBeNull()
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 5))
+    expect(core.frames).toEqual([])
+
+    core.close()
+    supervisor.becomes("restarting")
+    const next = scriptedCore()
+    supervisor.becomes("ready", next.client)
+    await settle()
+    expect(next.frames).toEqual([frame(AUDIO_CHANNEL_SYSTEM, 5)])
+    expect(controller.standing).toBe("live")
+  })
+
+  it("ends the meeting here when the core that is back will not carry it on, and tells the windows that its lines are stored", async () => {
+    const { supervisor, controller, capture, notices, coreGoes, logged } = setup()
+    await controller.start({ keep: true })
+    coreGoes()
+
+    // A core that has just started holds no key until it is handed one.
+    const next = scriptedCore()
+    next.refuse("session.start", new RpcError("not_configured", "no key is set for speech-to-text"))
+    supervisor.becomes("ready", next.client)
+    await settle()
+
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true }])
+    expect(logged).toContain('error [meeting] not carried on {"meetingId":"meeting-1","code":"not_configured"}')
+  })
+
+  it("has the session ended that the core began for a meeting the user ended here meanwhile", async () => {
+    const { supervisor, controller, capture, coreGoes } = setup()
+    await controller.start({ keep: true })
+    coreGoes()
+
+    const next = scriptedCore()
+    next.hold("session.start")
+    supervisor.becomes("ready", next.client)
+    await settle()
+    expect(await controller.finish()).toEqual(DONE)
+    next.release()
+    await settle()
+
+    expect(next.methods()).toEqual(["events.subscribe", "session.start", "session.finish"])
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+  })
+
+  it("ends a meeting that was being finished: its lines are stored, and nothing more of it is captured", async () => {
+    const { core, controller, capture, notices, coreGoes } = setup()
+    await controller.start({ keep: true })
+    core.hold("session.finish")
+    const finishing = controller.finish()
+    await settle()
+
+    coreGoes()
+
+    expect(await finishing).toEqual(DONE)
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+    expect(notices).toEqual([{ code: "meeting_ended", kept: true }])
+  })
+})
+
+describe("a core that is given up on in a meeting", () => {
+  it("ends the meeting in the shell, stops the capture, and has the windows told that the lines so far are stored", async () => {
+    const { core, supervisor, controller, capture, notices } = setup()
+    await controller.start({ keep: true })
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
+
+    core.close()
+    supervisor.becomes("failed")
+
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+    expect(notices).toEqual([{ code: "meeting_ended", kept: true }])
+    // Nothing is kept for a core that will not be back, and the next start is refused until the app is started again.
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 1))
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("unavailable"))
+  })
+
+  it("ends a meeting that was waiting for it, and says of one that was not kept that nothing of it is stored", async () => {
+    const { supervisor, controller, capture, notices, coreGoes } = setup()
+    await controller.start({ keep: false })
+    coreGoes()
+    supervisor.becomes("starting")
+    expect(controller.standing).toBe("waiting")
+
+    supervisor.becomes("failed")
+
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: false }])
+  })
+})
+
+describe("quitting during a meeting", () => {
+  /** Electron's quit, as much as the quit hook uses: before-quit, which the hook holds up, and then the exit. */
+  function quitOf(made: ReturnType<typeof setup>) {
+    const done: string[] = []
+    let hook = (_event: { preventDefault(): void }): void => {}
+    const app = {
+      exited: false,
+      on: (_event: string, listener: typeof hook): void => void (hook = listener),
+      quit(): void {
+        let prevented = false
+        hook({ preventDefault: () => (prevented = true) })
+        if (!prevented) app.exited = true
+      }
+    }
+    finishBeforeQuit(app as never, {
+      meeting: made.controller,
+      capture: { stop: () => void done.push(`capture stopped, running ${made.capture.running !== null}`) },
+      core: { stop: async () => void done.push(`core stopped after ${made.core.methods().at(-1)}`) },
+      setTimer: made.timers.setTimer,
+      logger: { error: () => {} }
+    })
+    return { app, done }
+  }
+
+  it("finishes the meeting in the core first, which stops the capture, and only then stops the core", async () => {
+    const made = setup()
+    const { app, done } = quitOf(made)
+    await made.controller.start({ keep: true })
+    made.core.hold("session.finish")
+
+    app.quit()
+    await settle()
+    // The core is waiting for the meeting's last words: nothing is stopped yet but the capture, which a finish stops.
+    expect(made.core.methods().at(-1)).toBe("session.finish")
+    expect(made.capture.running).toBeNull()
+    expect(done).toEqual([])
+    expect(app.exited).toBe(false)
+
+    made.core.release()
+    await settle()
+    await settle()
+    expect(done).toEqual(["capture stopped, running false", "core stopped after session.finish"])
+    expect(made.controller.standing).toBe("idle")
+    expect(app.exited).toBe(true)
+  })
+
+  it("ends a meeting whose core is away in the shell at once, and goes on", async () => {
+    const made = setup()
+    const { app, done } = quitOf(made)
+    await made.controller.start({ keep: true })
+    made.coreGoes()
+
+    app.quit()
+    await settle()
+    await settle()
+
+    expect(made.notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true }])
+    expect(made.capture.running).toBeNull()
+    expect(done).toHaveLength(2)
+    expect(app.exited).toBe(true)
+  })
+})
+
+// No stand-in for the core here: the protocol's own client on the socket of a core started for the test, whose
+// speech-to-text provider is the scripted one.
+describe("a meeting in a real core", () => {
+  const KEY = "made-up-key-for-a-scripted-provider"
+
+  /** A controller whose connection to the core is its own, as the shell's is, with the capture a stand-in. */
+  async function shellOn(socketPath: string) {
+    const connection = await connectCore({ socketPath, client: "kuroko-shell" })
+    onTestFinished(() => connection.close())
+    const supervisor = supervised()
+    const capture = captureStandIn()
+    const notices: MeetingNotice[] = []
+    const controller = new MeetingController({
+      core: supervisor,
+      capture,
+      captureOptions: () => ({ source: "both", deviceId: "" }),
+      setTimer: manualTimers().setTimer,
+      logger: { info: () => {}, warn: () => {}, error: () => {} }
+    })
+    controller.onNotice((notice) => notices.push(notice))
+    supervisor.becomes("ready", connection)
+    return { connection, supervisor, capture, controller, notices }
+  }
+
+  /** The samples of a channel's frames, one after the other. */
+  function samplesOf(frames: AudioFrame[]): number[] {
+    return frames.flatMap(({ samples }) => [...samples])
+  }
+
+  it("is refused while the core holds no key, and with one sends each channel's frames to a stream of its own, in order", async () => {
+    const stt = new ScriptedStt({ scripts: [[{ fromSample: 0, toSample: 1_600, text: "We ship on Friday.", turnEnd: true }]] })
+    const core = await startTestCore({ stt })
+    onTestFinished(() => core.stop())
+    const { connection, capture, controller } = await shellOn(core.core.socketPath)
+
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("not_configured"))
+    expect(capture.starts).toEqual([])
+    expect(controller.standing).toBe("idle")
+
+    await core.client.call("secrets.set", { name: "assemblyai.apiKey", value: KEY })
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+    expect(capture.running).not.toBeNull()
+    const system = Array.from({ length: 10 }, (_, index) => frame(AUDIO_CHANNEL_SYSTEM, index))
+    const microphone = Array.from({ length: 10 }, (_, index) => frame(AUDIO_CHANNEL_MICROPHONE, index))
+    for (let index = 0; index < 10; index++) {
+      controller.hear(system[index])
+      controller.hear(microphone[index])
+    }
+    // The core answers in order, so by this answer it has taken every frame sent before it.
+    const { meetingId } = await connection.call("session.get", {})
+
+    expect(stt.streams).toHaveLength(2)
+    expect([...stt.stream(0).samples]).toEqual(samplesOf(system))
+    expect([...stt.stream(1).samples]).toEqual(samplesOf(microphone))
+
+    expect(await controller.finish()).toEqual(DONE)
+    expect(capture.running).toBeNull()
+    expect(controller.standing).toBe("idle")
+    // What was said on the other side's channel is a line of the meeting the core keeps, and no line is the shell's.
+    const kept = await core.client.call("meetings.get", { meetingId: meetingId ?? "" })
+    expect(kept.meeting).toMatchObject({ status: "finished", keep: true })
+    expect(kept.lines).toMatchObject([{ channel: "system", text: "We ship on Friday.", echo: false }])
+  })
+
+  it("is carried on in the core that is started after its own stopped: the same meeting, with the frames kept meanwhile first", async () => {
+    const temp = tempHome()
+    const first = await startTestCore({ stt: new ScriptedStt() }, temp)
+    await first.client.call("secrets.set", { name: "assemblyai.apiKey", value: KEY })
+    const shell = await shellOn(first.core.socketPath)
+    const { supervisor, capture, controller, notices } = shell
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 0))
+    const { meetingId } = await shell.connection.call("session.get", {})
+
+    // The core stops under the meeting, as one does that is asked to end, and its process goes.
+    first.client.close()
+    await first.core.stop()
+    await shell.connection.closed
+    supervisor.becomes("restarting")
+    expect(controller.standing).toBe("waiting")
+    const kept = [frame(AUDIO_CHANNEL_SYSTEM, 1), frame(AUDIO_CHANNEL_SYSTEM, 2)]
+    for (const heard of kept) controller.hear(heard)
+
+    // The next core starts on the same folder, and is handed its key before the shell's connection is ready.
+    const stt = new ScriptedStt()
+    const second = await startTestCore({ stt }, temp)
+    onTestFinished(() => second.stop())
+    await second.client.call("secrets.set", { name: "assemblyai.apiKey", value: KEY })
+    const connection = await connectCore({ socketPath: second.core.socketPath, client: "kuroko-shell" })
+    onTestFinished(() => connection.close())
+    supervisor.becomes("ready", connection)
+    await expect.poll(() => controller.standing).toBe("live")
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 3))
+
+    expect(await connection.call("session.get", {})).toEqual({ state: "live", meetingId })
+    expect([...stt.stream(0).samples]).toEqual(samplesOf([...kept, frame(AUDIO_CHANNEL_SYSTEM, 3)]))
+    expect(capture.starts).toHaveLength(1)
+    expect(capture.stops).toBe(0)
+    expect(notices).toEqual([{ code: "core_lost" }])
+    expect(await controller.finish()).toEqual(DONE)
+    expect((await second.client.call("meetings.get", { meetingId: meetingId ?? "" })).meeting.status).toBe("finished")
+  })
+})

@@ -3,14 +3,13 @@
 
 import type { ErrorCode, EventName, EventParams, EVENTS, MethodName, MethodParams, MethodResult, METHODS } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
+import type { MeetingNotice } from "./meeting"
 import type {
   ChatChunk,
   ChatMessage,
   CoreStatus,
-  SessionState,
   OwnKeyInput,
   SettingsView,
-  TranscriptEvent,
   WindowKind,
   WindowSettings,
   WindowsState,
@@ -32,6 +31,12 @@ export interface CoreFailure {
 
 /** The answer to a call. A failure is a value as well: an error thrown across the bridge would keep only its message. */
 export type CoreCallReply<M extends WindowMethod = WindowMethod> = { ok: true; result: MethodResult<M> } | { ok: false; error: CoreFailure }
+
+/**
+ * The answer to a control of the meeting: done, or the core's code for why not, with `unavailable` while the core is
+ * away. Where the meeting then stands is what the core says of its session, on `core:event`.
+ */
+export type MeetingReply = { ok: true } | { ok: false; error: CoreFailure }
 
 /** One of the core's events, as the shell passes it on to the windows. */
 export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
@@ -57,22 +62,19 @@ export interface InvokeMap {
   "windows:center-toolbar": () => void
   /** Open the settings window, or bring it forward when it is already open. */
   "windows:show-settings": () => void
-  /** Show the last saved transcript (.txt) in the file manager, or the transcripts folder when there is none. */
-  "transcripts:reveal": () => void
   /** Show the log folder in the file manager. */
   "logs:reveal": () => void
   /** Write a renderer diagnostic into the app log. */
   "app:log": (entry: { level: "debug" | "info" | "warn" | "error"; scope: string; message: string; data?: unknown }) => void
 
-  "session:state": () => SessionState
-  "session:start": () => SessionState
-  "session:pause": () => SessionState
-  "session:resume": () => SessionState
-  /** Stops transcription and saves the transcript. False when nothing was said, so there is nothing to save. */
-  "session:finish": () => boolean
-  "session:cancel": () => SessionState
-  "session:audio": (pcm16: ArrayBuffer) => void
-  "session:transcript": () => string
+  /** Starts a meeting in the core, and the capture once the core has accepted it. `keep`: false for one that is erased when it ends. */
+  "meeting:start": (options: { keep: boolean }) => MeetingReply
+  "meeting:pause": () => MeetingReply
+  "meeting:resume": () => MeetingReply
+  /** Ends the meeting once its last words are stored. While the core is away it ends in the shell, with the lines it had. */
+  "meeting:finish": () => MeetingReply
+  /** Ends the meeting and erases it. */
+  "meeting:discard": () => MeetingReply
 
   "chat:history": () => ChatMessage[]
   /** Streams the reply through chat:chunk / chat:message events. */
@@ -111,8 +113,8 @@ export interface SendMap {
 
 /** Main -> renderer push events. */
 export interface EventMap {
-  "session:state": SessionState
-  "session:transcript": TranscriptEvent
+  /** What the shell itself says of a meeting: of its capture, and of a core that went away in it. */
+  "meeting:notice": MeetingNotice
   "windows:state": WindowsState
   "panel:tab": PanelTab
   "settings:changed": SettingsView
@@ -148,17 +150,13 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "windows:fit",
   "windows:center-toolbar",
   "windows:show-settings",
-  "transcripts:reveal",
   "logs:reveal",
   "app:log",
-  "session:state",
-  "session:start",
-  "session:pause",
-  "session:resume",
-  "session:finish",
-  "session:cancel",
-  "session:audio",
-  "session:transcript",
+  "meeting:start",
+  "meeting:pause",
+  "meeting:resume",
+  "meeting:finish",
+  "meeting:discard",
   "chat:history",
   "chat:send",
   "chat:answer",
@@ -176,8 +174,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]
 
 export const EVENT_CHANNELS: EventChannel[] = [
-  "session:state",
-  "session:transcript",
+  "meeting:notice",
   "windows:state",
   "panel:tab",
   "settings:changed",

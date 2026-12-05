@@ -1,0 +1,393 @@
+import {
+  AUDIO_CHANNEL_MICROPHONE,
+  AUDIO_CHANNEL_SYSTEM,
+  AUDIO_SAMPLE_RATE_HZ,
+  RpcError,
+  type AudioChannel,
+  type AudioFrame,
+  type Client,
+  type EventParams,
+  type MethodName,
+  type MethodParams,
+  type MethodResult
+} from "@kuroko/protocol"
+import type { CoreFailure, MeetingReply } from "../../shared/ipc"
+import type { MeetingNotice } from "../../shared/meeting"
+import type { CaptureManager, CaptureManagerStatus, CaptureOptions } from "../capture/manager"
+import type { Logger } from "../services/logger"
+import type { Supervisor } from "../supervisor/supervisor"
+import { captureNotice } from "./notices"
+
+/**
+ * Where the shell's meeting stands. `waiting` is a meeting whose core has gone: it waits for the core to be back, to
+ * be carried on in, or to be given up on.
+ */
+export type MeetingStanding = "idle" | "starting" | "live" | "paused" | "finishing" | "waiting"
+
+type MeetingControl = "start" | "pause" | "resume" | "finish" | "discard"
+
+/**
+ * What a control leads to: "begin" starts a meeting, "ask" puts it to the core, whose own rules decide, "leave" ends
+ * the meeting in the shell, and "conflict" and "unavailable" are the codes it is refused with at once.
+ */
+type Decision = "begin" | "ask" | "leave" | "conflict" | "unavailable"
+
+// A core that is away can be asked nothing. A meeting can still be ended then, so that nothing goes on being captured:
+// its lines are stored already. It is not erased or paused there, since nothing could tell a window that it was.
+const DECISIONS: Readonly<Record<MeetingStanding, Readonly<Record<MeetingControl, Decision>>>> = {
+  idle: { start: "begin", pause: "conflict", resume: "conflict", finish: "conflict", discard: "conflict" },
+  starting: { start: "conflict", pause: "conflict", resume: "conflict", finish: "conflict", discard: "conflict" },
+  live: { start: "conflict", pause: "ask", resume: "ask", finish: "ask", discard: "ask" },
+  paused: { start: "conflict", pause: "ask", resume: "ask", finish: "ask", discard: "ask" },
+  finishing: { start: "conflict", pause: "ask", resume: "ask", finish: "ask", discard: "ask" },
+  waiting: { start: "conflict", pause: "unavailable", resume: "unavailable", finish: "leave", discard: "unavailable" }
+}
+
+export interface MeetingControllerDeps {
+  /** The core's supervisor: how the core is doing, its connection while it is ready, and each change of its state. */
+  core: Pick<Supervisor, "state" | "client" | "onChange">
+  /** The audio capture, whose sink is `hear`. */
+  capture: Pick<CaptureManager<unknown>, "start" | "stop" | "onStatus">
+  /** What to capture, read each time a capture is started. */
+  captureOptions(): CaptureOptions
+  /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
+  setTimer(fn: () => void, ms: number): () => void
+  logger: Pick<Logger, "info" | "warn" | "error">
+}
+
+/** The meeting the shell runs: the core's session, or what is to become one again once the core is back. */
+interface Meeting {
+  /** The core's id for it. A meeting that is not kept gets another when it is begun again after its core went. */
+  id: string
+  keep: boolean
+  /** How a meeting that waits for its core stood when the core went, which is how it is to stand again. */
+  resumeAs: "live" | "paused"
+}
+
+type Asked<M extends MethodName> = { ok: true; result: MethodResult<M> } | Refused
+type Refused = Extract<MeetingReply, { ok: false }>
+
+const SCOPE = "meeting"
+const DONE: MeetingReply = { ok: true }
+/** How long the core has to answer. A core that is suspended or stuck answers nothing, so the shell does. */
+const ANSWER_DEADLINE_MS = 15_000
+/** How much audio of each channel is kept for a core that is away: the last five seconds. */
+const KEPT_SAMPLES = 5 * AUDIO_SAMPLE_RATE_HZ
+
+function refused(code: CoreFailure["code"]): Refused {
+  return { ok: false, error: { code } }
+}
+
+/** What a window is told of an error of the core's: its code, and the key of the words to show if the core gave one. */
+function failure(err: RpcError): CoreFailure {
+  return err.messageKey === undefined ? { code: err.code } : { code: err.code, messageKey: err.messageKey }
+}
+
+/** What may be logged of an error: its name. Its message could quote anything. */
+function nameOf(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err
+}
+
+/**
+ * Runs a meeting through the core: the core's session is the meeting, and the capture runs while that session is live,
+ * each frame going to the core on the shell's own connection. A meeting whose core goes away is carried on once it is back.
+ */
+export class MeetingController {
+  private current: MeetingStanding = "idle"
+  private meeting: Meeting | null = null
+  /** The connection the meeting's session is on: only this one may send it audio. */
+  private client: Client | null = null
+  /** The connection whose events are listened to, and what became of asking the core to send them. */
+  private followed: { client: Client; subscribed: Promise<Asked<"events.subscribe">> } | null = null
+  /** The connection a meeting that waits is being carried on over, so that it is asked for once. */
+  private carrying: Client | null = null
+  /** What the core last said of its session, and on which connection: a start learns its meeting's id only after it. */
+  private heard: { client: Client; said: EventParams<"session.state"> } | null = null
+  /** What the capture that runs was started on, or null while none runs. */
+  private captured: CaptureOptions | null = null
+  /** The frames a core that is away was not sent, per channel, oldest first. */
+  private kept = noFrames()
+  private readonly listeners: Array<(notice: MeetingNotice) => void> = []
+
+  constructor(private readonly deps: MeetingControllerDeps) {
+    deps.core.onChange(() => this.coreChanged())
+    deps.capture.onStatus((said) => this.captureSaid(said))
+    this.coreChanged()
+  }
+
+  get standing(): MeetingStanding {
+    return this.current
+  }
+
+  /** Hears what the shell itself has to say of a meeting: of its capture, and of a core that went away in it. */
+  onNotice(listener: (notice: MeetingNotice) => void): void {
+    this.listeners.push(listener)
+  }
+
+  /** Starts a meeting in the core and, once the core has accepted it, the capture. A refusal leaves nothing running. */
+  async start({ keep }: { keep: boolean }): Promise<MeetingReply> {
+    if (DECISIONS[this.current].start !== "begin") return refused("conflict")
+    const followed = this.followed
+    if (followed === null || followed.client !== this.deps.core.client) return refused("unavailable")
+    const { client } = followed
+    this.current = "starting"
+    // Without its events the core could pause or end the session unheard, and the capture would run on.
+    const subscribed = await followed.subscribed
+    const answer = subscribed.ok ? await this.ask(client, "session.start", { keep, source: "audio" }) : subscribed
+    if (!answer.ok) {
+      this.current = "idle"
+      this.deps.logger.warn(SCOPE, "start refused", { code: answer.error.code })
+      return answer
+    }
+    // The core went the moment it had answered: what it began is cut off there, with no line in it.
+    if (this.deps.core.client !== client) {
+      this.current = "idle"
+      return refused("unavailable")
+    }
+    this.meeting = { id: answer.result.meetingId, keep, resumeAs: "live" }
+    this.client = client
+    this.deps.logger.info(SCOPE, "started", { meetingId: answer.result.meetingId, keep })
+    this.catchUp(client, answer.result.meetingId)
+    return DONE
+  }
+
+  pause(): Promise<MeetingReply> {
+    return this.control("pause", "session.pause", () => this.stand("paused"))
+  }
+
+  resume(): Promise<MeetingReply> {
+    return this.control("resume", "session.resume", () => this.stand("live"))
+  }
+
+  /** Finishes the meeting. While the core is away it is ended here instead: every line it had is stored already. */
+  async finish(): Promise<MeetingReply> {
+    const meeting = this.meeting
+    const answer = await this.control("finish", "session.finish", () => this.end())
+    // A meeting that ended while the core was asked, whichever way, is what was asked for.
+    return meeting !== null && this.meeting !== meeting ? DONE : answer
+  }
+
+  /** Ends the meeting and has the core erase it. */
+  discard(): Promise<MeetingReply> {
+    return this.control("discard", "session.discard", () => this.end())
+  }
+
+  /** The capture's sink: a frame goes to the core at once, or is kept while the core is away. */
+  hear(frame: AudioFrame): void {
+    if (this.current === "live") this.client?.sendAudio(frame)
+    else if (this.current === "waiting") this.keep(frame)
+  }
+
+  /** What to capture has changed: a capture that runs is started again, on what is wanted now. */
+  sourceChanged(): void {
+    const wanted = this.deps.captureOptions()
+    if (this.captured === null || (wanted.source === this.captured.source && wanted.deviceId === this.captured.deviceId)) return
+    this.capture(false)
+    this.capture(true)
+  }
+
+  private async control(control: Exclude<MeetingControl, "start">, method: SessionMethod, done: () => void): Promise<MeetingReply> {
+    const decision = DECISIONS[this.current][control]
+    if (decision === "leave") {
+      this.leave()
+      return DONE
+    }
+    const { meeting, client } = this
+    if (decision !== "ask" || meeting === null || client === null) return refused(decision === "unavailable" ? decision : "conflict")
+    const answer = await this.ask(client, method, {})
+    if (!answer.ok) return answer
+    // A meeting that ended meanwhile, or whose core went, is no longer this answer's to change.
+    if (this.meeting === meeting && this.client === client) done()
+    return DONE
+  }
+
+  /** Asks the core, and answers with its result or with the code of what went wrong. It never rejects. */
+  private async ask<M extends MethodName>(client: Client, method: M, params: MethodParams<M>): Promise<Asked<M>> {
+    // Giving the call up is what ends it here: the connection stops waiting for an answer.
+    const overdue = new AbortController()
+    const cancelDeadline = this.deps.setTimer(() => overdue.abort(), ANSWER_DEADLINE_MS)
+    try {
+      return { ok: true, result: await client.call(method, params, { signal: overdue.signal }) }
+    } catch (err) {
+      if (overdue.signal.aborted) {
+        this.deps.logger.warn(SCOPE, "call not answered", { method, waitedMs: ANSWER_DEADLINE_MS })
+        return refused("unavailable")
+      }
+      // The error's message is a developer's, and stays in the shell.
+      if (err instanceof RpcError) return { ok: false, error: failure(err) }
+      this.deps.logger.error(SCOPE, "call failed", { method, error: nameOf(err) })
+      return refused("internal")
+    } finally {
+      cancelDeadline()
+    }
+  }
+
+  /** Looks at how the core is doing now: a new connection is listened to, and a meeting follows what became of its core. */
+  private coreChanged(): void {
+    const { state, client } = this.deps.core
+    if (client !== null && this.followed?.client !== client) this.follow(client)
+    if (this.meeting === null) return
+    // A core that was given up on, or stopped for good, carries no meeting on.
+    if (state === "failed" || state === "stopped") this.leave()
+    // The connection the session was on has gone, and with it the session.
+    else if (this.client !== null && this.client !== client) this.lose()
+    if (this.meeting !== null && this.current === "waiting" && client !== null && this.carrying !== client) {
+      void this.carryOn(this.meeting, client)
+    }
+  }
+
+  /** Subscriptions are a connection's own, so each new connection is asked for what the core says of its session. */
+  private follow(client: Client): void {
+    client.on("session.state", (said) => this.coreSaid(client, said))
+    this.followed = { client, subscribed: this.ask(client, "events.subscribe", { topics: ["session.state"] }) }
+  }
+
+  private coreSaid(client: Client, said: EventParams<"session.state">): void {
+    this.heard = { client, said }
+    if (this.client === client && this.meeting?.id === said.meetingId) this.obey(said)
+  }
+
+  /** Takes what the core says of the meeting's session: it also pauses one itself, and any client may end one. */
+  private obey({ state, reason }: EventParams<"session.state">): void {
+    if (state === "live" || state === "paused" || state === "finishing") this.stand(state)
+    // A core that stops leaves the meeting to be carried on, by the core that is started in its place.
+    else if (state === "idle" && reason === "stop") this.lose()
+    else if (state === "idle") this.end()
+  }
+
+  /** A meeting that has just been begun stands as the core last said, which by now may be other than live. */
+  private catchUp(client: Client, meetingId: string): void {
+    const heard = this.heard
+    if (heard !== null && heard.client === client && heard.said.meetingId === meetingId && heard.said.state !== "starting")
+      this.obey(heard.said)
+    else this.stand("live")
+  }
+
+  private stand(standing: "live" | "paused" | "finishing"): void {
+    if (this.current !== standing) this.deps.logger.info(SCOPE, standing, { meetingId: this.meeting?.id })
+    this.current = standing
+    this.capture(standing === "live")
+  }
+
+  private capture(on: boolean): void {
+    if (!on) {
+      this.captured = null
+      this.deps.capture.stop()
+    } else if (this.captured === null) {
+      this.captured = this.deps.captureOptions()
+      this.deps.capture.start(this.captured)
+    }
+  }
+
+  private captureSaid(said: CaptureManagerStatus): void {
+    if (this.meeting === null) return
+    const notice = captureNotice(said)
+    if (notice !== null) this.notify(notice)
+    if (said.status !== "stopped" || said.reason === "asked") return
+    // A capture that ended by itself leaves the meeting hearing nothing: paused, its streams are closed, which a
+    // provider bills for, and resuming it tries the capture again.
+    this.captured = null
+    if (this.current === "live") void this.pause()
+    else if (this.meeting.resumeAs === "live") this.meeting.resumeAs = "paused"
+  }
+
+  /** The meeting's core has gone: the capture runs on and its frames are kept, until the core is back or given up on. */
+  private lose(): void {
+    const meeting = this.meeting
+    if (meeting === null || this.current === "waiting") return
+    this.client = null
+    // A meeting that was being finished is over for its user, and nothing more of it is captured.
+    if (this.current === "finishing") {
+      this.leave()
+      return
+    }
+    meeting.resumeAs = this.current === "paused" ? "paused" : "live"
+    this.current = "waiting"
+    this.deps.logger.warn(SCOPE, "core lost", { meetingId: meeting.id, resumeAs: meeting.resumeAs })
+    this.notify({ code: "core_lost" })
+  }
+
+  /**
+   * Carries the meeting on in a core that is ready again: the same meeting when it was kept, which that core left
+   * interrupted, and another when it was not, which went with its core. The frames kept meanwhile are sent first.
+   */
+  private async carryOn(meeting: Meeting, client: Client): Promise<void> {
+    this.carrying = client
+    const followed = this.followed
+    const subscribed = followed?.client === client ? await followed.subscribed : refused("unavailable")
+    const params = meeting.keep
+      ? { keep: true, source: "audio" as const, continues: meeting.id }
+      : { keep: false, source: "audio" as const }
+    const answer = subscribed.ok ? await this.ask(client, "session.start", params) : subscribed
+    if (this.carrying === client) this.carrying = null
+    if (this.meeting !== meeting || this.current !== "waiting") {
+      // The meeting was ended here while the core was asked, so the session the core began for it is ended as well.
+      if (answer.ok) void this.ask(client, "session.finish", {})
+      return
+    }
+    // The core went again before it answered: the next one that is ready is asked.
+    if (this.deps.core.client !== client) return
+    if (!answer.ok) {
+      this.deps.logger.error(SCOPE, "not carried on", { meetingId: meeting.id, code: answer.error.code })
+      this.leave()
+      return
+    }
+    meeting.id = answer.result.meetingId
+    this.client = client
+    this.deps.logger.info(SCOPE, "carried on", { meetingId: meeting.id, kept: meeting.keep, resumeAs: meeting.resumeAs })
+    this.sendKept(client)
+    if (meeting.resumeAs === "live") {
+      this.catchUp(client, meeting.id)
+      return
+    }
+    // A session that is begun is live. One that was paused stands paused here at once, and the core is asked to follow.
+    this.current = "paused"
+    const paused = await this.ask(client, "session.pause", {})
+    if (!paused.ok) this.deps.logger.warn(SCOPE, "not paused again", { meetingId: meeting.id, code: paused.error.code })
+  }
+
+  /** Ends the meeting in the shell, without the core, and tells the windows so: they hear nothing of it from the core. */
+  private leave(): void {
+    const meeting = this.meeting
+    if (meeting === null) return
+    this.end()
+    this.deps.logger.warn(SCOPE, "ended without the core", { meetingId: meeting.id, kept: meeting.keep })
+    this.notify({ code: "meeting_ended", kept: meeting.keep })
+  }
+
+  private end(): void {
+    if (this.meeting !== null) this.deps.logger.info(SCOPE, "ended", { meetingId: this.meeting.id })
+    this.meeting = null
+    this.client = null
+    this.current = "idle"
+    this.kept = noFrames()
+    this.capture(false)
+  }
+
+  private keep(frame: AudioFrame): void {
+    const kept = this.kept[frame.channel]
+    kept.frames.push(frame)
+    kept.samples += frame.samples.length
+    for (let oldest = kept.frames[0]; oldest !== undefined && kept.samples > KEPT_SAMPLES; oldest = kept.frames[0]) {
+      kept.frames.shift()
+      kept.samples -= oldest.samples.length
+    }
+  }
+
+  /** Sends what was kept in the order it was captured: both channels count from one clock. */
+  private sendKept(client: Client): void {
+    const frames = [...this.kept[AUDIO_CHANNEL_MICROPHONE].frames, ...this.kept[AUDIO_CHANNEL_SYSTEM].frames]
+    this.kept = noFrames()
+    for (const frame of frames.sort((a, b) => a.firstSample - b.firstSample)) client.sendAudio(frame)
+  }
+
+  private notify(notice: MeetingNotice): void {
+    for (const listener of this.listeners) listener(notice)
+  }
+}
+
+type SessionMethod = "session.pause" | "session.resume" | "session.finish" | "session.discard"
+
+function noFrames(): Record<AudioChannel, { frames: AudioFrame[]; samples: number }> {
+  return { [AUDIO_CHANNEL_MICROPHONE]: { frames: [], samples: 0 }, [AUDIO_CHANNEL_SYSTEM]: { frames: [], samples: 0 } }
+}

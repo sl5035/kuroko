@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { buildMessages, gateDecision, SKIP_TOKEN, SYSTEM_PROMPT } from "../src/main/services/chat"
 import { Llm, type LlmMessage } from "../src/main/services/llm"
 import type { SecretBox } from "../src/main/services/ownKey"
-import { formatTranscript } from "../src/main/services/session"
 import { SettingsStore } from "../src/main/services/settings"
 import { ANSWER_FORMAT, ANSWER_INSTRUCTIONS, type ChatMessage } from "../src/shared/types"
 
@@ -23,25 +22,18 @@ const msg = (role: ChatMessage["role"], text: string, kind: ChatMessage["kind"] 
 })
 
 describe("buildMessages", () => {
-  it("puts the system prompt first, then transcript, then history", () => {
-    const out = buildMessages({
-      system: "SYS",
-      transcript: "we talked about kafka",
-      history: [msg("user", "hi"), msg("assistant", "hello")]
-    })
-    expect(out[0]).toEqual({ role: "system", content: "SYS" })
-    expect(out[1].role).toBe("system")
-    expect(out[1].content).toContain("we talked about kafka")
-    expect(out.slice(2)).toEqual([
+  it("puts the system prompt first, then history", () => {
+    const out = buildMessages({ system: "SYS", history: [msg("user", "hi"), msg("assistant", "hello")] })
+    expect(out).toEqual([
+      { role: "system", content: "SYS" },
       { role: "user", content: "hi" },
       { role: "assistant", content: "hello" }
     ])
   })
 
-  it("skips the transcript block when empty, drops errors, labels screenshots and heard turns", () => {
+  it("drops errors, labels screenshots and heard turns", () => {
     const out = buildMessages({
       system: "SYS",
-      transcript: "   ",
       history: [msg("assistant", "boom", "error"), msg("assistant", "seen", "screenshot"), msg("user", "what is kafka", "auto")]
     })
     expect(out).toHaveLength(3)
@@ -49,12 +41,11 @@ describe("buildMessages", () => {
     expect(out[2].content).toBe("[Heard in the meeting] what is kafka")
   })
 
-  it("keeps only the most recent history and the tail of a long transcript", () => {
+  it("keeps only the most recent history", () => {
     const history = Array.from({ length: 30 }, (_, i) => msg(i % 2 ? "assistant" : "user", `m${i}`))
-    const out = buildMessages({ system: "S", transcript: "x".repeat(10000), history })
+    const out = buildMessages({ system: "S", history })
     expect(out.filter((m) => m.role !== "system")).toHaveLength(12)
     expect(out.at(-1)?.content).toBe("m29")
-    expect(out[1].content.length).toBeLessThan(4200)
   })
 })
 
@@ -89,7 +80,7 @@ describe("the instructions every request starts with", () => {
       sent.push(messages)
       return { text: "Kafka is a distributed log." }
     })
-    const chat = new ChatService({ settings, llm, session: { transcriptText: () => "" } as never, capture: async () => ({}) as never })
+    const chat = new ChatService({ settings, llm, capture: async () => ({}) as never })
 
     await chat.send("What is Kafka?")
     expect(sent[0][0]).toEqual({ role: "system", content: SYSTEM_PROMPT })
@@ -127,17 +118,6 @@ describe("gateDecision", () => {
   })
 })
 
-describe("formatTranscript", () => {
-  const seg = (text: string, speaker: number | null) => ({ text, timestamp: 0, speaker })
-  it("joins plain segments with spaces when there is no diarization", () => {
-    expect(formatTranscript([seg("hello", null), seg("world", null)])).toBe("hello world")
-  })
-  it("labels speaker changes and merges consecutive turns", () => {
-    const out = formatTranscript([seg("hi", 0), seg("there", 0), seg("hello", 1), seg("back", 0)])
-    expect(out).toBe("Speaker 1: hi there\nSpeaker 2: hello\nSpeaker 1: back")
-  })
-})
-
 describe("ChatService priorities", () => {
   it("a screen analysis is not blocked by an auto-answer check still deciding", async () => {
     const { ChatService, SKIP_TOKEN } = await import("../src/main/services/chat")
@@ -158,7 +138,6 @@ describe("ChatService priorities", () => {
     const chat = new ChatService({
       settings: { get: () => ({ autoAnswer: "questions" }) } as never,
       llm: llm as never,
-      session: { transcriptText: () => "" } as never,
       capture: async () => ({ base64: "x" })
     })
     const check = chat.autoAnswer({ text: "We moved the standup to Thursday.", speaker: null, channel: "them", timestamp: Date.now() })
@@ -179,7 +158,6 @@ describe("ChatService priorities", () => {
           return { text: "x" }
         }
       } as never,
-      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     await chat.autoAnswer({ text: "What is Kafka, I would say it is a log", speaker: null, channel: "you", timestamp: Date.now() })
@@ -196,7 +174,6 @@ describe("ChatService priorities", () => {
           return { text: "Shard by merchant." }
         }
       } as never,
-      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     expect(await chat.answer("  How would you scale the database?  ")).toBe(true)
@@ -219,7 +196,6 @@ describe("ChatService priorities", () => {
           return { text: "Start with the slow queries." }
         }
       } as never,
-      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     const row = `${"We moved the whole billing stack last quarter and it was a long story. ".repeat(80)}So how would you scale the database?`
@@ -245,7 +221,6 @@ describe("ChatService priorities", () => {
           return { text: SKIP_TOKEN }
         }
       } as never,
-      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never,
       canAutoAnswer: () => allowed
     })
@@ -269,7 +244,6 @@ describe("ChatService logs", () => {
           return { text: SKIP_TOKEN }
         }
       } as never,
-      session: { transcriptText: () => "" } as never,
       capture: async () => ({}) as never
     })
     const heard = "We moved the standup to Thursday."

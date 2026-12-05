@@ -1,20 +1,17 @@
 import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
-import fs from "node:fs"
 import path from "node:path"
 import { openOwnKeyForm, registerIpc } from "./bridge"
-import { listenForDevelopmentCapture } from "./capture/development"
 import { CaptureManager } from "./capture/manager"
 import { captureChannel, captureWindow } from "./capture/window"
 import { developmentSwitches, dropLibrarySettings, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
 import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
 import { Llm } from "./services/llm"
-import { RecordingSession } from "./services/session"
 import { SettingsStore } from "./services/settings"
-import { saveTranscriptFile } from "./services/transcriptFiles"
 import { autoAnswerAllowed } from "../shared/types"
 import { t } from "../shared/i18n"
 import { OwnKeyService } from "./services/ownKey"
@@ -82,48 +79,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const settings = new SettingsStore(paths.settings)
   const box = keychainBox(safeStorage)
   const llm = new Llm(settings, box)
-  // Each finished session is a .txt under transcripts/ in the data folder.
-  let lastTranscript: string | null = null
-  const openTranscripts = () => {
-    fs.mkdirSync(paths.transcripts, { recursive: true, mode: 0o700 })
-    void shell.openPath(paths.transcripts)
-  }
-  // After Stop: the file manager opens with the new .txt selected.
-  const transcripts = {
-    reveal: () => (lastTranscript && fs.existsSync(lastTranscript) ? shell.showItemInFolder(lastTranscript) : openTranscripts())
-  }
   // The log folder in the file manager, with the shell's own log selected.
   const openLogs = (): void => shell.showItemInFolder(logger.file)
-  const session = new RecordingSession({
-    settings,
-    onFinished: (meeting) => {
-      lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
-    }
-  })
   const pages = {
     app: appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl),
     capture: capturePage(path.join(__dirname, "../renderer/capture.html"), switches.rendererUrl)
   }
   const preload = path.join(__dirname, "../preload/index.js")
   const windows = new WindowManager(preload, new PlacementStore(paths.windowPosition), pages.app, pages.capture)
-  const capture = new CaptureManager({
-    makeWindow: () => captureWindow(windows.createCapture()),
-    makeChannel: captureChannel,
-    setTimer,
-    // Nothing takes the audio yet: no meeting starts a capture, and the one a development run starts is only counted.
-    sink: () => {},
-    logger
-  })
-  const chat = new ChatService({
-    settings,
-    llm,
-    session,
-    capture: captureScreen,
-    hideForCapture: () => windows.hideForCapture(),
-    canAutoAnswer: () => autoAnswerAllowed(settings.get())
-  })
-  const shortcuts = new ShortcutManager({ settings, windows, session, chat })
-  const ownKey = new OwnKeyService({ settings, box })
   const core = coreSupervisor({
     home: paths.home,
     mainFolder: __dirname,
@@ -134,6 +97,30 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     kill: (pid, signal) => void process.kill(pid, signal),
     logger
   })
+  const capture = new CaptureManager({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    // The meeting takes the audio: each frame goes to the core, or is kept while the core is away.
+    sink: (frame) => meeting.hear(frame),
+    logger
+  })
+  const meeting = new MeetingController({
+    core,
+    capture,
+    captureOptions: () => ({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
+    setTimer,
+    logger
+  })
+  const chat = new ChatService({
+    settings,
+    llm,
+    capture: captureScreen,
+    hideForCapture: () => windows.hideForCapture(),
+    canAutoAnswer: () => autoAnswerAllowed(settings.get())
+  })
+  const shortcuts = new ShortcutManager({ settings, windows, meeting, chat })
+  const ownKey = new OwnKeyService({ settings, box })
 
   let lastShortcuts = JSON.stringify(settings.get().shortcuts)
   const applySettings = () => {
@@ -157,26 +144,24 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       pages,
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
     })
-    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, logs: { reveal: openLogs }, core, capture, setTimer })
-    listenForDevelopmentCapture(app, {
-      start: () => capture.start({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
-      stop: () => capture.stop()
-    })
-    instrument({ logger, settings, session, chat, windows })
+    registerIpc({ settings, windows, meeting, chat, logger, ownKey, logs: { reveal: openLogs }, core, capture, setTimer })
+    instrument({ logger, settings, chat, windows })
     applySettings()
     settings.onChange(applySettings)
+    // What to listen to, or the microphone, may be what changed: a capture that runs is started again on it.
+    settings.onChange(() => meeting.sourceChanged())
     windows.createMain()
-    createTray(windows, core, { openLogs, openTranscripts, ownKey: () => openOwnKeyForm(windows) })
+    createTray(windows, core, { openLogs, ownKey: () => openOwnKeyForm(windows) })
     shortcuts.register()
 
     // For testing by hand: the user stops it from the toolbar.
     if (switches.listenAtStart) {
       setTimeout(() => {
         windows.showPanel("transcript")
-        session.start().then(
-          () => logger.info("app", "autostart: recording"),
-          (err) => logger.warn("app", "autostart failed", err)
-        )
+        void meeting.start({ keep: true }).then((reply) => {
+          if (reply.ok) logger.info("app", "autostart: listening")
+          else logger.warn("app", "autostart refused", { code: reply.error.code })
+        })
       }, 2500)
     }
   }
@@ -192,13 +177,11 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   })
   // With no listener Electron quits once every window is closed; the app stays in the tray instead.
   app.on("window-all-closed", () => {})
-  // A quit closes every window. The capture's is let go of first, or its going would be taken for a window that died.
-  app.on("before-quit", () => capture.stop())
   app.on("will-quit", () => {
     logger.info("app", "quitting")
     shortcuts.unregister()
   })
-  finishBeforeQuit(app, session, core)
+  finishBeforeQuit(app, { meeting, capture, core, setTimer, logger })
 }
 
 /** Everything already written with console.* lands in the log file too. */
@@ -223,25 +206,12 @@ function captureConsole(logger: Logger): void {
 interface InstrumentDeps {
   logger: Logger
   settings: SettingsStore
-  session: RecordingSession
   chat: ChatService
   windows: WindowManager
 }
 
-/** Log the lifecycle events that matter when diagnosing a session afterwards. */
-function instrument({ logger, settings, session, chat, windows }: InstrumentDeps): void {
-  let lastStatus = ""
-  session.on("state", (state) => {
-    if (state.status === lastStatus) return
-    lastStatus = state.status
-    logger.info("session", `status ${state.status}`, {
-      connected: state.connected,
-      source: state.audioSource,
-      device: state.audioDeviceId || "default",
-      notice: state.notice
-    })
-  })
-  session.on("utterance", (u) => logger.info("session", "utterance", { speaker: u.speaker, chars: u.text.length }))
+/** Log the lifecycle events that matter when diagnosing a meeting afterwards. */
+function instrument({ logger, settings, chat, windows }: InstrumentDeps): void {
   chat.on("message", (m) => logger.info("chat", `${m.role}/${m.kind}`, { chars: m.text.length }))
   chat.on("busy", (busy) => logger.debug("chat", `busy ${busy}`))
   chat.on("timing", (timing: AnswerTiming) => logger.info("timing", describeTiming(timing)))

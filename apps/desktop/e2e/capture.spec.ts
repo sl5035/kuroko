@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
-import { DEVELOPMENT_CAPTURE } from "../src/main/capture/development"
 import type { CaptureState } from "../src/shared/capture"
-import { test } from "./support"
+import type { MeetingReply } from "../src/shared/ipc"
+import { CORE_READY_MS, hearingCore, SCRIPTED_LINE, test } from "./support"
 
 /** A frame is 20 ms of audio at 16 kHz: 320 samples, fifty times a second. */
 const FRAME_SAMPLES = 320
@@ -56,9 +56,24 @@ function audioInputHeldBack(): boolean {
   return locked || lidClosed
 }
 
-/** Raises one of the events by which a run from the source tree starts and stops a capture, inside the main process. */
-function raise(app: ElectronApplication, event: string): Promise<void> {
-  return app.evaluate(({ app: electronApp }, name) => void electronApp.emit(name), event)
+/** Asks for a control of the meeting over the bridge, as the toolbar's buttons do. A capture runs only in a meeting. */
+function meeting(window: Page, control: "start" | "finish" | "discard", options?: { keep: boolean }): Promise<MeetingReply> {
+  return window.evaluate<MeetingReply>(`window.api.invoke("meeting:${control}", ${JSON.stringify(options)})`)
+}
+
+/** How the shell says its core is doing, asked over the bridge. */
+function coreState(window: Page): Promise<string> {
+  return window.evaluate<string>(`window.api.invoke("core:state").then((status) => status.state)`)
+}
+
+/**
+ * Starts a meeting as soon as the shell has its core, and gives the page of the capture window the shell makes for
+ * it. Until then a start is refused with nothing left running, so asking again starts no second meeting.
+ */
+async function meetingStarted(app: ElectronApplication, toolbar: Page, keep: boolean): Promise<Page> {
+  const made = app.waitForEvent("window")
+  await expect.poll(() => meeting(toolbar, "start", { keep }), { timeout: CORE_READY_MS, intervals: [100] }).toEqual({ ok: true })
+  return made
 }
 
 /** The windows that show the capture page, as the shell has them: whether each is on screen, and its renderer's process. */
@@ -130,7 +145,9 @@ async function followed(window: Page, frames: number): Promise<{ framesPerSecond
   return { framesPerSecond: passedOn / seconds, state: last }
 }
 
-test("a capture has a window of its own that is never shown, is made again when its process is killed, and goes when the capture stops", async ({
+test("a meeting's capture has a window of its own that is never shown, is made again when its process is killed, and goes when the meeting stops", async ({
+  home,
+  stt,
   launchApp
 }) => {
   const { app, toolbar, settings } = await started(launchApp)
@@ -138,13 +155,24 @@ test("a capture has a window of its own that is never shown, is made again when 
     app.evaluate(({ systemPreferences }) => systemPreferences.getMediaAccessStatus("microphone"))
   const accessBefore = await microphoneAccess()
 
-  // Nothing captures until a capture is started: there is no window for it, and nothing about it in the settings.
+  // Nothing captures until a meeting is started: there is no window for it, and nothing about it in the settings.
   expect(await captureWindows(app)).toEqual([])
   expect((await captureState(settings)).stage).toBe("idle")
   await expect(settings.getByRole("heading", { name: "Capture" })).toHaveCount(0)
 
-  const [capturePage] = await Promise.all([app.waitForEvent("window"), raise(app, DEVELOPMENT_CAPTURE.start)])
+  // The toolbar's Listen asks the shell for a meeting. A core that holds no key refuses it: the toolbar says why,
+  // and nothing is left running. The click also opens the panel, which is the window made here.
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Listen" }).click()])
+  await expect(toolbar.getByText("Speech-to-text is not set up yet, so listening can't start.")).toBeVisible()
+  expect(await captureWindows(app)).toEqual([])
+  expect((await captureState(settings)).stage).toBe("idle")
+
+  // With a key the core accepts it, and the toolbar shows a meeting that runs because the core says that one does.
+  await hearingCore(home, stt)
+  const [capturePage] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Listen" }).click()])
   expect(capturePage.url()).toMatch(/\/capture\.html$/)
+  await expect(toolbar.getByRole("button", { name: "Pause" })).toBeVisible()
   const [made] = await captureWindows(app)
   expect(made).toMatchObject({ visible: false, focused: false })
   expect((await captureState(settings)).stage).not.toBe("idle")
@@ -172,9 +200,10 @@ test("a capture has a window of its own that is never shown, is made again when 
   expect(await captureWindows(app)).toHaveLength(1)
   await expect(settings.locator('dt:text-is("Window restarts") + dd')).toHaveText("1")
 
-  // Stopped, the capture has no window left, and the settings say nothing of it any more.
-  await raise(app, DEVELOPMENT_CAPTURE.stop)
+  // Stopped from the toolbar, the meeting's capture has no window left, and the settings say nothing of it any more.
+  await toolbar.getByRole("button", { name: "Stop", exact: true }).click()
   await expect.poll(() => captureWindows(app)).toEqual([])
+  await expect(toolbar.getByRole("button", { name: "Listen" })).toBeVisible()
   expect(await captureState(settings)).toMatchObject({ stage: "idle", restarts: 1 })
   await expect(settings.getByRole("heading", { name: "Capture" })).toHaveCount(0)
   await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
@@ -182,13 +211,21 @@ test("a capture has a window of its own that is never shown, is made again when 
   expect(await microphoneAccess()).toBe(accessBefore)
 })
 
-test("a capture sends the microphone's frames fifty times a second, one after the other, and goes on after its window's process is killed", async ({
+test("a meeting sends the microphone's frames fifty times a second, one after the other, to the core, which stores what its provider says of them", async ({
+  home,
+  stt,
   launchApp
 }) => {
   test.skip(audioInputHeldBack(), "the Mac's screen is locked or its lid is closed, and macOS then starts no audio input")
-  const { app, settings } = await started(launchApp)
+  const { app, toolbar, settings } = await started(launchApp)
+  const core = await hearingCore(home, stt)
+  const said: string[] = []
+  core.on("session.transcript", (line) => {
+    if (line.final) said.push(`${line.channel}: ${line.text}`)
+  })
+  await core.subscribe(["session.transcript"])
 
-  await Promise.all([app.waitForEvent("window"), raise(app, DEVELOPMENT_CAPTURE.start)])
+  await meetingStarted(app, toolbar, true)
   await expect.poll(async () => (await captureState(settings)).stage, { timeout: CAPTURE_READY_MS }).toBe("running")
   const [made] = await captureWindows(app)
 
@@ -203,6 +240,12 @@ test("a capture sends the microphone's frames fifty times a second, one after th
   await expect(settings.locator('dt:text-is("System audio") + dd')).toHaveText("No frames yet")
   await settings.screenshot({ path: test.info().outputPath("capture.png") })
 
+  // The frames went on to the core over the shell's connection, and from there to the one provider the core was
+  // given, as one stream: only the microphone is captured, and the channel is the speaker.
+  await expect.poll(() => stt.heard().audioBytes, { timeout: CAPTURE_READY_MS }).toBeGreaterThan(32_000)
+  await expect.poll(() => said, { timeout: CAPTURE_READY_MS }).toEqual([`microphone: ${SCRIPTED_LINE}`])
+  expect(stt.heard().streams).toBe(1)
+
   // The window's process is killed. The frames come again from the window made in its place, further on the same clock.
   await killed(app, made.pid)
   await expect
@@ -212,14 +255,23 @@ test("a capture sends the microphone's frames fifty times a second, one after th
   expect(resumed.state).toMatchObject({ stage: "running", restarts: 1 })
   expect(resumed.state.microphone.lastSample).toBeGreaterThan(steady.state.microphone.lastSample ?? 0)
 
-  await raise(app, DEVELOPMENT_CAPTURE.stop)
+  expect(await meeting(toolbar, "finish")).toEqual({ ok: true })
   await expect.poll(() => captureWindows(app)).toEqual([])
   expect((await captureState(settings)).stage).toBe("idle")
+  // The meeting is the core's to keep, with the line that was said in it. Neither log holds a word of that line.
+  const { meetings } = await core.call("meetings.list", {})
+  expect(meetings).toMatchObject([{ status: "finished", keep: true }])
+  const kept = await core.call("meetings.get", { meetingId: meetings[0].meetingId })
+  expect(kept.lines).toMatchObject([{ channel: "microphone", text: SCRIPTED_LINE, echo: false }])
+  for (const log of ["shell.log", "core.log"]) {
+    expect(fs.readFileSync(path.join(homePaths(home).logsDir, log), "utf8")).not.toContain("quokka")
+  }
 })
 
 // Without Chromium's stand-in for asking the user, each request is put to the shell, which is what answers it.
 test("the shell refuses the microphone to a window on screen that asks for it, and gives it to the capture window", async ({
   home,
+  stt,
   launchApp
 }) => {
   const { app, toolbar, settings } = await started(launchApp, { asksTheShell: true })
@@ -238,7 +290,8 @@ test("the shell refuses the microphone to a window on screen that asks for it, a
   ])
 
   // The capture page asks as soon as it is told to start. A refusal would end the capture at once, with no source.
-  await Promise.all([app.waitForEvent("window"), raise(app, DEVELOPMENT_CAPTURE.start)])
+  await hearingCore(home, stt)
+  await meetingStarted(app, toolbar, false)
   if (audioInputHeldBack()) {
     await settings.waitForTimeout(2_000)
     expect((await captureState(settings)).stage).toBe("starting")
@@ -246,6 +299,6 @@ test("the shell refuses the microphone to a window on screen that asks for it, a
     await expect.poll(async () => (await captureState(settings)).stage, { timeout: CAPTURE_READY_MS }).toBe("running")
   }
   expect(refusals()).toHaveLength(2)
-  await raise(app, DEVELOPMENT_CAPTURE.stop)
+  expect(await meeting(toolbar, "discard")).toEqual({ ok: true })
   await expect.poll(() => captureWindows(app)).toEqual([])
 })

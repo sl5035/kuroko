@@ -7,10 +7,6 @@ function named(call: RegExp): Set<string> {
   return new Set(interfaceSource().flatMap(({ text }) => [...text.matchAll(call)].map(([, channel]) => channel)))
 }
 
-// The shell already passes the core's events on to the windows, and no window has a use for one yet. The first to
-// listen makes the test below fail until this line goes, so the list cannot outlive its reason.
-const AWAITING_A_LISTENER = ["core:event"]
-
 // The preload forwards every channel listed and the shell answers it, so each one is something a window can do.
 // One that no window uses is a power no window needs.
 describe("the channels the bridge lists", () => {
@@ -29,6 +25,6 @@ describe("the channels the bridge lists", () => {
   it("are all events the interface listens for", () => {
     // A window listens by calling the hook. Another listener's text would count even where nothing calls it.
     const heard = named(/\buseEvent\(\s*"([^"]+)"/g)
-    expect(EVENT_CHANNELS.filter((channel) => !heard.has(channel))).toEqual(AWAITING_A_LISTENER)
+    expect(EVENT_CHANNELS.filter((channel) => !heard.has(channel))).toEqual([])
   })
 })

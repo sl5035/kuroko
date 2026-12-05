@@ -1,24 +1,23 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../shared/ipc"
 import type { CaptureManager } from "../capture/manager"
+import type { MeetingController } from "../meeting/controller"
 import type { ChatService } from "../services/chat"
 import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
-import type { RecordingSession } from "../services/session"
 import type { SettingsStore } from "../services/settings"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { WindowManager } from "../windows/WindowManager"
 import { relayCore } from "./core"
-import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
+import { dragStep, heardText, meetingOptions, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
 
 export interface IpcDeps {
   settings: SettingsStore
   windows: WindowManager
-  session: RecordingSession
+  meeting: Pick<MeetingController, "start" | "pause" | "resume" | "finish" | "discard" | "onNotice">
   chat: ChatService
   logger: Logger
   ownKey: OwnKeyService
-  transcripts: { reveal: () => void }
   logs: { reveal: () => void }
   core: Pick<Supervisor, "status" | "client" | "onChange">
   capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
@@ -41,7 +40,7 @@ function registerHandler<K extends InvokeChannel>(channel: K, fn: Handler<K>, wi
       return await fn(event, ...(args as Parameters<InvokeMap[K]>))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      if (channel !== "session:audio") console.error(`[ipc] ${channel}: ${message}`)
+      console.error(`[ipc] ${channel}: ${message}`)
       throw new Error(message, { cause: err })
     }
   })
@@ -70,7 +69,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, logger, ownKey, transcripts, logs, core, capture, setTimer } = deps
+  const { settings, windows, meeting, chat, logger, ownKey, logs, core, capture, setTimer } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -101,23 +100,22 @@ export function registerIpc(deps: IpcDeps): void {
   })
   handle("windows:center-toolbar", () => windows.centerMain())
   handle("windows:show-settings", () => windows.showSettings())
-  handle("transcripts:reveal", () => transcripts.reveal())
   handle("logs:reveal", () => logs.reveal())
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.
     logger[entry.level]?.(`ui:${entry.scope}`, entry.message, entry.data)
   })
 
-  // Recording session
-  handle("session:state", () => session.state())
-  handle("session:start", () => session.start())
-  handle("session:pause", () => session.pause())
-  handle("session:resume", () => session.resume())
-  // The toolbar asks only whether there was a transcript to save, so that is all Stop answers with.
-  handle("session:finish", async () => (await session.finish()) !== null)
-  handle("session:cancel", () => session.cancel())
-  handle("session:audio", (_e, pcm16) => session.sendAudio(pcm16))
-  handle("session:transcript", () => session.transcriptText())
+  // The meeting. A window asks for one and controls it here; where it stands and what is said in it come from the core.
+  handle("meeting:start", (_e, input) => {
+    const options = meetingOptions(input)
+    return options === null ? { ok: false, error: { code: "invalid_params" } } : meeting.start(options)
+  })
+  handle("meeting:pause", () => meeting.pause())
+  handle("meeting:resume", () => meeting.resume())
+  handle("meeting:finish", () => meeting.finish())
+  handle("meeting:discard", () => meeting.discard())
+  meeting.onNotice((notice) => windows.broadcast("meeting:notice", notice))
 
   // Chat
   handle("chat:history", () => chat.getHistory())
@@ -158,13 +156,6 @@ export function registerIpc(deps: IpcDeps): void {
   capture.onStatus(() => windows.broadcast("capture:state", capture.state()))
 
   // Push events from services to every window.
-  session.on("state", (state) => {
-    // Audio capture lives in the panel: it must exist (shown or not) whenever a session runs.
-    if (state.status !== "idle") windows.ensure("chat")
-    windows.broadcast("session:state", state)
-  })
-  session.on("transcript", (event) => windows.broadcast("session:transcript", event))
-  session.on("utterance", (utterance) => void chat.autoAnswer(utterance))
   chat.on("message", (message) => windows.broadcast("chat:message", message))
   // A hands-free answer is useless if the chat window is hidden.
   // Background: never un-hides the app on its own; the answer waits in chat until the user shows it.
@@ -173,11 +164,6 @@ export function registerIpc(deps: IpcDeps): void {
   chat.on("busy", (busy) => windows.broadcast("chat:busy", busy))
   chat.on("cleared", () => windows.broadcast("chat:cleared", undefined))
   windows.on("state", (state) => windows.broadcast("windows:state", state))
-  settings.onChange(() => {
-    windows.broadcast("settings:changed", settings.view())
-    // Session state carries the audio source, so the recording window restarts
-    // its capture when the source or device changes mid-session.
-    windows.broadcast("session:state", session.state())
-  })
+  settings.onChange(() => windows.broadcast("settings:changed", settings.view()))
   settings.on("conflicts", () => windows.broadcast("settings:changed", settings.view()))
 }

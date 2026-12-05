@@ -1,5 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import { Check, ChevronDown, Copy, KeyRound, Mic, Monitor, SquarePen, Volume2 } from "lucide-react"
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Check, ChevronDown, Copy, KeyRound, Mic, Monitor, SquarePen } from "lucide-react"
+import type { SessionState } from "@kuroko/protocol"
 import {
   AUDIO_SOURCE_LABELS,
   autoAnswerAllowed,
@@ -9,36 +10,32 @@ import {
   type ChatChunk,
   type ChatMessage,
   type OwnKeyView,
-  type PanelTab,
-  type SessionStatus
+  type PanelTab
 } from "@shared/types"
 import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
-import { useAudioCapture, useLiveTranscript, type Interim, type TranscriptLine } from "@/lib/capture"
+import { useLiveTranscript, type Interim, type TranscriptLine } from "@/lib/capture"
 import { useWindowDrag } from "@/lib/drag"
 import { plainError } from "@/lib/errors"
-import type { LevelStore } from "@/lib/levels"
+import { useMeeting } from "@/lib/meeting"
+import { meetingError } from "@/lib/meetingText"
 import { answerRow, toExchanges, type Exchange } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
-import { useEvent, useSessionState, useSettings } from "@/lib/hooks"
-import { listAudioInputs, type AudioInputDevice, type AudioLevels } from "@/lib/audio"
+import { useEvent, useSettings } from "@/lib/hooks"
+import { listAudioInputs, type AudioInputDevice } from "@/lib/audio"
 import { cn, copyText } from "@/lib/utils"
 import { markdownToPlain } from "@/lib/plain-text"
 import { Button } from "@/components/ui/button"
 import { Toggle } from "@/components/ui/fields"
 import { Markdown } from "@/components/Markdown"
 
-/**
- * The panel under the toolbar: only the composer until there is something to show, then answers or the transcript.
- * It also owns audio capture, which keeps running on either tab and while hidden.
- */
+/** The panel under the toolbar: only the composer until there is something to show, then answers or the transcript. */
 export function PanelWindow() {
-  const session = useSessionState()
+  const meeting = useMeeting()
   const [settings, update] = useSettings()
   const [tab, setTab] = useState<PanelTab>("answers")
   const [hasAnswers, setHasAnswers] = useState(false)
-  const capture = useAudioCapture(session)
-  const transcript = useLiveTranscript(session)
+  const transcript = useLiveTranscript(meeting.meetingId)
 
   useEffect(() => {
     void api.invoke("windows:state").then((s) => setTab(s.panelTab))
@@ -74,7 +71,7 @@ export function PanelWindow() {
             </TabButton>
             <TabButton active={tab === "transcript"} onClick={() => choose("transcript")}>
               {t("Transcript")}
-              {session.status === "recording" && <span className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" />}
+              {meeting.state === "live" && <span className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" />}
             </TabButton>
             <div className="ml-auto flex items-center gap-2">
               {tab === "answers" && hasAnswers && (
@@ -124,13 +121,11 @@ export function PanelWindow() {
         </div>
         <div className={cn("min-h-0 flex-1 flex-col", tab === "transcript" ? "flex" : "hidden")}>
           <Transcript
-            status={session.status}
-            connected={session.connected}
-            source={session.audioSource}
-            notice={capture.error ?? session.notice ?? capture.warnings[0] ?? null}
+            status={meeting.state}
+            source={settings?.audioSource ?? "both"}
+            notice={meeting.notice}
             lines={transcript.lines}
             interim={transcript.interim}
-            levels={capture.levels}
             onAnswer={(heard) => {
               // The answer lands in the Answers tab, so show it there.
               choose("answers")
@@ -563,21 +558,24 @@ function toTurns(lines: TranscriptLine[]): Turn[] {
 }
 
 function Transcript(props: {
-  status: SessionStatus
-  connected: boolean
+  status: SessionState
   source: AudioSource
   notice: string | null
   lines: TranscriptLine[]
   interim: Interim
-  levels: LevelStore<AudioLevels>
   /** Answer exactly the words shown on the row the button sits on. */
   onAnswer: (heard: string) => void
   onSource: (s: AudioSource) => void
   deviceId: string
   onDevice: (id: string) => void
 }) {
-  const { status, connected, notice, lines, interim, levels, onAnswer } = props
+  const { status, lines, interim, onAnswer } = props
   const [copied, setCopied] = useState(false)
+  // Why the start asked for here was refused, until one is accepted: the toolbar shows its own.
+  const [refusal, setRefusal] = useState<string | null>(null)
+  const notice = refusal ?? props.notice
+  const start = () =>
+    void api.invoke("meeting:start", { keep: true }).then((reply) => setRefusal(reply.ok ? null : meetingError(reply.error)))
   const [busy, setBusy] = useState(false)
   useEvent("chat:busy", setBusy)
   const live = [interim.them, interim.you, interim.other].filter(Boolean).join(" ")
@@ -603,12 +601,7 @@ function Transcript(props: {
       {status === "idle" ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
           <p className="text-body text-fg-3">{t("The live transcript shows here while listening.")}</p>
-          <Button
-            variant="primary"
-            size="sm"
-            className="rounded-full px-3"
-            onClick={() => void api.invoke("session:start").catch(() => {})}
-          >
+          <Button variant="primary" size="sm" className="rounded-full px-3" onClick={start}>
             <Mic className="h-3.5 w-3.5" /> {t("Start listening")}
           </Button>
         </div>
@@ -628,12 +621,11 @@ function Transcript(props: {
               return words ? <TurnRow key={`live-${side}`} turn={{ side, label: "", texts: [words] }} live /> : null
             })}
           </div>
-          {!text && !live && <p className="py-1 text-body text-fg-3">{connected ? t("Listening…") : t("Starting…")}</p>}
+          {!text && !live && <p className="py-1 text-body text-fg-3">{status === "starting" ? t("Starting…") : t("Listening…")}</p>}
         </div>
       )}
       <footer className="flex h-10 shrink-0 items-center gap-3 border-t border-white/[0.06] pl-2 pr-1.5">
         <SourceMenu {...props} />
-        <Levels store={levels} />
         <Button
           variant="ghost"
           size="icon-sm"
@@ -782,36 +774,6 @@ function SourceMenu({
           )}
         </div>
       )}
-    </div>
-  )
-}
-
-/** Microphone and system-audio meters; dimmed when that source is not captured. Only they re-render as levels change. */
-function Levels({ store }: { store: LevelStore<AudioLevels> }) {
-  const levels = useSyncExternalStore(store.subscribe, store.get)
-  return (
-    <div className="flex items-center gap-2.5">
-      <Meter icon={<Mic className="h-3 w-3" />} level={levels.microphone} title={t("Microphone")} />
-      <Meter icon={<Volume2 className="h-3 w-3" />} level={levels.system} title={t("System audio")} />
-    </div>
-  )
-}
-
-function Meter({ icon, level, title }: { icon: React.ReactNode; level: number | null; title: string }) {
-  const active = level !== null
-  const pct = Math.round((level ?? 0) * 100)
-  return (
-    <div
-      className={cn("flex items-center gap-1", active ? "text-fg-3" : "text-fg-4")}
-      title={active ? `${title}: ${pct}%` : t("{title}: not captured", { title })}
-    >
-      {icon}
-      <div className="h-1 w-6 overflow-hidden rounded-full bg-white/10">
-        <div
-          className={cn("h-full rounded-full transition-[width] duration-100", pct > 70 ? "bg-amber-400" : "bg-white/60")}
-          style={{ width: `${active ? Math.max(pct, 2) : 0}%` }}
-        />
-      </div>
     </div>
   )
 }

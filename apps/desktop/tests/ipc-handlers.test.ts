@@ -18,8 +18,8 @@ vi.mock("electron", () => ({
 import { registerIpc } from "../src/main/bridge"
 import { SettingsStore } from "../src/main/services/settings"
 import type { CaptureState } from "../src/shared/capture"
-import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS } from "../src/shared/ipc"
-import type { Meeting } from "../src/shared/types"
+import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS, type MeetingReply } from "../src/shared/ipc"
+import type { MeetingNotice } from "../src/shared/meeting"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const dirs: string[] = []
@@ -42,7 +42,19 @@ function bridge() {
     broadcast: vi.fn(),
     showSettings: vi.fn()
   })
-  const session = Object.assign(new EventEmitter(), { state: () => ({}), finish: vi.fn(async (): Promise<Meeting | null> => null) })
+  /** The meeting controller, as much as the bridge uses: its controls, which answer as the test says, and its one listener. */
+  const meeting = {
+    reply: { ok: true } as MeetingReply,
+    start: vi.fn(async (_options: { keep: boolean }) => meeting.reply),
+    pause: vi.fn(async () => meeting.reply),
+    resume: vi.fn(async () => meeting.reply),
+    finish: vi.fn(async () => meeting.reply),
+    discard: vi.fn(async () => meeting.reply),
+    say: (_notice: MeetingNotice): void => {},
+    onNotice: (listener: (notice: MeetingNotice) => void) => {
+      meeting.say = listener
+    }
+  }
   const chat = Object.assign(new EventEmitter(), { screenshot: vi.fn(async () => {}) })
   const logs = { reveal: vi.fn() }
   const core = { status: { state: "stopped", reason: null }, client: null, onChange: () => {} }
@@ -55,13 +67,13 @@ function bridge() {
       capture.say = listener
     }
   }
-  registerIpc({ settings, windows, session, chat, logs, core, capture } as never)
+  registerIpc({ settings, windows, meeting, chat, logs, core, capture } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
     return handler({ sender: panel, senderFrame: frame }, ...args)
   }
-  return { settings, windows, session, chat, logs, capture, invoke }
+  return { settings, windows, meeting, chat, logs, capture, invoke, frame }
 }
 
 describe("what the bridge answers", () => {
@@ -110,24 +122,71 @@ describe("what a window is told", () => {
     expect(windows.broadcast).toHaveBeenCalledExactlyOnceWith("capture:state", capture.standing)
   })
 
-  it("of Stop: whether there was a transcript to save, never the transcript", async () => {
-    const { session, invoke } = bridge()
-    expect(await invoke("session:finish")).toBe(false)
-    const transcript = [{ text: "We ship on Friday.", timestamp: 1, speaker: null, channel: "them" as const }]
-    session.finish.mockResolvedValue({
-      title: "We ship on Friday",
-      startTime: 0,
-      duration: 1,
-      transcript,
-      fullTranscriptText: "Them: We ship on Friday."
-    })
-    expect(await invoke("session:finish")).toBe(true)
+  // A capture's source that fails, or a core that goes away in a meeting, is nothing the core can tell a window of.
+  it("of a meeting what the shell itself has to say, in every window", () => {
+    const { windows, meeting } = bridge()
+
+    meeting.say({ code: "source_failed", source: "microphone", failure: "denied" })
+    meeting.say({ code: "meeting_ended", kept: true })
+
+    expect(windows.broadcast.mock.calls).toEqual([
+      ["meeting:notice", { code: "source_failed", source: "microphone", failure: "denied" }],
+      ["meeting:notice", { code: "meeting_ended", kept: true }]
+    ])
   })
 
   it("of a screen analysis: nothing, and nothing a window sends becomes part of what the model is asked", async () => {
     const { chat, invoke } = bridge()
     expect(await invoke("chat:screenshot", "Planted prompt.")).toBeUndefined()
     expect(chat.screenshot).toHaveBeenCalledExactlyOnceWith()
+  })
+})
+
+describe("a meeting's controls", () => {
+  it("each reach the controller, and answer a window with what the controller answers", async () => {
+    const { meeting, invoke } = bridge()
+
+    expect(await invoke("meeting:start", { keep: false })).toEqual({ ok: true })
+    expect(meeting.start).toHaveBeenCalledExactlyOnceWith({ keep: false })
+    for (const control of ["pause", "resume", "finish", "discard"] as const) {
+      expect(await invoke(`meeting:${control}`, "nothing a window sends counts")).toEqual({ ok: true })
+      expect(meeting[control]).toHaveBeenCalledExactlyOnceWith()
+    }
+  })
+
+  // The core's own words for the refusal are a developer's: a window gets the code, and the key of words to show.
+  it("answer with the core's code and message key when the core refuses, and do not reject", async () => {
+    const { meeting, invoke } = bridge()
+    meeting.reply = { ok: false, error: { code: "not_configured", messageKey: "stt.noKey" } }
+
+    expect(await invoke("meeting:start", { keep: true })).toEqual({ ok: false, error: { code: "not_configured", messageKey: "stt.noKey" } })
+    expect(await invoke("meeting:finish")).toEqual({ ok: false, error: { code: "not_configured", messageKey: "stt.noKey" } })
+  })
+
+  it("start nothing for what is not a choice between keeping the meeting and not", async () => {
+    const { meeting, invoke } = bridge()
+
+    for (const input of [undefined, null, "keep", {}, { keep: "yes" }, { keep: 1 }, [true]]) {
+      expect(await invoke("meeting:start", input)).toEqual({ ok: false, error: { code: "invalid_params" } })
+    }
+    expect(meeting.start).not.toHaveBeenCalled()
+    // And nothing else a window sends with the choice reaches the controller.
+    await invoke("meeting:start", { keep: true, continues: "another-meeting", source: "transcript" })
+    expect(meeting.start).toHaveBeenCalledExactlyOnceWith({ keep: true })
+  })
+
+  it("are refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { meeting, frame } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+    // The capture window is none of the windows the bridge answers, so its page starts no meeting either.
+    const capturePage = { sender: { mainFrame: frame }, senderFrame: frame }
+
+    for (const control of ["start", "pause", "resume", "finish", "discard"] as const) {
+      await expect(fake.handlers.get(`meeting:${control}`)?.(stranger, { keep: true })).rejects.toThrow("Untrusted IPC sender")
+      await expect(fake.handlers.get(`meeting:${control}`)?.(capturePage, { keep: true })).rejects.toThrow("Untrusted IPC sender")
+      expect(meeting[control]).not.toHaveBeenCalled()
+    }
   })
 })
 

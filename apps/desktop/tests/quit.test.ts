@@ -1,42 +1,28 @@
 import { EventEmitter } from "node:events"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import { finishBeforeQuit } from "../src/main/quit"
+import type { MeetingReply } from "../src/shared/ipc"
+import { manualTimers } from "./manualTimers"
 
 /**
- * Electron's quit, reduced to what the hook depends on: quit() is ignored while a quit is under way, and
- * Electron decides whether will-quit was prevented only after the listeners' promise callbacks have run.
+ * Electron's quit, reduced to what the hook depends on: quit() is ignored while a quit is under way, and Electron
+ * decides only after the listeners' promise callbacks have run whether before-quit was prevented, and exits if not.
  */
 function electronApp() {
-  const app = Object.assign(new EventEmitter(), { exited: false, willQuit: 0, quit: () => {} })
+  const app = Object.assign(new EventEmitter(), { exited: false, asked: 0, quit: () => {} })
   let quitting = false
   app.quit = () => {
     if (quitting) return
     quitting = true
-    app.willQuit += 1
+    app.asked += 1
     let prevented = false
-    app.emit("will-quit", { preventDefault: () => (prevented = true) })
+    app.emit("before-quit", { preventDefault: () => (prevented = true) })
     setImmediate(() => {
       quitting = false
       if (!prevented) app.exited = true
     })
   }
   return app
-}
-
-function session(running: boolean, finish: () => Promise<null>) {
-  let unsaved = running
-  return {
-    hasUnsavedSession: () => unsaved,
-    finish: vi.fn(() => finish().finally(() => (unsaved = false)))
-  }
-}
-
-/** The core's supervisor, reduced to its stop: the core has gone once `gone` is called, or at once without it. */
-function core(stops: "at once" | "when told" = "at once") {
-  let gone = (): void => {}
-  const stopped = new Promise<void>((resolve) => (gone = resolve))
-  if (stops === "at once") gone()
-  return { stop: vi.fn(() => stopped), gone }
 }
 
 function turn(): Promise<void> {
@@ -51,100 +37,143 @@ async function settled(): Promise<void> {
   for (let turns = 0; turns < 10; turns++) await turn()
 }
 
+/**
+ * An app with the quit hook over stand-ins that note, in `done`, the order things were asked of them in. The meeting
+ * is finished when the test says so, unless it is to answer at once, and the core has gone when the test says so.
+ */
+function quitting({ meeting = "at once", core = "at once" }: { meeting?: "at once" | "when told"; core?: "at once" | "when told" } = {}) {
+  const app = electronApp()
+  const timers = manualTimers()
+  const done: string[] = []
+  let finished = (_reply: MeetingReply): void => {}
+  let failed = (_err: Error): void => {}
+  let gone = (): void => {}
+  const logged: unknown[][] = []
+  finishBeforeQuit(app as never, {
+    meeting: {
+      finish() {
+        done.push("meeting finish asked")
+        // With no meeting the controller answers at once that there is none to finish.
+        if (meeting === "at once") return Promise.resolve({ ok: false, error: { code: "conflict" } })
+        return new Promise<MeetingReply>((resolve, reject) => {
+          finished = resolve
+          failed = reject
+        })
+      }
+    },
+    capture: { stop: () => void done.push("capture stopped") },
+    core: {
+      stop() {
+        done.push("core stop asked")
+        return core === "at once" ? Promise.resolve() : new Promise<void>((resolve) => (gone = resolve))
+      }
+    },
+    setTimer: timers.setTimer,
+    logger: { error: (...args: unknown[]) => void logged.push(args) }
+  })
+  return {
+    app,
+    timers,
+    done,
+    logged,
+    finish: (reply: MeetingReply = { ok: true }) => finished(reply),
+    fail: (err: Error) => failed(err),
+    coreGone: () => gone()
+  }
+}
+
+const IN_ORDER = ["meeting finish asked", "capture stopped", "core stop asked"]
+
 describe("quitting", () => {
-  it("saves nothing when nothing is recording: it stops the core and exits", async () => {
-    const app = electronApp()
-    const idle = session(false, async () => null)
-    const supervisor = core()
-    finishBeforeQuit(app as never, idle as never, supervisor)
+  it("with no meeting stops the capture and then the core, and exits", async () => {
+    const { app, timers, done } = quitting()
+
     app.quit()
     await settled()
+
+    expect(done).toEqual(IN_ORDER)
     expect(app.exited).toBe(true)
-    expect(idle.finish).not.toHaveBeenCalled()
-    expect(supervisor.stop).toHaveBeenCalledOnce()
     // The first quit waits for the core, and the second goes through.
-    expect(app.willQuit).toBe(2)
+    expect(app.asked).toBe(2)
+    expect(timers.pending()).toBe(0)
   })
 
-  it("saves a running session like Stop, then exits", async () => {
-    const app = electronApp()
-    let saved = (): void => {}
-    const running = session(true, () => new Promise<null>((resolve) => (saved = () => resolve(null))))
-    finishBeforeQuit(app as never, running as never, core())
+  it("finishes a meeting first: nothing is stopped, and no window closed, until it is finished", async () => {
+    const { app, done, finish } = quitting({ meeting: "when told" })
 
     app.quit()
     await settled()
-    expect(running.finish).toHaveBeenCalledOnce()
+    expect(done).toEqual(["meeting finish asked"])
     expect(app.exited).toBe(false)
 
-    saved()
+    finish()
     await settled()
-    expect(app.exited).toBe(true)
-    expect(running.finish).toHaveBeenCalledOnce()
-  })
-
-  it("exits even when the save finishes at once", async () => {
-    const app = electronApp()
-    const running = session(true, async () => null)
-    finishBeforeQuit(app as never, running as never, core())
-    app.quit()
-    await settled()
+    expect(done).toEqual(IN_ORDER)
     expect(app.exited).toBe(true)
   })
 
-  it("still exits when saving fails", async () => {
-    const app = electronApp()
-    const running = session(true, async () => Promise.reject(new Error("disk full")))
-    const supervisor = core()
-    finishBeforeQuit(app as never, running as never, supervisor)
+  it("goes on all the same when the meeting could not be finished", async () => {
+    const { app, done, finish } = quitting({ meeting: "when told" })
+
     app.quit()
     await settled()
+    finish({ ok: false, error: { code: "unavailable" } })
+    await settled()
+
+    expect(done).toEqual(IN_ORDER)
     expect(app.exited).toBe(true)
-    expect(supervisor.stop).toHaveBeenCalledOnce()
+  })
+
+  // A core that is stuck answers nothing, and a quit that waited for it without end could only be forced.
+  it("waits five seconds for the meeting to be finished, and then goes on without it", async () => {
+    const { app, timers, done } = quitting({ meeting: "when told" })
+
+    app.quit()
+    await settled()
+    timers.advance(4_999)
+    await settled()
+    expect(done).toEqual(["meeting finish asked"])
+    expect(app.exited).toBe(false)
+
+    timers.advance(1)
+    await settled()
+    expect(done).toEqual(IN_ORDER)
+    expect(app.exited).toBe(true)
+  })
+
+  it("still stops the capture and the core and exits when finishing fails outright", async () => {
+    const { app, done, logged, fail } = quitting({ meeting: "when told" })
+
+    app.quit()
+    await settled()
+    fail(new TypeError("a fault with words of its own"))
+    await settled()
+
+    expect(done).toEqual(IN_ORDER)
+    expect(app.exited).toBe(true)
+    expect(logged).toEqual([])
   })
 })
 
 describe("the core on quitting", () => {
-  it("is stopped last: only once the session has been saved", async () => {
-    const app = electronApp()
-    let saved = (): void => {}
-    const running = session(true, () => new Promise<null>((resolve) => (saved = () => resolve(null))))
-    const supervisor = core()
-    finishBeforeQuit(app as never, running as never, supervisor)
-
-    app.quit()
-    await settled()
-    expect(supervisor.stop).not.toHaveBeenCalled()
-    expect(app.exited).toBe(false)
-
-    saved()
-    await settled()
-    expect(app.exited).toBe(true)
-    expect(supervisor.stop).toHaveBeenCalledOnce()
-  })
-
   it("is waited for: the app exits once the core has gone, and not before", async () => {
-    const app = electronApp()
-    const supervisor = core("when told")
-    finishBeforeQuit(app as never, session(false, async () => null) as never, supervisor)
+    const { app, done, coreGone } = quitting({ core: "when told" })
 
     app.quit()
     await settled()
-    expect(supervisor.stop).toHaveBeenCalledOnce()
+    expect(done).toEqual(IN_ORDER)
     expect(app.exited).toBe(false)
     // The quit that goes through is asked for only when the core has gone: until then there has been the one.
-    expect(app.willQuit).toBe(1)
+    expect(app.asked).toBe(1)
 
-    supervisor.gone()
+    coreGone()
     await settled()
     expect(app.exited).toBe(true)
-    expect(app.willQuit).toBe(2)
+    expect(app.asked).toBe(2)
   })
 
   it("is stopped once, however often quit is asked for while it stops", async () => {
-    const app = electronApp()
-    const supervisor = core("when told")
-    finishBeforeQuit(app as never, session(false, async () => null) as never, supervisor)
+    const { app, done, coreGone } = quitting({ core: "when told" })
 
     app.quit()
     await settled()
@@ -152,9 +181,33 @@ describe("the core on quitting", () => {
     await settled()
     expect(app.exited).toBe(false)
 
-    supervisor.gone()
+    coreGone()
     await settled()
     expect(app.exited).toBe(true)
-    expect(supervisor.stop).toHaveBeenCalledOnce()
+    expect(done).toEqual(IN_ORDER)
+  })
+
+  it("is stopped even when the capture cannot be: the failure is logged by its name alone", async () => {
+    const app = electronApp()
+    const done: string[] = []
+    const logged: unknown[][] = []
+    finishBeforeQuit(app as never, {
+      meeting: { finish: async () => ({ ok: true }) },
+      capture: {
+        stop() {
+          throw new RangeError("a fault with words of its own")
+        }
+      },
+      core: { stop: async () => void done.push("core stop asked") },
+      setTimer: manualTimers().setTimer,
+      logger: { error: (...args: unknown[]) => void logged.push(args) }
+    })
+
+    app.quit()
+    await settled()
+
+    expect(done).toEqual(["core stop asked"])
+    expect(app.exited).toBe(true)
+    expect(logged).toEqual([["app", "quit went wrong", { error: "RangeError" }]])
   })
 })

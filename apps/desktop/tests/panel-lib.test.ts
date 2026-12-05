@@ -65,7 +65,7 @@ describe("plain error text", () => {
     expect(plainError(new Error("Error invoking remote method 'chat:send': Error: Add your own API key first."))).toBe(
       "Add your own API key first."
     )
-    expect(plainError(new Error("Error invoking remote method 'session:start': Microphone is busy"))).toBe("Microphone is busy")
+    expect(plainError(new Error("Error invoking remote method 'meeting:start': Microphone is busy"))).toBe("Microphone is busy")
   })
 
   it("keeps other messages as they are", () => {
