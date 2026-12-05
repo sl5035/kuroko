@@ -4,6 +4,7 @@ import {
   answersReducer,
   askedFor,
   MOST_QUESTION_CHARACTERS,
+  namesSources,
   NO_ANSWERS,
   shownAnswers,
   unsettled,
@@ -590,6 +591,27 @@ describe("what the core says a cited piece of text is", () => {
     const [answer] = shown({ type: "listed", ids: ["a1"] }, stored("a1"), { type: "described", answerId: "a1", chunkId: "c9", facts })
 
     expect(answer.sources).toEqual([TICKET_STORED, MEETING_STORED])
+  })
+
+  // The core names an answer only as it loses its lines: of one without a line, nothing would take a title back once
+  // that source is deleted as well.
+  it("is not taken for an answer whose lines are gone, whether it is said after they went or was asked for before", () => {
+    const described: AnswerAction = { type: "described", answerId: "a1", chunkId: "c1", facts }
+    const erased = stored("a1", { lines: [] })
+
+    expect(shown({ type: "listed", ids: ["a1"] }, erased, described)[0].sources).toEqual([TICKET_STORED, MEETING_STORED])
+    expect(shown({ type: "listed", ids: ["a1"] }, stored("a1"), erased, described)[0].sources).toEqual([TICKET_STORED, MEETING_STORED])
+    expect(shown({ type: "listed", ids: ["a1"] }, stored("a1"), described, erased)[0].sources).toEqual([TICKET_STORED, MEETING_STORED])
+  })
+
+  it("is asked for only of an answer that has a line: one without is told nothing of its sources", () => {
+    const [whole] = shown({ type: "listed", ids: ["a1"] }, stored("a1"))
+    const [erased] = shown({ type: "listed", ids: ["a1"] }, stored("a1", { lines: [] }))
+    const [running] = shown(asked("a1"))
+
+    expect(namesSources(whole)).toBe(true)
+    expect(namesSources(erased)).toBe(false)
+    expect(namesSources(running)).toBe(false)
   })
 })
 

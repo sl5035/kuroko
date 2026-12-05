@@ -198,6 +198,14 @@ function amended(answers: AnswerView[], answerId: string, change: (answer: Answe
   return answers.map((answer) => (answer.answerId === answerId ? change(answer) : answer))
 }
 
+/**
+ * Whether the core is asked what a source of an answer is, and what it says kept: only of an answer that has a line.
+ * The core names an answer as it loses its lines and never after, so nothing would take a title back from one without.
+ */
+export function namesSources({ lines }: Pick<AnswerView, "lines">): boolean {
+  return lines.length > 0
+}
+
 /** The answers a window holds, as a reducer over what the shell lists, what the core says and what the core has stored. */
 export function answersReducer(answers: AnswerView[], action: AnswerAction): AnswerView[] {
   switch (action.type) {
@@ -229,10 +237,12 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
         return { ...unknown(answerId), shown, state: "cancelled", stored: true, gone: true }
       })
     case "described":
-      return amended(answers, action.answerId, (answer) => ({
-        ...answer,
-        sources: answer.sources.map((source) => (source.chunkId === action.chunkId ? { ...source, ...action.facts } : source))
-      }))
+      return amended(answers, action.answerId, (answer) => {
+        // Said of an answer that has lost its lines since it was asked for, it is dropped.
+        if (!namesSources(answer)) return answer
+        const sources = answer.sources.map((source) => (source.chunkId === action.chunkId ? { ...source, ...action.facts } : source))
+        return { ...answer, sources }
+      })
     case "judged":
       return amended(answers, action.answerId, (answer) => ({ ...answer, verdict: action.verdict }))
     case "coreIs":

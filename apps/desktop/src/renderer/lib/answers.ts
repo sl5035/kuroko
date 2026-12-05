@@ -3,7 +3,16 @@ import type { MethodParams } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { ScreenAskReply } from "@shared/ipc"
 import { api, log } from "./api"
-import { answersReducer, askedFor, NO_ANSWERS, shownAnswers, unsettled, type AnswerVerdict, type AnswerView } from "./answerState"
+import {
+  answersReducer,
+  askedFor,
+  namesSources,
+  NO_ANSWERS,
+  shownAnswers,
+  unsettled,
+  type AnswerVerdict,
+  type AnswerView
+} from "./answerState"
 import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
@@ -40,7 +49,7 @@ export interface AnswersView {
   askAgain(answerId: string): void
   /** Has the shell open a source an answer cites, by the answer's id and the source's number. */
   openSource(answerId: string, n: number): void
-  /** Asks the core what a cited piece of text is, for a source the window knows by its kind alone. */
+  /** Asks the core what a cited piece of text is, for a source the window knows by its kind alone, of an answer that has a line. */
   describeSource(answerId: string, chunkId: string): void
   /** Has the core stop an answer it is working out, which then ends as stopped. */
   stop(answerId: string): void
@@ -177,6 +186,9 @@ export function useAnswers(meetingId: string | null): AnswersView {
     )
   }, [])
   const describeSource = useCallback((answerId: string, chunkId: string) => {
+    const answer = held.current.find((known) => known.answerId === answerId)
+    // Of an answer without a line nothing is asked: its sources stay named by their kind.
+    if (answer === undefined || !namesSources(answer)) return
     // A piece the core no longer has as it was cited stays named by its kind: nothing is said of a call that found none.
     void core.call("search.open", { chunkId }).then((reply) => {
       if (!reply.ok) return

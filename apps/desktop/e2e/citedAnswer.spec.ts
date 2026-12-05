@@ -7,6 +7,7 @@ import {
   connectWhenServed,
   CORE_READY_MS,
   coreProcessId,
+  deletedAtItsSource,
   filesHolding,
   loggedOf,
   MODEL_KEY,
@@ -36,8 +37,13 @@ const HAND_OVER_TITLE = "Billing hand-over"
 /** What the panel says of an answer whose lines the core erased, and in the place of one the core has no more. */
 const LINES_GONE = "Cited · Its lines are no longer kept: a source it was written from has been deleted."
 const ANSWER_GONE = "An answer that was here is no longer kept: the meeting it was asked in has been erased."
-/** The issue of the sample workspace that says who owns the migration, as its tracker names it. */
+/** The issue of the sample workspace that says who owns the migration, as its tracker names it, and the tracker's file. */
 const ISSUE = "issue:ENG-101"
+const TRACKER = "linear.jsonl"
+/** The design document of the sample workspace, which the question about the owner brings before the model as well. */
+const DESIGN = "document:billing-migration-design"
+const DESIGN_TITLE = "Billing migration design"
+const DOCUMENTS = "docs.jsonl"
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -61,24 +67,6 @@ async function noBrowser(app: ElectronApplication): Promise<() => Promise<string
 async function ask(panel: Page, question: string): Promise<void> {
   await panel.getByRole("textbox", { name: "Question" }).fill(question)
   await panel.getByTitle("Send (Enter)").click()
-}
-
-/**
- * Has the tracker of a workspace folder delete an object: writes the removal a read of the tracker would bring, dated a
- * second after the object's last version, at the end of the tracker's file.
- */
-function deletedAtItsSource(workspace: string, objectId: string): void {
-  const tracker = path.join(workspace, "linear.jsonl")
-  const versions = fs
-    .readFileSync(tracker, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as { objectId: string; occurredAt: string })
-    .filter((event) => event.objectId === objectId)
-  const last = versions.reduce((latest, version) => (version.occurredAt > latest.occurredAt ? version : latest))
-  const occurredAt = new Date(Date.parse(last.occurredAt) + 1_000).toISOString()
-  const removal = { ...last, sourceVersion: occurredAt, occurredAt, op: "tombstone", via: "poll", actorRef: null, payload: null }
-  fs.appendFileSync(tracker, `${JSON.stringify(removal)}\n`)
 }
 
 /** Where the panel says an answer stands, by the answer's place among those it shows. */
@@ -280,7 +268,7 @@ test("an answer loses its lines once an object its model was sent is deleted at 
 
   // The tracker deletes the issue, and the next read of the workspace brings the deletion. No meeting changed, and no
   // core started: the core names the answer whose lines it erased, and the panel shows it as the core then has it.
-  deletedAtItsSource(workspace, ISSUE)
+  deletedAtItsSource(workspace, TRACKER, ISSUE)
   await core.call("dev.seed", { path: workspace })
   await expect(standing(panel, 0)).toHaveText(LINES_GONE)
   await expect(answer).not.toContainText(OWNER_LINE)
@@ -289,6 +277,56 @@ test("an answer loses its lines once an object its model was sent is deleted at 
   expect(await windowsAndFocus(app, [toolbar, panel])).toEqual(before)
   const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
   expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
+  core.close()
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("an answer whose lines are gone learns nothing more of its sources: one that is opened shows its kind, also once it is deleted in its turn", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const workspace = path.join(home, "workspace")
+  fs.cpSync(SAMPLE_WORKSPACE, workspace, { recursive: true })
+  const core = await answeringCore(home, models, workspace)
+
+  // The answer cites the issue, and its model was sent the design document as well, which no line of it cites.
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  const source = answer.getByRole("list", { name: "Sources" }).getByRole("listitem")
+  await ask(panel, OWNER)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(source).toContainText([ISSUE_TITLE])
+  const [sent] = models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  expect(sent.excerpts.filter(({ label }) => label.includes(DESIGN_TITLE))).not.toEqual([])
+
+  // The document is deleted at its source, and the answer loses its lines to that. The issue it cites is still there:
+  // the panel names it by its kind, and the core says what it is to whoever asks.
+  deletedAtItsSource(workspace, DOCUMENTS, DESIGN)
+  await core.call("dev.seed", { path: workspace })
+  await expect(standing(panel, 0)).toHaveText(LINES_GONE)
+  await expect(source.getByText("linear", { exact: true })).toBeVisible()
+  await expect(answer).not.toContainText(ISSUE_TITLE)
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  const [{ chunkId }] = (await core.call("answer.get", { answerId })).citations
+  expect(await core.call("search.open", { chunkId })).toMatchObject({ title: ISSUE_TITLE })
+
+  // Opened, the source shows its kind and no more: the panel asks the core nothing of it. The core names an answer
+  // only as it loses its lines, so nothing would take a title back from this one when the issue is deleted as well.
+  await source.getByRole("button").first().click()
+  await expect(source.getByRole("button", { expanded: true })).toHaveCount(1)
+  // The core answers a connection in the order it was asked: whatever the panel asked as the source opened is answered by now.
+  await panel.evaluate(`window.api.core.call("answer.get", ${JSON.stringify({ answerId })})`)
+  await expect(answer).not.toContainText(ISSUE_TITLE)
+  deletedAtItsSource(workspace, TRACKER, ISSUE)
+  await core.call("dev.seed", { path: workspace })
+  await expect(core.call("search.open", { chunkId })).rejects.toMatchObject({ code: "not_found" })
+  await expect(answer).not.toContainText(ISSUE_TITLE)
+  await expect(source.getByText("linear", { exact: true }).first()).toBeVisible()
   core.close()
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })

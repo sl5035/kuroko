@@ -257,6 +257,24 @@ export async function answeringCore(home: string, models: ScriptedModelServer, w
   return client
 }
 
+/**
+ * Has a source of a workspace folder delete an object: writes the removal a read of that source would bring, dated a
+ * second after the object's last version, at the end of the source's file there, which `file` names.
+ */
+export function deletedAtItsSource(workspace: string, file: string, objectId: string): void {
+  const events = path.join(workspace, file)
+  const versions = fs
+    .readFileSync(events, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { objectId: string; occurredAt: string })
+    .filter((event) => event.objectId === objectId)
+  const last = versions.reduce((latest, version) => (version.occurredAt > latest.occurredAt ? version : latest))
+  const occurredAt = new Date(Date.parse(last.occurredAt) + 1_000).toISOString()
+  const removal = { ...last, sourceVersion: occurredAt, occurredAt, op: "tombstone", via: "poll", actorRef: null, payload: null }
+  fs.appendFileSync(events, `${JSON.stringify(removal)}\n`)
+}
+
 /** The id of the core's process: Electron lists it among the app's own, under the name the shell gave it. */
 export async function coreProcessId(app: ElectronApplication, former?: number): Promise<number> {
   let found: number | undefined
