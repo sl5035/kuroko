@@ -308,6 +308,15 @@ describe("erasing a meeting", () => {
     return logged
   }
 
+  test("has the answers asked in it ended, and no other meeting's, also when the log holds no line of it", async () => {
+    const { meetingLog, counts } = await twoMeetings()
+
+    meetingLog.erase("meeting-1")
+    meetingLog.erase("a-meeting-that-was-not-kept")
+
+    expect(counts.answersEnded).toEqual(["meeting-1", "a-meeting-that-was-not-kept"])
+  })
+
   test("appends a removal for each of its lines, which takes what they said out of the log at once", async () => {
     const { bench, meetingLog } = await twoMeetings()
     bench.clock.advance(60_000)

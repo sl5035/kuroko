@@ -283,7 +283,14 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
-  const meetingLog = createMeetingLog({ db, clock, random, logger, wake: () => scheduler.wake() })
+  const meetingLog = createMeetingLog({
+    db,
+    clock,
+    random,
+    logger,
+    wake: () => scheduler.wake(),
+    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
+  })
   const scheduler = createScheduler({
     db,
     clock,

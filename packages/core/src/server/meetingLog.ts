@@ -32,8 +32,8 @@ export interface MeetingLog {
   /** Appends every line of a meeting that is kept again; the log takes the ones it lacks, which a process that died may have left. */
   catchUp(meetingId: string): void
   /**
-   * Appends a removal for every line of a meeting the log holds and cuts their units again: the log, the chunks and the search
-   * have lost its text when it returns. Call it in the transaction that deletes any meeting: it has the database's files cleared too.
+   * Ends the answers still asked in a meeting, appends a removal for each of its lines the log holds and cuts their units again: the log
+   * and the search have lost its text when it returns. Call it in the transaction that deletes any meeting: it has the database's files cleared too.
    */
   erase(meetingId: string): void
   /** What a job runner needs to catch up the meetings whose lines the log did not take: each is tried until the log has them. */
@@ -47,6 +47,8 @@ export interface MeetingLogSeams {
   logger: Logger
   /** Tells the background work that jobs may have been queued. */
   wake(): void
+  /** Stops the answers that are still worked out for a question asked in the meeting: each holds its lines for the model. */
+  endAnswers(meetingId: string): void
 }
 
 const SCOPE = "live"
@@ -54,7 +56,7 @@ const SOURCE = "meeting"
 const STREAM = "transcript"
 const REQUEST_SCHEMA = z.strictObject({ meetingId: z.string() })
 
-export function createMeetingLog({ db, clock, random, logger, wake }: MeetingLogSeams): MeetingLog {
+export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }: MeetingLogSeams): MeetingLog {
   const stream = { accountId: MEETINGS_ACCOUNT, stream: STREAM }
 
   /** Stores events through the ingest every source uses: with the heads they move and the derivations they make due. */
@@ -103,6 +105,8 @@ export function createMeetingLog({ db, clock, random, logger, wake }: MeetingLog
     },
     catchUp,
     erase(meetingId) {
+      // First, and before this returns to whatever else runs: an answer under way would still send the meeting's lines to its model.
+      endAnswers(meetingId)
       const now = isoTime(clock.now())
       const range = { accountId: MEETINGS_ACCOUNT, source: SOURCE, meetingId, fromSeq: 0, beforeSeq: Number.MAX_SAFE_INTEGER }
       const lines = liveTranscriptLines(db, range)

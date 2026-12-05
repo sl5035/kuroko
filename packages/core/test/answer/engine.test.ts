@@ -825,6 +825,38 @@ describe("an answer asked in a meeting", () => {
     expect(logger.records.map((record) => record.event)).toEqual(["timing"])
   })
 
+  test("is stopped when it is told that its meeting is erased while its search is under way: it ends as cancelled, and the model is not asked", async () => {
+    const bench = await seededBench()
+    const erasures: (() => void)[] = []
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES, { onSearch: () => erasures.splice(0).forEach((erase) => erase()) })
+    runner.reply(said(`${HEADLINE}\n`), ended())
+    const meetingId = meeting(bench, [["system", ON_TRACK, 4_000]])
+    erasures.push(() => engine.cancelAskedIn(meetingId))
+
+    const inMeeting = engine.ask({ trigger: "manual", meetingId })
+    const elsewhere = engine.ask({ question: QUESTION, trigger: "typed" })
+    const ends = [await told.end(inMeeting), await told.end(elsewhere)]
+
+    expect(ends).toMatchObject([{ outcome: "cancelled", reason: null }, { outcome: "cited" }])
+    expect(told.of(inMeeting)).toMatchObject([{ type: "state", state: "retrieving" }, { type: "end" }])
+    expect(told.of(inMeeting)).toHaveLength(2)
+    // The one request that was made is the other answer's: nothing of the meeting was sent.
+    expect(runner.calls.map((call) => call.purposeRef)).toEqual([elsewhere])
+    expect(runner.calls[0]?.request.messages[0]?.text).not.toContain("<conversation>")
+    expect(readAnswer(bench.db, inMeeting)).toMatchObject({ state: "cancelled", text: null })
+  })
+
+  test("is left to run when another meeting is erased, and no answer is stopped for a meeting none was asked in", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said("NOT_RECORDED"), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meeting(bench) })
+    engine.cancelAskedIn("another-meeting")
+
+    expect(await told.end(id)).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+  })
+
   test("sends the model the meeting's last lines as the conversation so far, after the evidence and before the question, an echo left out", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)

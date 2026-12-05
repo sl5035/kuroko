@@ -277,7 +277,8 @@ export interface LiveOptions {
 
 /**
  * What a core builds for its meeting session, on a bench: the choice of a speech-to-text provider, the meeting log and the
- * session itself. `published` keeps what the session told, and `wakes` counts the calls to the background work.
+ * session itself. `published` keeps what the session told, `wakes` counts the calls to the background work, and
+ * `answersEnded` names each meeting whose answers the log had ended.
  */
 export function liveParts({ bench = openBench(), secrets: keys = {}, provider }: LiveOptions = {}) {
   const secrets = memorySecrets(keys)
@@ -285,8 +286,12 @@ export function liveParts({ bench = openBench(), secrets: keys = {}, provider }:
   const sockets = new ScriptedSockets({ allowList, logger: bench.logger })
   const providers: SttProviderTable = provider === undefined ? STT_PROVIDERS : onlyProvider(provider)
   const stt = chooseStt({ ...bench, secrets, allowList, sockets, providers })
-  const counts = { wakes: 0 }
-  const meetingLog = createMeetingLog({ ...bench, wake: () => void (counts.wakes += 1) })
+  const counts = { wakes: 0, answersEnded: [] as string[] }
+  const meetingLog = createMeetingLog({
+    ...bench,
+    wake: () => void (counts.wakes += 1),
+    endAnswers: (meetingId) => void counts.answersEnded.push(meetingId)
+  })
   const published: { event: string; params: unknown }[] = []
   const relay: { publish: RpcServer["publish"] } = { publish: () => {} }
   const sessionService = createSessionService({

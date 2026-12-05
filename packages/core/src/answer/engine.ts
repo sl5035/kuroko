@@ -95,6 +95,11 @@ export interface AnswerEngine {
   ask(request: AskRequest): string
   /** Stops a running answer, which ends as cancelled before this returns. False when no answer with that id is running. */
   cancel(answerId: string): boolean
+  /**
+   * Stops every running answer that was asked in the meeting; each ends as cancelled before this returns. For a meeting
+   * that is erased: such an answer holds the meeting's lines for its model, and nothing more of them may be sent.
+   */
+  cancelAskedIn(meetingId: string): void
 }
 
 export interface AnswerEngineOptions extends FastPathSeams {
@@ -104,6 +109,8 @@ export interface AnswerEngineOptions extends FastPathSeams {
 
 interface Run {
   trigger: AnswerTrigger
+  /** The meeting the answer was asked in, if any. */
+  meetingId: string | undefined
   /** `clock.monotonic()` when the question was asked. */
   startedAt: number
   controller: AbortController
@@ -195,6 +202,14 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     settle(answerId, run, ending)
   }
 
+  function cancel(answerId: string): boolean {
+    const run = runs.get(answerId)
+    if (run === undefined) return false
+    run.controller.abort()
+    settle(answerId, run, { state: "cancelled", reason: null })
+    return true
+  }
+
   return {
     ask(request) {
       const startedAt = clock.monotonic()
@@ -210,6 +225,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       })
       const run: Run = {
         trigger: request.trigger,
+        meetingId: request.meetingId,
         startedAt,
         controller: new AbortController(),
         progress: newProgress(),
@@ -222,12 +238,9 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       void work(answerId, asked, run).catch((err: unknown) => logger.error(SCOPE, "run_failed", { answerId, ...errorFields(err) }))
       return answerId
     },
-    cancel(answerId) {
-      const run = runs.get(answerId)
-      if (run === undefined) return false
-      run.controller.abort()
-      settle(answerId, run, { state: "cancelled", reason: null })
-      return true
+    cancel,
+    cancelAskedIn(meetingId) {
+      for (const [answerId, run] of [...runs]) if (run.meetingId === meetingId) cancel(answerId)
     }
   }
 }

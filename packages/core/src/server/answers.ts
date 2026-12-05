@@ -40,6 +40,7 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
       return answerId
     },
     cancel: (answerId) => engine.cancel(answerId),
+    cancelAskedIn: (meetingId) => engine.cancelAskedIn(meetingId),
     cancelAll() {
       for (const answerId of [...running]) engine.cancel(answerId)
     }

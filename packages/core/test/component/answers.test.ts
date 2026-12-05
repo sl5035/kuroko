@@ -941,6 +941,93 @@ describe("a question asked in a meeting that is in session", () => {
     })
   })
 
+  describe("whose meeting is erased while the answer is worked out", () => {
+    const STATUS_ASKED = "Quick one before we go: what is the status of ENG-101?"
+
+    /** Follows an answer to its end while the clock moves on, and for three seconds more: past a search's limits and a retry's wait. */
+    async function followedAsTimePasses(core: AnsweringCore, answerId: string): Promise<Followed> {
+      const ended = (): boolean => core.heard.some((event) => event.name === "answer.done" && event.params.answerId === answerId)
+      await until(core, () => {
+        if (!ended()) core.platform.clock.advance(SECOND / 10)
+        return ended()
+      })
+      for (let tenths = 0; tenths < 30; tenths++) {
+        core.platform.clock.advance(SECOND / 10)
+        await core.client.call("health", {})
+      }
+      return followed(core, answerId)
+    }
+
+    /** Asks in the meeting what the other side asked, and waits until the search has asked for the question's vector, which is slow to come. */
+    async function askedAndSearching(core: AnsweringCore & { meetingId: string }): Promise<string> {
+      const searches = searchedBy(core).length
+      core.llm.embedReply([{ pauseMs: SLOW_EMBEDDING_MS }])
+      core.llm.replyAlways(statusReply)
+      const { answerId } = await core.client.call("answer.ask", { meetingId: core.meetingId })
+      await until(core, () => searchedBy(core).length === searches + 1)
+      return answerId
+    }
+
+    test("by a discard during the search, ends as cancelled before the discard is answered: the model is never sent the erased lines", async () => {
+      const core = await coreInMeeting([["system", STATUS_ASKED]])
+      onTestFinished(() => core.platform.logger.assertNoContent([STATUS_ASKED, "Quick one"]))
+      const answerId = await askedAndSearching(core)
+
+      await core.client.call("session.discard", {})
+      const toldByThen = core.heard.filter((event) => event.params.answerId === answerId).map((event) => event.name)
+      const answer = await followedAsTimePasses(core, answerId)
+
+      expect(toldByThen).toEqual(["answer.state", "answer.done"])
+      expect(answer.events).toEqual(["answer.state", "answer.done"])
+      expect(answer.done).toMatchObject({ outcome: "cancelled" })
+      expect(core.llm.requests).toEqual([])
+      expect(await refusalOf(core.client.call("answer.get", { answerId }))).toMatchObject({ code: "not_found" })
+      expect(ownConnection(core).all("SELECT id FROM answer")).toEqual([])
+    })
+
+    test("by the finish of a meeting that is not kept while the model's request waits to be tried again, is not tried again", async () => {
+      const core = await coreInMeeting([["system", STATUS_ASKED]])
+      core.llm.reply([{ fail: new ProviderError("openai", "unavailable", 503, SECOND) }]).replyAlways(statusReply)
+      const { answerId } = await core.client.call("answer.ask", { meetingId: core.meetingId })
+      await until(core, () => core.llm.requests.length === 1)
+
+      await core.client.call("session.finish", {})
+      const answer = await followedAsTimePasses(core, answerId)
+
+      expect(answer.events).toEqual(["answer.state", "answer.state", "answer.done"])
+      expect(answer.done).toMatchObject({ outcome: "cancelled" })
+      expect(core.llm.requests).toHaveLength(1)
+    })
+
+    test("by the deletion of a kept meeting that is over, during the search, ends as cancelled and asks the model nothing", async () => {
+      const core = await coreInMeeting([["system", STATUS_ASKED]], true)
+      await core.client.call("session.finish", {})
+      const answerId = await askedAndSearching(core)
+
+      await core.client.call("meetings.delete", { meetingId: core.meetingId })
+      const answer = await followedAsTimePasses(core, answerId)
+
+      expect(answer.events).toEqual(["answer.state", "answer.done"])
+      expect(answer.done).toMatchObject({ outcome: "cancelled" })
+      expect(core.llm.requests).toEqual([])
+      expect(ownConnection(core).all("SELECT id FROM answer")).toEqual([])
+    })
+
+    test("leaves an answer asked outside the meeting to its end", async () => {
+      const core = await coreInMeeting([["system", STATUS_ASKED]])
+      core.llm.embedReply([{ pauseMs: SLOW_EMBEDDING_MS }])
+      core.llm.replyAlways(statusReply)
+      const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+      await until(core, () => searchedBy(core).length === 1)
+
+      await core.client.call("session.discard", {})
+      const answer = await followedAsTimePasses(core, answerId)
+
+      expect(answer.done).toMatchObject({ outcome: "cited" })
+      expect(answer.lines.map((line) => line.text)).toEqual([STATUS_HEADLINE])
+    })
+  })
+
   test("is refused when no question comes in words and the meeting's only lines are the user's own: nothing is stored, asked or told", async () => {
     const core = await coreInMeeting([
       ["microphone", "Do we know who is on call tonight?"],
