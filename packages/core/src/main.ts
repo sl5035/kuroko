@@ -4,16 +4,22 @@ import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
-import { systemClock } from "./platform/clock"
+import { STT_PROVIDERS } from "./live/stt/index"
+import { type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
+import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { createHandlers } from "./server/handlers"
-import { createRpcServer } from "./server/rpc"
+import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
+import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler } from "./server/scheduler"
-import { openStore, schemaVersion, type Db } from "./store/index"
+import { createSessionService } from "./server/session"
+import { chooseStt, type SttProviderTable } from "./server/stt"
+import { MIGRATIONS, openDatabase, openStore, schemaVersion, unfinishedMeetings, type Db } from "./store/index"
+import { deleteUnkeptLeftovers } from "./store/meetings"
 
 export interface StartCoreOptions {
   /** The data folder; it is created when missing, and a relative path is resolved against the working directory. */
@@ -26,6 +32,8 @@ export interface StartCoreOptions {
   coreVersion?: string
   /** Whether the core serves the methods the protocol marks as development ones; when omitted it does not. */
   devMethods?: boolean
+  /** The speech-to-text providers a session may use, in place of the real ones. */
+  sttProviders?: SttProviderTable
 }
 
 /** A running core. */
@@ -47,11 +55,17 @@ interface Parts {
   startedAt: number
   coreVersion: string
   devMethods: boolean
+  sttProviders: SttProviderTable
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
   /** The name the connection to the core says hello under. */
   client: string
+  /**
+   * Ends the use when it aborts: the connection is closed, which fails every call still waiting on it, nothing is tried
+   * again, and a core that was started for the use is stopped before `withCore` rejects.
+   */
+  signal?: AbortSignal
 }
 
 const SCOPE = "core"
@@ -61,26 +75,29 @@ const HANDOVER_WAIT_MS = 100
 
 /**
  * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
- * A core that is just starting or stopping there is waited for: `use` runs again, from its start, once the folder is settled.
+ * A core that is just starting or stopping there is waited for: `use` then runs again from its start, so once it has done what
+ * cannot be done twice it must let no `unavailable` out. `use` is handed the caller's own clock beside the client, to time by.
  */
-export async function withCore<T>(options: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+export async function withCore<T>(options: UseCoreOptions, use: (client: Client, clock: Clock) => Promise<T>): Promise<T> {
   const clock = options.platform?.clock ?? systemClock()
   for (let tries = 1; ; tries++) {
     try {
-      return await useOrStart(options, use)
+      return await useOrStart(options, (client) => use(client, clock))
     } catch (err) {
-      if (tries === HANDOVER_TRIES || !isHandover(err)) throw err
-      await clock.sleep(HANDOVER_WAIT_MS)
+      // A use that was told to end has lost its connection to that, and not to a core that will serve again.
+      if (tries === HANDOVER_TRIES || options.signal?.aborted === true || !isHandover(err)) throw err
+      await clock.sleep(HANDOVER_WAIT_MS, options.signal)
     }
   }
 }
 
-async function useOrStart<T>({ client, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+async function useOrStart<T>({ client, signal, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted()
   const served = await connectIfServed(homePaths(path.resolve(start.home)).socket, client)
-  if (served !== undefined) return closingAfter(served, use)
+  if (served !== undefined) return closingAfter(served, use, signal)
   const core = await startCore(start)
   try {
-    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use)
+    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use, signal)
   } finally {
     await core.stop()
   }
@@ -97,10 +114,14 @@ async function connectIfServed(socketPath: string, client: string): Promise<Clie
   }
 }
 
-async function closingAfter<T>(client: Client, use: (client: Client) => Promise<T>): Promise<T> {
+async function closingAfter<T>(client: Client, use: (client: Client) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const leave = (): void => client.close()
+  signal?.addEventListener("abort", leave, { once: true })
   try {
+    signal?.throwIfAborted()
     return await use(client)
   } finally {
+    signal?.removeEventListener("abort", leave)
     client.close()
   }
 }
@@ -141,9 +162,10 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   const startedAt = platform.clock.monotonic()
   let db: Db | undefined
   try {
+    eraseUnkeptBeforeCopy(paths, platform.logger)
     db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
-    const { coreVersion = packageJson.version, devMethods = false } = options
-    return await serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods })
+    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS } = options
+    return await serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders })
   } catch (err) {
     db?.close()
     // The start failure is the error to report; a log that cannot be written out on the way adds nothing to it.
@@ -152,8 +174,41 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   }
 }
 
+/**
+ * Erases what a process that died left of the meetings that were not to be kept, in a database that is about to be migrated.
+ * A migration is run behind a copy of the database: erased only once the store is open, such a meeting would stay in the copy.
+ */
+function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
+  const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
+  try {
+    if (schemaVersion(db) >= MIGRATIONS.length) return
+    const erased = deleteUnkeptLeftovers(db)
+    if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text
+ * provider and the session. Before any of it is served, it settles what a process that died in the middle of a meeting left.
+ */
+function prepareMeetings(
+  { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
+  meetingLog: MeetingLog,
+  publish: RpcServer["publish"]
+) {
+  const { clock, logger, random, secrets, allowList, sockets } = platform
+  const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
+  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, meetingLog, publish })
+  // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
+  for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
+  sessionService.session.recover()
+  return { meetingLog, stt, sessionService }
+}
+
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods }: Parts): Promise<Core> {
+async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders }: Parts): Promise<Core> {
   const { clock, logger, random } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -170,16 +225,20 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   }
 
   const state = { coreVersion, schemaVersion: schemaVersion(db), vectorSearch: db.vectorSearch }
+  const wake = (): void => scheduler.wake()
+  const meetingLog = createMeetingLog({ db, clock, random, logger, wake })
   const scheduler = createScheduler({
     db,
     clock,
     logger,
-    handlers: { ...derivationHandlers({ db, clock }), ...disconnectHandlers({ db, clock, random }) }
+    handlers: { ...derivationHandlers({ db, clock }), ...disconnectHandlers({ db, clock, random }), ...meetingLog.handlers }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
+  const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   const handlers = createHandlers({
     ...state,
+    ...meetings,
     pid: process.pid,
     db,
     clock,
@@ -189,11 +248,12 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     secrets: platform.secrets,
     files: (root) => platform.files(root),
     startedAt,
-    wake: () => scheduler.wake(),
+    wake,
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
     stop: () => void stop().catch(() => {})
   })
-  const rpc = createRpcServer({ handlers, devMethods, logger, clock, random })
+  const { session } = meetings.sessionService
+  const rpc = createRpcServer({ handlers, devMethods, logger, clock, random, onAudio: (id, frame) => session.audio(id, frame) })
   const server = await listenUnixSocket(paths.socket, (connection) => rpc.accept(connection), clock)
 
   async function closeSocket(): Promise<void> {
@@ -204,6 +264,8 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
 
   async function release(): Promise<void> {
     rpc.publish("core.status", { status: "stopping" })
+    // While the connections are still there to hear of it, and the store is still open to take what the session holds.
+    meetings.sessionService.interrupt()
     await closeSocket()
     try {
       // The store stays open until the background work has let go of it.

@@ -7,7 +7,8 @@ import { KurokoError } from "../../src/platform/errors"
 import { HomeInUseError, lockHome } from "../../src/platform/homeLock"
 import { homePaths } from "../../src/platform/paths"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
-import { FakeClock, fakeLoopDelay, MemoryLogger, startTestCore, tempHome, type TempHome } from "../../src/testing/index"
+import { FakeClock, fakeLoopDelay, MemoryLogger, ScriptedStt, startTestCore, tempHome, type TempHome } from "../../src/testing/index"
+import { stoppedAfterTest } from "../platform/support"
 
 const TEMPORARY_ROOT = fs.realpathSync(os.tmpdir())
 
@@ -33,8 +34,7 @@ function unlistableSecrets(): Secrets {
 
 describe("startTestCore", () => {
   test("starts a core on a temporary folder of its own and hands back a client that has said hello", async () => {
-    const testCore = await startTestCore()
-    onTestFinished(() => testCore.stop())
+    const testCore = await stoppedAfterTest(startTestCore())
 
     expect(path.dirname(testCore.home)).toBe(TEMPORARY_ROOT)
     expect(testCore.core.paths).toEqual(homePaths(testCore.home))
@@ -45,8 +45,7 @@ describe("startTestCore", () => {
   test("runs the core on doubles: its own, and the ones the test brings", async () => {
     const loopDelay = fakeLoopDelay()
     const logger = new MemoryLogger()
-    const testCore = await startTestCore({ loopDelay, logger })
-    onTestFinished(() => testCore.stop())
+    const testCore = await stoppedAfterTest(startTestCore({ loopDelay, logger }))
     loopDelay.set({ p50: 2, p99: 31.5 })
     testCore.platform.clock.advance(1_500)
 
@@ -56,10 +55,8 @@ describe("startTestCore", () => {
   })
 
   test("serves the development methods only when the test asks for them, as a core does", async () => {
-    const plain = await startTestCore()
-    onTestFinished(() => plain.stop())
-    const forDevelopment = await startTestCore({ devMethods: true })
-    onTestFinished(() => forDevelopment.stop())
+    const plain = await stoppedAfterTest(startTestCore())
+    const forDevelopment = await stoppedAfterTest(startTestCore({ devMethods: true }))
     const nowhere = { path: path.join(plain.home, "no-workspace") }
 
     // No folder is there, which only a core that serves the method gets as far as finding out.
@@ -69,19 +66,53 @@ describe("startTestCore", () => {
 
   test("hands the seams the test brings to the platform, beside what it is told of the core itself", async () => {
     const logger = new MemoryLogger()
-    const testCore = await startTestCore({ devMethods: true, logger, clock: new FakeClock(1_700_000_000_000) })
-    onTestFinished(() => testCore.stop())
+    const testCore = await stoppedAfterTest(startTestCore({ devMethods: true, logger, clock: new FakeClock(1_700_000_000_000) }))
 
     expect(testCore.platform.logger).toBe(logger)
     expect(testCore.platform.clock.now()).toBe(1_700_000_000_000)
+  })
+
+  test("hands a session the speech-to-text provider the test brings, whichever provider the core's keys come to, and reaches no host", async () => {
+    const stt = new ScriptedStt()
+    const testCore = await stoppedAfterTest(startTestCore({ stt, secrets: memorySecrets({ "deepgram.apiKey": "made-up-quoll-key" }) }))
+
+    await testCore.client.call("session.start", { source: "audio" })
+    testCore.client.sendAudio({ channel: 0, firstSample: 0, samples: new Int16Array(320).fill(7) })
+    // The core serves a connection in order, so by this answer it has taken the frame.
+    await testCore.client.call("session.get", {})
+
+    expect(stt.streams.map((stream) => [...new Set(stream.samples)])).toEqual([[7]])
+    expect(stt.streams.map((stream) => stream.samples.length)).toEqual([320])
+    expect(testCore.platform.allowList.hosts()).toEqual([])
+    expect(testCore.platform.sockets.sockets).toEqual([])
+  })
+
+  test("gives the core no provider with the one the test brings: without a key a session that takes audio is refused, as outside a test", async () => {
+    const stt = new ScriptedStt()
+    const testCore = await stoppedAfterTest(startTestCore({ stt }))
+
+    await expect(testCore.client.call("session.start", { source: "audio" })).rejects.toMatchObject({ code: "not_configured" })
+
+    expect(stt.streams).toEqual([])
+  })
+
+  test("leaves the real providers in place when the test brings none: a session then opens its stream on the scripted sockets", async () => {
+    const testCore = await stoppedAfterTest(startTestCore({ secrets: memorySecrets({ "assemblyai.apiKey": "made-up-quoll-key" }) }))
+
+    await testCore.client.call("session.start", { source: "audio" })
+    testCore.client.sendAudio({ channel: 1, firstSample: 0, samples: new Int16Array(320) })
+    await testCore.client.call("session.get", {})
+
+    expect(testCore.platform.allowList.hosts()).toEqual(["streaming.assemblyai.com"])
+    expect(testCore.platform.sockets.sockets.map((socket) => new URL(socket.url).host)).toEqual(["streaming.assemblyai.com"])
+    testCore.platform.logger.assertNoContent(["quoll"])
   })
 
   test("runs the core on the temporary folder the test brings, when it brings one", async () => {
     const { temp } = countedHome()
     fs.writeFileSync(path.join(temp.home, "left-by-the-test"), "kept")
 
-    const testCore = await startTestCore({}, temp)
-    onTestFinished(() => testCore.stop())
+    const testCore = await stoppedAfterTest(startTestCore({}, temp))
 
     expect(testCore.home).toBe(temp.home)
     expect(fs.existsSync(testCore.core.socketPath)).toBe(true)
@@ -90,7 +121,7 @@ describe("startTestCore", () => {
 
   test("stop closes the client, stops the core and removes the folder with everything in it", async () => {
     const { temp, removals } = countedHome()
-    const testCore = await startTestCore({}, temp)
+    const testCore = await stoppedAfterTest(startTestCore({}, temp))
     const { socketPath } = testCore.core
 
     await testCore.stop()
@@ -104,8 +135,8 @@ describe("startTestCore", () => {
   })
 
   test("stop can be called again, and after the test stopped the core itself", async () => {
-    const first = await startTestCore()
-    const second = await startTestCore()
+    const first = await stoppedAfterTest(startTestCore())
+    const second = await stoppedAfterTest(startTestCore())
     await second.core.stop()
 
     await first.stop()

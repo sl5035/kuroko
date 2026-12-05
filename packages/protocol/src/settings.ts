@@ -8,10 +8,37 @@ export interface SettingDefinition {
   window: boolean
 }
 
+/** The speech-to-text providers a meeting session can send its audio to. */
+export const STT_PROVIDER_NAME_SCHEMA = z.enum(["assemblyai", "deepgram"])
+
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"])
+
+/**
+ * Whether a text is an address audio may be sent to: wss, or plain ws to this Mac alone, with no user name or password in it
+ * and no fragment, which a socket's address cannot have.
+ */
+function isSttEndpoint(address: string): boolean {
+  if (!URL.canParse(address) || address.includes("#")) return false
+  const { protocol, hostname, username, password } = new URL(address)
+  if (username !== "" || password !== "") return false
+  return protocol === "wss:" || (protocol === "ws:" && LOOPBACK_HOSTNAMES.has(hostname))
+}
+
+const STT_ENDPOINT_SCHEMA = z.string().max(500).refine(isSttEndpoint)
+
 /** The product settings. The core owns and stores them, so that every client sees the same values. */
 export const SETTINGS = {
   // The user's background notes, which an answer may draw on.
-  "answer.notes": { schema: z.string().max(4_000), default: "", window: true }
+  "answer.notes": { schema: z.string().max(4_000), default: "", window: true },
+  // The provider a meeting's audio goes to; null is whichever has a key, AssemblyAI before Deepgram.
+  "stt.provider": { schema: STT_PROVIDER_NAME_SCHEMA.nullable(), default: null, window: true },
+  // An address to use in place of a provider's own, for a proxy or a test server. It decides where audio is sent,
+  // so no window may change it.
+  "stt.endpoints": {
+    schema: z.strictObject({ assemblyai: STT_ENDPOINT_SCHEMA.optional(), deepgram: STT_ENDPOINT_SCHEMA.optional() }),
+    default: {},
+    window: false
+  }
 } as const satisfies Record<string, SettingDefinition>
 
 export type SettingKey = keyof typeof SETTINGS

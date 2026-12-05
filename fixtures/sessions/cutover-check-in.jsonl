@@ -1,0 +1,39 @@
+{"atMs":2400,"kind":"partial","channel":"system","text":"Okay, cutover check-in.","startMs":1200,"endMs":2300}
+{"atMs":4200,"kind":"partial","channel":"system","text":"Okay, cutover check-in. Theo, is dual-write","startMs":1200,"endMs":4100}
+{"atMs":7000,"kind":"final","channel":"system","text":"Okay, cutover check-in. Theo, is dual-write still clean in production?","startMs":1200,"endMs":6400}
+{"atMs":7050,"kind":"turnEnd","channel":"system","text":"","startMs":6400,"endMs":6400}
+{"atMs":9000,"kind":"partial","channel":"microphone","text":"Yes. Dual-write has been clean","startMs":7600,"endMs":8900}
+{"atMs":11200,"kind":"partial","channel":"microphone","text":"Yes. Dual-write has been clean in production since the third,","startMs":7600,"endMs":11100}
+{"atMs":14500,"kind":"final","channel":"microphone","text":"Yes. Dual-write has been clean in production since the third, and the backfill dry run matched every invoice.","startMs":7600,"endMs":13900}
+{"atMs":14550,"kind":"turnEnd","channel":"microphone","text":"","startMs":13900,"endMs":13900}
+{"atMs":16400,"kind":"partial","channel":"system","text":"Good. Who is on call","startMs":15200,"endMs":16300}
+{"atMs":18900,"kind":"final","channel":"system","text":"Good. Who is on call with you for the cutover night?","startMs":15200,"endMs":18300}
+{"atMs":18950,"kind":"turnEnd","channel":"system","text":"","startMs":18300,"endMs":18300}
+{"atMs":20600,"kind":"partial","channel":"microphone","text":"Sam Whitlock is.","startMs":19400,"endMs":20500}
+{"atMs":23200,"kind":"final","channel":"microphone","text":"Sam Whitlock is. He offered at the billing sync.","startMs":19400,"endMs":22600}
+{"atMs":23250,"kind":"turnEnd","channel":"microphone","text":"","startMs":22600,"endMs":22600}
+{"atMs":25600,"kind":"partial","channel":"system","text":"Then the read-only window","startMs":24000,"endMs":25500}
+{"atMs":25900,"kind":"partial","channel":"microphone","text":"then the read only window","startMs":24150,"endMs":25650}
+{"atMs":27600,"kind":"partial","channel":"system","text":"Then the read-only window starts at ten in the evening","startMs":24000,"endMs":27500}
+{"atMs":27900,"kind":"partial","channel":"microphone","text":"then the read only window starts at ten in the","startMs":24150,"endMs":27650}
+{"atMs":30400,"kind":"final","channel":"system","text":"Then the read-only window starts at ten in the evening on the twenty-first.","startMs":24000,"endMs":29800}
+{"atMs":30450,"kind":"turnEnd","channel":"system","text":"","startMs":29800,"endMs":29800}
+{"atMs":32900,"kind":"partial","channel":"system","text":"Do we know how long","startMs":31500,"endMs":32800}
+{"atMs":33000,"kind":"final","channel":"microphone","text":"then the read only window starts at ten in the evening on the twenty first","startMs":24150,"endMs":29950}
+{"atMs":33050,"kind":"turnEnd","channel":"microphone","text":"","startMs":29950,"endMs":29950}
+{"atMs":35400,"kind":"final","channel":"system","text":"Do we know how long the final backfill takes?","startMs":31500,"endMs":34800}
+{"atMs":35450,"kind":"turnEnd","channel":"system","text":"","startMs":34800,"endMs":34800}
+{"atMs":37400,"kind":"partial","channel":"microphone","text":"About twenty minutes on staging,","startMs":36000,"endMs":37300}
+{"atMs":39600,"kind":"partial","channel":"microphone","text":"About twenty minutes on staging, so thirty minutes","startMs":36000,"endMs":39500}
+{"atMs":42100,"kind":"final","channel":"microphone","text":"About twenty minutes on staging, so thirty minutes in production is safe.","startMs":36000,"endMs":41500}
+{"atMs":42150,"kind":"turnEnd","channel":"microphone","text":"","startMs":41500,"endMs":41500}
+{"atMs":44800,"kind":"partial","channel":"system","text":"Fine. Decision: we cut over on the twenty-first,","startMs":43000,"endMs":44700}
+{"atMs":47200,"kind":"partial","channel":"system","text":"Fine. Decision: we cut over on the twenty-first, and Theo sends the cutover checklist","startMs":43000,"endMs":47100}
+{"atMs":50200,"kind":"final","channel":"system","text":"Fine. Decision: we cut over on the twenty-first, and Theo sends the cutover checklist to support tomorrow.","startMs":43000,"endMs":49600}
+{"atMs":50250,"kind":"turnEnd","channel":"system","text":"","startMs":49600,"endMs":49600}
+{"atMs":52000,"kind":"partial","channel":"microphone","text":"Will do. I'll post the checklist","startMs":50800,"endMs":51900}
+{"atMs":54900,"kind":"final","channel":"microphone","text":"Will do. I'll post the checklist in the billing migration channel.","startMs":50800,"endMs":54300}
+{"atMs":54950,"kind":"turnEnd","channel":"microphone","text":"","startMs":54300,"endMs":54300}
+{"atMs":56600,"kind":"partial","channel":"system","text":"Great. Thanks,","startMs":55500,"endMs":56500}
+{"atMs":58000,"kind":"final","channel":"system","text":"Great. Thanks, all.","startMs":55500,"endMs":57400}
+{"atMs":58050,"kind":"turnEnd","channel":"system","text":"","startMs":57400,"endMs":57400}

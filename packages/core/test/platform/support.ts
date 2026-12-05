@@ -6,7 +6,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { onTestFinished } from "vitest"
-import { assertTemporaryHome, tempHome, type TempHome } from "../../src/testing/index"
+import { assertTemporaryHome, FakeClock, tempHome, type TempHome } from "../../src/testing/index"
 
 const PACKAGE_ROOT = path.resolve(import.meta.dirname, "../..")
 const UPGRADE_REQUEST = [
@@ -20,11 +20,48 @@ const UPGRADE_REQUEST = [
   ""
 ].join("\r\n")
 
+/** A clock that counts the timers that are set and have neither fired nor been cancelled. */
+export class CountingClock extends FakeClock {
+  pendingTimers = 0
+
+  override setTimeout(fn: () => void, ms: number): () => void {
+    let counted = true
+    const settle = (): void => {
+      if (counted) this.pendingTimers -= 1
+      counted = false
+    }
+    this.pendingTimers += 1
+    const cancel = super.setTimeout(() => {
+      settle()
+      fn()
+    }, ms)
+    return () => {
+      settle()
+      cancel()
+    }
+  }
+}
+
 /** A data folder of the current test's own, removed when the test finishes. */
 export function ownTempHome(): TempHome {
   const temp = tempHome()
   onTestFinished(() => temp.remove())
   return temp
+}
+
+/**
+ * Has what a test starts stopped when the test finishes, also when it is still starting then: a test whose time runs out
+ * during the start would otherwise leave it running.
+ */
+export function stoppedAfterTest<Started extends { stop(): Promise<void> }>(starting: Promise<Started>): Promise<Started> {
+  onTestFinished(() =>
+    starting.then(
+      (started) => started.stop(),
+      // A start that failed left nothing to stop, and whoever awaits it hears of the failure.
+      () => {}
+    )
+  )
+  return starting
 }
 
 /**

@@ -3,7 +3,6 @@ import path from "node:path"
 import {
   buildErrorResponse,
   buildSuccessResponse,
-  type JsonRpcRequest,
   type MethodResult,
   METHODS,
   PROTOCOL_VERSION,
@@ -14,16 +13,16 @@ import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
 import packageJson from "../../package.json"
 import { UsageError } from "../../src/cli/flags"
-import { parseCommand, run } from "../../src/cli/main"
+import { parseCommand } from "../../src/cli/main"
 import { connectCore } from "../../src/client/index"
-import { MIGRATIONS } from "../../src/store/index"
+import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
 import { memorySecrets } from "../../src/platform/secrets"
-import { createTestPlatform, FakeClock, fakeLoopDelay, type TestPlatform } from "../../src/testing/index"
+import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
-import { type FakeProcess, fakeProcess } from "./support"
+import { answeringCore, homeFlag, ownHost, runCommand } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
 
@@ -45,6 +44,15 @@ const USAGE = `usage: kuroko <command> [options]
       change one setting, then print them all; the value is JSON, and text that is not JSON is taken as a string
   secrets [--home <dir>] [--json]
       print which keys the core holds, never a key; a core takes its keys from the environment of whatever starts it
+  replay <file> [--home <dir>] [--fast] [--keep]
+      play a recorded session, such as fixtures/sessions/cutover-check-in.jsonl, and print its lines as the core stores them;
+      --fast sends every event at once, and without --keep the meeting is erased when the replay ends
+  meetings [--home <dir>] [--json]
+      list the meetings the core keeps, newest first
+  meetings show <id> [--home <dir>] [--json]
+      print a meeting's lines
+  meetings delete <id> [--home <dir>] [--json]
+      erase a meeting: its lines, and what the event log and the search hold of them
 
 --home defaults to KUROKO_HOME, or else to the development data folder.
 `
@@ -56,7 +64,9 @@ const HEALTHY = {
   schemaVersion: MIGRATIONS.length,
   vectorSearch: true,
   eventLoopDelayMs: { p50: 0, p99: 0 },
-  jobs: { pending: 0, running: 0, failed: 0 }
+  jobs: { pending: 0, running: 0, failed: 0 },
+  sttProvider: null,
+  session: "idle"
 }
 // What `status --json` prints: the result of each of the two methods the command calls.
 const STATUS_SCHEMA = z.strictObject({ health: METHODS.health.result, sources: METHODS["sources.list"].result.shape.accounts })
@@ -66,7 +76,8 @@ const DEV_METHODS_OFF =
 const KEYWORD_ONLY = "keyword search only: vector search is off\n"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
-const SET_WHICH = "settings set needs the key of a setting: answer\\.notes"
+const SET_WHICH = "settings set needs the key of a setting: answer\\.notes, stt\\.provider, stt\\.endpoints"
+const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
 const NO_KEY_SET = SECRET_NAMES.map((name) => `${name}: not set\n`).join("")
 const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
 const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
@@ -106,40 +117,11 @@ const EVENTS_OF_ONE_STATUS = [
   "stopped"
 ]
 
-/** A stand-in process whose user's home directory is a temporary folder, so a mistaken default cannot reach real data. */
-function ownHost(env?: Record<string, string | undefined>) {
-  return fakeProcess({ homedir: ownTempHome().home, env })
-}
-
-/** `--home` and a folder for it, which must lie in the temporary directory: no command in a test may be pointed at real data. */
-function homeFlag(folder: string): string[] {
-  return ["--home", temporary(folder)]
-}
-
-/** Runs a command so that any core it starts gets the test's doubles for seams: nothing here reads the clock or opens a real log. */
-function runCommand(argv: string[], host: FakeProcess, platform: TestPlatform = createTestPlatform()): Promise<number> {
-  return run(argv, host.io, platform)
-}
-
 /** A running core that serves the development methods and has loaded the small workspace, at a moment after all of it happened. */
 async function loadedCore() {
   const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
   await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
   return testCore
-}
-
-/**
- * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method.
- * `calls` are the calls it got besides hello, oldest first.
- */
-async function answeringCore(results: Record<string, unknown>) {
-  const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
-  const standIn = await standInCore((request, connection) => {
-    connection.send(JSON.stringify(buildSuccessResponse(request.id, request.method === "hello" ? greeting : results[request.method])))
-  })
-  const calls = (): Pick<JsonRpcRequest, "method" | "params">[] =>
-    standIn.requests.filter((request) => request.method !== "hello").map(({ method, params }) => ({ method, params }))
-  return { home: path.dirname(path.dirname(standIn.socketPath)), calls, connectionClosed: standIn.connectionClosed }
 }
 
 describe("parseCommand", () => {
@@ -231,6 +213,34 @@ describe("parseCommand", () => {
     expect(parseCommand(["search", "rollout", "--limit", "50"], io)).toMatchObject({ limit: 50 })
   })
 
+  test("reads replay with the recording to play, and whether to send it at once and whether to keep the meeting", () => {
+    const replay = { name: "replay", home: "/data/kuroko", file: "sessions/made-up.jsonl", fast: false, keep: false }
+
+    expect(parseCommand(["replay", "sessions/made-up.jsonl", "--home", "/data/kuroko"], io)).toEqual(replay)
+    expect(parseCommand(["replay", "--fast", "--home=/data/kuroko", "sessions/made-up.jsonl"], io)).toEqual({ ...replay, fast: true })
+    expect(parseCommand(["replay", "sessions/made-up.jsonl", "--keep", "--fast", "--home", "/data/kuroko"], io)).toEqual({
+      ...replay,
+      fast: true,
+      keep: true
+    })
+  })
+
+  test("reads meetings alone as the wish to list them, and with show or delete as the wish for one meeting", () => {
+    const meetings = { name: "meetings", home: "/data/kuroko", json: false }
+
+    expect(parseCommand(["meetings", "--home", "/data/kuroko"], io)).toEqual(meetings)
+    expect(parseCommand(["meetings", "--json", "--home=/data/kuroko"], io)).toEqual({ ...meetings, json: true })
+    expect(parseCommand(["meetings", "show", "meeting-1", "--home", "/data/kuroko"], io)).toEqual({
+      ...meetings,
+      action: { verb: "show", meetingId: "meeting-1" }
+    })
+    expect(parseCommand(["meetings", "--home", "/data/kuroko", "delete", "--json", "meeting-1"], io)).toEqual({
+      ...meetings,
+      json: true,
+      action: { verb: "delete", meetingId: "meeting-1" }
+    })
+  })
+
   test("reads what follows -- as the query even when it begins with a dash", () => {
     expect(parseCommand(["search", "--home", "/data/kuroko", "--", "-rollout"], io)).toMatchObject({ query: "-rollout" })
   })
@@ -247,6 +257,9 @@ describe("parseCommand", () => {
     expect(parseCommand(["settings"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings", "set", "answer.notes", "made-up notes"], io)).toMatchObject({ home: development })
     expect(parseCommand(["secrets"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["replay", "sessions/made-up.jsonl"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["meetings"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["meetings", "show", "meeting-1"], io)).toMatchObject({ home: development })
   })
 
   test("a command without --home gets KUROKO_HOME when it is set", () => {
@@ -318,7 +331,25 @@ describe("parseCommand", () => {
     [["settings", "set", "answer.notes", "null"], "the value does not fit answer\\.notes: invalid_type"],
     [["settings", "set", "answer.notes", '["wombat-value"]'], "the value does not fit answer\\.notes: invalid_type"],
     [["settings", "set", "answer.notes", "w".repeat(4_001)], "the value does not fit answer\\.notes: too_big"],
-    [["settings", "set", "answer.notes", "-wombat-value"], "unknown option"]
+    [["settings", "set", "answer.notes", "-wombat-value"], "unknown option"],
+    [["settings", "set", "stt.provider", "wombat-value"], "the value does not fit stt\\.provider: invalid_value"],
+    [["settings", "set", "stt.endpoints", '{"deepgram":"ws://wombat.example.test"}'], "the value does not fit stt\\.endpoints: custom"],
+    [["replay"], "replay needs a file"],
+    [["replay", "--fast", "--home", "/data/kuroko"], "replay needs a file"],
+    [["replay", ""], "replay needs a file"],
+    [["replay", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["replay", "wombat-value", "--json"], "unknown option"],
+    [["replay", "wombat-value", "--fast=numbat-value"], "an option is missing its value, or was given one it does not take"],
+    [["replay", "wombat-value", "--home="], "--home needs a folder"],
+    [["meetings", "wombat-value"], "unexpected argument"],
+    [["meetings", "list"], "unexpected argument"],
+    [["meetings", "show"], "meetings show needs the id of a meeting"],
+    [["meetings", "show", ""], "meetings show needs the id of a meeting"],
+    [["meetings", "delete", "--home", "/data/kuroko"], "meetings delete needs the id of a meeting"],
+    [["meetings", "show", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["meetings", "Delete", "wombat-value"], "unexpected argument"],
+    [["meetings", "--keep"], "unknown option"],
+    [["meetings", "--home="], "--home needs a folder"]
   ])("%j is a usage error that says what is wrong without repeating what was typed", (argv, reason) => {
     expect(() => parseCommand(argv, io)).toThrow(UsageError)
     expect(() => parseCommand(argv, io)).toThrow(new RegExp(`^${reason}$`))
@@ -344,6 +375,8 @@ describe("kuroko status", () => {
         "vector search: available",
         "event-loop delay: p50 1.3 ms, p99 37.4 ms",
         "background jobs: 0 waiting, 0 running, 0 failed",
+        "speech-to-text: not set up",
+        "session: idle",
         "sources: none",
         ""
       ].join("\n")
@@ -380,6 +413,8 @@ describe("kuroko status", () => {
 
     expect(host.stdout().split("\n").slice(6)).toEqual([
       "background jobs: 7 waiting, 1 running, 2 failed",
+      "speech-to-text: not set up",
+      "session: idle",
       "sources:",
       '  acct-work: slack "The \\"made-up\\" workspace", error, 1 event, 2 chunks, 1 failure',
       "    channel:launch: last read at 2026-03-02T09:00:00.000Z",
@@ -907,7 +942,9 @@ describe("kuroko rebuild index", () => {
 
 describe("kuroko settings", () => {
   const NOTES = "I lead the okapi team.\nAsk me about the ledger."
-  const NOTES_PRINTED = 'answer.notes: "I lead the okapi team.\\nAsk me about the ledger."\n'
+  const STT_AS_NEW = "stt.provider: null\nstt.endpoints: {}\n"
+  const NOTES_PRINTED = `answer.notes: "I lead the okapi team.\\nAsk me about the ledger."\n${STT_AS_NEW}`
+  const WITH_NOTES = { ...AS_NEW, "answer.notes": NOTES }
 
   test("prints every setting of a core that was told nothing: each at its default, a line apiece with its value as JSON", async () => {
     const { home } = ownTempHome()
@@ -915,7 +952,7 @@ describe("kuroko settings", () => {
 
     expect(await runCommand(["settings", ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe('answer.notes: ""\n')
+    expect(host.stdout()).toBe(`answer.notes: ""\n${STT_AS_NEW}`)
     expect(host.stderr()).toBe("")
   })
 
@@ -944,7 +981,7 @@ describe("kuroko settings", () => {
     expect(await runCommand(["settings", "set", "answer.notes", NOTES, ...homeFlag(home)], host)).toBe(0)
 
     expect(host.stdout()).toBe(NOTES_PRINTED)
-    expect(await client.call("settings.get", {})).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(await client.call("settings.get", {})).toEqual({ settings: WITH_NOTES })
     expect(heard).toEqual([["answer.notes"]])
   })
 
@@ -956,12 +993,12 @@ describe("kuroko settings", () => {
     expect(await runCommand(["settings", "--json", ...homeFlag(home)], reading)).toBe(0)
 
     expect(setting.stdout()).toMatch(/^\{.*\}\n$/)
-    expect(METHODS["settings.set"].result.parse(JSON.parse(setting.stdout()))).toEqual({ settings: { "answer.notes": NOTES } })
-    expect(METHODS["settings.get"].result.parse(JSON.parse(reading.stdout()))).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(METHODS["settings.set"].result.parse(JSON.parse(setting.stdout()))).toEqual({ settings: WITH_NOTES })
+    expect(METHODS["settings.get"].result.parse(JSON.parse(reading.stdout()))).toEqual({ settings: WITH_NOTES })
   })
 
   test("asks for the settings with no parameters, and changes one through settings.set with the value it read", async () => {
-    const settings = { "answer.notes": "as the stand-in has them" }
+    const settings = { ...AS_NEW, "answer.notes": "as the stand-in has them" }
     const standIn = await answeringCore({ "settings.get": { settings }, "settings.set": { settings } })
 
     await runCommand(["settings", ...homeFlag(standIn.home)], ownHost())
@@ -973,6 +1010,20 @@ describe("kuroko settings", () => {
       { method: "settings.set", params: { changes: { "answer.notes": "plain words" } } },
       { method: "settings.set", params: { changes: { "answer.notes": 'quoted "words"' } } }
     ])
+  })
+
+  test("set takes the speech-to-text provider by name and hands the choice back with null, and takes an address for a provider as JSON", async () => {
+    const { home } = await ownTestCore()
+    const [chosen, left, sent] = [ownHost(), ownHost(), ownHost()]
+    const local = '{"deepgram":"ws://127.0.0.1:8765/v1/listen"}'
+
+    expect(await runCommand(["settings", "set", "stt.provider", "deepgram", ...homeFlag(home)], chosen)).toBe(0)
+    expect(await runCommand(["settings", "set", "stt.provider", "null", ...homeFlag(home)], left)).toBe(0)
+    expect(await runCommand(["settings", "set", "stt.endpoints", local, ...homeFlag(home)], sent)).toBe(0)
+
+    expect(chosen.stdout()).toBe('answer.notes: ""\nstt.provider: "deepgram"\nstt.endpoints: {}\n')
+    expect(left.stdout()).toBe(`answer.notes: ""\n${STT_AS_NEW}`)
+    expect(sent.stdout()).toBe(`answer.notes: ""\nstt.provider: null\nstt.endpoints: ${local}\n`)
   })
 
   test("prints what is wrong and the usage, exits with 2 and asks no core anything when the value does not fit the setting", async () => {
@@ -1068,6 +1119,232 @@ describe("kuroko secrets", () => {
     }
 
     expect(standIn.calls()).toEqual([])
+  })
+})
+
+describe("kuroko meetings", () => {
+  const OPENING = "Let us begin with the okapi count."
+  const QUESTION = "Who is on call for the heron census?"
+  const START = Date.UTC(2026, 10, 18, 15)
+
+  /** A running core that has held one meeting of an echo and two other lines, and then left a second one, untitled, interrupted. */
+  async function coreWithMeetings() {
+    const testCore = await ownTestCore({ clock: new FakeClock(START) })
+    const { core, client, platform } = testCore
+    const say = (channel: "microphone" | "system", text: string, startMs: number, endMs: number): Promise<unknown> =>
+      client.call("session.transcriptEvent", { kind: "final", channel, text, startMs, endMs })
+    const { meetingId: first } = await client.call("session.start", { title: "Census review", source: "transcript" })
+    await say("microphone", OPENING, 1_000, 3_500)
+    await say("system", QUESTION, 65_000, 69_400)
+    await say("microphone", "who is on call for the heron census", 65_100, 69_500)
+    platform.clock.advance(120_000)
+    await client.call("session.finish", {})
+    // A second connection starts the next meeting and goes: that leaves the meeting interrupted.
+    const other = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
+    const { meetingId: second } = await other.call("session.start", { source: "transcript" })
+    other.close()
+    while ((await client.call("session.get", {})).state !== "idle") await eventLoopTurn()
+    return { ...testCore, first, second }
+  }
+
+  test("says so when no meeting is kept", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["meetings", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("no meetings are kept\n")
+    expect(host.stderr()).toBe("")
+  })
+
+  test("lists each meeting on a line of its own, newest first: its id, when it began, how it stands, its lines and its title", async () => {
+    const { home, first, second } = await coreWithMeetings()
+    const host = ownHost()
+
+    expect(await runCommand(["meetings", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      [
+        `${second}: 2026-11-18 15:02, interrupted, 0 lines, no title`,
+        `${first}: 2026-11-18 15:00, finished, 3 lines, "Census review"`,
+        ""
+      ].join("\n")
+    )
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--json prints the meetings as one line of JSON that fits the method's schema", async () => {
+    const { home, first, second } = await coreWithMeetings()
+    const host = ownHost()
+
+    expect(await runCommand(["meetings", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["meetings.list"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      meetings: [
+        { meetingId: second, title: null, status: "interrupted", lines: 0 },
+        { meetingId: first, title: "Census review", status: "finished", lines: 3 }
+      ]
+    })
+  })
+
+  test("asks for every meeting, two hundred at a time, each page from where the one before it ended", async () => {
+    const meeting = (minute: number) => ({
+      meetingId: `meeting-${minute}`,
+      title: null,
+      startedAt: new Date(START - minute * 60_000).toISOString(),
+      endedAt: null,
+      status: "interrupted",
+      keep: true,
+      lines: 0
+    })
+    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
+    const pages = [Array.from({ length: 200 }, (_, minute) => meeting(minute)), [meeting(200)]]
+    const standIn = await standInCore((request, connection) => {
+      const result = request.method === "hello" ? greeting : { meetings: pages.shift() ?? [] }
+      connection.send(JSON.stringify(buildSuccessResponse(request.id, result)))
+    })
+    const host = ownHost()
+
+    expect(await runCommand(["meetings", ...homeFlag(path.dirname(path.dirname(standIn.socketPath)))], host)).toBe(0)
+
+    expect(standIn.requests.slice(1).map(({ method, params }) => ({ method, params }))).toEqual([
+      { method: "meetings.list", params: { limit: 200 } },
+      { method: "meetings.list", params: { limit: 200, before: meeting(199).startedAt } }
+    ])
+    expect(host.stdout().split("\n")).toHaveLength(202)
+    expect(host.stdout().split("\n").at(-2)).toBe("meeting-200: 2026-11-18 11:40, interrupted, 0 lines, no title")
+  })
+
+  test("show prints the meeting and under it its lines in the order they were spoken, each with who spoke, and an echo marked", async () => {
+    const { home, first } = await coreWithMeetings()
+    const host = ownHost()
+
+    expect(await runCommand(["meetings", "show", first, ...homeFlag(home)], host)).toBe(0)
+
+    // The line said first was stored second: it waited for the echo filter while the other side's line came in.
+    expect(host.stdout().split("\n")).toEqual([
+      `${first}: 2026-11-18 15:00, finished, 3 lines, "Census review"`,
+      `   0:01  you: ${OPENING}`,
+      `   1:05  them: ${QUESTION}`,
+      "   1:05  you (echo): who is on call for the heron census",
+      ""
+    ])
+  })
+
+  test("show --json prints the meeting and its lines as one line of JSON that fits the method's schema, in the order of their numbers", async () => {
+    const { home, first } = await coreWithMeetings()
+    const host = ownHost()
+
+    expect(await runCommand(["meetings", "show", first, "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    // The line said first has the first number, though it was stored after the other side's: it waited for the echo filter.
+    expect(METHODS["meetings.get"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      meeting: { meetingId: first, lines: 3 },
+      lines: [
+        { seq: 1, channel: "microphone", text: OPENING, echo: false },
+        { seq: 2, channel: "system", text: QUESTION, echo: false },
+        { seq: 3, channel: "microphone", echo: true }
+      ]
+    })
+  })
+
+  test("delete erases the meeting in the core that is running on the data folder, and says which one went", async () => {
+    const { home, client, first, second } = await coreWithMeetings()
+    const [deleting, listing] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["meetings", "delete", first, ...homeFlag(home)], deleting)).toBe(0)
+    expect(await runCommand(["meetings", ...homeFlag(home)], listing)).toBe(0)
+
+    expect(deleting.stdout()).toBe(`erased meeting ${first}\n`)
+    expect(deleting.stderr()).toBe("")
+    expect(listing.stdout()).toBe(`${second}: 2026-11-18 15:02, interrupted, 0 lines, no title\n`)
+    await expect(client.call("meetings.get", { meetingId: first })).rejects.toMatchObject({ code: "not_found" })
+  })
+
+  test("delete through a core of its own, which stops as soon as it has answered, leaves nothing of a long meeting to be searched or still to be done", async () => {
+    const temp = ownTempHome()
+    // A core holds a meeting of eighty sentences, which lie in eleven units, lets them all be cut into chunks, and stops.
+    const holding = await ownTestCore({ clock: new FakeClock(START) }, { ...temp, remove: () => {} })
+    const { meetingId } = await holding.client.call("session.start", { title: "Census review", source: "transcript" })
+    for (let sentence = 1; sentence <= 80; sentence++) {
+      const said = { text: `Sentence ${sentence} about the porcupine budget.`, startMs: sentence * 1_000, endMs: sentence * 1_000 + 900 }
+      await holding.client.call("session.transcriptEvent", { kind: "final", channel: "system", ...said })
+    }
+    await holding.client.call("session.finish", {})
+    for (;;) {
+      const { pending, running } = (await holding.client.call("health", {})).jobs
+      if (pending + running === 0) break
+      holding.platform.clock.advance(0)
+      await eventLoopTurn()
+    }
+    await holding.stop()
+    const db = openDatabase({ file: temp.paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() })
+    onTestFinished(() => db.close())
+    const indexed = (): unknown[] => db.all("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH 'porcupine'")
+    const before = indexed().length
+    const [deleting, searching] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["meetings", "delete", meetingId, ...homeFlag(temp.home)], deleting)).toBe(0)
+    const left = { chunks: db.all("SELECT rowid FROM chunk"), indexed: indexed(), jobs: db.all("SELECT kind FROM job") }
+    expect(await runCommand(["search", "porcupine budget", ...homeFlag(temp.home)], searching)).toBe(0)
+
+    expect(before).toBe(11)
+    expect(deleting.stdout()).toBe(`erased meeting ${meetingId}\n`)
+    expect(left).toEqual({ chunks: [], indexed: [], jobs: [] })
+    expect(searching.stdout()).toBe(`no hits\n${KEYWORD_ONLY}`)
+  })
+
+  test("show and delete print the core's refusal on one line and exit with 1 for an id no meeting has", async () => {
+    const { home } = ownTempHome()
+    const [showing, deleting] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["meetings", "show", "meeting-9", ...homeFlag(home)], showing)).toBe(1)
+    expect(await runCommand(["meetings", "delete", "meeting-9", ...homeFlag(home)], deleting)).toBe(1)
+
+    expect([showing.stderr(), deleting.stderr()]).toEqual([
+      "kuroko: RpcError: no meeting has that id\n",
+      "kuroko: RpcError: no meeting has that id\n"
+    ])
+    expect(showing.stdout() + deleting.stdout()).toBe("")
+  })
+
+  test("asks for one meeting by its id, and erases one through meetings.delete, printing what the core answers with --json", async () => {
+    const got = {
+      meeting: {
+        meetingId: "meeting-1",
+        title: null,
+        startedAt: "2026-11-18T15:00:00.000Z",
+        endedAt: null,
+        status: "live",
+        keep: false,
+        lines: 0
+      },
+      lines: []
+    }
+    const standIn = await answeringCore({ "meetings.get": got, "meetings.delete": {} })
+    const [showing, deleting] = [ownHost(), ownHost()]
+
+    await runCommand(["meetings", "show", "meeting-1", ...homeFlag(standIn.home)], showing)
+    await runCommand(["meetings", "delete", "meeting-1", "--json", ...homeFlag(standIn.home)], deleting)
+
+    expect(standIn.calls()).toEqual([
+      { method: "meetings.get", params: { meetingId: "meeting-1" } },
+      { method: "meetings.delete", params: { meetingId: "meeting-1" } }
+    ])
+    expect(showing.stdout()).toBe("meeting-1: 2026-11-18 15:00, live, 0 lines, no title\n")
+    expect(deleting.stdout()).toBe("{}\n")
+  })
+
+  test("prints nothing a meeting said, and nothing of its title, to the log of the core it asks", async () => {
+    const { home, platform, first } = await coreWithMeetings()
+
+    await runCommand(["meetings", ...homeFlag(home)], ownHost())
+    await runCommand(["meetings", "show", first, ...homeFlag(home)], ownHost())
+    await runCommand(["meetings", "delete", first, ...homeFlag(home)], ownHost())
+
+    platform.logger.assertNoContent([QUESTION, OPENING, "Census review", "heron", "okapi"])
   })
 })
 
@@ -1181,6 +1458,65 @@ describe("a command that meets a core in the middle of starting or stopping", ()
   })
 })
 
+// Only `serve` is ended by a signal as a matter of course. Any other command is, too, when the user gives up waiting for it.
+describe("a command that is told to end by a signal", () => {
+  /** A stand-in for a core that answers hello and nothing after it, as a core does that is busy with a long call. */
+  async function silentCore() {
+    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
+    const standIn = await standInCore((request, connection) => {
+      if (request.method === "hello") connection.send(JSON.stringify(buildSuccessResponse(request.id, greeting)))
+    })
+    return { ...standIn, home: path.dirname(path.dirname(standIn.socketPath)) }
+  }
+
+  test.each([
+    ["SIGINT", 130],
+    ["SIGTERM", 143]
+  ] as const)("ends on %s with %i while its call still waits, closes its connection, and asks nothing again", async (signal, exit) => {
+    const standIn = await silentCore()
+    const host = ownHost()
+
+    const ending = runCommand(["status", ...homeFlag(standIn.home)], host)
+    while (standIn.requests.length < 2) await eventLoopTurn()
+    host.signal(signal)
+
+    expect(await ending).toBe(exit)
+    await standIn.connectionClosed
+    expect(standIn.requests.map((request) => request.method)).toEqual(["hello", "health"])
+    expect(host.stdout() + host.stderr()).toBe("")
+  })
+
+  test("gives up waiting for a core that is still starting on the folder, without starting one of its own", async () => {
+    const { home, paths } = ownTempHome()
+    const clock = new FakeClock()
+    const lock = lockHome(paths)
+    onTestFinished(() => lock.release())
+    const host = ownHost()
+
+    const ending = runCommand(["status", ...homeFlag(home)], host, createTestPlatform({ clock }))
+    for (let wait = 0; wait < 3; wait++) {
+      for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
+      clock.advance(100)
+    }
+    host.signal("SIGINT")
+
+    expect(await ending).toBe(130)
+    expect(host.stdout() + host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test("that has its answer already prints it and exits with 0: the signal came too late to end anything", async () => {
+    const { home } = await ownTestCore()
+    const host = ownHost()
+
+    const status = await runCommand(["secrets", ...homeFlag(home)], host)
+    host.signal("SIGINT")
+
+    expect(status).toBe(0)
+    expect(host.stdout()).toBe(NO_KEY_SET)
+  })
+})
+
 describe("what the commands print of text that came from elsewhere", () => {
   // A terminal acts on these: an escape sequence that renames the window, a bell, a delete, a control of the upper range.
   const ESCAPE = "\u001b]0;taken over\u0007"
@@ -1250,14 +1586,43 @@ describe("what the commands print of text that came from elsewhere", () => {
   })
 
   test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {
-    const settings = { "answer.notes": `Notes ${ESCAPE} ${FORGED} ${UPPER}` }
+    const settings = { ...AS_NEW, "answer.notes": `Notes ${ESCAPE} ${FORGED} ${UPPER}` }
     const standIn = await answeringCore({ "settings.get": { settings } })
     const host = ownHost()
 
     expect(await runCommand(["settings", ...homeFlag(standIn.home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe(`answer.notes: "Notes ${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m"\n`)
-    expect(controls(host.stdout())).toEqual(["\n"])
+    expect(host.stdout().split("\n")[0]).toBe(`answer.notes: "Notes ${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m"`)
+    expect(controls(host.stdout())).toEqual(["\n", "\n", "\n"])
+  })
+
+  test("meetings prints a meeting's id, its title and what was said in it the same way", async () => {
+    const meeting = {
+      meetingId: `meeting-${ESCAPE}`,
+      title: `Review ${ESCAPE} ${FORGED}`,
+      startedAt: "2026-11-18T15:00:00.000Z",
+      endedAt: null,
+      status: "interrupted",
+      keep: true,
+      lines: 1
+    }
+    const lines = [{ seq: 1, channel: "system", startMs: 5_000, endMs: 9_000, text: `The plan ${ESCAPE} ${FORGED} ${UPPER}`, echo: false }]
+    const standIn = await answeringCore({
+      "meetings.list": { meetings: [meeting] },
+      "meetings.get": { meeting, lines },
+      "meetings.delete": {}
+    })
+    const [listing, showing, deleting] = [ownHost(), ownHost(), ownHost()]
+
+    expect(await runCommand(["meetings", ...homeFlag(standIn.home)], listing)).toBe(0)
+    expect(await runCommand(["meetings", "show", "meeting-1", ...homeFlag(standIn.home)], showing)).toBe(0)
+    expect(await runCommand(["meetings", "delete", `meeting-${ESCAPE}`, ...homeFlag(standIn.home)], deleting)).toBe(0)
+
+    const listed = `meeting-${SHOWN}: 2026-11-18 15:00, interrupted, 1 line, "Review ${SHOWN} plan\\nstatus: FAKE LINE"`
+    expect(listing.stdout()).toBe(`${listed}\n`)
+    expect(showing.stdout()).toBe(`${listed}\n   0:05  them: The plan ${SHOWN} plan\\u000astatus: FAKE LINE \\u007f\\u009b31m\n`)
+    expect(deleting.stdout()).toBe(`erased meeting meeting-${SHOWN}\n`)
+    expect(controls(listing.stdout() + showing.stdout() + deleting.stdout())).toEqual(["\n", "\n", "\n", "\n"])
   })
 
   test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {
@@ -1300,6 +1665,8 @@ describe("kuroko status on a core that holds a source", () => {
 
     expect(host.stdout().split("\n").slice(6)).toEqual([
       "background jobs: 0 waiting, 0 running, 0 failed",
+      "speech-to-text: not set up",
+      "session: idle",
       "sources:",
       ...[SMALL_ACCOUNT, ...SMALL_STREAMS].map((line) => `  ${line}`),
       ""
@@ -1353,8 +1720,14 @@ describe("a command line that is not understood", () => {
     [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["settings", "wombat-value"], "unexpected argument"],
     [["settings", "set", "answer.notes"], SET_WHAT],
-    [["settings", "set", "wombat-key", "numbat-value"], "settings set needs the key of a setting: answer.notes"],
+    [
+      ["settings", "set", "wombat-key", "numbat-value"],
+      "settings set needs the key of a setting: answer.notes, stt.provider, stt.endpoints"
+    ],
     [["secrets", "set", "openai.apiKey", "wombat-value"], "unexpected argument"],
+    [["replay"], "replay needs a file"],
+    [["meetings", "show"], "meetings show needs the id of a meeting"],
+    [["meetings", "wombat-value"], "unexpected argument"],
     [["--help"], "unknown command"]
   ])("%j prints what is wrong and the usage to stderr, and exits with 2", async (argv, reason) => {
     const host = ownHost()

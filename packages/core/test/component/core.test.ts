@@ -14,7 +14,16 @@ import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { listenUnixSocket, SocketInUseError, SocketPathTooLongError } from "../../src/platform/unixSocket"
 import { MIGRATIONS, openDatabase, readSetting, schemaVersion, writeSetting, type Db } from "../../src/store/index"
 import { createTestPlatform, FakeClock, fakeLoopDelay, type TestPlatform } from "../../src/testing/index"
-import { fileMode, leaveStaleSocket, logRecords, nextUncaughtException, ownTempHome, temporary, upgradedSocket } from "../platform/support"
+import {
+  fileMode,
+  leaveStaleSocket,
+  logRecords,
+  nextUncaughtException,
+  ownTempHome,
+  stoppedAfterTest,
+  temporary,
+  upgradedSocket
+} from "../platform/support"
 import { ownTestCore } from "../server/support"
 
 const HEALTHY = {
@@ -24,7 +33,9 @@ const HEALTHY = {
   schemaVersion: MIGRATIONS.length,
   vectorSearch: true,
   eventLoopDelayMs: { p50: 0, p99: 0 },
-  jobs: { pending: 0, running: 0, failed: 0 }
+  jobs: { pending: 0, running: 0, failed: 0 },
+  sttProvider: null,
+  session: "idle"
 }
 
 type Extras = Pick<StartCoreOptions, "vecExtensionPath" | "coreVersion">
@@ -35,10 +46,8 @@ function start(home: string, platform: TestPlatform = createTestPlatform(), extr
 }
 
 /** A core on a folder the test chose, stopped when the test finishes. */
-async function startOn(home: string, platform?: TestPlatform, extras?: Extras): Promise<Core> {
-  const core = await start(home, platform, extras)
-  onTestFinished(() => core.stop())
-  return core
+function startOn(home: string, platform?: TestPlatform, extras?: Extras): Promise<Core> {
+  return stoppedAfterTest(start(home, platform, extras))
 }
 
 /** Whether a core, or anything else, holds the lock on the data folder at this moment. */
@@ -268,10 +277,9 @@ describe("a second core on the same data folder", () => {
   test("started at the same moment as the first: exactly one of the two starts, and that one answers", async () => {
     const { home } = ownTempHome()
 
-    const attempts = await Promise.allSettled([start(home), start(home)])
+    const attempts = await Promise.allSettled([stoppedAfterTest(start(home)), stoppedAfterTest(start(home))])
 
     const started = attempts.flatMap((attempt) => (attempt.status === "fulfilled" ? [attempt.value] : []))
-    for (const core of started) onTestFinished(() => core.stop())
     const refusals = attempts.flatMap((attempt): unknown[] => (attempt.status === "rejected" ? [attempt.reason] : []))
     expect([started.length, refusals]).toEqual([1, [expect.any(HomeInUseError)]])
     const client = await connectCore({ socketPath: homePaths(home).socket, client: "zebra-client" })
@@ -530,10 +538,8 @@ describe("a key a core is handed", () => {
   const KEY = "made-up-quoll-key-0123456789"
 
   /** A core whose seams are the test's doubles except the log, which it opens in its data folder as it does outside a test. */
-  async function startWithItsOwnLog(home: string): Promise<Core> {
-    const core = await startCore({ home: temporary(home), platform: { ...createTestPlatform(), logger: undefined } })
-    onTestFinished(() => core.stop())
-    return core
+  function startWithItsOwnLog(home: string): Promise<Core> {
+    return stoppedAfterTest(startCore({ home: temporary(home), platform: { ...createTestPlatform(), logger: undefined } }))
   }
 
   /** Every file under a folder, however deep. */
@@ -576,6 +582,7 @@ describe("a key a core is handed", () => {
 
 describe("the settings a core keeps", () => {
   const NOTES = "The okapi team is mine.\nAsk me about the ledger."
+  const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
 
   test("are in its database: the core started next on the folder answers with what the last one was told", async () => {
     const { home } = ownTempHome()
@@ -591,9 +598,9 @@ describe("the settings a core keeps", () => {
     const again = await connectCore({ socketPath: second.socketPath, client: "zebra-client" })
     onTestFinished(() => again.close())
 
-    expect(asNew).toEqual({ settings: { "answer.notes": "" } })
-    expect(told).toEqual({ settings: { "answer.notes": NOTES } })
-    expect(await again.call("settings.get", {})).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(asNew).toEqual({ settings: AS_NEW })
+    expect(told).toEqual({ settings: { ...AS_NEW, "answer.notes": NOTES } })
+    expect(await again.call("settings.get", {})).toEqual({ settings: { ...AS_NEW, "answer.notes": NOTES } })
     expect(openCoreDatabase(second, secondPlatform).all("SELECT key, value_json FROM settings")).toEqual([
       { key: "answer.notes", value_json: JSON.stringify(NOTES) }
     ])

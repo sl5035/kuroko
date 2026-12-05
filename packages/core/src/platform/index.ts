@@ -46,7 +46,7 @@ export function createPlatform(options: {
     logger,
     allowList,
     http: overrides.http ?? createHttp({ allowList, clock, logger }),
-    sockets: overrides.sockets ?? createWebSockets({ allowList, logger }),
+    sockets: overrides.sockets ?? createWebSockets({ allowList, clock, logger }),
     secrets,
     loopDelay,
     files: overrides.files ?? nodeFiles,

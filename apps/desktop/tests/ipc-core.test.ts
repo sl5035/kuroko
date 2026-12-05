@@ -7,8 +7,11 @@ import {
   EVENTS,
   METHOD_NAMES,
   METHODS,
+  type MethodResult,
   RpcError,
   SECRET_NAMES,
+  SETTING_KEYS,
+  SETTINGS,
   WINDOW_EVENTS,
   WINDOW_METHODS,
   type Client
@@ -33,15 +36,20 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const HEALTH = {
+// Typed by the protocol, so that a member the health result gains is asked for here by the compiler.
+const HEALTH: MethodResult<"health"> = {
   status: "ok",
   coreVersion: "1.2.3",
   uptimeMs: 5,
   schemaVersion: 1,
   vectorSearch: true,
   eventLoopDelayMs: { p50: 1, p99: 2 },
-  jobs: { pending: 0, running: 0, failed: 0 }
+  jobs: { pending: 0, running: 0, failed: 0 },
+  sttProvider: null,
+  session: "idle"
 }
+/** Every setting as a new core has it, read from the protocol's table: the app keeps no list of the settings. */
+const SETTINGS_AS_NEW = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
 /** The methods the protocol has and keeps from windows, which is most of them. */
 const KEPT_FROM_WINDOWS = METHOD_NAMES.filter((name) => !WINDOW_METHODS.includes(name))
 const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
@@ -609,8 +617,8 @@ describe("the relay on a real connection to a core", () => {
     await relay.call("health", {})
 
     expect(anySetting).toStrictEqual({ ok: false, error: { code: "method_not_found" } })
-    expect(asNew).toStrictEqual({ ok: true, result: { settings: { "answer.notes": "" } } })
-    expect(changed).toStrictEqual({ ok: true, result: { settings: { "answer.notes": notes } } })
+    expect(asNew).toStrictEqual({ ok: true, result: { settings: SETTINGS_AS_NEW } })
+    expect(changed).toStrictEqual({ ok: true, result: { settings: { ...SETTINGS_AS_NEW, "answer.notes": notes } } })
     expect(unknown).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
     expect(broadcast.mock.calls).toEqual([["core:event", { event: "settings.changed", params: { keys: ["answer.notes"] } }]])
     expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/okapi|cheerful|mood/)

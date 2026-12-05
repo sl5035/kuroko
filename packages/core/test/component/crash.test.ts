@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import type { Client } from "@kuroko/protocol"
+import type { Client, EventParams } from "@kuroko/protocol"
 import { expect, onTestFinished, test } from "vitest"
 import { connectCore, type CoreConnection } from "../../src/client/index"
 import type { SourceEvent } from "../../src/connectors/contract"
@@ -8,8 +8,8 @@ import { errorCode } from "../../src/platform/errors"
 import type { HomePaths } from "../../src/platform/paths"
 import { openDatabase, type Db } from "../../src/store/index"
 import { MemoryLogger } from "../../src/testing/index"
-import { ownTempHome, startProcess, temporary } from "../platform/support"
-import { ownTestCore } from "../server/support"
+import { logRecords, ownTempHome, startProcess, temporary } from "../platform/support"
+import { ownTestCore, recordedSession } from "../server/support"
 
 type CoreProcess = ReturnType<typeof startProcess>
 
@@ -217,6 +217,95 @@ test(
     expect(loaded).toEqual(reference)
     expect(expected.length).toBeGreaterThan(STREAMS * 3)
     expect(chunksOf(db)).toEqual(expected)
+  }
+)
+
+/** Resolves with the lines a core has told of as stored, once there are so many of them. */
+function linesStored(client: Client, count: number): Promise<EventParams<"session.transcript">[]> {
+  return new Promise((resolve) => {
+    const stored: EventParams<"session.transcript">[] = []
+    client.on("session.transcript", (line) => {
+      if (line.final && stored.push(line) === count) resolve(stored)
+    })
+  })
+}
+
+// Starting a process twice takes seconds, and the microphone's lines are stored a second after they are heard.
+test(
+  "a core killed in the middle of a meeting holds every line it had stored, once each, and the meeting is carried on in after the next start",
+  { timeout: 120_000 },
+  async () => {
+    const recording = recordedSession().map(({ atMs: _atMs, ...event }) => event)
+    // The recording's first half ends with the echo of the other side, its second begins with the question after it.
+    const [firstHalf, secondHalf] = [recording.slice(0, 22), recording.slice(22)]
+    const finals = (events: typeof recording): string[] => events.filter((event) => event.kind === "final").map((event) => event.text)
+    const { home, paths } = ownTempHome()
+
+    const first = startCoreProcess(home)
+    const client = await connectWhenServing(paths, first)
+    await client.subscribe(["session.transcript"])
+    const told = linesStored(client, finals(firstHalf).length)
+    const { meetingId } = await client.call("session.start", { title: "Cutover check-in", source: "transcript" })
+    for (const event of firstHalf) await client.call("session.transcriptEvent", event)
+    // The core holds a line of the microphone for its echo filter before it stores it, so the test waits to be told of each.
+    const toldBeforeTheKill = await told
+    const before = await client.call("meetings.get", { meetingId })
+    first.kill("SIGKILL")
+    const firstEnding = { status: await ended(first), signal: first.signalCode }
+
+    const second = startCoreProcess(home)
+    const again = await connectWhenServing(paths, second)
+    const afterTheKill = await again.call("meetings.get", { meetingId })
+    const carriedOn = await again.call("session.start", { source: "transcript", continues: meetingId })
+    for (const event of secondHalf) await again.call("session.transcriptEvent", event)
+    const finished = await again.call("session.finish", {})
+    const whole = await again.call("meetings.get", { meetingId })
+    await again.call("shutdown", {})
+    const secondEnding = await ended(second)
+
+    expect(firstEnding).toEqual({ status: null, signal: "SIGKILL" })
+    expect(secondEnding).toBe(0)
+    // Every line the first core had told of was stored, and the core started next holds each of them once, as it was.
+    expect(before.meeting).toMatchObject({ status: "live", lines: 6 })
+    // Their numbers follow the order they were said in, though each line of the microphone was stored after the line that answered it.
+    expect(before.lines.map((line) => line.text)).toEqual(finals(firstHalf))
+    const byNumber = toldBeforeTheKill.toSorted((first, second) => (first.seq ?? 0) - (second.seq ?? 0))
+    expect(byNumber.map(({ seq, text, echo }) => ({ seq, text, echo }))).toEqual(
+      before.lines.map(({ seq, text, echo }) => ({ seq, text, echo }))
+    )
+    expect(before.lines.filter((line) => line.echo).map((line) => line.channel)).toEqual(["microphone"])
+    expect(afterTheKill).toEqual({ meeting: { ...before.meeting, status: "interrupted" }, lines: before.lines })
+
+    // The session that carries the meeting on puts its lines after the ones the meeting held, in number and in time.
+    expect(carriedOn).toEqual({ meetingId })
+    expect(finished).toEqual({ meetingId, lines: 11 })
+    expect(whole.meeting).toMatchObject({ title: "Cutover check-in", status: "finished", lines: 11 })
+    expect(whole.lines.slice(0, 6)).toEqual(before.lines)
+    expect(whole.lines.map((line) => line.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    const heldTo = Math.max(...before.lines.map((line) => line.endMs))
+    const recorded = new Map(secondHalf.map((event) => [event.text, event]))
+    expect(whole.lines.slice(6).map((line) => line.text)).toEqual(finals(secondHalf))
+    for (const line of whole.lines.slice(6)) {
+      expect([line.startMs, line.endMs]).toEqual([
+        heldTo + (recorded.get(line.text)?.startMs ?? 0),
+        heldTo + (recorded.get(line.text)?.endMs ?? 0)
+      ])
+      expect(line.startMs).toBeGreaterThan(heldTo)
+    }
+
+    // The log holds each line that is no echo once, and the core's own log none of what was said.
+    const db = ownConnection(paths.dbFile)
+    expect(db.all("SELECT object_id AS objectId FROM source_event WHERE source = 'meeting' AND op = 'upsert' ORDER BY object_id")).toEqual(
+      whole.lines
+        .filter((line) => !line.echo)
+        .map((line) => ({ objectId: `transcript_segment:${meetingId}/${line.seq}` }))
+        .sort((a, b) => (a.objectId < b.objectId ? -1 : 1))
+    )
+    expect(db.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
+    const logged = JSON.stringify(logRecords(paths.coreLog)).toLowerCase()
+    for (const words of [...finals(recording), "cutover", "dual-write", "backfill", "whitlock", "checklist"]) {
+      expect(logged).not.toContain(words.toLowerCase())
+    }
   }
 )
 

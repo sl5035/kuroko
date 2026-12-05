@@ -1,7 +1,7 @@
 import { KurokoError } from "../platform/errors"
 import { allowedHost, type AllowList } from "../platform/http"
 import type { Logger } from "../platform/logger"
-import type { ClientSocket, ConnectOptions, WebSockets } from "../platform/websockets"
+import { HandshakeRefusedError, type ClientSocket, type ConnectOptions, type WebSockets } from "../platform/websockets"
 
 type Frame = string | Uint8Array
 type SocketState = "connecting" | "open" | "closed"
@@ -10,8 +10,8 @@ const NO_STATUS = 1005
 const ABNORMAL_CLOSURE = 1006
 
 /**
- * A socket whose far end is the test: `open`, `deliver`, `peerClose` and `fail` play the peer, and `sent` is what the code sent.
- * The rest is the ClientSocket the code under test uses.
+ * A socket whose far end is the test: `open`, `refuse`, `deliver`, `peerClose` and `fail` play the peer, and `sent` is what
+ * the code sent. The rest is the ClientSocket the code under test uses.
  */
 export class ScriptedSocket implements ClientSocket {
   private current: SocketState = "connecting"
@@ -69,6 +69,12 @@ export class ScriptedSocket implements ClientSocket {
     this.expect("connecting")
     this.current = "open"
     for (const fn of this.openListeners) fn()
+  }
+
+  /** The peer answers the handshake with an HTTP status instead of accepting: the code hears that, then an abnormal close. */
+  refuse(status: number): void {
+    this.expect("connecting")
+    this.fail(new HandshakeRefusedError(status))
   }
 
   /** The peer sends a frame. */

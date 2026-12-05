@@ -1,10 +1,28 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
 import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
+import type { EventName } from "../src/events"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
-import { SETTING_KEYS, type SettingKey, SETTINGS, WINDOW_SETTING_KEYS } from "../src/settings"
+import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
+import { SETTING_KEYS, type SettingKey, SETTINGS, type Settings, WINDOW_SETTING_KEYS } from "../src/settings"
 
 const TIME = "2026-03-02T09:00:00.000Z"
 const LATER = "2026-03-09T09:00:00.000Z"
+// Every setting as a core that was told nothing has it, and as one whose user changed each of them.
+const AS_NEW: Settings = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
+const CHANGED: Settings = {
+  "answer.notes": "I lead the billing team.\nI joined in March.",
+  "stt.provider": "deepgram",
+  "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" }
+}
+const MEETING = {
+  meetingId: "made-up-meeting",
+  title: "Cutover check-in",
+  startedAt: TIME,
+  endedAt: LATER,
+  status: "finished",
+  keep: true,
+  lines: 2
+} as const
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -21,7 +39,9 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       schemaVersion: 3,
       vectorSearch: true,
       eventLoopDelayMs: { p50: 0.4, p99: 7.9 },
-      jobs: { pending: 12, running: 1, failed: 0 }
+      jobs: { pending: 12, running: 1, failed: 0 },
+      sttProvider: "assemblyai",
+      session: "live"
     }
   },
   shutdown: { params: {}, result: {} },
@@ -39,12 +59,12 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
-  "settings.get": { params: {}, result: { settings: { "answer.notes": "I lead the billing team." } } },
+  "settings.get": { params: {}, result: { settings: CHANGED } },
   "settings.update": {
-    params: { changes: { "answer.notes": "I lead the billing team.\nI joined in March." } },
-    result: { settings: { "answer.notes": "I lead the billing team.\nI joined in March." } }
+    params: { changes: { "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } },
+    result: { settings: { ...AS_NEW, "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } }
   },
-  "settings.set": { params: { changes: { "answer.notes": "" } }, result: { settings: { "answer.notes": "" } } },
+  "settings.set": { params: { changes: { "answer.notes": "", "stt.endpoints": CHANGED["stt.endpoints"] } }, result: { settings: CHANGED } },
   "search.query": {
     params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER },
     result: {
@@ -106,6 +126,36 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "session.start": {
+    params: { title: "Cutover check-in", keep: false, source: "audio", continues: "made-up-meeting" },
+    result: { meetingId: "made-up-meeting" }
+  },
+  "session.pause": { params: {}, result: {} },
+  "session.resume": { params: {}, result: {} },
+  "session.finish": { params: {}, result: { meetingId: "made-up-meeting", lines: 14 } },
+  "session.discard": { params: {}, result: {} },
+  "session.get": { params: {}, result: { state: "paused", meetingId: "made-up-meeting" } },
+  "session.transcriptEvent": {
+    params: { kind: "final", channel: "system", text: "So are we still good for the 21st?", startMs: 15_300, endMs: 18_900 },
+    result: {}
+  },
+  "meetings.list": {
+    params: { limit: 20, before: LATER },
+    result: {
+      meetings: [MEETING, { ...MEETING, meetingId: "made-up-live", title: null, endedAt: null, status: "live", keep: false, lines: 0 }]
+    }
+  },
+  "meetings.get": {
+    params: { meetingId: "made-up-meeting" },
+    result: {
+      meeting: MEETING,
+      lines: [
+        { seq: 1, channel: "system", startMs: 15_300, endMs: 18_900, text: "So are we still good for the 21st?", echo: false },
+        { seq: 2, channel: "microphone", startMs: 15_800, endMs: 19_200, text: "we still good for the 21st", echo: true }
+      ]
+    }
+  },
+  "meetings.delete": { params: { meetingId: "made-up-meeting" }, result: {} },
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
@@ -115,6 +165,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
 const HIT = SAMPLES["search.query"].result.hits[0]
 const OPENED = SAMPLES["search.open"].result
 const ACCOUNT = SAMPLES["sources.list"].result.accounts[0]
+const SAID = SAMPLES["session.transcriptEvent"].params
+const LINE = SAMPLES["meetings.get"].result.lines[0]
+const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
+const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as const
 
 const NOT_OBJECTS = [
   ["nothing", undefined],
@@ -141,15 +195,33 @@ describe("the method table", () => {
       "search.open",
       "sources.list",
       "index.rebuild",
+      ...SESSION_METHODS,
+      "session.transcriptEvent",
+      ...MEETINGS_METHODS,
       "dev.seed"
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit and list the sources", () => {
-    const forWindows = ["health", "secrets.status", "settings.get", "settings.update", "search.query", "search.open", "sources.list"]
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, run the session and keep the meetings", () => {
+    const forWindows = [
+      "health",
+      "secrets.status",
+      "settings.get",
+      "settings.update",
+      "search.query",
+      "search.open",
+      "sources.list",
+      ...SESSION_METHODS,
+      ...MEETINGS_METHODS
+    ]
 
     expect(WINDOW_METHODS).toEqual(forWindows)
     expect(METHOD_NAMES.filter((name) => METHODS[name].window)).toEqual(forWindows)
+  })
+
+  // A window captures audio and sends frames: words that claim to have been heard come from a replay or another client.
+  it("keeps the method that takes a client's own transcript from windows", () => {
+    expect(METHODS["session.transcriptEvent"].window).toBe(false)
   })
 
   // A key travels from the shell or the command line to the core: a window is only ever told whether one is set.
@@ -230,9 +302,21 @@ describe("the method table", () => {
     ["job counts without the failed ones", { ...SAMPLES.health.result, jobs: { pending: 12, running: 1 } }],
     ["an unknown key among the job counts", { ...SAMPLES.health.result, jobs: { pending: 12, running: 1, failed: 0, done: 40 } }],
     ["a negative job count", { ...SAMPLES.health.result, jobs: { pending: -1, running: 1, failed: 0 } }],
-    ["a fractional job count", { ...SAMPLES.health.result, jobs: { pending: 12, running: 0.5, failed: 0 } }]
+    ["a fractional job count", { ...SAMPLES.health.result, jobs: { pending: 12, running: 0.5, failed: 0 } }],
+    ["no word on speech-to-text, which is null when no provider is set up", { ...SAMPLES.health.result, sttProvider: undefined }],
+    ["a speech-to-text provider there is no client for", { ...SAMPLES.health.result, sttProvider: "whisper" }],
+    ["a flag in place of the provider's name", { ...SAMPLES.health.result, sttProvider: true }],
+    ["no word on the session", { ...SAMPLES.health.result, session: undefined }],
+    ["a state the session never has", { ...SAMPLES.health.result, session: "recording" }],
+    ["a flag in place of the session's state", { ...SAMPLES.health.result, session: true }]
   ])("health's result rejects %s", (_label, result) => {
     expect(METHODS.health.result.safeParse(result).success).toBe(false)
+  })
+
+  it("health's result takes a core that has no speech-to-text provider set up and runs no session", () => {
+    const quiet = { ...SAMPLES.health.result, sttProvider: null, session: "idle" }
+
+    expect(METHODS.health.result.parse(quiet)).toStrictEqual(quiet)
   })
 
   describe.each(["events.subscribe", "events.unsubscribe"] as const)("%s", (method) => {
@@ -261,7 +345,7 @@ describe("the method table", () => {
       expect(params.parse({ name: named, value: null })).toStrictEqual({ name: named, value: null })
     })
 
-    it("takes a key of 1 to 500 characters, with whatever it holds but a line break, white space among it too", () => {
+    it("takes a key of 1 to 500 characters, with whatever of it a request header carries, white space among it too", () => {
       expect(params.parse({ name, value: "k" })).toStrictEqual({ name, value: "k" })
       expect(params.parse({ name, value: "k".repeat(500) })).toStrictEqual({ name, value: "k".repeat(500) })
       expect(params.parse({ name, value: "made up\tkey: +/=._~-" })).toStrictEqual({ name, value: "made up\tkey: +/=._~-" })
@@ -285,6 +369,9 @@ describe("the method table", () => {
       ["a key with a carriage return in it", { name, value: "made-up\rkey" }],
       ["a key with a line separator in it", { name, value: `made-up${lineSeparator}key` }],
       ["a key with a paragraph separator in it", { name, value: `made-up${paragraphSeparator}key` }],
+      ["a key with an ellipsis in it, which no request header carries", { name, value: `made-up${String.fromCharCode(0x2026)}key` }],
+      ["a key that ends in a zero-width space", { name, value: `made-up-key${String.fromCharCode(0x200b)}` }],
+      ["a key with an escape character in it", { name, value: `made-up${String.fromCharCode(0x1b)}key` }],
       ["a key that is a number", { name, value: 7 }],
       ["a list of keys", { name, value: ["made-up-key"] }],
       ["a flag in place of the key", { name, value: false }]
@@ -318,8 +405,13 @@ describe("the method table", () => {
     const { result } = METHODS[method]
     const settings = SAMPLES["settings.get"].result.settings
 
+    it("answers with every setting, those of a core that was told nothing too", () => {
+      expect(result.parse({ settings: AS_NEW })).toStrictEqual({ settings: AS_NEW })
+    })
+
     it.each([
-      ["a result that leaves a setting out", { settings: {} }],
+      ["a result that leaves every setting out", { settings: {} }],
+      ["a result that leaves one setting out", { settings: { "answer.notes": "", "stt.provider": null } }],
       ["a setting no table has", { settings: { ...settings, "answer.mood": "cheerful" } }],
       ["a value that does not fit its setting", { settings: { ...settings, "answer.notes": 7 } }],
       ["the settings without the member that holds them", settings]
@@ -343,11 +435,23 @@ describe("the method table", () => {
       ["notes of 4,001 characters", { changes: { "answer.notes": "n".repeat(4_001) } }],
       ["notes that are not a string", { changes: { "answer.notes": ["made-up notes"] } }],
       ["null in place of a value", { changes: { "answer.notes": null } }],
+      ["a speech-to-text provider there is no client for", { changes: { "stt.provider": "whisper" } }],
       ["a list of changes", { changes: [{ "answer.notes": "made-up notes" }] }],
       ["the value outside the changes", { "answer.notes": "made-up notes" }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
+  })
+
+  // Where audio is sent is not a window's to decide: settings.update has no such key, and settings.set checks the address.
+  it("settings.update takes no address for speech-to-text, and settings.set only one that is encrypted or on this Mac", () => {
+    const local = { changes: { "stt.endpoints": { assemblyai: "ws://127.0.0.1:8765/v3/ws" } } }
+
+    expect(METHODS["settings.set"].params.parse(local)).toStrictEqual(local)
+    expect(METHODS["settings.update"].params.safeParse(local).success).toBe(false)
+    expect(
+      METHODS["settings.set"].params.safeParse({ changes: { "stt.endpoints": { assemblyai: "ws://stt.example.test" } } }).success
+    ).toBe(false)
   })
 
   describe("the settings each of the two changing methods takes", () => {
@@ -528,16 +632,235 @@ describe("the method table", () => {
     })
   })
 
+  describe("session.start", () => {
+    const { params, result } = METHODS["session.start"]
+
+    it("takes the source alone, and then starts a meeting of its own that is kept and has no title", () => {
+      expect(params.parse({ source: "audio" })).toStrictEqual({ source: "audio", keep: true })
+      expect(params.parse({ source: "transcript" })).toStrictEqual({ source: "transcript", keep: true })
+    })
+
+    it("takes a title of 1 to 200 characters, a meeting that is not kept, and a meeting to carry on in", () => {
+      const whole = { title: "t".repeat(200), keep: false, source: "audio", continues: "made-up-meeting" }
+
+      expect(params.parse(whole)).toStrictEqual(whole)
+      expect(params.parse({ title: "t", source: "audio" })).toStrictEqual({ title: "t", source: "audio", keep: true })
+    })
+
+    it.each([
+      ["no source", {}],
+      ["a source that is neither audio nor a transcript", { source: "video" }],
+      ["a title of 201 characters", { source: "audio", title: "t".repeat(201) }],
+      ["an empty title: a meeting with none is given none", { source: "audio", title: "" }],
+      ["a title that is not a string", { source: "audio", title: ["Cutover check-in"] }],
+      ["null in place of a title", { source: "audio", title: null }],
+      ["a word in place of the flag that says whether to keep the meeting", { source: "audio", keep: "no" }],
+      ["an empty id of the meeting to carry on in", { source: "audio", continues: "" }],
+      ["an id of 101 characters", { source: "audio", continues: "m".repeat(101) }],
+      ["a key for speech-to-text: a key is the core's to hold", { source: "audio", apiKey: "made-up-key" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a result without its meeting", {}],
+      ["a meeting that is not named by a string", { meetingId: 7 }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.finish", () => {
+    const { result } = METHODS["session.finish"]
+
+    it("answers with the meeting and how many lines it held, which is none for a meeting nobody spoke in", () => {
+      expect(result.parse({ meetingId: "made-up-meeting", lines: 0 })).toStrictEqual({ meetingId: "made-up-meeting", lines: 0 })
+    })
+
+    it.each([
+      ["a result without its meeting", { lines: 14 }],
+      ["a result that does not say how many lines there were", { meetingId: "made-up-meeting" }],
+      ["a negative number of lines", { meetingId: "made-up-meeting", lines: -1 }],
+      ["the lines themselves in place of their number", { meetingId: "made-up-meeting", lines: [LINE] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.get", () => {
+    const { result } = METHODS["session.get"]
+
+    it.each(["idle", "starting", "live", "paused", "finishing"] as const)("answers with a session that is %s", (state) => {
+      const meetingId = state === "idle" ? null : "made-up-meeting"
+
+      expect(result.parse({ state, meetingId })).toStrictEqual({ state, meetingId })
+    })
+
+    it.each([
+      ["a state the session never has", { state: "recording", meetingId: "made-up-meeting" }],
+      ["a result that does not say where the session stands", { meetingId: "made-up-meeting" }],
+      ["a result without its meeting, which is null for a session that is idle", { state: "idle" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.transcriptEvent", () => {
+    const { params } = METHODS["session.transcriptEvent"]
+
+    it("takes words in progress and a finished line, on either channel, with a text of up to 10,000 characters", () => {
+      for (const kind of ["partial", "final"] as const) {
+        for (const channel of ["microphone", "system"] as const) {
+          expect(params.parse({ ...SAID, kind, channel })).toStrictEqual({ ...SAID, kind, channel })
+        }
+      }
+      expect(params.safeParse({ ...SAID, text: "w".repeat(10_000) }).success).toBe(true)
+    })
+
+    it("takes the end of a turn, which carries no words and says when in its end time", () => {
+      const turnEnd = { kind: "turnEnd", channel: "system", text: "", startMs: 18_900, endMs: 18_900 }
+
+      expect(params.parse(turnEnd)).toStrictEqual(turnEnd)
+    })
+
+    it("takes a line that begins with the meeting, and one that ends at the moment it begins", () => {
+      expect(params.safeParse({ ...SAID, startMs: 0, endMs: 0 }).success).toBe(true)
+      expect(params.safeParse({ ...SAID, startMs: 15_300, endMs: 15_300 }).success).toBe(true)
+    })
+
+    it("takes a time up to a day into the session, which is the longest a session's own clock runs", () => {
+      expect(MAX_SESSION_MS).toBe(24 * 60 * 60 * 1000)
+      expect(params.safeParse({ ...SAID, startMs: MAX_SESSION_MS, endMs: MAX_SESSION_MS }).success).toBe(true)
+    })
+
+    it.each([
+      ["a kind of event there is none of", { ...SAID, kind: "word" }],
+      ["no kind", { ...SAID, kind: undefined }],
+      ["a channel that is neither of the two", { ...SAID, channel: "them" }],
+      ["no channel", { ...SAID, channel: undefined }],
+      ["no text", { ...SAID, text: undefined }],
+      ["a text of 10,001 characters", { ...SAID, text: "w".repeat(10_001) }],
+      ["a text that is a list of words", { ...SAID, text: ["So", "are", "we"] }],
+      ["no start time", { ...SAID, startMs: undefined }],
+      ["no end time", { ...SAID, endMs: undefined }],
+      ["a line that ends before it begins", { ...SAID, startMs: 18_900, endMs: 15_300 }],
+      ["a time before the meeting began", { ...SAID, startMs: -1 }],
+      ["a time between two milliseconds", { ...SAID, endMs: 18_900.5 }],
+      ["a time that is no number", { ...SAID, endMs: Number.NaN }],
+      ["a time without end", { ...SAID, endMs: Number.POSITIVE_INFINITY }],
+      ["a line that ends more than a day into the session", { ...SAID, endMs: MAX_SESSION_MS + 1 }],
+      ["a line that begins more than a day into the session", { ...SAID, startMs: MAX_SESSION_MS + 1, endMs: MAX_SESSION_MS + 2 }],
+      ["a time near the largest a number holds exactly", { ...SAID, endMs: Number.MAX_SAFE_INTEGER }],
+      ["a time written as a string", { ...SAID, startMs: "15300" }],
+      ["a time in seconds beside the milliseconds", { ...SAID, startSeconds: 15.3 }],
+      ["the moment it was sent at, which is a recording's to know", { ...SAID, atMs: 19_000 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("meetings.list", () => {
+    const { params, result } = METHODS["meetings.list"]
+
+    it("takes nothing at all, and then asks for the fifty newest meetings", () => {
+      expect(params.parse({})).toStrictEqual({ limit: 50 })
+    })
+
+    it("takes a limit of 1 to 200, and a time before which the meetings began", () => {
+      expect(params.parse({ limit: 1 })).toStrictEqual({ limit: 1 })
+      expect(params.parse({ limit: 200, before: TIME })).toStrictEqual({ limit: 200, before: TIME })
+    })
+
+    it.each([
+      ["a limit of 0", { limit: 0 }],
+      ["a limit of 201", { limit: 201 }],
+      ["a fractional limit", { limit: 2.5 }],
+      ["a limit written as a string", { limit: "5" }],
+      ["a time without its milliseconds", { before: "2026-03-02T09:00:00Z" }],
+      ["a date alone", { before: "2026-03-02" }],
+      ["the id of a meeting in place of the time", { before: "made-up-meeting" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("accepts a result with no meetings, and a meeting of each status", () => {
+      const meetings = (["live", "paused", "finished", "interrupted"] as const).map((status) => ({ ...MEETING, status }))
+
+      expect(result.parse({ meetings: [] })).toStrictEqual({ meetings: [] })
+      expect(result.parse({ meetings })).toStrictEqual({ meetings })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the meetings", [MEETING]],
+      ["a meeting without its id", { meetings: [{ ...MEETING, meetingId: undefined }] }],
+      ["a meeting without its title, which is null when it has none", { meetings: [{ ...MEETING, title: undefined }] }],
+      ["a meeting whose start is not a time", { meetings: [{ ...MEETING, startedAt: "this morning" }] }],
+      ["a meeting without its end, which is null while it runs", { meetings: [{ ...MEETING, endedAt: undefined }] }],
+      ["a meeting whose status is none of the four", { meetings: [{ ...MEETING, status: "recording" }] }],
+      ["a meeting that does not say whether it is kept", { meetings: [{ ...MEETING, keep: undefined }] }],
+      ["a meeting with a negative number of lines", { meetings: [{ ...MEETING, lines: -1 }] }],
+      ["a meeting with its lines in place of their number", { meetings: [{ ...MEETING, lines: [LINE] }] }],
+      ["a meeting with an unknown key", { meetings: [{ ...MEETING, calendarEventId: "made-up-event" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["meetings.get", "meetings.delete"] as const)("%s", (method) => {
+    it.each([
+      ["no meeting", {}],
+      ["an empty id", { meetingId: "" }],
+      ["an id of 101 characters", { meetingId: "m".repeat(101) }],
+      ["an id that is not a string", { meetingId: 7 }],
+      ["a list of ids", { meetingId: ["made-up-meeting"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("meetings.get", () => {
+    const { result } = METHODS["meetings.get"]
+    const GOT = SAMPLES["meetings.get"].result
+
+    it("accepts a meeting nobody spoke in", () => {
+      const silent = { meeting: { ...MEETING, lines: 0 }, lines: [] }
+
+      expect(result.parse(silent)).toStrictEqual(silent)
+    })
+
+    it.each([
+      ["the lines without their meeting", { lines: GOT.lines }],
+      ["the meeting without its lines", { meeting: MEETING }],
+      ["a line numbered 0", { ...GOT, lines: [{ ...LINE, seq: 0 }] }],
+      ["a line on a channel that is neither of the two", { ...GOT, lines: [{ ...LINE, channel: "them" }] }],
+      ["a line that begins before the meeting does", { ...GOT, lines: [{ ...LINE, startMs: -1 }] }],
+      ["a line that does not say whether it is an echo", { ...GOT, lines: [{ ...LINE, echo: undefined }] }],
+      ["a line without its text", { ...GOT, lines: [{ ...LINE, text: undefined }] }],
+      ["a line with an unknown key", { ...GOT, lines: [{ ...LINE, speaker: "Ines Calder" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   it.each(METHOD_NAMES)("isMethodName knows %s", (name) => {
     expect(isMethodName(name)).toBe(true)
   })
 
-  it.each(["", "nope", "Health", "core.status", "toString", "constructor", "__proto__", "hasOwnProperty"])(
-    "isMethodName does not know %j",
-    (name) => {
-      expect(isMethodName(name)).toBe(false)
-    }
-  )
+  it.each([
+    "",
+    "nope",
+    "Health",
+    "core.status",
+    "session",
+    "session.state",
+    "meetings",
+    "toString",
+    "constructor",
+    "__proto__",
+    "hasOwnProperty"
+  ])("isMethodName does not know %j", (name) => {
+    expect(isMethodName(name)).toBe(false)
+  })
 
   it("gives every method its own parameter and result types", () => {
     expectTypeOf<MethodName>().toEqualTypeOf<
@@ -555,6 +878,9 @@ describe("the method table", () => {
       | "search.open"
       | "sources.list"
       | "index.rebuild"
+      | (typeof SESSION_METHODS)[number]
+      | "session.transcriptEvent"
+      | (typeof MEETINGS_METHODS)[number]
       | "dev.seed"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
@@ -573,11 +899,13 @@ describe("the method table", () => {
       vectorSearch: boolean
       eventLoopDelayMs: { p50: number; p99: number }
       jobs: { pending: number; running: number; failed: number }
+      sttProvider: "assemblyai" | "deepgram" | null
+      session: SessionState
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: ("core.status" | "settings.changed")[] }>()
-    expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: ("core.status" | "settings.changed")[] }>()
+    expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
+    expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
   })
 
   it("gives the secrets methods their own parameter and result types, none of which returns a key", () => {
@@ -588,12 +916,60 @@ describe("the method table", () => {
   })
 
   it("gives the settings methods their own parameter and result types", () => {
+    type Provider = "assemblyai" | "deepgram" | null
+    type Endpoints = { assemblyai?: string | undefined; deepgram?: string | undefined }
+
     expectTypeOf<MethodParams<"settings.get">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodResult<"settings.get">>().toEqualTypeOf<{ settings: { "answer.notes": string } }>()
-    expectTypeOf<MethodParams<"settings.update">>().toEqualTypeOf<{ changes: { "answer.notes"?: string | undefined } }>()
-    expectTypeOf<MethodResult<"settings.update">>().toEqualTypeOf<{ settings: { "answer.notes": string } }>()
-    expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{ changes: { "answer.notes"?: string | undefined } }>()
-    expectTypeOf<MethodResult<"settings.set">>().toEqualTypeOf<{ settings: { "answer.notes": string } }>()
+    expectTypeOf<MethodResult<"settings.get">>().toEqualTypeOf<{ settings: Settings }>()
+    expectTypeOf<MethodParams<"settings.update">>().toEqualTypeOf<{
+      changes: { "answer.notes"?: string | undefined; "stt.provider"?: Provider | undefined }
+    }>()
+    expectTypeOf<MethodResult<"settings.update">>().toEqualTypeOf<{ settings: Settings }>()
+    expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{
+      changes: { "answer.notes"?: string | undefined; "stt.provider"?: Provider | undefined; "stt.endpoints"?: Endpoints | undefined }
+    }>()
+    expectTypeOf<MethodResult<"settings.set">>().toEqualTypeOf<{ settings: Settings }>()
+  })
+
+  it("gives the session and meetings methods their own parameter and result types", () => {
+    type Meeting = {
+      meetingId: string
+      title: string | null
+      startedAt: string
+      endedAt: string | null
+      status: "live" | "paused" | "finished" | "interrupted"
+      keep: boolean
+      lines: number
+    }
+
+    expectTypeOf<MethodParams<"session.start">>().toEqualTypeOf<{
+      source: "audio" | "transcript"
+      title?: string | undefined
+      keep?: boolean | undefined
+      continues?: string | undefined
+    }>()
+    expectTypeOf<MethodResult<"session.start">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<MethodParams<"session.pause" | "session.resume" | "session.discard">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"session.pause" | "session.resume" | "session.discard">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"session.finish">>().toEqualTypeOf<{ meetingId: string; lines: number }>()
+    expectTypeOf<MethodResult<"session.get">>().toEqualTypeOf<{ state: SessionState; meetingId: string | null }>()
+    expectTypeOf<MethodParams<"session.transcriptEvent">>().toEqualTypeOf<{
+      kind: "partial" | "final" | "turnEnd"
+      channel: MeetingChannel
+      text: string
+      startMs: number
+      endMs: number
+    }>()
+    expectTypeOf<MethodResult<"session.transcriptEvent">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"meetings.list">>().toEqualTypeOf<{ limit?: number | undefined; before?: string | undefined }>()
+    expectTypeOf<MethodResult<"meetings.list">>().toEqualTypeOf<{ meetings: Meeting[] }>()
+    expectTypeOf<MethodParams<"meetings.get">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<MethodResult<"meetings.get">>().toEqualTypeOf<{
+      meeting: Meeting
+      lines: { seq: number; channel: MeetingChannel; startMs: number; endMs: number; text: string; echo: boolean }[]
+    }>()
+    expectTypeOf<MethodParams<"meetings.delete">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<MethodResult<"meetings.delete">>().toEqualTypeOf<Record<string, never>>()
   })
 
   it("gives the search and source methods their own parameter and result types", () => {

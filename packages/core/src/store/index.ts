@@ -93,6 +93,23 @@ export {
   type Job,
   type JobStatus
 } from "./jobs"
+export {
+  appendMeetingLine,
+  deleteMeeting,
+  insertMeeting,
+  listMeetings,
+  meetingLines,
+  readMeeting,
+  setMeetingStatus,
+  unfinishedMeetings,
+  type Meeting,
+  type MeetingChannel,
+  type MeetingLine,
+  type MeetingStatus,
+  type MeetingSummary,
+  type MeetingWord,
+  type NewMeetingLine
+} from "./meetings"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"

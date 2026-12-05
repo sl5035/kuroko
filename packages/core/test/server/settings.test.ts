@@ -5,7 +5,8 @@ import { openBench, type Bench } from "../ingest/support"
 import { errorOf, greetedPeer, HEALTH, type Peer, serveRpc, successOf } from "./support"
 
 const NOTES = "The okapi team is mine.\nAsk me about the ledger."
-const AS_NEW = { "answer.notes": "" }
+const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
+const WITH_NOTES = { ...AS_NEW, "answer.notes": NOTES }
 const CHANGED = { jsonrpc: "2.0", method: "settings.changed", params: { keys: ["answer.notes"] } }
 const CHANGING_METHODS = ["settings.update", "settings.set"] as const
 
@@ -40,7 +41,7 @@ describe("settings.get", () => {
     writeSettings(bench.db, { "answer.notes": NOTES }, bench.logger)
     const { peer } = await serving(bench)
 
-    expect(await peer.request(1, "settings.get", {})).toEqual(successOf(1, { settings: { "answer.notes": NOTES } }))
+    expect(await peer.request(1, "settings.get", {})).toEqual(successOf(1, { settings: WITH_NOTES }))
   })
 
   test("answers with the default for a stored value that no longer fits its setting, and logs the setting's name alone", async () => {
@@ -59,12 +60,10 @@ describe.each(CHANGING_METHODS)("%s", (method) => {
   test("stores the change, and answers with every setting as it then stands", async () => {
     const { bench, peer, logs } = await serving()
 
-    expect(await peer.request(1, method, { changes: { "answer.notes": NOTES } })).toEqual(
-      successOf(1, { settings: { "answer.notes": NOTES } })
-    )
+    expect(await peer.request(1, method, { changes: { "answer.notes": NOTES } })).toEqual(successOf(1, { settings: WITH_NOTES }))
 
-    expect(readSettings(bench.db, bench.logger)).toEqual({ "answer.notes": NOTES })
-    expect(await peer.request(2, "settings.get", {})).toEqual(successOf(2, { settings: { "answer.notes": NOTES } }))
+    expect(readSettings(bench.db, bench.logger)).toEqual(WITH_NOTES)
+    expect(await peer.request(2, "settings.get", {})).toEqual(successOf(2, { settings: WITH_NOTES }))
     for (const log of logs) log.assertNoContent(["okapi", "ledger"])
   })
 
@@ -73,7 +72,7 @@ describe.each(CHANGING_METHODS)("%s", (method) => {
     writeSettings(bench.db, { "answer.notes": NOTES }, bench.logger)
     const { peer } = await serving(bench)
 
-    expect(await peer.request(1, method, { changes: {} })).toEqual(successOf(1, { settings: { "answer.notes": NOTES } }))
+    expect(await peer.request(1, method, { changes: {} })).toEqual(successOf(1, { settings: WITH_NOTES }))
   })
 
   test("refuses a setting the protocol does not have: it stores nothing, not even the settings sent beside it", async () => {
@@ -107,7 +106,7 @@ describe.each(CHANGING_METHODS)("%s", (method) => {
         details: { issues: [{ path: ["changes", "answer.notes"], code }] }
       })
     )
-    expect(readSettings(bench.db, bench.logger)).toEqual({ "answer.notes": "The notes I had." })
+    expect(readSettings(bench.db, bench.logger)).toEqual({ ...AS_NEW, "answer.notes": "The notes I had." })
     for (const log of logs) log.assertNoContent(["okapi"])
   })
 
@@ -119,7 +118,7 @@ describe.each(CHANGING_METHODS)("%s", (method) => {
     const answer = await peer.request(1, method, { changes: { "answer.notes": NOTES } })
 
     // The answer arrived first: what a request returns is the next message on its connection.
-    expect(answer).toEqual(successOf(1, { settings: { "answer.notes": NOTES } }))
+    expect(answer).toEqual(successOf(1, { settings: WITH_NOTES }))
     expect(await peer.nextJson()).toEqual(CHANGED)
     expect(await other.nextJson()).toEqual(CHANGED)
   })
@@ -158,6 +157,69 @@ describe.each(CHANGING_METHODS)("%s", (method) => {
     await peer.request(1, method, { changes: { "answer.notes": 7 } })
 
     expect(await other.request(2, "health", {})).toEqual(successOf(2, HEALTH))
+  })
+})
+
+describe("the speech-to-text settings", () => {
+  const LOCAL = { deepgram: "ws://localhost:8765/v1/listen" }
+
+  test("the provider is a window's to change through settings.update, and to hand back to the keys with null", async () => {
+    const { bench, socketPath, peer } = await serving()
+    const other = await listener(socketPath)
+
+    const chosen = await peer.request(1, "settings.update", { changes: { "stt.provider": "deepgram" } })
+    const left = await peer.request(2, "settings.update", { changes: { "stt.provider": null } })
+
+    expect(chosen).toEqual(successOf(1, { settings: { ...AS_NEW, "stt.provider": "deepgram" } }))
+    expect(left).toEqual(successOf(2, { settings: AS_NEW }))
+    expect(storedRows(bench)).toEqual([{ key: "stt.provider", value_json: "null" }])
+    const heard = { jsonrpc: "2.0", method: "settings.changed", params: { keys: ["stt.provider"] } }
+    expect([await other.nextJson(), await other.nextJson()]).toEqual([heard, heard])
+  })
+
+  // The addresses decide where a meeting's audio is sent.
+  test("the addresses are not a window's to change: settings.update refuses them, and stores nothing of what came with them", async () => {
+    const { bench, peer, logs } = await serving()
+
+    const refusal = await peer.request(1, "settings.update", { changes: { "stt.provider": "deepgram", "stt.endpoints": LOCAL } })
+
+    expect(refusal).toEqual(
+      errorOf(1, "invalid_params", "settings.update params are invalid: changes: unrecognized_keys", {
+        details: { issues: [{ path: ["changes"], code: "unrecognized_keys" }] }
+      })
+    )
+    expect(storedRows(bench)).toEqual([])
+    for (const log of logs) log.assertNoContent(["localhost", "8765"])
+  })
+
+  test("settings.set stores an address for a provider, and answers with it", async () => {
+    const { bench, peer, logs } = await serving()
+
+    expect(await peer.request(1, "settings.set", { changes: { "stt.endpoints": LOCAL } })).toEqual(
+      successOf(1, { settings: { ...AS_NEW, "stt.endpoints": LOCAL } })
+    )
+
+    expect(readSettings(bench.db, bench.logger)).toEqual({ ...AS_NEW, "stt.endpoints": LOCAL })
+    for (const log of logs) log.assertNoContent(["localhost", "8765", "listen"])
+  })
+
+  test.each([
+    ["that is not encrypted and leads off this Mac", "ws://wombat.example.test/v1/listen"],
+    ["with a user name and a password in it", "wss://okapi:made-up-quoll-key@wombat.example.test"],
+    ["that is no socket's", "https://wombat.example.test/v1/listen"],
+    ["with a fragment, at which no socket can be opened", "wss://wombat.example.test/v1/listen#okapi"]
+  ])("settings.set refuses an address %s, saying where it is and nothing of what it was", async (_label, address) => {
+    const { bench, peer, logs } = await serving()
+
+    const refusal = await peer.request(1, "settings.set", { changes: { "stt.endpoints": { deepgram: address } } })
+
+    expect(refusal).toEqual(
+      errorOf(1, "invalid_params", "settings.set params are invalid: changes.stt.endpoints.deepgram: custom", {
+        details: { issues: [{ path: ["changes", "stt.endpoints", "deepgram"], code: "custom" }] }
+      })
+    )
+    expect(storedRows(bench)).toEqual([])
+    for (const log of logs) log.assertNoContent(["wombat", "quoll", "okapi"])
   })
 })
 

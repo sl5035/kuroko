@@ -96,13 +96,14 @@ describe("settings", () => {
 
 describe("the product settings", () => {
   const NOTES = "I lead the wombat team.\nAsk me about the ledger."
+  const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
   const stored = (db: Db): unknown[] => db.all("SELECT key, value_json FROM settings ORDER BY key")
 
   test("are every setting at its default in a database that holds none, and reading them stores nothing", () => {
     const db = openMigrated()
     const logger = new MemoryLogger()
 
-    expect(readSettings(db, logger)).toEqual({ "answer.notes": "" })
+    expect(readSettings(db, logger)).toEqual(AS_NEW)
 
     expect(stored(db)).toEqual([])
     expect(logger.records).toEqual([])
@@ -114,9 +115,40 @@ describe("the product settings", () => {
 
     writeSettings(db, { "answer.notes": NOTES }, logger)
 
-    expect(readSettings(db, logger)).toEqual({ "answer.notes": NOTES })
+    expect(readSettings(db, logger)).toEqual({ ...AS_NEW, "answer.notes": NOTES })
     expect(stored(db)).toEqual([{ key: "answer.notes", value_json: JSON.stringify(NOTES) }])
     expect(logger.records).toEqual([])
+  })
+
+  test("take null and an object for a value as they take a text: the speech-to-text provider and the addresses for it", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+    const local = { deepgram: "ws://localhost:8765/v1/listen" }
+
+    const chosen = writeSettings(db, { "stt.provider": "deepgram", "stt.endpoints": local }, logger)
+    const read = readSettings(db, logger)
+    const same = writeSettings(db, { "stt.provider": "deepgram", "stt.endpoints": { ...local } }, logger)
+    const left = writeSettings(db, { "stt.provider": null, "stt.endpoints": {} }, logger)
+
+    expect([chosen, same, left]).toEqual([["stt.provider", "stt.endpoints"], [], ["stt.provider", "stt.endpoints"]])
+    expect(read).toEqual({ "answer.notes": "", "stt.provider": "deepgram", "stt.endpoints": local })
+    expect(readSettings(db, logger)).toEqual(AS_NEW)
+    expect(stored(db)).toEqual([
+      { key: "stt.endpoints", value_json: "{}" },
+      { key: "stt.provider", value_json: "null" }
+    ])
+    expect(logger.records).toEqual([])
+  })
+
+  test("an address for speech-to-text that no longer fits reads as none, so that audio goes nowhere the settings do not allow", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+    writeSetting(db, "stt.endpoints", { deepgram: "ws://wombat.example.test/v1/listen" })
+
+    expect(readSettings(db, logger)).toEqual(AS_NEW)
+
+    expect(logger.records).toEqual([{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "stt.endpoints" } }])
+    logger.assertNoContent(["wombat"])
   })
 
   test("leave alone whatever else the settings table holds", () => {
@@ -125,7 +157,7 @@ describe("the product settings", () => {
 
     writeSettings(db, { "answer.notes": NOTES }, new MemoryLogger())
 
-    expect(readSettings(db, new MemoryLogger())).toEqual({ "answer.notes": NOTES })
+    expect(readSettings(db, new MemoryLogger())).toEqual({ ...AS_NEW, "answer.notes": NOTES })
     expect(readSetting(db, "meeting.language", z.string())).toBe("English")
   })
 
@@ -166,7 +198,7 @@ describe("the product settings", () => {
     expect(() => writeSettings(db, { "answer.notes": NOTES }, new MemoryLogger())).toThrow("refused by the test")
 
     expect(stored(db)).toEqual([{ key: "meeting.language", value_json: '"English"' }])
-    expect(readSettings(db, new MemoryLogger())).toEqual({ "answer.notes": "" })
+    expect(readSettings(db, new MemoryLogger())).toEqual(AS_NEW)
   })
 
   test("a stored value that no longer fits its schema reads as the default, with a warning that names the setting and not the value", () => {
@@ -174,7 +206,7 @@ describe("the product settings", () => {
     const logger = new MemoryLogger()
     writeSetting(db, "answer.notes", { text: "what the wombat typed" })
 
-    expect(readSettings(db, logger)).toEqual({ "answer.notes": "" })
+    expect(readSettings(db, logger)).toEqual(AS_NEW)
 
     expect(logger.records).toEqual([{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "answer.notes" } }])
     logger.assertNoContent(["wombat"])
@@ -187,7 +219,7 @@ describe("the product settings", () => {
     const logger = new MemoryLogger()
     writeSetting(db, "answer.notes", "n".repeat(4_001))
 
-    expect(readSettings(db, logger)).toEqual({ "answer.notes": "" })
+    expect(readSettings(db, logger)).toEqual(AS_NEW)
 
     expect(logger.records.map((record) => record.event)).toEqual(["setting_invalid"])
   })
@@ -204,7 +236,7 @@ describe("the product settings", () => {
 
     expect([toDefault, toNotes]).toEqual([[], ["answer.notes"]])
     expect(warnedWhileWriting).toBe(1)
-    expect(readSettings(db, new MemoryLogger())).toEqual({ "answer.notes": NOTES })
+    expect(readSettings(db, new MemoryLogger())).toEqual({ ...AS_NEW, "answer.notes": NOTES })
   })
 
   test("a stored value that is not JSON is an error still: no change of a schema leaves one behind", () => {

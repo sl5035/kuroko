@@ -1,7 +1,8 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
 import { SECRET_NAMES, SECRET_VALUE_SCHEMA } from "./secrets"
-import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
+import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
+import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -61,6 +62,45 @@ const ACCOUNT_SCHEMA = z.strictObject({
   failures: COUNT_SCHEMA
 })
 
+const MEETING_ID_SCHEMA = z.string().min(1).max(100)
+
+const MEETING_SCHEMA = z.strictObject({
+  meetingId: z.string(),
+  title: z.string().nullable(),
+  startedAt: TIME_SCHEMA,
+  // When the meeting was finished; null while it runs, and for one that was interrupted.
+  endedAt: TIME_SCHEMA.nullable(),
+  status: z.enum(["live", "paused", "finished", "interrupted"]),
+  // False for a meeting that is used live and erased when it ends: only a running one can be listed.
+  keep: z.boolean(),
+  // How many lines the meeting holds, echoes included.
+  lines: COUNT_SCHEMA
+})
+
+const MEETING_LINE_SCHEMA = z.strictObject({
+  // The line's number in its meeting, from 1. The numbers follow the order the lines were said in, and one can stay unused.
+  seq: z.int().positive(),
+  channel: MEETING_CHANNEL_SCHEMA,
+  startMs: MEETING_MS_SCHEMA,
+  endMs: MEETING_MS_SCHEMA,
+  text: z.string(),
+  // Whether the microphone only picked up the other side's voice from the speakers; such a line is kept out of search.
+  echo: z.boolean()
+})
+
+// Words a client heard itself, each channel's in the order they were said: a line that ends no later than its channel's
+// last finished one is dropped as heard before. The end of a turn says when in `endMs`, and its text is not read.
+// The times count from the start of the session, which for a meeting that is carried on is not the start of the meeting.
+const TRANSCRIPT_EVENT_SCHEMA = z
+  .strictObject({
+    kind: z.enum(["partial", "final", "turnEnd"]),
+    channel: MEETING_CHANNEL_SCHEMA,
+    text: z.string().max(10_000),
+    startMs: SESSION_MS_SCHEMA,
+    endMs: SESSION_MS_SCHEMA
+  })
+  .refine(({ startMs, endMs }) => endMs >= startMs, { path: ["endMs"] })
+
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
   hello: {
@@ -85,7 +125,11 @@ export const METHODS = {
       vectorSearch: z.boolean(),
       eventLoopDelayMs: z.strictObject({ p50: z.number(), p99: z.number() }),
       // The background work that waits, is being done, and has failed for good.
-      jobs: z.strictObject({ pending: COUNT_SCHEMA, running: COUNT_SCHEMA, failed: COUNT_SCHEMA })
+      jobs: z.strictObject({ pending: COUNT_SCHEMA, running: COUNT_SCHEMA, failed: COUNT_SCHEMA }),
+      // The speech-to-text provider a session started now would use; null while none is set up with a key.
+      sttProvider: STT_PROVIDER_NAME_SCHEMA.nullable(),
+      // Where the meeting session stands; idle while no meeting is running.
+      session: SESSION_STATE_SCHEMA
     }),
     window: true,
     dev: false
@@ -175,6 +219,65 @@ export const METHODS = {
     window: false,
     dev: false
   },
+  // Starts the core's one meeting session, and stores its meeting before it answers. Only the connection that starts a
+  // session may feed it, and when that closes the session ends: a meeting that is kept is left interrupted, any other erased.
+  "session.start": {
+    params: z.strictObject({
+      title: z.string().min(1).max(200).optional(),
+      // False for a meeting that is used live and erased when it ends.
+      keep: z.boolean().default(true),
+      // "audio" has the core run speech-to-text on the frames it is sent; "transcript" takes the words of a client that already did.
+      source: z.enum(["audio", "transcript"]),
+      // An interrupted meeting to carry on in: it keeps its title, and its new lines follow the ones it holds.
+      continues: MEETING_ID_SCHEMA.optional()
+    }),
+    result: z.strictObject({ meetingId: z.string() }),
+    window: true,
+    dev: false
+  },
+  // Closes the speech-to-text streams, which a provider bills for while they are open, until the session is resumed.
+  "session.pause": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "session.resume": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Waits for the last words, then ends the session. A meeting that is not kept is erased, having held so many lines.
+  "session.finish": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({ meetingId: z.string(), lines: COUNT_SCHEMA }),
+    window: true,
+    dev: false
+  },
+  // Ends the session and erases its meeting, whether it was to be kept or not.
+  "session.discard": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "session.get": {
+    params: NOTHING_SCHEMA,
+    // The meeting is null while the session is idle.
+    result: z.strictObject({ state: SESSION_STATE_SCHEMA, meetingId: z.string().nullable() }),
+    window: true,
+    dev: false
+  },
+  // For a session that takes transcript events: a replay, or a client that runs speech-to-text itself. A window has
+  // only audio to send, so this is kept from windows.
+  "session.transcriptEvent": { params: TRANSCRIPT_EVENT_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  "meetings.list": {
+    params: z.strictObject({
+      limit: z.int().min(1).max(200).default(50),
+      // Only meetings that started before then: given the start of a page's last meeting, the page after it.
+      before: TIME_SCHEMA.optional()
+    }),
+    // Newest first.
+    result: z.strictObject({ meetings: z.array(MEETING_SCHEMA) }),
+    window: true,
+    dev: false
+  },
+  // Answers `not_found` for an id no meeting has.
+  "meetings.get": {
+    params: z.strictObject({ meetingId: MEETING_ID_SCHEMA }),
+    result: z.strictObject({ meeting: MEETING_SCHEMA, lines: z.array(MEETING_LINE_SCHEMA) }),
+    window: true,
+    dev: false
+  },
+  // Erases a meeting before it answers: its lines, and what the event log and the search hold of them. The meeting in
+  // session is refused with `conflict`: that one is discarded.
+  "meetings.delete": { params: z.strictObject({ meetingId: MEETING_ID_SCHEMA }), result: NOTHING_SCHEMA, window: true, dev: false },
   // Loads a folder of made-up events as an account named after the folder, and answers once all of it can be searched.
   "dev.seed": {
     params: z.strictObject({ path: z.string().startsWith("/") }),

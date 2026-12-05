@@ -1,4 +1,6 @@
 import { type RawData, WebSocket } from "ws"
+import type { Clock } from "./clock"
+import { KurokoError } from "./errors"
 import { allowedHost, type AllowList } from "./http"
 import { errorFields, type Logger } from "./logger"
 
@@ -24,6 +26,23 @@ export interface ConnectOptions {
 export interface WebSockets {
   connect(url: string, options?: ConnectOptions): ClientSocket
 }
+
+/** What `onError` hears when the server answers the handshake with an HTTP status instead of accepting it; the close follows. */
+export class HandshakeRefusedError extends KurokoError {
+  constructor(readonly status: number) {
+    super(`Unexpected server response: ${status}`)
+  }
+}
+
+/** What `onError` hears when the server has not answered the handshake in time; the close follows. */
+export class HandshakeTimeoutError extends KurokoError {
+  constructor(waitedMs: number) {
+    super(`the handshake was not answered within ${waitedMs} ms`)
+  }
+}
+
+/** How long a connection may take to open. A peer that takes it and never answers would otherwise be waited for without end. */
+export const HANDSHAKE_TIMEOUT_MS = 5_000
 
 /** Turns a frame from the ws library into what the seams hand out: text as a string, binary as bytes of its own. */
 export function decodeFrame(data: RawData, isBinary: boolean): string | Uint8Array {
@@ -58,16 +77,33 @@ export function onFrame(socket: WebSocket, fn: (data: string | Uint8Array) => vo
   })
 }
 
-/** The real WebSocket seam, under the same rules as HTTP: wss, or ws to an allowed loopback host and port. */
-export function createWebSockets(options: { allowList: AllowList; logger: Logger }): WebSockets {
-  const { allowList, logger } = options
+/**
+ * The real WebSocket seam, under the same rules as HTTP: wss, or ws to an allowed loopback host and port.
+ * A connection whose handshake is not answered within HANDSHAKE_TIMEOUT_MS fails as one that is refused does.
+ */
+export function createWebSockets(options: { allowList: AllowList; clock: Clock; logger: Logger }): WebSockets {
+  const { allowList, clock, logger } = options
   return {
     connect(url, connectOptions = {}) {
       const host = allowedHost(url, "wss", allowList, logger)
       // A redirect could lead off the allow-list, so one is never followed: the handshake fails instead.
       const socket = new WebSocket(url, connectOptions.protocols, { headers: connectOptions.headers, followRedirects: false })
+      // Why this side ended the handshake, which is what the listeners are told in place of the library's own error.
+      let ended: KurokoError | undefined
+      // The library leaves a refused handshake to whoever listens for one, so it is ended here: the error and the close follow.
+      socket.on("unexpected-response", (_request, response) => {
+        if (response.statusCode !== undefined) ended = new HandshakeRefusedError(response.statusCode)
+        socket.terminate()
+      })
+      // The library waits for an answer for as long as the peer keeps the connection. This ends the wait: the error and the close follow.
+      const cancelDeadline = clock.setTimeout(() => {
+        ended = new HandshakeTimeoutError(HANDSHAKE_TIMEOUT_MS)
+        socket.terminate()
+      }, HANDSHAKE_TIMEOUT_MS)
+      socket.once("open", cancelDeadline)
+      socket.once("close", cancelDeadline)
       // An error with no listener would be thrown and take the core down, so this one is always attached.
-      socket.on("error", (err) => logger.warn("ws", "error", { host, ...errorFields(err) }))
+      socket.on("error", (err) => logger.warn("ws", "error", { host, ...errorFields(ended ?? err) }))
       return {
         send: (data) => socket.send(data),
         close: (code, reason) => socket.close(code, reason),
@@ -81,7 +117,7 @@ export function createWebSockets(options: { allowList: AllowList; logger: Logger
           socket.on("close", (code, reason) => void contained(socket, () => fn(code, reason.toString("utf8"))))
         },
         onError(fn) {
-          socket.on("error", (err) => void contained(socket, () => fn(err)))
+          socket.on("error", (err) => void contained(socket, () => fn(ended ?? err)))
         }
       }
     }

@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
 import { SETTING_KEY_SCHEMA } from "./settings"
 
 export interface EventDefinition {
@@ -17,6 +18,45 @@ export const EVENTS = {
   "settings.changed": {
     // The settings whose value is now another than it was. A client that wants the values asks for them.
     params: z.strictObject({ keys: z.array(SETTING_KEY_SCHEMA).min(1) }),
+    window: true
+  },
+  "session.state": {
+    params: z.strictObject({
+      state: SESSION_STATE_SCHEMA,
+      // The meeting the session is in, or was in when it went idle.
+      meetingId: z.string(),
+      // What brought the change about: the call that asked for it, a core that stops, or what went wrong.
+      reason: z.enum(["start", "pause", "resume", "finish", "discard", "stop", "stt_failed", "stt_auth", "failed"])
+    }),
+    window: true
+  },
+  "session.transcript": {
+    params: z.strictObject({
+      meetingId: z.string(),
+      // The line's number in its meeting; null while its words are still in progress. The numbers follow the order the
+      // lines were said in: a microphone line, which waits for the echo filter, can be told of after a higher number.
+      seq: z.int().positive().nullable(),
+      channel: MEETING_CHANNEL_SCHEMA,
+      text: z.string(),
+      // A final line is stored before it is told of, and its text does not change again.
+      final: z.boolean(),
+      startMs: MEETING_MS_SCHEMA,
+      endMs: MEETING_MS_SCHEMA,
+      // Whether the microphone only picked up the other side's voice from the speakers.
+      echo: z.boolean()
+    }),
+    window: true
+  },
+  "session.notice": {
+    params: z.strictObject({
+      code: z.enum(["stt_reconnecting", "stt_recovered", "stt_failed", "stt_auth", "audio_gap"]),
+      channel: MEETING_CHANNEL_SCHEMA
+    }),
+    window: true
+  },
+  "meetings.changed": {
+    // The meeting that began, ended, changed its status or was erased. A client that wants to know which asks for it.
+    params: z.strictObject({ meetingId: z.string() }),
     window: true
   }
 } as const satisfies Record<string, EventDefinition>

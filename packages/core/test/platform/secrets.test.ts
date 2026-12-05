@@ -114,6 +114,9 @@ describe("secretsFromEnv", () => {
     ["a line feed inside it", "made-up\nkey"],
     ["a carriage return inside it", "made-up\rkey"],
     ["a line separator inside it", `made-up${String.fromCharCode(0x2028)}key`],
+    ["an ellipsis inside it", `made-up${String.fromCharCode(0x2026)}key`],
+    ["a zero-width space at its end", `made-up-key${String.fromCharCode(0x200b)}`],
+    ["an escape character inside it", `made-up${String.fromCharCode(0x1b)}key`],
     ["501 characters", "k".repeat(501)],
     ["614 characters", "k".repeat(614)]
   ])("takes no key from a variable with %s, which is not what a key can be", (_label, value) => {
@@ -131,7 +134,8 @@ describe("secretsFromEnv", () => {
 
   // A core must not hold from its environment what it would refuse over its socket.
   test("takes nothing that secrets.set would refuse", () => {
-    const values = ["made-up-key", "made-up-key\r", " ", "\r", "\n", "", "made-up\nkey", "k".repeat(500), "k".repeat(501), " \t "]
+    const ellipsis = String.fromCharCode(0x2026)
+    const values = ["made-up-key", "made-up-key\r", " ", "\r", "\n", "", "made-up\nkey", "k".repeat(500), "k".repeat(501), " \t ", ellipsis]
     const taken = values.flatMap((value) => Object.values(secretsFromEnv({ OPENAI_API_KEY: value })))
 
     expect(taken).toEqual(["made-up-key", "made-up-key", "k".repeat(500)])

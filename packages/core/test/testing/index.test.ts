@@ -22,4 +22,8 @@ describe("the testing entry", () => {
       ])
     )
   })
+
+  test("exports the double for a speech-to-text provider", () => {
+    expect(Object.keys(testing)).toEqual(expect.arrayContaining(["ScriptedStt", "ScriptedSttStream"]))
+  })
 })

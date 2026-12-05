@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { createAllowList, HostNotAllowedError } from "../../src/platform/http"
+import { HandshakeRefusedError } from "../../src/platform/websockets"
 import { MemoryLogger, ScriptedSocket, ScriptedSockets } from "../../src/testing/index"
 
 const URL_TEXT = "wss://stream.example.com/v1/listen?model=fast"
@@ -146,6 +147,30 @@ describe("ScriptedSocket", () => {
       ["close", 1006, ""]
     ])
     expect(whileConnecting.socket.state).toBe("closed")
+  })
+
+  test("a refused handshake reaches the code as an error that carries the HTTP status, and then an abnormal close", () => {
+    const socket = scripted().sockets.connect(URL_TEXT)
+    const errors: Error[] = []
+    const closes: number[] = []
+    socket.onError((err) => errors.push(err))
+    socket.onClose((code) => closes.push(code))
+    socket.refuse(429)
+
+    expect(errors).toEqual([expect.any(HandshakeRefusedError)])
+    expect(errors[0]).toMatchObject({ status: 429, message: "Unexpected server response: 429" })
+    expect(closes).toEqual([1006])
+    expect(socket.state).toBe("closed")
+  })
+
+  test("only a handshake can be refused: a socket that opened or closed cannot be", () => {
+    const opened = connected().socket
+    opened.open()
+    const closed = connected().socket
+    closed.peerClose()
+
+    expect(() => opened.refuse(401)).toThrow("the socket to stream.example.com is open, so the peer cannot do this")
+    expect(() => closed.refuse(401)).toThrow("the socket to stream.example.com is closed, so the peer cannot do this")
   })
 
   test("a close by the code is heard by its own listeners a moment later, never inside the call", async () => {

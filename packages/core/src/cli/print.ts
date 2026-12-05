@@ -7,6 +7,8 @@ type Seeded = MethodResult<"dev.seed">
 type Rebuilt = MethodResult<"index.rebuild">
 type Settings = MethodResult<"settings.get">["settings"]
 type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
+type Meeting = MethodResult<"meetings.list">["meetings"][number]
+type Line = Pick<MethodResult<"meetings.get">["lines"][number], "channel" | "startMs" | "text" | "echo">
 
 // What a terminal acts on instead of showing: the control characters of ASCII, line breaks among them, and those above them.
 const CONTROL_CHARACTER = /\p{Cc}/gu
@@ -31,6 +33,8 @@ export function describeStatus(health: Health, accounts: Account[]): string {
     `vector search: ${health.vectorSearch ? "available" : "unavailable"}`,
     `event-loop delay: p50 ${p50.toFixed(1)} ms, p99 ${p99.toFixed(1)} ms`,
     `background jobs: ${pending} waiting, ${running} running, ${failed} failed`,
+    `speech-to-text: ${health.sttProvider ?? "not set up"}`,
+    `session: ${health.session}`,
     ...(accounts.length === 0 ? ["sources: none"] : ["sources:", ...accounts.flatMap(accountLines).map((line) => `  ${line}`)])
   ])
 }
@@ -91,6 +95,29 @@ export function describeSecrets(secrets: SecretStatus[]): string {
   return lines(secrets.map(({ name, set }) => `${name}: ${set ? "set" : "not set"}`))
 }
 
+/** Each meeting on a line of its own, newest first: its id, when it began, how it stands, what it holds and its title. */
+export function describeMeetings(meetings: Meeting[]): string {
+  return lines(meetings.length === 0 ? ["no meetings are kept"] : meetings.map(meetingLine))
+}
+
+/** A meeting on one line, and under it its lines in the order they were spoken, which is not always the order they were stored in. */
+export function describeMeeting({ meeting, lines: stored }: MethodResult<"meetings.get">): string {
+  const spoken = stored.toSorted((first, second) => first.startMs - second.startMs || first.seq - second.seq)
+  return `${meetingLine(meeting)}\n${spoken.map(describeLine).join("")}`
+}
+
+/** A line of a meeting: when it began, who spoke and what was said. The channel is the speaker, and an echo is marked. */
+export function describeLine({ channel, startMs, text, echo }: Line): string {
+  const speaker = channel === "microphone" ? "you" : "them"
+  return `  ${elapsed(startMs).padStart(5)}  ${speaker}${echo ? " (echo)" : ""}: ${printable(text)}\n`
+}
+
+/** How a replay ended: the meeting it made and what that held, and that it is gone again unless it was to be kept. */
+export function describeReplay({ meetingId, lines: stored }: MethodResult<"session.finish">, kept: boolean): string {
+  const held = `meeting ${printable(meetingId)}: ${counted(stored, "line")}`
+  return `${held} ${kept ? "stored" : "heard, and erased with the meeting: replay with --keep to keep them"}\n`
+}
+
 /** "1 event", "2 events". */
 export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
@@ -106,6 +133,17 @@ function accountLines({ accountId, source, label, status, streams, events, chunk
       return `  ${printable(stream)}: ${read}${lastError === null ? "" : `, last run failed with ${printable(lastError)}`}`
     })
   ]
+}
+
+function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Meeting): string {
+  const began = `${startedAt.slice(0, 10)} ${startedAt.slice(11, 16)}`
+  const named = title === null ? "no title" : printable(JSON.stringify(title))
+  return `${printable(meetingId)}: ${began}, ${status}, ${counted(stored, "line")}, ${named}`
+}
+
+/** Milliseconds into a meeting as minutes and seconds, such as "12:05". */
+function elapsed(ms: number): string {
+  return `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
 }
 
 function lines(text: string[]): string {

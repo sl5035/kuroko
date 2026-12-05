@@ -101,6 +101,15 @@ describe("secrets.set", () => {
   test.each([
     ["under a name no key has", "voyage.apiKey", KEY, "name", "invalid_value"],
     ["with a line break in it", "openai.apiKey", `${KEY}\nx-injected: quoll`, "value", "invalid_format"],
+    // What an editor can make of a pasted key: no request to a provider could carry it, so no stream could be opened with it.
+    [
+      "with an ellipsis in it",
+      "deepgram.apiKey",
+      `${KEY.slice(0, 4)}${String.fromCharCode(0x2026)}${KEY.slice(-4)}`,
+      "value",
+      "invalid_format"
+    ],
+    ["that ends in a zero-width space", "assemblyai.apiKey", `${KEY}${String.fromCharCode(0x200b)}`, "value", "invalid_format"],
     ["of 501 characters", "openai.apiKey", `${KEY}${"k".repeat(501 - KEY.length)}`, "value", "too_big"],
     ["with nothing in it", "openai.apiKey", "", "value", "too_small"],
     ["that is white space alone", "openai.apiKey", "          ", "value", "invalid_format"]

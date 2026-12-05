@@ -16,11 +16,22 @@ it("gives the rule for a key as the very schema secrets.set holds its key to", (
   expect(METHODS["secrets.set"].params.shape.value.unwrap()).toBe(SECRET_VALUE_SCHEMA)
 })
 
-it("takes for a key 1 to 500 characters on one line, not all of them white space", () => {
+it("takes for a key 1 to 500 characters of those a request header carries, not all of them white space", () => {
   expect(
     ["k", "made up\tkey: +/=._~-", " made-up-key ", "k".repeat(500)].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)
   ).toEqual([true, true, true, true])
   expect([7, null, undefined].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)).toEqual([false, false, false])
+})
+
+// A key travels in a header of a request to its provider: a tab and the characters from a space to U+00FF, the one at U+007F apart.
+it("takes every character a request header carries, and stops where those stop", () => {
+  const carried = [0x09, 0x20, 0x7e, 0x80, 0xa0, 0xe9, 0xff].map((code) => `made-up${String.fromCharCode(code)}key`)
+  const notCarried = [0x00, 0x08, 0x1b, 0x1f, 0x7f, 0x100, 0x200b, 0x2022, 0x2026, 0xfeff].map(
+    (code) => `made-up${String.fromCharCode(code)}key`
+  )
+
+  expect(carried.map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)).toEqual(carried.map(() => true))
+  expect(notCarried.map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)).toEqual(notCarried.map(() => false))
 })
 
 // What is wrong with a key is said once: a later part of the rule does not find again what an earlier part has found.
@@ -31,7 +42,12 @@ it.each([
   ["a key that is a tab and a no-break space alone", `\t${String.fromCharCode(0xa0)}`, ["invalid_format"]],
   ["a key that is line ends alone", "\r\n", ["invalid_format"]],
   ["a key with a line feed in it", "made-up\nkey", ["invalid_format"]],
-  ["a key that ends in a carriage return", "made-up-key\r", ["invalid_format"]]
+  ["a key that ends in a carriage return", "made-up-key\r", ["invalid_format"]],
+  // What a paste through a text editor leaves in a key: the middle of it cut to one character, or a space nobody sees.
+  ["a key with an ellipsis in it", `made-up${String.fromCharCode(0x2026)}key`, ["invalid_format"]],
+  ["a key that ends in a zero-width space", `made-up-key${String.fromCharCode(0x200b)}`, ["invalid_format"]],
+  ["a key with an escape character in it", `made-up${String.fromCharCode(0x1b)}key`, ["invalid_format"]],
+  ["a key with a character beyond the sixteen-bit ones in it", "made-up\u{1F511}key", ["invalid_format"]]
 ])("refuses %s, for one reason", (_label, value, codes) => {
   expect(SECRET_VALUE_SCHEMA.safeParse(value).error?.issues.map((issue) => issue.code)).toEqual(codes)
 })

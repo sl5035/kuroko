@@ -10,10 +10,12 @@ import {
 import { describe, expect, test } from "vitest"
 import { clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
 
-/** What a valid call may refer to in a core that has loaded the small workspace. */
+/** What a valid call may refer to in a core that has loaded the small workspace and held a meeting. */
 interface Loaded {
   /** The id of a chunk the core holds. */
   chunkId: string
+  /** The id of a finished meeting the core keeps. */
+  meetingId: string
 }
 
 // One valid call for every method: adding a method to the protocol's table without adding it here does not compile.
@@ -37,7 +39,28 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "search.open": ({ chunkId }) => ({ chunkId }),
   "sources.list": () => ({}),
   "index.rebuild": () => ({}),
+  "session.start": () => ({ title: "The okapi-word review", keep: false, source: "transcript" }),
+  "session.pause": () => ({}),
+  "session.resume": () => ({}),
+  "session.finish": () => ({}),
+  "session.discard": () => ({}),
+  "session.get": () => ({}),
+  "session.transcriptEvent": () => ({ kind: "final", channel: "system", text: "The okapi-word count is in.", startMs: 0, endMs: 900 }),
+  "meetings.list": () => ({ limit: 5, before: "2027-01-01T00:00:00.000Z" }),
+  "meetings.get": ({ meetingId }) => ({ meetingId }),
+  "meetings.delete": ({ meetingId }) => ({ meetingId }),
   "dev.seed": () => ({ path: SMALL_WORKSPACE })
+}
+
+const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
+
+// What has to have happened on a connection before a valid call of these can be answered: a session of its own to act on.
+const FIRST: Partial<Record<MethodName, [method: MethodName, params: unknown][]>> = {
+  "session.pause": [STARTED],
+  "session.resume": [STARTED, ["session.pause", {}]],
+  "session.finish": [STARTED],
+  "session.discard": [STARTED],
+  "session.transcriptEvent": [STARTED]
 }
 
 // No method takes any of these.
@@ -57,14 +80,21 @@ async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
   return method === "hello" ? connectPeer(socketPath) : greetedPeer(socketPath)
 }
 
-/** A whole core that serves every method and has loaded the small workspace, so that each has something to answer about. */
+/**
+ * A whole core that serves every method, has loaded the small workspace and has held one meeting, so that each method
+ * has something to answer about.
+ */
 async function loadedCore() {
   const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
-  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
-  const { hits } = await testCore.client.call("search.query", { query: "webhook retries", limit: 1 })
+  const { client } = testCore
+  await client.call("dev.seed", { path: SMALL_WORKSPACE })
+  const { hits } = await client.call("search.query", { query: "webhook retries", limit: 1 })
   const [hit] = hits
   if (hit === undefined) throw new Error("the small workspace gave no hit to open")
-  return { ...testCore, loaded: { chunkId: hit.chunkId } }
+  await client.call("session.start", { source: "transcript" })
+  await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: "The heron count is in.", startMs: 0, endMs: 900 })
+  const { meetingId } = await client.call("session.finish", {})
+  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId } }
 }
 
 describe("the protocol's method table", () => {
@@ -77,6 +107,7 @@ describe.each(METHOD_NAMES)("%s, called on a core over its socket", (method) => 
   test("has a handler, whose result for a valid call fits the method's result schema", async () => {
     const { core, platform, loaded } = await loadedCore()
     const peer = await peerFor(method, core.socketPath)
+    for (const [index, [first, params]] of (FIRST[method] ?? []).entries()) await peer.request(`first-${index}`, first, params)
 
     const answer = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request("id-plugh-42", method, VALID_PARAMS[method](loaded)))
 
@@ -112,7 +143,7 @@ describe.each(DEV_METHODS)("%s, called on a core that does not serve the develop
     const peer = await greetedPeer(core.socketPath)
     const unknown = await peer.request(7, "quokka.method", { numbatKey: "wombat-value" })
 
-    expect(await peer.request(7, method, VALID_PARAMS[method]({ chunkId: "none" }))).toEqual(unknown)
+    expect(await peer.request(7, method, VALID_PARAMS[method]({ chunkId: "none", meetingId: "none" }))).toEqual(unknown)
     expect(await peer.request(7, method, { numbatKey: "wombat-value" })).toEqual(unknown)
     expect(JSON_RPC_ERROR_RESPONSE_SCHEMA.parse(unknown).error.data.code).toBe("method_not_found")
     expect(platform.logger.records.filter((record) => record.scope === "ingest")).toEqual([])

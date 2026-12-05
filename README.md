@@ -4,7 +4,7 @@ Kuroko is an open-source meeting copilot for software teams that runs on your ow
 
 No bot joins the call: Kuroko sits beside it on your screen. The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet, because it has no speech-to-text engine. The core that reads a team's sources and answers with citations is being built in this repository: so far it can load a made-up sample workspace and search it by keyword. The app starts the core and keeps it running, but does not use it for answers yet. Nothing here connects to a real workspace yet.
+**Status: early.** The desktop app answers typed questions and questions about your screen. It cannot listen to a call yet: its own session has no speech-to-text engine, and it does not send audio to the core yet. The core that reads a team's sources and answers with citations is being built in this repository. So far it can load a made-up sample workspace and search it by keyword, and it can hold a meeting: it takes the two channels of a call's audio over its socket, sends each to AssemblyAI or Deepgram on your own key, stores every finished line as it arrives, and lets a meeting you keep be searched like any other source. The two speech-to-text clients are written from the providers' documentation and have not been run against the providers yet. The app starts the core and keeps it running, but does not use it for answers or for meetings yet. Nothing here connects to a real workspace yet.
 
 ## How it works
 
@@ -18,7 +18,7 @@ No bot joins the call: Kuroko sits beside it on your screen. The name comes from
 - `packages/core`: the core, a process of its own with no window and no Electron code, and the `kuroko` command line. Everything Kuroko stores and all of its work are moving there.
 - `packages/protocol`: the contract the core and its clients speak over a private socket.
 - `packages/evals`: the evaluation code. So far it holds the generator of the sample workspace.
-- `fixtures`: made-up test data. `fixtures/workspaces/small` is one project's history at an invented company.
+- `fixtures`: made-up test data. `fixtures/workspaces/small` is one project's history at an invented company, and `fixtures/sessions` holds a recorded meeting of the same people.
 
 ## The app and its core
 
@@ -30,6 +30,20 @@ The app starts the core when it starts and stops it when it quits. The two talk 
 - **If the core stops by itself, the app starts it again:** after 1 second, then 2, then 5, then 10. If it stops five times within two minutes, the app leaves it stopped. Kuroko's menu in the menu bar then says so and offers to open the logs. Quit Kuroko and start it again to have another try.
 - **A core has 120 seconds to become ready.** That is time enough for it to copy and migrate a large database after an update. One that is still not ready by then is stopped and started again, and counts as one that stopped by itself. The time it was waited for does not count toward the two minutes, so a core that is not ready in time at five starts in a row is left stopped as well.
 - **Settings shows what the core is doing.** Open Settings from Kuroko's menu in the menu bar, or with the gear on the toolbar. Its Diagnostics section says whether the core is running, why it is being started again when it is, and what to do once it has been left stopped. While the core runs, it also shows the core's version and uptime, the version of the database's schema, whether search by meaning is available, and how late the core's event loop is running. A button there opens the log folder.
+
+## Meetings in the core
+
+The core holds one meeting session at a time. A client starts it, sends it audio or the words it heard itself, and finishes it.
+
+- **Audio has two channels, and the channel is the speaker.** The microphone is you; system audio is everyone else. Each channel goes to the speech-to-text provider as a stream of its own. Audio is sent on and dropped: none of it is stored or logged.
+- **The provider is yours to choose.** The setting `stt.provider` names `assemblyai` or `deepgram`. Left at `null`, the core uses whichever it holds a key for, AssemblyAI first. It never falls back to a provider you did not choose: with no key for the one you named, a session that takes audio is refused and the refusal names the key to set. `stt.endpoints` gives an address to use in place of a provider's own, for a proxy or a test server. It takes `wss://` addresses, and `ws://` only for this Mac, and none with a `#` in it. No window can change it, since it decides where your audio goes: the app's own process and the command line can.
+- **A transcript is kept in the core's database**, in the data folder under `db/`. Each line is stored before any client is told that it is final, so a crash loses nothing a client was shown as finished. A line of the other side is stored the moment it is final. A line of the microphone waits a second first, for the echo filter, and a crash in that second loses it: when the microphone only picked up the other side from your speakers, the line is stored marked as an echo and kept out of search. A line of one or two words is never taken for an echo, so a short answer of your own is kept. The wait is longer for a few seconds after the other side's stream had to be opened again, until that stream has caught up with what was said. Lines are numbered in the order they were said, so an answer follows its question even when it was stored first.
+- **A stream that fails loses as little as it can.** It is opened again after a short wait and sent the channel's last five seconds again. What it had said of a sentence that was still going on is stored as far as the new stream will not hear it again, and the rest too if the new stream ends before it has said that part as a finished line. A provider that takes the audio and says nothing for five seconds has failed too. A channel that fails five times in a minute pauses the session with a notice. A stream keeps the audio it is sent while its connection is made, five seconds of it at the most. When older audio had to go, the core logs how much, and tells the client of a gap on that channel unless the stream was opened in place of one that had failed, which the client was told of already.
+- **A stream is not left open for nothing, and a line is not held back.** A provider bills a stream while it is open, so pausing or finishing closes the streams. AssemblyAI would keep one that nobody ends for up to three hours: it is asked to end a stream it has been sent nothing for 30 seconds, which is what happens to the streams of a Mac that goes to sleep in a meeting. Deepgram is asked to give each line the moment it is final, so a number or a date at the end of a line can come as it was heard instead of formatted.
+- **A meeting you keep can be searched.** Its lines also go into the event log, under a source of their own named `meetings`, and are cut into chunks like any other source's text. A line the log could not take when it was stored, as on a disk that is full, is taken a minute later, and tried again until it is in.
+- **A meeting you do not keep is used live and then erased.** Started with `keep: false`, its lines are held while it runs, so that a client can read them, and they never enter the event log or the search. When the session finishes, when the client that started it goes away, when the core stops, or when it next starts after a crash, the meeting and its lines are deleted. A core that starts after an update deletes them before it copies the database for its backup, so no backup holds them.
+- **Deleting a meeting is real.** Discarding a session or deleting a meeting removes its rows and takes its lines out of the event log, the chunks and the search index before the call is answered: nothing of it is left for the background work to finish, which a core that stops would leave undone. The log keeps a row saying a line existed and nothing of what it said.
+- **A meeting that was cut off can be carried on.** If the core stops or the client goes away in the middle of a meeting you keep, the meeting is left interrupted with every line it had. The next session can continue it, and its new lines follow the old ones.
 
 ## The research question
 
@@ -52,7 +66,7 @@ pnpm check
 
 ### The command line
 
-`pnpm kuroko <command>` talks to the core that is running on a data folder, or starts one for the length of the command. `--home <dir>` names the data folder; without it the commands use a development folder, never the installed app's.
+`pnpm kuroko <command>` talks to the core that is running on a data folder, or starts one for the length of the command. `--home <dir>` names the data folder; without it the commands use a development folder, never the installed app's. Ctrl-C ends a command once the core it had started has stopped, with exit status 130, so an interrupted replay leaves no meeting behind that was not to be kept.
 
 ```bash
 pnpm kuroko seed fixtures/workspaces/small          # load the made-up sample workspace as a source
@@ -62,15 +76,23 @@ pnpm kuroko rebuild index                            # derive the search index a
 pnpm kuroko settings                                 # every setting the core keeps; --json prints them as JSON
 pnpm kuroko settings set answer.notes "I lead QA"    # change one setting; the value is JSON, or text that is not
 pnpm kuroko secrets                                  # which keys the core holds, never the keys themselves
-pnpm kuroko status                                   # the core's health, its background work and its sources
+pnpm kuroko replay fixtures/sessions/cutover-check-in.jsonl --keep  # play a recorded meeting through a session, and keep it
+pnpm kuroko meetings                                 # list the meetings the core keeps; --json prints them as JSON
+pnpm kuroko meetings show <id>                       # print a meeting's lines in the order they were spoken
+pnpm kuroko meetings delete <id>                     # erase a meeting, from the search too
+pnpm kuroko status                                   # the core's health, its background work, its session and its sources
 pnpm kuroko serve --dev                              # run the core in the foreground; --dev also serves the development methods
 ```
 
 `seed` uses a development method, which a core serves only when it was started for development: the commands' own core is, and so is `kuroko serve --dev`. It exits with 1 when the folder holds lines that are not events, and says so when it left events dated after now for a later seed.
 
-`settings` shows what the core keeps in its database, so far the background notes an answer may draw on, and `settings set` changes one. The command line has no way to type a key. Without the app, a core takes its keys from the environment of whatever starts it, a command's own core included: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`. White space around a variable's value is dropped. A variable that then holds nothing, or not what a key can be (1 to 500 characters on one line), counts as not set.
+`replay` plays a recording: a file of JSON lines, each `{ atMs, kind, channel, text, startMs, endMs }`, where `kind` is `partial`, `final` or `turnEnd`, and the times are whole milliseconds from the start of the recording, a day at the most. It needs no key, because the words are already in the file. Each event is sent when the recording says it was, so a recording of a minute takes a minute, and the command prints every line as the core stores it. With `--fast` every event is sent at once. That leaves the echo filter no time to release the microphone's lines, so they are all stored after the other side's, when the session finishes; they are numbered in the order they were spoken all the same, and `meetings show` prints them in it. Without `--keep` the meeting is erased when the replay ends. A meeting that is kept is cut into chunks in the background, so a search may take a moment to find it; `status` shows the jobs still waiting. If the core a replay plays into stops on the way, the replay stops with it: it exits with 1 and says how far it came and what became of the meeting. It is not played again in another core, since its first lines would then be stored twice.
+
+`settings` shows what the core keeps in its database: the background notes an answer may draw on, the speech-to-text provider, and the addresses to use in place of the providers' own. `settings set` changes one, and its value is JSON: `settings set stt.provider deepgram`, or `settings set stt.provider null` to leave the choice to the keys again. The command line has no way to type a key. Without the app, a core takes its keys from the environment of whatever starts it, a command's own core included: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`. White space around a variable's value is dropped. A variable that then holds nothing, or not what a key can be, counts as not set. A key is 1 to 500 characters of those a request header carries: no line break, and no character such as the `…` or the invisible space that a text editor can leave in a pasted key. The core refuses such a key from the app as well.
 
 `pnpm eval fixtures` writes the sample workspace again from its generator in `packages/evals`; with `--check` it changes nothing and fails if the files differ.
+
+[CLAUDE.md](CLAUDE.md) holds the rules the code follows, and the steps for adding a protocol method or a speech-to-text provider.
 
 ## Licence
 

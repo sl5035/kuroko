@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   type ErrorCode,
+  type EventName,
   JSON_RPC_ERROR_NUMBERS,
   JSON_RPC_VERSION,
   type JsonRpcId,
@@ -11,11 +12,28 @@ import {
 import { onTestFinished } from "vitest"
 import { z } from "zod"
 import { isoTimeSchema } from "../../src/connectors/contract"
+import { STT_PROVIDERS } from "../../src/live/stt/index"
+import type { SttProvider } from "../../src/live/stt/types"
+import { createAllowList } from "../../src/platform/http"
 import { seededRandom } from "../../src/platform/random"
+import { memorySecrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
+import { createMeetingLog } from "../../src/server/meetingLog"
+import { meetingsHandlers } from "../../src/server/meetings"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
-import { FakeClock, MemoryLogger, startTestCore, type TempHome, type TestCore, type TestCoreOptions } from "../../src/testing/index"
-import { ownTempHome } from "../platform/support"
+import { createSessionService, sessionHandlers } from "../../src/server/session"
+import { chooseStt, type SttProviderTable } from "../../src/server/stt"
+import {
+  FakeClock,
+  MemoryLogger,
+  ScriptedSockets,
+  startTestCore,
+  type TempHome,
+  type TestCore,
+  type TestCoreOptions
+} from "../../src/testing/index"
+import { openBench, type Bench } from "../ingest/support"
+import { ownTempHome, stoppedAfterTest } from "../platform/support"
 
 export type Frame = string | Uint8Array
 
@@ -42,7 +60,9 @@ export const HEALTH: MethodResult<"health"> = {
   schemaVersion: 1,
   vectorSearch: true,
   eventLoopDelayMs: { p50: 0, p99: 0 },
-  jobs: { pending: 0, running: 0, failed: 0 }
+  jobs: { pending: 0, running: 0, failed: 0 },
+  sttProvider: null,
+  session: "idle"
 }
 
 /** What the stand-in for search.open answers with, whatever chunk is asked for. */
@@ -57,7 +77,22 @@ export const OPENED: MethodResult<"search.open"> = {
 }
 
 /** What the stand-ins for the settings methods answer with, whatever they are asked: every setting as a new core has it. */
-export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = { "answer.notes": "" }
+export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = {
+  "answer.notes": "",
+  "stt.provider": null,
+  "stt.endpoints": {}
+}
+
+/** The meeting the stand-ins for the session and meetings methods answer with, whatever is asked. */
+export const MEETING: MethodResult<"meetings.get">["meeting"] = {
+  meetingId: "meeting-stand-in",
+  title: null,
+  startedAt: "2026-03-02T09:00:00.000Z",
+  endedAt: null,
+  status: "live",
+  keep: true,
+  lines: 0
+}
 
 /** What the stand-in for dev.seed answers with, whatever folder is named. */
 export const SEEDED: MethodResult<"dev.seed"> = {
@@ -83,13 +118,46 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),
   "index.rebuild": () => ({ accounts: [] }),
+  "session.start": () => ({ meetingId: MEETING.meetingId }),
+  "session.pause": () => ({}),
+  "session.resume": () => ({}),
+  "session.finish": () => ({ meetingId: MEETING.meetingId, lines: 0 }),
+  "session.discard": () => ({}),
+  "session.get": () => ({ state: "idle", meetingId: null }),
+  "session.transcriptEvent": () => ({}),
+  "meetings.list": () => ({ meetings: [] }),
+  "meetings.get": () => ({ meeting: MEETING, lines: [] }),
+  "meetings.delete": () => ({}),
   "dev.seed": () => SEEDED
 }
 
 /** The small made-up workspace kept in the repository, found from this file's own place. */
 export const SMALL_WORKSPACE = path.resolve(import.meta.dirname, "../../../../fixtures/workspaces/small")
 
+/** The made-up recorded session kept in the repository, found from this file's own place. */
+export const RECORDED_SESSION = path.resolve(import.meta.dirname, "../../../../fixtures/sessions/cutover-check-in.jsonl")
+
 const WORKSPACE_SCHEMA = z.object({ end: isoTimeSchema })
+const RECORDED_EVENT_SCHEMA = z.strictObject({
+  atMs: z.int().nonnegative(),
+  kind: z.enum(["partial", "final", "turnEnd"]),
+  channel: z.enum(["microphone", "system"]),
+  text: z.string(),
+  startMs: z.int().nonnegative(),
+  endMs: z.int().nonnegative()
+})
+
+/** What a client heard, with the moment of the session it was sent at. */
+export type RecordedEvent = z.output<typeof RECORDED_EVENT_SCHEMA>
+
+/** The events of the recorded session, in the order they were sent. */
+export function recordedSession(): RecordedEvent[] {
+  return fs
+    .readFileSync(RECORDED_SESSION, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => RECORDED_EVENT_SCHEMA.parse(JSON.parse(line)))
+}
 
 /** A clock set just after the last moment of a workspace, as its workspace.json gives it: a seed then loads all of it. */
 export function clockAfter(workspace: string): FakeClock {
@@ -124,11 +192,84 @@ export async function serveRpc(
   return { rpc, logger, socketPath: paths.socket }
 }
 
-/** A whole core on a data folder of the test's own, stopped and removed when the test finishes. */
-export async function ownTestCore(options?: TestCoreOptions, temp?: TempHome): Promise<TestCore> {
-  const testCore = await startTestCore(options, temp)
-  onTestFinished(() => testCore.stop())
-  return testCore
+/** A made-up key for each speech-to-text provider, as a core that was handed both holds them. */
+export const STT_KEYS = { "assemblyai.apiKey": "made-up-quoll-key-0123456789", "deepgram.apiKey": "made-up-numbat-key-9876543210" }
+
+export interface LiveOptions {
+  /** The store and seams to build on; a bench of the test's own when omitted. */
+  bench?: Bench
+  /** The keys the core holds; none when omitted. */
+  secrets?: Record<string, string>
+  /** A provider to hand the session whichever is configured, such as a ScriptedStt; the real ones on scripted sockets when omitted. */
+  provider?: SttProvider
+}
+
+/**
+ * What a core builds for its meeting session, on a bench: the choice of a speech-to-text provider, the meeting log and the
+ * session itself. `published` keeps what the session told, and `wakes` counts the calls to the background work.
+ */
+export function liveParts({ bench = openBench(), secrets: keys = {}, provider }: LiveOptions = {}) {
+  const secrets = memorySecrets(keys)
+  const allowList = createAllowList()
+  const sockets = new ScriptedSockets({ allowList, logger: bench.logger })
+  const providers: SttProviderTable = provider === undefined ? STT_PROVIDERS : onlyProvider(provider)
+  const stt = chooseStt({ ...bench, secrets, allowList, sockets, providers })
+  const counts = { wakes: 0 }
+  const meetingLog = createMeetingLog({ ...bench, wake: () => void (counts.wakes += 1) })
+  const published: { event: string; params: unknown }[] = []
+  const relay: { publish: RpcServer["publish"] } = { publish: () => {} }
+  const sessionService = createSessionService({
+    ...bench,
+    sttProvider: stt.provider,
+    meetingLog,
+    publish(event, params) {
+      published.push({ event, params })
+      relay.publish(event, params)
+    }
+  })
+  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay }
+}
+
+/**
+ * The session and meetings methods on a socket, over what a core builds for its session on a bench. What the session
+ * tells goes to the connections that asked to hear it, and audio frames go to the session.
+ */
+export async function serveLive(options: LiveOptions = {}) {
+  const parts = liveParts(options)
+  const { bench, meetingLog, sessionService } = parts
+  const handlers = {
+    ...sessionHandlers(sessionService),
+    ...meetingsHandlers({ db: bench.db, meetingLog, standing: sessionService.standing })
+  }
+  const { rpc, socketPath, logger } = await serveRpc(handlers, (connectionId, frame) => sessionService.session.audio(connectionId, frame))
+  parts.relay.publish = rpc.publish
+  return { ...parts, rpc, socketPath, logs: [bench.logger, logger] }
+}
+
+/** A connection that has said hello and asked to hear these events. */
+export async function listeningPeer(socketPath: string, topics: EventName[]): Promise<Peer> {
+  const peer = await greetedPeer(socketPath)
+  await peer.request("listen", "events.subscribe", { topics })
+  return peer
+}
+
+/** An event as it travels to a connection that asked to hear it. */
+export function eventOf(event: EventName, params: unknown): unknown {
+  return { jsonrpc: JSON_RPC_VERSION, method: event, params }
+}
+
+/** A table in which every provider is the test's own, which reaches no host. */
+function onlyProvider(provider: SttProvider): SttProviderTable {
+  const entry = { hosts: [], create: () => provider }
+  return { assemblyai: entry, deepgram: entry }
+}
+
+/**
+ * A whole core on a data folder of the test's own, stopped and removed when the test finishes. The folder's removal and
+ * the core's stop are both arranged before the core has started, so a test that ends during the start leaves neither.
+ */
+export function ownTestCore(options?: TestCoreOptions, temp: TempHome = ownTempHome()): Promise<TestCore> {
+  return stoppedAfterTest(startTestCore(options, temp))
 }
 
 /** Connects without saying hello; the connection is closed when the test finishes. */

@@ -1,4 +1,9 @@
-import type { CliIo } from "../../src/cli/main"
+import path from "node:path"
+import { buildSuccessResponse, type JsonRpcRequest, PROTOCOL_VERSION } from "@kuroko/protocol"
+import { type CliIo, run } from "../../src/cli/main"
+import { createTestPlatform, type TestPlatform } from "../../src/testing/index"
+import { standInCore } from "../client/support"
+import { ownTempHome, temporary } from "../platform/support"
 
 type StopSignal = "SIGINT" | "SIGTERM"
 
@@ -43,4 +48,33 @@ export function fakeProcess(options: { homedir: string; env?: Record<string, str
       listener?.()
     }
   }
+}
+
+/** A stand-in process whose user's home directory is a temporary folder, so a mistaken default cannot reach real data. */
+export function ownHost(env?: Record<string, string | undefined>): FakeProcess {
+  return fakeProcess({ homedir: ownTempHome().home, env })
+}
+
+/** `--home` and a folder for it, which must lie in the temporary directory: no command in a test may be pointed at real data. */
+export function homeFlag(folder: string): string[] {
+  return ["--home", temporary(folder)]
+}
+
+/** Runs a command so that any core it starts gets the test's doubles for seams: nothing here reads the clock or opens a real log. */
+export function runCommand(argv: string[], host: FakeProcess, platform: TestPlatform = createTestPlatform()): Promise<number> {
+  return run(argv, host.io, platform)
+}
+
+/**
+ * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method.
+ * `calls` are the calls it got besides hello, oldest first.
+ */
+export async function answeringCore(results: Record<string, unknown>) {
+  const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
+  const standIn = await standInCore((request, connection) => {
+    connection.send(JSON.stringify(buildSuccessResponse(request.id, request.method === "hello" ? greeting : results[request.method])))
+  })
+  const calls = (): Pick<JsonRpcRequest, "method" | "params">[] =>
+    standIn.requests.filter((request) => request.method !== "hello").map(({ method, params }) => ({ method, params }))
+  return { home: path.dirname(path.dirname(standIn.socketPath)), calls, connectionClosed: standIn.connectionClosed }
 }

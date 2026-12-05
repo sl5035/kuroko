@@ -1,0 +1,442 @@
+import { describe, expect, test } from "vitest"
+import { MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
+import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, MEETINGS_ACCOUNT, type MeetingLog } from "../../src/server/meetingLog"
+import {
+  appendMeetingLine,
+  insertMeeting,
+  meetingLines,
+  readAccount,
+  readHead,
+  readStream,
+  type MeetingLine,
+  type NewMeetingLine
+} from "../../src/store/index"
+import { assertIndexInStep, at, deriveQueued, openBench, search, storedChunks, storedEvents, type Bench } from "../ingest/support"
+import { thrownBy } from "../store/support"
+import { liveParts } from "./support"
+
+const QUESTION = "Who is on call for the heron census?"
+const ANSWER = "The okapi team is, until Friday."
+
+/** The meeting log of a core over a bench's store; `counts.wakes` says how often the background work was told of new work. */
+function logging() {
+  const bench = openBench()
+  const { meetingLog, counts } = liveParts({ bench })
+  return { bench, meetingLog, counts }
+}
+
+/** Stores a made-up meeting that is kept. */
+function meeting(bench: Bench, id: string, title: string | null = "Census review"): void {
+  insertMeeting(bench.db, { id, title, startedAt: at(0), keep: true })
+}
+
+/**
+ * Stores a line of a meeting as a session does, under the next number of its meeting, and returns it as it is handed on;
+ * it was stored at 09:00:10 unless told otherwise.
+ */
+function said(bench: Bench, meetingId: string, text: string, rest: Partial<NewMeetingLine> = {}): MeetingLine {
+  const line: MeetingLine = {
+    meetingId,
+    seq: meetingLines(bench.db, meetingId).length + 1,
+    channel: "system",
+    startMs: 5_000,
+    endMs: 9_400,
+    text,
+    words: null,
+    echo: false,
+    createdAt: at(0, 10),
+    ...rest
+  }
+  appendMeetingLine(bench.db, line)
+  return line
+}
+
+function objectIds(bench: Bench): string[] {
+  return storedEvents(bench.db).map((event) => `${event.op} ${event.objectId}`)
+}
+
+describe("appending a line", () => {
+  test("makes the account the user's own meetings are kept under, with its first line, and stores the line as a transcript segment", () => {
+    const { bench, meetingLog, counts } = logging()
+    meeting(bench, "meeting-1")
+    const before = readAccount(bench.db, MEETINGS_ACCOUNT)
+    bench.clock.advance(10_000)
+
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+
+    expect(before).toBeUndefined()
+    expect(readAccount(bench.db, MEETINGS_ACCOUNT)).toEqual({
+      id: "meetings",
+      source: "meeting",
+      label: "Meetings",
+      config: {},
+      status: "connected",
+      createdAt: at(0, 10)
+    })
+    expect(storedEvents(bench.db)).toEqual([
+      {
+        seq: 1,
+        objectId: "transcript_segment:meeting-1/1",
+        sourceVersion: at(0, 10),
+        op: "upsert",
+        payload: {
+          url: null,
+          createdAt: at(0, 10),
+          authorName: null,
+          meetingId: "meeting-1",
+          meetingTitle: "Census review",
+          seq: 1,
+          channel: "system",
+          startMs: 5_000,
+          endMs: 9_400,
+          text: QUESTION
+        }
+      }
+    ])
+    expect(bench.db.all("SELECT account_id, source, kind, via, visibility, actor_ref FROM source_event")).toEqual([
+      { account_id: "meetings", source: "meeting", kind: "transcript_segment", via: "push", visibility: "private", actor_ref: null }
+    ])
+    expect(counts.wakes).toBe(1)
+  })
+
+  test("keeps to the one account for every meeting, and marks its stream as read at each line", () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2")
+
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    bench.clock.advance(60_000)
+    meetingLog.append(said(bench, "meeting-2", ANSWER))
+
+    expect(bench.db.all("SELECT id FROM source_account WHERE source = 'meeting'")).toEqual([{ id: "meetings" }])
+    expect(objectIds(bench)).toEqual(["upsert transcript_segment:meeting-1/1", "upsert transcript_segment:meeting-2/1"])
+    expect(readStream(bench.db, { accountId: MEETINGS_ACCOUNT, stream: "transcript" })).toMatchObject({ lastOkAt: at(1), lastError: null })
+  })
+
+  test("leaves the line to be cut into a chunk titled after its meeting and day, which names each speaker by the channel", async () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    meetingLog.append(said(bench, "meeting-1", ANSWER, { channel: "microphone", startMs: 72_000, endMs: 75_000 }))
+
+    await deriveQueued(bench)
+
+    expect(storedChunks(bench.db)).toMatchObject([
+      {
+        unitKey: "meeting:meeting-1:0",
+        ordinal: 0,
+        title: "Census review, 2026-10-10",
+        text: `Them (0:05): ${QUESTION}\nYou (1:12): ${ANSWER}`
+      }
+    ])
+    expect(search(bench.db, "heron")).toHaveLength(1)
+  })
+
+  test("titles the chunk of a meeting that has no title of its own Meeting", async () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1", null)
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+
+    await deriveQueued(bench)
+
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Meeting, 2026-10-10"])
+  })
+
+  test("changes nothing when the log already holds the line", () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    const line = said(bench, "meeting-1", QUESTION)
+
+    meetingLog.append(line)
+    meetingLog.append(line)
+
+    expect(objectIds(bench)).toEqual(["upsert transcript_segment:meeting-1/1"])
+  })
+})
+
+describe("catching a meeting up", () => {
+  test("appends the lines the log lacks, none twice, and never a line that is an echo", () => {
+    const { bench, meetingLog, counts } = logging()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2")
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    said(bench, "meeting-1", "who is on call for the heron census", { channel: "microphone", echo: true })
+    said(bench, "meeting-1", ANSWER, { channel: "microphone" })
+    said(bench, "meeting-2", "Nobody has counted the herons.")
+
+    meetingLog.catchUp("meeting-1")
+    meetingLog.catchUp("meeting-1")
+
+    expect(objectIds(bench)).toEqual(["upsert transcript_segment:meeting-1/1", "upsert transcript_segment:meeting-1/3"])
+    expect(storedEvents(bench.db)[1]?.payload).toMatchObject({ meetingTitle: "Census review", seq: 3, channel: "microphone", text: ANSWER })
+    expect(counts.wakes).toBe(3)
+  })
+
+  test("makes no account and stores nothing for a meeting nobody spoke in, one that is not kept, or one that does not exist", () => {
+    const { bench, meetingLog, counts } = logging()
+    meeting(bench, "meeting-1")
+    insertMeeting(bench.db, { id: "meeting-2", title: "Census review", startedAt: at(0), keep: false })
+    said(bench, "meeting-2", QUESTION)
+
+    meetingLog.catchUp("meeting-1")
+    meetingLog.catchUp("meeting-2")
+    meetingLog.catchUp("meeting-9")
+
+    expect(readAccount(bench.db, MEETINGS_ACCOUNT)).toBeUndefined()
+    expect(storedEvents(bench.db)).toEqual([])
+    expect(counts.wakes).toBe(0)
+  })
+})
+
+// A line is stored in its meeting before the log is asked to take it, so the log can fail to: a full disk refuses the larger write.
+describe("a line the log could not take", () => {
+  /** Has the log refuse every event from now on, and returns what lets it take them again. */
+  function refusing(bench: Bench): () => void {
+    bench.db.exec("CREATE TRIGGER refuse_event BEFORE INSERT ON source_event BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    return () => bench.db.exec("DROP TRIGGER refuse_event")
+  }
+
+  /** The jobs that are to catch a meeting up, each as the meeting, when it may run and how often it has failed. */
+  function owed(bench: Bench): unknown[] {
+    return bench.db.all("SELECT key AS meetingId, status, run_at AS runAt, attempts FROM job WHERE kind = ?", CATCH_UP_JOB)
+  }
+
+  /** Runs the jobs of the meeting log that are due, as the background work of a core does. */
+  function runJobs(bench: Bench, meetingLog: MeetingLog) {
+    return runDue(bench, meetingLog.handlers, { limit: 10 })
+  }
+
+  test("is owed to it: the append fails, and a job that the background work is told of appends it a minute later", async () => {
+    const { bench, meetingLog, counts } = logging()
+    meeting(bench, "meeting-1")
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    const allow = refusing(bench)
+
+    const failure = thrownBy(() => meetingLog.append(said(bench, "meeting-1", ANSWER, { channel: "microphone" })))
+    const wakesAfterFailure = counts.wakes
+    allow()
+    meetingLog.append(said(bench, "meeting-1", "Nobody has counted the herons."))
+    const withoutIt = objectIds(bench)
+    const queued = owed(bench)
+    bench.clock.advance(CATCH_UP_WAIT_MS - 1)
+    const early = await runJobs(bench, meetingLog)
+    bench.clock.advance(1)
+    const ran = await runJobs(bench, meetingLog)
+
+    expect(failure).toBeInstanceOf(Error)
+    expect(wakesAfterFailure).toBe(2)
+    expect(withoutIt).toEqual(["upsert transcript_segment:meeting-1/1", "upsert transcript_segment:meeting-1/3"])
+    expect(queued).toEqual([{ meetingId: "meeting-1", status: "pending", runAt: at(1), attempts: 0 }])
+    expect([early, ran]).toEqual([
+      { done: 0, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    expect(objectIds(bench)).toEqual([...withoutIt, "upsert transcript_segment:meeting-1/2"])
+    expect(storedEvents(bench.db)[2]?.payload).toMatchObject({ seq: 2, channel: "microphone", text: ANSWER })
+    expect(owed(bench)).toEqual([])
+  })
+
+  test("is asked for once for a meeting, however many of its lines the log refused", () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2")
+    refusing(bench)
+
+    for (const text of [QUESTION, ANSWER]) thrownBy(() => meetingLog.append(said(bench, "meeting-1", text)))
+    thrownBy(() => meetingLog.append(said(bench, "meeting-2", "Nobody has counted the herons.")))
+
+    expect(owed(bench)).toMatchObject([{ meetingId: "meeting-1" }, { meetingId: "meeting-2" }])
+  })
+
+  test("stays owed for as long as the log refuses it: its job is not given up as a job that fails is, but asked for again each minute", async () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    const allow = refusing(bench)
+    thrownBy(() => meetingLog.append(said(bench, "meeting-1", QUESTION)))
+
+    for (let tries = 0; tries <= MAX_JOB_ATTEMPTS; tries++) {
+      bench.clock.advance(CATCH_UP_WAIT_MS)
+      await runJobs(bench, meetingLog)
+    }
+    const stillOwed = owed(bench)
+    const logged = [...bench.logger.records]
+    allow()
+    bench.clock.advance(CATCH_UP_WAIT_MS)
+    await runJobs(bench, meetingLog)
+
+    expect(stillOwed).toEqual([{ meetingId: "meeting-1", status: "pending", runAt: at(MAX_JOB_ATTEMPTS + 2), attempts: 0 }])
+    expect(logged).toHaveLength(MAX_JOB_ATTEMPTS + 1)
+    expect(logged[0]).toEqual({
+      level: "warn",
+      scope: "live",
+      event: "catch_up_failed",
+      fields: { meetingId: "meeting-1", error: "Error", code: "ERR_SQLITE_ERROR" }
+    })
+    expect(objectIds(bench)).toEqual(["upsert transcript_segment:meeting-1/1"])
+    expect(owed(bench)).toEqual([])
+  })
+
+  test("of a meeting that was erased meanwhile is owed no longer: its job finds nothing to append", async () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    const allow = refusing(bench)
+    thrownBy(() => meetingLog.append(said(bench, "meeting-1", QUESTION)))
+    allow()
+
+    bench.db.run("DELETE FROM meeting WHERE id = ?", "meeting-1")
+    bench.clock.advance(CATCH_UP_WAIT_MS)
+    const ran = await runJobs(bench, meetingLog)
+
+    expect(ran).toEqual({ done: 1, failed: 0 })
+    expect(storedEvents(bench.db)).toEqual([])
+    expect(owed(bench)).toEqual([])
+  })
+})
+
+describe("erasing a meeting", () => {
+  /** A log that holds two lines of one meeting and one of another, all derived into chunks. */
+  async function twoMeetings() {
+    const logged = logging()
+    const { bench, meetingLog } = logged
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2", "Budget review")
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    meetingLog.append(said(bench, "meeting-1", ANSWER, { channel: "microphone" }))
+    meetingLog.append(said(bench, "meeting-2", "The wombat budget is approved."))
+    await deriveQueued(bench)
+    return logged
+  }
+
+  test("appends a removal for each of its lines, which takes what they said out of the log at once", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    bench.clock.advance(60_000)
+
+    meetingLog.erase("meeting-1")
+
+    expect(storedEvents(bench.db)).toEqual([
+      { seq: 1, objectId: "transcript_segment:meeting-1/1", sourceVersion: at(0, 10), op: "upsert", payload: null },
+      { seq: 2, objectId: "transcript_segment:meeting-1/2", sourceVersion: at(0, 10), op: "upsert", payload: null },
+      expect.objectContaining({ seq: 3, objectId: "transcript_segment:meeting-2/1", op: "upsert", payload: expect.any(Object) }),
+      { seq: 4, objectId: "transcript_segment:meeting-1/1", sourceVersion: `${at(1)} erased`, op: "tombstone", payload: null },
+      { seq: 5, objectId: "transcript_segment:meeting-1/2", sourceVersion: `${at(1)} erased`, op: "tombstone", payload: null }
+    ])
+    expect(JSON.stringify(bench.db.all("SELECT * FROM source_event"))).not.toMatch(/heron|okapi/i)
+  })
+
+  test("takes its chunks out of the search in the same step, and leaves the background work nothing of it to do", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+
+    meetingLog.erase("meeting-1")
+
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Budget review, 2026-10-10"])
+    expect([search(bench.db, "heron"), search(bench.db, "okapi"), search(bench.db, "wombat")]).toEqual([
+      [],
+      [],
+      ["Them (0:05): The wombat budget is approved."]
+    ])
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+    assertIndexInStep(bench.db)
+  })
+
+  test("takes every chunk of a meeting of many units, and leaves the units of another meeting to their own derivation", async () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2", "Budget review")
+    // Lines 1 to 40 lie in six units of eight numbers each: the first holds seven lines and the last one.
+    for (let seq = 1; seq <= 40; seq++) meetingLog.append(said(bench, "meeting-1", `The heron count of pond ${seq} stands.`))
+    await deriveQueued(bench)
+    meetingLog.append(said(bench, "meeting-2", "The wombat budget is approved."))
+    const chunksBefore = storedChunks(bench.db).length
+
+    meetingLog.erase("meeting-1")
+
+    expect(chunksBefore).toBe(6)
+    expect(storedChunks(bench.db)).toEqual([])
+    expect(search(bench.db, "heron")).toEqual([])
+    // What another meeting's line left to derive is still queued: the erasing took only its own units from the queue.
+    expect(bench.db.all("SELECT json_extract(payload_json, '$.unitKey') AS unitKey FROM job")).toEqual([{ unitKey: "meeting:meeting-2:0" }])
+    assertIndexInStep(bench.db)
+  })
+
+  test("takes its chunks also when a derivation of one of its units was still queued, and that one goes from the queue too", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    meetingLog.append(said(bench, "meeting-1", "Nobody has counted the herons."))
+    const queuedBefore = bench.db.all("SELECT json_extract(payload_json, '$.unitKey') AS unitKey FROM job")
+
+    meetingLog.erase("meeting-1")
+
+    expect(queuedBefore).toEqual([{ unitKey: "meeting:meeting-1:0" }])
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Budget review, 2026-10-10"])
+    expect(search(bench.db, "heron")).toEqual([])
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+  })
+
+  test("does nothing for a meeting the log holds nothing of: no account is made for it, and nobody is woken", () => {
+    const { bench, meetingLog, counts } = logging()
+    meeting(bench, "meeting-1")
+    said(bench, "meeting-1", QUESTION)
+
+    meetingLog.erase("meeting-1")
+
+    expect(readAccount(bench.db, MEETINGS_ACCOUNT)).toBeUndefined()
+    expect(storedEvents(bench.db)).toEqual([])
+    expect(counts.wakes).toBe(0)
+  })
+
+  test("erases nothing twice: a meeting that was erased has no line left to remove", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+
+    meetingLog.erase("meeting-1")
+    meetingLog.erase("meeting-1")
+
+    expect(storedEvents(bench.db).filter((event) => event.op === "tombstone")).toHaveLength(2)
+  })
+
+  // A removal dated before the line it removes would leave the line standing as the newest version of itself.
+  test.each([
+    ["in the very millisecond the line was stored", at(0, 10)],
+    ["by a clock that has gone back to before the line was stored", at(30)]
+  ])("removes a line also when it is erased %s", (_label, storedAt) => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    bench.clock.advance(10_000)
+    meetingLog.append(said(bench, "meeting-1", QUESTION, { createdAt: storedAt }))
+
+    meetingLog.erase("meeting-1")
+
+    const head = readHead(bench.db, { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: "transcript_segment:meeting-1/1" })
+    expect(head).toMatchObject({ op: "tombstone", occurredAt: storedAt, sourceVersion: `${storedAt} erased` })
+    expect(storedEvents(bench.db).map((event) => event.payload)).toEqual([null, null])
+  })
+
+  test("is undone with the transaction it is called in, so a meeting is erased from the log and the search only together with its rows", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    const before = { events: storedEvents(bench.db), chunks: storedChunks(bench.db) }
+
+    expect(() =>
+      bench.db.transaction(() => {
+        meetingLog.erase("meeting-1")
+        throw new Error("the rows could not be deleted")
+      })
+    ).toThrow("the rows could not be deleted")
+
+    expect({ events: storedEvents(bench.db), chunks: storedChunks(bench.db) }).toEqual(before)
+    expect(search(bench.db, "heron")).toHaveLength(1)
+    expect(bench.db.all("SELECT id FROM job")).toEqual([])
+    assertIndexInStep(bench.db)
+  })
+})
+
+describe("the meeting log", () => {
+  test("logs nothing itself, so nothing of what was said", async () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    meetingLog.catchUp("meeting-1")
+    await deriveQueued(bench)
+    meetingLog.erase("meeting-1")
+    await deriveQueued(bench)
+
+    expect(bench.logger.records).toEqual([])
+  })
+})

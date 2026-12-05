@@ -21,7 +21,9 @@ const HEALTHY = {
   schemaVersion: MIGRATIONS.length,
   vectorSearch: true,
   eventLoopDelayMs: { p50: 0, p99: 0 },
-  jobs: { pending: 0, running: 0, failed: 0 }
+  jobs: { pending: 0, running: 0, failed: 0 },
+  sttProvider: null,
+  session: "idle"
 }
 
 function ownHost(env?: Record<string, string | undefined>) {
