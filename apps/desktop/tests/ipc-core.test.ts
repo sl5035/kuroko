@@ -5,6 +5,7 @@ import {
   EVENTS,
   METHOD_NAMES,
   METHODS,
+  type ErrorCode,
   type MethodResult,
   RpcError,
   SECRET_NAMES,
@@ -349,22 +350,121 @@ describe("a window's call that the core does not answer", () => {
       const requests = sent.map((text) => JSON.parse(text) as { id: number; method: string })
       receive(JSON.stringify({ jsonrpc: "2.0", id: requests.findLast((request) => request.method === method)?.id, result }))
     }
-    return { client, faults, answer }
+    /** Refuses the client's latest request for a method, as the core would. */
+    const refuse = (method: string, code: ErrorCode): void => {
+      const requests = sent.map((text) => JSON.parse(text) as { id: number; method: string })
+      const id = requests.findLast((request) => request.method === method)?.id
+      receive(JSON.stringify({ jsonrpc: "2.0", id, error: new RpcError(code, "the core refused the call").toObject() }))
+    }
+    /** What the client was asked to send the core for a method: the params of each request, oldest first. */
+    const asked = (method: string): unknown[] =>
+      sent
+        .map((text) => JSON.parse(text) as { method: string; params: unknown })
+        .filter((request) => request.method === method)
+        .map(({ params }) => params)
+    return { client, faults, answer, refuse, asked }
   }
 
   function relayTo(client: Client) {
     const deadlines = heldTimers()
     const logger = { warn: vi.fn(), error: vi.fn() }
+    const answers = new RunAnswers()
     const relay = relayCore({
       core: { client, onChange: () => {} },
       meeting: NO_MEETING,
-      answers: new RunAnswers(),
+      answers,
       windows: { broadcast: () => {} },
       setTimer: deadlines.setTimer,
       logger
     })
-    return { relay, logger, deadlines: deadlines.waiting }
+    return { relay, logger, answers, deadlines: deadlines.waiting }
   }
+
+  const QUESTION = { question: "Who owns the billing migration?" }
+  /** The first bytes of a JPEG, as base64: what the protocol takes as a picture of that kind. */
+  const PICTURE = { mediaType: "image/jpeg", base64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64") } as const
+  type Relay = ReturnType<typeof relayTo>["relay"]
+
+  // The asker was told that the core is not running, so nobody follows an answer the core begins once it runs on:
+  // it would be worked out, sent to a model and paid for unseen, and a picture of the screen would go with it.
+  it.each([
+    ["a window's question", (relay: Relay) => relay.call("answer.ask", QUESTION)],
+    ["the shell's own question about the screen", (relay: Relay) => relay.ask({ ...QUESTION, image: PICTURE })]
+  ])("has the core stop the answer it begins late for %s that was given up, and notes nothing of it", async (_whose, ask) => {
+    const core = silentCore()
+    const { relay, logger, answers, deadlines } = relayTo(core.client)
+    let reply: CoreCallReply | undefined
+
+    void ask(relay).then((given) => (reply = given))
+    await settle()
+    deadlines[0].fn()
+    await settle()
+    expect(reply).toStrictEqual(UNAVAILABLE)
+    expect(core.asked("answer.cancel")).toEqual([])
+
+    // The core runs on and takes the question, which was with it all along.
+    core.answer("answer.ask", { answerId: "a7" })
+    await settle()
+
+    expect(core.asked("answer.cancel")).toEqual([{ answerId: "a7" }])
+    // The cancelling has 15 seconds of its own.
+    expect(deadlines.map(({ ms }) => ms)).toEqual([15_000])
+    core.answer("answer.cancel", { cancelled: true })
+    await settle()
+    expect(deadlines).toEqual([])
+    expect(answers.ids()).toEqual([])
+    expect(logger.warn.mock.calls.slice(1)).toEqual([["bridge", "late answer stopped", { answerId: "a7", wasRunning: true }]])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(core.faults).toEqual([])
+  })
+
+  it("says in the log when the core does not stop an answer it began late: by the code, or that it answered nothing", async () => {
+    const givenUp = async () => {
+      const core = silentCore()
+      const made = relayTo(core.client)
+      void made.relay.call("answer.ask", QUESTION)
+      await settle()
+      made.deadlines[0].fn()
+      await settle()
+      core.answer("answer.ask", { answerId: "a8" })
+      await settle()
+      return { core, ...made }
+    }
+
+    const refused = await givenUp()
+    refused.core.refuse("answer.cancel", "internal")
+    await settle()
+    expect(refused.logger.warn.mock.calls.slice(1)).toEqual([["bridge", "late answer not stopped", { answerId: "a8", code: "internal" }]])
+
+    const silent = await givenUp()
+    silent.deadlines[0].fn()
+    await settle()
+    expect(silent.logger.warn.mock.calls.slice(1)).toEqual([
+      ["bridge", "call not answered", { method: "answer.cancel", waitedMs: 15_000 }],
+      ["bridge", "late answer not stopped", { answerId: "a8", code: "unavailable" }]
+    ])
+  })
+
+  it("stops nothing for a question the core refuses late, and nothing for one it took in time", async () => {
+    const core = silentCore()
+    const { relay, answers, deadlines } = relayTo(core.client)
+    void relay.call("answer.ask", QUESTION)
+    await settle()
+    deadlines[0].fn()
+    await settle()
+    core.refuse("answer.ask", "unavailable")
+    await settle()
+    expect(core.asked("answer.cancel")).toEqual([])
+
+    const taken = relay.call("answer.ask", QUESTION)
+    await settle()
+    core.answer("answer.ask", { answerId: "a9" })
+    expect(await taken).toStrictEqual({ ok: true, result: { answerId: "a9" } })
+    await settle()
+    expect(core.asked("answer.cancel")).toEqual([])
+    expect(answers.ids()).toEqual(["a9"])
+    expect(deadlines).toEqual([])
+  })
 
   it("is answered unavailable after 15 seconds and not sooner, and the answer that comes later is dropped", async () => {
     const core = silentCore()
@@ -604,7 +704,8 @@ describe("what the relay notes of the answers the app asks for", () => {
 
     expect(await asked).toStrictEqual({ ok: true, result: { answerId: "a2" } })
 
-    expect(client.call).toHaveBeenCalledExactlyOnceWith("answer.ask", { ...QUESTION, image: PICTURE }, { signal: expect.any(AbortSignal) })
+    // A question stays with the connection when it is given up, for the answer the core may begin late to be heard and stopped.
+    expect(client.call).toHaveBeenCalledExactlyOnceWith("answer.ask", { ...QUESTION, image: PICTURE }, {})
     expect(answers.asked).toHaveBeenCalledExactlyOnceWith("a2")
   })
 

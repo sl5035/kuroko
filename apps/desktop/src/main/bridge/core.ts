@@ -8,7 +8,8 @@ import {
   type ErrorCode,
   type EventName,
   type MethodName,
-  type MethodParams
+  type MethodParams,
+  type MethodResult
 } from "@kuroko/protocol"
 import type { CoreCallReply, CoreEvent, CoreFailure, WindowMethod } from "../../shared/ipc"
 import type { RunAnswers } from "../answers/runAnswers"
@@ -39,6 +40,9 @@ export interface CoreRelay {
 
 type Failed = Extract<CoreCallReply, { ok: false }>
 
+/** Hears the result of a call that was given up, on the connection it was made on, should the core come to one after all. */
+type Late<M extends WindowMethod> = (client: Client, result: MethodResult<M>) => void
+
 const SCOPE = "bridge"
 /** How long the core has to answer a window's call. A core that is suspended or stuck answers nothing, so the shell does. */
 const ANSWER_DEADLINE_MS = 15_000
@@ -57,6 +61,12 @@ function nameOf(err: unknown): string {
   return err instanceof Error ? err.name : typeof err
 }
 
+/** Rejects once the signal aborts, and never settles otherwise. */
+function aborted(signal: AbortSignal): Promise<never> {
+  const giveUp = (reject: (err: RpcError) => void): void => reject(new RpcError("cancelled", "the wait for an answer was given up"))
+  return new Promise((_, reject) => signal.addEventListener("abort", () => giveUp(reject), { once: true }))
+}
+
 /**
  * Stands between the windows and the core. A window's call goes to the core only for a method the protocol marks
  * for windows, and the core's events and its state go to every window, the events only if marked likewise.
@@ -68,20 +78,41 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     return { ok: false, error: { code } }
   }
 
-  async function forward<M extends WindowMethod>(method: M, params: unknown): Promise<CoreCallReply<M>> {
+  async function forward<M extends WindowMethod>(method: M, params: unknown, late?: Late<M>): Promise<CoreCallReply<M>> {
     const parsed = METHODS[method].params.safeParse(params)
     if (!parsed.success) return refuse("invalid_params", method)
     const client = core.client
     if (client === null) return { ok: false, error: { code: "unavailable" } }
-    // Giving the call up is what ends it here: the window gets its answer, and the connection stops waiting for one.
+    // What a schema returns is what it takes: the client and the core each parse it again.
+    return callOn(client, method, parsed.data as MethodParams<M>, late)
+  }
+
+  /**
+   * Calls the core and answers with its result or with the code of what went wrong, after 15 seconds at the most. A
+   * call that is given up stays with the core, which may serve it yet: `late` hears the result it then comes to.
+   */
+  async function callOn<M extends WindowMethod>(
+    client: Client,
+    method: M,
+    params: MethodParams<M>,
+    late?: Late<M>
+  ): Promise<CoreCallReply<M>> {
+    // Giving the call up is what ends it here. The connection stops waiting for an answer too, unless one is still to be heard.
     const overdue = new AbortController()
     const cancelDeadline = setTimer(() => overdue.abort(), ANSWER_DEADLINE_MS)
+    const answer = client.call(method, params, late === undefined ? { signal: overdue.signal } : {})
     try {
-      // What a schema returns is what it takes: the client and the core each parse it again.
-      return { ok: true, result: await client.call(method, parsed.data as MethodParams<M>, { signal: overdue.signal }) }
+      return { ok: true, result: await Promise.race([answer, aborted(overdue.signal)]) }
     } catch (err) {
       if (overdue.signal.aborted) {
         logger.warn(SCOPE, "call not answered", { method, waitedMs: ANSWER_DEADLINE_MS })
+        // Only a result is of interest late: a refusal began nothing in the core, and neither does a connection that closes.
+        if (late !== undefined) {
+          void answer.then(
+            (result) => late(client, result),
+            () => {}
+          )
+        }
         return { ok: false, error: { code: "unavailable" } }
       }
       if (err instanceof RpcError) return { ok: false, error: failure(err) }
@@ -92,9 +123,19 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     }
   }
 
+  /**
+   * Stops an answer the core began for a question that was given up here. The asker was told that the core is not
+   * running, so nobody follows that answer: left alone it is worked out, sent to a model and paid for unseen.
+   */
+  async function stopLate(client: Client, answerId: string): Promise<void> {
+    const stopped = await callOn(client, "answer.cancel", { answerId })
+    if (stopped.ok) logger.warn(SCOPE, "late answer stopped", { answerId, wasRunning: stopped.result.cancelled })
+    else logger.warn(SCOPE, "late answer not stopped", { answerId, code: stopped.error.code })
+  }
+
   /** Asks a question. Every answer the app asks for is noted, a window's and the shell's own, by the id the core gives it. */
   async function ask(params: unknown): Promise<CoreCallReply<"answer.ask">> {
-    const reply = await forward("answer.ask", params)
+    const reply = await forward("answer.ask", params, (client, { answerId }) => void stopLate(client, answerId))
     if (reply.ok) answers.asked(reply.result.answerId)
     return reply
   }
