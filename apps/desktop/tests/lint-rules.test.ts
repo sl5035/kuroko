@@ -1,11 +1,13 @@
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ESLint } from "eslint"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 /** The workspace's own lint, with the configuration `pnpm lint` uses. */
 const eslint = new ESLint({ cwd: REPO_ROOT })
+// The lint reads the project's types before its first answer, which on a busy machine outlasts a test's usual time.
+vi.setConfig({ testTimeout: 30_000 })
 const BOUNDARY_RULES = ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/ban-ts-comment"]
 
 /** The lines the lint refuses, by one of the rules above, when `lines` is the content of a file of the app. */
