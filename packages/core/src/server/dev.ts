@@ -11,7 +11,7 @@ import type { Clock } from "../platform/clock"
 import { canonicalPath, type Files } from "../platform/files"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
-import { countAccountRows, insertAccount, readAccount, readStream, type SourceAccount } from "../store/accounts"
+import { countAccountRows, insertAccount, listStreams, readAccount, readStream, saveCursor, type SourceAccount } from "../store/accounts"
 import type { Db } from "../store/database"
 import type { ServiceHandlers } from "./rpc"
 
@@ -49,6 +49,7 @@ export function devHandlers({ db, clock, random, logger, files, wake }: DevDepen
       }
       const { events, chunks } = countAccountRows(db, account.id)
       const { rejected, heldBack } = await settleLeftOut(seams, connector, account.id, streams)
+      await forgetGoneStreams(seams, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
     }
   }
@@ -100,6 +101,19 @@ async function settleLeftOut(
     }
   }
   return left
+}
+
+/**
+ * Forgets what was recorded against the streams whose files are gone from the folder: nothing reads them any more, so nothing
+ * else would end their failures. Their cursors go back to the start, so that a file that comes back is read afresh.
+ */
+async function forgetGoneStreams({ db, clock }: { db: Db; clock: Clock }, accountId: string, streams: string[]): Promise<void> {
+  for (const { stream, cursor, windowEnd } of listStreams(db, accountId)) {
+    if (streams.includes(stream)) continue
+    // The cursor first: cut short after it, the next load still finds the failures to forget.
+    if (cursor !== null && windowEnd !== null) saveCursor(db, { accountId, stream }, { cursor: null, windowEnd, at: isoTime(clock.now()) })
+    await forgetOtherFailures({ db, clock }, { accountId, stream }, new Set())
+  }
 }
 
 /** Batches that are read to be counted and not stored: the event loop gets its turn after each all the same, as in a load. */

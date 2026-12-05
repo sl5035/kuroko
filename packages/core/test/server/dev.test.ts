@@ -307,6 +307,29 @@ describe("dev.seed", () => {
     ])
   })
 
+  test("forgets the failures of a stream whose file is gone from the folder, keeps its events, and reads the file afresh if it comes back", async () => {
+    const folder = workspace("demo", { chat: [KICKOFF] })
+    const notes = path.join(folder, "notes.jsonl")
+    const spoilt = `${lines([ASIDE])}not an event\n${JSON.stringify({ ...REPLY, reactions: 3 })}\n`
+    fs.writeFileSync(notes, spoilt)
+    const { bench, seed } = await seeding()
+    const held = (): unknown => countAccountRows(bench.db, "fixture-demo")
+
+    const withIt = [await seed(folder), held()]
+    fs.rmSync(notes)
+    const withoutIt = [await seed(folder), held()]
+    const again = [await seed(folder), held()]
+    fs.writeFileSync(notes, spoilt)
+
+    expect(withIt).toMatchObject([{ result: { streams: 2, events: 2, rejected: 2 } }, { events: 2, failures: 2 }])
+    // The stream is read no more, so no load would ever end what was recorded against it; what it brought stays.
+    expect(withoutIt).toMatchObject([{ result: { streams: 1, events: 2, rejected: 0 } }, { events: 2, failures: 0 }])
+    expect(again).toEqual(withoutIt)
+    expect(listStreams(bench.db, "fixture-demo").map((stream) => stream.stream)).toEqual(["chat", "notes"])
+    // The file is back as it was: its lines are read again from the first, and counted as failing again.
+    expect([await seed(folder), held()]).toMatchObject([{ result: { streams: 2, events: 2, rejected: 2 } }, { events: 2, failures: 2 }])
+  })
+
   test("loads the events a file gained anywhere, not only at its end", async () => {
     const folder = workspace("demo", { chat: [KICKOFF, ASIDE] })
     const { bench, seed } = await seeding()
