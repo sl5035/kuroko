@@ -3,6 +3,7 @@ import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { derivationHandlers } from "./ingest/derive"
+import { disconnectHandlers } from "./ingest/disconnect"
 import { systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
@@ -169,7 +170,12 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   }
 
   const state = { coreVersion, schemaVersion: schemaVersion(db), vectorSearch: db.vectorSearch }
-  const scheduler = createScheduler({ db, clock, logger, handlers: derivationHandlers({ db, clock }) })
+  const scheduler = createScheduler({
+    db,
+    clock,
+    logger,
+    handlers: { ...derivationHandlers({ db, clock }), ...disconnectHandlers({ db }) }
+  })
   const handlers = createHandlers({
     ...state,
     db,

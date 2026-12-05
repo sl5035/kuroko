@@ -108,6 +108,11 @@ export function finishJob(db: Db, id: string, at: string): void {
   if (removed.changes === 0) db.run("UPDATE job SET locked_until = NULL, updated_at = ? WHERE id = ?", at, id)
 }
 
+/** Deletes every job of a kind and key, whatever its state: for work that is done in the transaction that deletes them. */
+export function deleteJobs(db: Db, kind: string, key: string): void {
+  db.run("DELETE FROM job WHERE kind = ? AND key = ?", kind, key)
+}
+
 /** Records a failed run and lets go of the job: pending again from `runAt`, or failed for good when `runAt` is null. */
 export function recordJobFailure(db: Db, id: string, failure: { attempts: number; error: string; runAt: string | null; at: string }): void {
   db.run(

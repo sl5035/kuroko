@@ -71,6 +71,7 @@ export {
 } from "./events"
 export {
   countJobs,
+  deleteJobs,
   dueJobs,
   finishJob,
   insertJob,

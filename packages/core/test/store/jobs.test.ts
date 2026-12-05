@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { enqueue } from "../../src/ingest/jobs"
-import { countJobs, leaseJob, nextRunAt, openJob, recordJobFailure, releaseJobs } from "../../src/store/index"
+import { countJobs, deleteJobs, leaseJob, nextRunAt, openJob, recordJobFailure, releaseJobs } from "../../src/store/index"
 import { at, HOUR, MINUTE, openBench, type Bench } from "../ingest/support"
 
 /** Asks for a job of the made-up kind "tidy" unless another kind is named, and returns its id. */
@@ -116,5 +116,23 @@ describe("releaseJobs", () => {
     releaseJobs(bench.db, at(5))
 
     expect(openJob(bench.db, "tidy", "cellar")).toMatchObject({ status: "pending", attempts: 2, runAt: at(3), lastError: "TypeError" })
+  })
+})
+
+describe("deleteJobs", () => {
+  test("deletes the jobs of a kind and key in whatever state they are, and no job of another kind or key", () => {
+    const bench = openBench()
+    recordJobFailure(bench.db, ask(bench, "cellar"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+    leaseJob(bench.db, ask(bench, "cellar"), { until: at(5), at: at(0) })
+    ask(bench, "cellar", 0, "polish")
+    ask(bench, "loft")
+
+    deleteJobs(bench.db, "tidy", "cellar")
+    deleteJobs(bench.db, "tidy", "attic")
+
+    expect(bench.db.all("SELECT kind, key, status FROM job ORDER BY key")).toEqual([
+      { kind: "polish", key: "cellar", status: "pending" },
+      { kind: "tidy", key: "loft", status: "pending" }
+    ])
   })
 })
