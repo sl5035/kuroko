@@ -1623,6 +1623,14 @@ describe("a meeting in a real core", () => {
     return { connection, supervisor, capture, controller, notices, window: (): WindowStanding => windowAfter(sent) }
   }
 
+  /**
+   * Waits for what the shell does over its connection, with no look at a clock: a core answers in order, so each
+   * answer awaited here is one more turn in which the calls the shell made before it were answered.
+   */
+  async function reached(connection: Pick<MeetingConnection, "call">, there: () => boolean): Promise<void> {
+    while (!there()) await connection.call("session.get", {})
+  }
+
   /** The samples of a channel's frames, one after the other. */
   function samplesOf(frames: AudioFrame[]): number[] {
     return frames.flatMap(({ samples }) => [...samples])
@@ -1672,7 +1680,7 @@ describe("a meeting in a real core", () => {
     expect(await controller.start({ keep: true })).toEqual(DONE)
     controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 0))
     const { meetingId } = await shell.connection.call("session.get", {})
-    await expect.poll(() => window().state).toBe("live")
+    await reached(shell.connection, () => window().state === "live")
     const shown = window()
 
     // The core stops under the meeting, as one does that is asked to end, and its process goes.
@@ -1694,7 +1702,7 @@ describe("a meeting in a real core", () => {
     const connection = await connectCore({ socketPath: second.core.socketPath, client: "kuroko-shell" })
     onTestFinished(() => connection.close())
     supervisor.becomes("ready", connection)
-    await expect.poll(() => controller.standing).toBe("live")
+    await reached(connection, () => controller.standing === "live")
     controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 3))
 
     expect(await connection.call("session.get", {})).toEqual({ state: "live", meetingId })

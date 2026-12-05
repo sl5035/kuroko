@@ -211,6 +211,27 @@ describe("what the lint refuses the code both sides share to import", () => {
   })
 })
 
+// A test that sleeps or polls is slow when all is well, and fails on a busy machine when nothing is broken.
+describe("what the lint refuses a test of the app", () => {
+  const WAITS_ON_REAL_TIME = [
+    "await expect.poll(() => 1).toBe(1)",
+    "await vi.waitFor(() => {})",
+    "await vi.waitUntil(() => true)",
+    "await new Promise((resolve) => setTimeout(resolve, 60))",
+    "setInterval(() => {}, 60)"
+  ]
+  const WAITS_ON_THE_CODE = ["await new Promise((resolve) => setImmediate(resolve))", "vi.advanceTimersByTime(60)"]
+
+  it("is a wait on real time, while a turn of the event loop and a clock the test moves are its to use", async () => {
+    expect(await refused("tests/settings.test.ts", [...WAITS_ON_THE_CODE, ...WAITS_ON_REAL_TIME])).toEqual(WAITS_ON_REAL_TIME)
+  })
+
+  // A test of the whole app starts the real app, which runs on the real clock: there is nothing else to wait on.
+  it("and a test of the whole app is not held to that", async () => {
+    expect(await refused("e2e/capture.spec.ts", WAITS_ON_REAL_TIME)).toEqual([])
+  })
+})
+
 describe("what the lint refuses anywhere", () => {
   // Each silences the typecheck for the line after it, so a type error under one passes `pnpm check`.
   it("is a comment that switches the typecheck off for a line, with or without a reason given", async () => {

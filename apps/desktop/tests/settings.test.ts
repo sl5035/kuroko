@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { SettingsStore } from "../src/main/services/settings"
 import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS } from "../src/shared/types"
 
@@ -128,6 +128,15 @@ describe("shortcuts", () => {
   })
 })
 
+/** Gives the event loop its turns until the log's stream has written what `there` looks for: no look waits on a clock. */
+async function written(there: () => boolean): Promise<void> {
+  while (!there()) await new Promise((resolve) => setImmediate(resolve))
+}
+
+function holds(file: string, text: string): boolean {
+  return fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(text)
+}
+
 describe("logger", () => {
   it("writes lines and redacts secrets", async () => {
     const { Logger, redact } = await import("../src/main/services/logger")
@@ -137,7 +146,7 @@ describe("logger", () => {
     const logger = new Logger(file, "debug", false)
     logger.info("audio", "capture started", { opened: ["microphone", "system"] })
     logger.error("chat", "failed", new Error("boom"))
-    await new Promise((r) => setTimeout(r, 60))
+    await written(() => holds(file, "[chat] failed"))
     const text = fs.readFileSync(file, "utf8")
     expect(text).toContain("[audio] capture started")
     expect(text).toContain('"opened":["microphone","system"]')
@@ -155,14 +164,15 @@ describe("logger", () => {
     const file = path.join(dir, "logs", "shell.log")
     const logger = new Logger(file, "info", false)
     logger.info("app", "starting")
-    await vi.waitFor(() => expect(fs.statSync(file).mode & 0o777).toBe(0o600))
+    await written(() => holds(file, "starting"))
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700)
 
     // One line past the 5 MB limit: the full file becomes shell.log.1 at once, and a new shell.log is started.
     logger.info("app", "x".repeat(5 * 1024 * 1024))
     expect(fs.existsSync(`${file}.1`)).toBe(true)
     logger.info("app", "after the rotation")
-    await vi.waitFor(() => expect(fs.readFileSync(file, "utf8")).toContain("after the rotation"))
+    await written(() => holds(file, "after the rotation"))
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   })
 })

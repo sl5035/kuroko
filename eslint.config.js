@@ -65,6 +65,15 @@ const RESTRICTED_SYNTAX = [
   { selector: "TSEnumDeclaration", message: "Use a string-literal union instead of an enum." }
 ]
 
+// What waits on the real clock. A unit test that does is slow when all is well, and fails on a busy machine when
+// nothing is broken: vitest's own waits look again every 50 ms and give up after a second.
+const AWAIT_THE_CODE = "A unit test never waits on real time: await what the code does, or move a clock the test holds."
+const REAL_TIME_WAITS = [
+  { selector: "CallExpression[callee.object.name='expect'][callee.property.name='poll']", message: AWAIT_THE_CODE },
+  { selector: "CallExpression[callee.object.name='vi'][callee.property.name=/^(waitFor|waitUntil)$/]", message: AWAIT_THE_CODE },
+  { selector: "CallExpression[callee.name=/^(setTimeout|setInterval)$/]", message: AWAIT_THE_CODE }
+]
+
 // An import() whose path is not written out cannot be checked against any pattern.
 const UNREADABLE_IMPORT = {
   selector: "ImportExpression[source.type!='Literal']",
@@ -468,6 +477,11 @@ export default tseslint.config(
     files: ["packages/evals/src/**", "packages/*/test/**"],
     ignores: [PLATFORM_TESTS],
     rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS] }
+  },
+  {
+    // The app's unit tests. Its tests of the whole app (e2e) start the real app, and have only the real clock to wait on.
+    files: ["apps/desktop/tests/**"],
+    rules: { "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, ...REAL_TIME_WAITS] }
   },
   {
     // Tool configuration files must default-export their settings.
