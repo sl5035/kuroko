@@ -153,7 +153,7 @@ describe("what is said of the meeting as a whole", () => {
   })
 
   it("is kept once no meeting is in session when it is how the meeting ended in the shell, until the next one is live", () => {
-    const ended = shell({ code: "meeting_ended", kept: true })
+    const ended = shell({ code: "meeting_ended", kept: true, reason: "core_stopped" })
     expect(lineAfter(microphoneSilent, ended, { type: "idle" })).toMatch(/^The meeting ended because Kuroko's core is not running\./)
     expect(lineAfter(ended, { type: "idle" }, { type: "live" })).toBeNull()
   })

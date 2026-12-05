@@ -1,7 +1,7 @@
 import type { CaptureFailure, CaptureSource } from "@shared/capture"
 import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
-import type { MeetingNotice } from "@shared/meeting"
+import type { MeetingEnd, MeetingNotice } from "@shared/meeting"
 
 /** What the shell says of one source of the capture. */
 export type SourceNotice = Extract<MeetingNotice, { source: CaptureSource }>
@@ -66,6 +66,43 @@ export function sessionNoticeText(code: "stt_reconnecting" | "stt_failed" | "stt
   return t("Speech-to-text kept failing, so the meeting is paused. Resume to try again.")
 }
 
+/** How a meeting that was to be kept ended in the shell: every line the core had stored of it is still there. */
+function keptEndText(reason: MeetingEnd): string {
+  switch (reason) {
+    case "core_away":
+      return t("The meeting ended while Kuroko's core was not running. Its lines so far are saved.")
+    case "core_stopped":
+      return t("The meeting ended because Kuroko's core is not running. Its lines so far are saved.")
+    case "core_silent":
+      return t("The meeting ended because Kuroko's core did not answer. Its lines so far are saved.")
+    case "not_carried_on":
+      return t("The meeting ended because Kuroko's core could not carry it on. Its lines so far are saved.")
+  }
+}
+
+/**
+ * How a meeting that was not to be kept ended in the shell. Only a core erases what it stored of one, as it ends the
+ * meeting or stops, or when it next starts: nothing is left for sure only where a core has started since.
+ */
+function unkeptEndText(reason: MeetingEnd): string {
+  switch (reason) {
+    case "core_away":
+      return t(
+        "The meeting ended while Kuroko's core was not running. It was not kept: what was stored of it is erased when the core starts again."
+      )
+    case "core_stopped":
+      return t(
+        "The meeting ended because Kuroko's core is not running. It was not kept, but what was stored of it is erased only when the core next starts: quit Kuroko and start it again."
+      )
+    case "core_silent":
+      return t(
+        "The meeting ended because Kuroko's core did not answer. It was not kept: what was stored of it is erased once the core answers, or when it next starts."
+      )
+    case "not_carried_on":
+      return t("The meeting ended because Kuroko's core could not carry it on. It was not kept, so nothing of it is saved.")
+  }
+}
+
 /** What to show of a meeting's capture as a whole, or of a meeting whose core went away. */
 export function meetingNoticeText(said: MeetingWideNotice): string {
   switch (said.code) {
@@ -78,8 +115,6 @@ export function meetingNoticeText(said: MeetingWideNotice): string {
     case "core_lost":
       return t("Kuroko's core stopped. The meeting carries on once it is running again.")
     case "meeting_ended":
-      return said.kept
-        ? t("The meeting ended because Kuroko's core is not running. Its lines so far are saved.")
-        : t("The meeting ended because Kuroko's core is not running. It was not kept, so nothing of it is saved.")
+      return said.kept ? keptEndText(said.reason) : unkeptEndText(said.reason)
   }
 }

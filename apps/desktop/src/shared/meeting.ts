@@ -1,6 +1,12 @@
 import type { CaptureFailure, CaptureSource } from "./capture"
 
 /**
+ * Why a meeting ended in the shell: with its core away (`core_away`) or no longer started (`core_stopped`), with one
+ * that did not answer (`core_silent`), or with one that was back and would not carry it on (`not_carried_on`).
+ */
+export type MeetingEnd = "core_away" | "core_stopped" | "core_silent" | "not_carried_on"
+
+/**
  * What the shell itself says of a meeting, beside what the core says of it: how the capture and its sources are
  * doing, and what became of the meeting while the core was away. A notice carries a code and never a device's label.
  */
@@ -24,5 +30,5 @@ export type MeetingNotice =
   | { code: "capture_ended"; reason: "no_source" | "window_failed" }
   /** The core went away in the middle of the meeting. The shell goes on capturing, and carries on once the core is back. */
   | { code: "core_lost" }
-  /** The meeting ended in the shell, without the core. `kept`: its lines so far are stored, for a meeting that was to be kept. */
-  | { code: "meeting_ended"; kept: boolean }
+  /** The meeting ended in the shell, without the core. `kept`: it was to be kept, so its lines so far are stored. */
+  | { code: "meeting_ended"; kept: boolean; reason: MeetingEnd }

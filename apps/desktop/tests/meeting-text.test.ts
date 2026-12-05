@@ -4,8 +4,16 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import { meetingError, meetingNoticeText, sessionNoticeText, sourceNoticeText } from "../src/renderer/lib/meetingText"
 import type { CaptureFailure } from "../src/shared/capture"
+import type { MeetingEnd } from "../src/shared/meeting"
 
 const FAILURES: CaptureFailure[] = ["denied", "not_found", "unreadable", "no_audio", "failed"]
+/** Every way a meeting ends in the shell: the compiler asks here for one the type gains. */
+const MEETING_ENDS = Object.keys({
+  core_away: true,
+  core_stopped: true,
+  core_silent: true,
+  not_carried_on: true
+} satisfies Record<MeetingEnd, true>) as MeetingEnd[]
 
 describe("what the user is told when a source of the capture cannot be opened", () => {
   const failed = (source: "microphone" | "system", failure: CaptureFailure, reopening: boolean): string | null =>
@@ -79,13 +87,33 @@ describe("what the user is told of a source that runs", () => {
 })
 
 describe("what the user is told of a meeting the shell has something to say of", () => {
-  it("that its lines so far are saved when it ended without the core, and that nothing is when it was not kept", () => {
-    expect(meetingNoticeText({ code: "meeting_ended", kept: true })).toBe(
-      "The meeting ended because Kuroko's core is not running. Its lines so far are saved."
+  it("why it ended without the core, and that its lines so far are saved when it was to be kept", () => {
+    const kept = (reason: MeetingEnd): string => meetingNoticeText({ code: "meeting_ended", kept: true, reason })
+    expect(kept("core_away")).toBe("The meeting ended while Kuroko's core was not running. Its lines so far are saved.")
+    expect(kept("core_stopped")).toBe("The meeting ended because Kuroko's core is not running. Its lines so far are saved.")
+    expect(kept("core_silent")).toBe("The meeting ended because Kuroko's core did not answer. Its lines so far are saved.")
+    expect(kept("not_carried_on")).toBe("The meeting ended because Kuroko's core could not carry it on. Its lines so far are saved.")
+  })
+
+  // Only a core erases what it stored of a meeting that is not kept: as it stops or finishes, or when it next starts.
+  it("of one that was not kept, when what was stored of it is erased, and that nothing is saved only where a core had started since", () => {
+    const unkept = (reason: MeetingEnd): string => meetingNoticeText({ code: "meeting_ended", kept: false, reason })
+    expect(unkept("core_away")).toBe(
+      "The meeting ended while Kuroko's core was not running. It was not kept: what was stored of it is erased when the core starts again."
     )
-    expect(meetingNoticeText({ code: "meeting_ended", kept: false })).toBe(
-      "The meeting ended because Kuroko's core is not running. It was not kept, so nothing of it is saved."
+    expect(unkept("core_stopped")).toBe(
+      "The meeting ended because Kuroko's core is not running. It was not kept, but what was stored of it is erased only when the core next starts: quit Kuroko and start it again."
     )
+    expect(unkept("core_silent")).toBe(
+      "The meeting ended because Kuroko's core did not answer. It was not kept: what was stored of it is erased once the core answers, or when it next starts."
+    )
+    // A core that would not carry the meeting on had started, which erased it.
+    expect(unkept("not_carried_on")).toBe(
+      "The meeting ended because Kuroko's core could not carry it on. It was not kept, so nothing of it is saved."
+    )
+    for (const reason of MEETING_ENDS.filter((end) => end !== "not_carried_on")) {
+      expect(unkept(reason)).not.toMatch(/nothing of it is saved/)
+    }
   })
 
   it("that it carries on once the core is back, and that a capture that ended paused it", () => {
@@ -134,8 +162,7 @@ describe("every one of those texts", () => {
       sourceNoticeText({ code: "source_swapped", source: "microphone", fellBack: true }),
       sourceNoticeText({ code: "source_silent", source: "microphone" }),
       sourceNoticeText({ code: "source_silent", source: "system" }),
-      meetingNoticeText({ code: "meeting_ended", kept: true }),
-      meetingNoticeText({ code: "meeting_ended", kept: false }),
+      ...MEETING_ENDS.flatMap((reason) => [true, false].map((kept) => meetingNoticeText({ code: "meeting_ended", kept, reason }))),
       meetingNoticeText({ code: "core_lost" }),
       meetingNoticeText({ code: "capture_restarting" }),
       meetingNoticeText({ code: "capture_ended", reason: "no_source" }),

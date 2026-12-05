@@ -13,7 +13,7 @@ import {
   type MethodResult
 } from "@kuroko/protocol"
 import type { CoreFailure, MeetingReply } from "../../shared/ipc"
-import type { MeetingNotice } from "../../shared/meeting"
+import type { MeetingEnd, MeetingNotice } from "../../shared/meeting"
 import type { CaptureManager, CaptureManagerStatus, CaptureOptions } from "../capture/manager"
 import type { Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
@@ -225,7 +225,7 @@ export class MeetingController {
   private async control(control: Exclude<MeetingControl, "start">, method: SessionMethod, done: () => void): Promise<MeetingReply> {
     const decision = DECISIONS[this.current][control]
     if (decision === "leave") {
-      this.leave()
+      this.leave("core_away")
       return DONE
     }
     const { meeting, client } = this
@@ -244,7 +244,7 @@ export class MeetingController {
    * such a core has gone, and the microphone would stay open for it.
    */
   private abandon(control: MeetingControl, client: MeetingConnection): void {
-    this.leave()
+    this.leave("core_silent")
     // A core that wakes does what it was asked, and a session it then pauses would be nobody's to resume or to end.
     if (control === "pause") void this.ask(client, "session.finish", {})
   }
@@ -276,7 +276,7 @@ export class MeetingController {
     if (client !== null && this.followed?.client !== client) this.follow(client)
     if (this.meeting === null) return
     // A core that was given up on, or stopped for good, carries no meeting on.
-    if (state === "failed" || state === "stopped") this.leave()
+    if (state === "failed" || state === "stopped") this.leave("core_stopped")
     // The connection the session was on has gone, and with it the session.
     else if (this.client !== null && this.client !== client) this.lose()
     if (this.meeting !== null && this.current === "waiting" && client !== null && this.carrying !== client) {
@@ -354,7 +354,7 @@ export class MeetingController {
     this.client = null
     // A meeting that was being finished is over for its user, and nothing more of it is captured.
     if (this.current === "finishing") {
-      this.leave()
+      this.leave("core_away")
       return
     }
     meeting.resumeAs = this.current === "paused" ? "paused" : "live"
@@ -385,7 +385,7 @@ export class MeetingController {
     if (this.deps.core.client !== client) return
     if (!answer.ok) {
       this.deps.logger.error(SCOPE, "not carried on", { meetingId: meeting.id, code: answer.error.code })
-      this.leave()
+      this.leave("not_carried_on")
       return
     }
     meeting.id = answer.result.meetingId
@@ -402,13 +402,13 @@ export class MeetingController {
     if (!paused.ok) this.deps.logger.warn(SCOPE, "not paused again", { meetingId: meeting.id, code: paused.error.code })
   }
 
-  /** Ends the meeting in the shell, without the core, and tells the windows so: they hear nothing of it from the core. */
-  private leave(): void {
+  /** Ends the meeting in the shell, without the core, and tells the windows so and why: they hear nothing of it from the core. */
+  private leave(reason: MeetingEnd): void {
     const meeting = this.meeting
     if (meeting === null) return
     this.end()
-    this.deps.logger.warn(SCOPE, "ended without the core", { meetingId: meeting.id, kept: meeting.keep })
-    this.notify({ code: "meeting_ended", kept: meeting.keep })
+    this.deps.logger.warn(SCOPE, "ended without the core", { meetingId: meeting.id, kept: meeting.keep, reason })
+    this.notify({ code: "meeting_ended", kept: meeting.keep, reason })
   }
 
   private end(): void {

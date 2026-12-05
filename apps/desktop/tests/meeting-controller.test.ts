@@ -754,7 +754,7 @@ describe("a core that answers nothing in a meeting", () => {
     expect(outcome.reply).toEqual(DONE)
     expect(controller.standing).toBe("idle")
     expect(capture.running).toBeNull()
-    expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true })
+    expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true, reason: "core_silent" })
   })
 
   it.each(["pause", "discard"] as const)(
@@ -765,7 +765,7 @@ describe("a core that answers nothing in a meeting", () => {
       expect(outcome.reply).toEqual(refusedWith("unavailable"))
       expect(controller.standing).toBe("idle")
       expect(capture.running).toBeNull()
-      expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true })
+      expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true, reason: "core_silent" })
     }
   )
 
@@ -997,7 +997,7 @@ describe("a core that goes away in a meeting", () => {
     expect(controller.standing).toBe("live")
   })
 
-  it("ends the meeting here when the core that is back will not carry it on, and tells the windows that its lines are stored", async () => {
+  it("ends the meeting here when the core that is back will not carry it on, and tells the windows why, and that it was kept", async () => {
     const { supervisor, controller, capture, notices, coreGoes, logged } = setup()
     await controller.start({ keep: true })
     coreGoes()
@@ -1010,7 +1010,7 @@ describe("a core that goes away in a meeting", () => {
 
     expect(controller.standing).toBe("idle")
     expect(capture.running).toBeNull()
-    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true }])
+    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true, reason: "not_carried_on" }])
     expect(logged).toContain('error [meeting] not carried on {"meetingId":"meeting-1","code":"not_configured"}')
   })
 
@@ -1044,7 +1044,7 @@ describe("a core that goes away in a meeting", () => {
     expect(await finishing).toEqual(DONE)
     expect(controller.standing).toBe("idle")
     expect(capture.running).toBeNull()
-    expect(notices).toEqual([{ code: "meeting_ended", kept: true }])
+    expect(notices).toEqual([{ code: "meeting_ended", kept: true, reason: "core_away" }])
   })
 })
 
@@ -1177,7 +1177,7 @@ describe("what the windows hear of a core that stops under a meeting", () => {
 })
 
 describe("a core that is given up on in a meeting", () => {
-  it("ends the meeting in the shell, stops the capture, and has the windows told that the lines so far are stored", async () => {
+  it("ends the meeting in the shell, stops the capture, and has the windows told that the core is no longer started", async () => {
     const { core, supervisor, controller, capture, notices } = setup()
     await controller.start({ keep: true })
     controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
@@ -1187,13 +1187,13 @@ describe("a core that is given up on in a meeting", () => {
 
     expect(controller.standing).toBe("idle")
     expect(capture.running).toBeNull()
-    expect(notices).toEqual([{ code: "meeting_ended", kept: true }])
+    expect(notices).toEqual([{ code: "meeting_ended", kept: true, reason: "core_stopped" }])
     // Nothing is kept for a core that will not be back, and the next start is refused until the app is started again.
     controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 1))
     expect(await controller.start({ keep: true })).toEqual(refusedWith("unavailable"))
   })
 
-  it("ends a meeting that was waiting for it, and says of one that was not kept that nothing of it is stored", async () => {
+  it("ends a meeting that was waiting for it, and says of one that was not kept that it was not", async () => {
     const { supervisor, controller, capture, notices, coreGoes } = setup()
     await controller.start({ keep: false })
     coreGoes()
@@ -1204,7 +1204,7 @@ describe("a core that is given up on in a meeting", () => {
 
     expect(controller.standing).toBe("idle")
     expect(capture.running).toBeNull()
-    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: false }])
+    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: false, reason: "core_stopped" }])
   })
 })
 
@@ -1264,7 +1264,7 @@ describe("quitting during a meeting", () => {
     await settle()
     await settle()
 
-    expect(made.notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true }])
+    expect(made.notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true, reason: "core_away" }])
     expect(made.capture.running).toBeNull()
     expect(done).toHaveLength(2)
     expect(app.exited).toBe(true)
