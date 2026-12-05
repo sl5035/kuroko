@@ -82,7 +82,59 @@ describe("whether the meeting in session is kept", () => {
 
   // A meeting that was not kept is begun again under another id once its core is back: the clock runs on.
   it("is asked afresh for a meeting that is carried on under another id, whose clock runs on", () => {
-    const carriedOn = after(said("live", 1_000), { type: "kept", meetingId: "m1", keep: false }, said("live", 9_000, "m2"))
+    const kept: MeetingAction = { type: "kept", meetingId: "m1", keep: false }
+    const carriedOn = after(said("live", 1_000), kept, { type: "waiting" }, said("live", 9_000, "m2"))
     expect(carriedOn).toMatchObject({ state: "live", meetingId: "m2", since: 1_000, keep: null })
+  })
+})
+
+// A core that dies says nothing of its session, and the core started in its place says nothing of having none.
+describe("what a window knows once it has asked a core that is ready again", () => {
+  const asked: MeetingAction = { type: "asked" }
+  const waiting: MeetingAction = { type: "waiting" }
+  const read = (state: "live" | "idle", at: number, meetingId: string | null = null): MeetingAction => {
+    return { type: "read", state, meetingId, at }
+  }
+
+  it("is that a meeting which went with the core before it is over", () => {
+    const over = after(said("live", 1_000), { type: "kept", meetingId: "m1", keep: false }, asked, read("idle", 5_000))
+    expect(over).toMatchObject({ state: "idle", meetingId: null, since: null, keep: null })
+    // A start that core announced and never answered is over likewise.
+    expect(after(said("starting", 1_000), asked, read("idle", 5_000))).toMatchObject({ state: "idle", meetingId: null })
+  })
+
+  it("is the meeting that core has, in place of the one before, with a clock and an answer about keeping of its own", () => {
+    const another = after(said("live", 1_000), { type: "kept", meetingId: "m1", keep: false }, asked, read("live", 5_000, "m2"))
+    expect(another).toMatchObject({ state: "live", meetingId: "m2", since: 5_000, keep: null })
+    expect(after(said("live", 1_000), said("live", 5_000, "m2"))).toMatchObject({ meetingId: "m2", since: 5_000 })
+  })
+
+  it("is what an event of that core said, when its answer comes after the event", () => {
+    const overtaken = after(said("live", 1_000), asked, said("starting", 5_000, "m2"), read("idle", 5_001))
+    expect(overtaken).toMatchObject({ state: "starting", meetingId: "m2", since: 5_000 })
+  })
+
+  // The shell holds such a meeting, and has the core begin a session for it only once that core is ready.
+  it("is still the meeting the shell said it carries on, though that core has no session yet", () => {
+    const carried = after(said("live", 1_000), waiting, asked, read("idle", 5_000))
+    expect(carried).toMatchObject({ state: "live", meetingId: "m1", since: 1_000 })
+    expect(meetingReducer(carried, said("starting", 5_100, "m2"))).toMatchObject({ state: "starting", meetingId: "m2", since: 1_000 })
+    // The session that core began for it is the newer word, whichever way it reaches the window.
+    expect(meetingReducer(carried, read("live", 5_100, "m2"))).toMatchObject({ state: "live", meetingId: "m2", since: 1_000 })
+  })
+
+  it("is that a meeting the shell carried on is over, once the shell says that it ended", () => {
+    expect(after(said("live", 1_000), waiting, asked, read("idle", 5_000), { type: "ended" })).toMatchObject({
+      state: "idle",
+      meetingId: null,
+      since: null
+    })
+  })
+
+  // What the shell said of one meeting is not said of the next: that one too can go with its core.
+  it("is that a later meeting is over which the shell never said it carries on", () => {
+    const carriedOn = [said("live", 1_000), waiting, asked, said("live", 5_000, "m2"), said("idle", 60_000, "m2")]
+    const later = after(...carriedOn, said("live", 70_000, "m3"), asked, read("idle", 90_000))
+    expect(later).toMatchObject({ state: "idle", meetingId: null })
   })
 })

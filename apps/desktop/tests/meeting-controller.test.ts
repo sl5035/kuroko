@@ -14,14 +14,14 @@ import {
   type EventParams
 } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
-import { relayCore } from "../src/main/bridge/core"
+import { relayCore, type CoreRelay } from "../src/main/bridge/core"
 import type { CaptureManagerStatus, CaptureOptions } from "../src/main/capture/manager"
 import { MeetingController, type MeetingConnection, type MeetingStanding } from "../src/main/meeting/controller"
 import { finishBeforeQuit } from "../src/main/quit"
-import { meetingReducer, NO_MEETING, type MeetingStanding as WindowStanding } from "../src/renderer/lib/meetingState"
-import type { CoreEvent, MeetingReply } from "../src/shared/ipc"
+import { meetingReducer, NO_MEETING, type MeetingAction, type MeetingStanding as WindowStanding } from "../src/renderer/lib/meetingState"
+import type { CoreCallReply, CoreEvent, MeetingReply } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
-import type { CoreState } from "../src/shared/types"
+import type { CoreState, CoreStatus } from "../src/shared/types"
 import { manualTimers } from "./manualTimers"
 
 type Said = EventParams<"session.state">
@@ -114,6 +114,8 @@ function scriptedCore(name = "meeting") {
     if (method === "events.subscribe") {
       subscribed = true
       result = { topics: params.topics }
+    } else if (method === "session.get") {
+      result = { state, meetingId: state === "idle" ? null : meetingId }
     } else if (method === "session.start") {
       result = start(params)
     } else if (method === "session.pause") {
@@ -279,15 +281,51 @@ function setup({ ready = true } = {}) {
   return { core, supervisor, capture, timers, logged, wanted, controller, notices, coreGoes }
 }
 
-/** Where a window's meeting stands after all it was sent, each message taken as the meeting hook takes it. */
-function windowAfter(sent: Array<[channel: string, payload: unknown]>): WindowStanding {
-  return sent.reduce((standing, [channel, payload], at) => {
-    if (channel === "meeting:notice") {
-      return (payload as MeetingNotice).code === "meeting_ended" ? meetingReducer(standing, { type: "ended" }) : standing
-    }
-    const said = payload as CoreEvent
-    if (channel !== "core:event" || said.event !== "session.state") return standing
-    return meetingReducer(standing, { type: "said", state: said.params.state, meetingId: said.params.meetingId, at })
+/** What a window was sent, and what it asked the core as the meeting hook does: under `asked`, with the answer under `read`. */
+type Heard = [channel: string, payload: unknown]
+
+/**
+ * The windows of a shell, which keep all they are sent. Like the meeting hook, they ask the core where its session
+ * stands each time the shell says that the core is ready, through the relay once the test has made it.
+ */
+function askingWindows(relay: () => CoreRelay | undefined) {
+  const sent: Heard[] = []
+  const broadcast = (channel: string, payload: unknown): void => {
+    sent.push([channel, payload])
+    if (channel !== "core:state" || (payload as CoreStatus).state !== "ready") return
+    sent.push(["asked", null])
+    const answer = relay()?.call("session.get", {})
+    void answer?.then((reply) => sent.push(["read", reply]))
+  }
+  return { sent, windows: { broadcast } }
+}
+
+/** What the meeting hook makes of something a window heard, or null where it changes nothing of where the meeting stands. */
+function taken(channel: string, payload: unknown, at: number): MeetingAction | null {
+  if (channel === "asked") return { type: "asked" }
+  if (channel === "read") {
+    const reply = payload as CoreCallReply<"session.get">
+    return reply.ok ? { type: "read", ...reply.result, at } : null
+  }
+  if (channel === "core:state") {
+    const { state } = payload as CoreStatus
+    return state === "failed" || state === "stopped" ? { type: "ended" } : null
+  }
+  if (channel === "meeting:notice") {
+    const { code } = payload as MeetingNotice
+    if (code === "meeting_ended") return { type: "ended" }
+    return code === "core_lost" ? { type: "waiting" } : null
+  }
+  const said = payload as CoreEvent
+  if (channel !== "core:event" || said.event !== "session.state") return null
+  return { type: "said", state: said.params.state, meetingId: said.params.meetingId, at }
+}
+
+/** Where a window's meeting stands after all it heard, each message taken as the meeting hook takes it. */
+function windowAfter(heard: Heard[]): WindowStanding {
+  return heard.reduce((standing, [channel, payload], at) => {
+    const action = taken(channel, payload, at)
+    return action === null ? standing : meetingReducer(standing, action)
   }, NO_MEETING)
 }
 
@@ -1259,42 +1297,41 @@ describe("a core that goes away in a meeting", () => {
   })
 })
 
+/** A shell whose relay and controller were made in the order asked for, with everything the two send the windows. */
+function shell(first: "controller" | "relay") {
+  const core = scriptedCore()
+  const supervisor = supervised()
+  const capture = captureStandIn()
+  const timers = manualTimers()
+  const quiet = { info: () => {}, warn: () => {}, error: () => {} }
+  const made: { controller?: MeetingController; relay?: CoreRelay } = {}
+  const { sent, windows } = askingWindows(() => made.relay)
+  const parts = {
+    controller(): void {
+      made.controller = new MeetingController({
+        core: supervisor,
+        capture,
+        captureOptions: () => ({ source: "both", deviceId: "" }),
+        setTimer: timers.setTimer,
+        logger: quiet
+      })
+      made.controller.onNotice((notice) => windows.broadcast("meeting:notice", notice))
+    },
+    relay(): void {
+      const meeting = { interruptedBy: (said: Said): boolean => made.controller?.interruptedBy(said) ?? false }
+      made.relay = relayCore({ core: supervisor, meeting, windows, setTimer: timers.setTimer, logger: quiet })
+    }
+  }
+  parts[first]()
+  parts[first === "relay" ? "controller" : "relay"]()
+  const { controller } = made
+  if (controller === undefined) throw new Error("the shell was made without its controller")
+  supervisor.becomes("ready", core.client)
+  return { core, supervisor, capture, controller, sent, window: (): WindowStanding => windowAfter(sent) }
+}
+
 // The relay passes on what the core says of its session, and a window takes an idle session for the end of the meeting.
 describe("what the windows hear of a core that stops under a meeting", () => {
-  /** A shell whose relay and controller were made in the order asked for, with everything the two send the windows. */
-  function shell(first: "controller" | "relay") {
-    const core = scriptedCore()
-    const supervisor = supervised()
-    const capture = captureStandIn()
-    const timers = manualTimers()
-    const sent: Array<[channel: string, payload: unknown]> = []
-    const windows = { broadcast: (channel: string, payload: unknown): void => void sent.push([channel, payload]) }
-    const quiet = { info: () => {}, warn: () => {}, error: () => {} }
-    const made: { controller?: MeetingController } = {}
-    const parts = {
-      controller(): void {
-        made.controller = new MeetingController({
-          core: supervisor,
-          capture,
-          captureOptions: () => ({ source: "both", deviceId: "" }),
-          setTimer: timers.setTimer,
-          logger: quiet
-        })
-        made.controller.onNotice((notice) => windows.broadcast("meeting:notice", notice))
-      },
-      relay(): void {
-        const meeting = { interruptedBy: (said: Said): boolean => made.controller?.interruptedBy(said) ?? false }
-        relayCore({ core: supervisor, meeting, windows, setTimer: timers.setTimer, logger: quiet })
-      }
-    }
-    parts[first]()
-    parts[first === "relay" ? "controller" : "relay"]()
-    const { controller } = made
-    if (controller === undefined) throw new Error("the shell was made without its controller")
-    supervisor.becomes("ready", core.client)
-    return { core, supervisor, capture, controller, sent, window: (): WindowStanding => windowAfter(sent) }
-  }
-
   // Listeners hear an event in the order they were set, and the windows must be shown the same whichever is first.
   describe.each(["controller", "relay"] as const)("when the %s hears the core first", (first) => {
     it("leaves the meeting on screen while the shell waits to carry it on, and Stop then ends it there", async () => {
@@ -1307,7 +1344,7 @@ describe("what the windows hear of a core that stops under a meeting", () => {
 
       expect(controller.standing).toBe("waiting")
       expect(capture.running).not.toBeNull()
-      expect(window()).toEqual(before)
+      expect(window()).toEqual({ ...before, waiting: true })
       expect(sent).toContainEqual(["meeting:notice", { code: "core_lost" }])
 
       expect(await controller.finish()).toEqual(DONE)
@@ -1384,6 +1421,79 @@ describe("what the windows hear of a core that stops under a meeting", () => {
     expect(capture.starts).toEqual([])
     expect(window()).toMatchObject({ state: "idle", meetingId: null })
     expect(sent.filter(([channel]) => channel === "meeting:notice")).toEqual([])
+  })
+})
+
+// A core that is killed says nothing more, and the one started in its place says nothing of the session it does not have.
+describe("what the windows show of a session that went with its core without a word", () => {
+  describe.each(["controller", "relay"] as const)("when the %s hears the core first", (first) => {
+    it("is that it is over, once the core started in its place has said that it has none", async () => {
+      const { core, supervisor, controller, window } = shell(first)
+      await settle()
+      core.say("live", "start", "replay-1")
+      const shown = window()
+      expect(shown).toMatchObject({ state: "live", meetingId: "replay-1" })
+
+      core.close()
+      supervisor.becomes("restarting")
+      // Until a core is ready nothing says what became of the session.
+      expect(window()).toEqual(shown)
+      supervisor.becomes("ready", scriptedCore("next").client)
+      await settle()
+
+      expect(controller.standing).toBe("idle")
+      expect(window()).toMatchObject({ state: "idle", meetingId: null, since: null })
+    })
+
+    it("is that it is over, once the core is started no more", async () => {
+      const { core, supervisor, window } = shell(first)
+      await settle()
+      core.say("live", "start", "replay-1")
+      core.close()
+
+      supervisor.becomes("failed")
+
+      expect(window()).toMatchObject({ state: "idle", meetingId: null, since: null })
+    })
+
+    it("is that the shell's own start is over, which the core announced and went before answering", async () => {
+      const { core, supervisor, controller, window } = shell(first)
+      core.hold("session.start")
+      const starting = controller.start({ keep: true })
+      await settle()
+      core.say("live", "start", "meeting-1")
+      expect(window()).toMatchObject({ state: "live", meetingId: "meeting-1" })
+
+      core.close()
+      supervisor.becomes("restarting")
+      expect((await starting).ok).toBe(false)
+      supervisor.becomes("ready", scriptedCore("next").client)
+      await settle()
+
+      expect(controller.standing).toBe("idle")
+      expect(window()).toMatchObject({ state: "idle", meetingId: null })
+    })
+
+    it("is still the meeting the shell carries on, which that core has not begun a session for when it is asked", async () => {
+      const { core, supervisor, controller, window } = shell(first)
+      await controller.start({ keep: true })
+      const { since } = window()
+      core.close()
+      supervisor.becomes("restarting")
+      const next = scriptedCore("next")
+      next.hold("session.start")
+      supervisor.becomes("ready", next.client)
+      await settle()
+
+      // The core has answered the window that it has no session: the shell's start of one is still with it.
+      expect(controller.standing).toBe("waiting")
+      expect(window()).toMatchObject({ state: "live", meetingId: "meeting-1", since })
+      next.release()
+      await settle()
+
+      expect(controller.standing).toBe("live")
+      expect(window()).toMatchObject({ state: "live", meetingId: "meeting-1", since })
+    })
   })
 })
 
@@ -1505,10 +1615,10 @@ describe("a meeting in a real core", () => {
     })
     controller.onNotice((notice) => notices.push(notice))
     // The windows of that shell: what its relay passes on to them of the core, and what the controller tells them.
-    const sent: Array<[channel: string, payload: unknown]> = []
-    const windows = { broadcast: (channel: string, payload: unknown): void => void sent.push([channel, payload]) }
+    const made: { relay?: CoreRelay } = {}
+    const { sent, windows } = askingWindows(() => made.relay)
     controller.onNotice((notice) => windows.broadcast("meeting:notice", notice))
-    relayCore({ core: supervisor, meeting: controller, windows, setTimer, logger })
+    made.relay = relayCore({ core: supervisor, meeting: controller, windows, setTimer, logger })
     supervisor.becomes("ready", connection)
     return { connection, supervisor, capture, controller, notices, window: (): WindowStanding => windowAfter(sent) }
   }
@@ -1572,7 +1682,7 @@ describe("a meeting in a real core", () => {
     supervisor.becomes("restarting")
     expect(controller.standing).toBe("waiting")
     // The core said that its session was over before it went. No window was told so: the meeting is still on screen.
-    expect(window()).toEqual(shown)
+    expect(window()).toEqual({ ...shown, waiting: true })
     const kept = [frame(AUDIO_CHANNEL_SYSTEM, 1), frame(AUDIO_CHANNEL_SYSTEM, 2)]
     for (const heard of kept) controller.hear(heard)
 
@@ -1588,7 +1698,7 @@ describe("a meeting in a real core", () => {
     controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 3))
 
     expect(await connection.call("session.get", {})).toEqual({ state: "live", meetingId })
-    expect(window()).toEqual(shown)
+    expect(window()).toEqual({ ...shown, waiting: true })
     expect([...stt.stream(0).samples]).toEqual(samplesOf([...kept, frame(AUDIO_CHANNEL_SYSTEM, 3)]))
     expect(capture.starts).toHaveLength(1)
     expect(capture.stops).toBe(0)

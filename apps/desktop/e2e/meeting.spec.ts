@@ -3,6 +3,7 @@ import { homePaths } from "@kuroko/core/client"
 import {
   connectWhenServed,
   CORE_READY_MS,
+  coreProcessId,
   hearingCore,
   SCRIPTED_LINE,
   startedOnStandInMicrophone,
@@ -106,6 +107,40 @@ test("the toolbar, the transcript tab and the Meetings section show a meeting as
   await expect(settings.getByText(/^No meetings yet\./)).toBeVisible()
   expect((await core.call("meetings.list", {})).meetings).toEqual([])
   core.close()
+})
+
+test("a meeting that went with its core is over on the toolbar and in the transcript tab once a core runs again", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const { socket } = homePaths(home)
+  const core = await connectWhenServed(socket)
+
+  // A client of the test's own runs a meeting that is not kept, as a replay does, and the windows show it.
+  const line = "the runbook has a quokka in it"
+  await core.call("session.start", { source: "transcript", keep: false })
+  await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: line, startMs: 0, endMs: 1_500 })
+  await expect(toolbar.getByRole("button", { name: "Pause" })).toBeVisible()
+  await toolbar.getByTitle("Show the live transcript").click()
+  const panel = await windowAt(app, "#/chat")
+  await expect(saidBy(panel, "Them")).toHaveText([line])
+
+  // The core's process is killed, so it says nothing more. The core started in its place has no session and has
+  // erased the meeting, and says so only when it is asked.
+  const killed = await coreProcessId(app)
+  process.kill(killed, "SIGKILL")
+  await coreProcessId(app, killed)
+  const next = await connectWhenServed(socket)
+  expect(await next.call("session.get", {})).toEqual({ state: "idle", meetingId: null })
+  expect((await next.call("meetings.list", {})).meetings).toEqual([])
+  next.close()
+
+  // The windows asked that core where its session stands: the toolbar offers Listen again, and the erased line is gone.
+  await expect(toolbar.getByRole("button", { name: "Listen" })).toBeVisible({ timeout: CORE_READY_MS })
+  await expect(panel.getByText(/^The live transcript shows here while listening\./)).toBeVisible()
 })
 
 test("Listen starts a meeting that the toolbar follows, kept or not, and Stop leaves one that is kept in the Meetings section with its lines", async ({

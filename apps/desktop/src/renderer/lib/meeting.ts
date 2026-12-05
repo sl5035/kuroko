@@ -20,12 +20,20 @@ export function useMeeting(): MeetingView {
   const [notices, say] = useReducer(noticesReducer, NO_NOTICES)
   const { state, meetingId } = standing
 
-  // A window that is made in the middle of a meeting has heard none of the events that led there.
-  useEffect(() => {
+  // A window that is made in the middle of a meeting has heard none of the events that led there. Nor has a core that
+  // is ready again said any: what the one before it said of a session is not so of its own.
+  const ask = useCallback(() => {
+    dispatch({ type: "asked" })
     void core.call("session.get", {}).then((reply) => {
       if (reply.ok) dispatch({ type: "read", ...reply.result, at: Date.now() })
     })
   }, [])
+  useEffect(ask, [ask])
+  useEvent("core:state", ({ state: coreState }) => {
+    if (coreState === "ready") ask()
+    // A core that is on its way is asked once it is ready. One that is started no more has no session to ask about.
+    else if (coreState === "failed" || coreState === "stopped") dispatch({ type: "ended" })
+  })
   // Whether a meeting is kept is the core's to say: this window may not be the one that started it.
   useEffect(() => {
     if (meetingId === null) return
@@ -45,6 +53,7 @@ export function useMeeting(): MeetingView {
   useEvent("meeting:notice", (said) => {
     // A meeting that ended in the shell is one the core says nothing more of.
     if (said.code === "meeting_ended") dispatch({ type: "ended" })
+    if (said.code === "core_lost") dispatch({ type: "waiting" })
     say({ type: "shell", notice: said })
   })
 
