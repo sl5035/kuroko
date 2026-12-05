@@ -556,3 +556,46 @@ describe("a key a core is handed", () => {
     expect((await again.call("secrets.status", {})).secrets.filter((secret) => secret.set)).toEqual([])
   })
 })
+
+describe("the settings a core keeps", () => {
+  const NOTES = "The okapi team is mine.\nAsk me about the ledger."
+
+  test("are in its database: the core started next on the folder answers with what the last one was told", async () => {
+    const { home } = ownTempHome()
+    const firstPlatform = createTestPlatform()
+    const first = await startOn(home, firstPlatform)
+    const client = await connectCore({ socketPath: first.socketPath, client: "zebra-client" })
+    const asNew = await client.call("settings.get", {})
+    const told = await client.call("settings.set", { changes: { "answer.notes": NOTES } })
+    await first.stop()
+
+    const secondPlatform = createTestPlatform()
+    const second = await startOn(home, secondPlatform)
+    const again = await connectCore({ socketPath: second.socketPath, client: "zebra-client" })
+    onTestFinished(() => again.close())
+
+    expect(asNew).toEqual({ settings: { "answer.notes": "" } })
+    expect(told).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(await again.call("settings.get", {})).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(openCoreDatabase(second, secondPlatform).all("SELECT key, value_json FROM settings")).toEqual([
+      { key: "answer.notes", value_json: JSON.stringify(NOTES) }
+    ])
+    for (const platform of [firstPlatform, secondPlatform]) platform.logger.assertNoContent(["okapi", "ledger"])
+  })
+
+  test("tells the connections that asked to hear of it when one of them changes a setting, and which setting it was", async () => {
+    const { core, client } = await ownTestCore()
+    const window = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
+    onTestFinished(() => window.close())
+    const heard: string[][] = []
+    client.on("settings.changed", ({ keys }) => heard.push(keys))
+    await client.subscribe(["settings.changed"])
+
+    await window.call("settings.update", { changes: { "answer.notes": NOTES } })
+    await window.call("settings.update", { changes: { "answer.notes": NOTES } })
+    // The core answers a connection in order, so by this answer the event of each change before it has arrived.
+    await client.call("health", {})
+
+    expect(heard).toEqual([["answer.notes"]])
+  })
+})

@@ -5,7 +5,7 @@ import { KurokoError } from "../../src/platform/errors"
 import { openDatabase, type Db } from "../../src/store/database"
 import { migrate } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
-import { readSetting, writeSetting } from "../../src/store/settings"
+import { readSetting, readSettings, writeSetting, writeSettings } from "../../src/store/settings"
 import { MemoryLogger } from "../../src/testing/index"
 import { closing, tempDir, thrownBy } from "./support"
 
@@ -91,5 +91,129 @@ describe("settings", () => {
     expect(() => writeSetting(db, "answer", undefined)).toThrow("setting answer cannot be stored")
 
     expect(db.all("SELECT key FROM settings")).toEqual([])
+  })
+})
+
+describe("the product settings", () => {
+  const NOTES = "I lead the wombat team.\nAsk me about the ledger."
+  const stored = (db: Db): unknown[] => db.all("SELECT key, value_json FROM settings ORDER BY key")
+
+  test("are every setting at its default in a database that holds none, and reading them stores nothing", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+
+    expect(readSettings(db, logger)).toEqual({ "answer.notes": "" })
+
+    expect(stored(db)).toEqual([])
+    expect(logger.records).toEqual([])
+  })
+
+  test("are read back as they were written, each stored as JSON under its own key", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+
+    writeSettings(db, { "answer.notes": NOTES }, logger)
+
+    expect(readSettings(db, logger)).toEqual({ "answer.notes": NOTES })
+    expect(stored(db)).toEqual([{ key: "answer.notes", value_json: JSON.stringify(NOTES) }])
+    expect(logger.records).toEqual([])
+  })
+
+  test("leave alone whatever else the settings table holds", () => {
+    const db = openMigrated()
+    writeSetting(db, "meeting.language", "English")
+
+    writeSettings(db, { "answer.notes": NOTES }, new MemoryLogger())
+
+    expect(readSettings(db, new MemoryLogger())).toEqual({ "answer.notes": NOTES })
+    expect(readSetting(db, "meeting.language", z.string())).toBe("English")
+  })
+
+  test("writing names the settings whose value is now another, and no setting that was given the value it had", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+
+    const first = writeSettings(db, { "answer.notes": NOTES }, logger)
+    const again = writeSettings(db, { "answer.notes": NOTES }, logger)
+    const cleared = writeSettings(db, { "answer.notes": "" }, logger)
+
+    expect([first, again, cleared]).toEqual([["answer.notes"], [], ["answer.notes"]])
+  })
+
+  test("writing a setting its default, which it had without being stored, changes nothing and stores the value all the same", () => {
+    const db = openMigrated()
+
+    expect(writeSettings(db, { "answer.notes": "" }, new MemoryLogger())).toEqual([])
+
+    expect(stored(db)).toEqual([{ key: "answer.notes", value_json: '""' }])
+  })
+
+  test("writing nothing, or a value left undefined, stores nothing", () => {
+    const db = openMigrated()
+
+    expect(writeSettings(db, {}, new MemoryLogger())).toEqual([])
+    expect(writeSettings(db, { "answer.notes": undefined }, new MemoryLogger())).toEqual([])
+
+    expect(stored(db)).toEqual([])
+  })
+
+  // Without a transaction around them, the rows written before the failure would stay.
+  test("takes back the changes of a write that fails after it has written: they are stored in one transaction", () => {
+    const db = openMigrated()
+    writeSetting(db, "meeting.language", "English")
+    db.exec("CREATE TRIGGER refuse_settings AFTER INSERT ON settings BEGIN SELECT RAISE(FAIL, 'refused by the test'); END")
+
+    expect(() => writeSettings(db, { "answer.notes": NOTES }, new MemoryLogger())).toThrow("refused by the test")
+
+    expect(stored(db)).toEqual([{ key: "meeting.language", value_json: '"English"' }])
+    expect(readSettings(db, new MemoryLogger())).toEqual({ "answer.notes": "" })
+  })
+
+  test("a stored value that no longer fits its schema reads as the default, with a warning that names the setting and not the value", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+    writeSetting(db, "answer.notes", { text: "what the wombat typed" })
+
+    expect(readSettings(db, logger)).toEqual({ "answer.notes": "" })
+
+    expect(logger.records).toEqual([{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "answer.notes" } }])
+    logger.assertNoContent(["wombat"])
+    // Reading repairs nothing: the value stays as it is until the setting is written again.
+    expect(stored(db)).toEqual([{ key: "answer.notes", value_json: '{"text":"what the wombat typed"}' }])
+  })
+
+  test("a stored value that is too long for its schema reads as the default too", () => {
+    const db = openMigrated()
+    const logger = new MemoryLogger()
+    writeSetting(db, "answer.notes", "n".repeat(4_001))
+
+    expect(readSettings(db, logger)).toEqual({ "answer.notes": "" })
+
+    expect(logger.records.map((record) => record.event)).toEqual(["setting_invalid"])
+  })
+
+  test("writing over a stored value that did not fit puts the setting right, and counts as a change only if the default is not what was written", () => {
+    const db = openMigrated()
+    writeSetting(db, "answer.notes", 7)
+    const logger = new MemoryLogger()
+
+    const toDefault = writeSettings(db, { "answer.notes": "" }, logger)
+    const warnedWhileWriting = logger.records.length
+    writeSetting(db, "answer.notes", 7)
+    const toNotes = writeSettings(db, { "answer.notes": NOTES }, logger)
+
+    expect([toDefault, toNotes]).toEqual([[], ["answer.notes"]])
+    expect(warnedWhileWriting).toBe(1)
+    expect(readSettings(db, new MemoryLogger())).toEqual({ "answer.notes": NOTES })
+  })
+
+  test("a stored value that is not JSON is an error still: no change of a schema leaves one behind", () => {
+    const db = openMigrated()
+    db.run("INSERT INTO settings (key, value_json) VALUES (?, ?)", "answer.notes", "what the wombat typed")
+
+    const thrown = thrownBy(() => readSettings(db, new MemoryLogger()))
+
+    expect(thrown).toBeInstanceOf(KurokoError)
+    expect(thrown).toMatchObject({ message: "setting answer.notes is not stored as valid JSON" })
   })
 })

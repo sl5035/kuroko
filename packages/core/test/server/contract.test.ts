@@ -25,6 +25,9 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "events.unsubscribe": () => ({ topics: ["core.status"] }),
   "secrets.set": () => ({ name: "openai.apiKey", value: "made-up-quoll-key" }),
   "secrets.status": () => ({}),
+  "settings.get": () => ({}),
+  "settings.update": () => ({ changes: { "answer.notes": "The okapi-word team is mine." } }),
+  "settings.set": () => ({ changes: { "answer.notes": "The okapi-word team is mine." } }),
   "search.query": () => ({
     query: "okapi-word webhook retries",
     limit: 5,

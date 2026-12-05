@@ -96,7 +96,7 @@ export {
 } from "./jobs"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
-export { readSetting, writeSetting } from "./settings"
+export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 
 const BACKUPS_KEPT = 3
 

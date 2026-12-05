@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
 import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
+import { SETTING_KEYS, type SettingKey, SETTINGS, WINDOW_SETTING_KEYS } from "../src/settings"
 
 const TIME = "2026-03-02T09:00:00.000Z"
 const LATER = "2026-03-09T09:00:00.000Z"
@@ -38,6 +39,12 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "settings.get": { params: {}, result: { settings: { "answer.notes": "I lead the billing team." } } },
+  "settings.update": {
+    params: { changes: { "answer.notes": "I lead the billing team.\nI joined in March." } },
+    result: { settings: { "answer.notes": "I lead the billing team.\nI joined in March." } }
+  },
+  "settings.set": { params: { changes: { "answer.notes": "" } }, result: { settings: { "answer.notes": "" } } },
   "search.query": {
     params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER },
     result: {
@@ -127,6 +134,9 @@ describe("the method table", () => {
       "events.unsubscribe",
       "secrets.set",
       "secrets.status",
+      "settings.get",
+      "settings.update",
+      "settings.set",
       "search.query",
       "search.open",
       "sources.list",
@@ -135,8 +145,8 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set, search, open a hit and list the sources, and nothing else", () => {
-    const forWindows = ["health", "secrets.status", "search.query", "search.open", "sources.list"]
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit and list the sources", () => {
+    const forWindows = ["health", "secrets.status", "settings.get", "settings.update", "search.query", "search.open", "sources.list"]
 
     expect(WINDOW_METHODS).toEqual(forWindows)
     expect(METHOD_NAMES.filter((name) => METHODS[name].window)).toEqual(forWindows)
@@ -145,6 +155,11 @@ describe("the method table", () => {
   // A key travels from the shell or the command line to the core: a window is only ever told whether one is set.
   it("keeps the method that hands the core a key from windows", () => {
     expect(METHODS["secrets.set"].window).toBe(false)
+  })
+
+  // A window has settings.update, which takes the settings a window may change and no other.
+  it("keeps the method that changes any setting from windows", () => {
+    expect(METHODS["settings.set"].window).toBe(false)
   })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
@@ -286,6 +301,58 @@ describe("the method table", () => {
       ["an object by name in place of the list", { secrets: { "openai.apiKey": true } }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["settings.get", "settings.update", "settings.set"] as const)("%s", (method) => {
+    const { result } = METHODS[method]
+    const settings = SAMPLES["settings.get"].result.settings
+
+    it.each([
+      ["a result that leaves a setting out", { settings: {} }],
+      ["a setting no table has", { settings: { ...settings, "answer.mood": "cheerful" } }],
+      ["a value that does not fit its setting", { settings: { ...settings, "answer.notes": 7 } }],
+      ["the settings without the member that holds them", settings]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["settings.update", "settings.set"] as const)("%s", (method) => {
+    const { params } = METHODS[method]
+
+    it("takes no change at all, and a change left undefined as none", () => {
+      expect(params.parse({ changes: {} })).toStrictEqual({ changes: {} })
+      expect(params.safeParse({ changes: { "answer.notes": undefined } }).success).toBe(true)
+    })
+
+    it.each([
+      ["no changes", {}],
+      ["a setting no table has", { changes: { "answer.mood": "cheerful" } }],
+      ["a setting no table has beside one it has", { changes: { "answer.notes": "made-up notes", "answer.mood": "cheerful" } }],
+      ["notes of 4,001 characters", { changes: { "answer.notes": "n".repeat(4_001) } }],
+      ["notes that are not a string", { changes: { "answer.notes": ["made-up notes"] } }],
+      ["null in place of a value", { changes: { "answer.notes": null } }],
+      ["a list of changes", { changes: [{ "answer.notes": "made-up notes" }] }],
+      ["the value outside the changes", { "answer.notes": "made-up notes" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("the settings each of the two changing methods takes", () => {
+    const taken = (method: "settings.update" | "settings.set"): string[] => Object.keys(METHODS[method].params.shape.changes.shape)
+    const takes = (method: "settings.update" | "settings.set", key: SettingKey): boolean =>
+      METHODS[method].params.safeParse({ changes: { [key]: SETTINGS[key].default } }).success
+
+    it("are every setting for settings.set, and for settings.update the ones a window may change", () => {
+      expect(taken("settings.set")).toEqual([...SETTING_KEYS])
+      expect(taken("settings.update")).toEqual([...WINDOW_SETTING_KEYS])
+    })
+
+    it.each(SETTING_KEYS)("%s is taken by settings.set, and by settings.update only if a window may change it", (key) => {
+      expect(takes("settings.set", key)).toBe(true)
+      expect(takes("settings.update", key)).toBe(SETTINGS[key].window)
     })
   })
 
@@ -471,6 +538,9 @@ describe("the method table", () => {
       | "events.unsubscribe"
       | "secrets.set"
       | "secrets.status"
+      | "settings.get"
+      | "settings.update"
+      | "settings.set"
       | "search.query"
       | "search.open"
       | "sources.list"
@@ -491,8 +561,8 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: "core.status"[] }>()
-    expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: "core.status"[] }>()
+    expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: ("core.status" | "settings.changed")[] }>()
+    expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: ("core.status" | "settings.changed")[] }>()
   })
 
   it("gives the secrets methods their own parameter and result types, none of which returns a key", () => {
@@ -500,6 +570,15 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"secrets.set">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"secrets.status">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"secrets.status">>().toEqualTypeOf<{ secrets: { name: SecretName; set: boolean }[] }>()
+  })
+
+  it("gives the settings methods their own parameter and result types", () => {
+    expectTypeOf<MethodParams<"settings.get">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"settings.get">>().toEqualTypeOf<{ settings: { "answer.notes": string } }>()
+    expectTypeOf<MethodParams<"settings.update">>().toEqualTypeOf<{ changes: { "answer.notes"?: string | undefined } }>()
+    expectTypeOf<MethodResult<"settings.update">>().toEqualTypeOf<{ settings: { "answer.notes": string } }>()
+    expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{ changes: { "answer.notes"?: string | undefined } }>()
+    expectTypeOf<MethodResult<"settings.set">>().toEqualTypeOf<{ settings: { "answer.notes": string } }>()
   })
 
   it("gives the search and source methods their own parameter and result types", () => {

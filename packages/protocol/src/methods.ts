@@ -1,6 +1,7 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
 import { SECRET_NAMES } from "./secrets"
+import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -21,6 +22,8 @@ const VISIBILITY_SCHEMA = z.enum(["public", "private", "dm"])
 const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
 // A dot matches every character but a line break, so a key that holds one is refused.
 const SECRET_VALUE_SCHEMA = z.string().min(1).max(500).regex(/^.*$/)
+/** Every setting as it stands: the stored value, or the default of a setting that was never changed. */
+const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })
 
 const SEARCH_HIT_SCHEMA = z.strictObject({
   chunkId: z.string(),
@@ -100,6 +103,22 @@ export const METHODS = {
     params: NOTHING_SCHEMA,
     result: z.strictObject({ secrets: z.array(z.strictObject({ name: SECRET_NAME_SCHEMA, set: z.boolean() })) }),
     window: true,
+    dev: false
+  },
+  "settings.get": { params: NOTHING_SCHEMA, result: ALL_SETTINGS_SCHEMA, window: true, dev: false },
+  // Changes settings a window may change, and refuses any other key. Like settings.set it stores all of its changes or
+  // none, and answers with every setting as it then stands.
+  "settings.update": {
+    params: z.strictObject({ changes: WINDOW_SETTING_CHANGES_SCHEMA }),
+    result: ALL_SETTINGS_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Changes any of the settings, for the shell and the command line.
+  "settings.set": {
+    params: z.strictObject({ changes: SETTING_CHANGES_SCHEMA }),
+    result: ALL_SETTINGS_SCHEMA,
+    window: false,
     dev: false
   },
   "search.query": {

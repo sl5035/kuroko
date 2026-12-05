@@ -56,6 +56,9 @@ export const OPENED: MethodResult<"search.open"> = {
   spans: []
 }
 
+/** What the stand-ins for the settings methods answer with, whatever they are asked: every setting as a new core has it. */
+export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = { "answer.notes": "" }
+
 /** What the stand-in for dev.seed answers with, whatever folder is named. */
 export const SEEDED: MethodResult<"dev.seed"> = {
   accountId: "fixture-stand-in",
@@ -73,6 +76,9 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   shutdown: () => ({}),
   "secrets.set": () => ({}),
   "secrets.status": () => ({ secrets: [] }),
+  "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
+  "settings.update": () => ({ settings: SETTINGS_AS_NEW }),
+  "settings.set": () => ({ settings: SETTINGS_AS_NEW }),
   "search.query": () => ({ hits: [], vectorSearch: "off" }),
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),

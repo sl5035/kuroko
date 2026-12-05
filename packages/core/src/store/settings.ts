@@ -1,5 +1,8 @@
-import type { ZodType } from "zod"
+import { isDeepStrictEqual } from "node:util"
+import { type SettingChanges, SETTING_KEYS, type SettingKey, SETTINGS, type Settings, SETTINGS_SCHEMA } from "@kuroko/protocol"
+import { z, type ZodType } from "zod"
 import { KurokoError } from "../platform/errors"
+import type { Logger } from "../platform/logger"
 import type { Db } from "./database"
 
 /** Reads a setting and checks it against its schema. Undefined means the key was never written. */
@@ -20,6 +23,44 @@ export function writeSetting(db: Db, key: string, value: unknown): void {
     key,
     valueJson
   )
+}
+
+/**
+ * Every product setting with its value: the stored one, or the default of a setting that was never changed. A stored value
+ * that no longer fits its setting's schema is no error: the default stands in for it, and a warning names the setting.
+ */
+export function readSettings(db: Db, logger: Logger): Settings {
+  const values: Record<string, unknown> = {}
+  for (const key of SETTING_KEYS) values[key] = readProductSetting(db, key, logger)
+  return SETTINGS_SCHEMA.parse(values)
+}
+
+/**
+ * Stores new values for some of the product settings, all of them or none, and returns the settings whose value is now
+ * another than it was. The values have passed their schemas, as those of the protocol's methods have.
+ */
+export function writeSettings(db: Db, changes: SettingChanges, logger: Logger): SettingKey[] {
+  return db.transaction(() => {
+    const before = readSettings(db, logger)
+    const changed: SettingKey[] = []
+    for (const key of SETTING_KEYS) {
+      const value = changes[key]
+      if (value === undefined) continue
+      writeSetting(db, key, value)
+      if (!isDeepStrictEqual(before[key], value)) changed.push(key)
+    }
+    return changed
+  })
+}
+
+function readProductSetting(db: Db, key: SettingKey, logger: Logger): unknown {
+  const stored = readSetting(db, key, z.unknown())
+  if (stored === undefined) return SETTINGS[key].default
+  const parsed = SETTINGS[key].schema.safeParse(stored)
+  if (parsed.success) return parsed.data
+  // The value is the user's own, so the log gets the setting's name and nothing of what was stored.
+  logger.warn("store", "setting_invalid", { key })
+  return SETTINGS[key].default
 }
 
 function parseStored(key: string, valueJson: string): unknown {

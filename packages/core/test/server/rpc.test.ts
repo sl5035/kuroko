@@ -620,6 +620,26 @@ describe("events", () => {
     expect(() => rpc.publish("core.status", { status: "stopping" })).not.toThrow()
   })
 
+  test("a handler is handed the server's publish, so a call can tell the subscribers of what it did, and when", async () => {
+    const { socketPath } = await serveRpc({
+      health: (_params, { publish }) => {
+        publish("core.status", { status: "stopping" })
+        return HEALTH
+      },
+      shutdown: (_params, { afterResponse, publish }) => {
+        afterResponse(() => publish("core.status", { status: "stopping" }))
+        return {}
+      }
+    })
+    const peer = await greetedPeer(socketPath)
+    await peer.request(1, "events.subscribe", { topics: ["core.status"] })
+    const stopping = { jsonrpc: "2.0", method: "core.status", params: { status: "stopping" } }
+
+    // What a request returns is the next message on its connection: the event when it was sent at once, else the answer.
+    expect([await peer.request(2, "health", {}), await peer.nextJson()]).toEqual([stopping, successOf(2, HEALTH)])
+    expect([await peer.request(3, "shutdown", {}), await peer.nextJson()]).toEqual([successOf(3, {}), stopping])
+  })
+
   test("publish refuses params that break the event's schema, and sends nothing", async () => {
     const { socketPath, rpc } = await serveRpc()
     const peer = await greetedPeer(socketPath)

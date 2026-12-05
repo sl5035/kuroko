@@ -7,6 +7,7 @@ import { indexHandlers } from "./index"
 import type { ServiceHandlers } from "./rpc"
 import { searchHandlers } from "./search"
 import { secretsHandlers } from "./secrets"
+import { settingsHandlers } from "./settings"
 import { sourcesHandlers } from "./sources"
 
 export interface HandlerDependencies extends DevDependencies {
@@ -52,6 +53,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       return {}
     },
     ...secretsHandlers(dependencies),
+    ...settingsHandlers(dependencies),
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
     ...indexHandlers(dependencies),

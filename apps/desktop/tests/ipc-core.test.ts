@@ -549,8 +549,8 @@ describe("what the bridge carries, against what the protocol marks for windows",
   })
 
   // Nor is what is kept from windows nothing: were it, the refusals above would have been tried on no method at all.
-  it("keeps something from windows: the methods that stop the core and that hand it a key among them", () => {
-    expect(KEPT_FROM_WINDOWS).toEqual(expect.arrayContaining(["shutdown", "secrets.set"]))
+  it("keeps something from windows: the methods that stop the core, hand it a key and change any setting among them", () => {
+    expect(KEPT_FROM_WINDOWS).toEqual(expect.arrayContaining(["shutdown", "secrets.set", "settings.set"]))
   })
 })
 
@@ -591,6 +591,25 @@ describe("the relay on a real connection to a core", () => {
     expect(before).toStrictEqual({ ok: true, result: { secrets: noneSet } })
     expect(after).toStrictEqual({ ok: true, result: { secrets: [{ name: "openai.apiKey", set: true }, ...noneSet.slice(1)] } })
     expect(JSON.stringify(after)).not.toContain("quoll")
+  })
+
+  it("lets a window read the settings and change those it may, and tells every window which setting changed", async () => {
+    const { relay, broadcast, logger } = await relayed()
+    const notes = "The okapi team is mine."
+
+    const anySetting = await relay.call("settings.set", { changes: { "answer.notes": notes } })
+    const asNew = await relay.call("settings.get", {})
+    const changed = await relay.call("settings.update", { changes: { "answer.notes": notes } })
+    const unknown = await relay.call("settings.update", { changes: { "answer.mood": "cheerful" } })
+    // The core answers in order, so by this answer the event of the change has reached the shell.
+    await relay.call("health", {})
+
+    expect(anySetting).toStrictEqual({ ok: false, error: { code: "method_not_found" } })
+    expect(asNew).toStrictEqual({ ok: true, result: { settings: { "answer.notes": "" } } })
+    expect(changed).toStrictEqual({ ok: true, result: { settings: { "answer.notes": notes } } })
+    expect(unknown).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+    expect(broadcast.mock.calls).toEqual([["core:event", { event: "settings.changed", params: { keys: ["answer.notes"] } }]])
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/okapi|cheerful|mood/)
   })
 
   it("has the core send its events, and passes on what a core that stops says of itself", async () => {

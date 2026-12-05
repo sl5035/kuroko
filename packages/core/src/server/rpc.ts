@@ -30,8 +30,10 @@ export interface CallContext {
   connectionId: string
   /** Aborts when the connection closes. */
   signal: AbortSignal
-  /** Runs `fn` once the handler has succeeded and its response is on its way, for work that would cut that response off. */
+  /** Runs `fn` once the handler has succeeded and its response is on its way: for work that would cut the response off, or should follow it. */
   afterResponse(fn: () => void): void
+  /** Sends an event to every connection subscribed to it, as the server's own `publish` does. */
+  publish: RpcServer["publish"]
 }
 
 type ParsedParams<M extends MethodName> = z.output<(typeof METHODS)[M]["params"]>
@@ -111,6 +113,15 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
     if (connections.has(connection.id)) connection.socket.send(JSON.stringify(message))
   }
 
+  function publish<E extends EventName>(event: E, params: EventParams<E>): void {
+    const parsed = EVENT_SCHEMAS[event].params.safeParse(params)
+    if (!parsed.success) throw new KurokoError(`${event} event params do not match their schema: ${describeIssues(parsed.error)}`)
+    const notification = buildNotification(event, parsed.data)
+    for (const connection of connections.values()) {
+      if (connection.topics.has(event)) send(connection, notification)
+    }
+  }
+
   async function invoke<M extends MethodName>(connection: Connection, method: M, params: unknown, context: CallContext) {
     const schemas = METHOD_SCHEMAS[method]
     const parsed = schemas.params.safeParse(params)
@@ -153,7 +164,8 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
     const context: CallContext = {
       connectionId: connection.id,
       signal: connection.closing.signal,
-      afterResponse: (fn) => void deferred.push(fn)
+      afterResponse: (fn) => void deferred.push(fn),
+      publish
     }
     let result: unknown
     let failure: RpcError | undefined
@@ -224,14 +236,7 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
       })
       socket.onClose(() => forget(connection))
     },
-    publish(event, params) {
-      const parsed = EVENT_SCHEMAS[event].params.safeParse(params)
-      if (!parsed.success) throw new KurokoError(`${event} event params do not match their schema: ${describeIssues(parsed.error)}`)
-      const notification = buildNotification(event, parsed.data)
-      for (const connection of connections.values()) {
-        if (connection.topics.has(event)) send(connection, notification)
-      }
-    },
+    publish,
     connectionCount: () => connections.size,
     closeAll() {
       for (const connection of [...connections.values()]) {
