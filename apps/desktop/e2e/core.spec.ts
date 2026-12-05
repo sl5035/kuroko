@@ -1,10 +1,9 @@
-import { _electron as electron, expect, test } from "@playwright/test"
+import { expect } from "@playwright/test"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
-import { APP_FOLDER, connectWhenServed, CORE_READY_MS, coreProcessId } from "./support"
+import { connectWhenServed, CORE_READY_MS, coreProcessId, quitApp, test } from "./support"
 
 function parentOf(pid: number): number {
   return Number(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim())
@@ -34,74 +33,85 @@ function loggedStates(shellLog: string): string[] {
   return [...lines].map(([, state, reason]) => `${state} ${reason}`)
 }
 
-test("the app starts its core, lets a window reach it, starts it again when it is killed, and stops it before it quits", async () => {
-  // A short path, resolved: the folder holds the core's Unix socket, whose path length is limited.
-  const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "kk-e2e-"))
+/**
+ * The states without a connection lost just before the core's process was seen to go. A killed core's socket can
+ * close before Electron reports the exit, and the shell then says both, which is as right as the exit alone.
+ */
+function withKillSaidOnce(states: string[]): string[] {
+  return states.filter((state, index) => !(state === "starting connection_lost" && states[index + 1] === "restarting process_exited"))
+}
+
+test("the app starts its core, lets a window reach it, starts it again when it is killed, and stops it before it quits", async ({
+  home,
+  launchApp
+}) => {
   const paths = homePaths(home)
   const shellLog = path.join(paths.logsDir, "shell.log")
   const mode = (file: string): number => fs.statSync(file).mode & 0o777
   // A core takes a key like this one from its environment when it has it, so the app must not hand its own on.
-  const env = { ...process.env, KUROKO_HOME: home, OPENAI_API_KEY: "sk-made-up-key-in-the-environment" }
-  const app = await electron.launch({ args: [APP_FOLDER], env })
-  let closed = false
-  try {
-    const first = await connectWhenServed(paths.socket)
-    expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
-    await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0])
+  const app = await launchApp({ ...process.env, OPENAI_API_KEY: "sk-made-up-key-in-the-environment" })
 
-    expect(mode(paths.socket)).toBe(0o600)
-    expect(mode(paths.runDir)).toBe(0o700)
-    expect(mode(paths.dbFile)).toBe(0o600)
+  const first = await connectWhenServed(paths.socket)
+  expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
+  await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0])
 
-    const firstPid = await coreProcessId(app)
-    expect(parentOf(firstPid)).toBe(app.process().pid)
-    const started = ["starting start_requested", "ready connected"]
-    await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(started)
+  expect(mode(paths.socket)).toBe(0o600)
+  expect(mode(paths.runDir)).toBe(0o700)
+  expect(mode(paths.dbFile)).toBe(0o600)
 
-    // A window reaches the core through the shell, which passes on what the protocol marks for windows and no more.
-    const toolbar = await app.firstWindow()
-    await expect(toolbar.getByRole("button", { name: "Ask" })).toBeVisible()
-    const stopping: string[] = []
-    first.on("core.status", ({ status }) => stopping.push(status))
-    await first.subscribe(["core.status"])
-    expect(await toolbar.evaluate(`window.api.invoke("core:state")`)).toEqual({ state: "ready", reason: "connected" })
-    const healthy = { ok: true, result: { status: "ok", vectorSearch: true } }
-    expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
-    // The protocol has shutdown, but not for a window: the core is never asked, and goes on answering.
-    expect(await toolbar.evaluate(`window.api.core.call("shutdown", {})`)).toEqual({ ok: false, error: { code: "method_not_found" } })
-    expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
-    expect(stopping).toEqual([])
-    first.close()
-    await toolbar.evaluate(`void (window.coreStates = [], window.api.on("core:state", (status) => window.coreStates.push(status)))`)
+  const firstPid = await coreProcessId(app)
+  expect(parentOf(firstPid)).toBe(app.process().pid)
+  const started = ["starting start_requested", "ready connected"]
+  await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(started)
 
-    process.kill(firstPid, "SIGKILL")
-    const second = await connectWhenServed(paths.socket)
-    expect(await second.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
-    second.close()
-    const secondPid = await coreProcessId(app, firstPid)
-    expect(parentOf(secondPid)).toBe(app.process().pid)
-    const restarted = [...started, "restarting process_exited", "starting restart_due", "ready connected"]
-    await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(restarted)
-    await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0, 0])
-    // The window was told of each change and why, and its calls now go to the core that was started in the first one's place.
-    await expect
-      .poll(() => toolbar.evaluate(`window.coreStates`))
-      .toEqual([
-        { state: "restarting", reason: "process_exited" },
-        { state: "starting", reason: "restart_due" },
-        { state: "ready", reason: "connected" }
-      ])
-    expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
+  // A window reaches the core through the shell, which passes on what the protocol marks for windows and no more.
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Ask" })).toBeVisible()
+  const stopping: string[] = []
+  first.on("core.status", ({ status }) => stopping.push(status))
+  await first.subscribe(["core.status"])
+  expect(await toolbar.evaluate(`window.api.invoke("core:state")`)).toEqual({ state: "ready", reason: "connected" })
+  const healthy = { ok: true, result: { status: "ok", vectorSearch: true } }
+  expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
+  // The protocol has shutdown, but not for a window: the core is never asked, and goes on answering.
+  expect(await toolbar.evaluate(`window.api.core.call("shutdown", {})`)).toEqual({ ok: false, error: { code: "method_not_found" } })
+  expect(await first.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
+  expect(stopping).toEqual([])
+  first.close()
+  await toolbar.evaluate(
+    `void (window.coreStates = [], window.api.on("core:state", ({ state, reason }) => window.coreStates.push(state + " " + reason)))`
+  )
 
-    await app.close()
-    closed = true
-    expect(fs.existsSync(paths.socket)).toBe(false)
-    await expect.poll(() => isRunning(secondPid)).toBe(false)
-    // The shell saw the core end by itself, with the status of a clean stop, so the quit had waited for it.
-    expect(loggedStates(shellLog)).toEqual([...restarted, "stopped stop_requested"])
-    expect(fs.readFileSync(shellLog, "utf8")).toContain('[core] process exited {"code":0}')
-  } finally {
-    if (!closed) await app.close()
-    fs.rmSync(home, { recursive: true, force: true })
-  }
+  process.kill(firstPid, "SIGKILL")
+  const second = await connectWhenServed(paths.socket)
+  expect(await second.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
+  second.close()
+  const secondPid = await coreProcessId(app, firstPid)
+  expect(parentOf(secondPid)).toBe(app.process().pid)
+  const restarted = ["restarting process_exited", "starting restart_due", "ready connected"]
+  await expect.poll(() => withKillSaidOnce(loggedStates(shellLog)), { timeout: CORE_READY_MS }).toEqual([...started, ...restarted])
+  await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0, 0])
+  // The window was told of each change and why, and its calls now go to the core that was started in the first one's place.
+  await expect.poll(async () => withKillSaidOnce(await toolbar.evaluate<string[]>(`window.coreStates`))).toEqual(restarted)
+  expect(await toolbar.evaluate(`window.api.core.call("health", {})`)).toMatchObject(healthy)
+
+  await quitApp(app)
+  expect(fs.existsSync(paths.socket)).toBe(false)
+  await expect.poll(() => isRunning(secondPid)).toBe(false)
+  // The shell saw the core end with the status of a clean stop: it was asked and not killed, and the quit waited for it.
+  expect(withKillSaidOnce(loggedStates(shellLog))).toEqual([...started, ...restarted, "stopped stop_requested"])
+  expect(fs.readFileSync(shellLog, "utf8")).toContain('[core] process exited {"code":0}')
+})
+
+// Electron takes an environment with nothing in it for none at all, and hands such a process the app's whole one.
+test("the core gets none of the app's environment, even when the app was started without HOME and TMPDIR", async ({ home, launchApp }) => {
+  const paths = homePaths(home)
+  const bare = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "HOME" && name !== "TMPDIR"))
+  await launchApp({ ...bare, ANTHROPIC_API_KEY: "sk-ant-made-up-key-in-the-environment" })
+
+  const client = await connectWhenServed(paths.socket)
+  expect(await client.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
+  client.close()
+
+  await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0])
 })
