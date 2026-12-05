@@ -49,6 +49,22 @@ interface StoredChunk extends Omit<ChunkRow, "spans"> {
 
 const SPANS_SCHEMA = z.array(z.strictObject({ objectId: z.string(), eventSeq: z.int(), start: z.int(), end: z.int() }))
 
+/**
+ * The rows of the chunks cut from the lines of one meeting, under whatever account they came in. Its units are keyed
+ * `meeting:<id>:<number>`, and an id can hold a colon itself, so what follows the id has to be a number and nothing more.
+ */
+export function meetingChunkRowids(db: Db, meetingId: string): number[] {
+  // Asked account by account: the index that finds a unit by its key begins with the account and the source.
+  const rows = db.all<{ rowid: number }>(
+    `SELECT c.rowid FROM source_account a
+     CROSS JOIN chunk c ON c.account_id = a.id AND c.source = 'meeting' AND c.unit_key >= ?1 AND c.unit_key < ?2
+     WHERE substr(c.unit_key, length(?1) + 1) NOT GLOB '*[^0-9]*'`,
+    `meeting:${meetingId}:`,
+    `meeting:${meetingId};`
+  )
+  return rows.map((row) => row.rowid)
+}
+
 /** The chunk with this id, or undefined when its unit no longer has one there, or its account is being removed. */
 export function readChunk(db: Db, id: string): ChunkRow | undefined {
   const row = db.get<StoredChunk>(

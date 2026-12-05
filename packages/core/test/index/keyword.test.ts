@@ -16,7 +16,8 @@ import {
   OTHER_ACCOUNT,
   removal,
   storedChunks,
-  type Bench
+  type Bench,
+  line
 } from "../ingest/support"
 
 type Filters = Partial<Omit<KeywordQuery, "query">>
@@ -223,6 +224,55 @@ describe("searchKeyword", () => {
 
       expect(found(bench, "rollout", { limit: 1, sources: ["slack"] })).toEqual(["#launch, 2026-10-10 09:00"])
       expect(found(bench, "rollout", { limit: 1, until: at(10) })).toEqual(["#launch, 2026-10-10 09:00"])
+    })
+  })
+
+  describe("a meeting whose own lines are left out", () => {
+    const said = (meetingId: string, seq: number, text: string) => line(seq, { meetingId, meetingTitle: `Of ${meetingId}`, text })
+    const PLAN = note("doc-plan", "Rollout plan", "How the rollout goes.")
+    const EVENTS = [
+      said("meeting-1", 0, "The rollout slipped: its checklist was late, and a checklist is a checklist."),
+      // The line numbered nine lies in the meeting's second stretch, a unit of its own.
+      said("meeting-1", 9, "So the rollout is on the ninth."),
+      said("meeting-12", 0, "The rollout needs a checklist."),
+      // An id that reads as a stretch of the first meeting.
+      said("meeting-1:0", 3, "Nobody owns the rollout."),
+      PLAN
+    ]
+
+    test("are found by no search that leaves it out, in whichever stretch of it, while every other meeting's are", async () => {
+      const bench = await benchWith(EVENTS)
+
+      expect(found(bench, "rollout").sort()).toEqual([
+        "Of meeting-1, 2026-10-10",
+        "Of meeting-1, 2026-10-10",
+        "Of meeting-12, 2026-10-10",
+        "Of meeting-1:0, 2026-10-10",
+        "Rollout plan"
+      ])
+      expect(found(bench, "rollout", { exceptMeeting: "meeting-1" }).sort()).toEqual([
+        "Of meeting-12, 2026-10-10",
+        "Of meeting-1:0, 2026-10-10",
+        "Rollout plan"
+      ])
+      expect(found(bench, "rollout", { exceptMeeting: "meeting-1:0" })).toHaveLength(4)
+      expect(found(bench, "rollout", { exceptMeeting: "meeting" })).toHaveLength(5)
+    })
+
+    test("make room before the limit: the best of the others is found, though a line of that meeting matches better", async () => {
+      const bench = await benchWith(EVENTS)
+
+      expect(found(bench, "checklist", { limit: 1 })).toEqual(["Of meeting-1, 2026-10-10"])
+      expect(found(bench, "checklist", { limit: 1, exceptMeeting: "meeting-1" })).toEqual(["Of meeting-12, 2026-10-10"])
+      // The same with a filter beside it, which is another query.
+      expect(found(bench, "checklist", { limit: 1, sources: ["meeting"] })).toEqual(["Of meeting-1, 2026-10-10"])
+      expect(found(bench, "checklist", { limit: 1, exceptMeeting: "meeting-1", sources: ["meeting"] })).toEqual([
+        "Of meeting-12, 2026-10-10"
+      ])
+      expect(found(bench, "rollout", { limit: 5, exceptMeeting: "meeting-1", sources: ["meeting"] }).sort()).toEqual([
+        "Of meeting-12, 2026-10-10",
+        "Of meeting-1:0, 2026-10-10"
+      ])
     })
   })
 

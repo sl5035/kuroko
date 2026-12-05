@@ -3,6 +3,8 @@ export interface RetrievalFilters {
   /** Inclusive bounds on a chunk's time, as UTC strings. */
   since?: string
   until?: string
+  /** A meeting whose own lines are left out: for a question asked in it, what was just said there is no evidence. */
+  exceptMeeting?: string
 }
 
 export type RetrievalLeg = "exact" | "keyword" | "vector"

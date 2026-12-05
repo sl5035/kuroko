@@ -252,7 +252,7 @@ function understood(db: Db, { question, meetingId, image }: AskRequest): Underst
   }
   // What the other side said before the question: before its line that was taken, or last of all when the question was typed.
   const before = theirs.at(question === undefined ? -2 : -1)
-  return { question: taken, query: searchQuery(taken, before), conversation: text, image }
+  return { question: taken, query: searchQuery(taken, before), conversation: text, meetingId, image }
 }
 
 /** The code for what kept an answer from being worked out. Only a failure of the provider is told as one. */

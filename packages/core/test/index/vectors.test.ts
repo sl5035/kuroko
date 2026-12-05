@@ -169,6 +169,35 @@ describe("searchVectors", () => {
     })
   })
 
+  test("leaves out the chunks of a meeting it is given, and scores as many of the others as it would without them", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db, { model: "hand-made", dimensions: 64 })
+    const random = seededRandom(11)
+    const target = unit(Float32Array.from({ length: 64 }, () => random.next() * 2 - 1))
+    const stretch = (meetingId: string, n: number) => ({ source: "meeting", unitKind: "meeting", unitKey: `meeting:${meetingId}:${n}` })
+    // More stretches of the meeting than the first pass keeps lie nearer the query than anything else.
+    db.transaction(() => {
+      for (let n = 0; n < 150; n++) embedded(db, index, chunkOf(`said-${n} is close`, stretch("meeting-1", n)), near(target, 0.05, random))
+      for (let n = 0; n < 3; n++)
+        embedded(db, index, chunkOf(`earlier-${n} is further`, stretch("meeting-2", n)), near(target, 0.6, random))
+      embedded(db, index, chunkOf("plan is further too"), near(target, 0.6, random))
+    })
+
+    expect(found(db, index, target, { limit: 5 }).every((id) => id.startsWith("said-"))).toBe(true)
+    expect(found(db, index, target, { limit: 5, exceptMeeting: "meeting-1" }).sort()).toEqual([
+      "earlier-0",
+      "earlier-1",
+      "earlier-2",
+      "plan"
+    ])
+    expect(found(db, index, target, { limit: 5, exceptMeeting: "meeting-1", sources: ["meeting"] }).sort()).toEqual([
+      "earlier-0",
+      "earlier-1",
+      "earlier-2"
+    ])
+    expect(found(db, index, target, { limit: 200, exceptMeeting: "meeting-2" })).toHaveLength(151)
+  })
+
   test("keeps as many candidates for several sources as for all: a search of every source finds what a search of everything does", () => {
     const { db } = openVectorBench()
     const index = wordIndex(db, EIGHT)

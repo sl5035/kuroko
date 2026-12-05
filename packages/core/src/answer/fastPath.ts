@@ -38,6 +38,8 @@ export interface FastPathRequest {
   query?: string
   /** The last lines of the meeting the question was asked in, wrapped: context for the model, which no line may cite. */
   conversation?: string
+  /** The meeting the question was asked in: the search leaves out its own lines, which are context and never an excerpt. */
+  meetingId?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
   /** Aborts when the answer is cancelled: the run then hands nothing more on. */
@@ -103,7 +105,9 @@ export async function runFastPath(
   const { db, clock, retrieve } = seams
   hooks.state("retrieving")
   const searchedAt = clock.monotonic()
-  const retrieval = await retrieve({ query: request.query ?? request.question, limit: RETRIEVAL_LIMIT, signal: request.signal })
+  const { meetingId, signal } = request
+  const filters = meetingId === undefined ? {} : { filters: { exceptMeeting: meetingId } }
+  const retrieval = await retrieve({ query: request.query ?? request.question, limit: RETRIEVAL_LIMIT, ...filters, signal })
   request.signal.throwIfAborted()
   progress.retrievalMs = Math.round(clock.monotonic() - searchedAt)
   progress.legs = retrieval.legs

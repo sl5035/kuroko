@@ -1,4 +1,5 @@
 import { listRemovals } from "../store/accounts"
+import { meetingChunkRowids } from "../store/chunks"
 import type { Db } from "../store/database"
 
 export interface KeywordQuery {
@@ -12,6 +13,8 @@ export interface KeywordQuery {
   since?: string
   /** Only chunks whose time is this or earlier. */
   until?: string
+  /** No chunk of this meeting's own lines. A search by key takes no notice: a line of a meeting has no key. */
+  exceptMeeting?: string
 }
 
 export interface KeywordHit {
@@ -51,27 +54,39 @@ const MATCHES = `SELECT c.rowid AS chunkRowid, c.id AS chunkId, -chunk_fts.rank 
   FROM chunk_fts CROSS JOIN chunk c ON c.rowid = chunk_fts.rowid WHERE ${RANKED} AND ${CHUNK_FILTERS}`
 // Ordered by nothing but that table's own rank, the matches arrive best first and the search ends at the limit. Ranked
 // after the join, every match would have its chunk read, and a search would cost as much as its words are common.
-const BEST_MATCHES = `${MATCHES} ORDER BY chunk_fts.rank LIMIT ?5`
+const BEST_MATCHES = `${MATCHES} AND chunk_fts.rowid NOT IN (SELECT value FROM json_each(?6)) ORDER BY chunk_fts.rank LIMIT ?5`
 const MATCHES_AMONG = `${MATCHES} AND chunk_fts.rowid IN (SELECT value FROM json_each(?5))`
 // Where no chunk is left out, the best matches are the best chunks: only so many are kept as are asked for, which spares
 // the full-text table sorting every match, and only their chunks are read.
-const BEST_OF_ALL = `WITH best AS MATERIALIZED (SELECT rowid, rank FROM chunk_fts WHERE ${RANKED} ORDER BY rank, rowid LIMIT ?2)
-  SELECT c.rowid AS chunkRowid, c.id AS chunkId, -best.rank AS score FROM best CROSS JOIN chunk c ON c.rowid = best.rowid`
+const bestOf = (matches: string): string =>
+  `WITH best AS MATERIALIZED (SELECT rowid, rank FROM chunk_fts WHERE ${matches} ORDER BY rank, rowid LIMIT ?2)
+   SELECT c.rowid AS chunkRowid, c.id AS chunkId, -best.rank AS score FROM best CROSS JOIN chunk c ON c.rowid = best.rowid`
+const BEST_OF_ALL = bestOf(RANKED)
+// With rows left out, each match is held against them before it is kept: asked this way only when some are.
+const BEST_OF_OTHERS = bestOf(`${RANKED} AND rowid NOT IN (SELECT value FROM json_each(?3))`)
 
 /**
  * Finds the chunks that hold any word of the query, best first. A chunk of an object the query names by its key, such
  * as ENG-101 or #214, comes before every other, whatever its score.
  */
-export function searchKeyword(db: Db, { query, limit, sources, since, until }: KeywordQuery): KeywordHit[] {
+export function searchKeyword(db: Db, { query, limit, sources, since, until, exceptMeeting }: KeywordQuery): KeywordHit[] {
   const match = matchExpression(query)
   if (match === undefined) return []
   const filters = [sources === undefined ? null : JSON.stringify(sources), since ?? null, until ?? null]
   const keyed = keyedChunkRowids(db, keysIn(query))
   const named = keyed.length === 0 ? [] : db.all<KeywordHit>(MATCHES_AMONG, match, ...filters, JSON.stringify(keyed)).sort(bestFirst)
   const namedRows = new Set(named.map((hit) => hit.chunkRowid))
-  const everyChunkCounts = filters.every((filter) => filter === null) && listRemovals(db).length === 0
-  const best = everyChunkCounts ? db.all<KeywordHit>(BEST_OF_ALL, match, limit) : db.all<KeywordHit>(BEST_MATCHES, match, ...filters, limit)
+  const best = bestMatches(db, match, filters, limit, exceptMeeting === undefined ? [] : meetingChunkRowids(db, exceptMeeting))
   return [...named, ...best.filter((hit) => !namedRows.has(hit.chunkRowid)).sort(bestFirst)].slice(0, limit)
+}
+
+/** The best matches among the chunks the filters leave, without the rows in `leftOut`: those make room before the limit. */
+function bestMatches(db: Db, match: string, filters: (string | null)[], limit: number, leftOut: number[]): KeywordHit[] {
+  const without = JSON.stringify(leftOut)
+  if (filters.some((filter) => filter !== null) || listRemovals(db).length > 0) {
+    return db.all<KeywordHit>(BEST_MATCHES, match, ...filters, limit, without)
+  }
+  return leftOut.length === 0 ? db.all<KeywordHit>(BEST_OF_ALL, match, limit) : db.all<KeywordHit>(BEST_OF_OTHERS, match, limit, without)
 }
 
 /**

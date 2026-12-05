@@ -726,18 +726,46 @@ describe("a question asked in a meeting that is in session", () => {
    * A core that has loaded the workspace, in which a meeting that is not kept is in session and has stored these lines,
    * each two seconds long and a second after the one before it. Its log is searched for what was said when the test finishes.
    */
-  async function coreInMeeting(lines: readonly [channel: "microphone" | "system", text: string][]) {
+  async function coreInMeeting(lines: Said, keep = false) {
     const core = await answeringCore()
     onTestFinished(() => core.platform.logger.assertNoContent(SPOKEN))
-    const { meetingId } = await core.client.call("session.start", { title: "Billing sync", keep: false, source: "transcript" })
+    return { ...core, meetingId: await meetingIn(core, lines, keep) }
+  }
+
+  /** Starts a meeting in a core and has it store the lines. One that is kept is waited for until the search holds every line. */
+  async function meetingIn(core: AnsweringCore, lines: Said, keep: boolean): Promise<string> {
+    const { meetingId } = await core.client.call("session.start", { title: "Quorum check", keep, source: "transcript" })
     for (const [index, [channel, text]] of lines.entries()) {
       const startMs = index * 3_000
       await core.client.call("session.transcriptEvent", { kind: "final", channel, text, startMs, endMs: startMs + 2_000 })
     }
     // A line of the microphone is stored once the echo filter has had its second with it.
     core.platform.clock.advance(ECHO_HOLD_MS)
-    return { ...core, meetingId }
+    if (keep) await untilSearchable(core, meetingId, lines.at(-1)?.[1] ?? "")
+    return meetingId
   }
+
+  /** What the search holds of a kept meeting's own lines: the text of the chunk they are cut into. */
+  function ownChunk(core: AnsweringCore, meetingId: string): string {
+    const chunk = ownConnection(core).get<{ text: string }>("SELECT text FROM chunk WHERE unit_key = ?", `meeting:${meetingId}:0`)
+    return chunk?.text ?? ""
+  }
+
+  /** Lets the background work go on until a kept meeting's chunk holds the line, and has its vector. */
+  function untilSearchable(core: AnsweringCore, meetingId: string, line: string): Promise<void> {
+    return until(core, async () => {
+      const { vectors } = await core.client.call("health", {})
+      return ownChunk(core, meetingId).includes(line) && vectors.embedded === CHUNKS + 1 && vectors.waiting === 0
+    })
+  }
+
+  /** What a request holds as its evidence: everything up to the end of the evidence block. */
+  function evidenceSent(request: LlmRequest): string {
+    const text = request.messages[0]?.text ?? ""
+    return text.slice(0, text.indexOf("</evidence>"))
+  }
+
+  type Said = readonly [channel: "microphone" | "system", text: string][]
 
   /** Asks in the meeting, in words or with none, and follows the answer to its end. */
   async function askIn(core: AnsweringCore & { meetingId: string }, question?: string): Promise<Followed> {
@@ -840,6 +868,77 @@ describe("a question asked in a meeting that is in session", () => {
 
     expect(answer.done).toMatchObject({ outcome: "cited" })
     expect(answer.lines.map((line) => line.text)).toEqual([STATUS_HEADLINE])
+  })
+
+  describe("when the meeting is kept, and so a source itself", () => {
+    const CHAIRS = "I think Dana Fairweather chairs the Zanzibar quorum."
+    const WRITTEN = "Is that written down anywhere?"
+    const CHAIRED = "Is the Zanzibar quorum chaired by Dana Fairweather?"
+    const STATUS_ASKED = "Quick one before we go: what is the status of ENG-101?"
+    const KEPT_SPOKEN = [CHAIRS, WRITTEN, CHAIRED, STATUS_ASKED, "Zanzibar", "Fairweather", "Quick one"]
+
+    test("is not answered from what was just said in it: the user's own words are found by a search, and are no excerpt of this one", async () => {
+      const core = await coreInMeeting(
+        [
+          ["microphone", CHAIRS],
+          ["system", WRITTEN]
+        ],
+        true
+      )
+      onTestFinished(() => core.platform.logger.assertNoContent(KEPT_SPOKEN))
+      core.llm.reply(["Dana Fairweather chairs the Zanzibar quorum [E1]\n", { end: USED }])
+
+      const answer = await askIn(core, "Who chairs it?")
+      const search = await core.client.call("search.query", { query: "Zanzibar quorum", limit: 5, legs: ["keyword"] })
+
+      expect(ownChunk(core, core.meetingId)).toContain(CHAIRS)
+      expect(search.hits.map((hit) => hit.source)).toEqual(["meeting"])
+      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
+      expect(answer.lines).toEqual([])
+      expect(core.llm.requests).toEqual([])
+      expect(searchedBy(core)[0]).toEqual([`${WRITTEN} Who chairs it?`])
+    })
+
+    test("with no question in words ends as it does in a meeting that is not kept: the line that is asked about is no excerpt of its own answer", async () => {
+      const core = await coreInMeeting([["system", CHAIRED]])
+      onTestFinished(() => core.platform.logger.assertNoContent(KEPT_SPOKEN))
+      const notKept = await askIn(core)
+      await core.client.call("session.finish", {})
+      const meetingId = await meetingIn(core, [["system", CHAIRED]], true)
+
+      const kept = await askIn({ ...core, meetingId })
+
+      expect(ownChunk(core, meetingId)).toContain(CHAIRED)
+      expect(notKept.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
+      expect(kept.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
+      expect(core.llm.requests).toEqual([])
+    })
+
+    test("keeps the lines of its answer when someone speaks while the model replies: the meeting's new line changes no excerpt it was sent", async () => {
+      const core = await coreInMeeting([["system", STATUS_ASKED]], true)
+      onTestFinished(() => core.platform.logger.assertNoContent(KEPT_SPOKEN))
+      core.llm.reply((request) => [{ pauseMs: ECHO_HOLD_MS + 500 }, ...statusReply(request)])
+
+      const { answerId } = await core.client.call("answer.ask", { meetingId: core.meetingId })
+      await until(core, () => core.llm.requests.length === 1)
+      await core.client.call("session.transcriptEvent", {
+        kind: "final",
+        channel: "microphone",
+        text: LOOKING,
+        startMs: 3_000,
+        endMs: 5_000
+      })
+      core.platform.clock.advance(ECHO_HOLD_MS)
+      await untilSearchable(core, core.meetingId, LOOKING)
+      core.platform.clock.advance(500)
+      const answer = await followed(core, answerId)
+
+      expect(answer.done).toMatchObject({ outcome: "cited" })
+      expect(answer.lines.map((line) => line.text)).toEqual([STATUS_HEADLINE])
+      expect(evidenceSent(firstRequest(core))).toContain(TICKET_TITLE)
+      expect(evidenceSent(firstRequest(core))).not.toContain("Quick one before we go")
+      expect(afterTheEvidence(firstRequest(core)).slice(1, 3)).toEqual(["<conversation>", `Them: ${STATUS_ASKED}`])
+    })
   })
 
   test("is refused when no question comes in words and the meeting's only lines are the user's own: nothing is stored, asked or told", async () => {

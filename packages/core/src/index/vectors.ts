@@ -1,3 +1,4 @@
+import { meetingChunkRowids } from "../store/chunks"
 import type { Db } from "../store/database"
 import { fullTable, signBits, timeKey, vectorBytes, type VectorIndex } from "../store/vectors"
 
@@ -10,6 +11,8 @@ export interface VectorQuery {
   since?: string
   /** Only chunks whose time is this or earlier. */
   until?: string
+  /** No chunk of this meeting's own lines. */
+  exceptMeeting?: string
 }
 
 export interface VectorHit {
@@ -37,7 +40,11 @@ export function candidateCount(limit: number): number {
  */
 export function searchVectors(db: Db, index: VectorIndex, queryVector: Float32Array, query: VectorQuery): VectorHit[] {
   if (!db.vectorSearch) return []
-  const { limit, sources, since, until } = query
+  const { limit, sources, since, until, exceptMeeting } = query
+  const leftOut = exceptMeeting === undefined ? [] : meetingChunkRowids(db, exceptMeeting)
+  // The first pass is asked for as many more as are left out of it afterwards, so the second scores as many as without.
+  const kept = candidateCount(limit)
+  const nearest = Math.min(kept + leftOut.length, MOST_CANDIDATES)
   // A filter is written into the first pass only when it is asked for: a condition that could be true of every row would
   // be applied to the nearest few instead. The table lies apart by source, so a search of some sources scans only theirs.
   const filters = [
@@ -51,7 +58,7 @@ export function searchVectors(db: Db, index: VectorIndex, queryVector: Float32Ar
     `WITH nearest AS MATERIALIZED (
        SELECT rowid, distance FROM ${index.name} WHERE embedding_bits MATCH vec_bit(?1) AND k = ?2 ${filters.join(" ")}
      ), kept AS MATERIALIZED (
-       SELECT rowid FROM nearest ORDER BY distance, rowid LIMIT ?2
+       SELECT rowid FROM nearest WHERE rowid NOT IN (SELECT value FROM json_each(?9)) ORDER BY distance, rowid LIMIT ?10
      )
      SELECT c.rowid AS chunkRowid, c.id AS chunkId, 1 - vec_distance_cosine(whole.embedding, ?6) AS score
      FROM kept
@@ -62,12 +69,14 @@ export function searchVectors(db: Db, index: VectorIndex, queryVector: Float32Ar
      ORDER BY score DESC, c.rowid
      LIMIT ?8`,
     signBits(queryVector),
-    candidateCount(limit),
+    nearest,
     sources === undefined ? null : JSON.stringify(sources),
     since === undefined ? null : timeKey(since),
     until === undefined ? null : timeKey(until),
     vectorBytes(queryVector),
     index.name,
-    limit
+    limit,
+    JSON.stringify(leftOut),
+    kept
   )
 }

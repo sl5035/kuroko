@@ -60,6 +60,7 @@ export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } f
 export {
   chunkedUnits,
   deleteChunksFrom,
+  meetingChunkRowids,
   readChunk,
   unitChunkHashes,
   writeChunk,
