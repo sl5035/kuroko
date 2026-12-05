@@ -1,4 +1,4 @@
-import { SECRET_NAMES, type SecretName } from "@kuroko/protocol"
+import { SECRET_NAMES, SECRET_VALUE_SCHEMA, type SecretName } from "@kuroko/protocol"
 
 /** Keys and tokens, held in memory only. The shell or the environment fills it; nothing here writes to disk. */
 export interface Secrets {
@@ -30,12 +30,16 @@ export function memorySecrets(initial: Record<string, string> = {}): Secrets {
   }
 }
 
-/** Reads the keys from their environment variables, for running without the app; an empty value counts as unset. */
+/**
+ * Reads the keys from their environment variables, for running without the app. The white space around a value is dropped,
+ * and a variable that then holds nothing, or not what the protocol takes for a key, counts as unset.
+ */
 export function secretsFromEnv(env: Record<string, string | undefined>): Record<string, string> {
   const secrets: Record<string, string> = {}
   for (const name of SECRET_NAMES) {
-    const value = env[SECRET_VARIABLES[name]]
-    if (value !== undefined && value !== "") secrets[name] = value
+    // A file of variables with another system's line ends leaves a carriage return on each value, and on each empty one.
+    const value = SECRET_VALUE_SCHEMA.safeParse(env[SECRET_VARIABLES[name]]?.trim())
+    if (value.success) secrets[name] = value.data
   }
   return secrets
 }

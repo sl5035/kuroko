@@ -1,6 +1,6 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
-import { SECRET_NAMES } from "./secrets"
+import { SECRET_NAMES, SECRET_VALUE_SCHEMA } from "./secrets"
 import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
 
 export interface MethodDefinition {
@@ -20,8 +20,6 @@ const TIME_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3
 /** Who can see a piece of text at its source, so the user knows what is safe to read aloud. */
 const VISIBILITY_SCHEMA = z.enum(["public", "private", "dm"])
 const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
-// A dot matches every character but a line break, so a key that holds one is refused.
-const SECRET_VALUE_SCHEMA = z.string().min(1).max(500).regex(/^.*$/)
 /** Every setting as it stands: the stored value, or the default of a setting that was never changed. */
 const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })
 

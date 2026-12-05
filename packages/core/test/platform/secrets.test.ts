@@ -1,4 +1,4 @@
-import { SECRET_NAMES } from "@kuroko/protocol"
+import { METHODS, SECRET_NAMES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { memorySecrets, SECRET_VARIABLES, secretsFromEnv } from "../../src/platform/secrets"
 
@@ -81,6 +81,61 @@ describe("secretsFromEnv", () => {
     const secrets = memorySecrets(secretsFromEnv({ ASSEMBLYAI_API_KEY: "s" }))
 
     expect(secrets.names()).toEqual(["assemblyai.apiKey"])
+  })
+
+  // A file of variables whose lines end as another system ends them leaves a carriage return on every value it sets.
+  test("takes a key without the white space around it, and with whatever white space lies inside it", () => {
+    const env = {
+      OPENAI_API_KEY: "made-up-quoll-key\r",
+      ANTHROPIC_API_KEY: "  made-up-numbat-key\t",
+      ASSEMBLYAI_API_KEY: "\uFEFFmade-up-wombat-key\r\n",
+      DEEPGRAM_API_KEY: "made up\tkey"
+    }
+
+    expect(secretsFromEnv(env)).toEqual({
+      "openai.apiKey": "made-up-quoll-key",
+      "anthropic.apiKey": "made-up-numbat-key",
+      "assemblyai.apiKey": "made-up-wombat-key",
+      "deepgram.apiKey": "made up\tkey"
+    })
+  })
+
+  test.each([
+    ["a space", " "],
+    ["spaces and tabs", " \t  \t"],
+    ["a carriage return", "\r"],
+    ["a line feed", "\n"],
+    ["line ends and spaces", " \r\n \r\n"]
+  ])("counts a variable that holds nothing but %s as unset", (_label, blank) => {
+    expect(secretsFromEnv({ OPENAI_API_KEY: blank, DEEPGRAM_API_KEY: "d" })).toEqual({ "deepgram.apiKey": "d" })
+  })
+
+  test.each([
+    ["a line feed inside it", "made-up\nkey"],
+    ["a carriage return inside it", "made-up\rkey"],
+    ["a line separator inside it", `made-up${String.fromCharCode(0x2028)}key`],
+    ["501 characters", "k".repeat(501)],
+    ["614 characters", "k".repeat(614)]
+  ])("takes no key from a variable with %s, which is not what a key can be", (_label, value) => {
+    expect(secretsFromEnv({ OPENAI_API_KEY: value, DEEPGRAM_API_KEY: "d" })).toEqual({ "deepgram.apiKey": "d" })
+  })
+
+  test("takes a key of 500 characters, and one that is 500 once the white space around it is dropped", () => {
+    const longest = "k".repeat(500)
+
+    expect(secretsFromEnv({ OPENAI_API_KEY: longest, ANTHROPIC_API_KEY: ` ${longest}\r\n` })).toEqual({
+      "openai.apiKey": longest,
+      "anthropic.apiKey": longest
+    })
+  })
+
+  // A core must not hold from its environment what it would refuse over its socket.
+  test("takes nothing that secrets.set would refuse", () => {
+    const values = ["made-up-key", "made-up-key\r", " ", "\r", "\n", "", "made-up\nkey", "k".repeat(500), "k".repeat(501), " \t "]
+    const taken = values.flatMap((value) => Object.values(secretsFromEnv({ OPENAI_API_KEY: value })))
+
+    expect(taken).toEqual(["made-up-key", "made-up-key", "k".repeat(500)])
+    for (const value of taken) expect(METHODS["secrets.set"].params.safeParse({ name: "openai.apiKey", value }).success).toBe(true)
   })
 })
 

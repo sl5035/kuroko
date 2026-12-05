@@ -1011,6 +1011,25 @@ describe("kuroko secrets", () => {
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
 
+  // What a file of variables with another system's line ends leaves in the environment: a carriage return on every value.
+  test("counts a variable as a key only when it holds what a key can be, and takes the key without the white space around it", async () => {
+    const { home } = ownTempHome()
+    const env = {
+      OPENAI_API_KEY: " ",
+      ANTHROPIC_API_KEY: "made-up-quoll-key\r",
+      ASSEMBLYAI_API_KEY: "\r",
+      DEEPGRAM_API_KEY: "k".repeat(614)
+    }
+    const host = ownHost(env)
+    const platform = createTestPlatform()
+
+    expect(await runCommand(["secrets", ...homeFlag(home)], host, platform)).toBe(0)
+
+    expect(host.stdout()).toBe("openai.apiKey: not set\nanthropic.apiKey: set\nassemblyai.apiKey: not set\ndeepgram.apiKey: not set\n")
+    expect(platform.logger.records.find((record) => record.event === "ready")?.fields.secrets).toBe(1)
+    platform.logger.assertNoContent(["quoll", "kkkk"])
+  })
+
   test("prints the keys of the core that is running on the data folder, not those of its own environment", async () => {
     const { home } = await ownTestCore({ secrets: memorySecrets({ "assemblyai.apiKey": "made-up-quoll-key" }) })
     const host = ownHost({ OPENAI_API_KEY: "made-up-numbat-key" })

@@ -68,7 +68,7 @@ pnpm kuroko serve --dev                              # run the core in the foreg
 
 `seed` uses a development method, which a core serves only when it was started for development: the commands' own core is, and so is `kuroko serve --dev`. It exits with 1 when the folder holds lines that are not events, and says so when it left events dated after now for a later seed.
 
-`settings` shows what the core keeps in its database, so far the background notes an answer may draw on, and `settings set` changes one. The command line has no way to type a key. Without the app, a core takes its keys from the environment of whatever starts it, a command's own core included: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`.
+`settings` shows what the core keeps in its database, so far the background notes an answer may draw on, and `settings set` changes one. The command line has no way to type a key. Without the app, a core takes its keys from the environment of whatever starts it, a command's own core included: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`. White space around a variable's value is dropped. A variable that then holds nothing, or not what a key can be (1 to 500 characters on one line), counts as not set.
 
 `pnpm eval fixtures` writes the sample workspace again from its generator in `packages/evals`; with `--check` it changes nothing and fails if the files differ.
 
