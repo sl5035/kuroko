@@ -135,8 +135,11 @@ describe("the shell's own code", () => {
     expect(readers[0].text).not.toMatch(/process\.env\s*[.[]/)
   })
 
-  it("knows four variables, and KUROKO_HOME is the only one an installed app honours", () => {
+  // HOME and TMPDIR are not read for the shell's own sake: they are all it hands on to the core's process.
+  it("knows six variables, and KUROKO_HOME is the only one an installed app honours for itself", () => {
     const names = shellSource().flatMap(({ text }) => [...text.matchAll(/\benv\.([A-Z][A-Z0-9_]*)/g)].map(([, name]) => name))
-    expect([...new Set(names)].sort()).toEqual(["ELECTRON_RENDERER_URL", "KUROKO_AUTOSTART", "KUROKO_HOME", "KUROKO_LOG_LEVEL"])
+    const handedOn = ["HOME", "TMPDIR"]
+    const read = ["ELECTRON_RENDERER_URL", "KUROKO_AUTOSTART", "KUROKO_HOME", "KUROKO_LOG_LEVEL"]
+    expect([...new Set(names)].sort()).toEqual([...read, ...handedOn].sort())
   })
 })

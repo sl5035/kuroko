@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   coreEnvironment,
   socketFromBefore,
@@ -40,6 +40,10 @@ const USER_ENVIRONMENT = {
   GITHUB_TOKEN: "ghp_madeupmadeupmadeupmadeup"
 }
 
+/** Where the system says the user's folder and temporary files are, whatever the app's environment holds. */
+const SYSTEM = { homedir: () => "/Users/as-the-system-says", tmpdir: () => "/tmp/as-the-system-says" }
+const STARTED_ON = { file: "/app/out/main/core.js", home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib" }
+
 function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
@@ -48,15 +52,20 @@ function settle(): Promise<void> {
 function start(env: NodeJS.ProcessEnv = USER_ENVIRONMENT) {
   const child = Object.assign(new EventEmitter(), { pid: undefined as number | undefined, stderr: new PassThrough() })
   const forked: unknown[][] = []
+  /** What was done to start the process, in order. */
+  const steps: string[] = []
   const signals: string[] = []
   const logged: string[] = []
   const passedOn: string[] = []
   const refusal = { code: null as string | null }
   const deps: CoreProcessDeps = {
     fork: ((...args: unknown[]) => {
+      steps.push(`fork ${String(args[0])}`)
       forked.push(args)
       return child
     }) as never,
+    readFile: (file) => void steps.push(`read ${file}`),
+    system: SYSTEM,
     kill: (pid, signal) => {
       signals.push(`${signal} ${pid}`)
       if (refusal.code !== null) throw Object.assign(new Error("kill failed"), { code: refusal.code })
@@ -64,14 +73,13 @@ function start(env: NodeJS.ProcessEnv = USER_ENVIRONMENT) {
     stderr: { write: (text) => passedOn.push(text) },
     logger: { error: (scope, message) => void logged.push(`[${scope}] ${message}`) }
   }
-  const options = { file: "/app/out/main/core.js", home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib", env }
-  const core = startCoreProcess(options, deps)
+  const core = startCoreProcess({ ...STARTED_ON, env }, deps)
   /** The process comes up, as Electron reports it. */
   const spawn = (pid: number): void => {
     child.pid = pid
     child.emit("spawn")
   }
-  return { core, child, forked, signals, logged, passedOn, refusal, spawn }
+  return { core, child, forked, steps, signals, logged, passedOn, refusal, spawn }
 }
 
 describe("where the sqlite-vec library is", () => {
@@ -94,18 +102,22 @@ describe("where the sqlite-vec library is", () => {
 
 describe("the environment of the core's process", () => {
   it("is where the user's folder and temporary files are, and nothing else of the app's own environment", () => {
-    expect(coreEnvironment(USER_ENVIRONMENT)).toEqual({ HOME: "/Users/someone", TMPDIR: "/var/folders/xy/T/" })
+    expect(coreEnvironment(USER_ENVIRONMENT, SYSTEM)).toEqual({ HOME: "/Users/someone", TMPDIR: "/var/folders/xy/T/" })
   })
 
   it("holds no setting of Node's, no proxy, no data folder and no key, whatever the app was started with", () => {
-    const env = coreEnvironment(USER_ENVIRONMENT)
+    const env = coreEnvironment(USER_ENVIRONMENT, SYSTEM)
     const told = [...Object.keys(env), ...Object.values(env)].join("\n")
     expect(told).not.toMatch(/NODE_|PROXY|KUROKO_|ELECTRON_|_KEY|TOKEN|planted|made-?up/i)
   })
 
-  it("leaves out a variable the app does not have, rather than passing on an empty one", () => {
-    expect(coreEnvironment({ HOME: "/Users/someone" })).toEqual({ HOME: "/Users/someone" })
-    expect(coreEnvironment({})).toEqual({})
+  // Electron takes an environment with nothing in it for none at all, and hands such a process the app's whole one.
+  it("is never empty: what the app's environment lacks, or has with nothing in it, is as the system says", () => {
+    const asTheSystemSays = { HOME: "/Users/as-the-system-says", TMPDIR: "/tmp/as-the-system-says" }
+    expect(coreEnvironment({}, SYSTEM)).toEqual(asTheSystemSays)
+    expect(coreEnvironment({ HOME: "", TMPDIR: "" }, SYSTEM)).toEqual(asTheSystemSays)
+    expect(coreEnvironment({ HOME: "/Users/someone" }, SYSTEM)).toEqual({ ...asTheSystemSays, HOME: "/Users/someone" })
+    expect(coreEnvironment({ TMPDIR: "/var/folders/xy/T/" }, SYSTEM)).toEqual({ ...asTheSystemSays, TMPDIR: "/var/folders/xy/T/" })
   })
 })
 
@@ -171,6 +183,32 @@ describe("starting the core's process", () => {
   it("puts no key in the arguments or the environment", () => {
     const { forked } = start()
     expect(JSON.stringify(forked)).not.toMatch(/made-?up|planted|_KEY|TOKEN/i)
+  })
+
+  // With neither variable the process would otherwise be given no environment, which Electron reads as the app's own.
+  it("gives the process an environment of its own even when the app has neither HOME nor TMPDIR", () => {
+    const { HOME: _home, TMPDIR: _tmpdir, ...withoutEither } = USER_ENVIRONMENT
+    const { forked } = start(withoutEither)
+
+    expect((forked[0][2] as { env: unknown }).env).toEqual({ HOME: "/Users/as-the-system-says", TMPDIR: "/tmp/as-the-system-says" })
+  })
+
+  // Electron checks a file of the packaged app against the app's own record of it only where the shell reads it.
+  it("reads the core's file itself before it starts the process from it", () => {
+    const { steps } = start()
+    expect(steps).toEqual(["read /app/out/main/core.js", "fork /app/out/main/core.js"])
+  })
+
+  it("starts no process from a file it could not read", () => {
+    const unreadable = Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" })
+    const fork = vi.fn()
+    const readFile = (): never => {
+      throw unreadable
+    }
+    const deps = { fork, readFile, system: SYSTEM, kill: () => {}, stderr: { write: () => {} }, logger: { error: () => {} } }
+
+    expect(() => startCoreProcess({ ...STARTED_ON, env: USER_ENVIRONMENT }, deps as never)).toThrow(unreadable)
+    expect(fork).not.toHaveBeenCalled()
   })
 
   it("reports the exit status once the process has ended", () => {

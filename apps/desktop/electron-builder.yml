@@ -49,6 +49,7 @@ electronFuses:
   runAsNode: false
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
-  # The app's source comes from app.asar alone, and the archive is checked against the hash kept in Info.plist.
+  # The app's source comes from app.asar alone. What the main process reads from it is checked against the hash kept
+  # in Info.plist; a helper process checks nothing, so the shell reads the core's file before it starts the core.
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true

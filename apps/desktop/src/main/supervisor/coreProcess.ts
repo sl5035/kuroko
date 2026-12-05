@@ -11,8 +11,6 @@ const CORE_SERVICE_NAME = "Kuroko Core"
 export const CORE_PROCESS_FILE = "core.js"
 
 const VEC_LIBRARY = "vec0.dylib"
-/** What a Node process is run with: where the user's own folder and their temporary files are. */
-const PASSED_ON = ["HOME", "TMPDIR"]
 /** How the core begins the one line it writes about a failure of its own; such a line never holds content. */
 const OWN_LINE = "kuroko core: "
 
@@ -25,17 +23,18 @@ export function vecExtensionPath(app: { packaged: boolean; resourcesPath: string
   return path.join(app.appPath, "../../node_modules/sqlite-vec-darwin-arm64", VEC_LIBRARY)
 }
 
+/** Where the user's own folder and their temporary files are, as Node's os module says. */
+export interface SystemFolders {
+  homedir(): string
+  tmpdir(): string
+}
+
 /**
- * The environment of the core's process: none of the settings Node, its libraries or the core read from theirs,
- * and no key. The core is told its data folder in its arguments and its keys over the socket.
+ * The environment of the core's process: where the user's folder and temporary files are, and no setting or key of
+ * the shell's. Both are always there: Electron takes an empty environment for none, and hands on the shell's own.
  */
-export function coreEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
-  const passedOn: Record<string, string> = {}
-  for (const name of PASSED_ON) {
-    const value = env[name]
-    if (value !== undefined) passedOn[name] = value
-  }
-  return passedOn
+export function coreEnvironment(env: NodeJS.ProcessEnv, system: SystemFolders): { HOME: string; TMPDIR: string } {
+  return { HOME: env.HOME || system.homedir(), TMPDIR: env.TMPDIR || system.tmpdir() }
 }
 
 /** Thrown instead of connecting to a socket that was there before the core's process started: it is another core's. */
@@ -69,6 +68,9 @@ export interface CoreProcessOptions {
 
 export interface CoreProcessDeps {
   fork: typeof utilityProcess.fork
+  /** Reads a file whole, as Node's fs.readFileSync does. */
+  readFile(file: string): unknown
+  system: SystemFolders
   /** Sends a signal to a process, as Node's process.kill does. */
   kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void
   /** Where what the process writes for a person to read is passed on to. */
@@ -78,9 +80,12 @@ export interface CoreProcessDeps {
 
 /** Starts the core in a utility process of the app's, and logs the line the core writes when it fails. */
 export function startCoreProcess(options: CoreProcessOptions, deps: CoreProcessDeps): CoreProcess {
+  // A helper process checks nothing it reads from app.asar. Read here first, the core's file is checked against
+  // the archive's own hash of it, and Electron ends the app over a file that has been changed.
+  deps.readFile(options.file)
   const child = deps.fork(options.file, ["--home", options.home, "--vec-extension", options.vecExtension], {
     serviceName: CORE_SERVICE_NAME,
-    env: coreEnvironment(options.env),
+    env: coreEnvironment(options.env, deps.system),
     stdio: ["ignore", "inherit", "pipe"]
   })
   if (child.stderr !== null) {

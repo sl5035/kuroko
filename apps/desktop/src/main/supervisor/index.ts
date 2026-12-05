@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { utilityProcess } from "electron"
 import { connectCore, homePaths } from "@kuroko/core/client"
@@ -35,6 +37,8 @@ export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
         { file, home, vecExtension, env },
         {
           fork: (...args) => utilityProcess.fork(...args),
+          readFile: (asked) => fs.readFileSync(asked),
+          system: os,
           kill: (pid, signal) => void process.kill(pid, signal),
           stderr: process.stderr,
           logger

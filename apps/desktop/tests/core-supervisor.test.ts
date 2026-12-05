@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { startTestCore, tempHome } from "@kuroko/core/testing"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
@@ -33,28 +36,37 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+/** A folder as the app's build leaves it, with the core's process file in it unless the test wants it missing. */
+function builtFolder(withCoreFile: boolean): string {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-built-"))
+  onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }))
+  if (withCoreFile) fs.writeFileSync(path.join(folder, "core.js"), "")
+  return folder
+}
+
 /** The supervisor as the app makes it, on a data folder of the test's, with every change of state it reports. */
-function supervise(home: string) {
+function supervise(home: string, { withCoreFile = true } = {}) {
   fake.forks.length = 0
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  const mainFolder = builtFolder(withCoreFile)
   const supervisor = coreSupervisor({
     home,
-    mainFolder: "/app/out/main",
+    mainFolder,
     packaged: true,
     resourcesPath: "/app/Resources",
     appPath: "/app",
-    env: { HOME: "/Users/someone", OPENAI_API_KEY: "sk-made-up-openai-key" },
+    env: { HOME: "/Users/someone", TMPDIR: "/var/folders/xy/T/", OPENAI_API_KEY: "sk-made-up-openai-key" },
     logger: logger as never
   })
   const heard: CoreState[] = []
   supervisor.onChange((state) => heard.push(state))
-  return { supervisor, logger, heard }
+  return { supervisor, logger, heard, coreFile: path.join(mainFolder, "core.js") }
 }
 
 describe("the supervisor of the app's own core", () => {
   it("starts the core's file on the data folder, reaches the core over that folder's socket, and stops it by asking", async () => {
     const temp = tempHome()
-    const { supervisor, logger, heard } = supervise(temp.home)
+    const { supervisor, logger, heard, coreFile } = supervise(temp.home)
 
     supervisor.start()
     // What the process just started would do: serve the folder's socket.
@@ -69,9 +81,13 @@ describe("the supervisor of the app's own core", () => {
     expect(heard).toEqual(["starting", "ready"])
     expect(fake.forks.map(({ file, args, options }) => ({ file, args, options }))).toEqual([
       {
-        file: "/app/out/main/core.js",
+        file: coreFile,
         args: ["--home", temp.home, "--vec-extension", "/app/Resources/vec0.dylib"],
-        options: { serviceName: "Kuroko Core", env: { HOME: "/Users/someone" }, stdio: ["ignore", "inherit", "pipe"] }
+        options: {
+          serviceName: "Kuroko Core",
+          env: { HOME: "/Users/someone", TMPDIR: "/var/folders/xy/T/" },
+          stdio: ["ignore", "inherit", "pipe"]
+        }
       }
     ])
     expect(await supervisor.client?.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
@@ -84,6 +100,19 @@ describe("the supervisor of the app's own core", () => {
     expect(supervisor.state).toBe("stopped")
     expect(logger.warn).not.toHaveBeenCalled()
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  // Electron checks the file against the packaged app's own record of it where the shell reads it, and nowhere else.
+  it("starts no process from a core's file that it cannot read", () => {
+    const temp = tempHome()
+    onTestFinished(() => temp.remove())
+    const { supervisor, logger, heard } = supervise(temp.home, { withCoreFile: false })
+
+    supervisor.start()
+
+    expect(fake.forks).toEqual([])
+    expect(heard).toEqual(["restarting"])
+    expect(logger.error).toHaveBeenCalledWith("core", "the process could not be started", { error: "ENOENT" })
   })
 
   // The process the shell starts then ends by itself, since the folder is taken, and the shell must neither use
