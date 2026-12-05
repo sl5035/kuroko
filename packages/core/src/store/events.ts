@@ -100,6 +100,9 @@ const MEMBER_COLUMNS = `${PLACEMENT_COLUMNS}, e.event_id AS eventId, h.latest_se
   e.visibility, e.payload_json AS payloadJson`
 
 const LIVE = `FROM object_head h JOIN source_event e ON e.seq = h.latest_seq WHERE h.account_id = ? AND h.source = ? AND h.op = 'upsert'`
+// The trigger that holds the log to its one kind of update. Before it let a hash go with its content, it refused that too.
+const UPDATE_RULE = "source_event_update_only_erases"
+const HASH_OF_NOTHING = "payload_json IS NULL AND content_hash <> ''"
 
 /** Appends an event and returns its place in the log, or undefined when the log already holds it. */
 export function insertEvent(db: Db, event: NewEvent): number | undefined {
@@ -141,6 +144,22 @@ export function erasePayloadsBefore(db: Db, { accountId, source, objectId }: Obj
     version.occurredAt,
     version.sourceVersion
   ).changes
+}
+
+/**
+ * Clears the hash every event without content still has, and returns how many had one. For a database of any schema, before
+ * it is copied: a log that lets no hash go is put back under its own rule, and one that never held such a hash is not written to.
+ */
+export function clearErasedHashes(db: Db): number {
+  const rule = db.get<{ sql: string }>("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?", UPDATE_RULE)
+  // A database from before the event log has no rule for it, and so no event.
+  if (rule === undefined || db.get(`SELECT 1 AS found FROM source_event WHERE ${HASH_OF_NOTHING} LIMIT 1`) === undefined) return 0
+  return db.transaction(() => {
+    db.exec(`DROP TRIGGER ${UPDATE_RULE}`)
+    const cleared = db.run(`UPDATE source_event SET content_hash = '' WHERE ${HASH_OF_NOTHING}`).changes
+    db.exec(rule.sql)
+    return cleared
+  })
 }
 
 /**

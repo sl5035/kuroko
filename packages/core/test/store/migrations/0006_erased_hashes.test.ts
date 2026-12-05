@@ -111,7 +111,8 @@ describe("the migration that takes the hash of an erased content out of the log"
     ])
   })
 
-  test("leaves nothing of a hash it cleared in the database file", () => {
+  // The start that migrates empties the log itself, which the tests of the store's opening read the files for.
+  test("overwrites a hash it clears: the database file holds nothing of it once the log has been copied into it", () => {
     const db = erasedDatabase()
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
     const before = fs.readFileSync(db.file).includes(ERASED_HASH)

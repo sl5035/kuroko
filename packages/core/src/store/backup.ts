@@ -3,7 +3,8 @@ import path from "node:path"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
-import type { Db } from "./database"
+import { openDatabase, type Db } from "./database"
+import { clearErasedHashes } from "./events"
 
 const FILE_MODE = 0o600
 const FOLDER_MODE = 0o700
@@ -102,6 +103,26 @@ export function pruneBackups({ dir, keep, newest, logger }: PruneOptions): void 
     .filter((name) => BACKUP_NAME.test(name) && name !== path.basename(newest))
     .sort()
   for (const name of earlier.slice(0, Math.max(0, earlier.length - (keep - 1)))) tidyAway(dir, name, logger)
+}
+
+/**
+ * Clears the hash of every erased content in the backups of a folder but the newest, which was copied without any: a build
+ * whose log kept such hashes copied them too. A backup that cannot be opened or written is logged and left as it is.
+ */
+export function clearErasedHashesInBackups({ dir, newest, logger }: Omit<PruneOptions, "keep">): void {
+  for (const name of fs.readdirSync(dir).filter((entry) => BACKUP_NAME.test(entry) && entry !== path.basename(newest))) {
+    try {
+      const backup = openDatabase({ file: path.join(dir, name), vecExtensionPath: null, logger })
+      try {
+        clearErasedHashes(backup)
+      } finally {
+        backup.close()
+      }
+    } catch (err) {
+      // The database is whole whatever a backup holds, so the start goes on; the next one that migrates tries this file again.
+      logger.warn("store", "backup_hashes_not_cleared", { file: name, ...errorFields(err) })
+    }
+  }
 }
 
 function backupPath({ dir, clock }: BackupOptions): string {

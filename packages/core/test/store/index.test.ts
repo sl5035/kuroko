@@ -17,7 +17,8 @@ import {
 } from "../../src/store"
 import { copyBeforeMigrating } from "../../src/store/backup"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
-import { startProcess, temporary } from "../platform/support"
+import { filesHolding, startProcess, temporary } from "../platform/support"
+import { insert } from "./migrations/support"
 import { closing, fileMode, tempDir } from "./support"
 
 const NOON = Date.UTC(2026, 11, 4, 12)
@@ -219,6 +220,166 @@ describe("openStore on a database that has a schema and a migration pending", ()
       openDatabase({ file: path.join(paths.backupsDir, copyName(1)), vecExtensionPath: null, logger: new MemoryLogger() })
     )
     expect(schemaVersion(beforeTheFirst)).toBe(BUILT_IN)
+  })
+})
+
+// A hash tells whether a guess at a short text is right, so a start that takes the hashes out of the log leaves them in no file.
+describe("openStore on a database of a build that kept the hash of a content it had erased", () => {
+  const ERASED_HASH = "c0ffee".repeat(10)
+  const REMOVAL_HASH = "decade".repeat(10)
+  const KEPT_HASH = "facade".repeat(10)
+  // Every schema from the one that brought the event log to the last under which the log kept such a hash.
+  const OLDER_SCHEMAS = [2, 3, 4, 5]
+  const HASHES = "SELECT seq, content_hash, payload_json IS NULL AS erased FROM source_event ORDER BY seq"
+  const CLEARED = [
+    { seq: 1, content_hash: KEPT_HASH, erased: 0 },
+    { seq: 2, content_hash: "", erased: 1 },
+    { seq: 3, content_hash: "", erased: 1 }
+  ]
+
+  /**
+   * A data folder as a build with the first `version` migrations left it. Its log holds a message with its content, an older
+   * one whose content that build erased, keeping its hash, and the removal that erased it, which was given a hash as well.
+   */
+  function folderWithErasedContent(version: number): HomePaths {
+    const paths = preparedPaths(tempDir())
+    const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() })
+    migrate(db, MIGRATIONS.slice(0, version), { logger: new MemoryLogger() })
+    const at = new Date(NOON - DAY).toISOString()
+    insert(db, "source_account", {
+      id: "acct-work",
+      source: "fixture",
+      label: "Made up",
+      config_json: "{}",
+      status: "connected",
+      created_at: at
+    })
+    const event = {
+      account_id: "acct-work",
+      source: "slack",
+      kind: "message",
+      via: "poll",
+      occurred_at: at,
+      received_at: at,
+      visibility: "public"
+    }
+    const kept = { event_id: "event-1", object_id: "m1", source_version: "v1", op: "upsert", content_hash: KEPT_HASH }
+    insert(db, "source_event", { ...event, ...kept, payload_json: '{"text":"The rollout starts on Monday."}' })
+    const erased = { event_id: "event-2", object_id: "m0", source_version: "v1", op: "upsert", content_hash: ERASED_HASH }
+    insert(db, "source_event", { ...event, ...erased, payload_json: null })
+    const removal = { event_id: "event-3", object_id: "m0", source_version: "v2", op: "tombstone", content_hash: REMOVAL_HASH }
+    insert(db, "source_event", { ...event, ...removal, payload_json: null })
+    db.close()
+    return paths
+  }
+
+  function holding(paths: HomePaths): string[][] {
+    return [ERASED_HASH, REMOVAL_HASH].map((hash) => filesHolding(paths.home, hash))
+  }
+
+  function backup(paths: HomePaths, day: number): Db {
+    return closing(openDatabase({ file: path.join(paths.backupsDir, copyName(day)), vecExtensionPath: null, logger: new MemoryLogger() }))
+  }
+
+  test.each(OLDER_SCHEMAS)("clears those hashes before it copies a database of schema %i, and leaves them in no file", (version) => {
+    const paths = folderWithErasedContent(version)
+    const before = holding(paths)
+    const logger = new MemoryLogger()
+
+    const db = closing(openStore({ paths, clock: new FakeClock(NOON), logger, vecExtensionPath: null }))
+
+    expect(before).toEqual([["db/kuroko.db"], ["db/kuroko.db"]])
+    // Read as the start left them, with no checkpoint of the test's own: the database's file, its log and the backup.
+    expect(holding(paths)).toEqual([[], []])
+    expect(filesHolding(paths.home, KEPT_HASH)).toEqual([`backups/${copyName(0)}`, "db/kuroko.db"])
+    expect(db.all(HASHES)).toEqual(CLEARED)
+    expect(
+      logger.records.filter((record) => record.event !== "migration_applied").map(({ level, event, fields }) => [level, event, fields])
+    ).toEqual([["info", "erased_hashes_cleared", { events: 2 }]])
+  })
+
+  test.each(OLDER_SCHEMAS)("leaves the copy of a database of schema %i as that build's database, under the rule its log had", (version) => {
+    const paths = folderWithErasedContent(version)
+
+    closing(openStore({ paths, clock: new FakeClock(NOON), logger: new MemoryLogger(), vecExtensionPath: null }))
+
+    const copy = backup(paths, 0)
+    expect(schemaVersion(copy)).toBe(version)
+    expect(copy.all(HASHES)).toEqual(CLEARED)
+    expect(copy.all("SELECT payload_json FROM source_event WHERE seq = 1")).toEqual([
+      { payload_json: '{"text":"The rollout starts on Monday."}' }
+    ])
+    // That build's log let no hash go, not even with the content it was of.
+    expect(() => copy.run("UPDATE source_event SET payload_json = NULL, content_hash = '' WHERE seq = 1")).toThrow(
+      "source_event is append-only: an update may only erase a payload"
+    )
+    expect(copy.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
+  })
+
+  test("clears them in the backups it keeps from earlier upgrades too, which stay the databases they were", () => {
+    const paths = folderWithErasedContent(5)
+    const live = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() })
+    for (const day of [-2, -1])
+      backupDatabase(live, { dir: paths.backupsDir, clock: new FakeClock(NOON + day * DAY), logger: new MemoryLogger() })
+    live.close()
+    const before = holding(paths)
+
+    closing(openStore({ paths, clock: new FakeClock(NOON), logger: new MemoryLogger(), vecExtensionPath: null }))
+
+    const everywhere = [`backups/${copyName(-2)}`, `backups/${copyName(-1)}`, "db/kuroko.db"]
+    expect(before).toEqual([everywhere, everywhere])
+    expect(holding(paths)).toEqual([[], []])
+    expect(filesHolding(paths.home, KEPT_HASH)).toEqual([
+      `backups/${copyName(-2)}`,
+      `backups/${copyName(-1)}`,
+      `backups/${copyName(0)}`,
+      "db/kuroko.db"
+    ])
+    // Nothing is left beside a backup that was opened to be cleared.
+    expect(copies(paths)).toEqual([-2, -1, 0].map(copyName))
+    for (const day of [-2, -1]) {
+      const earlier = backup(paths, day)
+      expect([schemaVersion(earlier), earlier.all(HASHES), fileMode(earlier.file)]).toEqual([5, CLEARED, "600"])
+      expect(earlier.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
+    }
+  })
+
+  test("starts all the same when a backup cannot be opened, leaves that file as it is, and logs which it was", () => {
+    const paths = folderWithErasedContent(5)
+    fs.mkdirSync(paths.backupsDir)
+    fs.writeFileSync(path.join(paths.backupsDir, copyName(-1)), "no database at all")
+    const logger = new MemoryLogger()
+
+    const db = closing(openStore({ paths, clock: new FakeClock(NOON), logger, vecExtensionPath: null }))
+
+    expect(schemaVersion(db)).toBe(BUILT_IN)
+    expect(fs.readFileSync(path.join(paths.backupsDir, copyName(-1)), "utf8")).toBe("no database at all")
+    expect(logger.records.filter((record) => record.level === "warn").map((record) => [record.event, record.fields.file])).toEqual([
+      ["backup_hashes_not_cleared", copyName(-1)]
+    ])
+  })
+
+  test("a migration that fails after the hashes went leaves the database at its schema, under the rule its log had", () => {
+    const paths = folderWithErasedContent(5)
+    const failing: Migration = { version: 6, name: "failing", sql: "CREATE TABLE settings (key TEXT)" }
+
+    expect(() =>
+      openStore({
+        paths,
+        clock: new FakeClock(NOON),
+        logger: new MemoryLogger(),
+        vecExtensionPath: null,
+        migrations: [...MIGRATIONS.slice(0, 5), failing]
+      })
+    ).toThrow("migration 6 (failing) failed and was rolled back")
+
+    expect(holding(paths)).toEqual([[], []])
+    expect(copies(paths)).toEqual([])
+    const db = closing(openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() }))
+    expect([schemaVersion(db), db.all(HASHES)]).toEqual([5, CLEARED])
+    expect(() => db.run("UPDATE source_event SET payload_json = NULL, content_hash = '' WHERE seq = 1")).toThrow(
+      "source_event is append-only: an update may only erase a payload"
+    )
   })
 })
 

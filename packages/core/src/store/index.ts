@@ -1,8 +1,9 @@
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
-import { copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
-import { openDatabase, type Db } from "./database"
+import { clearErasedHashesInBackups, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
+import { openDatabase, truncateLog, type Db } from "./database"
+import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
 import { MIGRATIONS } from "./migrations"
 
@@ -175,7 +176,10 @@ export interface OpenStoreOptions {
   migrations?: readonly Migration[]
 }
 
-/** Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema. */
+/**
+ * Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema.
+ * Before that copy it clears the hash of every content the log has erased, and after migrating in the backups it keeps.
+ */
 export function openStore({ paths, clock, logger, vecExtensionPath, migrations = MIGRATIONS }: OpenStoreOptions): Db {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath, logger })
   try {
@@ -194,6 +198,9 @@ function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { 
   settleUnusedCopies(dir, schemaVersion(db), logger)
   let copy: UnusedCopy | undefined
   const takeCopy = (): void => {
+    // A hash the log is to keep no longer goes before the copy is taken: cleared by a migration, it would stay in the copy.
+    const cleared = clearErasedHashes(db)
+    if (cleared > 0) logger.info("store", "erased_hashes_cleared", { events: cleared })
     copy = copyBeforeMigrating(db, schemaVersion(db), { dir, clock, logger })
   }
   try {
@@ -207,6 +214,11 @@ function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { 
     }
     throw err
   }
-  const kept = copy === undefined ? undefined : settleCopy(copy, schemaVersion(db))
-  if (kept !== undefined) pruneBackups({ dir, keep: BACKUPS_KEPT, newest: kept, logger })
+  if (copy === undefined) return
+  // What was cleared or migrated away is in the database file's pages until the log is copied over them, and no job asks for that.
+  if (!truncateLog(db)) logger.warn("store", "log_not_emptied_after_migration", {})
+  const kept = settleCopy(copy, schemaVersion(db))
+  if (kept === undefined) return
+  pruneBackups({ dir, keep: BACKUPS_KEPT, newest: kept, logger })
+  clearErasedHashesInBackups({ dir, newest: kept, logger })
 }
