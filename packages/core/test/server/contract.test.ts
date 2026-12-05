@@ -23,6 +23,8 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   shutdown: () => ({}),
   "events.subscribe": () => ({ topics: ["core.status"] }),
   "events.unsubscribe": () => ({ topics: ["core.status"] }),
+  "secrets.set": () => ({ name: "openai.apiKey", value: "made-up-quoll-key" }),
+  "secrets.status": () => ({}),
   "search.query": () => ({
     query: "okapi-word webhook retries",
     limit: 5,
@@ -78,7 +80,7 @@ describe.each(METHOD_NAMES)("%s, called on a core over its socket", (method) => 
     expect(answer.id).toBe("id-plugh-42")
     expect(METHODS[method].result.safeParse(answer.result)).toMatchObject({ success: true })
     expect(platform.logger.records.filter((record) => record.level === "error")).toEqual([])
-    platform.logger.assertNoContent(["zebra-client", "id-plugh-42", "okapi-word"])
+    platform.logger.assertNoContent(["zebra-client", "id-plugh-42", "okapi-word", "quoll"])
   })
 
   test.each(WRONG_SHAPES)("refuses params that are %s with invalid_params", async (_label, params) => {

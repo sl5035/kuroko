@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { enqueue } from "../../src/ingest/jobs"
+import { memorySecrets } from "../../src/platform/secrets"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { leaseJob, openJob, recordJobFailure } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
@@ -22,6 +23,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}) {
     vectorSearch: true,
     ...bench,
     loopDelay,
+    secrets: memorySecrets(),
     files: createTestPlatform().files,
     startedAt: bench.clock.monotonic(),
     wake: () => {},

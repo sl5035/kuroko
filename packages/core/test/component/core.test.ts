@@ -13,7 +13,7 @@ import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { listenUnixSocket, SocketInUseError, SocketPathTooLongError } from "../../src/platform/unixSocket"
 import { MIGRATIONS, openDatabase, readSetting, schemaVersion, writeSetting, type Db } from "../../src/store/index"
 import { createTestPlatform, FakeClock, fakeLoopDelay, type TestPlatform } from "../../src/testing/index"
-import { fileMode, leaveStaleSocket, nextUncaughtException, ownTempHome, temporary, upgradedSocket } from "../platform/support"
+import { fileMode, leaveStaleSocket, logRecords, nextUncaughtException, ownTempHome, temporary, upgradedSocket } from "../platform/support"
 import { ownTestCore } from "../server/support"
 
 const HEALTHY = {
@@ -506,5 +506,53 @@ describe("the shutdown method", () => {
     await other.closed
 
     expect(statuses).toEqual(["stopping"])
+  })
+})
+
+describe("a key a core is handed", () => {
+  const KEY = "made-up-quoll-key-0123456789"
+
+  /** A core whose seams are the test's doubles except the log, which it opens in its data folder as it does outside a test. */
+  async function startWithItsOwnLog(home: string): Promise<Core> {
+    const core = await startCore({ home: temporary(home), platform: { ...createTestPlatform(), logger: undefined } })
+    onTestFinished(() => core.stop())
+    return core
+  }
+
+  /** Every file under a folder, however deep. */
+  function filesUnder(folder: string): string[] {
+    return fs
+      .readdirSync(folder, { recursive: true, encoding: "utf8" })
+      .map((name) => path.join(folder, name))
+      .filter((file) => fs.statSync(file).isFile())
+  }
+
+  test("is held in memory alone: no file of the data folder holds it, the log names it only, and the next core has none", async () => {
+    const { home, paths } = ownTempHome()
+    const first = await startWithItsOwnLog(home)
+    const client = await connectCore({ socketPath: first.socketPath, client: "zebra-client" })
+
+    await client.call("secrets.set", { name: "deepgram.apiKey", value: KEY })
+    const held = await client.call("secrets.status", {})
+    await first.stop()
+
+    const files = filesUnder(home)
+    expect(held.secrets.filter((secret) => secret.set)).toEqual([{ name: "deepgram.apiKey", set: true }])
+    expect(files).toEqual(expect.arrayContaining([paths.dbFile, paths.coreLog]))
+    expect(files.filter((file) => fs.readFileSync(file).includes(KEY))).toEqual([])
+    // The same search finds the key's name, in the log and nowhere else: it reads what the files hold.
+    expect(files.filter((file) => fs.readFileSync(file).includes("deepgram.apiKey"))).toEqual([paths.coreLog])
+    expect(logRecords(paths.coreLog)).toContainEqual({
+      t: expect.any(String),
+      level: "info",
+      scope: "secrets",
+      event: "set",
+      name: "deepgram.apiKey"
+    })
+
+    const second = await startWithItsOwnLog(home)
+    const again = await connectCore({ socketPath: second.socketPath, client: "zebra-client" })
+    onTestFinished(() => again.close())
+    expect((await again.call("secrets.status", {})).secrets.filter((secret) => secret.set)).toEqual([])
   })
 })

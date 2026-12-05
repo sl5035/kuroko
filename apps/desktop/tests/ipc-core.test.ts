@@ -7,6 +7,7 @@ import {
   METHOD_NAMES,
   METHODS,
   RpcError,
+  SECRET_NAMES,
   WINDOW_EVENTS,
   WINDOW_METHODS,
   type Client
@@ -546,6 +547,11 @@ describe("what the bridge carries, against what the protocol marks for windows",
     expect(WINDOW_METHODS).toContain("health")
     expect(WINDOW_EVENTS.length).toBeGreaterThan(0)
   })
+
+  // Nor is what is kept from windows nothing: were it, the refusals above would have been tried on no method at all.
+  it("keeps something from windows: the methods that stop the core and that hand it a key among them", () => {
+    expect(KEPT_FROM_WINDOWS).toEqual(expect.arrayContaining(["shutdown", "secrets.set"]))
+  })
 })
 
 // No stand-in for the connection here: the protocol's own client, on the socket of a core started for the test.
@@ -568,6 +574,23 @@ describe("the relay on a real connection to a core", () => {
 
     expect(await core.client.call("health", {})).toMatchObject({ status: "ok" })
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  // A key travels from the shell to the core. A window is told whether one is set, and can neither set one nor read one.
+  it("tells a window which keys are set and never a key, and hands the core no key a window sends", async () => {
+    const { core, relay } = await relayed()
+    const key = "made-up-quoll-key-0123456789"
+    const noneSet = SECRET_NAMES.map((name) => ({ name, set: false }))
+
+    const fromWindow = await relay.call("secrets.set", { name: "openai.apiKey", value: "made-up-key-from-a-window" })
+    const before = await relay.call("secrets.status", {})
+    await core.client.call("secrets.set", { name: "openai.apiKey", value: key })
+    const after = await relay.call("secrets.status", {})
+
+    expect(fromWindow).toStrictEqual({ ok: false, error: { code: "method_not_found" } })
+    expect(before).toStrictEqual({ ok: true, result: { secrets: noneSet } })
+    expect(after).toStrictEqual({ ok: true, result: { secrets: [{ name: "openai.apiKey", set: true }, ...noneSet.slice(1)] } })
+    expect(JSON.stringify(after)).not.toContain("quoll")
   })
 
   it("has the core send its events, and passes on what a core that stops says of itself", async () => {

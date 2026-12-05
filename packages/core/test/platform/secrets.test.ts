@@ -1,5 +1,6 @@
+import { SECRET_NAMES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { memorySecrets, secretsFromEnv } from "../../src/platform/secrets"
+import { memorySecrets, SECRET_VARIABLES, secretsFromEnv } from "../../src/platform/secrets"
 
 describe("memorySecrets", () => {
   test("starts empty unless given values", () => {
@@ -50,36 +51,57 @@ describe("memorySecrets", () => {
 })
 
 describe("secretsFromEnv", () => {
-  test("names each provider's key the way the core does", () => {
-    const env = {
-      OPENAI_API_KEY: "o",
-      ANTHROPIC_API_KEY: "a",
-      GEMINI_API_KEY: "g",
-      VOYAGE_API_KEY: "v",
-      ASSEMBLYAI_API_KEY: "s",
-      DEEPGRAM_API_KEY: "d"
-    }
+  test("names each key the way the protocol does", () => {
+    const env = { OPENAI_API_KEY: "o", ANTHROPIC_API_KEY: "a", ASSEMBLYAI_API_KEY: "s", DEEPGRAM_API_KEY: "d" }
 
     expect(secretsFromEnv(env)).toEqual({
       "openai.apiKey": "o",
       "anthropic.apiKey": "a",
-      "google.apiKey": "g",
-      "voyage.apiKey": "v",
       "assemblyai.apiKey": "s",
       "deepgram.apiKey": "d"
     })
   })
 
-  test("ignores variables that are empty, missing or not provider keys", () => {
-    const env = { OPENAI_API_KEY: "", ANTHROPIC_API_KEY: undefined, DEEPGRAM_API_KEY: "d", PATH: "/usr/bin", GOOGLE_API_KEY: "not read" }
+  test("ignores variables that are empty, missing or not the keys' own", () => {
+    const env = {
+      OPENAI_API_KEY: "",
+      ANTHROPIC_API_KEY: undefined,
+      DEEPGRAM_API_KEY: "d",
+      PATH: "/usr/bin",
+      GEMINI_API_KEY: "not read",
+      VOYAGE_API_KEY: "not read",
+      "deepgram.apiKey": "not read"
+    }
 
     expect(secretsFromEnv(env)).toEqual({ "deepgram.apiKey": "d" })
     expect(secretsFromEnv({})).toEqual({})
   })
 
   test("its result fills a store", () => {
-    const secrets = memorySecrets(secretsFromEnv({ VOYAGE_API_KEY: "v" }))
+    const secrets = memorySecrets(secretsFromEnv({ ASSEMBLYAI_API_KEY: "s" }))
 
-    expect(secrets.names()).toEqual(["voyage.apiKey"])
+    expect(secrets.names()).toEqual(["assemblyai.apiKey"])
+  })
+})
+
+describe("the table of the keys' variables", () => {
+  // A name without a variable could never be set without the app; a variable without a name would fill a key nothing asks for.
+  test("pairs every name a key can have with a variable, and holds no other name", () => {
+    expect(Object.keys(SECRET_VARIABLES)).toEqual([...SECRET_NAMES])
+  })
+
+  test("gives each name a variable of its own, written the way such variables are", () => {
+    const variables = Object.values(SECRET_VARIABLES)
+
+    expect(new Set(variables).size).toBe(variables.length)
+    for (const variable of variables) expect(variable).toMatch(/^[A-Z]+_API_KEY$/)
+  })
+
+  test("is the whole of what a core reads its keys from", () => {
+    const everyVariable = Object.fromEntries(Object.values(SECRET_VARIABLES).map((variable) => [variable, `key of ${variable}`]))
+
+    expect(secretsFromEnv(everyVariable)).toEqual(
+      Object.fromEntries(SECRET_NAMES.map((name) => [name, `key of ${SECRET_VARIABLES[name]}`]))
+    )
   })
 })

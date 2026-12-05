@@ -185,6 +185,7 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     random,
     logger,
     loopDelay: platform.loopDelay,
+    secrets: platform.secrets,
     files: (root) => platform.files(root),
     startedAt,
     wake: () => scheduler.wake(),

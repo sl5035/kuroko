@@ -1,5 +1,6 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
+import { SECRET_NAMES } from "./secrets"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -17,6 +18,9 @@ const COUNT_SCHEMA = z.int().nonnegative()
 const TIME_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 /** Who can see a piece of text at its source, so the user knows what is safe to read aloud. */
 const VISIBILITY_SCHEMA = z.enum(["public", "private", "dm"])
+const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
+// A dot matches every character but a line break, so a key that holds one is refused.
+const SECRET_VALUE_SCHEMA = z.string().min(1).max(500).regex(/^.*$/)
 
 const SEARCH_HIT_SCHEMA = z.strictObject({
   chunkId: z.string(),
@@ -83,6 +87,21 @@ export const METHODS = {
   // Both answer with every topic the connection is subscribed to once the change is made.
   "events.subscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
   "events.unsubscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
+  // Hands the core a key, or has it forget one when the value is null. A key comes from the shell or the command line,
+  // never from a window, and no method answers with one.
+  "secrets.set": {
+    params: z.strictObject({ name: SECRET_NAME_SCHEMA, value: SECRET_VALUE_SCHEMA.nullable() }),
+    result: NOTHING_SCHEMA,
+    window: false,
+    dev: false
+  },
+  // Says of every name a key can have whether the core holds one under it, in the order of the names.
+  "secrets.status": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({ secrets: z.array(z.strictObject({ name: SECRET_NAME_SCHEMA, set: z.boolean() })) }),
+    window: true,
+    dev: false
+  },
   "search.query": {
     params: z.strictObject({
       query: z.string().min(1).max(500),

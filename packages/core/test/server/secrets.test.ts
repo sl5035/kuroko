@@ -1,0 +1,122 @@
+import { SECRET_NAMES } from "@kuroko/protocol"
+import { describe, expect, test } from "vitest"
+import { memorySecrets } from "../../src/platform/secrets"
+import { secretsHandlers } from "../../src/server/secrets"
+import { MemoryLogger } from "../../src/testing/index"
+import { errorOf, greetedPeer, serveRpc, successOf } from "./support"
+
+const KEY = "made-up-quoll-key-0123456789"
+const OTHER_KEY = "made-up-numbat-key-9876543210"
+const NONE_SET = SECRET_NAMES.map((name) => ({ name, set: false }))
+
+/** The secrets methods on a socket, over a store of keys the test can look into; `logs` are the handlers' and the server's. */
+async function keeping(initial: Record<string, string> = {}) {
+  const secrets = memorySecrets(initial)
+  const logger = new MemoryLogger()
+  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger }))
+  const peer = await greetedPeer(socketPath)
+  return {
+    secrets,
+    logger,
+    logs: [logger, rpcLogger],
+    set: (name: string, value: unknown) => peer.request(1, "secrets.set", { name, value }),
+    status: () => peer.request(2, "secrets.status", {})
+  }
+}
+
+describe("secrets.status", () => {
+  test("says of every name a key can have, in the protocol's order, that no key is set in a core that was handed none", async () => {
+    const { status } = await keeping()
+
+    expect(await status()).toEqual(successOf(2, { secrets: NONE_SET }))
+  })
+
+  test("says which keys the core was started with, and never what they are", async () => {
+    const { status } = await keeping({ "deepgram.apiKey": KEY, "openai.apiKey": OTHER_KEY })
+
+    const answer = await status()
+
+    expect(answer).toEqual(
+      successOf(2, {
+        secrets: [
+          { name: "openai.apiKey", set: true },
+          { name: "anthropic.apiKey", set: false },
+          { name: "assemblyai.apiKey", set: false },
+          { name: "deepgram.apiKey", set: true }
+        ]
+      })
+    )
+    expect(JSON.stringify(answer)).not.toMatch(/quoll|numbat/)
+  })
+
+  test("leaves out what the core holds under any other name", async () => {
+    const { status } = await keeping({ "slack.token": KEY })
+
+    expect(await status()).toEqual(successOf(2, { secrets: NONE_SET }))
+  })
+})
+
+describe("secrets.set", () => {
+  test("hands the core a key, which it holds from then on, and answers with nothing", async () => {
+    const { secrets, set, status } = await keeping()
+
+    expect(await set("anthropic.apiKey", KEY)).toEqual(successOf(1, {}))
+
+    expect(secrets.get("anthropic.apiKey")).toBe(KEY)
+    expect(secrets.names()).toEqual(["anthropic.apiKey"])
+    expect(await status()).toMatchObject({ result: { secrets: [{ set: false }, { set: true }, { set: false }, { set: false }] } })
+  })
+
+  test("replaces the key a name had", async () => {
+    const { secrets, set } = await keeping({ "openai.apiKey": OTHER_KEY })
+
+    await set("openai.apiKey", KEY)
+
+    expect(secrets.get("openai.apiKey")).toBe(KEY)
+  })
+
+  test("forgets a key when it is given null, and is as content when there was none to forget", async () => {
+    const { secrets, set, status } = await keeping({ "openai.apiKey": KEY })
+
+    expect(await set("openai.apiKey", null)).toEqual(successOf(1, {}))
+    expect(await set("deepgram.apiKey", null)).toEqual(successOf(1, {}))
+
+    expect(secrets.names()).toEqual([])
+    expect(await status()).toEqual(successOf(2, { secrets: NONE_SET }))
+  })
+
+  test("logs the name of a key it was handed or told to forget, and nothing else", async () => {
+    const { logger, logs, set } = await keeping()
+
+    await set("assemblyai.apiKey", KEY)
+    await set("assemblyai.apiKey", null)
+
+    expect(logger.records).toEqual([
+      { level: "info", scope: "secrets", event: "set", fields: { name: "assemblyai.apiKey" } },
+      { level: "info", scope: "secrets", event: "forgotten", fields: { name: "assemblyai.apiKey" } }
+    ])
+    for (const log of logs) log.assertNoContent([KEY, "quoll"])
+  })
+
+  test.each([
+    ["under a name no key has", "voyage.apiKey", KEY, "name", "invalid_value"],
+    ["with a line break in it", "openai.apiKey", `${KEY}\nx-injected: quoll`, "value", "invalid_format"],
+    ["of 501 characters", "openai.apiKey", `${KEY}${"k".repeat(501 - KEY.length)}`, "value", "too_big"],
+    ["with nothing in it", "openai.apiKey", "", "value", "too_small"]
+  ])(
+    "refuses a key %s, saying where it is wrong and nothing of what it was, and keeps the key it had",
+    async (_label, name, value, path, code) => {
+      const { secrets, logs, set } = await keeping({ "openai.apiKey": OTHER_KEY })
+
+      const refusal = await set(name, value)
+
+      expect(refusal).toEqual(
+        errorOf(1, "invalid_params", `secrets.set params are invalid: ${path}: ${code}`, { details: { issues: [{ path: [path], code }] } })
+      )
+      expect(JSON.stringify(refusal)).not.toMatch(/quoll|numbat/)
+      expect(secrets.names()).toEqual(["openai.apiKey"])
+      expect(secrets.get("openai.apiKey")).toBe(OTHER_KEY)
+      for (const log of logs) log.assertNoContent([KEY, OTHER_KEY, "quoll", "numbat"])
+    }
+  )
+})

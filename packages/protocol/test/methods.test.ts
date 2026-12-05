@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
 import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
+import { SECRET_NAMES, type SecretName } from "../src/secrets"
 
 const TIME = "2026-03-02T09:00:00.000Z"
 const LATER = "2026-03-09T09:00:00.000Z"
@@ -25,6 +26,18 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   shutdown: { params: {}, result: {} },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
+  "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
+  "secrets.status": {
+    params: {},
+    result: {
+      secrets: [
+        { name: "openai.apiKey", set: true },
+        { name: "anthropic.apiKey", set: false },
+        { name: "assemblyai.apiKey", set: false },
+        { name: "deepgram.apiKey", set: true }
+      ]
+    }
+  },
   "search.query": {
     params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER },
     result: {
@@ -112,6 +125,8 @@ describe("the method table", () => {
       "shutdown",
       "events.subscribe",
       "events.unsubscribe",
+      "secrets.set",
+      "secrets.status",
       "search.query",
       "search.open",
       "sources.list",
@@ -120,9 +135,16 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, search, open a hit and list the sources, and nothing else", () => {
-    expect(WINDOW_METHODS).toEqual(["health", "search.query", "search.open", "sources.list"])
-    expect(METHOD_NAMES.filter((name) => METHODS[name].window)).toEqual(["health", "search.query", "search.open", "sources.list"])
+  it("lets a window ask for the health, which keys are set, search, open a hit and list the sources, and nothing else", () => {
+    const forWindows = ["health", "secrets.status", "search.query", "search.open", "sources.list"]
+
+    expect(WINDOW_METHODS).toEqual(forWindows)
+    expect(METHOD_NAMES.filter((name) => METHODS[name].window)).toEqual(forWindows)
+  })
+
+  // A key travels from the shell or the command line to the core: a window is only ever told whether one is set.
+  it("keeps the method that hands the core a key from windows", () => {
+    expect(METHODS["secrets.set"].window).toBe(false)
   })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
@@ -205,6 +227,65 @@ describe("the method table", () => {
     ])("rejects %s", (_label, value) => {
       expect(METHODS[method].params.safeParse(value).success).toBe(false)
       expect(METHODS[method].result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("secrets.set", () => {
+    const { params, result } = METHODS["secrets.set"]
+    const name = "openai.apiKey"
+    const lineSeparator = String.fromCharCode(0x2028)
+    const paragraphSeparator = String.fromCharCode(0x2029)
+
+    it.each(SECRET_NAMES)("takes a key for %s, and null to have it forgotten", (named) => {
+      expect(params.parse({ name: named, value: "made-up-key" })).toStrictEqual({ name: named, value: "made-up-key" })
+      expect(params.parse({ name: named, value: null })).toStrictEqual({ name: named, value: null })
+    })
+
+    it("takes a key of 1 to 500 characters, with whatever it holds but a line break", () => {
+      expect(params.parse({ name, value: "k" })).toStrictEqual({ name, value: "k" })
+      expect(params.parse({ name, value: "k".repeat(500) })).toStrictEqual({ name, value: "k".repeat(500) })
+      expect(params.parse({ name, value: "made up\tkey: +/=._~-" })).toStrictEqual({ name, value: "made up\tkey: +/=._~-" })
+    })
+
+    it.each([
+      ["no name", { value: "made-up-key" }],
+      ["a name no key has", { name: "voyage.apiKey", value: "made-up-key" }],
+      ["a name in other letter case", { name: "OpenAI.apiKey", value: "made-up-key" }],
+      ["the name of the variable a key is read from", { name: "OPENAI_API_KEY", value: "made-up-key" }],
+      ["no value", { name }],
+      ["an empty key", { name, value: "" }],
+      ["a key of 501 characters", { name, value: "k".repeat(501) }],
+      ["a key with a line feed in it", { name, value: "made-up\nkey" }],
+      ["a key that ends in a line feed", { name, value: "made-up-key\n" }],
+      ["a key with a carriage return in it", { name, value: "made-up\rkey" }],
+      ["a key with a line separator in it", { name, value: `made-up${lineSeparator}key` }],
+      ["a key with a paragraph separator in it", { name, value: `made-up${paragraphSeparator}key` }],
+      ["a key that is a number", { name, value: 7 }],
+      ["a list of keys", { name, value: ["made-up-key"] }],
+      ["a flag in place of the key", { name, value: false }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: a result has no room for a key", () => {
+      expect(result.safeParse({ name, value: "made-up-key" }).success).toBe(false)
+      expect(result.safeParse({ value: "made-up-key" }).success).toBe(false)
+    })
+  })
+
+  describe("secrets.status", () => {
+    const { result } = METHODS["secrets.status"]
+    const STATUS = { name: "openai.apiKey", set: true }
+
+    it.each([
+      ["a key beside the word on whether it is set", { secrets: [{ ...STATUS, value: "made-up-key" }] }],
+      ["a key in place of the word on whether it is set", { secrets: [{ name: STATUS.name, set: "made-up-key" }] }],
+      ["a name no key has", { secrets: [{ name: "voyage.apiKey", set: true }] }],
+      ["an entry that does not say whether the key is set", { secrets: [{ name: STATUS.name }] }],
+      ["the names alone", { secrets: ["openai.apiKey"] }],
+      ["an object by name in place of the list", { secrets: { "openai.apiKey": true } }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
     })
   })
 
@@ -388,6 +469,8 @@ describe("the method table", () => {
       | "shutdown"
       | "events.subscribe"
       | "events.unsubscribe"
+      | "secrets.set"
+      | "secrets.status"
       | "search.query"
       | "search.open"
       | "sources.list"
@@ -410,6 +493,13 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: "core.status"[] }>()
     expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: "core.status"[] }>()
+  })
+
+  it("gives the secrets methods their own parameter and result types, none of which returns a key", () => {
+    expectTypeOf<MethodParams<"secrets.set">>().toEqualTypeOf<{ name: SecretName; value: string | null }>()
+    expectTypeOf<MethodResult<"secrets.set">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"secrets.status">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"secrets.status">>().toEqualTypeOf<{ secrets: { name: SecretName; set: boolean }[] }>()
   })
 
   it("gives the search and source methods their own parameter and result types", () => {

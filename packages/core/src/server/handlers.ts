@@ -1,10 +1,12 @@
 import { PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import type { LoopDelay } from "../platform/loopDelay"
+import type { Secrets } from "../platform/secrets"
 import { countJobs } from "../store/jobs"
 import { type DevDependencies, devHandlers } from "./dev"
 import { indexHandlers } from "./index"
 import type { ServiceHandlers } from "./rpc"
 import { searchHandlers } from "./search"
+import { secretsHandlers } from "./secrets"
 import { sourcesHandlers } from "./sources"
 
 export interface HandlerDependencies extends DevDependencies {
@@ -12,6 +14,7 @@ export interface HandlerDependencies extends DevDependencies {
   schemaVersion: number
   vectorSearch: boolean
   loopDelay: LoopDelay
+  secrets: Secrets
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
   /** Begins stopping the core; called once the shutdown call has been answered. */
@@ -48,6 +51,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       afterResponse(stop)
       return {}
     },
+    ...secretsHandlers(dependencies),
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
     ...indexHandlers(dependencies),
