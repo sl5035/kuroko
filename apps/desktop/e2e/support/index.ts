@@ -111,9 +111,15 @@ export async function quitApp(app: ElectronApplication): Promise<void> {
 
 type LaunchApp = AppFixtures["launchApp"]
 
+/** Has the settings window show a section, by the name the sidebar lists it under. */
+export async function showSection(settings: Page, name: string): Promise<void> {
+  await settings.getByRole("button", { name, exact: true }).click()
+  await expect(settings.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
+}
+
 /**
- * The app on Chromium's stand-in microphone, set to listen to the microphone alone, with its settings window open.
- * `asksTheShell` leaves Chromium's stand-in for asking the user out, so that a request is put to the shell.
+ * The app on Chromium's stand-in microphone, set to listen to the microphone alone, with its settings window open on
+ * Diagnostics. `asksTheShell` leaves Chromium's stand-in for asking the user out, so that a request is put to the shell.
  */
 export async function startedOnStandInMicrophone(
   launchApp: LaunchApp,
@@ -126,7 +132,7 @@ export async function startedOnStandInMicrophone(
   await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
   await toolbar.evaluate(`window.api.invoke("settings:update", { audioSource: "microphone" })`)
   const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
-  await expect(settings.getByRole("heading", { name: "Diagnostics" })).toBeVisible()
+  await showSection(settings, "Diagnostics")
   return { app, toolbar, settings }
 }
 

@@ -76,7 +76,8 @@ export function captureStageInWords(stage: Exclude<CaptureStage, "idle">): strin
   }
 }
 
-const counted = (count: number): string => count.toLocaleString("en-US")
+/** A count as a person reads it, with its thousands set apart. */
+export const counted = (count: number): string => count.toLocaleString("en-US")
 
 /** What one channel of the capture has passed on, in words: how many frames, up to which sample, and with how many gaps. */
 export function channelCountsInWords({ frames, lastSample, gaps }: CaptureChannelCounts): string {

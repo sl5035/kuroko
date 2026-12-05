@@ -176,6 +176,65 @@ describe("a call to the core, as a window holds it", () => {
   })
 })
 
+describe("a result that came as the answer to a change", () => {
+  it("is what the call holds from then on, without the core being asked", async () => {
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+    await answer({ ok: true, result: FIRST })
+
+    made.take(SECOND)
+
+    expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
+    expect(ask).toHaveBeenCalledOnce()
+  })
+
+  it("drops the failure of the call before it", async () => {
+    const { query: made, answer } = query()
+    made.coreIs("ready")
+    await answer({ ok: false, error: { code: "internal" } })
+
+    made.take(FIRST)
+
+    expect(made.answer()).toEqual({ data: FIRST, error: null, loading: false })
+  })
+
+  // The answer that is still on its way was asked for before the change, and would put back what the change replaced.
+  it("is not replaced by an answer that was awaited when it came", async () => {
+    const { query: made, answer } = query()
+    made.coreIs("ready")
+
+    made.take(SECOND)
+    expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
+    await answer({ ok: true, result: FIRST })
+
+    expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
+  })
+
+  it("is replaced by the answer to a call made after it, which is made at once", async () => {
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+    made.take(FIRST)
+
+    made.reload()
+    expect(ask).toHaveBeenCalledTimes(2)
+    await answer({ ok: true, result: SECOND })
+
+    expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
+  })
+
+  it("is told to the listeners", async () => {
+    const { query: made, answer } = query()
+    made.coreIs("ready")
+    await answer({ ok: true, result: FIRST })
+    const seen: unknown[] = []
+    made.subscribe(() => seen.push(made.answer()))
+
+    made.take(SECOND)
+
+    expect(seen).toEqual([{ data: SECOND, error: null, loading: false }])
+  })
+})
+
 describe("what a call to the core tells its listeners", () => {
   it("is each change, with a new answer to read, until they stop listening", async () => {
     const { query: made, answer } = query()

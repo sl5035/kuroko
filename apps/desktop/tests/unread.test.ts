@@ -1,0 +1,71 @@
+import { ERROR_CODES, type ErrorCode } from "@kuroko/protocol"
+import { describe, expect, it } from "vitest"
+import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
+import type { CoreState } from "../src/shared/types"
+
+const READ = { data: { made: "up" }, error: null }
+const NOT_READ = { data: null, error: null }
+const RUNNING = { state: "ready", reason: "connected" } as const
+
+describe("what went wrong with a call to the core, in words", () => {
+  it("says that the core is not running, for a call the core was away for", () => {
+    expect(failureInWords({ code: "unavailable" })).toBe("Kuroko's core is not running right now. Try again in a moment.")
+  })
+
+  it("says to check what was entered, for a value the protocol does not take", () => {
+    expect(failureInWords({ code: "invalid_params" })).toBe("Kuroko can't use that value. Check what you entered, then try again.")
+  })
+
+  const others = ERROR_CODES.filter((code) => code !== "unavailable" && code !== "invalid_params")
+  it.each(others.map((code): [ErrorCode] => [code]))("names the code of any other failure: %s", (code) => {
+    expect(failureInWords({ code })).toBe(`Kuroko couldn't do that (${code}). Try again in a moment.`)
+  })
+
+  // The message a developer wrote stays in the shell. What does reach a window besides the code is never shown as it is.
+  it("is by the code alone, whatever else the failure carries", () => {
+    expect(failureInWords({ code: "internal", messageKey: "errors.madeUp" })).toBe(
+      "Kuroko couldn't do that (internal). Try again in a moment."
+    )
+  })
+})
+
+describe("what a section says of a call it made", () => {
+  it("is nothing once the answer is there and the core runs", () => {
+    expect(unreadOf(RUNNING, READ)).toBeNull()
+  })
+
+  it("is that it loads, while there is no answer and nothing went wrong", () => {
+    expect(unreadOf(RUNNING, NOT_READ)).toEqual({ kind: "loading", words: "Loading…" })
+    // The shell has not said yet how the core is doing.
+    expect(unreadOf(null, NOT_READ)).toEqual({ kind: "loading", words: "Loading…" })
+  })
+
+  it("is what went wrong, by its code, when the core runs and the call failed", () => {
+    expect(unreadOf(RUNNING, { data: null, error: { code: "internal" } })).toEqual({
+      kind: "failed",
+      words: "Kuroko couldn't do that (internal). Try again in a moment."
+    })
+  })
+
+  it("is what went wrong beside the answer before it, when a later call failed", () => {
+    expect(unreadOf(RUNNING, { ...READ, error: { code: "unavailable" } })).toEqual({
+      kind: "failed",
+      words: "Kuroko's core is not running right now. Try again in a moment."
+    })
+  })
+
+  it.each<[CoreState, string]>([
+    ["starting", "Kuroko's core is starting. What it holds shows here once it runs."],
+    ["restarting", "Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs."],
+    ["failed", "Kuroko's core is not running, and Kuroko no longer starts it. Quit Kuroko and start it again. Diagnostics says more."],
+    ["stopped", "Kuroko's core is not running, and Kuroko no longer starts it. Quit Kuroko and start it again. Diagnostics says more."]
+  ])("is that the core is not running while it is %s, whatever the call said", (state, words) => {
+    const away = { state, reason: null }
+
+    expect(unreadOf(away, NOT_READ)).toEqual({ kind: "away", words })
+    // The shell answers a call made of a core that is away as unavailable, which only says the same again.
+    expect(unreadOf(away, { data: null, error: { code: "unavailable" } })).toEqual({ kind: "away", words })
+    // What was read before the core went is shown still, under the same words.
+    expect(unreadOf(away, READ)).toEqual({ kind: "away", words })
+  })
+})

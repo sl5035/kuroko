@@ -1,18 +1,24 @@
 import { useState } from "react"
+import type { SecretName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { VaultReply } from "@shared/ipc"
 import { api, log } from "@/lib/api"
-import { useCoreCall } from "@/lib/core"
-import { KEY_KINDS, typedKey, type KeyKind } from "@/lib/keys"
+import { useCoreCall, useCoreStatus } from "@/lib/core"
+import { heldKeys, KEY_GROUPS, typedKey, type KeyGroup, type KeyKind } from "@/lib/keys"
+import { unreadOf } from "@/lib/unread"
+import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { FIELD_LOOK } from "@/components/ui/fields"
+import { SettingsUnread } from "./SettingsUnread"
 
 /**
- * The user's own keys, one row for each provider. A key goes from here to the shell and never comes back: whether one
- * is saved is what the core says it holds.
+ * The user's own keys, grouped by what each is for. A key goes from here to the shell and never comes back: whether
+ * one is saved is what the core says it holds.
  */
 export function SettingsKeys() {
   const status = useCoreCall("secrets.status", {})
-  const held = status.data && new Set(status.data.secrets.filter(({ set }) => set).map(({ name }) => name))
+  const unread = unreadOf(useCoreStatus(), status)
+  const held = heldKeys(status.data)
 
   return (
     <div className="space-y-6">
@@ -21,22 +27,44 @@ export function SettingsKeys() {
           "Kuroko works with your own keys. A key you save is sealed with your Mac's Keychain and handed to Kuroko's core. It is never shown again."
         )}
       </p>
-      {status.data === null && status.error && (
-        <p className="max-w-prose text-body text-amber-200">
-          {t(
-            "Kuroko's core is not answering ({code}), so it can't say which keys are saved. A key you save now reaches it when it starts.",
-            {
-              code: status.error.code
-            }
-          )}
+      <SettingsUnread unread={unread} retry={status.reload} />
+      {unread?.kind === "away" && (
+        <p className="max-w-prose text-body text-fg-2">
+          {t("A key you save now is sealed all the same, and reaches the core when it starts.")}
         </p>
       )}
+      {/* The shell takes a key whatever the core is doing, so the rows are there unless nothing is known yet. */}
+      {unread?.kind !== "loading" &&
+        KEY_GROUPS.map((group) => <KeyGroupRows key={group.purpose} group={group} held={held} onChanged={status.reload} />)}
+    </div>
+  )
+}
+
+interface KeyGroupProps {
+  group: KeyGroup
+  /** The names the core holds a key under, or null while it has not said. */
+  held: ReadonlySet<SecretName> | null
+  /** Called once a key was saved or removed, for the core to be asked again. */
+  onChanged: () => void
+}
+
+/** The keys of one purpose under its name, with what Kuroko needs of them. */
+function KeyGroupRows({ group, held, onChanged }: KeyGroupProps) {
+  const heading = `keys-${group.purpose}`
+  return (
+    <section aria-labelledby={heading} className="space-y-4">
+      <div className="space-y-1">
+        <h2 id={heading} className="text-ui font-medium text-fg-3">
+          {group.label}
+        </h2>
+        <p className="max-w-prose text-body text-fg-2">{group.about}</p>
+      </div>
       <ul className="space-y-5">
-        {KEY_KINDS.map((kind) => (
-          <KeyRow key={kind.name} kind={kind} saved={held ? held.has(kind.name) : null} onChanged={status.reload} />
+        {group.kinds.map((kind) => (
+          <KeyRow key={kind.name} kind={kind} saved={held && held.has(kind.name)} onChanged={onChanged} />
         ))}
       </ul>
-    </div>
+    </section>
   )
 }
 
@@ -44,11 +72,10 @@ interface KeyRowProps {
   kind: KeyKind
   /** Whether the core holds this key, or null while it has not said. */
   saved: boolean | null
-  /** Called once a key was saved or removed, for the core to be asked again. */
   onChanged: () => void
 }
 
-/** One key: whether it is saved, a field to paste it into, and the way to remove it. */
+/** One key: whether it is saved, a field to paste it into, the way to remove it, and what its provider keeps. */
 function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
   const [typed, setTyped] = useState("")
   const [busy, setBusy] = useState(false)
@@ -83,10 +110,9 @@ function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
         }}
       >
         <div className="flex items-baseline gap-2">
-          <h2 id={heading} className="text-content font-medium text-fg">
+          <h3 id={heading} className="min-w-0 flex-1 text-content font-medium text-fg">
             {kind.provider}
-          </h2>
-          <span className="min-w-0 flex-1 text-ui text-fg-3">{kind.use}</span>
+          </h3>
           {saved !== null && (
             <span role="status" className={saved ? "text-ui text-emerald-300" : "text-ui text-fg-3"}>
               {saved ? t("Saved") : t("Not set")}
@@ -97,7 +123,7 @@ function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
           <input
             type="password"
             aria-label={t("{provider} key", { provider: kind.provider })}
-            className="h-8 min-w-0 flex-1 rounded-md border border-white/[0.12] bg-white/5 px-2.5 text-body text-white placeholder:text-fg-4 focus:border-accent/70 focus:outline-none"
+            className={cn(FIELD_LOOK, "h-8 min-w-0 flex-1")}
             value={typed}
             onChange={(event) => setTyped(event.target.value)}
             placeholder={saved ? t("Paste another key to replace the saved one") : t("Paste the key")}
@@ -113,6 +139,7 @@ function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
             </Button>
           )}
         </div>
+        <p className="max-w-prose text-ui text-fg-3">{kind.data}</p>
         {problem && (
           <p role="alert" className="selectable max-w-prose text-body text-amber-200">
             {problem}

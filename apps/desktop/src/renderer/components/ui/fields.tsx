@@ -1,5 +1,9 @@
 import { cn } from "@/lib/utils"
 
+/** The look of a field that text is typed or a choice is made in: an input, a select or a text area. Its size is the field's own. */
+export const FIELD_LOOK =
+  "rounded-md border border-white/[0.12] bg-white/5 px-2.5 text-body text-white placeholder:text-fg-4 focus:border-accent/70 focus:outline-none"
+
 interface ToggleProps {
   checked: boolean
   onChange: (value: boolean) => void

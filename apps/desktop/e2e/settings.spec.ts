@@ -1,8 +1,13 @@
 import { expect, type ElectronApplication } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
-import { connectWhenServed, CORE_READY_MS, coreProcessId, test } from "./support"
+import { connectWhenServed, CORE_READY_MS, coreProcessId, filesHolding, loggedOf, quitApp, showSection, test } from "./support"
 
 const SETTINGS_TITLE = "Kuroko Settings"
+/** Nobody's key: no provider is ever sent it. */
+const MADE_UP_KEY = "made-up-anthropic-key-for-the-settings-0123456789"
+/** Notes whose longer words no log has of its own, so one that is found there came from the notes. */
+const NOTES = "my wombat squad owns the quokka rollout"
+const LATER_NOTES = "the numbat crew minds the bilby burrow"
 /** The page asks a running core again every five seconds: long enough for that to have happened twice over. */
 const ASKED_AGAIN_MS = 15_000
 
@@ -44,7 +49,9 @@ test("the settings window shows what the core is doing, follows it through a res
   const [settings] = await Promise.all([app.waitForEvent("window"), gear.click()])
   expect(settings.url()).toMatch(/#\/settings$/)
 
-  await expect(settings.getByRole("heading", { name: "Diagnostics" })).toBeVisible()
+  // The window opens on the first section its sidebar lists. What the core is doing is in the last one.
+  await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeVisible()
+  await showSection(settings, "Diagnostics")
   await expect(settings.getByRole("status")).toHaveText("Running")
   await expect(settings.getByText(coreVersion, { exact: true })).toBeVisible()
   await expect(settings.getByRole("button", { name: "Open the log folder" })).toBeVisible()
@@ -96,5 +103,139 @@ test("the settings window shows what the core is doing, follows it through a res
   expect(await windowTitles(app)).not.toContain(SETTINGS_TITLE)
   await expect(toolbar.getByRole("button", { name: "Ask" })).toBeVisible()
   const [reopened] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  await showSection(reopened, "Diagnostics")
   await expect(reopened.getByRole("status")).toHaveText("Running")
+})
+
+test("the Keys, Models and Notes sections show what the core holds, and what is saved in them is what the core then holds", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // What the sections have to show, and what became of what they saved, is asked of the core by a client of the test's own.
+  const client = await connectWhenServed(homePaths(home).socket)
+  const status = settings.getByRole("status")
+  const save = settings.getByRole("button", { name: "Save" })
+
+  // Keys is where the window opens, as the first section the sidebar lists: a row for each provider under what its key
+  // is for, and no key set.
+  await expect(settings.getByRole("navigation", { name: "Settings" }).getByRole("button")).toHaveText([
+    "Keys",
+    "Models",
+    "Notes",
+    "Meetings",
+    "Diagnostics"
+  ])
+  await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeVisible()
+  const answers = settings.getByRole("region", { name: "Answers" })
+  const speech = settings.getByRole("region", { name: "Speech-to-text" })
+  await expect(answers.getByRole("heading", { level: 3 })).toHaveText(["OpenAI", "Anthropic"])
+  await expect(speech.getByRole("heading", { level: 3 })).toHaveText(["AssemblyAI", "Deepgram"])
+  await expect(status).toHaveText(["Not set", "Not set", "Not set", "Not set"])
+  await expect(speech.getByText(/^Opt out of model training in your AssemblyAI account/)).toBeVisible()
+
+  // With no key for a model that answers, Models says so, and where one goes.
+  await showSection(settings, "Models")
+  const noAnswerKey = settings.getByText("No key for a model that answers is set yet, so Kuroko can't answer. Add one under Keys.")
+  await expect(noAnswerKey).toBeVisible()
+
+  // What the shell will not take as a key is not saved, and the row says why in the shell's own words.
+  await showSection(settings, "Keys")
+  const anthropic = settings.getByRole("form", { name: "Anthropic" })
+  const field = anthropic.getByLabel("Anthropic key")
+  await field.fill("no key is written with an é")
+  await anthropic.getByRole("button", { name: "Save" }).click()
+  await expect(anthropic.getByRole("alert")).toHaveText(
+    "Kuroko can't use that as a key. Paste it again as your provider shows it: 500 characters at most, on one line."
+  )
+  await expect(anthropic.getByRole("status")).toHaveText("Not set")
+
+  // A key that is saved is marked so because the core says that it holds it, and the page has nothing of it after that.
+  await field.fill(MADE_UP_KEY)
+  await anthropic.getByRole("button", { name: "Save" }).click()
+  await expect(anthropic.getByRole("status")).toHaveText("Saved")
+  await expect(anthropic.getByRole("alert")).toHaveCount(0)
+  await expect(field).toHaveValue("")
+  expect(await settings.content()).not.toContain(MADE_UP_KEY)
+  const held = (await client.call("secrets.status", {})).secrets.filter(({ set }) => set)
+  expect(held.map(({ name }) => name)).toEqual(["anthropic.apiKey"])
+  await settings.screenshot({ path: test.info().outputPath("keys.png") })
+
+  // Models has a row for every role the core has and one for the embedding model, each left to the core.
+  await showSection(settings, "Models")
+  const rows = ["Fast answers", "Deep answers", "Classifying", "Extracting", "Embedding"]
+  await expect(settings.getByRole("group").getByRole("heading")).toHaveText(rows)
+  for (const row of rows) await expect(settings.getByRole("group", { name: row }).getByLabel("Provider")).toHaveValue("default")
+  // The section asked the core which keys it holds before this question was put, so that answer is in by now.
+  await settings.evaluate(`window.api.core.call("secrets.status", {})`)
+  await expect(noAnswerKey).toHaveCount(0)
+
+  // A role that is given a provider is not saved before it has a model.
+  const fast = settings.getByRole("group", { name: "Fast answers" })
+  await expect(status).toHaveText("Saved")
+  await fast.getByLabel("Provider").selectOption({ label: "Anthropic" })
+  await expect(status).toHaveText("Fast answers has a provider and no model. Type the model's name, or choose Default.")
+  await expect(save).toBeDisabled()
+  // A name the protocol does not take is refused on its way to the core, which the section says by the error's code.
+  await fast.getByLabel("Model", { exact: true }).fill("claude made up")
+  await expect(status).toHaveText("Not saved yet")
+  await save.click()
+  await expect(settings.getByRole("alert")).toHaveText("Kuroko can't use that value. Check what you entered, then try again.")
+  expect((await client.call("settings.get", {})).settings["models.roles"]["answer.fast"]).toBeNull()
+  // With a name it does take, the role is what the core then holds, beside the roles that were not touched.
+  await fast.getByLabel("Model", { exact: true }).fill("claude-made-up-5")
+  await save.click()
+  await expect(status).toHaveText("Saved")
+  await expect(settings.getByRole("alert")).toHaveCount(0)
+  expect((await client.call("settings.get", {})).settings["models.roles"]).toEqual({
+    "answer.fast": { provider: "anthropic", model: "claude-made-up-5", effort: "low" },
+    "answer.deep": null,
+    classify: null,
+    extract: null
+  })
+  await settings.getByRole("heading", { name: "Models", exact: true }).scrollIntoViewIfNeeded()
+  await settings.screenshot({ path: test.info().outputPath("models.png") })
+
+  // Notes are saved with the button, and by leaving the field.
+  await showSection(settings, "Notes")
+  const notes = settings.getByLabel("Background notes")
+  await expect(notes).toHaveValue("")
+  await expect(settings.getByText("0 of 4,000 characters")).toBeVisible()
+  await notes.fill(NOTES)
+  await expect(status).toHaveText("Not saved yet")
+  await save.click()
+  await expect(status).toHaveText("Saved")
+  expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(NOTES)
+  await notes.fill(LATER_NOTES)
+  await notes.blur()
+  await expect(status).toHaveText("Saved")
+  expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(LATER_NOTES)
+  await settings.screenshot({ path: test.info().outputPath("notes.png") })
+  // Notes that another client changes are shown as the core then holds them, without being asked for.
+  await client.call("settings.set", { changes: { "answer.notes": NOTES } })
+  await expect(notes).toHaveValue(NOTES)
+  client.close()
+
+  // A core that goes is said to be away, over what was read of it. The section is itself again once a core runs, with
+  // nothing asked of it: the notes are in the database the next core opens.
+  process.kill(await coreProcessId(app), "SIGKILL")
+  await expect(
+    settings.getByText("Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs.")
+  ).toBeVisible()
+  await settings.screenshot({ path: test.info().outputPath("notes-core-away.png") })
+  await expect(notes).toHaveValue(NOTES)
+  await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
+  await notes.fill(LATER_NOTES)
+  await save.click()
+  await expect(status).toHaveText("Saved")
+  const next = await connectWhenServed(homePaths(home).socket)
+  expect((await next.call("settings.get", {})).settings["answer.notes"]).toBe(LATER_NOTES)
+  next.close()
+
+  // The notes are the core's to keep, in its database: no log has a word of them. The key is sealed, and nowhere as it was typed.
+  expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
+  await quitApp(app)
+  expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
 })

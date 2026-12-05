@@ -61,6 +61,16 @@ export class CoreQuery<M extends WindowMethod> {
     if (!onItsWay(this.coreState) && !this.asking) this.load()
   }
 
+  /**
+   * Takes a result that came another way: as the answer to a change, which holds what this call is answered with from
+   * then on. An answer that is still awaited was asked for before that, so it is dropped when it comes.
+   */
+  readonly take = (result: MethodResult<M>): void => {
+    this.calls += 1
+    this.asking = false
+    this.set({ data: result, error: null, loading: false })
+  }
+
   private load(): void {
     const call = ++this.calls
     this.asking = true

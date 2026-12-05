@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
-import type { MethodParams } from "@kuroko/protocol"
-import type { CoreCallReply, WindowMethod } from "@shared/ipc"
+import type { MethodParams, MethodResult } from "@kuroko/protocol"
+import type { CoreCallReply, CoreFailure, WindowMethod } from "@shared/ipc"
 import type { CoreStatus } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { CoreQuery, type CoreAnswer } from "@/lib/coreQuery"
@@ -36,8 +36,8 @@ export function useCoreStatus(): CoreStatus | null {
   return status
 }
 
-/** What came of a call to the core, and `reload` to make it again. */
-export type CoreCall<M extends WindowMethod> = CoreAnswer<M> & { reload: () => void }
+/** What came of a call to the core, `reload` to make it again, and `take` for a result that came as the answer to a change. */
+export type CoreCall<M extends WindowMethod> = CoreAnswer<M> & { reload: () => void; take: (result: MethodResult<M>) => void }
 
 /**
  * Calls a method of the core's once the core is ready, and again each time it becomes ready or `reload` is called.
@@ -51,5 +51,29 @@ export function useCoreCall<M extends WindowMethod>(method: M, params: MethodPar
     if (state !== null) query.coreIs(state)
   }, [query, state])
   const answer = useSyncExternalStore(query.subscribe, query.answer)
-  return { ...answer, reload: query.reload }
+  return { ...answer, reload: query.reload, take: query.take }
+}
+
+/** New values for settings a window may change. */
+type SettingsUpdate = MethodParams<"settings.update">["changes"]
+
+/** The core's settings as a window holds them, and `update` to change some: it resolves to what went wrong, or to null. */
+export type CoreSettings = CoreCall<"settings.get"> & { update: (changes: SettingsUpdate) => Promise<CoreFailure | null> }
+
+/**
+ * The core's settings, read again whenever any client has changed one. The core answers a change with every setting
+ * as it then stands, which is taken at once: what a section shows next is what was saved.
+ */
+export function useCoreSettings(): CoreSettings {
+  const settings = useCoreCall("settings.get", {})
+  useEvent("core:event", (said) => {
+    if (said.event === "settings.changed") settings.reload()
+  })
+  const update = async (changes: SettingsUpdate): Promise<CoreFailure | null> => {
+    const reply = await core.call("settings.update", { changes })
+    if (!reply.ok) return reply.error
+    settings.take(reply.result)
+    return null
+  }
+  return { ...settings, update }
 }
