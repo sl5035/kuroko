@@ -79,7 +79,7 @@ const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(
 
 /**
  * Runs one `kuroko` command and resolves to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood.
- * `platform` holds seams to use in place of the real ones in whatever core the command starts.
+ * `platform` holds seams to use in place of the real ones in whatever core the command starts, whose keys come from `io.env` all the same.
  */
 export async function run(argv: string[], io: CliIo, platform?: Partial<Platform>): Promise<number> {
   try {
