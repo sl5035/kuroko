@@ -9,9 +9,12 @@ const PITCH_TOLERANCE = 0.03
 /** How many times louder or quieter than the file it may be: a sample scaled wrongly, or one that is no sample, is further off. */
 const LOUDNESS_FACTOR = 2.5
 
-/** One second of that tone as a WAV file: 16-bit mono at 48 kHz, which Chromium's stand-in microphone plays round and round. */
+/**
+ * One second of that tone as a WAV file of 16-bit mono, which Chromium's stand-in microphone plays round and round. It has
+ * that microphone's own rate and fills its buffers of 10 ms whole: any other file comes round with a gap of silence.
+ */
 export function toneWav(): Buffer {
-  const rate = 48_000
+  const rate = 44_100
   const samples = Buffer.alloc(rate * 2)
   for (let index = 0; index < rate; index++)
     samples.writeInt16LE(Math.round(TONE_PEAK * Math.sin((2 * Math.PI * TONE_HZ * index) / rate)), index * 2)

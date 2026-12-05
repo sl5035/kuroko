@@ -12,8 +12,10 @@ import { stoppedAfterTest } from "./stoppedAfterTest"
 
 // The tests of the whole app cannot hear behind a locked screen, so what they would check of the sound is checked
 // here as well, on what the capture's own resampler and framer make of the file the stand-in microphone plays.
-const FILE_RATE_HZ = 48_000
+const FILE_RATE_HZ = 44_100
 const WAV_HEADER_BYTES = 44
+/** What Chromium's stand-in microphone takes of a file at a time: 10 ms at its own rate, which is the file's. */
+const STAND_IN_BUFFER_FRAMES = 441
 /** A block of the audio thread. */
 const BLOCK = 128
 
@@ -48,6 +50,22 @@ function bytesOf(samples: Int16Array): Buffer {
   return bytes
 }
 
+describe("the file the stand-in microphone plays", () => {
+  // Chromium's stand-in plays at 44.1 kHz and takes a file 10 ms at a time. Where a file ends inside such a step, as one
+  // of another rate does too, it fills the rest with silence: the tone then comes round with a gap, and measures a higher pitch.
+  it("has the stand-in microphone's own rate and fills its buffers whole, so that it comes round with no gap", () => {
+    const wav = toneWav()
+    const frames = (wav.length - WAV_HEADER_BYTES) / 2
+
+    expect({ channels: wav.readUInt16LE(22), rateHz: wav.readUInt32LE(24), bits: wav.readUInt16LE(34) }).toEqual({
+      channels: 1,
+      rateHz: 44_100,
+      bits: 16
+    })
+    expect(frames % STAND_IN_BUFFER_FRAMES).toBe(0)
+  })
+})
+
 describe("what a provider is sent, measured", () => {
   it("is the stand-in microphone's tone when the capture made its frames of the file at the file's rate", () => {
     const sound = lastSecond(captured(filePlayed(3), FILE_RATE_HZ))
@@ -60,12 +78,12 @@ describe("what a provider is sent, measured", () => {
   })
 
   it("is not the tone when the capture was told another rate than the sound came at: the pitch moves", () => {
-    const slow = lastSecond(captured(filePlayed(3), 44_100))
-    const at44100 = Float32Array.from(
-      { length: 3 * 44_100 },
-      (_, index) => (8_000 / 32_768) * Math.sin((2 * Math.PI * 440 * index) / 44_100)
+    const fast = lastSecond(captured(filePlayed(3), 48_000))
+    const at48000 = Float32Array.from(
+      { length: 3 * 48_000 },
+      (_, index) => (8_000 / 32_768) * Math.sin((2 * Math.PI * 440 * index) / 48_000)
     )
-    const fast = lastSecond(captured(at44100, 48_000))
+    const slow = lastSecond(captured(at48000, 44_100))
 
     expect(Math.round(slow.hertz)).toBe(404)
     expect(Math.round(fast.hertz)).toBe(479)
