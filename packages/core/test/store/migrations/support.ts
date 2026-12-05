@@ -5,7 +5,7 @@ import { MIGRATIONS } from "../../../src/store/migrations"
 import { MemoryLogger } from "../../../src/testing/index"
 import { closing, tempDir } from "../support"
 
-const TIME = "2026-10-10T09:00:00.000Z"
+export const TIME = "2026-10-10T09:00:00.000Z"
 const ACCOUNT = "acct-work"
 
 type Row = Record<string, SqlValue>
@@ -13,7 +13,10 @@ type Row = Record<string, SqlValue>
 /** The tables of the first two migrations: the settings, and what is known of the sources. */
 export const KNOWLEDGE_TABLES = ["chunk", "job", "object_head", "settings", "source_account", "source_event", "sync_failure", "sync_stream"]
 
-/** The tables of the third migration: what is recorded of model calls, of vectors and of answers. */
+/** The tables of the third migration: meetings and their lines. */
+export const MEETING_TABLES = ["meeting", "meeting_segment"]
+
+/** The tables of the fourth migration: what is recorded of model calls, of vectors and of answers. */
 export const MODEL_AND_ANSWER_TABLES = [
   "answer",
   "answer_citation",
@@ -131,9 +134,25 @@ export function fillKnowledge(db: Db): void {
   })
 }
 
+/** A meeting that is over, with one line heard on each channel. */
+export function fillMeeting(db: Db): void {
+  insert(db, "meeting", {
+    id: "meeting-1",
+    title: "Launch review",
+    started_at: TIME,
+    ended_at: "2026-10-10T09:30:00.000Z",
+    status: "finished",
+    keep: 1,
+    calendar_event_id: null
+  })
+  const line = { meeting_id: "meeting-1", speaker_ref: null, words_json: null, is_echo: 0, created_at: TIME }
+  insert(db, "meeting_segment", { ...line, seq: 1, channel: "microphone", start_ms: 0, end_ms: 4000, text: "When does the rollout start?" })
+  insert(db, "meeting_segment", { ...line, seq: 2, channel: "system", start_ms: 5000, end_ms: 9000, text: "On Monday." })
+}
+
 /**
- * A row in every table of the third migration, about the chunk `fillKnowledge` left: a model call, a vector index with
- * the chunk embedded and queued again, and an answer with its citation, its verdict and the reading it took.
+ * A row in every table of the fourth migration, about the chunk `fillKnowledge` left: a model call, a vector index with
+ * the chunk embedded and queued again, and an answer asked outside any meeting, with its citation, its verdict and the reading it took.
  */
 export function fillModelsAndAnswers(db: Db): void {
   insert(db, "model_call", {

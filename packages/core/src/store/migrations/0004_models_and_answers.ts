@@ -48,7 +48,7 @@ CREATE INDEX embed_queue_due ON embed_queue(index_name, next_at);
 
 CREATE TABLE answer (
   id TEXT PRIMARY KEY,
-  meeting_id TEXT,
+  meeting_id TEXT REFERENCES meeting(id) ON DELETE CASCADE,
   asked_at TEXT NOT NULL,
   trigger TEXT NOT NULL CHECK (trigger IN ('typed', 'manual', 'auto')),
   question TEXT NOT NULL,
@@ -60,6 +60,7 @@ CREATE TABLE answer (
 ) STRICT;
 
 CREATE INDEX answer_asked_at ON answer(asked_at);
+CREATE INDEX answer_meeting ON answer(meeting_id);
 
 CREATE TABLE answer_citation (
   answer_id TEXT NOT NULL REFERENCES answer(id) ON DELETE CASCADE,
