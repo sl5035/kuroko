@@ -102,7 +102,8 @@ describe("secrets.set", () => {
     ["under a name no key has", "voyage.apiKey", KEY, "name", "invalid_value"],
     ["with a line break in it", "openai.apiKey", `${KEY}\nx-injected: quoll`, "value", "invalid_format"],
     ["of 501 characters", "openai.apiKey", `${KEY}${"k".repeat(501 - KEY.length)}`, "value", "too_big"],
-    ["with nothing in it", "openai.apiKey", "", "value", "too_small"]
+    ["with nothing in it", "openai.apiKey", "", "value", "too_small"],
+    ["that is white space alone", "openai.apiKey", "          ", "value", "invalid_format"]
   ])(
     "refuses a key %s, saying where it is wrong and nothing of what it was, and keeps the key it had",
     async (_label, name, value, path, code) => {

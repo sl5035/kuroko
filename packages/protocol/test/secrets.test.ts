@@ -16,13 +16,22 @@ it("gives the rule for a key as the very schema secrets.set holds its key to", (
   expect(METHODS["secrets.set"].params.shape.value.unwrap()).toBe(SECRET_VALUE_SCHEMA)
 })
 
-it("takes for a key 1 to 500 characters on one line", () => {
-  expect(["k", "made up\tkey: +/=._~-", "k".repeat(500)].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)).toEqual([
-    true,
-    true,
-    true
-  ])
+it("takes for a key 1 to 500 characters on one line, not all of them white space", () => {
   expect(
-    ["", "k".repeat(501), "made-up\nkey", "made-up-key\r", 7, null].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)
-  ).toEqual(Array<boolean>(6).fill(false))
+    ["k", "made up\tkey: +/=._~-", " made-up-key ", "k".repeat(500)].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)
+  ).toEqual([true, true, true, true])
+  expect([7, null, undefined].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)).toEqual([false, false, false])
+})
+
+// What is wrong with a key is said once: a later part of the rule does not find again what an earlier part has found.
+it.each([
+  ["an empty key", "", ["too_small"]],
+  ["a key of 501 characters", "k".repeat(501), ["too_big"]],
+  ["a key that is spaces alone", "          ", ["invalid_format"]],
+  ["a key that is a tab and a no-break space alone", `\t${String.fromCharCode(0xa0)}`, ["invalid_format"]],
+  ["a key that is line ends alone", "\r\n", ["invalid_format"]],
+  ["a key with a line feed in it", "made-up\nkey", ["invalid_format"]],
+  ["a key that ends in a carriage return", "made-up-key\r", ["invalid_format"]]
+])("refuses %s, for one reason", (_label, value, codes) => {
+  expect(SECRET_VALUE_SCHEMA.safeParse(value).error?.issues.map((issue) => issue.code)).toEqual(codes)
 })

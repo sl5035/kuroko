@@ -261,10 +261,11 @@ describe("the method table", () => {
       expect(params.parse({ name: named, value: null })).toStrictEqual({ name: named, value: null })
     })
 
-    it("takes a key of 1 to 500 characters, with whatever it holds but a line break", () => {
+    it("takes a key of 1 to 500 characters, with whatever it holds but a line break, white space among it too", () => {
       expect(params.parse({ name, value: "k" })).toStrictEqual({ name, value: "k" })
       expect(params.parse({ name, value: "k".repeat(500) })).toStrictEqual({ name, value: "k".repeat(500) })
       expect(params.parse({ name, value: "made up\tkey: +/=._~-" })).toStrictEqual({ name, value: "made up\tkey: +/=._~-" })
+      expect(params.parse({ name, value: " made-up-key " })).toStrictEqual({ name, value: " made-up-key " })
     })
 
     it.each([
@@ -274,6 +275,10 @@ describe("the method table", () => {
       ["the name of the variable a key is read from", { name: "OPENAI_API_KEY", value: "made-up-key" }],
       ["no value", { name }],
       ["an empty key", { name, value: "" }],
+      ["a key that is spaces alone", { name, value: "          " }],
+      ["a key that is a tab and spaces alone", { name, value: " \t " }],
+      ["a key that is a no-break space alone", { name, value: String.fromCharCode(0xa0) }],
+      ["a key of 500 spaces", { name, value: " ".repeat(500) }],
       ["a key of 501 characters", { name, value: "k".repeat(501) }],
       ["a key with a line feed in it", { name, value: "made-up\nkey" }],
       ["a key that ends in a line feed", { name, value: "made-up-key\n" }],
