@@ -40,6 +40,8 @@ export interface AppendResult {
   duplicates: number
   /** Items recorded as failed: those the connector reported, and events that do not match the schema. */
   failures: number
+  /** The ids of the answers that lost what they said: their model was sent an object a deletion of the batch erased. */
+  erasedAnswers: string[]
 }
 
 /** Raised when a batch arrives for an account whose removal was asked for. */
@@ -60,6 +62,8 @@ interface Appended {
   staleKeys: string[]
   /** Whether content the store held was erased for it. */
   erased: boolean
+  /** The ids of the answers that lost what they said for it. */
+  erasedAnswers: string[]
 }
 
 /** How many of a stream's failures are looked at before the event loop gets its turn. */
@@ -112,6 +116,7 @@ export function appendBatch(
     const read = new Map<string, Item>()
     const stale = new Map<string, StaleUnit>()
     let erased = false
+    const erasedAnswers: string[] = []
     for (const candidate of batch.events) {
       const parsed = sourceEventSchema.safeParse(candidate)
       if (!parsed.success) {
@@ -124,6 +129,7 @@ export function appendBatch(
       if (appended === undefined) counts.duplicates += 1
       else counts.inserted += 1
       erased ||= appended?.erased === true
+      erasedAnswers.push(...(appended?.erasedAnswers ?? []))
       for (const unitKey of appended?.staleKeys ?? []) {
         const key = JSON.stringify([source, unitKey])
         stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
@@ -138,7 +144,7 @@ export function appendBatch(
     // What was erased is overwritten in the database, and its log file still holds the pages as they were.
     if (erased) truncateLogSoon({ db, clock, random })
     saveCursor(db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: receivedAt })
-    return { ...counts, failures: failures.length }
+    return { ...counts, failures: failures.length, erasedAnswers }
   })
 }
 
@@ -186,12 +192,12 @@ function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: 
   })
   if (seq === undefined) return undefined
   const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
-  if (event.op !== "tombstone") return { staleKeys, erased: false }
+  if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
-  const answers = eraseAnswersFrom(db, ref)
-  return { staleKeys, erased: payloads + answers > 0 }
+  const erasedAnswers = eraseAnswersFrom(db, ref)
+  return { staleKeys, erased: payloads + erasedAnswers.length > 0, erasedAnswers }
 }
 
 /** Takes in a version older than the head: it is kept in the log, moves no head and leaves no unit stale. */

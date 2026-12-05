@@ -51,8 +51,10 @@ export interface AnswerView {
   legs: AnswerEnd["legs"]
   /** What the user made of it, or null until they say. */
   verdict: StoredAnswer["verdict"]
-  /** Whether this is the answer as the core has stored it. One that is not is asked for when a core is next ready. */
+  /** Whether this is the answer as the core has stored it. One that is not is asked for when its end is heard. */
   stored: boolean
+  /** Whether the core has it no more: it went with the meeting it was asked in, and nothing of it is held but its place. */
+  gone: boolean
 }
 
 export type AnswerAction =
@@ -63,6 +65,8 @@ export type AnswerAction =
   | { type: "said"; said: AnswerEvent }
   /** An answer as the core has it stored. */
   | { type: "read"; answer: StoredAnswer }
+  /** The core has no answer with this id any more: it went with the meeting it was asked in. */
+  | { type: "gone"; answerId: string }
   /** What the core says a piece of text is that an answer cites: asked for a source the window knows by its kind alone. */
   | { type: "described"; answerId: string; chunkId: string; facts: SourceFacts }
   /** The core kept what the user made of an answer. */
@@ -97,6 +101,25 @@ function processGone(state: CoreState): boolean {
   }
 }
 
+/** An answer of which nothing is known yet but its id. */
+function unknown(answerId: string): AnswerView {
+  return {
+    answerId,
+    shown: false,
+    question: null,
+    aboutScreen: false,
+    state: "retrieving",
+    reason: null,
+    error: null,
+    lines: [],
+    sources: [],
+    legs: null,
+    verdict: null,
+    stored: false,
+    gone: false
+  }
+}
+
 function latest(answers: AnswerView[], shown: boolean, most: number): AnswerView[] {
   return answers.filter((answer) => answer.shown === shown).slice(-most)
 }
@@ -109,26 +132,14 @@ function changed(answers: AnswerView[], answerId: string, change: (answer: Answe
   if (answers.some((answer) => answer.answerId === answerId)) {
     return answers.map((answer) => (answer.answerId === answerId ? change(answer) : answer))
   }
-  const fresh: AnswerView = {
-    answerId,
-    shown: false,
-    question: null,
-    aboutScreen: false,
-    state: "retrieving",
-    reason: null,
-    error: null,
-    lines: [],
-    sources: [],
-    legs: null,
-    verdict: null,
-    stored: false
-  }
-  const all = [...answers, change(fresh)]
+  const all = [...answers, change(unknown(answerId))]
   const kept = new Set([...latest(all, true, MOST_SHOWN), ...latest(all, false, MOST_HEARD)])
   return all.filter((answer) => kept.has(answer))
 }
 
 function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
+  // What is said of an answer the core has let go of was overtaken: nothing of it is taken up again.
+  if (answer.gone) return answer
   switch (event) {
     // Nothing more is said of an answer that has ended, so what comes after its end is a message that was overtaken.
     case "answer.state":
@@ -156,6 +167,7 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
 /** What is stored is what the answer came to: its lines and its sources take the place of what was heard as it ran. */
 function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
   const { question, state, reason, error, lines, citations, verdict } = stored
+  if (answer.gone) return answer
   if (state === "running") return { ...answer, question }
   // Lines that are gone went with a source that was deleted, which can be any of these: what was told of them goes too.
   const known = lines.length === 0 ? [] : answer.sources
@@ -189,6 +201,11 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
       return changed(answers, action.said.params.answerId, (answer) => said(answer, action.said))
     case "read":
       return changed(answers, action.answer.answerId, (answer) => read(answer, action.answer))
+    case "gone":
+      // Its question can be what was said in the meeting, so that goes too: its place is all that is kept, and it has ended.
+      return amended(answers, action.answerId, ({ answerId, shown }) => {
+        return { ...unknown(answerId), shown, state: "cancelled", stored: true, gone: true }
+      })
     case "described":
       return amended(answers, action.answerId, (answer) => ({
         ...answer,
@@ -203,9 +220,12 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
   }
 }
 
-/** The answers a window shows: the ones the app asked for whose question is known, in the order they were asked. */
+/**
+ * The answers a window shows: the ones the app asked for whose question is known, in the order they were asked, and
+ * in its place each one the core has let go of.
+ */
 export function shownAnswers(answers: AnswerView[]): AnswerView[] {
-  return answers.filter(({ shown, question }) => shown && question !== null)
+  return answers.filter(({ shown, question, gone }) => shown && (question !== null || gone))
 }
 
 /**
@@ -217,10 +237,9 @@ export function unsettled(answers: AnswerView[]): string[] {
 }
 
 /**
- * The ids of the answers the app asked for that are held as stored and show what a source said: a line, or what a source
- * is. The core takes that from an answer when the source is deleted, and names no answer as it does: each is asked for.
+ * The ids of the answers the app asked for that the core may still have. What the core has stored of one does not stay as
+ * it was read: its lines go with a source its model was sent, and the answer itself with the meeting it was asked in.
  */
-export function erasable(answers: AnswerView[]): string[] {
-  const ofASource = ({ lines, sources }: AnswerView): boolean => lines.length > 0 || sources.some(({ title }) => title !== null)
-  return answers.filter((answer) => answer.shown && answer.stored && ofASource(answer)).map(({ answerId }) => answerId)
+export function askedFor(answers: AnswerView[]): string[] {
+  return answers.filter((answer) => answer.shown && !answer.gone).map(({ answerId }) => answerId)
 }

@@ -13,6 +13,15 @@ export interface SyncRequest {
   stream: string
 }
 
+export interface SyncSeams {
+  db: Db
+  clock: Clock
+  random: Random
+  logger: Logger
+  /** Told the ids of the answers that lost what they said to a deletion, once the batch that brought it is stored; never of none. */
+  onAnswersErased?(answerIds: string[]): void
+}
+
 export interface SyncResult {
   batches: number
   inserted: number
@@ -25,7 +34,7 @@ export interface SyncResult {
  * A failure is recorded on the stream as a short code and thrown on; the batches stored before it stay, each with its cursor.
  */
 export async function syncStream(
-  { db, clock, random, logger }: { db: Db; clock: Clock; random: Random; logger: Logger },
+  { db, clock, random, logger, onAnswersErased }: SyncSeams,
   { account, connector, stream }: SyncRequest
 ): Promise<SyncResult> {
   const ref = { accountId: account.id, stream }
@@ -41,6 +50,8 @@ export async function syncStream(
       result.inserted += appended.inserted
       result.duplicates += appended.duplicates
       result.failures += appended.failures
+      // Batch by batch, each once it is stored: a run that fails further on has still erased what these batches deleted.
+      if (appended.erasedAnswers.length > 0) onAnswersErased?.(appended.erasedAnswers)
       // One batch, then the event loop gets its turn: a source read without a pause, such as a file, keeps no live work waiting.
       await clock.turn()
     }

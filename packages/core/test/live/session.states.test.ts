@@ -663,6 +663,53 @@ describe("a meeting that is not to be kept", () => {
     expect(bench.erased).toEqual([bench.meetingId])
   })
 
+  test.each<[string, (bench: Bench) => unknown]>([
+    ["finished", (bench) => bench.session.finish()],
+    ["discarded", (bench) => bench.session.discard()],
+    ["left by a core that stops", (bench) => bench.session.stop()]
+  ])("tells which answers the rest of the core says went with it when it is %s, once its rows are gone", async (_how, erase) => {
+    const bench = unkept()
+    bench.changedAnswers = ["answer-quokka", "answer-numbat"]
+    const rowsWhenTold: number[] = []
+    bench.onEmit = (event) => {
+      if (event.type === "answers") rowsWhenTold.push(rowsLeft(bench))
+    }
+
+    await erase(bench)
+
+    expect(bench.events.filter((event) => event.type === "answers")).toEqual([
+      { type: "answers", answerIds: ["answer-quokka", "answer-numbat"] }
+    ])
+    expect(rowsWhenTold).toEqual([0])
+    expect(bench.events.at(-1)).toMatchObject({ type: "state", state: "idle" })
+  })
+
+  test("tells of no answer when none went with it, and of none that a start finds gone: no connection is served yet", async () => {
+    const quiet = unkept()
+    await quiet.session.finish()
+    const found = unkept()
+    found.changedAnswers = ["answer-quokka"]
+    const toldBefore = found.events.length
+
+    sessionOn(found).recover()
+
+    expect(quiet.events.filter((event) => event.type === "answers")).toEqual([])
+    expect(rowsLeft(found)).toBe(0)
+    expect(found.events).toHaveLength(toldBefore)
+  })
+
+  test("tells of no answer when the erasure fails: the answers are as they were", () => {
+    const bench = unkept()
+    bench.changedAnswers = ["answer-quokka"]
+    bench.db.exec("CREATE TRIGGER refuse_meetings BEFORE DELETE ON meeting BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    const failure = thrownBy(() => bench.session.discard())
+
+    expect(failure).toBeInstanceOf(Error)
+    expect(rowsLeft(bench)).toBe(3)
+    expect(bench.events.filter((event) => event.type === "answers")).toEqual([])
+  })
+
   test("is erased with what the rest of the core does for it or not at all: when that fails at the finish, the rows stay and the session waits", async () => {
     const bench = unkept()
     bench.onMeetingErased = () => {

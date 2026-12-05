@@ -39,7 +39,8 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
     line: { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false }
   },
   "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
-  "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS }
+  "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
+  "answers.changed": { answerIds: ["01JE0ANSWER"] }
 }
 const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
 const ANSWER_LINE = SAMPLES["answer.line"].line
@@ -54,7 +55,8 @@ const ALL_EVENTS = [
   "session.transcript",
   "session.notice",
   "meetings.changed",
-  ...ANSWER_EVENTS
+  ...ANSWER_EVENTS,
+  "answers.changed"
 ]
 
 describe("the event table", () => {
@@ -305,6 +307,25 @@ describe("the event table", () => {
     expect(EVENTS["answer.done"].params.safeParse(params).success).toBe(false)
   })
 
+  it("answers.changed names the answers that are no longer what a client read, one at least", () => {
+    const params = { answerIds: ["01JE0ANSWER", "01JE1ANSWER"] }
+
+    expect(EVENTS["answers.changed"].params.parse(params)).toStrictEqual(params)
+  })
+
+  it.each([
+    ["no answer: an event is sent only for an answer that changed", { answerIds: [] }],
+    ["an answer named by nothing", { answerIds: ["01JE0ANSWER", ""] }],
+    ["an answer that is not named by a string", { answerIds: [7] }],
+    ["one id in place of the list", { answerIds: "01JE0ANSWER" }],
+    ["no ids", {}],
+    ["what became of each answer beside its id: a client asks for that", { answerIds: ["01JE0ANSWER"], deleted: ["01JE0ANSWER"] }],
+    ["why they changed, which would name a source or a meeting", { answerIds: ["01JE0ANSWER"], meetingId: "made-up-meeting" }],
+    ["the answers themselves in place of their ids", { answerIds: [{ answerId: "01JE0ANSWER", lines: [] }] }]
+  ])("answers.changed rejects %s", (_label, params) => {
+    expect(EVENTS["answers.changed"].params.safeParse(params).success).toBe(false)
+  })
+
   it.each(EVENT_NAMES)("isEventName and the name schema know %s", (name) => {
     expect(isEventName(name)).toBe(true)
     expect(EVENT_NAME_SCHEMA.parse(name)).toBe(name)
@@ -330,6 +351,7 @@ describe("the event table", () => {
       | "answer.line"
       | "answer.citations"
       | "answer.done"
+      | "answers.changed"
     >()
     expectTypeOf<EventParams<"core.status">>().toEqualTypeOf<{ status: "stopping" }>()
     expectTypeOf<EventParams<"settings.changed">>().toEqualTypeOf<{ keys: SettingKey[] }>()
@@ -378,5 +400,6 @@ describe("the event table", () => {
       timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number }
       legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus } | null
     }>()
+    expectTypeOf<EventParams<"answers.changed">>().toEqualTypeOf<{ answerIds: string[] }>()
   })
 })

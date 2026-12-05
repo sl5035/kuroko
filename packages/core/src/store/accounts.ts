@@ -148,7 +148,14 @@ export function setAccountStatus(db: Db, id: string, status: AccountStatus): voi
  * Deletes some of the rows a table holds for an account, and returns how many: at most `rows`, and where rows hold content,
  * the first and then only as many as keep that content within `bytes`. The log gives its rows up only for a disconnected account.
  */
-export function deleteAccountRows(db: Db, accountId: string, table: AccountTable, { rows, bytes }: RowLimit): number {
+export function deleteAccountRows(
+  db: Db,
+  accountId: string,
+  table: AccountTable,
+  { rows, bytes }: RowLimit,
+  /** Told the id of each answer that lost what it said, which only the rows of `answer_object` take with them. */
+  onAnswerErased: (answerId: string) => void = () => {}
+): number {
   const content = CONTENT_OF[table]
   const weighed = content !== null && bytes !== undefined
   const some = weighed
@@ -166,7 +173,10 @@ export function deleteAccountRows(db: Db, accountId: string, table: AccountTable
         accountId,
         ...limits
       )
-      for (const { answerId } of cut) db.run("UPDATE answer SET text = NULL WHERE id = ?", answerId)
+      for (const { answerId } of cut) {
+        const erased = db.run("UPDATE answer SET text = NULL WHERE id = ? AND text IS NOT NULL", answerId).changes === 1
+        if (erased) onAnswerErased(answerId)
+      }
       return cut.length
     })
   }

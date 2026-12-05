@@ -7,6 +7,7 @@ import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
 import { useAnswers } from "@/lib/answers"
 import { MOST_QUESTION_CHARACTERS } from "@/lib/answerState"
+import { goneInWords } from "@/lib/answerText"
 import { useWindowDrag } from "@/lib/drag"
 import { useLiveTranscript, useMeeting } from "@/lib/meeting"
 import { boxAfterAsk } from "@/lib/panel"
@@ -187,19 +188,25 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
           className={cn("scroll min-h-0 flex-1 px-4 pb-1", scrolled && "fade-top")}
         >
           <div ref={content}>
-            {answers.map((answer, i) => (
-              <PanelAnswer
-                key={answer.answerId}
-                answer={answer}
-                dim={i < answers.length - 1}
-                asking={asking}
-                onOpenSource={openSource}
-                onDescribeSource={describeSource}
-                onStop={stop}
-                onJudge={judge}
-                onAskAgain={again}
-              />
-            ))}
+            {answers.map((answer, i) =>
+              answer.gone ? (
+                <p key={answer.answerId} className="py-3 text-ui text-fg-4">
+                  {goneInWords()}
+                </p>
+              ) : (
+                <PanelAnswer
+                  key={answer.answerId}
+                  answer={answer}
+                  dim={i < answers.length - 1}
+                  asking={asking}
+                  onOpenSource={openSource}
+                  onDescribeSource={describeSource}
+                  onStop={stop}
+                  onJudge={judge}
+                  onAskAgain={again}
+                />
+              )
+            )}
           </div>
         </div>
       )}

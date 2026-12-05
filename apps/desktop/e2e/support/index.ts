@@ -161,6 +161,16 @@ export function focusedWindow(app: ElectronApplication): Promise<string | undefi
 }
 
 /**
+ * How many windows the shell has, shown or not, and which of them has the focus, once the shell has answered each of
+ * `pages` a request made now: it takes a page's requests in their order, so what a page asked of it before is done.
+ */
+export async function windowsAndFocus(app: ElectronApplication, pages: Page[]): Promise<{ windows: number; focused: string | undefined }> {
+  await Promise.all(pages.map((page) => page.evaluate(`window.api.invoke("windows:state")`)))
+  const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+  return { windows, focused: await focusedWindow(app) }
+}
+
+/**
  * The app on Chromium's stand-in microphone, set to listen to the microphone alone, with its settings window open on
  * Diagnostics. `asksTheShell` leaves Chromium's stand-in for asking the user out, so that a request is put to the shell.
  */
@@ -233,14 +243,14 @@ export async function hearingCore(home: string, stt: ScriptedSttServer): Promise
 }
 
 /**
- * Sets the app's core up to answer from the sample workspace, as a client of its own: the scripted provider's address in
- * place of OpenAI's, the key that provider takes, which the vault never held, and a vector for every chunk of the sample.
+ * Sets the app's core up to answer from the sample workspace, or from a copy of it, as a client of its own: the scripted
+ * provider's address in place of OpenAI's, the key that provider takes, which the vault never held, and a vector for every chunk.
  */
-export async function answeringCore(home: string, models: ScriptedModelServer): Promise<CoreConnection> {
+export async function answeringCore(home: string, models: ScriptedModelServer, workspace = SAMPLE_WORKSPACE): Promise<CoreConnection> {
   const client = await connectWhenServed(homePaths(home).socket)
   await client.call("settings.set", { changes: { "models.endpoints": { openai: models.url } } })
   await client.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
-  const loaded = await client.call("dev.seed", { path: SAMPLE_WORKSPACE })
+  const loaded = await client.call("dev.seed", { path: workspace })
   await expect
     .poll(async () => (await client.call("health", {})).vectors, { timeout: CORE_READY_MS })
     .toEqual({ embedded: loaded.chunks, waiting: 0 })

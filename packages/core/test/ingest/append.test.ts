@@ -91,7 +91,7 @@ describe("appendBatch", () => {
     bench.clock.advance(90 * SECOND)
     const event = message("m1", { text: "The rollout starts on Monday." }, { actorRef: "U-maya", visibility: "private", via: "push" })
 
-    expect(append(bench, [event])).toEqual({ inserted: 1, duplicates: 0, failures: 0 })
+    expect(append(bench, [event])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
 
     const sortedByKey = {
       authorName: "Maya Okafor",
@@ -155,8 +155,8 @@ describe("appendBatch", () => {
 
     const second = append(bench, events)
 
-    expect(first).toEqual({ inserted: 3, duplicates: 0, failures: 0 })
-    expect(second).toEqual({ inserted: 0, duplicates: 3, failures: 0 })
+    expect(first).toEqual({ inserted: 3, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(second).toEqual({ inserted: 0, duplicates: 3, failures: 0, erasedAnswers: [] })
     expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
     // The one row written is the stream's, whose cursor is saved again.
     expect(totalChanges(bench) - changesBefore).toBe(1)
@@ -197,7 +197,12 @@ describe("appendBatch", () => {
     )
 
     expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual([[], [], [], [], []])
-    expect(append(bench, [message("m1"), issue("issue-1")], { cursor: "page-2" })).toEqual({ inserted: 2, duplicates: 0, failures: 0 })
+    expect(append(bench, [message("m1"), issue("issue-1")], { cursor: "page-2" })).toEqual({
+      inserted: 2,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
   })
 
   test.each(["sync_failure", "job", "sync_stream"])(
@@ -249,7 +254,12 @@ describe("appendBatch", () => {
     expect(() => append(bench, [], { cursor: "page-2" })).toThrow(AccountBeingRemovedError)
 
     expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
-    expect(append(bench, [message("m2")], { accountId: OTHER_ACCOUNT })).toEqual({ inserted: 1, duplicates: 0, failures: 0 })
+    expect(append(bench, [message("m2")], { accountId: OTHER_ACCOUNT })).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
   })
 
   test("an edit becomes a second version, and the head moves to it", () => {
@@ -271,7 +281,12 @@ describe("appendBatch", () => {
     const queued = rows(bench.db, "job")
     bench.clock.advance(MINUTE)
 
-    expect(append(bench, [message("m1", { text: "The rollout starts on Monday." })])).toEqual({ inserted: 1, duplicates: 0, failures: 0 })
+    expect(append(bench, [message("m1", { text: "The rollout starts on Monday." })])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
 
     expect(storedEvents(bench.db)).toMatchObject([
       { seq: 1, sourceVersion: at(4), payload: { text: "The rollout starts on Tuesday." } },
@@ -518,7 +533,12 @@ describe("appendBatch", () => {
   test("a removal of an object never seen is stored, and makes no unit stale", () => {
     const bench = openBench()
 
-    expect(append(bench, [removal("tombstone", message("m1"), at(3))])).toEqual({ inserted: 1, duplicates: 0, failures: 0 })
+    expect(append(bench, [removal("tombstone", message("m1"), at(3))])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
 
     expect(head(bench, "slack", "m1")).toMatchObject({ op: "tombstone", createdAt: null, parentId: null, containerId: null, key: null })
     expect(rows(bench.db, "job")).toEqual([])
@@ -530,7 +550,8 @@ describe("appendBatch", () => {
     expect(append(bench, [message("m1"), message("m2", { createdAt: "2026-13-45T25:61:61.000Z" })])).toEqual({
       inserted: 2,
       duplicates: 0,
-      failures: 0
+      failures: 0,
+      erasedAnswers: []
     })
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([
@@ -631,7 +652,12 @@ describe("appendBatch and items that failed", () => {
     const wrong = { ...message("m2"), visibility: "everyone" } as unknown as SourceEvent
     const shapeless = "not an event" as unknown as SourceEvent
 
-    expect(append(bench, [message("m1"), wrong, shapeless, message("m3")])).toEqual({ inserted: 2, duplicates: 0, failures: 2 })
+    expect(append(bench, [message("m1"), wrong, shapeless, message("m3")])).toEqual({
+      inserted: 2,
+      duplicates: 0,
+      failures: 2,
+      erasedAnswers: []
+    })
 
     expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["m1", "m3"])
     expect(failures(bench)).toEqual([
@@ -663,7 +689,12 @@ describe("appendBatch and items that failed", () => {
   test("a message that names the empty string as its parent is no event: no thread could be told apart by that name", () => {
     const bench = openBench()
 
-    expect(append(bench, [message("m1"), message("m2", { parentId: "" })])).toEqual({ inserted: 1, duplicates: 0, failures: 1 })
+    expect(append(bench, [message("m1"), message("m2", { parentId: "" })])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 1,
+      erasedAnswers: []
+    })
 
     expect(failures(bench)).toMatchObject([{ source: "slack", kind: "message", objectId: "m2", reason: "invalid_event" }])
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([`window:C-launch:${at(0)}`])
@@ -673,7 +704,7 @@ describe("appendBatch and items that failed", () => {
     const bench = openBench()
     const wrong: SourceEvent = { ...issue("issue-1"), kind: "message" }
 
-    expect(append(bench, [wrong])).toEqual({ inserted: 0, duplicates: 0, failures: 1 })
+    expect(append(bench, [wrong])).toEqual({ inserted: 0, duplicates: 0, failures: 1, erasedAnswers: [] })
     expect(failures(bench)).toMatchObject([{ source: "linear", kind: "message", objectId: "issue-1", reason: "invalid_event" }])
   })
 
@@ -730,7 +761,7 @@ describe("appendBatch and items that failed", () => {
     const before = failures(bench).map((failure) => failure.objectId)
     bench.clock.advance(MINUTE)
 
-    expect(append(bench, [issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 0 })
+    expect(append(bench, [issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
 
     expect(before).toEqual(["issue-1", "m9"])
     expect(failures(bench).map((failure) => failure.objectId)).toEqual(["m9"])
@@ -741,7 +772,7 @@ describe("appendBatch and items that failed", () => {
     append(bench, [message("m9")])
     append(bench, [], { failures: [unreadable] })
 
-    expect(append(bench, [message("m9")])).toEqual({ inserted: 0, duplicates: 1, failures: 0 })
+    expect(append(bench, [message("m9")])).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
 
     expect(failures(bench)).toEqual([])
   })
@@ -765,7 +796,12 @@ describe("appendBatch and items that failed", () => {
     append(bench, [], { failures: [unreadable] })
     bench.clock.advance(MINUTE)
 
-    expect(append(bench, [message("m9")], { failures: [unreadable] })).toEqual({ inserted: 1, duplicates: 0, failures: 1 })
+    expect(append(bench, [message("m9")], { failures: [unreadable] })).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 1,
+      erasedAnswers: []
+    })
 
     expect(failures(bench)).toMatchObject([{ objectId: "m9", attempts: 2, firstAt: at(0), lastAt: at(1) }])
   })

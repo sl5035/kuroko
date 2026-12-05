@@ -1,5 +1,5 @@
-import { expect, type ElectronApplication, type Page } from "@playwright/test"
-import { answeringCore, closeSettings, CORE_READY_MS, focusedWindow, SETTINGS_TITLE, test, windowAt } from "./support"
+import { expect, type Page } from "@playwright/test"
+import { answeringCore, closeSettings, CORE_READY_MS, focusedWindow, SETTINGS_TITLE, test, windowAt, windowsAndFocus } from "./support"
 import { focusHeldBack } from "./support/screen"
 
 /** A question the scripted provider answers from the sample workspace, with a line that cites its source. */
@@ -20,16 +20,6 @@ function coreState(window: Page): Promise<string> {
 async function ask(panel: Page, question: string): Promise<void> {
   await panel.getByRole("textbox", { name: "Question" }).fill(question)
   await panel.getByTitle("Send (Enter)").click()
-}
-
-/**
- * How many windows the shell has, shown or not, and which of them has the focus, once the shell has answered each of
- * `pages` a request made now: it takes a page's requests in their order, so what a page asked of it before is done.
- */
-async function windowsAndFocus(app: ElectronApplication, pages: Page[]): Promise<{ windows: number; focused: string | undefined }> {
-  await Promise.all(pages.map((page) => page.evaluate(`window.api.invoke("windows:state")`)))
-  const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
-  return { windows, focused: await focusedWindow(app) }
 }
 
 test("nothing that arrives takes the focus or opens a window: not the lines of a meeting, not the panel made in it, and no answer", async ({

@@ -33,6 +33,14 @@ export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
 
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
 
+export interface RemovalSeams {
+  db: Db
+  clock: Clock
+  random: Random
+  /** Told the ids of the answers that lost what they said to a step of a removal, once the step is stored; never of none. */
+  onAnswersErased?(answerIds: string[]): void
+}
+
 /**
  * Asks for an account to be removed with everything read through it. The account is marked at once, which takes it out of every
  * listing, search, load and derivation, and its rows go in the background: a removal that is cut short goes on after the next start.
@@ -53,12 +61,14 @@ export function resumeRemovals(seams: { db: Db; clock: Clock; random: Random }):
 }
 
 /** What a job runner needs to take the accounts that are being removed away: each run of a request is one step of its account. */
-export function disconnectHandlers(seams: { db: Db; clock: Clock; random: Random }): JobHandlers {
+export function disconnectHandlers(seams: RemovalSeams): JobHandlers {
   return {
     [DISCONNECT_JOB]: (payload) => {
       const { accountId } = REQUEST_SCHEMA.parse(payload)
+      const { gone, erasedAnswers } = removeStep(seams, accountId)
       // Asked for again while rows are left: the queue gives the other jobs, and the event loop, their turn before the next step.
-      if (!removeStep(seams, accountId)) enqueue(seams, requestFor(accountId))
+      if (!gone) enqueue(seams, requestFor(accountId))
+      if (erasedAnswers.length > 0) seams.onAnswersErased?.(erasedAnswers)
     }
   }
 }
@@ -67,14 +77,18 @@ function requestFor(accountId: string): JobRequest {
   return { kind: DISCONNECT_JOB, key: accountId, payload: { accountId } }
 }
 
-/** Takes away the next rows of an account, or the account itself once it holds none, and says whether the account is gone. */
-function removeStep(seams: { db: Db; clock: Clock; random: Random }, accountId: string): boolean {
+/**
+ * Takes away the next rows of an account, or the account itself once it holds none. Says whether the account is gone, and
+ * which answers lost what they said with those rows.
+ */
+function removeStep(seams: RemovalSeams, accountId: string): { gone: boolean; erasedAnswers: string[] } {
   const { db } = seams
-  return db.transaction(() => {
+  const erasedAnswers: string[] = []
+  const gone = db.transaction(() => {
     // The mark is what lets the log give up its rows. A request that was queued without it sets it here.
     setAccountStatus(db, accountId, "disconnected")
     for (const { table, ...limit } of REMOVAL_STEPS) {
-      if (deleteAccountRows(db, accountId, table, limit) > 0) return false
+      if (deleteAccountRows(db, accountId, table, limit, (answerId) => erasedAnswers.push(answerId)) > 0) return false
     }
     // Every step overwrote what it deleted, and the database's log file still holds the pages as they were.
     if (deleteAccount(db, accountId)) truncateLogSoon(seams)
@@ -82,4 +96,5 @@ function removeStep(seams: { db: Db; clock: Clock; random: Random }, accountId: 
     deleteJobs(db, DISCONNECT_JOB, accountId)
     return true
   })
+  return { gone, erasedAnswers }
 }

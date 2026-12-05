@@ -2,7 +2,7 @@ import { METHODS, type EventParams, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   answersReducer,
-  erasable,
+  askedFor,
   MOST_QUESTION_CHARACTERS,
   NO_ANSWERS,
   shownAnswers,
@@ -96,7 +96,8 @@ describe("an answer a window asked for", () => {
         sources: [],
         legs: null,
         verdict: null,
-        stored: false
+        stored: false,
+        gone: false
       }
     ])
   })
@@ -274,7 +275,8 @@ describe("the answers of this run, for a window that is made again", () => {
       sources: [TICKET_STORED, MEETING_STORED],
       legs: null,
       verdict: "wrong",
-      stored: true
+      stored: true,
+      gone: false
     })
   })
 
@@ -352,30 +354,102 @@ describe("an answer read back from the core", () => {
 })
 
 // The core erases an answer's lines when a source its model was sent is deleted, and names no answer when it does.
-describe("the answers a deleted source takes something from", () => {
+describe("an answer the core says has changed, read again", () => {
+  const facts = { title: "Cutover check-in", ts: MEETING.ts, linked: false }
+  const held = [asked("a1"), cited("a1", [TICKET, MEETING]), line("a1", HEADLINE), done("a1"), stored("a1")]
+  const gone: AnswerAction = { type: "gone", answerId: "a1" }
+
+  it("has lost its lines when a source its model was sent was deleted: it stays as given, with its question and how it ended", () => {
+    const [erased] = shown(...held, stored("a1", { lines: [] }))
+
+    expect(erased).toMatchObject({ question: QUESTION, state: "cited", lines: [], stored: true, gone: false })
+    // The deleted source is among them, and a window cannot tell which it is: nothing told of any of them is kept.
+    expect(erased?.sources).toEqual([TICKET_STORED, MEETING_STORED])
+  })
+
+  it("leaves nothing but its place when the core has it no more: not its question, a line, a source or what was made of it", () => {
+    const judged: AnswerAction = { type: "judged", answerId: "a1", verdict: "right" }
+
+    expect(shown(...held, judged, gone)).toEqual([
+      {
+        answerId: "a1",
+        shown: true,
+        question: null,
+        aboutScreen: false,
+        state: "cancelled",
+        reason: null,
+        error: null,
+        lines: [],
+        sources: [],
+        legs: null,
+        verdict: null,
+        stored: true,
+        gone: true
+      }
+    ])
+  })
+
+  it("keeps its place among the others when it goes, and they are as they were", () => {
+    const others = [asked("a0"), done("a0"), stored("a0"), ...held, asked("a2", "What is the budget?")]
+    const before = shown(...others)
+
+    const afterwards = shown(...others, gone)
+
+    expect(afterwards.map(({ answerId, gone: went }) => [answerId, went])).toEqual([
+      ["a0", false],
+      ["a1", true],
+      ["a2", false]
+    ])
+    expect([afterwards[0], afterwards[2]]).toEqual([before[0], before[2]])
+  })
+
+  it("takes nothing more once it has gone: what the core said or had stored of it was overtaken", () => {
+    const went = after(...held, gone)
+
+    for (const late of [line("a1", BULLET), cited("a1", [TICKET]), done("a1"), stored("a1"), state("a1", "generating")]) {
+      expect(answersReducer(went, late)).toEqual(went)
+    }
+    expect(answersReducer(went, { type: "described", answerId: "a1", chunkId: "c2", facts })).toEqual(went)
+    expect(answersReducer(went, coreIs("restarting"))).toEqual(went)
+  })
+
+  it("goes while it still runs, as one whose meeting was erased under it: it is settled, and nothing of it is asked for again", () => {
+    const went = after(asked("a1"), line("a1", HEADLINE), gone)
+
+    expect(shownAnswers(went)).toMatchObject([{ answerId: "a1", gone: true, lines: [], question: null }])
+    expect(unsettled(went)).toEqual([])
+    expect(askedFor(went)).toEqual([])
+  })
+
+  it("is not shown in any place when the app did not ask for it, and is not held for the word that it has gone", () => {
+    expect(shown(line("elsewhere", HEADLINE), { type: "gone", answerId: "elsewhere" })).toEqual([])
+    expect(after({ type: "gone", answerId: "a9" })).toEqual([])
+  })
+})
+
+describe("the answers a window asks the core for again", () => {
   const nothingFound: Partial<MethodResult<"answer.get">> = { state: "not_recorded", reason: "nothing_found", lines: [], citations: [] }
 
-  it("are the ones the app asked for that are held as the core stored them and still have a line", () => {
+  it("are all the ones the app asked for, however each stands: any can have lost its lines, or gone with its meeting", () => {
     const held = after(
       ...[asked("stored"), line("stored", HEADLINE), done("stored"), stored("stored")],
-      // One that was heard to its end and not read back yet is asked for anyway, and so is one that still runs.
       ...[asked("ended"), line("ended", HEADLINE), done("ended")],
       ...[asked("running"), line("running", HEADLINE)],
       ...[asked("empty"), done("empty", { outcome: "not_recorded", reason: "nothing_found" }), stored("empty", nothingFound)],
-      // Another client's answer is never shown, whatever it holds.
-      ...[line("elsewhere", HEADLINE), done("elsewhere"), stored("elsewhere")]
+      ...[asked("erased"), line("erased", HEADLINE), done("erased"), stored("erased", { lines: [] })]
     )
 
-    expect(erasable(held)).toEqual(["stored"])
+    expect(askedFor(held)).toEqual(["stored", "ended", "running", "empty", "erased"])
   })
 
-  it("are also the ones whose lines are gone, once the core has said again what one of their sources is", () => {
-    const erased = [asked("a1"), line("a1", HEADLINE), done("a1"), stored("a1", { lines: [] })]
-    expect(erasable(after(...erased))).toEqual([])
+  it("are never another client's, which is not shown whatever it holds, nor one the core has no more", () => {
+    const held = after(
+      ...[line("elsewhere", HEADLINE), done("elsewhere"), stored("elsewhere")],
+      ...[asked("went"), done("went"), stored("went"), { type: "gone", answerId: "went" } as const],
+      asked("a1")
+    )
 
-    const facts = { title: "Cutover check-in", ts: MEETING.ts, linked: false }
-
-    expect(erasable(after(...erased, { type: "described", answerId: "a1", chunkId: "c2", facts }))).toEqual(["a1"])
+    expect(askedFor(held)).toEqual(["a1"])
   })
 })
 

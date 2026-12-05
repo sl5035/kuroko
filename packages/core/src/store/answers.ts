@@ -141,17 +141,23 @@ function isErased(db: Db, object: ObjectRef): boolean {
 }
 
 /**
- * Erases what every answer said whose model was sent an excerpt cut from this object, and returns how many there were. The
+ * Erases what every answer said whose model was sent an excerpt cut from this object, and returns the ids of those answers. The
  * answers stay, as the log's row of a deleted object does: that a question was asked and how it ended, and nothing of what was said.
  */
-export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): number {
-  return db.run(
+export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
+  const erased = db.all<{ id: string }>(
     `UPDATE answer SET text = NULL WHERE text IS NOT NULL AND id IN
-       (SELECT answer_id FROM answer_object WHERE account_id = ? AND source = ? AND object_id = ?)`,
+       (SELECT answer_id FROM answer_object WHERE account_id = ? AND source = ? AND object_id = ?) RETURNING id`,
     accountId,
     source,
     objectId
-  ).changes
+  )
+  return erased.map(({ id }) => id)
+}
+
+/** The ids of the answers that were asked in a meeting, in the order they were asked: they go when the meeting's row does. */
+export function answersAskedIn(db: Db, meetingId: string): string[] {
+  return db.all<{ id: string }>("SELECT id FROM answer WHERE meeting_id = ? ORDER BY asked_at, id", meetingId).map(({ id }) => id)
 }
 
 /**

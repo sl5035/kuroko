@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest"
 import type { AnswerLine, AnswerView } from "../src/renderer/lib/answerState"
 import {
   endInWords,
+  goneInWords,
   needsKey,
   screenOnlyInWords,
   searchInWords,
@@ -122,6 +123,10 @@ describe("how an answer ended, beyond the words for it", () => {
     expect(endInWords(ended({ state: "partial", lines: [OF_THE_SCREEN] }))).toBe(
       "It rests on your screen alone: no source was checked against it."
     )
+  })
+
+  it("says in the place of an answer the core has no more that it went with the meeting it was asked in", () => {
+    expect(goneInWords()).toBe("An answer that was here is no longer kept: the meeting it was asked in has been erased.")
   })
 
   // The core keeps that an answer was given and how it ended, and none of its lines once a source it read is deleted.

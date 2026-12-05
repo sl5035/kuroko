@@ -6,7 +6,7 @@ import { disconnectAccount, disconnectHandlers, DISCONNECT_JOB, REMOVAL_STEPS } 
 import { drain, enqueue } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { seededRandom } from "../../src/platform/random"
-import { openDatabase, openStore, type Db } from "../../src/store/index"
+import { finishAnswer, insertAnswer, openDatabase, openStore, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type TestCore } from "../../src/testing/index"
 import { ACCOUNT, assertIndexInStep, at, connect, document, issue, message, OTHER_ACCOUNT, START } from "../ingest/support"
 import { filesHolding, ownTempHome, startProcess, temporary } from "../platform/support"
@@ -113,6 +113,44 @@ describe("a core started on a data folder in which the removal of an account was
     expect(held(own, OTHER_ACCOUNT)).toEqual([1, 1, 1, 1, 0])
     expect(await queueOf(testCore, own)).toEqual(LOG_TO_EMPTY)
     assertIndexInStep(own)
+  })
+
+  test("tells whoever asked to hear of it which answer lost its lines to the removal, once they are erased, and names no answer of another account", async () => {
+    const { temp, db, seams } = await storeHolding([
+      [ACCOUNT, notes(1)],
+      [OTHER_ACCOUNT, notes(1)]
+    ])
+    const text = "The heron count stood at 0 [E1]"
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    for (const [id, accountId] of [
+      ["answer-of-the-account", ACCOUNT],
+      ["answer-of-the-other", OTHER_ACCOUNT]
+    ] as const) {
+      insertAnswer(db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "How many herons?", promptVersion: "p" })
+      const objects = [{ accountId, source: "gdrive", objectId: "note-0" }]
+      finishAnswer(db, id, { state: "cited", reason: null, text, timings, citations: [], objects })
+    }
+    disconnectAccount(seams, ACCOUNT)
+    db.close()
+
+    const testCore = await ownTestCore({ clock: new FakeClock(START) }, temp)
+    const own = ownConnection(testCore)
+    const stored = (): unknown[] => own.all("SELECT id, text FROM answer ORDER BY id")
+    const changes: { answerIds: string[]; stored: unknown[] }[] = []
+    testCore.client.on("answers.changed", ({ answerIds }) => void changes.push({ answerIds, stored: stored() }))
+    await testCore.client.subscribe(["answers.changed"])
+    // The start took the account's one chunk and no more: what the answers said is still there for a step to take.
+    const atStart = stored()
+    await whileItWorks(testCore, own, ACCOUNT)
+    await testCore.client.call("health", {})
+
+    const erased = [
+      { id: "answer-of-the-account", text: null },
+      { id: "answer-of-the-other", text }
+    ]
+    expect(atStart).toEqual(erased.map((answer) => ({ ...answer, text })))
+    expect(changes).toEqual([{ answerIds: ["answer-of-the-account"], stored: erased }])
+    expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
   })
 
   test("empties the database's log file two seconds after the last step, and then no file of the data folder holds the account's text", async () => {

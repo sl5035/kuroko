@@ -14,6 +14,7 @@ import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import { countAccountRows, insertAccount, listStreams, readAccount, readStream, saveCursor, type SourceAccount } from "../store/accounts"
 import type { Db } from "../store/database"
+import { tellAnswersChanged } from "./answers"
 import type { ServiceHandlers } from "./rpc"
 
 export interface DevDependencies {
@@ -37,13 +38,14 @@ const END_OF_TIME = "9999-12-31T23:59:59.999Z"
 export function devHandlers({ db, clock, random, logger, models, files, wake }: DevDependencies): Pick<ServiceHandlers, "dev.seed"> {
   const seams = { db, clock, random, logger }
   return {
-    async "dev.seed"(params) {
+    async "dev.seed"(params, { publish }) {
       const folder = await workspaceFolder(files, params.path)
       const connector = createConnector(SOURCE, { files, config: { path: folder } })
       const streams = await workspaceStreams(connector)
       const account = fixtureAccount(db, clock, folder)
+      const onAnswersErased = (answerIds: string[]): void => tellAnswersChanged(publish, answerIds)
       try {
-        for (const stream of streams) await syncStream(seams, { account, connector, stream })
+        for (const stream of streams) await syncStream({ ...seams, onAnswersErased }, { account, connector, stream })
         // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
         await drain(seams, derivationHandlers({ db, clock, models }), { ignoreDelays: true })
       } finally {

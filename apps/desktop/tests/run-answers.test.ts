@@ -47,6 +47,34 @@ describe("the answers of this run", () => {
   })
 
   // The core tells every client that listens of every answer, so the shell hears of what the command line asks as well.
+  it("let go of an answer the core no longer has: it is listed no more, no source of it is opened, and the others stay", () => {
+    const answers = new RunAnswers()
+    for (const answerId of ["a1", "a2"]) {
+      answers.asked(answerId)
+      answers.cited(answerId, [{ n: 1, url: TICKET }])
+    }
+
+    answers.forget("a1")
+    answers.forget("a9")
+
+    expect(answers.ids()).toEqual(["a2"])
+    expect(answers.sourceOf("a1", 1)).toBeNull()
+    expect(answers.sourceOf("a2", 1)).toBe(TICKET)
+    // What the core says of it afterwards was overtaken: the app has not asked for an answer of that id.
+    answers.cited("a1", [{ n: 1, url: THREAD }])
+    expect(answers.sourceOf("a1", 1)).toBeNull()
+  })
+
+  it("say which of some answers the app asked for: not one it only heard of, and not one it has let go of", () => {
+    const answers = new RunAnswers()
+    for (const answerId of ["a1", "a2", "a3"]) answers.asked(answerId)
+    answers.cited("elsewhere", [{ n: 1, url: TICKET }])
+    answers.forget("a2")
+
+    expect(answers.askedAmong(["a3", "elsewhere", "a2", "a9", "a1"])).toEqual(["a3", "a1"])
+    expect(answers.askedAmong([])).toEqual([])
+  })
+
   it("neither list nor open the sources of an answer the app did not ask for", () => {
     const answers = new RunAnswers()
 

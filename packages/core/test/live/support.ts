@@ -47,6 +47,8 @@ export interface Bench {
   handed: MeetingLine[]
   /** The meetings the rest of the core was told were erased. */
   erased: string[]
+  /** The answers the rest of the core says went with a meeting that is erased, or lost their lines to it. */
+  changedAnswers: string[]
   /** How often the session asked for the provider. */
   providerAsked: number
   /** Thrown by `sttProvider` while it is set. */
@@ -97,6 +99,7 @@ export function sessionOn(bench: Omit<Bench, "session">): LiveSession {
     onMeetingErased(meetingId) {
       bench.onMeetingErased(meetingId)
       bench.erased.push(meetingId)
+      return bench.changedAnswers
     }
   })
 }
@@ -119,6 +122,7 @@ export function openBench(stt: ScriptedSttOptions = {}): Bench {
     events: [],
     handed: [],
     erased: [],
+    changedAnswers: [],
     providerAsked: 0,
     notConfigured: null,
     onEmit: () => {},

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import {
+  answersAskedIn,
   eraseAnswersFrom,
   failRunningAnswers,
   finishAnswer,
@@ -47,6 +48,22 @@ function meeting(db: Db, id: string): string {
 function rowsOf(db: Db, table: "answer" | "answer_citation" | "answer_feedback" | "read_audit"): unknown[] {
   return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
 }
+
+describe("answersAskedIn", () => {
+  test("names the answers asked in a meeting in the order they were asked, however each ended, and none asked elsewhere", () => {
+    const { db } = openBench()
+    meeting(db, "meeting-1")
+    meeting(db, "meeting-2")
+    insertAnswer(db, { ...ASKED, id: "answer-late", meetingId: "meeting-1", askedAt: at(2) })
+    insertAnswer(db, { ...ASKED, id: "answer-early", meetingId: "meeting-1", askedAt: at(1) })
+    insertAnswer(db, { ...ASKED, id: "answer-elsewhere", meetingId: "meeting-2" })
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-early", CITED)
+
+    expect(answersAskedIn(db, "meeting-1")).toEqual(["answer-early", "answer-late"])
+    expect(answersAskedIn(db, "meeting-9")).toEqual([])
+  })
+})
 
 describe("insertAnswer", () => {
   test("stores a question as a running answer, with nothing of an end yet", () => {
@@ -231,14 +248,14 @@ describe("the objects an answer's excerpts were cut from", () => {
 
     const erased = eraseAnswersFrom(db, REPLY)
 
-    expect(erased).toBe(1)
+    expect(erased).toEqual(["answer-1"])
     expect(texts(db)).toEqual([null, CITED.text, null])
     expect(readAnswer(db, "answer-1")).toMatchObject({
       state: "cited",
       question: ASKED.question,
       citations: [OWNER_CITATION, KICKOFF_CITATION]
     })
-    expect(eraseAnswersFrom(db, REPLY)).toBe(0)
+    expect(eraseAnswersFrom(db, REPLY)).toEqual([])
   })
 
   test("are told apart by account and by source: an object of the same id elsewhere takes nothing", () => {
@@ -246,7 +263,7 @@ describe("the objects an answer's excerpts were cut from", () => {
 
     const erased = [eraseAnswersFrom(db, { ...REPLY, accountId: "acct-other" }), eraseAnswersFrom(db, { ...REPLY, source: "linear" })]
 
-    expect(erased).toEqual([0, 0])
+    expect(erased).toEqual([[], []])
     expect(texts(db)).toEqual([CITED.text, CITED.text, null])
   })
 

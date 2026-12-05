@@ -1,4 +1,6 @@
 import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test"
+import fs from "node:fs"
+import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
 import {
   answeringCore,
@@ -12,7 +14,8 @@ import {
   SAMPLE_WORKSPACE,
   showSection,
   test,
-  windowAt
+  windowAt,
+  windowsAndFocus
 } from "./support"
 
 /**
@@ -30,6 +33,11 @@ const BUDGET = "What is the budget?"
 const HAND_OVER = "Theo Brandt owns the billing migration since 2026-10-10, before that it was Maya Okafor"
 const HAND_OVER_QUESTION = "Who owns the billing migration?"
 const HAND_OVER_TITLE = "Billing hand-over"
+/** What the panel says of an answer whose lines the core erased, and in the place of one the core has no more. */
+const LINES_GONE = "Cited · Its lines are no longer kept: a source it was written from has been deleted."
+const ANSWER_GONE = "An answer that was here is no longer kept: the meeting it was asked in has been erased."
+/** The issue of the sample workspace that says who owns the migration, as its tracker names it. */
+const ISSUE = "issue:ENG-101"
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -53,6 +61,24 @@ async function noBrowser(app: ElectronApplication): Promise<() => Promise<string
 async function ask(panel: Page, question: string): Promise<void> {
   await panel.getByRole("textbox", { name: "Question" }).fill(question)
   await panel.getByTitle("Send (Enter)").click()
+}
+
+/**
+ * Has the tracker of a workspace folder delete an object: writes the removal a read of the tracker would bring, dated a
+ * second after the object's last version, at the end of the tracker's file.
+ */
+function deletedAtItsSource(workspace: string, objectId: string): void {
+  const tracker = path.join(workspace, "linear.jsonl")
+  const versions = fs
+    .readFileSync(tracker, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { objectId: string; occurredAt: string })
+    .filter((event) => event.objectId === objectId)
+  const last = versions.reduce((latest, version) => (version.occurredAt > latest.occurredAt ? version : latest))
+  const occurredAt = new Date(Date.parse(last.occurredAt) + 1_000).toISOString()
+  const removal = { ...last, sourceVersion: occurredAt, occurredAt, op: "tombstone", via: "poll", actorRef: null, payload: null }
+  fs.appendFileSync(tracker, `${JSON.stringify(removal)}\n`)
 }
 
 /** Where the panel says an answer stands, by the answer's place among those it shows. */
@@ -216,10 +242,10 @@ test("an answer loses its lines, and what it showed of its sources, once a meeti
   await expect(answer.getByText(OWNER_LINE)).toBeVisible()
   await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([HAND_OVER_TITLE])
 
-  // The meeting is deleted, and the core erases what the answer said with it. The panel was told of the meeting alone,
-  // and shows the answer as the core then has it: that it was given, with no line and nothing of the meeting.
+  // The meeting is deleted, and the core erases what the answer said with it. The core names the answer, and the panel
+  // shows it as the core then has it: that it was given, with no line and nothing of the meeting.
   await core.call("meetings.delete", { meetingId })
-  await expect(standing(panel, 0)).toHaveText("Cited · Its lines are no longer kept: a source it was written from has been deleted.")
+  await expect(standing(panel, 0)).toHaveText(LINES_GONE)
   await expect(answer).not.toContainText(OWNER_LINE)
   await expect(answer).not.toContainText(HAND_OVER_TITLE)
   await expect(answer).toContainText(HAND_OVER_QUESTION)
@@ -227,6 +253,105 @@ test("an answer loses its lines, and what it showed of its sources, once a meeti
   expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
   core.close()
   // What was said in the meeting and what was answered from it are content: no log has a word of them.
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("an answer loses its lines once an object its model was sent is deleted at its source, and no window is made or takes the focus for it", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  // A copy of the sample workspace, in which the test can have the tracker delete an issue. It goes with the data folder.
+  const workspace = path.join(home, "workspace")
+  fs.cpSync(SAMPLE_WORKSPACE, workspace, { recursive: true })
+  const core = await answeringCore(home, models, workspace)
+
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  await ask(panel, OWNER)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answer.getByText(OWNER_LINE)).toBeVisible()
+  await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
+  const before = await windowsAndFocus(app, [toolbar, panel])
+
+  // The tracker deletes the issue, and the next read of the workspace brings the deletion. No meeting changed, and no
+  // core started: the core names the answer whose lines it erased, and the panel shows it as the core then has it.
+  deletedAtItsSource(workspace, ISSUE)
+  await core.call("dev.seed", { path: workspace })
+  await expect(standing(panel, 0)).toHaveText(LINES_GONE)
+  await expect(answer).not.toContainText(OWNER_LINE)
+  await expect(answer).not.toContainText(ISSUE_TITLE)
+  await expect(answer).toContainText(OWNER)
+  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual(before)
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
+  core.close()
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("an answer asked in a meeting leaves the panel when the meeting is erased, and the shell lists it and opens its sources no more", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  const opened = await noBrowser(app)
+  // A meeting of the test's own client that is not kept, in which the other side asks who owns the migration.
+  const { meetingId } = await core.call("session.start", { source: "transcript", keep: false })
+  await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: OWNER, startMs: 0, endMs: 4_000 })
+  // The app asks in that meeting for what the other side said. No window has a control for that yet, so a page of the
+  // app's asks over the bridge, as a window's own code would: the shell notes the answer as one the app asked for.
+  const asked = await toolbar.evaluate<{ ok: boolean; result?: { answerId: string } }>(
+    `window.api.core.call("answer.ask", { meetingId: ${JSON.stringify(meetingId)} })`
+  )
+  expect(asked.ok).toBe(true)
+
+  // The panel is made afterwards and reads the answer back: the question is the line of the meeting.
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answers = panel.getByRole("article")
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answers.first()).toContainText(OWNER)
+  await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
+  // A question typed outside the meeting, whose answer has nothing to do with it.
+  await ask(panel, BUDGET)
+  await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
+  const [inMeeting, outside] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  expect(inMeeting).toBe(asked.result?.answerId)
+  // The shell opens the source the answer cites, while the core has the answer.
+  const { citations } = await core.call("answer.get", { answerId: inMeeting })
+  const cited = JSON.stringify({ answerId: inMeeting, n: citations[0]?.n })
+  const open = (): Promise<boolean> => panel.evaluate<boolean>(`window.api.invoke("answers:open-source", ${cited})`)
+  expect(await open()).toBe(true)
+  expect(await opened()).toHaveLength(1)
+  const before = await windowsAndFocus(app, [toolbar, panel])
+
+  // The meeting is discarded, and the answer asked in it goes with it. The core names the answer, and the panel has
+  // one quiet line where it was: not its question, which was said in the meeting, nor its line. The other answer stays.
+  await core.call("session.discard", {})
+  const gone = panel.getByText(ANSWER_GONE)
+  await expect(gone).toBeVisible()
+  await expect(answers).toHaveCount(1)
+  await expect(answers.first()).toContainText(BUDGET)
+  await expect(panel.locator("body")).not.toContainText(OWNER)
+  await expect(panel.locator("body")).not.toContainText(OWNER_LINE)
+  const places = await Promise.all([gone.boundingBox(), answers.first().boundingBox()])
+  expect(places[0]?.y).toBeLessThan(places[1]?.y ?? 0)
+  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual(before)
+  // The shell has let go of it too: no window is listed it, and the source it cited is opened no more.
+  expect(await panel.evaluate(`window.api.invoke("answers:ids")`)).toEqual([outside])
+  expect(await open()).toBe(false)
+  expect(await opened()).toHaveLength(1)
+  await expect(core.call("answer.get", { answerId: inMeeting })).rejects.toMatchObject({ code: "not_found" })
+  core.close()
+  // What was asked in the meeting and what was answered are content: no log has a word of them.
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })
 

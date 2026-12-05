@@ -10,6 +10,7 @@ import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import { insertAccount, markStreamOk, readAccount } from "../store/accounts"
+import { answersAskedIn } from "../store/answers"
 import type { Db } from "../store/database"
 import { liveTranscriptLines, type LiveMember } from "../store/events"
 import { deleteJobs } from "../store/jobs"
@@ -32,10 +33,10 @@ export interface MeetingLog {
   /** Appends every line of a meeting that is kept again; the log takes the ones it lacks, which a process that died may have left. */
   catchUp(meetingId: string): void
   /**
-   * Ends the answers still worked out in a meeting, appends a removal for each line the log holds of it and cuts their units again: the
-   * log and the search have lost its text by then. Call it in the transaction that deletes a meeting: the database's files are cleared too.
+   * Ends the answers still worked out in a meeting, removes its lines from the log and the search, and has the database's files cleared.
+   * Call it in the transaction that deletes the meeting, before its row goes: it returns the answers that go with the row or lost their lines.
    */
-  erase(meetingId: string): void
+  erase(meetingId: string): string[]
   /** What a job runner needs to catch up the meetings whose lines the log did not take: each is tried until the log has them. */
   handlers: JobHandlers
 }
@@ -59,18 +60,23 @@ const REQUEST_SCHEMA = z.strictObject({ meetingId: z.string() })
 export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }: MeetingLogSeams): MeetingLog {
   const stream = { accountId: MEETINGS_ACCOUNT, stream: STREAM }
 
-  /** Stores events through the ingest every source uses: with the heads they move and the derivations they make due. */
-  function store(events: SourceEvent[]): void {
-    if (events.length === 0) return
+  /**
+   * Stores events through the ingest every source uses: with the heads they move and the derivations they make due.
+   * Returns the ids of the answers that lost what they said to a removal among them.
+   */
+  function store(events: SourceEvent[]): string[] {
+    if (events.length === 0) return []
     const at = isoTime(clock.now())
-    db.transaction(() => {
+    const { erasedAnswers } = db.transaction(() => {
       if (readAccount(db, MEETINGS_ACCOUNT) === undefined) {
         insertAccount(db, { id: MEETINGS_ACCOUNT, source: SOURCE, label: "Meetings", config: {}, status: "connected", createdAt: at })
       }
-      appendBatch({ db, clock, random }, { ...stream, batch: { events, cursor: null, failures: [] }, windowEnd: at })
+      const appended = appendBatch({ db, clock, random }, { ...stream, batch: { events, cursor: null, failures: [] }, windowEnd: at })
       markStreamOk(db, stream, { windowEnd: at, at })
+      return appended
     })
     wake()
+    return erasedAnswers
   }
 
   const titleOf = (meetingId: string): string | null => readMeeting(db, meetingId)?.title ?? null
@@ -110,8 +116,10 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
       const now = isoTime(clock.now())
       const range = { accountId: MEETINGS_ACCOUNT, source: SOURCE, meetingId, fromSeq: 0, beforeSeq: Number.MAX_SAFE_INTEGER }
       const lines = liveTranscriptLines(db, range)
-      db.transaction(() => {
-        store(lines.map((line) => removalOf(line, now)))
+      const changed = db.transaction(() => {
+        // Named while they are there: the answers asked in the meeting are deleted with its row, by whoever called.
+        const asked = answersAskedIn(db, meetingId)
+        const erased = store(lines.map((line) => removalOf(line, now)))
         // Cut again here, not by the background work, which a core that stops leaves waiting: until it had run, a
         // search would still find what the meeting said.
         for (const unitKey of new Set(lines.map((line) => unitKeyOf(line)))) {
@@ -120,8 +128,10 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
         }
         // The meeting's own rows are deleted with this, and the database's log file holds them until it is emptied.
         truncateLogSoon({ db, clock, random })
+        return [...new Set([...asked, ...erased])]
       })
       wake()
+      return changed
     },
     handlers: {
       [CATCH_UP_JOB]: (payload) => {

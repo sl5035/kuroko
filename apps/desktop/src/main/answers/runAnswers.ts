@@ -41,6 +41,16 @@ export class RunAnswers {
     this.dropOldest(false, MOST_HEARD)
   }
 
+  /** Lets go of an answer the core no longer has: it is listed no more, and no source of it is opened. */
+  forget(answerId: string): void {
+    this.answers.delete(answerId)
+  }
+
+  /** Those of the ids that are answers this app asked for. */
+  askedAmong(answerIds: readonly string[]): string[] {
+    return answerIds.filter((answerId) => this.answers.get(answerId)?.asked === true)
+  }
+
   /** The ids of the answers this app asked for, the oldest first. */
   ids(): string[] {
     return [...this.answers].filter(([, { asked }]) => asked).map(([answerId]) => answerId)

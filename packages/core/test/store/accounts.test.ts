@@ -222,6 +222,42 @@ describe("deleteAccountRows", () => {
     expect(["answer-1", "answer-2", "answer-3"].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, null, text])
     expect(bench.db.all("SELECT answer_id AS answerId FROM answer_object")).toEqual([{ answerId: "answer-3" }])
   })
+
+  test("names each answer that lost what it said with those notes, once: not one that had nothing left to lose, and none with another table's rows", async () => {
+    const bench = await twoAccounts()
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const ofTheAccount = (objectId: string) => ({ accountId: ACCOUNT, source: "gdrive", objectId })
+    setAccountStatus(bench.db, ACCOUNT, "connected")
+    for (const [id, objects] of [
+      ["answer-twice", [ofTheAccount("note-0"), ofTheAccount("note-1")]],
+      ["answer-once", [ofTheAccount("note-0")]],
+      ["answer-erased", [ofTheAccount("note-0")]]
+    ] as const) {
+      insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
+      finishAnswer(bench.db, id, {
+        state: "cited",
+        reason: null,
+        text: "Note 0 is on herons [E1]",
+        timings,
+        citations: [],
+        objects: [...objects]
+      })
+    }
+    bench.db.run("UPDATE answer SET text = NULL WHERE id = 'answer-erased'")
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    const named: string[] = []
+    const note = (answerId: string): void => void named.push(answerId)
+
+    const taken = [
+      deleteAccountRows(bench.db, ACCOUNT, "chunk", { rows: 50 }, note),
+      deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 3 }, note),
+      deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 }, note)
+    ]
+
+    expect(taken.slice(1)).toEqual([3, 1])
+    expect([...named].sort()).toEqual(["answer-once", "answer-twice"])
+    expect(bench.db.all("SELECT id FROM answer WHERE text IS NOT NULL")).toEqual([])
+  })
 })
 
 describe("deleteAccount", () => {

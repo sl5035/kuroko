@@ -412,6 +412,39 @@ describe("what an answer copied from a text that is deleted", () => {
     expect(tracesOnDisk(bench)).toEqual([])
   })
 
+  test("is named by the batch that brought the deletion, and by no later batch that deletes the text again", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+
+    const deleted = append(bench, [message("m-after", { text: "The heron census is kept." }), removal("tombstone", DOOMED, at(31))])
+    const deletedAgain = append(bench, [removal("tombstone", DOOMED, at(32))])
+
+    expect(deleted).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [id] })
+    expect(deletedAgain).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+  })
+
+  test("is named by the step of the account's removal that took it, once that step is stored, and by no other step", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, others())
+    append(bench, [DOOMED], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+    const told: { answerIds: string[]; text: string | null | undefined }[] = []
+    const onAnswersErased = (answerIds: string[]): void => void told.push({ answerIds, text: readAnswer(bench.db, id)?.text })
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const taken = await drain(bench, disconnectHandlers({ ...bench, onAnswersErased }))
+    // No answer was cut from anything of the other account: its removal names none.
+    disconnectAccount(bench, ACCOUNT)
+    await drain(bench, disconnectHandlers({ ...bench, onAnswersErased }))
+
+    expect(taken.done).toBeGreaterThan(1)
+    expect(told).toEqual([{ answerIds: [id], text: null }])
+  })
+
   test("is in no file of the database's folder once the log is emptied, two seconds after the deletion", async () => {
     const bench = openBench()
     append(bench, [...others(), DOOMED])

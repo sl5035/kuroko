@@ -93,6 +93,11 @@ export function endInWords({ state, reason, error, lines, stored }: Ended): stri
     : t("Only part of the reply passed its checks.")
 }
 
+/** Said in the place of an answer the core has no more: an answer asked in a meeting goes when the meeting is erased. */
+export function goneInWords(): string {
+  return t("An answer that was here is no longer kept: the meeting it was asked in has been erased.")
+}
+
 /**
  * That an answer's search went by key and by word alone, and why search by meaning took no part in it. Null when it
  * did take part, when no end said how the search went, and for an answer that came to nothing of its own.

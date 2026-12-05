@@ -12,6 +12,7 @@
  "A meeting you don't keep is used live and then erased. Nothing of it can be searched later.",
  "After a change here Kuroko embeds every text again. With a provider that has no embedding model, or whose key is not set, it searches by keyword alone.",
  "All meetings",
+ "An answer that was here is no longer kept: the meeting it was asked in has been erased.",
  "Another app already uses {keys}.",
  "Answers",
  "Answers and chat",

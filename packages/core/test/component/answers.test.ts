@@ -8,6 +8,7 @@ import { ECHO_HOLD_MS } from "../../src/live/echo"
 import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
+import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, removal, SECOND, START } from "../ingest/support"
@@ -233,6 +234,28 @@ function ownConnection({ core, platform }: TestCore): Db {
   const db = openDatabase({ file: core.paths.dbFile, logger: platform.logger })
   onTestFinished(() => db.close())
   return db
+}
+
+/** An event that named the stored answers which changed, with what the store held of each as the event arrived. */
+interface ChangeHeard {
+  answerIds: string[]
+  /** What each named answer said in the store by then: null for one whose lines are erased, undefined for one that is gone. */
+  texts: (string | null | undefined)[]
+}
+
+/**
+ * Has a core's connection hear which stored answers changed, and returns what it hears. What the store holds is read as
+ * each event arrives, through a connection of the test's own, which sees only what is stored.
+ */
+async function hearingChanges(core: TestCore): Promise<ChangeHeard[]> {
+  const db = ownConnection(core)
+  const heard: ChangeHeard[] = []
+  core.client.on("answers.changed", ({ answerIds }) => {
+    const texts = answerIds.map((id) => db.get<{ text: string | null }>("SELECT text FROM answer WHERE id = ?", id)?.text)
+    heard.push({ answerIds, texts })
+  })
+  await core.client.subscribe(["answers.changed"])
+  return heard
 }
 
 /** How many of the index's vectors belong to a chunk the index no longer keeps a vector of, in its two tables. */
@@ -517,6 +540,34 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(after).toMatchObject({ state: "cited", question: STATUS_QUESTION, lines: [], verdict: null })
     expect(after.citations).toEqual(answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })))
     expect(ownConnection(core).all("SELECT text FROM answer")).toEqual([{ text: null }])
+  })
+
+  test("tells whoever asked to hear of it which answer lost its lines to a deletion at the source, once they are erased, and names no answer for a deletion that takes nothing", async () => {
+    const workspace = path.join(ownTempHome().home, "workspace")
+    fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+    const core = await answeringCore({ workspace: false })
+    await core.client.call("dev.seed", { path: workspace })
+    await untilEmbedded(core)
+    core.llm.reply(statusReply)
+    const answer = await ask(core, STATUS_QUESTION)
+    // An answer that says nothing, for want of anything found: no deletion changes it.
+    await ask(core, BUDGET_QUESTION)
+    const changes = await hearingChanges(core)
+    const deleted = removal("tombstone", issue("issue:ENG-101"), "2026-11-06T00:00:00.000Z")
+    const deletedAgain = removal("tombstone", issue("issue:ENG-101"), "2026-11-06T12:00:00.000Z")
+
+    fs.appendFileSync(path.join(workspace, "linear.jsonl"), `${JSON.stringify(deleted)}\n`)
+    await core.client.call("dev.seed", { path: workspace })
+    const afterTheDeletion = [...changes]
+    fs.appendFileSync(path.join(workspace, "linear.jsonl"), `${JSON.stringify(deletedAgain)}\n`)
+    const again = await core.client.call("dev.seed", { path: workspace })
+    // Had the second deletion been told of, the event would have arrived before this answer.
+    await core.client.call("health", {})
+
+    expect(answer.lines.map((line) => line.text)).toEqual([STATUS_HEADLINE])
+    expect(afterTheDeletion).toEqual([{ answerIds: [answer.answerId], texts: [null] }])
+    expect(again.heldBack).toBe(0)
+    expect(changes).toEqual(afterTheDeletion)
   })
 
   test("meters every call its answers made, and sums them by day and by role at the catalog's prices", async () => {
@@ -1154,6 +1205,80 @@ describe("a question asked in a meeting that is in session", () => {
     expect([withWords, without]).toMatchObject([{ code: "not_found" }, { code: "not_found" }])
     expect(db.all("SELECT id FROM answer")).toEqual([])
     expect(core.heard).toEqual([])
+  })
+
+  describe("tells whoever asked to hear of it which stored answers changed when its meeting is erased", () => {
+    const STATUS_ASKED = "Quick one before we go: what is the status of ENG-101?"
+
+    /** A core in a meeting, with an answer that was asked in it and has ended, and one asked outside it that says nothing. */
+    async function answeredIn(keep = false) {
+      const core = await coreInMeeting([["system", STATUS_ASKED]], keep)
+      onTestFinished(() => core.platform.logger.assertNoContent([STATUS_ASKED, "Quick one"]))
+      core.llm.replyAlways(statusReply)
+      const inside = await askIn(core)
+      await ask(core, BUDGET_QUESTION)
+      return { core, inside }
+    }
+
+    test.each<[string, (core: AnsweringCore) => Promise<unknown>]>([
+      ["a discard", (core) => core.client.call("session.discard", {})],
+      ["the finish of a meeting that is not kept", (core) => core.client.call("session.finish", {})]
+    ])("by %s: of the answer asked in it, which is gone by then, and of no other", async (_how, erase) => {
+      const { core, inside } = await answeredIn()
+      const changes = await hearingChanges(core)
+
+      await erase(core)
+      await core.client.call("health", {})
+
+      expect(inside.lines.map((line) => line.text)).toEqual([STATUS_HEADLINE])
+      expect(changes).toEqual([{ answerIds: [inside.answerId], texts: [undefined] }])
+      expect(await refusalOf(core.client.call("answer.get", { answerId: inside.answerId }))).toMatchObject({ code: "not_found" })
+    })
+
+    test("by a core that stops in a meeting that is not kept, while its connections are still there to hear of it", async () => {
+      const { core, inside } = await answeredIn()
+      const changes = await hearingChanges(core)
+
+      await core.core.stop()
+      await core.client.closed
+
+      expect(changes).toEqual([{ answerIds: [inside.answerId], texts: [undefined] }])
+      expect(ownConnection(core).all("SELECT id FROM answer WHERE meeting_id IS NOT NULL")).toEqual([])
+    })
+
+    test("by the deletion of a kept meeting: of the answer asked in it, which is gone, and of one asked elsewhere whose model was sent its lines, which has lost its own", async () => {
+      const { core, inside } = await answeredIn(true)
+      await core.client.call("session.finish", {})
+      const outside = await ask(core, STATUS_QUESTION)
+      const sentTheMeeting = ownConnection(core).all(
+        "SELECT DISTINCT answer_id AS answerId FROM answer_object WHERE account_id = ?",
+        MEETINGS_ACCOUNT
+      )
+      const changes = await hearingChanges(core)
+
+      await core.client.call("meetings.delete", { meetingId: core.meetingId })
+      await core.client.call("health", {})
+
+      expect(sentTheMeeting).toEqual([{ answerId: outside.answerId }])
+      expect(changes).toEqual([{ answerIds: [inside.answerId, outside.answerId], texts: [undefined, null] }])
+      expect(await core.client.call("answer.get", { answerId: outside.answerId })).toMatchObject({ state: "cited", lines: [] })
+    })
+
+    test("and of none when no answer was asked in the meeting and none was sent it", async () => {
+      const core = await coreInMeeting([["system", STATUS_ASKED]], true)
+      await core.client.call("session.finish", {})
+      core.llm.replyAlways(statusReply)
+      await ask(core, BUDGET_QUESTION)
+      const changes = await hearingChanges(core)
+
+      await core.client.call("meetings.delete", { meetingId: core.meetingId })
+      const { meetingId } = await core.client.call("session.start", { keep: false, source: "transcript" })
+      await core.client.call("session.discard", {})
+      await core.client.call("health", {})
+
+      expect(await refusalOf(core.client.call("meetings.get", { meetingId }))).toMatchObject({ code: "not_found" })
+      expect(changes).toEqual([])
+    })
   })
 
   test("is stored with its meeting, and goes when the meeting does: one that is not kept is erased as it finishes", async () => {

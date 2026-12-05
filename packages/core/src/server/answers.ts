@@ -81,6 +81,14 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
   }
 }
 
+/**
+ * Tells which stored answers are no longer what a client read: they lost their lines, or went with their meeting. Tells
+ * nothing when there is none. Call it once what changed them is stored.
+ */
+export function tellAnswersChanged(publish: RpcServer["publish"], answerIds: readonly string[]): void {
+  if (answerIds.length > 0) publish("answers.changed", { answerIds: [...answerIds] })
+}
+
 function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): void {
   const { answerId } = event
   switch (event.type) {

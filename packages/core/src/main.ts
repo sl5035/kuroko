@@ -20,7 +20,7 @@ import { createPlatform, type Platform } from "./platform/index"
 import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
-import { createAnswers } from "./server/answers"
+import { createAnswers, tellAnswersChanged } from "./server/answers"
 import { createEmbeddingWork, followedBy } from "./server/embedding"
 import { createHandlers } from "./server/handlers"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
@@ -298,7 +298,12 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
-      ...disconnectHandlers({ db, clock, random }),
+      ...disconnectHandlers({
+        db,
+        clock,
+        random,
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
+      }),
       ...truncationHandlers({ db, clock, random }),
       ...embedding.handlers,
       ...meetingLog.handlers

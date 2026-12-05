@@ -141,6 +141,8 @@ export type LiveEvent =
       echo: boolean
     }
   | { type: "notice"; code: LiveNoticeCode; channel: MeetingChannel }
+  /** The stored answers that went with a meeting the session erased, or lost their lines to it: told once that is stored. */
+  | { type: "answers"; answerIds: string[] }
 
 export interface StartRequest {
   /** The connection that owns the session: only its audio and its transcript events are taken. */
@@ -177,10 +179,10 @@ export interface LiveSessionDeps {
   /** Hands the rest of the core a stored line of a meeting that is kept; never an echo. */
   onLineStored(line: MeetingLine): void
   /**
-   * Tells the rest of the core of a meeting the session erases, kept or not, in the transaction that deletes its rows:
-   * whoever took its lines removes what it kept of them, and has the database's files cleared of what was deleted.
+   * Tells the rest of the core of a meeting the session erases, kept or not, in the transaction that deletes its rows and before
+   * they go: whoever took its lines removes what it kept of them, and returns the ids of the answers that go or lose their lines.
    */
-  onMeetingErased(meetingId: string): void
+  onMeetingErased(meetingId: string): string[]
 }
 
 /** The one meeting session of a core. Every refusal is the RpcError `conflict`. */
@@ -364,12 +366,23 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     }
   }
 
-  /** Deletes a meeting with its lines, and has the rest of the core let go of what it holds of it: together or not at all. */
-  function erase(meetingId: string): void {
-    db.transaction(() => {
+  /**
+   * Deletes a meeting with its lines, and has the rest of the core let go of what it holds of it: together or not at all.
+   * Returns the ids of the answers that went with it or lost their lines to it.
+   */
+  function erase(meetingId: string): string[] {
+    return db.transaction(() => {
+      // Asked first: the answers that were asked in the meeting go with its row, and can be named only while it is there.
+      const answerIds = deps.onMeetingErased(meetingId)
       deleteMeeting(db, meetingId)
-      deps.onMeetingErased(meetingId)
+      return answerIds
     })
+  }
+
+  /** Erases the meeting of the session, and tells clients which answers changed with it once that is stored. */
+  function eraseAndTell(meetingId: string): void {
+    const answerIds = erase(meetingId)
+    if (answerIds.length > 0) tell({ type: "answers", answerIds })
   }
 
   function reportDropped(): void {
@@ -746,7 +759,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       judge(live, true)
       const lines = readMeeting(db, live.meetingId)?.lines ?? 0
       if (live.keep) setMeetingStatus(db, live.meetingId, { status: "finished", endedAt: isoNow() })
-      else erase(live.meetingId)
+      else eraseAndTell(live.meetingId)
       end(live, "finish")
       return { meetingId: live.meetingId, lines }
     } catch (err) {
@@ -816,7 +829,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     discard() {
       const live = session
       if (decide(state, "discard") !== "discard" || live === null) throw refusal("discard")
-      erase(live.meetingId)
+      eraseAndTell(live.meetingId)
       end(live, "discard")
     },
 
@@ -871,7 +884,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
         for (const channel of channelsOf(live)) keepCutOff(live, channel, Infinity)
         live.echo.release(clock.monotonic(), true, ({ line, echo }) => contained(() => keepLine(live, line, echo)))
         if (live.keep) setMeetingStatus(db, live.meetingId, { status: "interrupted", endedAt: null })
-        else erase(live.meetingId)
+        else eraseAndTell(live.meetingId)
       } finally {
         // Whatever could not be stored, a core that stops leaves no stream open: a provider bills for it.
         end(live, "stop")
@@ -883,6 +896,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       db.transaction(() => {
         for (const meeting of left) {
           if (meeting.keep) setMeetingStatus(db, meeting.id, { status: "interrupted", endedAt: null })
+          // Nobody is told which answers went: a core serves no connection before it has settled what was left.
           else erase(meeting.id)
         }
       })

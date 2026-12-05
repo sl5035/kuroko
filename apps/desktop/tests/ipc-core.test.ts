@@ -163,7 +163,12 @@ function bridge(core = supervised(), interruptedBy: (said: unknown) => boolean =
   /** The deadlines of the calls that are with the core. */
   const deadlines = heldTimers()
   /** What the relay notes of answers, each call as it was made: these tests say whatever they like in an event. */
-  const answers = { asked: vi.fn((_answerId: string) => {}), cited: vi.fn((_answerId: string, _citations: unknown) => {}) }
+  const answers = {
+    asked: vi.fn((_answerId: string) => {}),
+    cited: vi.fn((_answerId: string, _citations: unknown) => {}),
+    askedAmong: vi.fn((_answerIds: readonly string[]): string[] => []),
+    forget: vi.fn((_answerId: string) => {})
+  }
   const windows = { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast, on: () => {} }
   const relay = relayCore({
     core: core.supervisor,
@@ -782,6 +787,82 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(answers.cited).toHaveBeenCalledExactlyOnceWith("a1", CITED.citations)
     expect(toldBefore).toEqual([0])
     expect(sent("core:event")).toEqual([{ event: "answer.citations", params: CITED }])
+  })
+
+  it("is that an answer has gone, when the core answers a window that it has none with that id, and for no other refusal", async () => {
+    const refusals = [new RpcError("unavailable", "the core is stopping"), new RpcError("not_found", "no answer has that id")]
+    const { call, answers } = await readyBridge(() => Promise.reject(refusals.shift() ?? new Error("not asked for")))
+
+    expect(await call("answer.get", { answerId: "a1" })).toStrictEqual({ ok: false, error: { code: "unavailable" } })
+    expect(answers.forget).not.toHaveBeenCalled()
+    expect(await call("answer.get", { answerId: "a1" })).toStrictEqual({ ok: false, error: { code: "not_found" } })
+
+    expect(answers.forget).toHaveBeenCalledExactlyOnceWith("a1")
+  })
+
+  it("is asked of the core for each answer of the app's that the core says changed, and the one that is gone is let go of", async () => {
+    const stored = { answerId: "a1", lines: [] }
+    const { client, answers, sent } = await readyBridge(async (method, params) => {
+      if (method !== "answer.get") return {}
+      if ((params as { answerId: string }).answerId === "a1") return stored
+      throw new RpcError("not_found", "no answer has that id")
+    })
+    answers.askedAmong.mockReturnValue(["a1", "a2"])
+    const changed = { answerIds: ["a1", "elsewhere", "a2"] }
+
+    client.emit("answers.changed", changed)
+    await settle()
+
+    expect(answers.askedAmong).toHaveBeenCalledExactlyOnceWith(changed.answerIds)
+
+    // Every window hears of the change at once, and asks for itself: the shell asks only after the answers it lists.
+    expect(sent("core:event")).toEqual([{ event: "answers.changed", params: changed }])
+    expect(client.call.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ["answer.get", { answerId: "a1" }],
+      ["answer.get", { answerId: "a2" }]
+    ])
+    expect(answers.forget).toHaveBeenCalledExactlyOnceWith("a2")
+  })
+
+  it("is that a source of an answer which went with its meeting is opened no more, and that no window is listed that answer", async () => {
+    const core = supervised()
+    const answers = new RunAnswers()
+    const relay = relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers,
+      windows: { broadcast: () => {} },
+      setTimer: heldTimers().setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    core.supervisor.start()
+    const gone = new Set<string>()
+    const client = await core.ready(
+      fakeClient(async (method, params) => {
+        if (method === "answer.ask") return { answerId: "a1" }
+        if (method === "answer.get" && gone.has((params as { answerId: string }).answerId)) {
+          throw new RpcError("not_found", "no answer has that id")
+        }
+        return {}
+      })
+    )
+    const opened: string[] = []
+    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", CITED)
+
+    // Named while the core still has it, the answer stays: its lines can have gone, and its sources are still its own.
+    client.emit("answers.changed", { answerIds: ["a1"] })
+    await settle()
+    const whileStored = { ids: answers.ids(), opened: await open({ answerId: "a1", n: 1 }) }
+    gone.add("a1")
+    client.emit("answers.changed", { answerIds: ["a1"] })
+    await settle()
+
+    expect(whileStored).toEqual({ ids: ["a1"], opened: true })
+    expect(answers.ids()).toEqual([])
+    expect(await open({ answerId: "a1", n: 1 })).toBe(false)
+    expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
   })
 
   it("is what opens a cited source: the address the core sent, for an answer the app asked for, and no other", async () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { t } from "@shared/i18n"
 import type { ScreenAskReply } from "@shared/ipc"
 import { api, log } from "./api"
-import { answersReducer, erasable, NO_ANSWERS, shownAnswers, unsettled, type AnswerVerdict, type AnswerView } from "./answerState"
+import { answersReducer, askedFor, NO_ANSWERS, shownAnswers, unsettled, type AnswerVerdict, type AnswerView } from "./answerState"
 import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
@@ -49,6 +49,8 @@ export function useAnswers(): AnswersView {
   const read = useCallback((answerId: string) => {
     void core.call("answer.get", { answerId }).then((reply) => {
       if (reply.ok) dispatch({ type: "read", answer: reply.result })
+      // The core has it no more: it went with the meeting it was asked in.
+      else if (reply.error.code === "not_found") dispatch({ type: "gone", answerId })
     })
   }, [])
   useEffect(() => {
@@ -61,9 +63,12 @@ export function useAnswers(): AnswersView {
     )
   }, [read])
   useEvent("core:event", (said) => {
-    // A meeting that changed can be one that was erased, and with it the lines of every answer whose model was sent it.
-    if (said.event === "meetings.changed") {
-      erasable(held.current).forEach(read)
+    // The core names the stored answers that are no longer what was read, and not what became of them: each is asked for.
+    if (said.event === "answers.changed") {
+      const named = new Set(said.params.answerIds)
+      askedFor(held.current)
+        .filter((answerId) => named.has(answerId))
+        .forEach(read)
       return
     }
     if (
@@ -80,8 +85,9 @@ export function useAnswers(): AnswersView {
   })
   useEvent("core:state", ({ state }) => {
     dispatch({ type: "coreIs", state })
-    // A core that is ready again says nothing of what the one before it was working out, or of what was erased since: it is asked.
-    if (state === "ready") [...unsettled(held.current), ...erasable(held.current)].forEach(read)
+    // A core that is ready again says nothing of what the one before it was working out, nor of what was erased or went
+    // while no connection carried word of it: it is asked for every answer.
+    if (state === "ready") askedFor(held.current).forEach(read)
   })
 
   /** Takes what came of a question about the screen, and says whether the core took the question. */

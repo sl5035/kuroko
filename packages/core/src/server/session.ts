@@ -5,6 +5,7 @@ import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
+import { tellAnswersChanged } from "./answers"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
 import { sttProviderOf } from "./stt"
@@ -51,6 +52,8 @@ export function createSessionService({ sttProvider, meetingLog, publish, ...seam
       publish("session.transcript", line)
     } else if (event.type === "notice") {
       publish("session.notice", { code: event.code, channel: event.channel })
+    } else if (event.type === "answers") {
+      tellAnswersChanged(publish, event.answerIds)
     } else {
       const { state, meetingId, reason } = event
       // Noted before anyone is told, so that whoever asks on hearing of the change is answered with it.

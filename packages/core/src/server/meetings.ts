@@ -1,6 +1,7 @@
 import { type MethodResult, RpcError } from "@kuroko/protocol"
 import type { Db } from "../store/database"
 import { deleteMeeting, listMeetings, meetingLines, readMeeting, type MeetingSummary } from "../store/meetings"
+import { tellAnswersChanged } from "./answers"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
 import type { SessionStanding } from "./session"
@@ -36,12 +37,15 @@ export function meetingsHandlers({
         throw new RpcError("conflict", "the meeting is in session: discard the session to erase it")
       }
       // Together or not at all: a meeting that is gone must not leave its lines in the log, nor the other way round.
-      const deleted = db.transaction(() => {
-        meetingLog.erase(meetingId)
-        return deleteMeeting(db, meetingId)
+      const changedAnswers = db.transaction(() => {
+        const answerIds = meetingLog.erase(meetingId)
+        return deleteMeeting(db, meetingId) ? answerIds : undefined
       })
-      if (!deleted) throw noSuchMeeting()
-      afterResponse(() => publish("meetings.changed", { meetingId }))
+      if (changedAnswers === undefined) throw noSuchMeeting()
+      afterResponse(() => {
+        publish("meetings.changed", { meetingId })
+        tellAnswersChanged(publish, changedAnswers)
+      })
       return {}
     }
   }

@@ -39,6 +39,7 @@ export {
   type StreamState
 } from "./accounts"
 export {
+  answersAskedIn,
   eraseAnswersFrom,
   failRunningAnswers,
   finishAnswer,

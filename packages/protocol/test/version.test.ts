@@ -5,6 +5,7 @@ import { PROTOCOL_VERSION } from "../src/version"
 // session, meetings, answers or usage, nor their settings or what health says of them, and its search said only that vector search was off.
 // Version 3 took a question only in words, with no meeting to ask it in, and did not say with an answer's first stage what was asked.
 // Version 4 had no word for a session that is paused because its speech-to-text key was forgotten or replaced.
-it("speaks protocol version 5", () => {
-  expect(PROTOCOL_VERSION).toBe(5)
+// Version 5 had no event for the answers whose stored lines were erased, or that went with the meeting they were asked in.
+it("speaks protocol version 6", () => {
+  expect(PROTOCOL_VERSION).toBe(6)
 })
