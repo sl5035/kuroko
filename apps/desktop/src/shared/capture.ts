@@ -33,3 +33,24 @@ export type CaptureStatus =
 
 /** Everything the capture page posts on its port: frames of audio, as the protocol shapes them, and its statuses. */
 export type CaptureMessage = AudioFrame | CaptureStatus
+
+/** Where the shell's capture stands: `starting` until its page says a source runs, `restarting` while its window is made again. */
+export type CaptureStage = "idle" | "starting" | "running" | "restarting"
+
+/** What one channel has passed on since its capture started. */
+export interface CaptureChannelCounts {
+  frames: number
+  /** The index of the channel's last sample on the capture clock, or null before its first frame. */
+  lastSample: number | null
+  /** How often a frame did not begin where the one before it ended. */
+  gaps: number
+}
+
+/** How the capture is doing, as a window is told it. The counts of a capture that ended stay until the next one starts. */
+export interface CaptureState {
+  stage: CaptureStage
+  microphone: CaptureChannelCounts
+  system: CaptureChannelCounts
+  /** How often the capture window was made again since the capture started. */
+  restarts: number
+}

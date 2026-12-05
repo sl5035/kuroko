@@ -1,7 +1,10 @@
-import { app, BrowserWindow, desktopCapturer, dialog, safeStorage, session as electronSession, shell } from "electron"
+import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
 import fs from "node:fs"
 import path from "node:path"
 import { openOwnKeyForm, registerIpc } from "./bridge"
+import { listenForDevelopmentCapture } from "./capture/development"
+import { CaptureManager } from "./capture/manager"
+import { captureChannel, captureWindow } from "./capture/window"
 import { developmentSwitches, dropLibrarySettings, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
@@ -21,7 +24,7 @@ import { finishBeforeQuit } from "./quit"
 import { coreSupervisor } from "./supervisor"
 import { setTimer } from "./timer"
 import { createTray } from "./tray"
-import { appPage } from "./windows/page"
+import { appPage, capturePage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
 
@@ -97,8 +100,20 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
     }
   })
-  const page = appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl)
-  const windows = new WindowManager(path.join(__dirname, "../preload/index.js"), new PlacementStore(paths.windowPosition), page)
+  const pages = {
+    app: appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl),
+    capture: capturePage(path.join(__dirname, "../renderer/capture.html"), switches.rendererUrl)
+  }
+  const preload = path.join(__dirname, "../preload/index.js")
+  const windows = new WindowManager(preload, new PlacementStore(paths.windowPosition), pages.app, pages.capture)
+  const capture = new CaptureManager({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    // Nothing takes the audio yet: no meeting starts a capture, and the one a development run starts is only counted.
+    sink: () => {},
+    logger
+  })
   const chat = new ChatService({
     settings,
     llm,
@@ -138,11 +153,15 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     installPermissionHandlers({
       session: electronSession.defaultSession,
       windows,
-      page,
+      contentsOf: (frame) => webContents.fromFrame(frame),
+      pages,
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
     })
-    installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, logs: { reveal: openLogs }, core, setTimer })
+    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, logs: { reveal: openLogs }, core, capture, setTimer })
+    listenForDevelopmentCapture(app, {
+      start: () => capture.start({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
+      stop: () => capture.stop()
+    })
     instrument({ logger, settings, session, chat, windows })
     applySettings()
     settings.onChange(applySettings)
@@ -173,6 +192,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   })
   // With no listener Electron quits once every window is closed; the app stays in the tray instead.
   app.on("window-all-closed", () => {})
+  // A quit closes every window. The capture's is let go of first, or its going would be taken for a window that died.
+  app.on("before-quit", () => capture.stop())
   app.on("will-quit", () => {
     logger.info("app", "quitting")
     shortcuts.unregister()
@@ -252,30 +273,4 @@ function safeJson(value: unknown): string {
   } catch {
     return String(value)
   }
-}
-
-/**
- * Answers the renderer's getDisplayMedia({audio: true}) with system audio, without
- * showing a picker. The "video" half is the requesting window's own frame: we never
- * use the video. The audio is a CoreAudio tap, on macOS 13 and later (it needs the
- * NSAudioCaptureUsageDescription plist key, set in electron-builder.yml under mac.extendInfo).
- */
-function installSystemAudioHandler(): void {
-  electronSession.defaultSession.setDisplayMediaRequestHandler(
-    (request, callback) => {
-      const frame = request.frame && !request.frame.isDestroyed?.() ? request.frame : null
-      if (frame) {
-        callback({ video: frame, audio: "loopback" })
-        return
-      }
-      desktopCapturer
-        .getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } })
-        .then((sources) => callback(sources.length ? { video: sources[0], audio: "loopback" } : {}))
-        .catch((err) => {
-          console.warn("[audio] display media request failed:", err)
-          callback({})
-        })
-    },
-    { useSystemPicker: false }
-  )
 }

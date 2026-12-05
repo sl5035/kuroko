@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { developmentSwitches } from "../src/main/environment"
 import { SETTINGS_BACKGROUND, WINDOW_SPECS } from "../src/main/windows/config"
-import { appPage } from "../src/main/windows/page"
+import { appPage, capturePage } from "../src/main/windows/page"
 import { WindowManager } from "../src/main/windows/WindowManager"
 import type { WindowKind } from "../src/shared/types"
 import { shellSource } from "./shellSource"
@@ -178,8 +178,9 @@ beforeEach(() => {
  */
 function setup(saved: { x: number; y: number } | null = null) {
   const placement = { load: vi.fn(() => saved), save: vi.fn() }
-  const page = appPage("/app/out/renderer/index.html", developmentSwitches(fake.state.packaged, process.env).rendererUrl)
-  const windows = new WindowManager("/preload.js", placement, page)
+  const { rendererUrl } = developmentSwitches(fake.state.packaged, process.env)
+  const page = appPage("/app/out/renderer/index.html", rendererUrl)
+  const windows = new WindowManager("/preload.js", placement, page, capturePage("/app/out/renderer/capture.html", rendererUrl))
   const main = windows.createMain()
   const toolbar = fake.state.windows[0]
   toolbar.emit("ready-to-show")
@@ -249,7 +250,9 @@ describe("every window", () => {
     const { windows } = setup()
     const kinds = Object.keys(WINDOW_SPECS) as WindowKind[]
     for (const kind of kinds) windows.ensure(kind)
-    expect(fake.state.windows).toHaveLength(kinds.length)
+    // And the one that is none of those kinds: the window audio is captured in.
+    windows.createCapture()
+    expect(fake.state.windows).toHaveLength(kinds.length + 1)
     return fake.state.windows
   }
 
@@ -283,6 +286,85 @@ describe("every window", () => {
   it("is made by the window manager", () => {
     const makers = shellSource().filter(({ text }) => /new BrowserWindow\b|\bBrowserView\b|\bWebContentsView\b|<webview/.test(text))
     expect(makers.map(({ name }) => name)).toEqual(["src/main/windows/WindowManager.ts"])
+  })
+})
+
+describe("the capture window", () => {
+  /** The window as the capture asks for it. It is the window made last. */
+  function capturing(windows: WindowManager) {
+    const made = windows.createCapture()
+    const capture = fake.state.windows[fake.state.windows.length - 1]
+    expect(made).toBe(capture)
+    return capture
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it("loads the capture page: the app's own file, or the development server's copy of it", () => {
+    vi.stubEnv("ELECTRON_RENDERER_URL", undefined)
+    expect(capturing(setup().windows).loaded).toEqual([{ file: "/app/out/renderer/capture.html", hash: undefined }])
+    vi.stubEnv("ELECTRON_RENDERER_URL", "http://localhost:5175")
+    expect(capturing(setup().windows).loaded).toEqual([{ url: "http://localhost:5175/capture.html" }])
+  })
+
+  // No window the user looks at can stop the audio, because this one is not there to be looked at or clicked.
+  it("is made hidden, and nothing shows it: neither bringing everything back nor opening the panel or the settings", () => {
+    const { windows } = setup()
+    const capture = capturing(windows)
+    expect(capture.options).toMatchObject({ show: false, focusable: false, skipTaskbar: true })
+    openPanel(windows)
+    openSettings(windows)
+    windows.hideAll()
+    windows.showAll()
+    windows.showMain()
+    capture.emit("ready-to-show")
+    expect(capture.calls).toEqual([])
+    expect(capture.visible).toBe(false)
+  })
+
+  it("has every window's web preferences, and is not throttled out of sight, where it always is", () => {
+    const { windows, toolbar } = setup()
+    const capture = capturing(windows)
+    expect(capture.options.webPreferences).toEqual(toolbar.options.webPreferences)
+    expect(capture.options.webPreferences).toMatchObject({ backgroundThrottling: false })
+  })
+
+  // The bridge answers a window by its kind, so a window of no kind is answered nothing and told nothing.
+  it("is no kind of window: it is known as the capture window alone, and told none of what the others are told", () => {
+    const { windows, main } = setup()
+    const capture = capturing(windows)
+    const contents = capture.webContents as never
+    expect(windows.kindOf(contents)).toBeNull()
+    expect(windows.isCapture(contents)).toBe(true)
+    expect(windows.isCapture(main.webContents)).toBe(false)
+    windows.broadcast("windows:state", windows.state())
+    expect(capture.webContents.sent).toEqual([])
+    expect(windows.state()).toEqual({ chat: false, panelTab: "answers" })
+  })
+
+  it("is the caller's to destroy: closing every other window leaves it, and once it has gone it is known no more", () => {
+    const { windows } = setup()
+    const capture = capturing(windows)
+    windows.destroyAll()
+    expect(capture.destroyed).toBe(false)
+    expect(windows.isCapture(capture.webContents as never)).toBe(true)
+    capture.destroy()
+    expect(windows.isCapture(capture.webContents as never)).toBe(false)
+  })
+
+  // A window that died is destroyed and another made in its place, and its going may be heard of only after that.
+  it("is the one made last: the closing of the one before it does not unmake it", () => {
+    const { windows } = setup()
+    const first = capturing(windows)
+    const second = capturing(windows)
+    first.destroy()
+    first.emit("closed")
+    expect(windows.isCapture(second.webContents as never)).toBe(true)
+    expect(windows.isCapture(first.webContents as never)).toBe(false)
+    second.emit("closed")
+    expect(windows.isCapture(second.webContents as never)).toBe(false)
   })
 })
 

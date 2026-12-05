@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { coreStateInWords, uptimeInWords } from "../src/renderer/lib/diagnostics"
+import { captureStageInWords, channelCountsInWords, coreStateInWords, uptimeInWords } from "../src/renderer/lib/diagnostics"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 
 const SECOND = 1_000
@@ -95,5 +95,25 @@ describe("the core's state in words", () => {
     const states: CoreState[] = ["starting", "ready", "restarting", "failed", "stopped"]
     for (const state of states) expect(coreStateInWords({ state, reason: null }).title).not.toBe("")
     for (const state of ["failed", "stopped"] as const) expect(coreStateInWords({ state, reason: null }).detail).toMatch(/start it again/)
+  })
+})
+
+describe("the audio capture in words", () => {
+  it("says where a capture that is under way stands", () => {
+    expect(captureStageInWords("starting")).toBe("Starting…")
+    expect(captureStageInWords("running")).toBe("Running")
+    expect(captureStageInWords("restarting")).toBe("Restarting")
+  })
+
+  it("says of a channel how many frames it has passed on, up to which sample, and with how many gaps", () => {
+    expect(channelCountsInWords({ frames: 1, lastSample: 319, gaps: 0 })).toBe("Frames 1, last sample 319, gaps 0")
+    expect(channelCountsInWords({ frames: 180_000, lastSample: 57_601_279, gaps: 2 })).toBe(
+      "Frames 180,000, last sample 57,601,279, gaps 2"
+    )
+  })
+
+  // The channel of a source that is not listened to, or has not opened yet.
+  it("says of a channel that has passed on nothing that there are no frames yet", () => {
+    expect(channelCountsInWords({ frames: 0, lastSample: null, gaps: 0 })).toBe("No frames yet")
   })
 })

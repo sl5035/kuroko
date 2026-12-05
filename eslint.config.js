@@ -27,6 +27,14 @@ const SEPARATE =
 // the shell has a file of that name, which a path ends in.
 const SHELL_CODE = { regex: String.raw`(^|/)\.\./(.*/)?(main|preload)(/|$)`, message: SEPARATE }
 const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(.*/)?(renderer(/|$)|capture/)`, message: SEPARATE }
+// The shell has a folder named capture as well, src/main/capture, which runs the window the interface's code captures
+// in. From a folder beside it, a file of it named outright is the shell's own: "../capture/manager". Every other way
+// into a folder of that name stays refused.
+const SHELL_FOLDERS = ["apps/desktop/src/main/*/**"]
+const INTERFACE_CODE_BESIDE_OWN = {
+  regex: String.raw`^@/|(^|/)\.\./(.*/)?renderer(/|$)|^(?!\.\./capture/[^/.]+$)(.*/)?\.\./(.*/)?capture/`,
+  message: SEPARATE
+}
 // What the app may take from this workspace's packages: the contract, and for the shell the one file that connects to
 // a core's socket. Each is imported by its name; a path that climbs into a package's folder would reach everything in it.
 const BY_PATH = String.raw`(^|/)\.\.?/(.*/)?(packages|node_modules)/`
@@ -499,5 +507,9 @@ export default tseslint.config(
   {
     files: SHELL,
     rules: refuseImports([INTERFACE_CODE, SHELL_PACKAGES])
+  },
+  {
+    files: SHELL_FOLDERS,
+    rules: refuseImports([INTERFACE_CODE_BESIDE_OWN, SHELL_PACKAGES])
   }
 )

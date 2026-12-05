@@ -1,3 +1,4 @@
+import type { CaptureChannelCounts, CaptureStage } from "@shared/capture"
 import { t } from "@shared/i18n"
 import type { CoreStateReason, CoreStatus } from "@shared/types"
 
@@ -61,4 +62,28 @@ export function uptimeInWords(uptimeMs: number): string {
   if (days > 0) return hours % 24 > 0 ? `${inDays(days)} ${inHours(hours % 24)}` : inDays(days)
   if (hours > 0) return minutes % 60 > 0 ? `${inHours(hours)} ${inMinutes(minutes % 60)}` : inHours(hours)
   return minutes > 0 ? inMinutes(minutes) : inSeconds(seconds)
+}
+
+/** Where a capture that is under way stands, in a word. */
+export function captureStageInWords(stage: Exclude<CaptureStage, "idle">): string {
+  switch (stage) {
+    case "starting":
+      return t("Starting…")
+    case "running":
+      return t("Running")
+    case "restarting":
+      return t("Restarting")
+  }
+}
+
+const counted = (count: number): string => count.toLocaleString("en-US")
+
+/** What one channel of the capture has passed on, in words: how many frames, up to which sample, and with how many gaps. */
+export function channelCountsInWords({ frames, lastSample, gaps }: CaptureChannelCounts): string {
+  if (lastSample === null) return t("No frames yet")
+  return t("Frames {frames}, last sample {lastSample}, gaps {gaps}", {
+    frames: counted(frames),
+    lastSample: counted(lastSample),
+    gaps: counted(gaps)
+  })
 }

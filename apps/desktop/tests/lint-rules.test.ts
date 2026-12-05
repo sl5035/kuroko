@@ -149,6 +149,26 @@ describe("what the lint refuses the shell to import", () => {
     expect(await refused(file, [...OWN, ...CROSSING])).toEqual(CROSSING)
   })
 
+  // The shell has a folder named capture of its own, src/main/capture. A file in a folder beside it names a file
+  // of it outright, and every other way into a folder of that name is still the interface's.
+  it.each(["src/main/bridge/index.ts", "src/main/capture/window.ts"])(
+    "is not the shell's own capture folder, named outright from a folder of the shell (%s)",
+    async (file) => {
+      const own = [`import type { CaptureManager } from "../capture/manager"`, `void import("../capture/window")`]
+      const crossing = [
+        `import { serveCapture } from "../../capture/capture"`,
+        `void import("../../capture/devices")`,
+        `void import("../capture/../../capture/devices")`,
+        `void import("../capture/nested/devices")`,
+        `void import("../../desktop/src/capture/devices")`,
+        `void import("@shared/../capture/devices")`,
+        `void import("../../renderer/lib/utils")`,
+        `void import("@/lib/utils")`
+      ]
+      expect(await refused(file, [...OWN, ...own, ...crossing])).toEqual(crossing)
+    }
+  )
+
   // The core is another process: the shell speaks the protocol with it over the socket that one file connects to.
   it.each(["src/main/supervisor/index.ts", "src/preload/index.ts"])(
     "is everything of the core but the file that connects to its socket (%s)",

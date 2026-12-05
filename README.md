@@ -29,7 +29,7 @@ The app starts the core when it starts and stops it when it quits. The two talk 
 - **The core's settings are in its database there.** A key the core is handed stays in its memory: the core writes none to disk, and tells a window whether a key is set, never the key.
 - **If the core stops by itself, the app starts it again:** after 1 second, then 2, then 5, then 10. If it stops five times within two minutes, the app leaves it stopped. Kuroko's menu in the menu bar then says so and offers to open the logs. Quit Kuroko and start it again to have another try.
 - **A core has 120 seconds to become ready.** That is time enough for it to copy and migrate a large database after an update. One that is still not ready by then is stopped and started again, and counts as one that stopped by itself. The time it was waited for does not count toward the two minutes, so a core that is not ready in time at five starts in a row is left stopped as well.
-- **Settings shows what the core is doing.** Open Settings from Kuroko's menu in the menu bar, or with the gear on the toolbar. Its Diagnostics section says whether the core is running, why it is being started again when it is, and what to do once it has been left stopped. While the core runs, it also shows the core's version and uptime, the version of the database's schema, whether search by meaning is available, and how late the core's event loop is running. A button there opens the log folder.
+- **Settings shows what the core is doing.** Open Settings from Kuroko's menu in the menu bar, or with the gear on the toolbar. Its Diagnostics section says whether the core is running, why it is being started again when it is, and what to do once it has been left stopped. While the core runs, it also shows the core's version and uptime, the version of the database's schema, whether search by meaning is available, and how late the core's event loop is running. While audio is being captured, it shows for the microphone and for system audio how many frames have been passed on, up to which sample and with how many gaps, and how often the window that captures had to be made again; nothing in the app starts a capture yet. A button there opens the log folder.
 
 ## Meetings in the core
 
@@ -60,7 +60,7 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs the lint, the format check, the typecheck, the check that the sample workspace is what its generator writes, and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`. `pnpm e2e` builds it and starts it under Playwright on a temporary data folder.
+`pnpm check` runs the lint, the format check, the typecheck, the check that the sample workspace is what its generator writes, and every test. `pnpm dev` runs the desktop app from the source tree, and `pnpm build` builds it into `apps/desktop/out`. `pnpm e2e` builds it and starts it under Playwright on a temporary data folder. Its capture tests use Chromium's stand-in microphone and never your Mac's; the one that counts the capture's frames is skipped while the screen is locked or the lid is closed, since macOS starts no audio input then.
 
 `pnpm build:local` builds the app, signs it and installs it as `/Applications/Kuroko.app`. It needs an Apple Development certificate in your keychain, which Xcode makes under Settings > Accounts > Manage Certificates, and it refuses to run while Kuroko is running.
 

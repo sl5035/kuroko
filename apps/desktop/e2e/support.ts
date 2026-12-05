@@ -14,8 +14,11 @@ const QUIT_MS = 15_000
 interface AppFixtures {
   /** A data folder of the test's own. It is removed when the test is over, however the test ended. */
   home: string
-  /** Starts the app on that folder, with the test's own variables unless others are given, and quits it when the test is over. */
-  launchApp(env?: NodeJS.ProcessEnv): Promise<ElectronApplication>
+  /**
+   * Starts the app on that folder, with the test's own variables unless others are given and with any switches for
+   * Chromium, and quits it when the test is over.
+   */
+  launchApp(env?: NodeJS.ProcessEnv, switches?: string[]): Promise<ElectronApplication>
 }
 
 /** A test that gets its data folder and its app from here, so that neither outlives it. */
@@ -33,8 +36,8 @@ export const test = base.extend<AppFixtures>({
   launchApp: async ({ home }, use) => {
     const started: ElectronApplication[] = []
     try {
-      await use(async (env = process.env) => {
-        const app = await electron.launch({ args: [APP_FOLDER], env: { ...env, KUROKO_HOME: home } })
+      await use(async (env = process.env, switches = []) => {
+        const app = await electron.launch({ args: [APP_FOLDER, ...switches], env: { ...env, KUROKO_HOME: home } })
         started.push(app)
         return app
       })

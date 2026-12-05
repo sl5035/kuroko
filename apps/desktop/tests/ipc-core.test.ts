@@ -161,7 +161,8 @@ function bridge(core = supervised()) {
     logger: { warn: log("warn"), error: log("error") },
     settings: { onChange: () => {}, on: () => {} },
     session: new EventEmitter(),
-    chat: new EventEmitter()
+    chat: new EventEmitter(),
+    capture: { onStatus: () => {} }
   } as never)
 
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {

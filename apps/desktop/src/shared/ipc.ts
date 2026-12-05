@@ -2,6 +2,7 @@
 // The preload only forwards channels listed here; the renderer gets full typing.
 
 import type { ErrorCode, EventName, EventParams, EVENTS, MethodName, MethodParams, MethodResult, METHODS } from "@kuroko/protocol"
+import type { CaptureState } from "./capture"
 import type {
   ChatChunk,
   ChatMessage,
@@ -97,6 +98,9 @@ export interface InvokeMap {
   "core:call": (method: WindowMethod, params: unknown) => CoreCallReply
   /** How the core is doing now, and why. */
   "core:state": () => CoreStatus
+
+  /** Where the audio capture stands, and what each channel has passed on. No window starts or stops a capture. */
+  "capture:state": () => CaptureState
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -124,6 +128,8 @@ export interface EventMap {
   "core:event": CoreEvent
   /** How the core is doing and why, at each change. */
   "core:state": CoreStatus
+  /** Where the audio capture stands, each time it or one of its sources says something of itself. */
+  "capture:state": CaptureState
 }
 
 export type InvokeChannel = keyof InvokeMap
@@ -163,7 +169,8 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "ownkey:clear",
   "ownkey:pending",
   "core:call",
-  "core:state"
+  "core:state",
+  "capture:state"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]
@@ -181,8 +188,15 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "ownkey:open",
   "panel:focus-input",
   "core:event",
-  "core:state"
+  "core:state",
+  "capture:state"
 ]
+
+/**
+ * The one channel that carries a port: the shell sends it to the capture window alone, and the preload passes the
+ * port into that window's page. Nothing a page can call reaches it.
+ */
+export const CAPTURE_PORT_CHANNEL = "capture:port"
 
 /** Shape exposed on `window.api` by the preload script. */
 export interface RendererApi {

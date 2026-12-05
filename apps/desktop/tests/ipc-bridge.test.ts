@@ -6,6 +6,8 @@ const bridge = vi.hoisted(() => ({
   api: null as unknown,
   sent: [] as unknown[][],
   invoked: [] as unknown[][],
+  /** What the preload listens for from the main process, by channel. */
+  listeners: new Map<string, (event: unknown, payload?: unknown) => void>(),
   /** What the main process answers the next request with. */
   answer: undefined as unknown
 }))
@@ -17,7 +19,7 @@ vi.mock("electron", () => ({
       bridge.invoked.push(args)
       return bridge.answer
     },
-    on: () => {},
+    on: (channel: string, listener: (event: unknown, payload?: unknown) => void) => void bridge.listeners.set(channel, listener),
     removeListener: () => {}
   }
 }))
@@ -72,5 +74,28 @@ describe("what the core tells a window", () => {
     const on = api.on as (channel: string, listener: () => void) => unknown
     expect(() => on("core.status", listened)).toThrow("Unknown IPC event")
     expect(() => on("core:call", listened)).toThrow("Unknown IPC event")
+  })
+})
+
+describe("the port the shell sends the capture window", () => {
+  // A port cannot cross the bridge as a value. The capture page takes it from a message posted into its own window.
+  it("is posted into the page's own window, with the message the capture page waits for", () => {
+    const posted: unknown[][] = []
+    vi.stubGlobal("window", { postMessage: (...args: unknown[]) => void posted.push(args) })
+    const port = { name: "the page's end of the channel" }
+
+    bridge.listeners.get("capture:port")?.({ ports: [port] })
+
+    expect(posted).toEqual([["kuroko:capture-port", "*", [port]]])
+    vi.unstubAllGlobals()
+  })
+
+  it("comes on a channel no page can listen on or send to", async () => {
+    const on = api.on as (channel: string, listener: () => void) => unknown
+    const send = api.send as (channel: string, payload: unknown) => void
+    const invoke = api.invoke as (channel: string, ...args: unknown[]) => Promise<unknown>
+    expect(() => on("capture:port", () => {})).toThrow("Unknown IPC event")
+    expect(() => send("capture:port", undefined)).toThrow("Unknown IPC channel")
+    await expect(invoke("capture:port")).rejects.toThrow("Unknown IPC channel")
   })
 })

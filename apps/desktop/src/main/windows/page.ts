@@ -1,11 +1,17 @@
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-/** The page every window shows: the app's own file, or the development server's copy of it. */
+/** A page of the app's: its own file, or the development server's copy of it. */
 export type AppPage = { file: string } | { url: string }
 
-/** `rendererUrl` is the development server of a run from the source tree; an installed app has none. */
+/** The page every window on screen shows. `rendererUrl` is the development server of a run from the source tree; an installed app has none. */
 export function appPage(file: string, rendererUrl: string | null): AppPage {
   return rendererUrl ? { url: rendererUrl } : { file }
+}
+
+/** The page audio is captured on, in a window of its own: the app's file again, or the development server's copy of it. */
+export function capturePage(file: string, rendererUrl: string | null): AppPage {
+  return rendererUrl ? { url: new URL(path.basename(file), rendererUrl).href } : { file }
 }
 
 /** Whether an address is that page, whatever follows its "#". */

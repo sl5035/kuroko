@@ -1,6 +1,18 @@
 import { contextBridge, ipcRenderer } from "electron"
 import type { MethodParams } from "@kuroko/protocol"
-import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS, type CoreCallReply, type RendererApi, type WindowMethod } from "../shared/ipc"
+import { CAPTURE_PORT_MESSAGE } from "../shared/capture"
+import {
+  CAPTURE_PORT_CHANNEL,
+  EVENT_CHANNELS,
+  INVOKE_CHANNELS,
+  SEND_CHANNELS,
+  type CoreCallReply,
+  type RendererApi,
+  type WindowMethod
+} from "../shared/ipc"
+
+// The window this runs in. A preload is checked against Node's types, which describe none of it.
+declare const window: { postMessage(message: unknown, targetOrigin: string, transfer: readonly unknown[]): void }
 
 const invokeSet = new Set<string>(INVOKE_CHANNELS)
 const sendSet = new Set<string>(SEND_CHANNELS)
@@ -30,3 +42,7 @@ const api: RendererApi = {
 }
 
 contextBridge.exposeInMainWorld("api", api)
+
+// The shell sends a port to the capture window alone. A port cannot go over the bridge, so it is posted into the
+// page's own window, which is where the capture page waits for it.
+ipcRenderer.on(CAPTURE_PORT_CHANNEL, (event) => window.postMessage(CAPTURE_PORT_MESSAGE, "*", event.ports))

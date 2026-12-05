@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen, type BrowserWindowConstructorOptions, type WebContents } from "electron"
+import { app, BrowserWindow, screen, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences } from "electron"
 import { EventEmitter } from "node:events"
 import { t } from "../../shared/i18n"
 import type { EventChannel, EventMap } from "../../shared/ipc"
@@ -28,12 +28,15 @@ const OVERLAY_OPTIONS: BrowserWindowConstructorOptions = {
 
 /**
  * Creates and positions the windows: the toolbar (main), the panel attached right under it (window kind "chat":
- * answers and live transcript as tabs), and the settings window, an ordinary window apart from those two.
+ * answers and live transcript as tabs), and the settings window, an ordinary window apart from those two. It also
+ * makes the window audio is captured in, which is none of those kinds: it is never shown, and whoever asks for it
+ * destroys it.
  *
  * Events: "state" (WindowsState)
  */
 export class WindowManager extends EventEmitter {
   private windows = new Map<WindowKind, BrowserWindow>()
+  private capture: BrowserWindow | null = null
   private stealth = true
   private quitting = false
   /** Visibility snapshot taken by hideAll so showAll can restore it. Non-null while everything is hidden. */
@@ -52,7 +55,8 @@ export class WindowManager extends EventEmitter {
   constructor(
     private readonly preloadPath: string,
     private readonly placement: Placements,
-    private readonly page: AppPage
+    private readonly page: AppPage,
+    private readonly capturePage: AppPage
   ) {
     super()
     app.on("before-quit", () => {
@@ -73,6 +77,11 @@ export class WindowManager extends EventEmitter {
   kindOf(contents: WebContents): WindowKind | null {
     for (const [kind, win] of this.windows) if (!win.isDestroyed() && win.webContents === contents) return kind
     return null
+  }
+
+  /** Whether these are the contents of the window audio is captured in, which `kindOf` knows as no window. */
+  isCapture(contents: WebContents): boolean {
+    return this.capture !== null && !this.capture.isDestroyed() && this.capture.webContents === contents
   }
 
   isVisible(kind: WindowKind): boolean {
@@ -123,6 +132,24 @@ export class WindowManager extends EventEmitter {
   /** Create a window without showing it (the panel hosts audio capture, so it must exist while recording). */
   ensure(kind: WindowKind): void {
     if (!this.get(kind)) this.create(kind, this.positionFor(kind))
+  }
+
+  /**
+   * Makes the window audio is captured in. Nothing ever shows it, so no window the user looks at can stop the audio,
+   * and it is told none of what the other windows are told. It lives until the caller destroys it.
+   */
+  createCapture(): BrowserWindow {
+    // Out of sight is where it always is, so it is never throttled there.
+    const win = new BrowserWindow({ show: false, focusable: false, skipTaskbar: true, webPreferences: this.webPreferences(false) })
+    this.emit("created", "capture", win.webContents)
+    confine(win.webContents)
+    if ("url" in this.capturePage) void win.loadURL(this.capturePage.url)
+    else void win.loadFile(this.capturePage.file)
+    win.on("closed", () => {
+      if (this.capture === win) this.capture = null
+    })
+    this.capture = win
+    return win
   }
 
   /** Create the toolbar where the user last left it, or at the top centre. Child windows are created on first show. */
@@ -326,23 +353,13 @@ export class WindowManager extends EventEmitter {
       fullscreenable: false,
       resizable: kind === "chat" ? this.panelLayout.expanded : spec.resizable,
       focusable: spec.focusable,
-      webPreferences: {
-        preload: this.preloadPath,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webSecurity: true,
-        spellcheck: false,
-        // The panel captures audio while hidden. The settings window does nothing out of sight, and its page
-        // is told that it is out of sight only while it is throttled there.
-        backgroundThrottling: kind === "settings"
-      }
+      // The panel captures audio while hidden. The settings window does nothing out of sight, and its page
+      // is told that it is out of sight only while it is throttled there.
+      webPreferences: this.webPreferences(kind === "settings")
     })
     this.emit("created", kind, win.webContents)
     this.applyStealth(kind, win)
-    // Never navigate away or open popups from the renderer.
-    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
-    win.webContents.on("will-navigate", (e) => e.preventDefault())
+    confine(win.webContents)
     attachContextMenu(win.webContents)
     // The page's own title is the app's name, which would take the place of the window's.
     if (kind === "settings") win.on("page-title-updated", (e) => e.preventDefault())
@@ -363,6 +380,19 @@ export class WindowManager extends EventEmitter {
     })
     this.windows.set(kind, win)
     return win
+  }
+
+  /** What every window is made with: the app's one preload, in a sandbox, apart from the page and without Node. */
+  private webPreferences(backgroundThrottling: boolean): WebPreferences {
+    return {
+      preload: this.preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false,
+      backgroundThrottling
+    }
   }
 
   private reveal(kind: WindowKind, focusInput = false): void {
@@ -481,6 +511,12 @@ interface ShowOptions {
   background?: boolean
   /** The user asked to type: focus the window and its answer box. */
   focusInput?: boolean
+}
+
+/** Keeps a window on the page it was made for: its page may neither go to another nor open a window. */
+function confine(contents: WebContents): void {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }))
+  contents.on("will-navigate", (e) => e.preventDefault())
 }
 
 /** Show without activating unless asked to focus: Electron's show() would take keyboard focus from the meeting app. */

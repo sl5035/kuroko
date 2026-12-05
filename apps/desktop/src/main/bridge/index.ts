@@ -1,5 +1,6 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../shared/ipc"
+import type { CaptureManager } from "../capture/manager"
 import type { ChatService } from "../services/chat"
 import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
@@ -20,6 +21,7 @@ export interface IpcDeps {
   transcripts: { reveal: () => void }
   logs: { reveal: () => void }
   core: Pick<Supervisor, "status" | "client" | "onChange">
+  capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
 }
@@ -68,7 +70,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, logger, ownKey, transcripts, logs, core, setTimer } = deps
+  const { settings, windows, session, chat, logger, ownKey, transcripts, logs, core, capture, setTimer } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -150,6 +152,10 @@ export function registerIpc(deps: IpcDeps): void {
   const relay = relayCore({ core, windows, setTimer, logger })
   handle("core:call", (_e, method, params) => relay.call(method, params))
   handle("core:state", () => core.status)
+
+  // The audio capture. A window is told where it stands and never starts or stops it.
+  handle("capture:state", () => capture.state())
+  capture.onStatus(() => windows.broadcast("capture:state", capture.state()))
 
   // Push events from services to every window.
   session.on("state", (state) => {
