@@ -44,9 +44,10 @@ export interface OpenDatabaseOptions {
 
 const FILE_MODE = 0o600
 const SAVEPOINT = "nested_transaction"
+const BUSY_TIMEOUT_MS = 5000
 // The busy timeout comes first so that switching the journal mode waits for a lock instead of failing.
 const OPEN_PRAGMAS = [
-  "PRAGMA busy_timeout = 5000",
+  `PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`,
   "PRAGMA journal_mode = WAL",
   "PRAGMA synchronous = NORMAL",
   "PRAGMA foreign_keys = ON",
@@ -116,6 +117,20 @@ export function openDatabase({ file, vecExtensionPath, logger }: OpenDatabaseOpt
       statements.clear()
       if (database.isOpen) database.close()
     }
+  }
+}
+
+/**
+ * Copies the write-ahead log into the database file and empties the log, and says whether it did: not while another
+ * connection reads or writes, which it does not wait for. No transaction can hold a checkpoint: inside one it throws.
+ */
+export function truncateLog(db: Db): boolean {
+  // Emptying the log waits for whoever still reads it, for as long as the busy timeout lets it, and nothing else runs meanwhile.
+  db.exec("PRAGMA busy_timeout = 0")
+  try {
+    return db.get<{ busy: number }>("PRAGMA wal_checkpoint(TRUNCATE)")?.busy === 0
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
   }
 }
 

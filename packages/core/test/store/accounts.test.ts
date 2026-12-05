@@ -225,13 +225,13 @@ describe("deleteAccountRows", () => {
 })
 
 describe("deleteAccount", () => {
-  test("deletes the account's own row and nothing else, once what was read through it is gone", () => {
+  test("deletes the account's own row and nothing else, once what was read through it is gone, and says whether there was one", () => {
     const { db } = openBench()
     connect(db, OTHER_ACCOUNT)
     markStreamOk(db, { accountId: OTHER_ACCOUNT, stream: "tracker" }, { windowEnd: at(1), at: at(1) })
 
-    deleteAccount(db, ACCOUNT)
-    deleteAccount(db, "acct-nobody")
+    expect(deleteAccount(db, ACCOUNT)).toBe(true)
+    expect(deleteAccount(db, "acct-nobody")).toBe(false)
 
     expect(readAccount(db, ACCOUNT)).toBeUndefined()
     expect(readAccount(db, OTHER_ACCOUNT)).toMatchObject({ id: OTHER_ACCOUNT })

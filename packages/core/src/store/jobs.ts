@@ -151,6 +151,19 @@ export function nextRunAt(db: Db, kinds: string[]): string | undefined {
 }
 
 /**
+ * Whether a job of the kind is owed a run: one whose time has come, or one that failed and waits to be tried again.
+ * A job that waits out a delay it was asked for with is not.
+ */
+export function hasOwedJob(db: Db, kind: string, now: string): boolean {
+  const owed = db.get(
+    "SELECT 1 AS found FROM job WHERE kind = ? AND status IN ('pending', 'running') AND (run_at <= ? OR attempts > 0) LIMIT 1",
+    kind,
+    now
+  )
+  return owed !== undefined
+}
+
+/**
  * Lets go of every job a runner holds, so each may run at once, and returns how many there were. For a start only:
  * the data folder has one owner, so whatever is held then was held by a process that died.
  */

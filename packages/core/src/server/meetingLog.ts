@@ -4,6 +4,7 @@ import { appendBatch } from "../ingest/append"
 import { DERIVE_JOB, deriveUnit } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
 import { enqueue, type JobHandlers } from "../ingest/jobs"
+import { truncateLogSoon } from "../ingest/truncate"
 import { unitKeyOf } from "../ingest/units"
 import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
@@ -31,8 +32,8 @@ export interface MeetingLog {
   /** Appends every line of a meeting that is kept again; the log takes the ones it lacks, which a process that died may have left. */
   catchUp(meetingId: string): void
   /**
-   * Appends a removal for every line of a meeting the log holds and cuts the units they were in again, so that the log,
-   * the chunks and the search have lost its text when it returns. Call it in the transaction that deletes the meeting.
+   * Appends a removal for every line of a meeting the log holds and cuts their units again: the log, the chunks and the search
+   * have lost its text when it returns. Call it in the transaction that deletes any meeting: it has the database's files cleared too.
    */
   erase(meetingId: string): void
   /** What a job runner needs to catch up the meetings whose lines the log did not take: each is tried until the log has them. */
@@ -113,7 +114,10 @@ export function createMeetingLog({ db, clock, random, logger, wake }: MeetingLog
           deriveUnit({ db, clock }, { accountId: MEETINGS_ACCOUNT, source: SOURCE, unitKey })
           deleteJobs(db, DERIVE_JOB, derivationKey(unitKey))
         }
+        // The meeting's own rows are deleted with this, and the database's log file holds them until it is emptied.
+        truncateLogSoon({ db, clock, random })
       })
+      wake()
     },
     handlers: {
       [CATCH_UP_JOB]: (payload) => {

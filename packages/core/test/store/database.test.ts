@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite"
 import { getLoadablePath } from "sqlite-vec"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
-import { loadVectorExtension, openDatabase, type Db, type SqlValue } from "../../src/store/database"
+import { loadVectorExtension, openDatabase, truncateLog, type Db, type SqlValue } from "../../src/store/database"
 import { MemoryLogger } from "../../src/testing/index"
 import { closing, fileMode, tempDir, thrownBy } from "./support"
 
@@ -466,6 +466,117 @@ describe("a transaction that a statement ended early", () => {
     db.run(insert, "outside any transaction")
 
     expect(bodies(open(file))).toEqual(["taken", "next", "outside any transaction"])
+  })
+})
+
+describe("truncateLog", () => {
+  const insert = "INSERT INTO note (body) VALUES (?)"
+  const NOTE = "the okapi-word note ".repeat(40)
+
+  function logBytes(file: string): number {
+    return fs.statSync(`${file}-wal`).size
+  }
+
+  test("copies the log into the database file and leaves the log empty", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    db.run(insert, NOTE)
+    const before = { log: logBytes(file), inFile: fs.readFileSync(file).includes("okapi-word") }
+
+    expect(truncateLog(db)).toBe(true)
+
+    expect(before.log).toBeGreaterThan(0)
+    expect(before.inFile).toBe(false)
+    expect(logBytes(file)).toBe(0)
+    expect(fs.readFileSync(file).includes("okapi-word")).toBe(true)
+    expect(bodies(db)).toEqual([NOTE])
+  })
+
+  test("leaves nothing of a deleted text in the log, which a checkpoint alone leaves there", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    db.run(insert, NOTE)
+    db.run("DELETE FROM note")
+    db.exec("PRAGMA wal_checkpoint(RESTART)")
+    const afterACheckpoint = fs.readFileSync(`${file}-wal`).includes("okapi-word")
+
+    expect(truncateLog(db)).toBe(true)
+
+    expect(afterACheckpoint).toBe(true)
+    expect([file, `${file}-wal`, `${file}-shm`].filter((name) => fs.readFileSync(name).includes("okapi-word"))).toEqual([])
+  })
+
+  test("empties a log that holds nothing new, and goes on taking what is written after it", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    truncateLog(db)
+
+    expect(truncateLog(db)).toBe(true)
+    db.run(insert, "written after")
+
+    expect(logBytes(file)).toBeGreaterThan(0)
+    expect(bodies(open(file))).toEqual(["written after"])
+  })
+
+  test("does not wait for another connection that still reads: it says that the log was not emptied, and empties it afterwards", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    db.run(insert, "first")
+    const other = open(file)
+    // A reader in the middle of its transaction sees the database as it was then, and holds the log for as long.
+    other.exec("BEGIN")
+    const seen = bodies(other)
+    db.run(insert, "second")
+
+    const whileItReads = truncateLog(db)
+    const stillHeld = logBytes(file)
+    other.exec("COMMIT")
+
+    expect(seen).toEqual(["first"])
+    expect(whileItReads).toBe(false)
+    expect(stillHeld).toBeGreaterThan(0)
+    expect(truncateLog(db)).toBe(true)
+    expect(logBytes(file)).toBe(0)
+    expect(bodies(db)).toEqual(["first", "second"])
+  })
+
+  test("does not wait for another connection that writes either", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    const other = open(file)
+
+    const whileItWrites = other.transaction(() => truncateLog(db))
+
+    expect(whileItWrites).toBe(false)
+    expect(truncateLog(db)).toBe(true)
+  })
+
+  test("leaves the connection waiting for a lock as long as it did before, whether the log was emptied or not", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+    const other = open(file)
+
+    truncateLog(db)
+    const afterEmptying = db.get("PRAGMA busy_timeout")
+    other.transaction(() => truncateLog(db))
+
+    expect(afterEmptying).toEqual({ timeout: 5000 })
+    expect(db.get("PRAGMA busy_timeout")).toEqual({ timeout: 5000 })
+  })
+
+  test("throws inside a transaction, which no checkpoint can run in, and leaves the transaction and the timeout as they were", () => {
+    const file = path.join(tempDir(), "kuroko.db")
+    const db = openWithNotes(file)
+
+    db.transaction(() => {
+      db.run(insert, "before")
+      expect(() => truncateLog(db)).toThrow(/locked/)
+      db.run(insert, "after")
+    })
+
+    expect(bodies(db)).toEqual(["before", "after"])
+    expect(db.get("PRAGMA busy_timeout")).toEqual({ timeout: 5000 })
+    expect(logBytes(file)).toBeGreaterThan(0)
   })
 })
 

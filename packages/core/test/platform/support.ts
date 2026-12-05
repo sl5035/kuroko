@@ -73,6 +73,17 @@ export function temporary(folder: string): string {
   return folder
 }
 
+/** The files of a folder that hold a text or a run of bytes, by their paths from it: each is read whole, in every folder below it too. */
+export function filesHolding(folder: string, held: string | Buffer): string[] {
+  return fs
+    .readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .filter((file) => fs.readFileSync(file).includes(held))
+    .map((file) => path.relative(folder, file))
+    .sort()
+}
+
 /** The permission bits as octal digits, such as "600". */
 export function fileMode(file: string): string {
   return (fs.statSync(file).mode & 0o777).toString(8)

@@ -647,6 +647,57 @@ describe("a meeting that is not to be kept", () => {
       expect(rowsLeft(bench)).toBe(0)
     }
   })
+
+  // The rest of the core has the database's files cleared of the rows that went, which it can do only once it is told.
+  test.each<[string, (bench: Bench) => unknown]>([
+    ["finished", (bench) => bench.session.finish()],
+    ["discarded", (bench) => bench.session.discard()],
+    ["left by a core that stops", (bench) => bench.session.stop()],
+    ["found by the start after a process that died", (bench) => sessionOn(bench).recover()]
+  ])("tells the rest of the core that it erased the meeting when it is %s", async (_how, erase) => {
+    const bench = unkept()
+
+    await erase(bench)
+
+    expect(rowsLeft(bench)).toBe(0)
+    expect(bench.erased).toEqual([bench.meetingId])
+  })
+
+  test("is erased with what the rest of the core does for it or not at all: when that fails at the finish, the rows stay and the session waits", async () => {
+    const bench = unkept()
+    bench.onMeetingErased = () => {
+      throw new Error("could not ask for the files to be cleared")
+    }
+
+    const failure = await bench.session.finish().then(
+      () => undefined,
+      (err: unknown) => err
+    )
+    const afterFailure = { state: stateOf(bench), rows: rowsLeft(bench) }
+    bench.onMeetingErased = () => {}
+    const result = await bench.session.finish()
+
+    expect(failure).toBeInstanceOf(Error)
+    expect(afterFailure).toEqual({ state: "paused", rows: 3 })
+    expect(result).toEqual({ meetingId: bench.meetingId, lines: 2 })
+    expect(rowsLeft(bench)).toBe(0)
+  })
+
+  test("stays with its rows when the rest of the core fails as the core stops, for the next start to erase", () => {
+    const bench = unkept()
+    bench.onMeetingErased = () => {
+      throw new Error("could not ask for the files to be cleared")
+    }
+
+    const failure = thrownBy(() => bench.session.stop())
+    const afterStop = { state: stateOf(bench), rows: rowsLeft(bench), streams: bench.provider.streams.map((stream) => stream.state) }
+    bench.onMeetingErased = () => {}
+    sessionOn(bench).recover()
+
+    expect(failure).toBeInstanceOf(Error)
+    expect(afterStop).toEqual({ state: "idle", rows: 3, streams: ["aborted", "aborted"] })
+    expect(rowsLeft(bench)).toBe(0)
+  })
 })
 
 describe("recover", () => {
@@ -678,6 +729,8 @@ describe("recover", () => {
       ["meeting-paused", "interrupted", null]
     ])
     expect(logged(bench, "recovered")).toMatchObject([{ fields: { interrupted: 2, erased: 2 } }])
+    // Of the meetings it erased, and of no other, the rest of the core is told.
+    expect([...bench.erased].sort()).toEqual(["meeting-unkept", "meeting-unkept-paused"])
     expect(bench.events).toEqual([])
   })
 

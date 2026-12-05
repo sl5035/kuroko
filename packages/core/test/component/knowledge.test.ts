@@ -5,6 +5,7 @@ import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
 import { cursorSchema } from "../../src/connectors/contract"
 import { appendBatch } from "../../src/ingest/append"
+import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
 import { seededRandom } from "../../src/platform/random"
 import { leaseJob, openDatabase, openJob, openStore, readStream, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type TestCore } from "../../src/testing/index"
@@ -58,6 +59,15 @@ async function seededCore(): Promise<TestCore & { seeded: MethodResult<"dev.seed
   return { ...testCore, seeded: await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE }) }
 }
 
+/**
+ * Lets a core empty its database's log file of what the workspace's one deletion erased, which it does two seconds after
+ * the load: nothing is queued once it has answered.
+ */
+async function logEmptied({ client, platform }: TestCore): Promise<void> {
+  platform.clock.advance(TRUNCATE_QUIET_MS)
+  await client.call("health", {})
+}
+
 /** A connection of the test's own to a running core's database, opened the way the core opens its own. */
 function ownConnection({ core, platform }: TestCore): Db {
   const db = openDatabase({ file: core.paths.dbFile, logger: platform.logger })
@@ -78,8 +88,9 @@ function rowCounts(db: Db): Record<string, unknown> {
 }
 
 describe("a core that has loaded the small workspace", () => {
-  test("holds every event of the workspace's files and the chunks cut from them, with nothing left to do", async () => {
+  test("holds every event of the workspace's files and the chunks cut from them, with nothing left to do but empty its log file", async () => {
     const testCore = await seededCore()
+    const db = ownConnection(testCore)
     const lines = fs
       .readdirSync(SMALL_WORKSPACE)
       .filter((name) => name.endsWith(".jsonl"))
@@ -92,13 +103,11 @@ describe("a core that has loaded the small workspace", () => {
 
     expect(testCore.seeded).toEqual({ accountId: SMALL, streams: 5, events: lines.length, chunks: 33, rejected: 0, heldBack: 0 })
     expect(lines.length).toBeGreaterThan(50)
-    expect(rowCounts(ownConnection(testCore))).toMatchObject({
-      source_account: 1,
-      sync_stream: 5,
-      source_event: lines.length,
-      chunk: 33,
-      job: 0
-    })
+    expect(rowCounts(db)).toMatchObject({ source_account: 1, sync_stream: 5, source_event: lines.length, chunk: 33, job: 1 })
+    // The workspace holds a deletion. What it erased is still in the database's log file, which is emptied two seconds on.
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
+    expect(await testCore.client.call("health", {})).toMatchObject({ jobs: { pending: 1, running: 0, failed: 0 } })
+    await logEmptied(testCore)
     expect(await testCore.client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
   })
 
@@ -184,16 +193,19 @@ describe("a core that has loaded the small workspace", () => {
       CREATE TRIGGER note_chunk_update AFTER UPDATE ON chunk BEGIN INSERT INTO chunk_write (kind) VALUES ('update'); END;
       CREATE TRIGGER note_chunk_delete AFTER DELETE ON chunk BEGIN INSERT INTO chunk_write (kind) VALUES ('delete'); END;
     `)
+    // A minute on, the core has emptied its log file of what the first load erased, and nothing is queued.
+    testCore.platform.clock.advance(MINUTE)
+    await testCore.client.call("health", {})
     const before = {
       counts: rowCounts(db),
       events: db.all("SELECT * FROM source_event ORDER BY seq"),
       chunks: db.all("SELECT * FROM chunk")
     }
-    testCore.platform.clock.advance(MINUTE)
 
     const again = await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
 
     expect(again).toEqual(testCore.seeded)
+    expect(before.counts).toMatchObject({ job: 0 })
     expect(rowCounts(db)).toEqual(before.counts)
     expect(db.all("SELECT * FROM chunk_write")).toEqual([])
     expect(db.all("SELECT * FROM source_event ORDER BY seq")).toEqual(before.events)
@@ -202,6 +214,7 @@ describe("a core that has loaded the small workspace", () => {
 
   test("rebuilt from its log, has written every chunk again and holds each as it was, with the index in step and every search answered as before", async () => {
     const testCore = await seededCore()
+    await logEmptied(testCore)
     const db = ownConnection(testCore)
     const searches = (): Promise<unknown[]> =>
       Promise.all(QUESTIONS.map(({ terms }) => testCore.client.call("search.query", { query: terms.join(" "), limit: 50 })))

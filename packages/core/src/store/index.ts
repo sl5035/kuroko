@@ -68,7 +68,7 @@ export {
   type ChunkSpan,
   type UnitRef
 } from "./chunks"
-export { openDatabase, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
+export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
 export {
   erasePayloadsBefore,
   hasLaterVersion,
@@ -100,6 +100,7 @@ export {
   deleteJobs,
   dueJobs,
   finishJob,
+  hasOwedJob,
   insertJob,
   leaseJob,
   nextRunAt,

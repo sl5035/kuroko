@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { MAX_STREAM_FAILURES, reconnectDelayMs } from "../../src/live/session"
 import type { SttProvider } from "../../src/live/stt/types"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { meetingLines, readAccount, readMeeting } from "../../src/store/index"
 import { ScriptedStt } from "../../src/testing/index"
@@ -369,7 +370,9 @@ describe("a meeting that is not kept", () => {
     expect(db.all("SELECT seq FROM meeting_segment")).toEqual([])
     expect(storedEvents(bench.db)).toEqual([])
     expect(readAccount(db, MEETINGS_ACCOUNT)).toBeUndefined()
-    expect(counts.wakes).toBe(0)
+    // The background work was told of one thing to do: to empty the database's log file, which still holds the deleted rows.
+    expect(counts.wakes).toBe(1)
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
   })
 })
 

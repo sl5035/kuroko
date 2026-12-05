@@ -4,6 +4,7 @@ import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { DISCONNECT_JOB, disconnectAccount, disconnectHandlers, REMOVAL_STEPS, resumeRemovals } from "../../src/ingest/disconnect"
 import { embedBatch, vectorIndexInUse } from "../../src/ingest/embed"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
+import { TRUNCATE_LOG_JOB, truncationHandlers } from "../../src/ingest/truncate"
 import { searchKeyword } from "../../src/index/keyword"
 import { finishAnswer, insertAnswer, listAccounts, readAccount, removeOrphanVectors } from "../../src/store"
 import { embeddings, fullVectorRows, openVectorBench, storedVectors } from "../index/support"
@@ -48,6 +49,11 @@ function requests(bench: Bench): unknown[] {
   )
 }
 
+/** The kinds of the jobs the queue holds, whatever their state. */
+function queued(bench: Bench): string[] {
+  return bench.db.all<{ kind: string }>("SELECT kind FROM job ORDER BY kind, key").map((job) => job.kind)
+}
+
 /** Makes the database refuse to delete a row of a table, so that a step of a removal fails; `allow` lifts it again. */
 function refuseDeletes(bench: Bench, table: (typeof EVERY_TABLE)[number] | "job"): { allow(): void } {
   bench.db.exec(`CREATE TRIGGER refuse_deletes BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
@@ -64,6 +70,8 @@ async function twoAccounts(): Promise<Bench> {
     append(bench, [removal("tombstone", message("m1"), at(5))], { accountId })
   }
   await deriveQueued(bench)
+  // The two deletions left the database's log file to be emptied: done here, so that a test begins with nothing queued.
+  await drain(bench, truncationHandlers(bench), { ignoreDelays: true })
   return bench
 }
 
@@ -122,7 +130,8 @@ describe("disconnectAccount", () => {
     disconnectAccount(bench, ACCOUNT)
 
     expect(askedForNobody).toEqual([])
-    expect(rows(bench.db, "job")).toEqual([])
+    // What the removal that was run left to do is to empty the database's log file: no request for an account is among it.
+    expect(queued(bench)).toEqual([TRUNCATE_LOG_JOB])
     expect(held(bench, OTHER_ACCOUNT)).toEqual([4, 3, 2, 1, 1])
   })
 
@@ -151,7 +160,26 @@ describe("the removal of an account, run to its end by the background work", () 
     expect(before).toEqual([4, 3, 2, 1, 1])
     expect(held(bench, ACCOUNT)).toEqual([0, 0, 0, 0, 0])
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
-    expect(rows(bench.db, "job")).toEqual([])
+    expect(requests(bench)).toEqual([])
+  })
+
+  test("asks for the database's log file to be emptied in the run that takes the account, two seconds on, and in no run before", async () => {
+    const bench = await twoAccounts()
+    const handlers = disconnectHandlers(bench)
+    disconnectAccount(bench, ACCOUNT)
+    bench.clock.advance(MINUTE)
+    const whileItWent: string[][] = []
+
+    while (readAccount(bench.db, ACCOUNT) !== undefined) {
+      whileItWent.push(queued(bench))
+      await runDue(bench, handlers, { limit: 1 })
+    }
+
+    expect(whileItWent.length).toBeGreaterThan(2)
+    expect(whileItWent).toEqual(whileItWent.map(() => [DISCONNECT_JOB]))
+    expect(bench.db.all("SELECT kind, key, status, run_at AS runAt FROM job")).toEqual([
+      { kind: TRUNCATE_LOG_JOB, key: TRUNCATE_LOG_JOB, status: "pending", runAt: at(1, 2) }
+    ])
   })
 
   test("leaves every other account as it was", async () => {
@@ -245,7 +273,7 @@ describe("the removal of an account, run to its end by the background work", () 
     expect(marked).toBe("disconnected")
     expect(held(bench, ACCOUNT)).toEqual([0, 0, 0, 0, 0])
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
-    expect(rows(bench.db, "job")).toEqual([])
+    expect(queued(bench)).toEqual([TRUNCATE_LOG_JOB])
   })
 
   test("a request for an account that is not there is done at its first run, and leaves nothing behind", async () => {
@@ -371,7 +399,7 @@ describe("the steps of a removal", () => {
       ])
     )
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
-    expect(rows(bench.db, "job")).toEqual([])
+    expect(queued(bench)).toEqual([TRUNCATE_LOG_JOB])
     expect(held(bench, OTHER_ACCOUNT)).toEqual([1, 1, 1, 1, 0])
     assertIndexInStep(bench.db)
   })
@@ -450,7 +478,7 @@ describe("the steps of a removal", () => {
     expect(await removing(bench)).toMatchObject({ failed: 0 })
     expect(held(bench, ACCOUNT)).toEqual([0, 0, 0, 0, 0])
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
-    expect(rows(bench.db, "job")).toEqual([])
+    expect(queued(bench)).toEqual([TRUNCATE_LOG_JOB])
   })
 
   test("takes its request away in the step that takes the account: when that step fails, the account stays, marked, and is asked for still", async () => {
@@ -489,7 +517,7 @@ describe("resumeRemovals", () => {
     ])
     expect(await removing(bench)).toMatchObject({ failed: 0 })
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
-    expect(rows(bench.db, "job")).toEqual([])
+    expect(queued(bench)).toEqual([TRUNCATE_LOG_JOB])
   })
 
   test("makes a removal that waits for another try due at once, and leaves one that is due as it is", async () => {

@@ -13,6 +13,7 @@ import {
 import type { Db } from "../store/database"
 import { deleteJobs } from "../store/jobs"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
+import { truncateLogSoon } from "./truncate"
 
 /** The kind of the jobs that take an account away, a step to a run. */
 export const DISCONNECT_JOB = "disconnect"
@@ -57,7 +58,7 @@ export function disconnectHandlers(seams: { db: Db; clock: Clock; random: Random
     [DISCONNECT_JOB]: (payload) => {
       const { accountId } = REQUEST_SCHEMA.parse(payload)
       // Asked for again while rows are left: the queue gives the other jobs, and the event loop, their turn before the next step.
-      if (!removeStep(seams.db, accountId)) enqueue(seams, requestFor(accountId))
+      if (!removeStep(seams, accountId)) enqueue(seams, requestFor(accountId))
     }
   }
 }
@@ -67,14 +68,16 @@ function requestFor(accountId: string): JobRequest {
 }
 
 /** Takes away the next rows of an account, or the account itself once it holds none, and says whether the account is gone. */
-function removeStep(db: Db, accountId: string): boolean {
+function removeStep(seams: { db: Db; clock: Clock; random: Random }, accountId: string): boolean {
+  const { db } = seams
   return db.transaction(() => {
     // The mark is what lets the log give up its rows. A request that was queued without it sets it here.
     setAccountStatus(db, accountId, "disconnected")
     for (const { table, ...limit } of REMOVAL_STEPS) {
       if (deleteAccountRows(db, accountId, table, limit) > 0) return false
     }
-    deleteAccount(db, accountId)
+    // Every step overwrote what it deleted, and the database's log file still holds the pages as they were.
+    if (deleteAccount(db, accountId)) truncateLogSoon(seams)
     // The request goes with the account: one left behind could remove an account made later under the same id.
     deleteJobs(db, DISCONNECT_JOB, accountId)
     return true

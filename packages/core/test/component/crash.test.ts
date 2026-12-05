@@ -4,6 +4,7 @@ import type { Client, EventParams } from "@kuroko/protocol"
 import { expect, onTestFinished, test } from "vitest"
 import { connectCore, type CoreConnection } from "../../src/client/index"
 import type { SourceEvent } from "../../src/connectors/contract"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { errorCode } from "../../src/platform/errors"
 import type { HomePaths } from "../../src/platform/paths"
 import { openDatabase, type Db } from "../../src/store/index"
@@ -207,7 +208,9 @@ test(
     ).toEqual(
       Array.from({ length: STREAMS }, (_, stream) => ({ stream: streamName(stream), linesRead: LINES_PER_STREAM, lastError: null }))
     )
-    expect(db.all("SELECT status, count(*) AS jobs FROM job GROUP BY status")).toEqual([])
+    // A load that brings deletions asks for the database's log file to be emptied two seconds on. A core that stops sooner
+    // empties it by closing the database and leaves that one request for the next start; nothing else is left to do.
+    expect(db.all("SELECT kind, status FROM job WHERE kind <> ?", TRUNCATE_LOG_JOB)).toEqual([])
     db.exec("INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('integrity-check', 1)")
     expect(db.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
 

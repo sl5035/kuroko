@@ -128,11 +128,11 @@ export function insertEvent(db: Db, event: NewEvent): number | undefined {
 }
 
 /**
- * Erases the content of every version of an object older than the given one, and the hash of that content with it.
- * The rows stay: that the object existed remains on record.
+ * Erases the content of every version of an object older than the given one, and the hash of that content with it, and
+ * returns how many versions held any. The rows stay: that the object existed remains on record.
  */
-export function erasePayloadsBefore(db: Db, { accountId, source, objectId }: ObjectRef, version: VersionRef): void {
-  db.run(
+export function erasePayloadsBefore(db: Db, { accountId, source, objectId }: ObjectRef, version: VersionRef): number {
+  return db.run(
     `UPDATE source_event SET payload_json = NULL, content_hash = ''
      WHERE account_id = ? AND source = ? AND object_id = ? AND (occurred_at, source_version) < (?, ?) AND payload_json IS NOT NULL`,
     accountId,
@@ -140,7 +140,7 @@ export function erasePayloadsBefore(db: Db, { accountId, source, objectId }: Obj
     objectId,
     version.occurredAt,
     version.sourceVersion
-  )
+  ).changes
 }
 
 /**

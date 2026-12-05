@@ -293,7 +293,8 @@ interface QueuedJob {
 /** The derivation jobs in the queue, by unit key. */
 export function queuedUnits(db: Db): QueuedJob[] {
   return db.all<QueuedJob>(
-    "SELECT kind, json_extract(payload_json, '$.unitKey') AS unitKey, status, run_at AS runAt FROM job ORDER BY unitKey, created_at"
+    `SELECT kind, json_extract(payload_json, '$.unitKey') AS unitKey, status, run_at AS runAt FROM job
+     WHERE kind = 'derive' ORDER BY unitKey, created_at`
   )
 }
 

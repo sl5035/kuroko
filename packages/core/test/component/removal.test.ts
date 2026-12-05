@@ -4,11 +4,12 @@ import { appendBatch } from "../../src/ingest/append"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount, disconnectHandlers, DISCONNECT_JOB, REMOVAL_STEPS } from "../../src/ingest/disconnect"
 import { drain, enqueue } from "../../src/ingest/jobs"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { seededRandom } from "../../src/platform/random"
 import { openDatabase, openStore, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type TestCore } from "../../src/testing/index"
 import { ACCOUNT, assertIndexInStep, at, connect, document, issue, message, OTHER_ACCOUNT, START } from "../ingest/support"
-import { ownTempHome, startProcess, temporary } from "../platform/support"
+import { filesHolding, ownTempHome, startProcess, temporary } from "../platform/support"
 import { eventLoopTurn, ownTestCore } from "../server/support"
 
 const HELD_TABLES = ["source_event", "object_head", "chunk", "sync_stream", "sync_failure"]
@@ -50,14 +51,22 @@ function ownConnection({ core, platform }: TestCore): Db {
   return db
 }
 
+/** What a removal that came to its end leaves queued: the emptying of the database's log file, which waits for further erasures. */
+const LOG_TO_EMPTY = { jobs: { pending: 1, running: 0, failed: 0 }, queued: [{ kind: TRUNCATE_LOG_JOB }] }
+
+/** How many jobs a core says it has, and which kinds its queue holds. */
+async function queueOf({ client }: TestCore, own: Db) {
+  return { jobs: (await client.call("health", {})).jobs, queued: own.all("SELECT kind FROM job") }
+}
+
 /**
- * Lets a core's background work go on, one job each time its clock lets it, until the queue is empty. Returns what the
- * account held after each job, and what the core answered a call with meanwhile.
+ * Lets a core's background work go on, one job each time its clock lets it, until no step of a removal is queued. Returns
+ * what the account held after each job, and what the core answered a call with meanwhile.
  */
 async function whileItWorks({ client, platform }: TestCore, own: Db, accountId: string) {
   const left: number[][] = []
   const answers: unknown[] = []
-  while ((own.get<{ jobs: number }>("SELECT count(*) AS jobs FROM job")?.jobs ?? 0) > 0) {
+  while ((own.get<{ jobs: number }>("SELECT count(*) AS jobs FROM job WHERE kind = 'disconnect'")?.jobs ?? 0) > 0) {
     answers.push((await client.call("health", {})).jobs)
     platform.clock.advance(0)
     await eventLoopTurn()
@@ -102,8 +111,36 @@ describe("a core started on a data folder in which the removal of an account was
     expect(left.at(-1)).toEqual([0, 0, 0, 0, 0])
     expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
     expect(held(own, OTHER_ACCOUNT)).toEqual([1, 1, 1, 1, 0])
-    expect(await client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+    expect(await queueOf(testCore, own)).toEqual(LOG_TO_EMPTY)
     assertIndexInStep(own)
+  })
+
+  test("empties the database's log file two seconds after the last step, and then no file of the data folder holds the account's text", async () => {
+    const { temp, db, seams } = await storeHolding([
+      [ACCOUNT, notes(NOTES)],
+      [OTHER_ACCOUNT, [document("note-kept", { text: "The quokka census is kept." })]]
+    ])
+    disconnectAccount(seams, ACCOUNT)
+    db.close()
+    const testCore = await ownTestCore({ clock: new FakeClock(START) }, temp)
+    const { platform } = testCore
+    const own = ownConnection(testCore)
+    await whileItWorks(testCore, own, ACCOUNT)
+    const whenItWasGone = { accounts: own.all("SELECT id FROM source_account"), files: filesHolding(testCore.home, "heron count stood") }
+
+    platform.clock.advance(1_999)
+    const justBefore = { ...(await queueOf(testCore, own)), files: filesHolding(testCore.home, "heron count stood") }
+    platform.clock.advance(1)
+    const after = await queueOf(testCore, own)
+
+    // Every row is gone, and both files still hold its text: the database file until the log is copied into it, and the
+    // log, which holds the pages as they were, until it is emptied.
+    const stillHeld = ["db/kuroko.db", "db/kuroko.db-wal"]
+    expect(whenItWasGone).toEqual({ accounts: [{ id: OTHER_ACCOUNT }], files: stillHeld })
+    expect(justBefore).toEqual({ ...LOG_TO_EMPTY, files: stillHeld })
+    expect(after).toEqual({ jobs: { pending: 0, running: 0, failed: 0 }, queued: [] })
+    expect(filesHolding(testCore.home, "heron count stood")).toEqual([])
+    expect(filesHolding(testCore.home, "quokka census")).toContain("db/kuroko.db")
   })
 
   test("takes up a removal that was queued with the account still marked connected, and is serving before that removal is done", async () => {
@@ -160,7 +197,7 @@ describe("a core started on a data folder in which the removal of an account was
     expect(left.at(-1)).toEqual([0, 0, 0, 0, 0])
     expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: OTHER_ACCOUNT, events: 2, chunks: 2 }] })
     expect((await client.call("search.query", { query: "signing keys rollout" })).hits).toHaveLength(2)
-    expect(await client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+    expect(await queueOf(testCore, own)).toEqual(LOG_TO_EMPTY)
     expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
   })
 
@@ -213,7 +250,7 @@ describe("a core started on a data folder in which the removal of an account was
       expect(atStart).toEqual([NOTES, NOTES, NOTES - (STEPS_TAKEN + 1) * CHUNKS_A_STEP, 1, 0])
       expect(afterEachJob.at(-1)).toEqual([0, 0, 0, 0, 0])
       expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: OTHER_ACCOUNT, events: 1, chunks: 1 }] })
-      expect(await client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+      expect(await queueOf(testCore, own)).toEqual(LOG_TO_EMPTY)
       expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
       assertIndexInStep(own)
     }

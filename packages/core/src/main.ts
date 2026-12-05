@@ -5,6 +5,7 @@ import { connectCore } from "./client/index"
 import { createRetriever } from "./index/retrieval"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { withCassette, type Cassette } from "./models/cassette"
@@ -291,6 +292,7 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
       ...disconnectHandlers({ db, clock, random }),
+      ...truncationHandlers({ db, clock, random }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }

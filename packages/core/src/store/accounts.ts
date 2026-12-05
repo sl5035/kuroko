@@ -180,9 +180,12 @@ export function deleteAccountRows(db: Db, accountId: string, table: AccountTable
   })
 }
 
-/** Deletes an account's own row. Everything read through the account must be gone already: the log refers to the account. */
-export function deleteAccount(db: Db, id: string): void {
-  db.run("DELETE FROM source_account WHERE id = ?", id)
+/**
+ * Deletes an account's own row, and says whether there was one. Everything read through the account must be gone
+ * already: the log refers to the account.
+ */
+export function deleteAccount(db: Db, id: string): boolean {
+  return db.run("DELETE FROM source_account WHERE id = ?", id).changes === 1
 }
 
 export function readStream(db: Db, { accountId, stream }: StreamRef): StreamState | undefined {

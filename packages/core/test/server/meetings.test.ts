@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { appendMeetingLine, insertMeeting, meetingLines, readMeeting, setMeetingStatus, type Db } from "../../src/store/index"
 import { assertIndexInStep, at, deriveQueued, search, storedEvents } from "../ingest/support"
@@ -175,7 +176,7 @@ describe("meetings.delete", () => {
     expect(await peer.request(3, "meetings.list", {})).toMatchObject({ result: { meetings: [{ meetingId: kept, lines: 2 }] } })
   })
 
-  test("has taken the meeting out of the search by the time it answers, with no background work left to do for it", async () => {
+  test("has taken the meeting out of the search by the time it answers, and leaves the background work only the log file to empty", async () => {
     const { bench, peer } = await serving()
     const gone = await held(peer)
     await held(peer, "Budget review")
@@ -189,7 +190,7 @@ describe("meetings.delete", () => {
     expect(bench.db.all("SELECT DISTINCT title FROM chunk WHERE account_id = ?", MEETINGS_ACCOUNT)).toEqual([
       { title: "Budget review, 2026-10-10" }
     ])
-    expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
     assertIndexInStep(bench.db)
   })
 

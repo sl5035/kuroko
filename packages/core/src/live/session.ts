@@ -164,7 +164,10 @@ export interface LiveSessionDeps {
   emit(event: LiveEvent): void
   /** Hands the rest of the core a stored line of a meeting that is kept; never an echo. */
   onLineStored(line: MeetingLine): void
-  /** Has whoever took those lines remove what it kept of a meeting that was discarded, in the transaction that erases it. */
+  /**
+   * Tells the rest of the core of a meeting the session erases, kept or not, in the transaction that deletes its rows:
+   * whoever took its lines removes what it kept of them, and has the database's files cleared of what was deleted.
+   */
   onMeetingErased(meetingId: string): void
 }
 
@@ -335,6 +338,14 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     } catch (err) {
       logger.error(SCOPE, "event_failed", errorFields(err))
     }
+  }
+
+  /** Deletes a meeting with its lines, and has the rest of the core let go of what it holds of it: together or not at all. */
+  function erase(meetingId: string): void {
+    db.transaction(() => {
+      deleteMeeting(db, meetingId)
+      deps.onMeetingErased(meetingId)
+    })
   }
 
   function reportDropped(): void {
@@ -709,7 +720,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       judge(live, true)
       const lines = readMeeting(db, live.meetingId)?.lines ?? 0
       if (live.keep) setMeetingStatus(db, live.meetingId, { status: "finished", endedAt: isoNow() })
-      else deleteMeeting(db, live.meetingId)
+      else erase(live.meetingId)
       end(live, "finish")
       return { meetingId: live.meetingId, lines }
     } catch (err) {
@@ -779,11 +790,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     discard() {
       const live = session
       if (decide(state, "discard") !== "discard" || live === null) throw refusal("discard")
-      // Together or not at all: a meeting that is gone must not leave its lines in what was derived from them.
-      db.transaction(() => {
-        deleteMeeting(db, live.meetingId)
-        deps.onMeetingErased(live.meetingId)
-      })
+      erase(live.meetingId)
       end(live, "discard")
     },
 
@@ -831,7 +838,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
         for (const channel of channelsOf(live)) keepCutOff(live, channel, Infinity)
         live.echo.release(clock.monotonic(), true, ({ line, echo }) => contained(() => keepLine(live, line, echo)))
         if (live.keep) setMeetingStatus(db, live.meetingId, { status: "interrupted", endedAt: null })
-        else deleteMeeting(db, live.meetingId)
+        else erase(live.meetingId)
       } finally {
         // Whatever could not be stored, a core that stops leaves no stream open: a provider bills for it.
         end(live, "stop")
@@ -843,7 +850,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       db.transaction(() => {
         for (const meeting of left) {
           if (meeting.keep) setMeetingStatus(db, meeting.id, { status: "interrupted", endedAt: null })
-          else deleteMeeting(db, meeting.id)
+          else erase(meeting.id)
         }
       })
       const kept = left.filter((meeting) => meeting.keep).length

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, MEETINGS_ACCOUNT, type MeetingLog } from "../../src/server/meetingLog"
 import {
   appendMeetingLine,
@@ -339,7 +340,7 @@ describe("erasing a meeting", () => {
     expect(hashes()).toEqual([{ seq: 1, hash: "" }, { seq: 2, hash: "" }, before[2], { seq: 4, hash: "" }, { seq: 5, hash: "" }])
   })
 
-  test("takes its chunks out of the search in the same step, and leaves the background work nothing of it to do", async () => {
+  test("takes its chunks out of the search in the same step, and leaves the background work only the database's log file to empty", async () => {
     const { bench, meetingLog } = await twoMeetings()
 
     meetingLog.erase("meeting-1")
@@ -350,7 +351,7 @@ describe("erasing a meeting", () => {
       [],
       ["Them (0:05): The wombat budget is approved."]
     ])
-    expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
     assertIndexInStep(bench.db)
   })
 
@@ -370,7 +371,9 @@ describe("erasing a meeting", () => {
     expect(storedChunks(bench.db)).toEqual([])
     expect(search(bench.db, "heron")).toEqual([])
     // What another meeting's line left to derive is still queued: the erasing took only its own units from the queue.
-    expect(bench.db.all("SELECT json_extract(payload_json, '$.unitKey') AS unitKey FROM job")).toEqual([{ unitKey: "meeting:meeting-2:0" }])
+    expect(bench.db.all("SELECT json_extract(payload_json, '$.unitKey') AS unitKey FROM job WHERE kind = 'derive'")).toEqual([
+      { unitKey: "meeting:meeting-2:0" }
+    ])
     assertIndexInStep(bench.db)
   })
 
@@ -384,11 +387,11 @@ describe("erasing a meeting", () => {
     expect(queuedBefore).toEqual([{ unitKey: "meeting:meeting-1:0" }])
     expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Budget review, 2026-10-10"])
     expect(search(bench.db, "heron")).toEqual([])
-    expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
   })
 
-  test("does nothing for a meeting the log holds nothing of: no account is made for it, and nobody is woken", () => {
-    const { bench, meetingLog, counts } = logging()
+  test("appends nothing for a meeting the log holds nothing of, and makes no account for it", () => {
+    const { bench, meetingLog } = logging()
     meeting(bench, "meeting-1")
     said(bench, "meeting-1", QUESTION)
 
@@ -396,7 +399,27 @@ describe("erasing a meeting", () => {
 
     expect(readAccount(bench.db, MEETINGS_ACCOUNT)).toBeUndefined()
     expect(storedEvents(bench.db)).toEqual([])
-    expect(counts.wakes).toBe(0)
+  })
+
+  // Whoever erases a meeting deletes its rows in the same transaction, and those hold its lines whether the log does or not.
+  test.each([
+    ["the log holds lines of", true],
+    ["the log holds nothing of", false]
+  ])("asks for the database's log file to be emptied two seconds on, for a meeting %s, and tells the background work", (_what, logged) => {
+    const { bench, meetingLog, counts } = logging()
+    meeting(bench, "meeting-1")
+    const line = said(bench, "meeting-1", QUESTION)
+    if (logged) meetingLog.append(line)
+    bench.db.exec("DELETE FROM job")
+    const wakesBefore = counts.wakes
+    bench.clock.advance(60_000)
+
+    meetingLog.erase("meeting-1")
+
+    expect(bench.db.all("SELECT kind, key, status, run_at AS runAt FROM job")).toEqual([
+      { kind: TRUNCATE_LOG_JOB, key: TRUNCATE_LOG_JOB, status: "pending", runAt: at(1, 2) }
+    ])
+    expect(counts.wakes).toBeGreaterThan(wakesBefore)
   })
 
   test("erases nothing twice: a meeting that was erased has no line left to remove", async () => {

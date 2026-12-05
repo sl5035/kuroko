@@ -22,6 +22,7 @@ import {
 } from "../store/events"
 import { enqueueDerivation } from "./derive"
 import { isoTime, sha256 } from "./encoding"
+import { truncateLogSoon } from "./truncate"
 import { parentLabel, unitKeyOf } from "./units"
 
 export interface AppendRequest {
@@ -51,6 +52,14 @@ type Item = Pick<ItemFailure, "source" | "kind" | "objectId">
 interface StaleUnit {
   unit: UnitRef
   removal: boolean
+}
+
+/** What storing an event did beside adding it to the log. */
+interface Appended {
+  /** The keys of the units the event leaves stale. */
+  staleKeys: string[]
+  /** Whether content the store held was erased for it. */
+  erased: boolean
 }
 
 /** How many of a stream's failures are looked at before the event loop gets its turn. */
@@ -102,6 +111,7 @@ export function appendBatch(
     const invalid: ItemFailure[] = []
     const read = new Map<string, Item>()
     const stale = new Map<string, StaleUnit>()
+    let erased = false
     for (const candidate of batch.events) {
       const parsed = sourceEventSchema.safeParse(candidate)
       if (!parsed.success) {
@@ -110,10 +120,11 @@ export function appendBatch(
       }
       const { source, kind, objectId, op } = parsed.data
       read.set(itemKey(parsed.data), { source, kind, objectId })
-      const staleKeys = appendEvent(db, accountId, parsed.data, receivedAt)
-      if (staleKeys === undefined) counts.duplicates += 1
+      const appended = appendEvent(db, accountId, parsed.data, receivedAt)
+      if (appended === undefined) counts.duplicates += 1
       else counts.inserted += 1
-      for (const unitKey of staleKeys ?? []) {
+      erased ||= appended?.erased === true
+      for (const unitKey of appended?.staleKeys ?? []) {
         const key = JSON.stringify([source, unitKey])
         stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
       }
@@ -124,6 +135,8 @@ export function appendBatch(
     for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
     for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now)
     for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
+    // What was erased is overwritten in the database, and its log file still holds the pages as they were.
+    if (erased) truncateLogSoon({ db, clock, random })
     saveCursor(db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: receivedAt })
     return { ...counts, failures: failures.length }
   })
@@ -149,8 +162,8 @@ export async function forgetOtherFailures(
   }
 }
 
-/** Stores one event, and returns the keys of the units it leaves stale; undefined when the log already holds it. */
-function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: string): string[] | undefined {
+/** Stores one event, and returns what that did beside adding it; undefined when the log already holds it. */
+function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: string): Appended | undefined {
   const ref = { accountId, source: event.source, objectId: event.objectId }
   const head = readHead(db, ref)
   const newest = head === undefined || isNewer(event, head)
@@ -172,14 +185,13 @@ function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: 
     payloadJson: withoutContent ? null : JSON.stringify(event.payload)
   })
   if (seq === undefined) return undefined
-  const stale = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
+  const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
+  if (event.op !== "tombstone") return { staleKeys, erased: false }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
-  if (event.op === "tombstone") {
-    erasePayloadsBefore(db, ref, event)
-    // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
-    eraseAnswersFrom(db, ref)
-  }
-  return stale
+  const payloads = erasePayloadsBefore(db, ref, event)
+  // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
+  const answers = eraseAnswersFrom(db, ref)
+  return { staleKeys, erased: payloads + answers > 0 }
 }
 
 /** Takes in a version older than the head: it is kept in the log, moves no head and leaves no unit stale. */

@@ -12,6 +12,7 @@ import {
 import { describe, expect, onTestFinished, test } from "vitest"
 import * as z from "zod"
 import { connectCore } from "../../src/client/index"
+import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { reconnectDelayMs } from "../../src/live/session"
 import { startCore } from "../../src/main"
@@ -26,7 +27,7 @@ import {
   type TestCore,
   type TestCoreOptions
 } from "../../src/testing/index"
-import { logRecords, ownTempHome, stoppedAfterTest, temporary } from "../platform/support"
+import { filesHolding, logRecords, ownTempHome, stoppedAfterTest, temporary } from "../platform/support"
 import { eventLoopTurn, greetedPeer, ownTestCore, type RecordedEvent, recordedSession, STT_KEYS } from "../server/support"
 
 type Said = MethodParams<"session.transcriptEvent">
@@ -130,6 +131,15 @@ async function settled({ client, platform }: TestCore): Promise<void> {
   }
 }
 
+/**
+ * Lets a core empty its database's log file of what it has just erased, and do what else is queued: the wait the core
+ * leaves after an erasure runs out on its clock, and its background work goes on until nothing is queued.
+ */
+async function logEmptied(testCore: TestCore): Promise<void> {
+  testCore.platform.clock.advance(TRUNCATE_QUIET_MS)
+  await settled(testCore)
+}
+
 /** A connection of the test's own to a running core's database, opened the way the core opens its own. */
 function ownConnection({ core, platform }: TestCore): Db {
   const db = openDatabase({ file: core.paths.dbFile, logger: platform.logger })
@@ -147,17 +157,6 @@ function heldOfMeetings(db: Db) {
     ),
     chunks: db.all("SELECT c.rowid FROM chunk c JOIN source_account a ON a.id = c.account_id WHERE a.source = 'meeting'")
   }
-}
-
-/** The files of a data folder that hold a text or a run of bytes, by their paths from it: each is read whole, the copies too. */
-function filesHolding(home: string, held: string | Buffer): string[] {
-  return fs
-    .readdirSync(home, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.join(entry.parentPath, entry.name))
-    .filter((file) => fs.readFileSync(file).includes(held))
-    .map((file) => path.relative(home, file))
-    .sort()
 }
 
 /** Shows an event as a few words: a state, a change of the meetings, words in progress or a stored line. */
@@ -610,7 +609,7 @@ describe("a meeting that is not kept", () => {
     const whileItRan = { got: await client.call("meetings.get", { meetingId }), held: heldOfMeetings(db) }
 
     const finished = await client.call("session.finish", {})
-    await settled(testCore)
+    await logEmptied(testCore)
 
     expect(heard.filter(({ params }) => params.final === true).map(({ params }) => params.text)).toEqual(STORED.map((line) => line.text))
     expect(whileItRan.got.meeting).toMatchObject({ status: "live", keep: false })
@@ -642,7 +641,7 @@ describe("meetings.delete of a meeting that was kept", () => {
     const before = { hits: (await client.call("search.query", query)).hits.length, held: heldOfMeetings(db) }
 
     expect(await client.call("meetings.delete", { meetingId })).toEqual({})
-    await settled(testCore)
+    await logEmptied(testCore)
 
     expect(before.hits).toBeGreaterThan(0)
     expect(before.held).toMatchObject({
@@ -666,6 +665,7 @@ describe("meetings.delete of a meeting that was kept", () => {
 
 // The clock of these cores stands still once a meeting is erased, so the background work never gets its turn after that:
 // what the call left in the chunks and the full-text index when it was answered is what a core that stops then leaves there.
+// The one job it leaves queued is the emptying of the database's log file, which a core that stops does as it closes the database.
 describe("a meeting of many units that is erased", () => {
   const SENTENCES = 80
   // Lines 1 to 80 lie in eleven units of eight numbers each: the first holds seven lines and the last one.
@@ -696,13 +696,15 @@ describe("a meeting of many units that is erased", () => {
       held: heldOfMeetings(db),
       indexed: db.all("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH 'porcupine'"),
       hits: (await client.call("search.query", { query: "porcupine budget", limit: 50 })).hits,
-      jobs: (await client.call("health", {})).jobs
+      jobs: (await client.call("health", {})).jobs,
+      queued: db.all("SELECT kind FROM job")
     }
   }
 
-  const NOTHING = { held: { meetings: [], lines: [], chunks: [] }, indexed: [], hits: [], jobs: { pending: 0, running: 0, failed: 0 } }
+  const NOTHING = { held: { meetings: [], lines: [], chunks: [] }, indexed: [], hits: [] }
+  const LOG_TO_EMPTY = { jobs: { pending: 1, running: 0, failed: 0 }, queued: [{ kind: TRUNCATE_LOG_JOB }] }
 
-  test("by meetings.delete is out of the chunks, the full-text index and the search when the call is answered, with nothing left queued", async () => {
+  test("by meetings.delete is out of the chunks, the full-text index and the search when the call is answered, with nothing of it left queued", async () => {
     const testCore = await meetingCore()
     const db = ownConnection(testCore)
     const meetingId = await heldLong(testCore)
@@ -712,7 +714,7 @@ describe("a meeting of many units that is erased", () => {
     await testCore.client.call("meetings.delete", { meetingId })
 
     expect([before.held.chunks.length, before.indexed.length, before.hits.length]).toEqual([UNITS, UNITS, UNITS])
-    expect(await leftAtOnce(testCore, db)).toMatchObject(NOTHING)
+    expect(await leftAtOnce(testCore, db)).toMatchObject({ ...NOTHING, ...LOG_TO_EMPTY })
     db.exec("INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('integrity-check', 1)")
   })
 
@@ -725,7 +727,7 @@ describe("a meeting of many units that is erased", () => {
     await testCore.client.call("session.discard", {})
 
     expect([before.held.chunks.length, before.indexed.length, before.hits.length]).toEqual([UNITS, UNITS, UNITS])
-    expect(await leftAtOnce(testCore, db)).toMatchObject(NOTHING)
+    expect(await leftAtOnce(testCore, db)).toMatchObject({ ...NOTHING, ...LOG_TO_EMPTY })
   })
 
   test("leaves nothing of its text for the core that starts next to find, when the core that erased it stops as soon as it has answered", async () => {
@@ -739,7 +741,152 @@ describe("a meeting of many units that is erased", () => {
     await first.client.closed
 
     const second = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
-    expect(await leftAtOnce(second, ownConnection(second))).toMatchObject(NOTHING)
+    // The emptying the first core was asked for outlasted its stop, and was due when the second started: nothing is queued now.
+    expect(await leftAtOnce(second, ownConnection(second))).toMatchObject({
+      ...NOTHING,
+      jobs: { pending: 0, running: 0, failed: 0 },
+      queued: []
+    })
+  })
+})
+
+// What a core erases it overwrites in its database, and the log file beside the database holds the pages as they were
+// until the core empties it, two seconds after the erasure.
+describe("the files of a data folder once a meeting is erased", () => {
+  const SAID = {
+    pangolin: "The pangolin ledger closes on Friday.",
+    axolotl: "The axolotl census moved to March.",
+    capybara: "The capybara budget holds."
+  }
+  const LOG_FILE = path.join("db", "kuroko.db-wal")
+
+  /** Holds a meeting in which the other side says one sentence, finishes it, and lets what is kept of it be cut into chunks. */
+  async function held(testCore: TestCore, animal: keyof typeof SAID, keep = true): Promise<string> {
+    const { client } = testCore
+    const { meetingId } = await client.call("session.start", { title: `The ${animal} review`, source: "transcript", keep })
+    await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: SAID[animal], startMs: 1_000, endMs: 1_900 })
+    await client.call("session.finish", {})
+    if (keep) await settled(testCore)
+    onTestFinished(() => testCore.platform.logger.assertNoContent(Object.keys(SAID)))
+    return meetingId
+  }
+
+  /** The files of a data folder that hold the name of one of the animals, which is in a meeting's title and in what was said. */
+  function filesNaming(home: string, animals: (keyof typeof SAID)[] = ["pangolin", "axolotl", "capybara"]): string[] {
+    return [...new Set(animals.flatMap((animal) => filesHolding(home, animal)))].sort()
+  }
+
+  test("hold nothing of a meeting that was not kept two seconds after it finished, and the log file holds it until then", async () => {
+    const testCore = await meetingCore()
+    const { client, platform, home } = testCore
+
+    await held(testCore, "pangolin", false)
+    platform.clock.advance(1_999)
+    const early = { jobs: (await client.call("health", {})).jobs, files: filesNaming(home) }
+    platform.clock.advance(1)
+    await settled(testCore)
+
+    expect(early.jobs).toEqual({ pending: 1, running: 0, failed: 0 })
+    expect(early.files).toContain(LOG_FILE)
+    expect(filesNaming(home)).toEqual([])
+    expect(await client.call("meetings.list", {})).toEqual({ meetings: [] })
+  })
+
+  test("hold nothing of a meeting that was kept two seconds after meetings.delete, and what another meeting said where it was", async () => {
+    const testCore = await meetingCore()
+    const { client, home } = testCore
+    const meetingId = await held(testCore, "pangolin")
+    await held(testCore, "axolotl")
+    const before = (await client.call("search.query", { query: "pangolin ledger" })).hits.length
+
+    await client.call("meetings.delete", { meetingId })
+    const early = filesNaming(home, ["pangolin"])
+    await logEmptied(testCore)
+
+    expect(before).toBe(1)
+    expect(early).toContain(LOG_FILE)
+    expect(filesNaming(home, ["pangolin"])).toEqual([])
+    expect(filesNaming(home, ["axolotl"])).toContain(path.join("db", "kuroko.db"))
+    expect((await client.call("search.query", { query: "axolotl census" })).hits).toHaveLength(1)
+  })
+
+  test("hold nothing of a meeting that was discarded, two seconds on", async () => {
+    const testCore = await meetingCore()
+    const { client, home } = testCore
+    await client.call("session.start", { title: "The capybara review", source: "transcript" })
+    await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: SAID.capybara, startMs: 1_000, endMs: 1_900 })
+    await settled(testCore)
+    onTestFinished(() => testCore.platform.logger.assertNoContent(Object.keys(SAID)))
+
+    await client.call("session.discard", {})
+    const early = filesNaming(home)
+    await logEmptied(testCore)
+
+    expect(early).toContain(LOG_FILE)
+    expect(filesNaming(home)).toEqual([])
+  })
+
+  test("are emptied once for three meetings deleted a second apart, two seconds after the last of them", async () => {
+    const testCore = await meetingCore()
+    const { client, platform, home } = testCore
+    const logBytes = (): number => fs.statSync(path.join(home, LOG_FILE)).size
+    const meetings = [await held(testCore, "pangolin"), await held(testCore, "axolotl"), await held(testCore, "capybara")]
+    const during: { jobs: unknown; log: number }[] = []
+
+    for (const meetingId of meetings) {
+      await client.call("meetings.delete", { meetingId })
+      during.push({ jobs: (await client.call("health", {})).jobs, log: logBytes() })
+      platform.clock.advance(1_000)
+    }
+    // A second has passed since the last deletion: the core waits one more.
+    platform.clock.advance(999)
+    const early = { jobs: (await client.call("health", {})).jobs, log: logBytes(), files: filesNaming(home) }
+    platform.clock.advance(1)
+    await settled(testCore)
+
+    // One job waited through all three, and the log file was not emptied between them: it only grew.
+    expect(during.map(({ jobs }) => jobs)).toEqual(meetings.map(() => ({ pending: 1, running: 0, failed: 0 })))
+    expect(during.map(({ log }) => log)).toEqual([...during.map(({ log }) => log)].sort((a, b) => a - b))
+    expect(early.jobs).toEqual({ pending: 1, running: 0, failed: 0 })
+    expect(early.log).toBeGreaterThanOrEqual(during.at(-1)?.log ?? Infinity)
+    expect(early.files).toContain(LOG_FILE)
+    expect(logBytes()).toBeLessThan(early.log)
+    expect(filesNaming(home)).toEqual([])
+  })
+
+  test("hold nothing of a meeting that was not kept once the core has stopped in the middle of it", async () => {
+    const temp = ownTempHome()
+    const { core, client, platform } = await meetingCore({}, { ...temp, remove: () => {} })
+    onTestFinished(() => platform.logger.assertNoContent(Object.keys(SAID)))
+    await client.call("session.start", { title: "The axolotl review", source: "transcript", keep: false })
+    await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: SAID.axolotl, startMs: 1_000, endMs: 1_900 })
+    const whileItRan = filesNaming(temp.home)
+
+    await core.stop()
+    await client.closed
+
+    expect(whileItRan).toContain(LOG_FILE)
+    expect({ files: filesNaming(temp.home), log: fs.existsSync(path.join(temp.home, LOG_FILE)) }).toEqual({ files: [], log: false })
+  })
+
+  test("hold nothing of a meeting erased by a core that stops before the two seconds are over: it empties the log file as it closes its database", async () => {
+    const temp = ownTempHome()
+    const first = await meetingCore({}, { ...temp, remove: () => {} })
+    const meetingId = await held(first, "pangolin")
+    await first.client.call("meetings.delete", { meetingId })
+    const beforeTheStop = { jobs: (await first.client.call("health", {})).jobs, files: filesNaming(temp.home) }
+
+    await first.core.stop()
+    await first.client.closed
+    const afterTheStop = { files: filesNaming(temp.home), log: fs.existsSync(path.join(temp.home, LOG_FILE)) }
+    const second = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
+
+    expect(beforeTheStop.jobs).toEqual({ pending: 1, running: 0, failed: 0 })
+    expect(beforeTheStop.files).toContain(LOG_FILE)
+    expect(afterTheStop).toEqual({ files: [], log: false })
+    // The request outlasted the stop, and the core that started next found it due: it had nothing left to empty.
+    expect(await second.client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+    expect(filesNaming(temp.home)).toEqual([])
   })
 })
 
@@ -874,10 +1021,14 @@ describe("a core started on a folder whose last core died in the middle of a mee
     ])
   })
 
-  test("erases a meeting that was not to be kept, of which the log never held anything", async () => {
-    const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, folderWithLiveMeeting(false))
-    await settled(testCore)
+  test("erases a meeting that was not to be kept, of which the log never held anything, and two seconds on no file holds what was said", async () => {
+    const temp = folderWithLiveMeeting(false)
+    const leftByTheDead = filesHolding(temp.home, "read-only window")
+    const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
+    await logEmptied(testCore)
 
+    expect(leftByTheDead).toEqual([path.join("db", "kuroko.db")])
+    expect(filesHolding(temp.home, "read-only window")).toEqual([])
     expect(heldOfMeetings(ownConnection(testCore))).toEqual({ meetings: [], lines: [], events: [], chunks: [] })
     expect(await testCore.client.call("meetings.list", {})).toEqual({ meetings: [] })
     expect(testCore.platform.logger.records.filter((record) => record.scope === "live")).toEqual([

@@ -3,6 +3,7 @@ import path from "node:path"
 import type { EventParams, MethodParams, MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -269,12 +270,15 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       vectorSearch: true,
       models: { answer: true, embedding: true },
       vectors: { embedded: CHUNKS, waiting: 0 },
-      jobs: { pending: 0, running: 0, failed: 0 }
+      jobs: { pending: 1, running: 0, failed: 0 }
     })
     expect(texts).toHaveLength(CHUNKS)
-    expect(ownConnection(core).all("SELECT name, model, dimensions FROM vector_index")).toEqual([
+    const db = ownConnection(core)
+    expect(db.all("SELECT name, model, dimensions FROM vector_index")).toEqual([
       { name: "vec_text_embedding_3_small_512", model: "text-embedding-3-small", dimensions: 512 }
     ])
+    // The one job that waits is none of the embedding's: the workspace holds a deletion, and the log file is emptied of it later.
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
   })
 
   test("searches by meaning as well as by key and word, names the legs that found each hit, and says that every leg took part", async () => {
@@ -1054,8 +1058,10 @@ describe("a core whose embedding model is set to another size and then to a thir
     expect(db.all("SELECT count(*) AS chunks FROM embed_queue")).toEqual([{ chunks: 0 }])
     expect(await core.client.call("health", {})).toMatchObject({
       vectors: { embedded: CHUNKS, waiting: 0 },
-      jobs: { pending: 0, running: 0, failed: 0 }
+      jobs: { pending: 1, running: 0, failed: 0 }
     })
+    // The one job that waits is none of the embedding's: the workspace holds a deletion, and the log file is emptied of it later.
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
   })
 })
 

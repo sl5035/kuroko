@@ -2,8 +2,10 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
+import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
-import { drain } from "../../src/ingest/jobs"
+import { drain, type JobHandlers } from "../../src/ingest/jobs"
+import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS, truncationHandlers } from "../../src/ingest/truncate"
 import { backupDatabase, openDatabase, readAnswer } from "../../src/store"
 import { ended, engineOver, said } from "../answer/support"
 import { closing } from "../store/support"
@@ -19,6 +21,7 @@ import {
   OTHER_ACCOUNT,
   removal,
   search,
+  storedEvents,
   type Bench
 } from "./support"
 
@@ -48,6 +51,18 @@ function tracesIn(bytes: Uint8Array): string[] {
 function tracesOnDisk({ db }: Bench): string[] {
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   return tracesIn(fs.readFileSync(db.file))
+}
+
+/** The files of the database's folder that hold a trace of the deleted text, each with the traces it holds, as they are now. */
+function tracesInFolder({ db }: Bench): Record<string, string[]> {
+  const folder = path.dirname(db.file)
+  const held = fs.readdirSync(folder).map((name) => [name, tracesIn(fs.readFileSync(path.join(folder, name)))] as const)
+  return Object.fromEntries(held.filter(([, traces]) => traces.length > 0))
+}
+
+/** What a core's background work runs for a bench: the derivations, the removals of accounts and the emptying of the log. */
+function background(bench: Bench): JobHandlers {
+  return { ...derivationHandlers(bench), ...disconnectHandlers(bench), ...truncationHandlers(bench) }
 }
 
 /** Which traces the full-text index holds in the rows it keeps for itself. */
@@ -197,6 +212,74 @@ describe("what a deletion leaves on disk", () => {
   })
 })
 
+// The background work runs here as a core's does: the jobs that are due at the moment the clock shows, the oldest first.
+describe("what an erasure leaves in the files of the database once its log is emptied", () => {
+  test("a deleted message is in no file of the database's folder two seconds after the deletion, and in its log until then", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    const cut = await drain(bench, background(bench))
+    bench.clock.advance(1_999)
+    const early = { ran: await drain(bench, background(bench)), files: Object.keys(tracesInFolder(bench)) }
+    bench.clock.advance(1)
+    const emptied = await drain(bench, background(bench))
+
+    expect(cut).toEqual({ done: 1, failed: 0 })
+    expect(early.ran).toEqual({ done: 0, failed: 0 })
+    expect(early.files).toContain("kuroko.db-wal")
+    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(fs.readdirSync(path.dirname(bench.db.file)).sort()).toEqual(["kuroko.db", "kuroko.db-shm", "kuroko.db-wal"])
+    expect(tracesInFolder(bench)).toEqual({})
+    expect(search(bench.db, "heron")).toHaveLength(4)
+  })
+
+  test("a removed account is in no file of the database's folder two seconds after its last step", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, others())
+    append(bench, [DOOMED, document("doc-1", { text: `# Access\n\n${SECRET}\n` })], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const taken = await drain(bench, background(bench))
+    const early = Object.keys(tracesInFolder(bench))
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const emptied = await drain(bench, background(bench))
+
+    expect(taken).toMatchObject({ failed: 0 })
+    expect(bench.db.all("SELECT id FROM source_account")).toEqual([{ id: ACCOUNT }])
+    expect(early).toContain("kuroko.db-wal")
+    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(tracesInFolder(bench)).toEqual({})
+  })
+
+  test("a message deleted while an earlier emptying was due and had not run is in no file once the log is emptied after its unit is cut", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    append(bench, [removal("tombstone", message("m-other-0"), at(120))])
+    await drain(bench, background(bench))
+    // Three seconds on, the emptying is a second overdue: the background work was busy. Then the message is deleted.
+    bench.clock.advance(3_000)
+    append(bench, [removal("tombstone", DOOMED, at(121))])
+
+    // The older job runs first: the log is emptied before the message's unit is cut again, which leaves its text in a file anew.
+    const ran = await drain(bench, background(bench))
+    const afterItsUnitWasCut = Object.keys(tracesInFolder(bench))
+    const asked = bench.db.all("SELECT kind FROM job")
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const emptied = await drain(bench, background(bench))
+
+    expect(ran).toEqual({ done: 2, failed: 0 })
+    expect(afterItsUnitWasCut).not.toEqual([])
+    expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB }])
+    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(tracesInFolder(bench)).toEqual({})
+  })
+})
+
 describe("what a deletion leaves of the hash of a content", () => {
   const HASH = expect.stringMatching(/^[0-9a-f]{64}$/)
 
@@ -327,6 +410,38 @@ describe("what an answer copied from a text that is deleted", () => {
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", question: "Who holds the token?", text: null })
     expect(readAnswer(bench.db, id)?.citations).toHaveLength(1)
     expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("is in no file of the database's folder once the log is emptied, two seconds after the deletion", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await drain(bench, background(bench))
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const emptied = await drain(bench, background(bench))
+
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(tracesInFolder(bench)).toEqual({})
+  })
+
+  test("goes with a deletion that is older than the version it was cut from, which erases no version's content, and has the log emptied all the same", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+    const before = readAnswer(bench.db, id)?.text
+
+    // The source deleted the message and wrote it again, and tells of the deletion last.
+    append(bench, [removal("tombstone", DOOMED, at(29))])
+
+    expect(before).toBe(ANSWER)
+    expect(storedEvents(bench.db).filter((event) => event.payload !== null)).toHaveLength(13)
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
   })
 
   test("goes with a reply in a thread too, though the answer's citation names the thread by the message it begins with", async () => {

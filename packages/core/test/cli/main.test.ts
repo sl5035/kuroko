@@ -20,6 +20,7 @@ import { UsageError } from "../../src/cli/flags"
 import { parseCommand } from "../../src/cli/main"
 import { describeAnswerEnd, describeSearch } from "../../src/cli/print"
 import { connectCore } from "../../src/client/index"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -565,8 +566,9 @@ describe("kuroko status", () => {
     expect(await runCommand(["status", ...homeFlag(home), "--json"], host)).toBe(0)
 
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load.
     expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toEqual({
-      health: { ...HEALTHY, uptimeMs: 12 },
+      health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 } },
       sources: [expect.objectContaining({ accountId: "fixture-small", events: 54, chunks: 33 })]
     })
   })
@@ -1720,7 +1722,7 @@ describe("kuroko meetings", () => {
     await expect(client.call("meetings.get", { meetingId: first })).rejects.toMatchObject({ code: "not_found" })
   })
 
-  test("delete through a core of its own, which stops as soon as it has answered, leaves nothing of a long meeting to be searched or still to be done", async () => {
+  test("delete through a core of its own, which stops as soon as it has answered, leaves nothing of a long meeting to be searched or cut again", async () => {
     const temp = ownTempHome()
     // A core holds a meeting of eighty sentences, which lie in eleven units, lets them all be cut into chunks, and stops.
     const holding = await ownTestCore({ clock: new FakeClock(START) }, { ...temp, remove: () => {} })
@@ -1749,7 +1751,8 @@ describe("kuroko meetings", () => {
 
     expect(before).toBe(11)
     expect(deleting.stdout()).toBe(`erased meeting ${meetingId}\n`)
-    expect(left).toEqual({ chunks: [], indexed: [], jobs: [] })
+    // What is left queued is the emptying of the database's log file, which a core that stops does as it closes the database.
+    expect(left).toEqual({ chunks: [], indexed: [], jobs: [{ kind: TRUNCATE_LOG_JOB }] })
     expect(searching.stdout()).toBe(`no hits\n${KEYWORD_ONLY}`)
   })
 
@@ -2164,8 +2167,9 @@ describe("kuroko status on a core that holds a source", () => {
 
     expect(await runCommand(["status", ...homeFlag(home)], host)).toBe(0)
 
+    // The job that waits is the emptying of the log file, of what the workspace's one deletion erased.
     expect(host.stdout().split("\n").slice(9)).toEqual([
-      "background jobs: 0 waiting, 0 running, 0 failed",
+      "background jobs: 1 waiting, 0 running, 0 failed",
       "speech-to-text: not set up",
       "session: idle",
       "sources:",
