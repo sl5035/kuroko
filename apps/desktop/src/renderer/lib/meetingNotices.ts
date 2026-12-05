@@ -10,7 +10,10 @@ type WholeNotice = MeetingWideNotice | { code: "stt_failed" } | { code: "stt_aut
 export interface MeetingNotices {
   /** What was last said of the meeting as a whole: by the shell, or by the core of a stream that failed for good. */
   whole: WholeNotice | null
-  /** What each source of the capture last said that is still so. Clearing one never hides another's. */
+  /**
+   * What each source of the capture last said that is still so, except that one that is not open is not said to be
+   * silent. Clearing one never hides another's.
+   */
   sources: Readonly<Partial<Record<CaptureSource, SourceNotice>>>
   /** The channels whose speech-to-text stream is being connected again. */
   streams: Readonly<Partial<Record<CaptureSource, true>>>
@@ -40,6 +43,9 @@ function sessionSaid(before: MeetingNotices, code: EventParams<"session.notice">
 
 function shellSaid(before: MeetingNotices, notice: MeetingNotice): MeetingNotices {
   if ("source" in notice) {
+    const standing = before.sources[notice.source]?.code
+    // A source that failed or is waited for is not open: the silence is of the stream it had, and says nothing of it.
+    if (notice.code === "source_silent" && (standing === "source_failed" || standing === "source_waiting")) return before
     const sources = { ...before.sources }
     if (sourceNoticeText(notice) === null) delete sources[notice.source]
     else sources[notice.source] = notice

@@ -664,14 +664,15 @@ describe("the capture of a meeting", () => {
 
   it("tells the windows what it says of its sources and of its window, as codes, while a meeting is on", async () => {
     const { controller, capture, notices } = setup()
-    capture.say({ status: "failed", source: "microphone", code: "denied" })
+    capture.say({ status: "failed", source: "microphone", code: "denied", reopening: false })
     expect(notices).toEqual([])
 
     await controller.start({ keep: true })
     capture.say({ status: "starting" })
     capture.say({ status: "opened", source: "system" })
-    capture.say({ status: "failed", source: "microphone", code: "denied" })
+    capture.say({ status: "failed", source: "microphone", code: "denied", reopening: false })
     capture.say({ status: "started" })
+    capture.say({ status: "failed", source: "system", code: "unreadable", reopening: true })
     capture.say({ status: "swapped", source: "microphone", fellBack: true })
     capture.say({ status: "waiting", source: "microphone" })
     capture.say({ status: "silent", source: "system" })
@@ -684,8 +685,9 @@ describe("the capture of a meeting", () => {
     expect(notices).toEqual([
       { code: "capture_starting" },
       { code: "source_opened", source: "system" },
-      { code: "source_failed", source: "microphone", failure: "denied" },
+      { code: "source_failed", source: "microphone", failure: "denied", reopening: false },
       { code: "capture_running" },
+      { code: "source_failed", source: "system", failure: "unreadable", reopening: true },
       { code: "source_swapped", source: "microphone", fellBack: true },
       { code: "source_waiting", source: "microphone" },
       { code: "source_silent", source: "system" },

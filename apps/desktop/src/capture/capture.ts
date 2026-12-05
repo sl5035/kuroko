@@ -184,7 +184,7 @@ class Capture<Stream extends CaptureStream> {
       this.audio = await this.deps.openAudio()
     } catch {
       // Without the audio thread no source can be heard, so each one that opened has failed after all.
-      for (const source of this.early.keys()) this.post({ status: "failed", source, code: "failed" })
+      for (const source of this.early.keys()) this.post({ status: "failed", source, code: "failed", reopening: false })
       return false
     }
     for (const [source, stream] of this.early) this.attach(source, stream, this.audio)
@@ -208,7 +208,7 @@ class Capture<Stream extends CaptureStream> {
     try {
       stream = await this.awaited(source, open(this.deps.devices, source, this.deviceId))
     } catch (err) {
-      this.post({ status: "failed", source, code: failureOf(err) })
+      this.post({ status: "failed", source, code: failureOf(err), reopening: false })
       return false
     }
     if (this.stopped) {
@@ -302,7 +302,7 @@ class Capture<Stream extends CaptureStream> {
     try {
       reopened = await this.awaited(source, reopen(this.deps.devices, source, this.deviceId))
     } catch (err) {
-      this.post({ status: "failed", source, code: failureOf(err) })
+      this.post({ status: "failed", source, code: failureOf(err), reopening: true })
       return
     }
     if (this.stopped || !this.audio) {

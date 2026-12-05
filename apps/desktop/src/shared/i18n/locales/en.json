@@ -137,6 +137,7 @@
  "System audio has not started yet, so nothing the others say is heard. If macOS is asking for access, allow it. Otherwise pause and resume to try again.",
  "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security).",
  "System audio only",
+ "System audio was lost, so nothing the others say is heard. Pause and resume to open it again.",
  "The AI service stopped responding. Try again.",
  "The audio capture kept stopping, so the meeting is paused. Resume to try again.",
  "The audio capture stopped by itself. Kuroko is starting it again.",

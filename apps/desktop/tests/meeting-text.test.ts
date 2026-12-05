@@ -8,29 +8,47 @@ import type { CaptureFailure } from "../src/shared/capture"
 const FAILURES: CaptureFailure[] = ["denied", "not_found", "unreadable", "no_audio", "failed"]
 
 describe("what the user is told when a source of the capture cannot be opened", () => {
-  const microphone = (failure: CaptureFailure): string | null => sourceNoticeText({ code: "source_failed", source: "microphone", failure })
+  const failed = (source: "microphone" | "system", failure: CaptureFailure, reopening: boolean): string | null =>
+    sourceNoticeText({ code: "source_failed", source, failure, reopening })
+  const GENERIC = "The microphone could not be opened. Check that it is connected, then pause and resume to try again."
 
   // No window lists the microphones any more, so there is none to pick instead: the source menu offers the default one.
   it("a microphone picked earlier that is gone: go back to the default one in the source menu", () => {
-    expect(microphone("not_found")).toBe("The microphone picked earlier was not found. Choose the default one in the source menu.")
+    expect(failed("microphone", "not_found", false)).toBe(
+      "The microphone picked earlier was not found. Choose the default one in the source menu."
+    )
   })
 
-  it("a microphone macOS will not let Kuroko use: where to allow it", () => {
-    expect(microphone("denied")).toMatch(/^Microphone access was denied\. Allow Kuroko in System Settings/)
+  // It was there a moment ago, so its connection is what to check: the source menu has nothing to do with it.
+  it("a microphone that ran and is not found when it is opened again: nothing of one picked earlier", () => {
+    expect(failed("microphone", "not_found", true)).toBe(GENERIC)
+  })
+
+  it("a microphone macOS will not let Kuroko use, or no longer lets it use: where to allow it", () => {
+    for (const reopening of [false, true]) {
+      expect(failed("microphone", "denied", reopening)).toMatch(/^Microphone access was denied\. Allow Kuroko in System Settings/)
+    }
   })
 
   it("any other failure of the microphone: that it could not be opened, and what to do", () => {
     for (const failure of ["unreadable", "no_audio", "failed"] as const) {
-      expect(microphone(failure)).toBe(
-        "The microphone could not be opened. Check that it is connected, then pause and resume to try again."
+      for (const reopening of [false, true]) expect(failed("microphone", failure, reopening)).toBe(GENERIC)
+    }
+  })
+
+  it("system audio that does not open, whatever went wrong: the permission it needs, and no way round it that needs a microphone to be picked", () => {
+    for (const failure of FAILURES) {
+      expect(failed("system", failure, false)).toBe(
+        "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security)."
       )
     }
   })
 
-  it("system audio, whatever went wrong: the permission it needs, and no way round it that needs a microphone to be picked", () => {
+  // It was open, so it had its permission. A capture that is started again says so, should that be gone meanwhile.
+  it("system audio that was open and cannot be opened again, whatever went wrong: that it was lost, and what opens it again", () => {
     for (const failure of FAILURES) {
-      expect(sourceNoticeText({ code: "source_failed", source: "system", failure })).toBe(
-        "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security)."
+      expect(failed("system", failure, true)).toBe(
+        "System audio was lost, so nothing the others say is heard. Pause and resume to open it again."
       )
     }
   })
@@ -109,7 +127,9 @@ describe("every one of those texts", () => {
     const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
     const told = [
       ...FAILURES.flatMap((failure) =>
-        (["microphone", "system"] as const).map((source) => sourceNoticeText({ code: "source_failed", source, failure }))
+        (["microphone", "system"] as const).flatMap((source) =>
+          [false, true].map((reopening) => sourceNoticeText({ code: "source_failed", source, failure, reopening }))
+        )
       ),
       sourceNoticeText({ code: "source_swapped", source: "microphone", fellBack: true }),
       sourceNoticeText({ code: "source_silent", source: "microphone" }),

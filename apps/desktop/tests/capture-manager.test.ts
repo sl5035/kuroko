@@ -146,7 +146,7 @@ describe("starting and stopping a capture", () => {
     manager.start({ source: "both", deviceId: "" })
 
     latest().page.say({ status: "opened", source: "microphone" })
-    latest().page.say({ status: "failed", source: "system", code: "denied" })
+    latest().page.say({ status: "failed", source: "system", code: "denied", reopening: false })
     expect(manager.state().stage).toBe("starting")
     latest().page.say({ status: "started" })
     latest().page.say({ status: "swapped", source: "microphone", fellBack: true })
@@ -156,7 +156,7 @@ describe("starting and stopping a capture", () => {
     expect(said).toEqual([
       { status: "starting" },
       { status: "opened", source: "microphone" },
-      { status: "failed", source: "system", code: "denied" },
+      { status: "failed", source: "system", code: "denied", reopening: false },
       { status: "started" },
       { status: "swapped", source: "microphone", fellBack: true },
       { status: "silent", source: "microphone" },
@@ -222,12 +222,12 @@ describe("starting and stopping a capture", () => {
     const { manager, latest, windows, said } = setup()
     manager.start({ source: "microphone", deviceId: "" })
 
-    latest().page.say({ status: "failed", source: "microphone", code: "denied" })
+    latest().page.say({ status: "failed", source: "microphone", code: "denied", reopening: false })
     latest().page.say({ status: "stopped" })
 
     expect(said).toEqual([
       { status: "starting" },
-      { status: "failed", source: "microphone", code: "denied" },
+      { status: "failed", source: "microphone", code: "denied", reopening: false },
       { status: "stopped", reason: "no_source" }
     ])
     expect(windows[0].destroyed).toBe(true)
@@ -492,15 +492,47 @@ describe("a capture window that dies", () => {
     const { manager, running, latest, said } = setup()
     running().window.die()
 
-    latest().page.say({ status: "failed", source: "microphone", code: "not_found" })
+    latest().page.say({ status: "failed", source: "microphone", code: "not_found", reopening: false })
     latest().page.say({ status: "stopped" })
 
     expect(said.slice(-2)).toEqual([
-      { status: "failed", source: "microphone", code: "not_found" },
+      { status: "failed", source: "microphone", code: "not_found", reopening: false },
       { status: "stopped", reason: "no_source" }
     ])
     expect(latest().window.destroyed).toBe(true)
     expect(manager.state()).toMatchObject({ stage: "idle", restarts: 1 })
+  })
+
+  // A page knows its own window alone, where every source is opened for the first time.
+  it("has it said that a source the new window's page cannot open had run, when a frame of it was passed on before", () => {
+    const { manager, latest, said } = setup()
+    manager.start({ source: "both", deviceId: "" })
+    latest().page.say({ status: "opened", source: "system" })
+    latest().page.start()
+    latest().page.frame(SYSTEM, 0)
+    latest().window.die()
+
+    latest().page.say({ status: "failed", source: "system", code: "denied", reopening: false })
+    latest().page.say({ status: "failed", source: "microphone", code: "denied", reopening: false })
+
+    expect(said.slice(-2)).toEqual([
+      { status: "failed", source: "system", code: "denied", reopening: true },
+      { status: "failed", source: "microphone", code: "denied", reopening: false }
+    ])
+  })
+
+  it("has a source that ran in the capture before opened for the first time in the next one", () => {
+    const { manager, latest, said } = setup()
+    manager.start({ source: "system", deviceId: "" })
+    latest().page.say({ status: "opened", source: "system" })
+    latest().page.say({ status: "started" })
+    latest().page.frame(SYSTEM, 0)
+    manager.stop()
+    manager.start({ source: "system", deviceId: "" })
+
+    latest().page.say({ status: "failed", source: "system", code: "denied", reopening: false })
+
+    expect(said.at(-1)).toEqual({ status: "failed", source: "system", code: "denied", reopening: false })
   })
 })
 
@@ -596,7 +628,7 @@ describe("a capture window that stops answering", () => {
     const { manager, latest, said, pass } = setup()
     manager.start({ source: "both", deviceId: "" })
     latest().page.say({ status: "waiting", source: "microphone" })
-    latest().page.say({ status: "failed", source: "system", code: "denied" })
+    latest().page.say({ status: "failed", source: "system", code: "denied", reopening: false })
     const before = said.length
 
     pass(10 * 60_000)
@@ -736,7 +768,7 @@ describe("what the capture manager logs", () => {
     const { manager, running, latest, logged } = setup()
     const { window, page } = running()
     page.frame(MICROPHONE, 0)
-    page.say({ status: "failed", source: "system", code: "no_audio" })
+    page.say({ status: "failed", source: "system", code: "no_audio", reopening: true })
     window.die()
     latest().page.start()
     latest().page.frame(MICROPHONE, 0)
@@ -746,7 +778,7 @@ describe("what the capture manager logs", () => {
       "info [capture] starting undefined",
       'info [capture] opened {"source":"microphone"}',
       "info [capture] started undefined",
-      'warn [capture] failed {"source":"system","code":"no_audio"}',
+      'warn [capture] failed {"source":"system","code":"no_audio","reopening":true}',
       'warn [capture] restarting {"reason":"renderer_gone"}',
       'info [capture] opened {"source":"microphone"}',
       "info [capture] started undefined",

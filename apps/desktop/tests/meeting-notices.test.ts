@@ -11,17 +11,21 @@ function lineAfter(...heard: NoticeAction[]): string | null {
   return noticeLine(heard.reduce(noticesReducer, NO_NOTICES))
 }
 
-const microphoneDenied = shell({ code: "source_failed", source: "microphone", failure: "denied" })
+const microphoneDenied = shell({ code: "source_failed", source: "microphone", failure: "denied", reopening: false })
+const microphoneLost = shell({ code: "source_failed", source: "microphone", failure: "not_found", reopening: true })
 const microphoneSilent = shell({ code: "source_silent", source: "microphone" })
-const systemFailed = shell({ code: "source_failed", source: "system", failure: "denied" })
+const systemFailed = shell({ code: "source_failed", source: "system", failure: "denied", reopening: false })
+const systemLost = shell({ code: "source_failed", source: "system", failure: "denied", reopening: true })
 const systemSilent = shell({ code: "source_silent", source: "system" })
 const noSource = shell({ code: "capture_ended", reason: "no_source" })
 const restarting = shell({ code: "capture_restarting" })
 
 const MICROPHONE_DENIED = /^Microphone access was denied\./
+const MICROPHONE_LOST = /^The microphone could not be opened\./
 const MICROPHONE_SILENT = /^The microphone isn't sending any sound\./
 const MICROPHONE_WAITING = /^The microphone has not started yet,/
 const SYSTEM_FAILED = /^System audio needs macOS 13 or newer/
+const SYSTEM_LOST = /^System audio was lost,/
 const SYSTEM_SILENT = /^No sound is coming from this Mac's audio\./
 const SYSTEM_WAITING = /^System audio has not started yet,/
 const NO_SOURCE = /^No audio source could be opened, so the meeting is paused\./
@@ -70,6 +74,27 @@ describe("what the sources of the capture say", () => {
     expect(lineAfter(systemSilent, microphoneSilent, shell({ code: "source_heard", source: "microphone" }))).toMatch(SYSTEM_SILENT)
   })
 
+  // A track that ended goes on sending silence, so a source that was lost is said to be silent a while later.
+  it("is still that a source failed, or is waited for, when that source is then said to be silent", () => {
+    expect(lineAfter(systemLost, systemSilent)).toMatch(SYSTEM_LOST)
+    expect(lineAfter(microphoneLost, microphoneSilent)).toMatch(MICROPHONE_LOST)
+    expect(lineAfter(shell({ code: "source_waiting", source: "system" }), systemSilent)).toMatch(SYSTEM_WAITING)
+    // System audio that was lost is not merely silent: it still comes before the microphone.
+    expect(lineAfter(systemLost, systemSilent, microphoneSilent)).toMatch(SYSTEM_LOST)
+  })
+
+  it("is that a source failed when it was said to be silent before, until it is heard again", () => {
+    expect(lineAfter(systemSilent, systemLost)).toMatch(SYSTEM_LOST)
+    expect(lineAfter(microphoneSilent, microphoneLost)).toMatch(MICROPHONE_LOST)
+    expect(lineAfter(microphoneSilent, microphoneLost, shell({ code: "source_heard", source: "microphone" }))).toBeNull()
+  })
+
+  it("is that a source is silent when that is said once the source opened again, or of the other source", () => {
+    expect(lineAfter(systemLost, shell({ code: "source_swapped", source: "system", fellBack: false }), systemSilent)).toMatch(SYSTEM_SILENT)
+    expect(lineAfter(systemLost, shell({ code: "capture_starting" }), systemSilent)).toMatch(SYSTEM_SILENT)
+    expect(lineAfter(systemLost, microphoneSilent, shell({ code: "source_opened", source: "system" }))).toMatch(MICROPHONE_SILENT)
+  })
+
   // A capture reports each source it is started on, and nothing of one it was started without.
   it("is forgotten when a capture starts: a source the new capture was started without says nothing more", () => {
     expect(lineAfter(systemSilent, microphoneDenied, shell({ code: "capture_starting" }))).toBeNull()
@@ -92,7 +117,7 @@ describe("what is said of the meeting as a whole", () => {
   // Each source said why it did not open, and only that tells the user what to do about it.
   it("gives way to why no source could be opened, in the source's own words", () => {
     expect(lineAfter(microphoneDenied, noSource)).toMatch(MICROPHONE_DENIED)
-    expect(lineAfter(shell({ code: "source_failed", source: "microphone", failure: "not_found" }), noSource)).toMatch(
+    expect(lineAfter(shell({ code: "source_failed", source: "microphone", failure: "not_found", reopening: false }), noSource)).toMatch(
       /^The microphone picked earlier was not found\./
     )
     expect(lineAfter(microphoneDenied, systemFailed, noSource)).toMatch(SYSTEM_FAILED)

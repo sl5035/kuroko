@@ -220,7 +220,10 @@ export class CaptureManager<PagePort> {
       if (status.status === "opened" || status.status === "failed" || status.status === "waiting") {
         run.sources.set(status.source, status.status)
       }
-      this.tell(this.stage, status)
+      // A page knows its own window alone. A source it could not open had run all the same when frames of it were
+      // passed on from an earlier window of this capture: then it is opening it again that failed.
+      const ran = status.status === "failed" && this.counts[status.source].frames > 0
+      this.tell(this.stage, ran ? { ...status, reopening: true } : status)
     }
   }
 

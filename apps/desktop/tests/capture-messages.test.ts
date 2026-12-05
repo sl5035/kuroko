@@ -15,11 +15,11 @@ describe("what a capture page posted", () => {
   it.each([
     { status: "opened", source: "microphone" },
     { status: "opened", source: "system" },
-    { status: "failed", source: "microphone", code: "denied" },
-    { status: "failed", source: "system", code: "not_found" },
-    { status: "failed", source: "system", code: "unreadable" },
-    { status: "failed", source: "system", code: "no_audio" },
-    { status: "failed", source: "microphone", code: "failed" },
+    { status: "failed", source: "microphone", code: "denied", reopening: false },
+    { status: "failed", source: "system", code: "not_found", reopening: false },
+    { status: "failed", source: "system", code: "unreadable", reopening: true },
+    { status: "failed", source: "system", code: "no_audio", reopening: false },
+    { status: "failed", source: "microphone", code: "failed", reopening: true },
     { status: "started" },
     { status: "swapped", source: "microphone", fellBack: false },
     { status: "swapped", source: "microphone", fellBack: true },
@@ -37,10 +37,11 @@ describe("what a capture page posted", () => {
     const label = "MacBook Pro Microphone (Built-in)"
     expect(captureMessage({ status: "opened", source: "microphone", label })).toEqual({ status: "opened", source: "microphone" })
     expect(captureMessage({ status: "started", label })).toEqual({ status: "started" })
-    expect(captureMessage({ status: "failed", source: "system", code: "denied", message: label })).toEqual({
+    expect(captureMessage({ status: "failed", source: "system", code: "denied", reopening: true, message: label })).toEqual({
       status: "failed",
       source: "system",
-      code: "denied"
+      code: "denied",
+      reopening: true
     })
     expect(captureMessage({ status: "swapped", source: "microphone", fellBack: true, to: label })).toEqual({
       status: "swapped",
@@ -65,8 +66,10 @@ describe("what a capture page posted", () => {
     ["a status that is no text", { status: 1 }],
     ["a status of a source that names none", { status: "opened" }],
     ["a status of a source it does not know", { status: "opened", source: "camera" }],
-    ["a failure with no code", { status: "failed", source: "microphone" }],
-    ["a failure with a code it does not know", { status: "failed", source: "microphone", code: "Planted text." }],
+    ["a failure with no code", { status: "failed", source: "microphone", reopening: false }],
+    ["a failure with a code it does not know", { status: "failed", source: "microphone", code: "Planted text.", reopening: false }],
+    ["a failure that does not say whether the source was open", { status: "failed", source: "system", code: "denied" }],
+    ["a failure that says it in words", { status: "failed", source: "system", code: "denied", reopening: "yes" }],
     ["a swap that does not say whether it fell back", { status: "swapped", source: "microphone" }],
     ["a swap that says it in words", { status: "swapped", source: "microphone", fellBack: "yes" }],
     ["a frame of a third channel", { channel: 2, firstSample: 0, samples: SAMPLES }],

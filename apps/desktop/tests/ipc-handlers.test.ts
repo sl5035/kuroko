@@ -126,11 +126,11 @@ describe("what a window is told", () => {
   it("of a meeting what the shell itself has to say, in every window", () => {
     const { windows, meeting } = bridge()
 
-    meeting.say({ code: "source_failed", source: "microphone", failure: "denied" })
+    meeting.say({ code: "source_failed", source: "microphone", failure: "denied", reopening: false })
     meeting.say({ code: "meeting_ended", kept: true })
 
     expect(windows.broadcast.mock.calls).toEqual([
-      ["meeting:notice", { code: "source_failed", source: "microphone", failure: "denied" }],
+      ["meeting:notice", { code: "source_failed", source: "microphone", failure: "denied", reopening: false }],
       ["meeting:notice", { code: "meeting_ended", kept: true }]
     ])
   })

@@ -7,7 +7,7 @@ export function captureNotice(said: CaptureManagerStatus): MeetingNotice | null 
     case "opened":
       return { code: "source_opened", source: said.source }
     case "failed":
-      return { code: "source_failed", source: said.source, failure: said.code }
+      return { code: "source_failed", source: said.source, failure: said.code, reopening: said.reopening }
     case "swapped":
       return { code: "source_swapped", source: said.source, fellBack: said.fellBack }
     case "waiting":

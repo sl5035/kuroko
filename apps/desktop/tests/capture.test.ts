@@ -12,6 +12,9 @@ import {
 } from "../src/capture/capture"
 import type { AudioDevice } from "../src/capture/devices"
 import type { TapBlock } from "../src/capture/tap"
+import { captureMessage } from "../src/main/capture/messages"
+import { captureNotice } from "../src/main/meeting/notices"
+import { NO_NOTICES, noticeLine, noticesReducer } from "../src/renderer/lib/meetingNotices"
 import type { CaptureMessage, CaptureStatus } from "../src/shared/capture"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
@@ -268,6 +271,17 @@ const firstSamples = (frames: AudioFrame[]): number[] => frames.map((frame) => f
 /** Every 320th number from `from`, `count` of them: where frames lie that follow one another without a gap. */
 const inStep = (from: number, count: number): number[] => Array.from({ length: count }, (_, index) => from + index * 320)
 
+/** The one line a window shows of the meeting once the shell has read these statuses and told the windows of each. */
+function lineShown(statuses: CaptureStatus[]): string | null {
+  return noticeLine(
+    statuses.reduce((said, status) => {
+      const read = captureMessage(status)
+      const notice = read !== null && "status" in read && read.status !== "stopped" ? captureNotice(read) : null
+      return notice === null ? said : noticesReducer(said, { type: "shell", notice })
+    }, NO_NOTICES)
+  )
+}
+
 describe("starting a capture", () => {
   it("opens both sources, says so, and sends each as frames of its own channel on the one clock", async () => {
     const { port, devices, start } = page()
@@ -334,7 +348,7 @@ describe("starting a capture", () => {
     const audio = await start("both")
     audio.run(1000)
     expect(port.statuses).toEqual([
-      { status: "failed", source: "system", code: "denied" },
+      { status: "failed", source: "system", code: "denied", reopening: false },
       { status: "opened", source: "microphone" },
       { status: "started" }
     ])
@@ -349,7 +363,7 @@ describe("starting a capture", () => {
     audio.run(1000)
     expect(port.statuses).toEqual([
       { status: "opened", source: "system" },
-      { status: "failed", source: "microphone", code: "not_found" },
+      { status: "failed", source: "microphone", code: "not_found", reopening: false },
       { status: "started" }
     ])
     expect(port.frames(0)).toEqual([])
@@ -362,8 +376,8 @@ describe("starting a capture", () => {
     devices.systemAnswers = [refusal("NotAllowedError")]
     await start("both")
     expect(port.statuses).toEqual([
-      { status: "failed", source: "system", code: "denied" },
-      { status: "failed", source: "microphone", code: "denied" },
+      { status: "failed", source: "system", code: "denied", reopening: false },
+      { status: "failed", source: "microphone", code: "denied", reopening: false },
       { status: "stopped" }
     ])
     expect(audios).toEqual([])
@@ -379,7 +393,7 @@ describe("starting a capture", () => {
     const { port, devices, start } = page()
     devices.microphoneAnswers = [refusal(name)]
     await start("microphone")
-    expect(port.statuses).toEqual([{ status: "failed", source: "microphone", code }, { status: "stopped" }])
+    expect(port.statuses).toEqual([{ status: "failed", source: "microphone", code, reopening: false }, { status: "stopped" }])
   })
 
   // Chromium has thrown an OverconstrainedError that was no Error, and an open can fail with anything.
@@ -395,7 +409,7 @@ describe("starting a capture", () => {
     const { port, devices, start } = page()
     devices.systemAnswers = ["no audio"]
     await start("system")
-    expect(port.statuses).toEqual([{ status: "failed", source: "system", code: "no_audio" }, { status: "stopped" }])
+    expect(port.statuses).toEqual([{ status: "failed", source: "system", code: "no_audio", reopening: false }, { status: "stopped" }])
     expect(devices.systems[0].getTracks().map((track) => track.readyState)).toEqual(["ended"])
   })
 
@@ -406,8 +420,8 @@ describe("starting a capture", () => {
     expect(port.statuses).toEqual([
       { status: "opened", source: "system" },
       { status: "opened", source: "microphone" },
-      { status: "failed", source: "system", code: "failed" },
-      { status: "failed", source: "microphone", code: "failed" },
+      { status: "failed", source: "system", code: "failed", reopening: false },
+      { status: "failed", source: "microphone", code: "failed", reopening: false },
       { status: "stopped" }
     ])
     expect([...devices.microphones, ...devices.systems].flatMap((stream) => stream.getTracks()).map((track) => track.readyState)).toEqual([
@@ -484,7 +498,7 @@ describe("a source that is slow to open", () => {
     expect(port.statuses).toEqual([
       { status: "opened", source: "system" },
       { status: "started" },
-      { status: "failed", source: "microphone", code: "denied" }
+      { status: "failed", source: "microphone", code: "denied", reopening: false }
     ])
     audio.run(1000)
     expect(port.frames(1)).toHaveLength(50)
@@ -514,7 +528,7 @@ describe("a source that is slow to open", () => {
 
     expect(port.statuses).toEqual([
       { status: "opened", source: "system" },
-      { status: "failed", source: "system", code: "failed" },
+      { status: "failed", source: "system", code: "failed", reopening: false },
       { status: "stopped" }
     ])
     expect(devices.systems[0].getTracks().every((track) => track.readyState === "ended")).toBe(true)
@@ -657,8 +671,63 @@ describe("a source whose device changes", () => {
     devices.microphones[0].audio.end()
     await settled()
     audio.run(1000)
-    expect(port.statuses.at(-1)).toEqual({ status: "failed", source: "microphone", code: "unreadable" })
+    expect(port.statuses.at(-1)).toEqual({ status: "failed", source: "microphone", code: "unreadable", reopening: true })
     expect(port.frames(1)).toHaveLength(50)
+  })
+
+  // What kept a source from opening the first time, a permission above all, did not keep one that was open.
+  it("says of system audio that it was open, when its track ends and it cannot be opened again", async () => {
+    const { devices, port, start } = page()
+    const audio = await start("both")
+    devices.systemAnswers = [refusal("NotAllowedError")]
+    devices.systems[0].audio.end()
+    await settled()
+    audio.run(1000)
+    expect(port.statuses.at(-1)).toEqual({ status: "failed", source: "system", code: "denied", reopening: true })
+    expect(port.frames(0)).toHaveLength(50)
+  })
+
+  // The track that ended goes on sending silence, which is said of it after ten seconds as of any source.
+  it("leaves the windows saying that system audio was lost, also once what is left of it is said to be silent", async () => {
+    const { devices, port, start } = page()
+    const audio = await start("both")
+    devices.systemAnswers = [refusal("NotAllowedError")]
+    devices.systems[0].audio.end()
+    await settled()
+    expect(lineShown(port.statuses)).toMatch(/^System audio was lost, .* Pause and resume to open it again\.$/)
+    audio.run(10_100)
+    expect(port.statuses.at(-1)).toEqual({ status: "silent", source: "system" })
+    expect(lineShown(port.statuses)).toMatch(/^System audio was lost,/)
+  })
+
+  it("leaves the windows saying that system audio was lost when it had been said to be silent before", async () => {
+    const { devices, port, start } = page()
+    const audio = await start("both")
+    devices.systems[0].level = 0
+    audio.run(10_100)
+    expect(lineShown(port.statuses)).toMatch(/^No sound is coming from this Mac's audio\./)
+    devices.systemAnswers = [refusal("NotReadableError")]
+    devices.systems[0].audio.end()
+    await settled()
+    audio.run(20_000)
+    expect(lineShown(port.statuses)).toMatch(/^System audio was lost,/)
+  })
+
+  it("leaves the windows saying that the microphone could not be opened, also once the watchdog has taken it for dead", async () => {
+    const { devices, port, start } = page()
+    const audio = await start("both")
+    devices.microphoneAnswers = [refusal("NotFoundError"), refusal("NotFoundError")]
+    devices.microphones[0].audio.end()
+    await settled()
+    audio.run(2_100)
+    await settled()
+    audio.run(2_100)
+    expect(port.statuses.slice(-3)).toEqual([
+      { status: "failed", source: "microphone", code: "not_found", reopening: true },
+      { status: "failed", source: "microphone", code: "not_found", reopening: true },
+      { status: "silent", source: "microphone" }
+    ])
+    expect(lineShown(port.statuses)).toMatch(/^The microphone could not be opened\. .* pause and resume to try again\.$/)
   })
 
   it("tries a lost microphone again when the devices change", async () => {
@@ -671,7 +740,7 @@ describe("a source whose device changes", () => {
     timers.advance(1000)
     await settled()
     expect(port.statuses.slice(-2)).toEqual([
-      { status: "failed", source: "microphone", code: "not_found" },
+      { status: "failed", source: "microphone", code: "not_found", reopening: true },
       { status: "swapped", source: "microphone", fellBack: false }
     ])
   })

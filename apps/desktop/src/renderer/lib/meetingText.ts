@@ -15,15 +15,20 @@ export function meetingError(error: CoreFailure): string {
   return t("Kuroko couldn't do that ({code}). Try again in a moment.", { code: error.code })
 }
 
-function failureText(source: CaptureSource, failure: CaptureFailure): string {
+function failureText(source: CaptureSource, failure: CaptureFailure, reopening: boolean): string {
   if (source === "system") {
-    return t(
-      "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security)."
-    )
+    // A source that ran had its permission. Paused and resumed, it is opened as at first, which says so if that is gone.
+    return reopening
+      ? t("System audio was lost, so nothing the others say is heard. Pause and resume to open it again.")
+      : t(
+          "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security)."
+        )
   }
   if (failure === "denied") return t("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.")
-  // The id asked for names no device: a microphone picked earlier is unplugged. The source menu goes back to the default one.
-  if (failure === "not_found") return t("The microphone picked earlier was not found. Choose the default one in the source menu.")
+  // The id asked for names no device: a microphone picked earlier is unplugged, and the source menu goes back to the
+  // default one. One that ran in this capture was there a moment ago, so it is the connection that is to be checked.
+  if (failure === "not_found" && !reopening)
+    return t("The microphone picked earlier was not found. Choose the default one in the source menu.")
   // A capture that is started again opens its sources again, which pausing and resuming does.
   return t("The microphone could not be opened. Check that it is connected, then pause and resume to try again.")
 }
@@ -32,7 +37,7 @@ function failureText(source: CaptureSource, failure: CaptureFailure): string {
 export function sourceNoticeText(said: SourceNotice): string | null {
   switch (said.code) {
     case "source_failed":
-      return failureText(said.source, said.failure)
+      return failureText(said.source, said.failure, said.reopening)
     case "source_swapped":
       return said.fellBack ? t("The microphone you picked is gone, so Kuroko is using the default one.") : null
     case "source_silent":

@@ -6,7 +6,8 @@ import type { CaptureFailure, CaptureSource } from "./capture"
  */
 export type MeetingNotice =
   | { code: "source_opened"; source: CaptureSource }
-  | { code: "source_failed"; source: CaptureSource; failure: CaptureFailure }
+  /** `reopening`: the source ran, and could not be opened again when it had to be. Otherwise it never came to run. */
+  | { code: "source_failed"; source: CaptureSource; failure: CaptureFailure; reopening: boolean }
   /** `fellBack`: the microphone that was picked is gone, and the default one is open in its place. */
   | { code: "source_swapped"; source: CaptureSource; fellBack: boolean }
   | { code: "source_silent"; source: CaptureSource }

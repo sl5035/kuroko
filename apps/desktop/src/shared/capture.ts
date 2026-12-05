@@ -25,12 +25,13 @@ export type CaptureFailure = "denied" | "not_found" | "unreadable" | "no_audio" 
 
 /**
  * What the capture page says about itself. A start is answered with `started` once a source runs, or with `stopped`
- * when none could be opened. A source that opens only after that says `opened` then; `failed` and `swapped` after
- * `started` are otherwise about a source that had to be opened again.
+ * when none could be opened. A source that opens only after that says `opened` then, or `failed`; `swapped` is about a
+ * source that had to be opened again.
  */
 export type CaptureStatus =
   | { status: "opened"; source: CaptureSource }
-  | { status: "failed"; source: CaptureSource; code: CaptureFailure }
+  /** `reopening`: the source ran, and it is opening it again that failed. Otherwise it never came to run. */
+  | { status: "failed"; source: CaptureSource; code: CaptureFailure; reopening: boolean }
   | { status: "started" }
   /** `fellBack`: the microphone that was picked is gone, and the default one is open in its place. */
   | { status: "swapped"; source: CaptureSource; fellBack: boolean }
