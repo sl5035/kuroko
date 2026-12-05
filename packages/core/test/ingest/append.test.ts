@@ -205,6 +205,18 @@ describe("appendBatch", () => {
     }
   )
 
+  test("a batch that fails when it clears the failure of an item it read, after its events are in, stores nothing either", () => {
+    const bench = openBench()
+    append(bench, [], { failures: [{ source: "slack", kind: "message", objectId: "m1", reason: "unreadable_item" }] })
+    const before = WRITTEN_TABLES.map((table) => rows(bench.db, table))
+    bench.db.exec("CREATE TRIGGER refuse_write BEFORE DELETE ON sync_failure BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    expect(() => append(bench, [message("m1"), issue("issue-1")], { cursor: "page-2" })).toThrow("refused by the test")
+
+    expect(before[4]).toHaveLength(1)
+    expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
+  })
+
   test("refuses a batch for an account that does not exist", () => {
     const bench = openBench()
 
@@ -399,6 +411,27 @@ describe("appendBatch", () => {
       { accountId: ACCOUNT, source: "teams", erased: 0 },
       { accountId: OTHER_ACCOUNT, source: "slack", erased: 0 },
       { accountId: ACCOUNT, source: "slack", erased: 1 }
+    ])
+  })
+
+  test("a deletion withholds nothing from a late version of an object with the same id in another account or under another source", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    const elsewhere = (minutes: number): SourceEvent => ({ ...written(minutes), source: "teams" })
+    append(bench, [written(0), deleted(3), elsewhere(6)])
+    append(bench, [written(6)], { accountId: OTHER_ACCOUNT })
+
+    // Older than the deletion of the first m1, and of objects that were never deleted.
+    append(bench, [elsewhere(1)])
+    append(bench, [written(1)], { accountId: OTHER_ACCOUNT })
+
+    const upserts = "SELECT account_id AS accountId, source, occurred_at AS occurredAt, payload_json IS NULL AS erased FROM source_event"
+    expect(bench.db.all(`${upserts} WHERE op = 'upsert' ORDER BY seq`)).toEqual([
+      { accountId: ACCOUNT, source: "slack", occurredAt: at(0), erased: 1 },
+      { accountId: ACCOUNT, source: "teams", occurredAt: at(6), erased: 0 },
+      { accountId: OTHER_ACCOUNT, source: "slack", occurredAt: at(6), erased: 0 },
+      { accountId: ACCOUNT, source: "teams", occurredAt: at(1), erased: 0 },
+      { accountId: OTHER_ACCOUNT, source: "slack", occurredAt: at(1), erased: 0 }
     ])
   })
 
