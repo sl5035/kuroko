@@ -142,7 +142,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       windows,
       contentsOf: (frame) => webContents.fromFrame(frame),
       pages,
-      refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
+      refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window }),
+      granted: ({ permission, window }) => logger.info("permissions", "request granted", { permission, window })
     })
     registerIpc({ settings, windows, meeting, chat, logger, ownKey, logs: { reveal: openLogs }, core, capture, setTimer })
     instrument({ logger, settings, chat, windows })

@@ -42,13 +42,15 @@ interface PermissionDeps {
   pages: AppPages
   /** Told of each refused request, so that a feature stopped by a refusal can be found in the log. */
   refused: (question: PermissionQuestion) => void
+  /** Told of each granted request, so that the log shows when a source that does not open was not held back here. */
+  granted: (question: PermissionQuestion) => void
 }
 
 /**
  * Answers every permission request and every permission check of the session with `permitted`, and a request to
  * capture the display with system audio for a frame that is permitted it and with nothing for any other.
  */
-export function installPermissionHandlers({ session, windows, contentsOf, pages, refused }: PermissionDeps): void {
+export function installPermissionHandlers({ session, windows, contentsOf, pages, refused, granted }: PermissionDeps): void {
   const windowOf = (contents: WebContents | null | undefined): PermissionQuestion["window"] => {
     if (!contents) return null
     return windows.isCapture(contents) ? "capture" : windows.kindOf(contents)
@@ -57,9 +59,10 @@ export function installPermissionHandlers({ session, windows, contentsOf, pages,
     const media = "mediaTypes" in details ? (details.mediaTypes ?? null) : null
     const url = details.requestingUrl ?? null
     const question = { permission, window: windowOf(contents), url, isMainFrame: details.isMainFrame, media }
-    const granted = permitted(question, pages)
-    if (!granted) refused(question)
-    callback(granted)
+    const allowed = permitted(question, pages)
+    if (allowed) granted(question)
+    else refused(question)
+    callback(allowed)
   })
   session.setPermissionCheckHandler((contents, permission, _origin, details) => {
     const media = details.mediaType === "audio" || details.mediaType === "video" ? [details.mediaType] : null
@@ -80,6 +83,7 @@ export function installPermissionHandlers({ session, windows, contentsOf, pages,
       }
       // No picker is shown. The audio is what the Mac plays: a CoreAudio tap, which macOS 13 and later have and which
       // needs NSAudioCaptureUsageDescription in the app's Info.plist. The video is the frame's own window, which nothing uses.
+      granted(question)
       callback({ video: frame, audio: "loopback" })
     },
     { useSystemPicker: false }

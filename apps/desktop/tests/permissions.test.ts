@@ -246,7 +246,7 @@ describe("the handlers set on the session", () => {
     return frame
   }
 
-  /** The app's windows as web contents, a session that keeps the handlers it is given, and the refusals reported. */
+  /** The app's windows as web contents, a session that keeps the handlers it is given, and what is reported of each request. */
   function install() {
     const captureFrame = frameAt(CAPTURE_URL)
     const panelFrame = frameAt(PANEL_URL)
@@ -267,6 +267,7 @@ describe("the handlers set on the session", () => {
     const handlers = { request: null as RequestHandler | null, check: null as CheckHandler | null, display: null as DisplayHandler | null }
     const displayOptions: unknown[] = []
     const refused: PermissionQuestion[] = []
+    const granted: PermissionQuestion[] = []
     installPermissionHandlers({
       session: {
         setPermissionRequestHandler: (handler: unknown) => (handlers.request = handler as RequestHandler),
@@ -279,7 +280,8 @@ describe("the handlers set on the session", () => {
       windows: { kindOf: (contents) => kinds.get(contents) ?? null, isCapture: (contents) => (contents as unknown) === capture },
       contentsOf: (frame) => frames.get(frame) as never,
       pages: INSTALLED,
-      refused: (question) => refused.push(question)
+      refused: (question) => refused.push(question),
+      granted: (question) => granted.push(question)
     })
     const request = (contents: unknown, permission: string, details: object): boolean => {
       const answer = vi.fn()
@@ -296,30 +298,35 @@ describe("the handlers set on the session", () => {
       expect(answer).toHaveBeenCalledOnce()
       return answer.mock.calls[0][0]
     }
-    const said = (): string[] => refused.map(({ permission, window }) => `${permission} ${window}`)
-    return { capture, captureFrame, panel, panelFrame, toolbar, settings, frames, request, check, display, displayOptions, said }
+    const named = (questions: PermissionQuestion[]): string[] => questions.map(({ permission, window }) => `${permission} ${window}`)
+    /** The requests reported as refused, and the ones reported as granted. */
+    const said = (): string[] => named(refused)
+    const given = (): string[] => named(granted)
+    return { capture, captureFrame, panel, panelFrame, toolbar, settings, frames, request, check, display, displayOptions, said, given }
   }
 
-  it("grant a request for the microphone and for system audio from the capture window", () => {
-    const { capture, request, said } = install()
+  it("grant a request for the microphone and for system audio from the capture window, and report each grant", () => {
+    const { capture, request, said, given } = install()
     expect(request(capture, "media", { mediaTypes: ["audio"] })).toBe(true)
     expect(request(capture, "media", { mediaTypes: [] })).toBe(true)
     expect(request(capture, "display-capture", {})).toBe(true)
     expect(said()).toEqual([])
+    expect(given()).toEqual(["media capture", "media capture", "display-capture capture"])
   })
 
   it("grant the panel's request to write the clipboard, and nothing else of the panel's", () => {
-    const { panel, request, said } = install()
+    const { panel, request, said, given } = install()
     const asked = { requestingUrl: PANEL_URL }
     expect(request(panel, "clipboard-sanitized-write", asked)).toBe(true)
     expect(request(panel, "media", { ...asked, mediaTypes: ["audio"] })).toBe(false)
     expect(request(panel, "media", { ...asked, mediaTypes: [] })).toBe(false)
     expect(request(panel, "display-capture", asked)).toBe(false)
     expect(said()).toEqual(["media chat", "media chat", "display-capture chat"])
+    expect(given()).toEqual(["clipboard-sanitized-write chat"])
   })
 
   it("refuse a request for anything else, or from anywhere else, and report it", () => {
-    const { capture, toolbar, request, said } = install()
+    const { capture, toolbar, request, said, given } = install()
     expect(request(capture, "media", { mediaTypes: ["audio", "video"] })).toBe(false)
     expect(request(capture, "media", {})).toBe(false)
     expect(request(capture, "geolocation", {})).toBe(false)
@@ -340,6 +347,7 @@ describe("the handlers set on the session", () => {
       "media capture",
       "media capture"
     ])
+    expect(given()).toEqual([])
   })
 
   it("refuse the settings window everything another window is given, as a request and as a check", () => {
@@ -358,7 +366,7 @@ describe("the handlers set on the session", () => {
 
   // The capture page reads the names of the microphones, which Chromium shows only to a page that passes this check.
   it("answer a check the way they answer a request", () => {
-    const { capture, panel, toolbar, check } = install()
+    const { capture, panel, toolbar, check, said, given } = install()
     expect(check(capture, "media", { mediaType: "audio" })).toBe(true)
     expect(check(capture, "media", { mediaType: "video" })).toBe(false)
     expect(check(capture, "media", { mediaType: "unknown" })).toBe(false)
@@ -371,21 +379,26 @@ describe("the handlers set on the session", () => {
     expect(check(toolbar, "media", { mediaType: "audio" })).toBe(false)
     expect(check(null, "media", { mediaType: "audio" })).toBe(false)
     expect(check(capture, "media", { mediaType: "audio", requestingUrl: undefined })).toBe(false)
+    // A page is checked over and over, for the same thing: only what it asks for is reported.
+    expect(said()).toEqual([])
+    expect(given()).toEqual([])
   })
 
   describe("for a request to capture the display", () => {
     // The video is the frame's own window, which the page lets go of at once: the audio is what was asked for.
-    it("give the capture window what the Mac plays, with no picker shown", () => {
-      const { captureFrame, display, displayOptions, said } = install()
+    it("give the capture window what the Mac plays, with no picker shown, and report it", () => {
+      const { captureFrame, display, displayOptions, said, given } = install()
       expect(display(captureFrame)).toEqual({ video: captureFrame, audio: "loopback" })
       expect(displayOptions).toEqual([{ useSystemPicker: false }])
       expect(said()).toEqual([])
+      expect(given()).toEqual(["display-capture capture"])
     })
 
     it("give the panel nothing, and report it", () => {
-      const { panelFrame, display, said } = install()
+      const { panelFrame, display, said, given } = install()
       expect(display(panelFrame)).toBeNull()
       expect(said()).toEqual(["display-capture chat"])
+      expect(given()).toEqual([])
     })
 
     it("give nothing to a frame inside the capture window, nor to the capture window on another page", () => {
