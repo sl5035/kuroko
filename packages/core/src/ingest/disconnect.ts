@@ -32,8 +32,8 @@ export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
 
 /**
- * Asks for an account to be removed with everything read through it. The account is marked at once, so that nothing reads it
- * or writes to it any more, and its rows go in the background: a removal that is cut short goes on after the next start.
+ * Asks for an account to be removed with everything read through it. The account is marked at once, which takes it out of every
+ * listing, search, load and derivation, and its rows go in the background: a removal that is cut short goes on after the next start.
  */
 export function disconnectAccount(seams: { db: Db; clock: Clock; random: Random }, accountId: string): void {
   const { db } = seams

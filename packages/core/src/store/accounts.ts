@@ -114,7 +114,7 @@ export function listRemovals(db: Db): string[] {
   return db.all<{ id: string }>("SELECT id FROM source_account WHERE status = 'disconnected' ORDER BY id").map((account) => account.id)
 }
 
-/** Whether an account's removal was asked for and is not finished: nothing reads such an account, and nothing is written for it. */
+/** Whether an account's removal was asked for and is not finished: such an account is searched, loaded into and derived no more. */
 export function isBeingRemoved(db: Db, id: string): boolean {
   return db.get("SELECT 1 AS found FROM source_account WHERE id = ? AND status = 'disconnected'", id) !== undefined
 }
