@@ -27,6 +27,7 @@ The app starts the core when it starts and stops it when it quits. The two talk 
 - **The data folder** is `~/Library/Application Support/Kuroko` for the installed app, and `Kuroko-dev` beside it for a run from the source tree.
 - **Each keeps a log there:** `logs/shell.log` is the app's and `logs/core.log` is the core's.
 - **If the core stops by itself, the app starts it again:** after 1 second, then 2, then 5, then 10. If it stops five times within two minutes, the app leaves it stopped. Kuroko's menu in the menu bar then says so and offers to open the logs. Quit Kuroko and start it again to have another try.
+- **A core has 120 seconds to become ready.** That is time enough for it to copy and migrate a large database after an update. One that is still not ready by then is stopped and started again.
 - **Settings shows what the core is doing.** Open Settings from Kuroko's menu in the menu bar, or with the gear on the toolbar. Its Diagnostics section says whether the core is running, why it is being started again when it is, and what to do once it has been left stopped. While the core runs, it also shows the core's version and uptime, the version of the database's schema, whether search by meaning is available, and how late the core's event loop is running. A button there opens the log folder.
 
 ## The research question

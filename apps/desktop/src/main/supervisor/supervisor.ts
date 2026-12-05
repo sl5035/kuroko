@@ -44,7 +44,9 @@ interface Run {
 
 const SCOPE = "core"
 const CONNECT_RETRY_MS = 50
-const READY_DEADLINE_MS = 15_000
+// Before a core serves its socket it copies a database that needs migrating and migrates it, which a large one does not
+// do in seconds. A core that dies is seen at once by its exit, so this bounds only the wait for one that hangs.
+const READY_DEADLINE_MS = 120_000
 const STOP_GRACE_MS = 5_000
 /** What is noted of a try that reached a core in another process than the one the shell started. */
 const NOT_OWN_CORE = "not_own_core"

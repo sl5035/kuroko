@@ -199,32 +199,69 @@ describe("starting the core", () => {
 })
 
 describe("a core that never becomes ready", () => {
-  it("is killed after 15 seconds, and counted as a start that failed", async () => {
+  it("is killed after 120 seconds and not sooner, and counted as a start that failed", async () => {
     const { supervisor, processes, heard, logged, socket, pass, exit } = setup()
     socket.silent = true
     supervisor.start()
 
-    await pass(15 * SECOND - 1)
+    await pass(120 * SECOND - 1)
     expect(processes[0].kills).toBe(0)
     await pass(1)
     expect(processes[0].kills).toBe(1)
     expect(processes[0].stops).toBe(0)
     expect(supervisor.state).toBe("starting")
-    expect(socket.asked).toBe(300)
+    expect(socket.asked).toBe(2_400)
 
     await pass(1 * SECOND)
-    expect(socket.asked).toBe(300)
+    expect(socket.asked).toBe(2_400)
     await exit(9)
     expect(heard).toEqual(["starting start_requested", "restarting start_timed_out"])
-    expect(logged).toContain('warn [core] not ready in time {"waitedMs":15000,"refusals":300,"last":"ECONNREFUSED"}')
+    expect(logged).toContain('warn [core] not ready in time {"waitedMs":120000,"refusals":2400,"last":"ECONNREFUSED"}')
     await pass(1 * SECOND)
     expect(processes).toHaveLength(2)
+  })
+
+  // Before it serves its socket a core copies and migrates its database, which a large one takes its time over.
+  it("is not what a slow core is taken for: one that first answers a second before the two minutes are up is ready, and stays", async () => {
+    const { supervisor, processes, logged, socket, pass, answer } = setup()
+    socket.silent = true
+    supervisor.start()
+    await pass(119 * SECOND - 1)
+    socket.silent = false
+    await pass(50)
+
+    const client = await answer()
+    await pass(10 * MINUTE)
+
+    expect(supervisor.state).toBe("ready")
+    expect(supervisor.client).toBe(client)
+    expect(processes).toHaveLength(1)
+    expect(processes[0]).toMatchObject({ stops: 0, kills: 0 })
+    expect(logged.filter((line) => line.includes("not ready in time"))).toEqual([])
+  })
+
+  // An exit is remembered for two minutes, and each of these starts lasts that long: no five of them are remembered at once.
+  it("is started again a second after each kill for as long as it hangs, and never given up on as a core that keeps exiting is", async () => {
+    const { supervisor, processes, heard, socket, pass, exit } = setup()
+    socket.silent = true
+    supervisor.start()
+
+    for (let kills = 1; kills <= 6; kills++) {
+      await pass(120 * SECOND)
+      await exit(9)
+      expect(supervisor.state).toBe("restarting")
+      await pass(1 * SECOND)
+      expect(processes).toHaveLength(kills + 1)
+    }
+
+    expect(supervisor.state).toBe("starting")
+    expect(heard).not.toContain("failed too_many_exits")
   })
 
   it("is not ready when a connection is accepted after it was killed: that connection is closed", async () => {
     const { supervisor, heard, pass, answer, exit } = setup()
     supervisor.start()
-    await pass(15 * SECOND)
+    await pass(120 * SECOND)
 
     const late = await answer()
 
@@ -275,15 +312,15 @@ describe("a core that answers from another process than the one the shell starte
     socket.servedBy = ANOTHER_PID
     supervisor.start()
 
-    await pass(15 * SECOND - 1)
+    await pass(120 * SECOND - 1)
     expect(processes[0].kills).toBe(0)
     await pass(1)
 
     expect(processes[0]).toMatchObject({ stops: 0, kills: 1 })
-    expect(socket.served).toHaveLength(300)
+    expect(socket.served).toHaveLength(2_400)
     for (const client of socket.served) expect(client.close).toHaveBeenCalledOnce()
     expect(supervisor.client).toBeNull()
-    expect(logged).toContain('warn [core] not ready in time {"waitedMs":15000,"refusals":300,"last":"not_own_core"}')
+    expect(logged).toContain('warn [core] not ready in time {"waitedMs":120000,"refusals":2400,"last":"not_own_core"}')
     await exit(9)
     expect(heard).toEqual(["starting start_requested", "restarting start_timed_out"])
   })
@@ -387,9 +424,11 @@ describe("a core whose process goes without being asked to", () => {
     await pass(1 * SECOND - 1)
     expect(socket.asked).toBe(1)
 
-    await pass(19 * SECOND + 1)
+    // Past the deadline of the process that went, and to that of the one started in its place a second after it.
+    await pass(120 * SECOND + 1)
     expect(processes).toHaveLength(2)
     expect(processes[0].kills).toBe(0)
+    expect(processes[1].kills).toBe(1)
     expect(logged.filter((line) => line.includes("not ready in time"))).toHaveLength(1)
   })
 
@@ -525,7 +564,7 @@ describe("a connection that closes while the process lives on", () => {
     expect(heard.at(-1)).toBe("starting restart_due")
   })
 
-  it("ends the process when it cannot be made again within 15 seconds", async () => {
+  it("ends the process when it cannot be made again within 120 seconds", async () => {
     const { supervisor, processes, socket, pass, answer } = setup()
     supervisor.start()
     const client = await answer()
@@ -533,7 +572,7 @@ describe("a connection that closes while the process lives on", () => {
 
     socket.silent = true
     client.close()
-    await pass(15 * SECOND - 1)
+    await pass(120 * SECOND - 1)
     expect(processes[0].kills).toBe(0)
     await pass(1)
 
@@ -706,7 +745,7 @@ describe("stopping the core", () => {
     const { supervisor, processes, socket, pass, exit, finished } = setup()
     socket.silent = true
     supervisor.start()
-    await pass(15 * SECOND)
+    await pass(120 * SECOND)
     expect(processes[0].kills).toBe(1)
 
     const stopping = supervisor.stop()
