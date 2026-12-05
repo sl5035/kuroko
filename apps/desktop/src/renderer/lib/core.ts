@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
-import type { EventParams, MethodParams } from "@kuroko/protocol"
-import type { CoreCallReply, WindowEvent, WindowMethod } from "@shared/ipc"
+import type { MethodParams } from "@kuroko/protocol"
+import type { CoreCallReply, WindowMethod } from "@shared/ipc"
 import type { CoreStatus } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { CoreQuery, type CoreAnswer } from "@/lib/coreQuery"
@@ -20,13 +20,6 @@ export const core = {
       log("error", "core", "call not carried", { method, reason: plainError(err) })
       return { ok: false, error: { code: "internal" } }
     }
-  },
-
-  /** Hears one of the core's events until the function it returns is called. */
-  on<E extends WindowEvent>(event: E, listener: (params: EventParams<E>) => void): () => void {
-    return api.on("core:event", (message) => {
-      if (message.event === event) listener(message.params as EventParams<E>)
-    })
   },
 
   /** How the core is doing now, and why. */
