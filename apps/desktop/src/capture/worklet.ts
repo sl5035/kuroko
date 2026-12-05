@@ -1,9 +1,10 @@
-import { TAP_PROCESSOR, TAP_SAMPLES_FROM } from "./tap"
+import { TAP_PROCESSOR, TAP_SAMPLES_FROM, type TapBlock } from "./tap"
 
-// The audio thread's own globals, which TypeScript's libraries do not describe.
+// The audio thread's own globals, which TypeScript's libraries do not describe. Of the port, what is used here:
+// this file is also checked with its test, where a window's types are not.
 declare const currentFrame: number
 declare class AudioWorkletProcessor {
-  readonly port: MessagePort
+  readonly port: { postMessage(block: TapBlock, transfer: ArrayBuffer[]): void }
 }
 declare function registerProcessor(name: string, processor: new () => AudioWorkletProcessor): void
 
