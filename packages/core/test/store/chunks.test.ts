@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
-import { chunkedUnits, readChunk, unitChunkHashes, writeChunk, writeChunkSpans, type ChunkRow } from "../../src/store/index"
-import { ACCOUNT, assertIndexInStep, at, connect, openBench, OTHER_ACCOUNT } from "../ingest/support"
+import { chunkedUnits, readChunk, unitChunkHashes, writeChunk, writeChunkSpans, type ChunkRow, type Db } from "../../src/store/index"
+import { ACCOUNT, assertIndexInStep, at, connect, openBench, OTHER_ACCOUNT, search } from "../ingest/support"
 
 const CHUNK: ChunkRow = {
   id: "c0ffee",
@@ -21,6 +21,11 @@ const CHUNK: ChunkRow = {
   ts: at(3),
   visibility: "private",
   derivationId: "made-up-derivation"
+}
+
+/** The rows the full-text index keeps for itself: its segments, their directory and the length of each indexed row. */
+function indexRows(db: Db): unknown[] {
+  return ["chunk_fts_data", "chunk_fts_idx", "chunk_fts_docsize"].map((table) => db.all(`SELECT * FROM ${table}`))
 }
 
 describe("readChunk", () => {
@@ -68,6 +73,51 @@ describe("writeChunk", () => {
     expect(db.all("SELECT rowid FROM chunk")).toEqual([row])
     expect(readChunk(db, CHUNK.id)).toEqual(CHUNK)
     expect(readChunk(db, "another-id")).toBeUndefined()
+    assertIndexInStep(db)
+  })
+
+  test("written again with the title and the text it has, replaces the rest of the row and leaves the full-text index's own rows alone", () => {
+    const { db } = openBench()
+    writeChunk(db, CHUNK)
+    writeChunk(db, { ...CHUNK, id: "decaf", ordinal: 3 })
+    const index = indexRows(db)
+    const rewritten: ChunkRow = {
+      ...CHUNK,
+      id: "another-id",
+      unitKind: "window",
+      spans: [],
+      textHash: "another-text-hash",
+      metaHash: "another-meta-hash",
+      url: "https://elsewhere.example.test",
+      ts: at(9),
+      visibility: "dm",
+      derivationId: "a-later-derivation"
+    }
+
+    writeChunk(db, rewritten)
+
+    expect(readChunk(db, "another-id")).toEqual(rewritten)
+    expect(readChunk(db, CHUNK.id)).toBeUndefined()
+    expect(readChunk(db, "decaf")).toEqual({ ...CHUNK, id: "decaf", ordinal: 3 })
+    expect(indexRows(db)).toEqual(index)
+    assertIndexInStep(db)
+  })
+
+  // The word each loses is in its title alone, or in its text alone.
+  test.each([
+    ["title", { title: "#random: The okapi census" }, "launch"],
+    ["text", { text: "Maya Okafor: The okapi census is done." }, "works"]
+  ])("written again with another %s, is found by its new words and no longer by the ones it lost", (_what, change, lost) => {
+    const { db } = openBench()
+    writeChunk(db, CHUNK)
+    const before = { gained: search(db, "okapi"), lost: search(db, lost) }
+    const changed = { ...CHUNK, ...change }
+
+    writeChunk(db, changed)
+
+    expect(before).toEqual({ gained: [], lost: [CHUNK.text] })
+    expect(readChunk(db, CHUNK.id)).toEqual(changed)
+    expect({ gained: search(db, "okapi"), lost: search(db, lost) }).toEqual({ gained: [changed.text], lost: [] })
     assertIndexInStep(db)
   })
 })

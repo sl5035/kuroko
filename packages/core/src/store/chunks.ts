@@ -86,24 +86,15 @@ export function chunkedUnits(db: Db, page: { accountId: string; after?: Pick<Uni
   )
 }
 
-/** Stores a chunk in its unit's place for that ordinal. A chunk already there keeps its row, so what points at the row still does. */
+/**
+ * Stores a chunk in its unit's place for that ordinal. A chunk already there keeps its row, so what points at the row still
+ * does, and a title and a text that are what the row holds are not written again, which leaves the full-text index alone.
+ */
 export function writeChunk(db: Db, chunk: ChunkRow): void {
-  db.run(
-    `INSERT INTO chunk (id, account_id, source, unit_key, ordinal, unit_kind, title, text, spans_json, text_hash, meta_hash,
-       url, ts, visibility, derivation_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
-       id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
-       text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
-       visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
+  const { accountId, source, unitKey, ordinal, title, text } = chunk
+  const rest = [
     chunk.id,
-    chunk.accountId,
-    chunk.source,
-    chunk.unitKey,
-    chunk.ordinal,
     chunk.unitKind,
-    chunk.title,
-    chunk.text,
     JSON.stringify(chunk.spans),
     chunk.textHash,
     chunk.metaHash,
@@ -111,6 +102,36 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
     chunk.ts,
     chunk.visibility,
     chunk.derivationId
+  ]
+  // An update that names the title or the text takes the row out of the full-text index and puts it back, also when neither changed.
+  const kept = db.run(
+    `UPDATE chunk SET id = ?, unit_kind = ?, spans_json = ?, text_hash = ?, meta_hash = ?, url = ?, ts = ?, visibility = ?,
+       derivation_id = ?
+     WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ? AND title = ? AND text = ?`,
+    ...rest,
+    accountId,
+    source,
+    unitKey,
+    ordinal,
+    title,
+    text
+  )
+  if (kept.changes === 1) return
+  db.run(
+    `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id,
+       account_id, source, unit_key, ordinal, title, text)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
+       id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
+       text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
+       visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
+    ...rest,
+    accountId,
+    source,
+    unitKey,
+    ordinal,
+    title,
+    text
   )
 }
 

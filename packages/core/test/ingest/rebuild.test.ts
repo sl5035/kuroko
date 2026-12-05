@@ -171,6 +171,20 @@ describe("rebuildChunks", () => {
     assertIndexInStep(bench.db)
   })
 
+  test("leaves the full-text index's own rows as they are where a chunk's title and text are what the log gives", async () => {
+    const bench = await loaded()
+    const index = (): unknown[] =>
+      ["chunk_fts_data", "chunk_fts_idx", "chunk_fts_docsize"].map((table) => bench.db.all(`SELECT * FROM ${table}`))
+    const before = index()
+
+    await rebuildChunks(bench, ACCOUNT)
+    const afterOne = index()
+    await rebuildChunks(bench, ACCOUNT)
+
+    expect(afterOne).toEqual(before)
+    expect(index()).toEqual(before)
+  })
+
   test("takes no stored chunk at its word: a row that says something else than the log does is put right, in every column", async () => {
     const bench = await loaded()
     const before = rows(bench.db, "chunk")
