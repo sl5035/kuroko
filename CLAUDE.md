@@ -178,6 +178,7 @@ Rules for the evaluation code:
   - `seed <folder>` loads a workspace folder such as `fixtures/workspaces/small` as a source, through `dev.seed`. It says how many events dated after now it left for a later seed, and exits with 1 when the folder holds lines that are not events.
   - `search "<query>" [--limit <n>] [--source <name>] [--json]` searches what the sources hold.
   - `sources [--json]` lists the connected sources and what each holds.
+  - `rebuild index` derives the search index again from the event log, in place, through `index.rebuild`. It exits with 1 when a unit could not be derived.
 - `pnpm eval fixtures` writes the sample workspace from its generator; `--check` changes nothing and fails if the files differ.
 
 ## Testing
@@ -203,7 +204,7 @@ To add a protocol method. Once the method is in the table, the compiler asks for
 
 1. Add it to `METHODS` in `packages/protocol/src/methods.ts`: strict schemas for its parameters and its result, whether a window may call it (`window`), and whether it is for development only (`dev`).
 2. Add a valid call to `SAMPLES` in `packages/protocol/test/methods.test.ts`, tests of what its schemas must refuse, and its name to the lists that test pins. A method a window may call is one more name in the window list there.
-3. Add its handler under `packages/core/src/server/`, in the file of its family (`search.ts`, `sources.ts`, `dev.ts`), and spread a new family into `createHandlers`. A handler checks what it is asked and shapes the answer; the work is done by the folders it calls.
+3. Add its handler under `packages/core/src/server/`, in the file of its family (`search.ts`, `sources.ts`, `index.ts`, `dev.ts`), and spread a new family into `createHandlers`. A handler checks what it is asked and shapes the answer; the work is done by the folders it calls.
 4. Add a valid call to `VALID_PARAMS` in `packages/core/test/server/contract.test.ts`. The contract test then calls the method over a real socket, with that call and with parameters of every wrong shape.
 5. Test what the handler does over a socket, as `packages/core/test/server/search.test.ts` does, and through a whole core in `packages/core/test/component/` when it changes what the core stores.
 
