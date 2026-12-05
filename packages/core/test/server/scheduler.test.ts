@@ -182,6 +182,28 @@ describe("a scheduler that has started", () => {
     expect(left).toEqual([])
   })
 
+  test("runs such a job when its own time comes, and not when the job after it falls due", async () => {
+    const late: string[] = []
+
+    for (let delayMs = 0; delayMs <= 12; delayMs++) {
+      const bench = { ...openBench(), clock: new TickingClock(Date.parse(at(0))) }
+      const { scheduler, ran } = scheduling(bench)
+      await started(scheduler)
+      ask(bench, "cellar", HOUR)
+      ask(bench, "attic", delayMs)
+      scheduler.wake()
+      await eventLoopTurn()
+      // Seconds pass, far less than the hour the cellar waits: only a waking set for the attic itself has come by then.
+      for (let turn = 0; turn < 3; turn++) {
+        bench.clock.advance(SECOND)
+        await eventLoopTurn()
+      }
+      if (ran.join() !== "attic") late.push(`a job due ${delayMs} ms after it was asked for, of which ran: ${ran.join()}`)
+    }
+
+    expect(late).toEqual([])
+  })
+
   test("waits for the end of a runner's hold on a job that was asked for again, with one timer and not one after another", async () => {
     const { bench, clock } = benchCountingTimers()
     ask(bench, "attic")
