@@ -28,6 +28,8 @@ export type MeetingNotice =
   | { code: "capture_restarting" }
   /** The capture ended by itself, so the meeting was paused: no source could be opened, or its window kept failing. */
   | { code: "capture_ended"; reason: "no_source" | "window_failed" }
+  /** The core would not pause a meeting that nothing is captured for: it runs on unheard, and the pause is asked for again. */
+  | { code: "pause_refused" }
   /** The core went away in the middle of the meeting. The shell goes on capturing, and carries on once the core is back. */
   | { code: "core_lost" }
   /** The meeting ended in the shell, without the core. `kept`: it was to be kept, so its lines so far are stored. */

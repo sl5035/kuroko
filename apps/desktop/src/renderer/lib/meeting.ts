@@ -40,7 +40,7 @@ export function useMeeting(): MeetingView {
     if (said.event === "session.notice") say({ type: "session", code: said.params.code, channel: said.params.channel })
     if (said.event !== "session.state") return
     dispatch({ type: "said", state: said.params.state, meetingId: said.params.meetingId, at: Date.now() })
-    if (said.params.state === "live") say({ type: "live" })
+    if (said.params.state === "live" || said.params.state === "paused") say({ type: said.params.state })
   })
   useEvent("meeting:notice", (said) => {
     // A meeting that ended in the shell is one the core says nothing more of.

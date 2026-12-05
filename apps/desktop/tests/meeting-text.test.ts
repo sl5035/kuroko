@@ -124,6 +124,12 @@ describe("what the user is told of a meeting the shell has something to say of",
       /so the meeting is paused\. Resume to try again\.$/
     )
   })
+
+  it("that nothing is heard of a meeting the core would not pause, and what to do if that goes on", () => {
+    expect(meetingNoticeText({ code: "pause_refused" })).toBe(
+      "Nothing is being heard, but the meeting could not be paused. Kuroko keeps trying. Stop the meeting if this goes on."
+    )
+  })
 })
 
 describe("what the user is told of the core's speech-to-text streams", () => {
@@ -167,6 +173,7 @@ describe("every one of those texts", () => {
       meetingNoticeText({ code: "capture_restarting" }),
       meetingNoticeText({ code: "capture_ended", reason: "no_source" }),
       meetingNoticeText({ code: "capture_ended", reason: "window_failed" }),
+      meetingNoticeText({ code: "pause_refused" }),
       meetingError({ code: "not_configured" }),
       meetingError({ code: "unavailable" }),
       sessionNoticeText("stt_reconnecting"),

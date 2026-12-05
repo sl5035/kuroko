@@ -112,6 +112,8 @@ export function meetingNoticeText(said: MeetingWideNotice): string {
       return said.reason === "no_source"
         ? t("No audio source could be opened, so the meeting is paused. Resume to try again.")
         : t("The audio capture kept stopping, so the meeting is paused. Resume to try again.")
+    case "pause_refused":
+      return t("Nothing is being heard, but the meeting could not be paused. Kuroko keeps trying. Stop the meeting if this goes on.")
     case "core_lost":
       return t("Kuroko's core stopped. The meeting carries on once it is running again.")
     case "meeting_ended":

@@ -22,6 +22,8 @@ export interface MeetingNotices {
 export type NoticeAction =
   /** The core says the session is live: at its start, and after a pause. */
   | { type: "live" }
+  /** The core says the session is paused. */
+  | { type: "paused" }
   /** No meeting is in session, however that came about. */
   | { type: "idle" }
   /** What the core says of a channel's speech-to-text stream. */
@@ -63,6 +65,9 @@ export function noticesReducer(before: MeetingNotices, action: NoticeAction): Me
     case "live":
       // What was said of a meeting that waited for its core, or whose capture had ended, is over once it is live again.
       return { ...before, whole: null }
+    case "paused":
+      // Why the meeting is paused is still to be read. That it could not be paused is over.
+      return before.whole?.code === "pause_refused" ? { ...before, whole: null } : before
     case "idle":
       // Only how a meeting ended in the shell is still to be read once none is in session: nothing else can be acted on.
       return { ...NO_NOTICES, whole: before.whole?.code === "meeting_ended" ? before.whole : null }

@@ -794,6 +794,85 @@ describe("the capture of a meeting", () => {
     expect(await controller.resume()).toEqual(DONE)
     expect(capture.starts).toHaveLength(2)
   })
+
+  it("is said to have paused the meeting only once the core has taken the pause", async () => {
+    const { core, controller, capture, notices } = setup()
+    await controller.start({ keep: true })
+    core.hold("session.pause")
+
+    capture.say({ status: "stopped", reason: "window_failed" })
+    await settle()
+    expect(notices).toEqual([])
+
+    core.release()
+    await settle()
+    expect(controller.standing).toBe("paused")
+    expect(notices).toEqual([{ code: "capture_ended", reason: "window_failed" }])
+  })
+
+  // Live in the core and unheard, the session keeps its streams open, and a window that says "paused" offers no Resume.
+  it("has the pause asked for again every five seconds while the core refuses it, and the windows told that it is not paused", async () => {
+    const { core, controller, capture, timers, notices, logged } = setup()
+    await controller.start({ keep: true })
+    core.refuse("session.pause", new RpcError("internal", "the status of the meeting could not be written"))
+    const pauses = (): number => core.methods().filter((method) => method === "session.pause").length
+
+    capture.say({ status: "stopped", reason: "window_failed" })
+    await settle()
+
+    expect(pauses()).toBe(1)
+    expect(controller.standing).toBe("live")
+    expect(notices).toEqual([{ code: "pause_refused" }])
+    expect(logged).toContain('warn [meeting] pause refused {"meetingId":"meeting-1","code":"internal"}')
+
+    timers.advance(4_999)
+    await settle()
+    expect(pauses()).toBe(1)
+    timers.advance(1)
+    await settle()
+    expect(pauses()).toBe(2)
+    expect(controller.standing).toBe("live")
+
+    core.refuse("session.pause", null)
+    timers.advance(5_000)
+    await settle()
+    expect(pauses()).toBe(3)
+    expect(controller.standing).toBe("paused")
+    expect(notices.at(-1)).toEqual({ code: "capture_ended", reason: "window_failed" })
+
+    // Taken, the pause is asked for no more.
+    timers.advance(60_000)
+    await settle()
+    expect(pauses()).toBe(3)
+    expect(timers.pending()).toBe(0)
+  })
+
+  it("has a pause the core refused asked for no more once the meeting is over, or is captured again", async () => {
+    /** A live meeting whose capture ended by itself, and whose core has refused the pause for it once. */
+    async function unpaused() {
+      const made = setup()
+      await made.controller.start({ keep: true })
+      made.core.refuse("session.pause", new RpcError("internal", "the status of the meeting could not be written"))
+      made.capture.say({ status: "stopped", reason: "no_source" })
+      await settle()
+      expect(made.notices).toEqual([{ code: "pause_refused" }])
+      return made
+    }
+
+    const over = await unpaused()
+    expect(await over.controller.finish()).toEqual(DONE)
+    expect(over.timers.pending()).toBe(0)
+
+    // A resume has the capture started again, and a meeting that is heard is not paused.
+    const resumed = await unpaused()
+    expect(await resumed.controller.resume()).toEqual(DONE)
+    expect(resumed.capture.running).not.toBeNull()
+    const asked = resumed.core.asked.length
+    resumed.timers.advance(5_000)
+    await settle()
+    expect(resumed.core.asked).toHaveLength(asked)
+    expect(resumed.controller.standing).toBe("live")
+  })
 })
 
 // A core that is suspended or stuck keeps its connection open, so nothing says that it has gone.
@@ -1012,6 +1091,33 @@ describe("a core that goes away in a meeting", () => {
     expect(next.frames).toEqual([])
     expect(await controller.resume()).toEqual(DONE)
     expect(capture.running).not.toBeNull()
+  })
+
+  // Begun live, the session would keep its streams open for a meeting nothing is captured for.
+  it("is asked again to pause a meeting it carries on paused, while it refuses that pause", async () => {
+    const { supervisor, controller, capture, timers, notices, coreGoes } = setup()
+    await controller.start({ keep: true })
+    await controller.pause()
+    coreGoes()
+
+    const next = scriptedCore()
+    next.refuse("session.pause", new RpcError("internal", "the status of the meeting could not be written"))
+    supervisor.becomes("ready", next.client)
+    await settle()
+    expect(next.methods()).toEqual(["events.subscribe", "session.start", "session.pause"])
+    expect(controller.standing).toBe("paused")
+    expect(capture.running).toBeNull()
+    expect(notices.at(-1)).toEqual({ code: "pause_refused" })
+
+    next.refuse("session.pause", null)
+    timers.advance(4_999)
+    await settle()
+    expect(next.methods()).toHaveLength(3)
+    timers.advance(1)
+    await settle()
+    expect(next.methods().slice(3)).toEqual(["session.pause"])
+    expect(controller.standing).toBe("paused")
+    expect(timers.pending()).toBe(0)
   })
 
   // A meeting that is not kept goes with its core, so there is nothing of it to carry on in.

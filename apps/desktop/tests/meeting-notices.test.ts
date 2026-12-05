@@ -137,6 +137,15 @@ describe("what is said of the meeting as a whole", () => {
     expect(lineAfter(restarting, shell({ code: "capture_starting" }))).toMatch(RESTARTING)
   })
 
+  it("is taken back when it was that the meeting could not be paused, once the core says that it is", () => {
+    const refused = shell({ code: "pause_refused" })
+    expect(lineAfter(microphoneSilent, refused)).toMatch(/^Nothing is being heard, but the meeting could not be paused\./)
+    expect(lineAfter(microphoneSilent, refused, { type: "paused" })).toMatch(MICROPHONE_SILENT)
+    // And nothing else is: why the meeting is paused is still to be read.
+    expect(lineAfter(noSource, { type: "paused" })).toMatch(NO_SOURCE)
+    expect(lineAfter(stream("stt_failed", "system"), { type: "paused" })).toMatch(/^Speech-to-text kept failing,/)
+  })
+
   it("stays when the capture runs and it was anything else", () => {
     expect(lineAfter(shell({ code: "core_lost" }), shell({ code: "capture_running" }))).toMatch(/^Kuroko's core stopped\./)
     expect(lineAfter(stream("stt_auth", "microphone"), shell({ code: "capture_running" }))).toMatch(/refused the key/)

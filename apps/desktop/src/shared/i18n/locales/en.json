@@ -94,6 +94,7 @@
  "Not available. Kuroko searches by keywords alone.",
  "Not kept",
  "Not needed for Ollama",
+ "Nothing is being heard, but the meeting could not be paused. Kuroko keeps trying. Stop the meeting if this goes on.",
  "Nothing was said in this meeting.",
  "Ollama",
  "Only the newest {count} meetings are listed.",

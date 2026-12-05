@@ -75,6 +75,8 @@ const SCOPE = "meeting"
 const DONE: MeetingReply = { ok: true }
 /** How long the core has to answer. A core that is suspended or stuck answers nothing, so the shell does. */
 const ANSWER_DEADLINE_MS = 15_000
+/** How long after the core refused a pause that the shell needs it is asked for again. */
+const PAUSE_AGAIN_MS = 5_000
 /** How much audio of each channel is kept for a core that is away, or that takes nothing: the last five seconds. */
 const KEPT_SAMPLES = 5 * AUDIO_SAMPLE_RATE_HZ
 /** How much may wait to be written to the core before its frames are kept instead: five seconds of both channels. */
@@ -127,6 +129,8 @@ export class MeetingController {
   private captured: CaptureOptions | null = null
   /** The frames a core that is away was not sent, per channel, oldest first. */
   private kept = noFrames()
+  /** Takes back the wait to ask again for a pause the core refused. */
+  private cancelPauseAgain = (): void => {}
   private readonly listeners: Array<(notice: MeetingNotice) => void> = []
 
   constructor(private readonly deps: MeetingControllerDeps) {
@@ -365,15 +369,48 @@ export class MeetingController {
   }
 
   private captureSaid(said: CaptureManagerStatus): void {
-    if (this.meeting === null) return
+    const meeting = this.meeting
+    if (meeting === null) return
     const notice = captureNotice(said)
-    if (notice !== null) this.notify(notice)
-    if (said.status !== "stopped" || said.reason === "asked") return
+    if (said.status !== "stopped" || said.reason === "asked") {
+      if (notice !== null) this.notify(notice)
+      return
+    }
     // A capture that ended by itself leaves the meeting hearing nothing: paused, its streams are closed, which a
     // provider bills for, and resuming it tries the capture again.
     this.captured = null
-    if (this.current === "live") void this.pause()
-    else if (this.meeting.resumeAs === "live") this.meeting.resumeAs = "paused"
+    if (this.current === "live") {
+      // That the meeting was paused for it is said once the core has taken the pause.
+      void this.pauseUnheard(meeting, notice)
+      return
+    }
+    if (notice !== null) this.notify(notice)
+    if (meeting.resumeAs === "live") meeting.resumeAs = "paused"
+  }
+
+  /** Whether nothing is captured for a meeting that is still this one, and still in session with its core. */
+  private unheard(meeting: Meeting): boolean {
+    return this.meeting === meeting && this.captured === null && (this.current === "live" || this.current === "paused")
+  }
+
+  /**
+   * Has the core pause a meeting that nothing is captured for. While the core refuses, the session stays live with its
+   * streams open, so the windows are told and the pause is asked for again; `taken` is what to tell them once it is paused.
+   */
+  private async pauseUnheard(meeting: Meeting, taken: MeetingNotice | null): Promise<void> {
+    this.cancelPauseAgain()
+    if (!this.unheard(meeting)) return
+    const reply = await this.pause()
+    // Over, waiting for its core, being finished or captured again meanwhile: the pause is no longer wanted.
+    if (!this.unheard(meeting)) return
+    if (reply.ok) {
+      if (taken !== null) this.notify(taken)
+      return
+    }
+    this.deps.logger.warn(SCOPE, "pause refused", { meetingId: meeting.id, code: reply.error.code })
+    this.notify({ code: "pause_refused" })
+    this.cancelPauseAgain()
+    this.cancelPauseAgain = this.deps.setTimer(() => void this.pauseUnheard(meeting, taken), PAUSE_AGAIN_MS)
   }
 
   /** The meeting's core has gone: the capture runs on and its frames are kept, until the core is back or given up on. */
@@ -429,8 +466,7 @@ export class MeetingController {
     }
     // A session that is begun is live. One that was paused stands paused here at once, and the core is asked to follow.
     this.current = "paused"
-    const paused = await this.ask(client, "session.pause", {})
-    if (!paused.ok) this.deps.logger.warn(SCOPE, "not paused again", { meetingId: meeting.id, code: paused.error.code })
+    await this.pauseUnheard(meeting, null)
   }
 
   /** Ends a session the core began only after its start was given up here, for a meeting the shell no longer has. */
@@ -457,6 +493,7 @@ export class MeetingController {
     this.client = null
     this.current = "idle"
     this.kept = noFrames()
+    this.cancelPauseAgain()
     this.capture(false)
   }
 
