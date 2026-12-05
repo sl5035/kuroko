@@ -1,6 +1,6 @@
 import path from "node:path"
 import { RpcError } from "@kuroko/protocol"
-import { cursorSchema, type Connector } from "../connectors/contract"
+import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
 import { createConnector } from "../connectors/registry"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
@@ -38,9 +38,8 @@ export function devHandlers({ db, clock, random, logger, files, wake }: DevDepen
       const connector = createConnector(SOURCE, { files, config: { path: folder } })
       const streams = await workspaceStreams(connector)
       const account = fixtureAccount(db, clock, folder)
-      let rejected = 0
       try {
-        for (const stream of streams) rejected += (await syncStream(seams, { account, connector, stream })).failures
+        for (const stream of streams) await syncStream(seams, { account, connector, stream })
         // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
         await drain(seams, derivationHandlers(seams), { ignoreDelays: true })
       } finally {
@@ -48,7 +47,7 @@ export function devHandlers({ db, clock, random, logger, files, wake }: DevDepen
         wake()
       }
       const { events, chunks } = countAccountRows(db, account.id)
-      const heldBack = await countHeldBack(seams, connector, account.id, streams)
+      const { rejected, heldBack } = await countLeftOut(seams, connector, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
     }
   }
@@ -71,23 +70,41 @@ async function workspaceStreams(connector: Connector): Promise<string[]> {
   throw new RpcError("not_found", "the folder holds no stream to load: a stream is a file named <stream>.jsonl")
 }
 
-/** How many events the streams hold beyond where a load that ends now left their cursors: from the first one dated after now. */
-async function countHeldBack(
+/**
+ * What the streams hold that the account does not, counted in their files as they are and not in what one load happened
+ * to read: a folder that was loaded before and never put right is told of each time.
+ */
+async function countLeftOut(
   { db, clock }: { db: Db; clock: Clock },
   connector: Connector,
   accountId: string,
   streams: string[]
-): Promise<number> {
-  let heldBack = 0
+): Promise<{ rejected: number; heldBack: number }> {
+  const left = { rejected: 0, heldBack: 0 }
   for (const stream of streams) {
-    const cursor = cursorSchema.parse(readStream(db, { accountId, stream })?.cursor ?? null)
-    for await (const batch of connector.sync(stream, cursor, { end: END_OF_TIME })) {
-      heldBack += batch.events.length
-      // A batch that is only counted is read like one that is stored, so the event loop gets its turn after it too.
-      await clock.turn()
+    const { cursor = null, windowEnd = null } = readStream(db, { accountId, stream }) ?? {}
+    // What a load has read of a stream runs from its start to the end of the load's window: there a line that is no event was left out.
+    const rejected = new Set<string>()
+    if (windowEnd !== null) {
+      for await (const { failures } of givingWay(clock, connector.sync(stream, null, { end: windowEnd }))) {
+        for (const { source, kind, objectId } of failures) rejected.add(JSON.stringify([source, kind, objectId]))
+      }
+    }
+    left.rejected += rejected.size
+    // What it held back runs on from the cursor: from the stream's first event dated after now.
+    for await (const { events } of givingWay(clock, connector.sync(stream, cursorSchema.parse(cursor), { end: END_OF_TIME }))) {
+      left.heldBack += events.length
     }
   }
-  return heldBack
+  return left
+}
+
+/** Batches that are read to be counted and not stored: the event loop gets its turn after each all the same, as in a load. */
+async function* givingWay(clock: Clock, batches: AsyncIterable<Batch>): AsyncGenerator<Batch> {
+  for await (const batch of batches) {
+    yield batch
+    await clock.turn()
+  }
 }
 
 /**

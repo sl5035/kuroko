@@ -542,6 +542,23 @@ describe("kuroko seed", () => {
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
 
+  test("exits with 1 each time it is run on a folder that still holds a line that is not an event, not only the first time", async () => {
+    const { home } = ownTempHome()
+    const folder = path.join(ownTempHome().home, "typo")
+    const sound = fs.readFileSync(path.join(SMALL_WORKSPACE, "slack.jsonl"), "utf8")
+    fs.mkdirSync(folder)
+    fs.writeFileSync(path.join(folder, "slack.jsonl"), `${sound}not an event\n`)
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    const [first, second] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["seed", folder, ...homeFlag(home)], first, platform())).toBe(1)
+    expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(1)
+
+    const complaint = "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"
+    expect([first.stderr(), second.stderr()]).toEqual([complaint, complaint])
+    expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
+  })
+
   test("against a running core that does not serve the development methods, explains that in one line and exits with 1", async () => {
     const { home, client } = await ownTestCore({ clock: clockAfter(SMALL_WORKSPACE) })
     const host = ownHost()

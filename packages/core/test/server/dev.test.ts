@@ -182,18 +182,51 @@ describe("dev.seed", () => {
     expect((await turnsOf("long", 500)) - (await turnsOf("short", 50))).toBe(9)
   })
 
-  test("says how many of the items it read are not events, each time it reads some, and loads the rest", async () => {
-    const folder = workspace("demo", { tracker: [TICKET] })
+  test("says how many items of what it has read are not events, on every load until they are put right, and loads the rest", async () => {
+    const folder = workspace("demo", {})
+    const [chat, tracker] = [path.join(folder, "chat.jsonl"), path.join(folder, "tracker.jsonl")]
     const wrong = { ...REPLY, reactions: 3 }
-    fs.writeFileSync(path.join(folder, "chat.jsonl"), `${lines([KICKOFF])}not an event\n${JSON.stringify(wrong)}\n${lines([ASIDE])}`)
+    fs.writeFileSync(chat, `${lines([KICKOFF])}not an event\n${JSON.stringify(wrong)}\n${lines([ASIDE])}`)
+    fs.writeFileSync(tracker, `${lines([TICKET])}nor is this\n`)
     const { seed } = await seeding()
 
     const first = await seed(folder)
-    fs.appendFileSync(path.join(folder, "chat.jsonl"), "nor is this\n")
+    const again = await seed(folder)
+    fs.appendFileSync(chat, "nor this\n")
+    const withOneMore = await seed(folder)
+    fs.writeFileSync(chat, lines(CHAT))
+    const withTheChatPutRight = await seed(folder)
+    fs.writeFileSync(tracker, lines([TICKET]))
 
-    expect(first).toEqual(successOf(1, { accountId: "fixture-demo", streams: 2, events: 3, chunks: 3, rejected: 2, heldBack: 0 }))
-    expect(await seed(folder)).toMatchObject({ result: { events: 3, rejected: 1 } })
-    expect(await seed(folder)).toMatchObject({ result: { events: 3, rejected: 0 } })
+    expect(first).toEqual(successOf(1, { accountId: "fixture-demo", streams: 2, events: 3, chunks: 3, rejected: 3, heldBack: 0 }))
+    // Nothing was put right in between: the folder holds the same three lines that are not events, and the load says so again.
+    expect(again).toEqual(first)
+    expect(withOneMore).toMatchObject({ result: { events: 3, rejected: 4 } })
+    expect(withTheChatPutRight).toMatchObject({ result: { events: 4, rejected: 1 } })
+    expect(await seed(folder)).toMatchObject({ result: { events: 4, rejected: 0 } })
+  })
+
+  test("counts an item once, however many of its lines are not events", async () => {
+    const folder = workspace("demo", { tracker: [TICKET] })
+    const wrong = [
+      { ...REPLY, reactions: 3 },
+      { ...REPLY, sourceVersion: at(5), reactions: 4 }
+    ]
+    fs.writeFileSync(path.join(folder, "chat.jsonl"), wrong.map((line) => `${JSON.stringify(line)}\n`).join(""))
+    const { seed } = await seeding()
+
+    expect(await seed(folder)).toMatchObject({ result: { events: 1, rejected: 1 } })
+  })
+
+  test("does not count a line it has not come to: one that follows an event dated after now is judged once that event is read", async () => {
+    const folder = workspace("demo", { chat: [KICKOFF, message("m-later", { createdAt: at(30) })] })
+    fs.appendFileSync(path.join(folder, "chat.jsonl"), "not an event\n")
+    const { bench, seed } = await seeding()
+
+    expect(await seed(folder)).toMatchObject({ result: { events: 1, rejected: 0, heldBack: 1 } })
+    bench.clock.advance(30 * MINUTE)
+    expect(await seed(folder)).toMatchObject({ result: { events: 2, rejected: 1, heldBack: 0 } })
+    expect(await seed(folder)).toMatchObject({ result: { events: 2, rejected: 1, heldBack: 0 } })
   })
 
   test("loads a file that was put right in place: the next load reads it from its start, and no line stays counted as failed", async () => {
