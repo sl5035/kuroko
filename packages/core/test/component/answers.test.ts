@@ -1028,6 +1028,80 @@ describe("a question asked in a meeting that is in session", () => {
     })
   })
 
+  describe("after the user has said something that is no stored line yet", () => {
+    /**
+     * A core in a meeting in which the other side's line ended so far in, and the user's own words since end five minutes
+     * in: finished, which the echo filter holds for a second, or still in progress. The core's clock has not moved since.
+     */
+    async function coreThatHeard(mine: "final" | "partial", theirsEndMs: number) {
+      const core = await answeringCore()
+      onTestFinished(() => core.platform.logger.assertNoContent(SPOKEN))
+      const { meetingId } = await core.client.call("session.start", { title: "Quorum check", keep: false, source: "transcript" })
+      const theirs = { kind: "final", channel: "system", text: ON_TRACK, startMs: theirsEndMs - 2_000, endMs: theirsEndMs } as const
+      await core.client.call("session.transcriptEvent", theirs)
+      await core.client.call("session.transcriptEvent", {
+        kind: mine,
+        channel: "microphone",
+        text: LOOKING,
+        startMs: 298_000,
+        endMs: 300_000
+      })
+      const db = ownConnection(core)
+      return { ...core, meetingId, db, stored: () => db.all<{ channel: string }>("SELECT channel FROM meeting_segment ORDER BY seq") }
+    }
+
+    const NOT_HEARD = { code: "invalid_params", messageKey: NO_QUESTION_HEARD }
+
+    test("is refused with no question in words while the echo filter holds the user's line, as it is once the line is stored: the other side's line ended more than two minutes before it", async () => {
+      const core = await coreThatHeard("final", 2_000)
+
+      core.platform.clock.advance(999)
+      const held = await refusalOf(core.client.call("answer.ask", { meetingId: core.meetingId }))
+      const storedThen = core.stored()
+      core.platform.clock.advance(1)
+      const afterwards = await refusalOf(core.client.call("answer.ask", { meetingId: core.meetingId }))
+      await core.client.call("health", {})
+
+      expect([held, afterwards]).toMatchObject([NOT_HEARD, NOT_HEARD])
+      expect([storedThen, core.stored()]).toEqual([[{ channel: "system" }], [{ channel: "system" }, { channel: "microphone" }]])
+      expect(core.db.all("SELECT id FROM answer")).toEqual([])
+      expect(core.heard).toEqual([])
+      expect([core.llm.requests, searchedBy(core)]).toEqual([[], []])
+    })
+
+    test("is refused with no question in words while the user's turn is still in progress, which is never a stored line", async () => {
+      const core = await coreThatHeard("partial", 2_000)
+
+      const refusal = await refusalOf(core.client.call("answer.ask", { meetingId: core.meetingId }))
+      await core.client.call("health", {})
+
+      expect(refusal).toMatchObject(NOT_HEARD)
+      expect(core.stored()).toEqual([{ channel: "system" }])
+      expect(core.db.all("SELECT id FROM answer")).toEqual([])
+      expect(core.heard).toEqual([])
+    })
+
+    test.each(["final", "partial"] as const)(
+      "is about the other side's line that ended exactly two minutes before the user's words did, heard as a %s: the model is sent that line, and not words that are no line yet",
+      async (mine) => {
+        const core = await coreThatHeard(mine, 180_000)
+        core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+        const answer = await askIn(core)
+
+        expect(firstTold(core, answer.answerId)).toMatchObject({ params: { state: "retrieving", question: ON_TRACK } })
+        expect(core.stored()).toEqual([{ channel: "system" }])
+        expect(afterTheEvidence(firstRequest(core)).slice(1)).toEqual([
+          "<conversation>",
+          `Them: ${ON_TRACK}`,
+          "</conversation>",
+          "",
+          `Question: ${ON_TRACK}`
+        ])
+      }
+    )
+  })
+
   test("is refused when no question comes in words and the meeting's only lines are the user's own: nothing is stored, asked or told", async () => {
     const core = await coreInMeeting([
       ["microphone", "Do we know who is on call tonight?"],

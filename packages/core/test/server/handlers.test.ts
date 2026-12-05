@@ -41,7 +41,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     catalog: CATALOG,
     models,
     retrieve,
-    answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {} }),
+    answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {}, saidTo: (id) => sessionService.session.saidTo(id) }),
     files: createTestPlatform().files,
     startedAt: bench.clock.monotonic(),
     wake: () => {},

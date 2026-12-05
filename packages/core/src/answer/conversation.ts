@@ -11,7 +11,7 @@ export interface Conversation {
   theirs: string[]
 }
 
-/** How far back a conversation reaches from where its meeting's clock stands, which is where the last line ended. */
+/** How far back a conversation reaches from where its meeting's clock stands, which is where the newest words heard in it ended. */
 export const CONVERSATION_WINDOW_MS = 120_000
 export const MAX_CONVERSATION_LINES = 30
 /** A question of fewer words says too little to search by, so it is searched with the other side's line before it. */
@@ -28,11 +28,11 @@ const CLOSING = "</conversation>"
 const SPEAKERS: Readonly<Record<MeetingChannel, string>> = { microphone: "You", system: "Them" }
 
 /**
- * Reads the last two minutes of a meeting as the conversation so far: its lines that are no echo, each on one line behind
- * who said it, and of those the last thirty. A spoken line can so open no line of its own, and closes no wrapper.
+ * Reads a meeting's last two minutes, up to `saidToMs` if a session heard further, as the conversation so far: its lines that are no echo,
+ * each on one line behind who said it, and of those the last thirty. A spoken line can so open no line of its own, and closes no wrapper.
  */
-export function readConversation(db: Db, meetingId: string): Conversation {
-  const said = recentMeetingLines(db, meetingId, CONVERSATION_WINDOW_MS)
+export function readConversation(db: Db, meetingId: string, saidToMs?: number): Conversation {
+  const said = recentMeetingLines(db, meetingId, CONVERSATION_WINDOW_MS, saidToMs)
     .filter((line) => !line.echo)
     .map(({ channel, text }) => ({ channel, text: onOneLine(text) }))
     .filter(({ text }) => text !== "")

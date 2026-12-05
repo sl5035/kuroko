@@ -720,6 +720,71 @@ describe("transcriptEvent", () => {
   })
 })
 
+describe("where the meeting in session was said to", () => {
+  test("is where the newest words heard end: of a line that is stored, of a microphone line the echo filter still holds and of words in progress", () => {
+    const bench = started({ source: "transcript" })
+    const saidTo = [bench.session.saidTo(bench.meetingId)]
+
+    say(bench, { type: "final", channel: "system", text: "The rollout starts on Monday.", startMs: 200, endMs: 1_200 })
+    saidTo.push(bench.session.saidTo(bench.meetingId))
+    say(bench, { type: "final", channel: "microphone", text: "We ship the okapi census on Friday.", startMs: 299_000, endMs: 300_000 })
+    saidTo.push(bench.session.saidTo(bench.meetingId))
+    const held = stored(bench, bench.meetingId)
+    say(bench, { type: "partial", channel: "system", text: "The heron budget", startMs: 400_000, endMs: 400_700.4 })
+    saidTo.push(bench.session.saidTo(bench.meetingId))
+
+    expect(saidTo).toEqual([0, 1_200, 300_000, 400_700])
+    // The microphone's line had moved the clock while it was no row yet.
+    expect(held.map((line) => line.endMs)).toEqual([1_200])
+  })
+
+  test("counts what a stream says in progress, by the meeting's own times", () => {
+    const bench = listening()
+
+    bench.provider.stream(1).partial("We ship the okapi", 200, 600)
+
+    expect(bench.session.saidTo(bench.meetingId)).toBe(600)
+    expect(stored(bench, bench.meetingId)).toEqual([])
+  })
+
+  test("never goes back: a line that ended before the newest words heard leaves it where it stands, and so does the line's being stored", () => {
+    const bench = started({ source: "transcript" })
+    say(bench, { type: "final", channel: "system", text: "The heron budget is approved.", startMs: 8_000, endMs: 9_000 })
+
+    say(bench, { type: "final", channel: "microphone", text: "We ship the okapi census on Friday.", startMs: 4_000, endMs: 5_000 })
+    const waiting = bench.session.saidTo(bench.meetingId)
+    bench.clock.advance(ECHO_HOLD_MS)
+
+    expect([waiting, bench.session.saidTo(bench.meetingId)]).toEqual([9_000, 9_000])
+    expect(stored(bench, bench.meetingId).map((line) => line.endMs)).toEqual([9_000, 5_000])
+  })
+
+  test("is not moved by what the session takes nothing of: a line without words, and one timed beyond what a number holds exactly", () => {
+    const bench = started({ source: "transcript" })
+    say(bench, { type: "final", channel: "system", text: "The rollout starts on Monday.", startMs: 200, endMs: 1_200 })
+
+    say(bench, { type: "partial", channel: "system", text: " ", startMs: 50_000, endMs: 60_000 })
+    const refusal = thrownBy(() =>
+      say(bench, { type: "partial", channel: "microphone", text: "We ship", startMs: 100, endMs: Number.MAX_SAFE_INTEGER + 1 })
+    )
+
+    expect(isRpcError(refusal, "invalid_params")).toBe(true)
+    expect(bench.session.saidTo(bench.meetingId)).toBe(1_200)
+  })
+
+  test("is known of no meeting but the one in session: not before a start, not of another meeting, and not once the session is over", async () => {
+    const bench = started({ source: "transcript" })
+    say(bench, { type: "final", channel: "system", text: "The rollout starts on Monday.", startMs: 200, endMs: 1_200 })
+    const idle = sessionOn(bench).saidTo(bench.meetingId)
+    const live = [bench.session.saidTo(bench.meetingId), bench.session.saidTo("meeting-nowhere")]
+
+    await bench.session.finish()
+
+    expect([idle, ...live]).toEqual([undefined, 1_200, undefined])
+    expect(bench.session.saidTo(bench.meetingId)).toBeUndefined()
+  })
+})
+
 describe("the log of a session", () => {
   /** The words of five letters or more in what was said: any shorter would match the log's own words by accident. */
   function wordsIn(texts: Iterable<string>): string[] {

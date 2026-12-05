@@ -31,7 +31,9 @@ async function answering(keys: ProviderName[] = ["openai"]) {
   const retrieve = createRetriever({ ...bench, models })
   // The server is made of the handlers, and the handlers of what publishes on the server.
   let publish: RpcServer["publish"] = () => {}
-  const answers = createAnswers({ ...bench, runner: models, retrieve, publish: (event, params) => publish(event, params) })
+  // No session runs here: a meeting these tests ask in holds the lines they store, and nothing was heard beyond them.
+  const saidTo = (): undefined => undefined
+  const answers = createAnswers({ ...bench, runner: models, retrieve, saidTo, publish: (event, params) => publish(event, params) })
   const { rpc, socketPath, logger } = await serveRpc(answerHandlers({ ...bench, answers }))
   publish = rpc.publish
   const peer = await greetedPeer(socketPath)

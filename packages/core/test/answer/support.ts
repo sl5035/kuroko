@@ -260,6 +260,8 @@ export interface EngineOptions extends SearchOptions {
   retrieve?: Retrieve
   /** A sink to use in place of the one that keeps what it is told. */
   sink?: AnswerSink
+  /** Where a meeting in session was said to; without it no meeting is in session. */
+  saidTo?: (meetingId: string) => number | undefined
 }
 
 /** An engine over a bench, a scripted runner and a search that answers with the chunks titled so, best first. */
@@ -274,7 +276,8 @@ export function engineOver(bench: Bench, titles: readonly string[], options: Eng
     logger,
     runner,
     retrieve: options.retrieve ?? retrieve,
-    sink: options.sink ?? told.sink
+    sink: options.sink ?? told.sink,
+    saidTo: options.saidTo ?? (() => undefined)
   })
   return { bench, engine, runner, logger, told, asked }
 }

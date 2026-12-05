@@ -11,7 +11,6 @@ import {
   type AnswerTimings,
   type AnswerTrigger
 } from "../store/answers"
-import type { Db } from "../store/database"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
 import { readConversation, searchQuery } from "./conversation"
@@ -105,6 +104,8 @@ export interface AnswerEngine {
 export interface AnswerEngineOptions extends FastPathSeams {
   random: Random
   sink: AnswerSink
+  /** Where the newest words heard in the meeting in session end, in milliseconds into it, stored or not; undefined for another meeting. */
+  saidTo(meetingId: string): number | undefined
 }
 
 interface Run {
@@ -213,7 +214,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
   return {
     ask(request) {
       const startedAt = clock.monotonic()
-      const asked = understood(db, request)
+      const asked = understood(options, request)
       const answerId = newId(clock, random)
       insertAnswer(db, {
         id: answerId,
@@ -249,13 +250,14 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
  * What a request asks, read once, as it is asked: the conversation the question was put in is the one it is answered with.
  * Throws the RpcError to refuse the request with.
  */
-function understood(db: Db, { question, meetingId, image }: AskRequest): Understood {
+function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, image }: AskRequest): Understood {
   if (meetingId === undefined) {
     if (question === undefined) throw new RpcError("invalid_params", "a request holds neither a question nor a meeting to take one from")
     return { question, image }
   }
   if (readMeeting(db, meetingId) === undefined) throw new RpcError("not_found", "no meeting has that id")
-  const { text, theirs } = readConversation(db, meetingId)
+  // A meeting in session has heard words that are no line yet: the two minutes count back from those, as they will once they are stored.
+  const { text, theirs } = readConversation(db, meetingId, saidTo(meetingId))
   // The channel is the speaker: a question nobody typed is the other side's last line, and never one of the user's own.
   const taken = question ?? theirs.at(-1)
   if (taken === undefined) {

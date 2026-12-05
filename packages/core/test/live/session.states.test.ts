@@ -793,6 +793,16 @@ describe("a session that continues an interrupted meeting", () => {
     expect(stored(bench, bench.meetingId).at(-1)).toMatchObject({ seq: 3, startMs: 4_600, endMs: 5_900 })
   })
 
+  test("has the meeting said to where its stored lines ended, and to a later moment with the first words it hears", () => {
+    const bench = interrupted()
+
+    bench.session.start(request({ continues: bench.meetingId, source: "transcript" }))
+    const atTheStart = bench.session.saidTo(bench.meetingId)
+    say(bench, { type: "partial", channel: "microphone", text: "The okapi census", startMs: 200, endMs: 1_500 })
+
+    expect([atTheStart, bench.session.saidTo(bench.meetingId)]).toEqual([4_400, 5_900])
+  })
+
   // Whole milliseconds are exact in a number only up to its largest safe integer, and the store reads back none beyond it.
   test("takes no line that would end beyond what a number holds exactly once the meeting's own time is added: the meeting stays readable", () => {
     const bench = started({ source: "transcript" })

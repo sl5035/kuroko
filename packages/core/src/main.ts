@@ -305,7 +305,13 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     }
   })
   // An answer is told of on the socket, which is served only once everything here is built.
-  const answers = createAnswers({ ...seams, runner: models, retrieve, publish: (event, params) => rpc.publish(event, params) })
+  const answers = createAnswers({
+    ...seams,
+    runner: models,
+    retrieve,
+    saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
+    publish: (event, params) => rpc.publish(event, params)
+  })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
   settleWhatADeadCoreLeft(db, logger)

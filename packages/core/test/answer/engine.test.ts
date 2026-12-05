@@ -1020,6 +1020,37 @@ describe("an answer asked in a meeting", () => {
     expect(readAnswer(bench.db, id)?.question).toBe(ON_TRACK)
   })
 
+  test("counts the two minutes back from where the meeting in session was said to: the other side's line a millisecond further back is not taken, though no later line is stored", async () => {
+    const bench = await seededBench()
+    let saidToMs = 130_000
+    const saidTo = (meetingId: string): number | undefined => (meetingId === "meeting-1" ? saidToMs : undefined)
+    const { engine, runner, told, asked } = engineOver(bench, ALL_TITLES, { saidTo })
+    runner.reply(said("NOT_RECORDED"), ended())
+    runner.reply(said("NOT_RECORDED"), ended())
+    const meetingId = meeting(bench, [["system", ON_TRACK, 10_000]])
+
+    const id = engine.ask({ trigger: "manual", meetingId })
+    await told.end(id)
+    saidToMs += 1
+    const refusal = (() => {
+      try {
+        return engine.ask({ trigger: "manual", meetingId })
+      } catch (err) {
+        return err
+      }
+    })()
+    const typed = engine.ask({ question: WHO, trigger: "typed", meetingId })
+    await told.end(typed)
+
+    expect(readAnswer(bench.db, id)?.question).toBe(ON_TRACK)
+    expect(refusal).toMatchObject({ code: "invalid_params", messageKey: NO_QUESTION_HEARD })
+    expect(answersStored(bench)).toBe(2)
+    // A question in words is asked all the same, with no line of the other side to go by: none is in those two minutes.
+    expect(asked.map((search) => search.query)).toEqual([ON_TRACK, WHO])
+    expect(afterTheEvidence(runner).join("\n")).toContain(`Them: ${ON_TRACK}`)
+    expect(runner.calls[1]?.request.messages[0]?.text).not.toContain("<conversation>")
+  })
+
   test.each([
     ["with a question in words", QUESTION],
     ["with none", undefined]

@@ -160,17 +160,18 @@ export function meetingLines(db: Db, meetingId: string): MeetingLine[] {
 }
 
 /**
- * The lines of a meeting that ended in the last `windowMs` of its own clock, in the order of their numbers, without their
- * words' times. That clock stands where the meeting's last line ended, so a meeting that is over has its last minutes too.
+ * The lines of a meeting that ended in the last `windowMs` of its own clock, in the order of their numbers, without their words' times.
+ * That clock stands where its last line ended, so a meeting that is over has them too, or at `saidToMs` if a session heard further.
  */
-export function recentMeetingLines(db: Db, meetingId: string, windowMs: number): RecentMeetingLine[] {
+export function recentMeetingLines(db: Db, meetingId: string, windowMs: number, saidToMs = 0): RecentMeetingLine[] {
   return db
     .all<Omit<RecentMeetingLine, "echo"> & { echo: number }>(
       `SELECT seq, channel, text, is_echo AS echo FROM meeting_segment
-       WHERE meeting_id = ?1 AND end_ms >= (SELECT max(end_ms) FROM meeting_segment WHERE meeting_id = ?1) - ?2
+       WHERE meeting_id = ?1 AND end_ms >= max((SELECT max(end_ms) FROM meeting_segment WHERE meeting_id = ?1), ?3) - ?2
        ORDER BY seq`,
       meetingId,
-      windowMs
+      windowMs,
+      saidToMs
     )
     .map(({ echo, ...line }) => ({ ...line, echo: echo === 1 }))
 }

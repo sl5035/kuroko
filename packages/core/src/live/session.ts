@@ -188,6 +188,11 @@ export interface LiveSession {
   stop(): void
   /** For a start: interrupts every meeting a process that died left live or paused, and erases those that were not to be kept. */
   recover(): void
+  /**
+   * Where the newest words heard in the meeting in session end, in milliseconds into it: finished or in progress, stored or
+   * not. Undefined for any other meeting: of that one the stored lines are all there is.
+   */
+  saidTo(meetingId: string): number | undefined
 }
 
 /** From `sent` samples into a stream on, what the stream hears is the meeting's audio from sample `at` on. */
@@ -271,6 +276,8 @@ interface Session {
   /** What places the sample clock in the meeting: sample `sample` is the meeting's sample `at`. */
   base: { sample: number; at: number } | null
   heardTo: number
+  /** Where the newest words heard end, in milliseconds into the meeting: finished or in progress, stored or not. */
+  saidToMs: number
   channels: Record<MeetingChannel, Channel>
   echo: EchoFilter<Line>
   echoTimer: Cancel | null
@@ -452,6 +459,8 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       if (heard.final) live.counts.repeats += 1
       return
     }
+    // Before the line is stored or held: a microphone line waits a second for its row, and words in progress never have one.
+    live.saidToMs = Math.max(live.saidToMs, line.endMs)
     if (!line.final) {
       const { channel, text, startMs, endMs } = line
       const echo = live.echo.feed(line, clock.monotonic())
@@ -855,7 +864,9 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       })
       const kept = left.filter((meeting) => meeting.keep).length
       if (left.length > 0) logger.info(SCOPE, "recovered", { interrupted: kept, erased: left.length - kept })
-    }
+    },
+
+    saidTo: (meetingId) => (session?.meetingId === meetingId ? session.saidToMs : undefined)
   }
 }
 
@@ -892,6 +903,7 @@ function newSession(meetingId: string, request: StartRequest, provider: SttProvi
     offsetMs,
     base: null,
     heardTo: offsetMs * SAMPLES_PER_MS,
+    saidToMs: offsetMs,
     channels,
     echo: new EchoFilter<Line>((line) => behindBy(channels.system, line)),
     echoTimer: null,

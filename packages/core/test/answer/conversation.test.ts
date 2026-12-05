@@ -74,6 +74,18 @@ describe("readConversation", () => {
     expect(inside(readConversation(db, MEETING))).toEqual(["You: exactly two minutes back", "Them: the last line"])
   })
 
+  test("reaches two minutes back from where the meeting was said to, when that is beyond its last line: of a meeting in session, words that are no line yet", () => {
+    const db = meetingOf([
+      ["system", "one millisecond too early", 180_000 - 1],
+      ["microphone", "exactly two minutes back", 180_000],
+      ["system", "the last line that is stored", 190_000]
+    ])
+
+    expect(inside(readConversation(db, MEETING, 300_000))).toEqual(["You: exactly two minutes back", "Them: the last line that is stored"])
+    expect(inside(readConversation(db, MEETING, 310_000))).toEqual(["Them: the last line that is stored"])
+    expect(readConversation(db, MEETING, 310_001)).toEqual({ text: undefined, theirs: [] })
+  })
+
   test("goes by the meeting's own clock, and neither by the time of day nor by when a line was stored", () => {
     const { db } = openBench()
     insertMeeting(db, { id: MEETING, title: null, startedAt: at(0), keep: true })

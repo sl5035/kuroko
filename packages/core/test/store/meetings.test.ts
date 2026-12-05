@@ -232,6 +232,31 @@ describe("recentMeetingLines", () => {
     expect(recentMeetingLines(db, "meeting-1", 999).map((recent) => recent.seq)).toEqual([2])
   })
 
+  test("counts back from where the meeting was said to when that is beyond its last line's end: words that are no row yet have moved its clock", () => {
+    const { db } = openBench()
+    meeting(db, "meeting-1")
+    appendMeetingLine(db, line("meeting-1", 1, "Ended long before what was said last.", { startMs: 0, endMs: 2_000 }))
+
+    expect(recentMeetingLines(db, "meeting-1", 120_000, 122_000).map((recent) => recent.seq)).toEqual([1])
+    expect(recentMeetingLines(db, "meeting-1", 120_000, 122_001)).toEqual([])
+    expect(recentMeetingLines(db, "meeting-1", 120_000, 300_000)).toEqual([])
+  })
+
+  test("counts back from its last line's end when the meeting was said to no further than that: its clock never stands before a line it holds", () => {
+    const { db } = openBench()
+    meeting(db, "meeting-1")
+    appendMeetingLine(db, line("meeting-1", 1, "Too early by a millisecond.", { startMs: 0, endMs: 1_999 }))
+    appendMeetingLine(db, line("meeting-1", 2, "Just in time.", { startMs: 1_000, endMs: 2_000 }))
+    appendMeetingLine(db, line("meeting-1", 3, "The last to end.", { startMs: 121_000, endMs: 122_000 }))
+
+    for (const saidToMs of [0, 2_000, 121_999, 122_000]) {
+      expect(
+        recentMeetingLines(db, "meeting-1", 120_000, saidToMs).map((recent) => recent.seq),
+        `said to ${saidToMs} ms`
+      ).toEqual([2, 3])
+    }
+  })
+
   test("gives a meeting's own lines and no other meeting's, and none for a meeting without lines or one that does not exist", () => {
     const { db } = openBench()
     meeting(db, "meeting-1")
