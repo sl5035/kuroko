@@ -447,3 +447,98 @@ test("a meeting started with Don't keep leaves nothing in the core once it is st
   // What was said, asked and answered is content: no log has a word of it.
   expect(loggedOf(home, [SCRIPTED_LINE, "Theo Brandt", "Maya Okafor", "ENG-101", "billing"])).toEqual([])
 })
+
+test("when the core is killed in a meeting that is not kept, the answers asked in it leave the panel that showed them once the next core has erased them: what was heard in another client's meeting, and what was typed in the app's own", async ({
+  home,
+  launchApp,
+  models,
+  stt
+}) => {
+  const { socket } = homePaths(home)
+  // The app's own meeting is started with Listen further down, so the app is on Chromium's stand-in microphone.
+  const { app, toolbar, settings } = await startedOnStandInMicrophone(launchApp)
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const first = await setUp(home, settings, models, stt)
+
+  // A meeting of the test's own client that is not kept, in which the other side asks who owns the migration. Answer
+  // puts that to the core, and the panel shows what was heard over its answer.
+  await first.call("session.start", { source: "transcript", keep: false })
+  await say(first, "system", OWNER, 0, 4_000)
+  await toolbar.getByTitle("Show the live transcript").click()
+  const panel = await windowAt(app, "#/chat")
+  await expect(saidBy(panel, "Them")).toHaveText([OWNER])
+  await answerButton(panel).click()
+  const answers = panel.getByRole("article")
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answers.first().getByText("Heard", { exact: true })).toBeVisible()
+  await expect(answers.first()).toContainText(OWNER)
+  await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
+  const [heard] = await askedByTheApp(panel)
+  expect(await first.call("answer.get", { answerId: heard })).toMatchObject({ question: OWNER, state: "cited" })
+
+  // The core is killed under that meeting. The one started in its place erases what a dead core left of a meeting that
+  // is not kept before it serves anyone, the answer with it, and tells nobody: asked, it has neither.
+  const firstPid = await coreProcessId(app)
+  first.close()
+  process.kill(firstPid, "SIGKILL")
+  const secondPid = await coreProcessId(app, firstPid)
+  const second = await connectWhenServed(socket)
+  expect(second.hello.pid).toBe(secondPid)
+  expect((await second.call("meetings.list", {})).meetings).toEqual([])
+  await expect(second.call("answer.get", { answerId: heard })).rejects.toMatchObject({ code: "not_found" })
+  // The panel is the window that showed the answer, and it asks each core that is ready for what it shows. It says where
+  // the answer went and shows nothing of it, not its question, which the other side said. The shell lists it no more.
+  const gone = panel.getByText(ANSWER_GONE)
+  await expect(gone).toBeVisible({ timeout: CORE_READY_MS })
+  await expect(answers).toHaveCount(0)
+  await expect(panel.locator("body")).not.toContainText(OWNER)
+  await expect(panel.locator("body")).not.toContainText(OWNER_LINE)
+  expect(await askedByTheApp(panel)).toEqual([])
+
+  // The app's own meeting is started with Listen and Don't keep, on the key the shell handed the second core from the
+  // vault. A question typed while it is live is asked in it, and that core keeps its answer with the meeting.
+  await expect(toolbar.getByRole("button", { name: "Listen" })).toBeVisible({ timeout: CORE_READY_MS })
+  await toolbar.getByRole("switch", { name: "Don't keep this meeting" }).click()
+  await expect(toolbar.getByText(NOT_KEEPING)).toBeVisible()
+  await toolbar.getByRole("button", { name: "Listen" }).click()
+  await expect(toolbar.getByRole("button", { name: "Pause" })).toBeVisible()
+  const [own] = (await second.call("meetings.list", {})).meetings
+  expect(own).toMatchObject({ status: "live", keep: false })
+  // The box asks in a meeting only while the panel has heard that one is live, which is when it offers Answer.
+  await panel.getByRole("button", { name: "Answers", exact: true }).click()
+  await expect(answerButton(panel)).toBeVisible()
+  await ask(panel, OWNER)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
+  const [typed] = await askedByTheApp(panel)
+  expect(await second.call("answer.get", { answerId: typed })).toMatchObject({ question: OWNER, state: "cited" })
+
+  // That core is killed under the meeting, which waits. The third core has erased it, and the answer with it, and the
+  // shell begins another in its place that is not kept either: the meeting the question was asked in is no more.
+  second.close()
+  process.kill(secondPid, "SIGKILL")
+  await expect(toolbar.getByText(CORE_LOST)).toBeVisible()
+  const third = await connectWhenServed(socket)
+  expect(third.hello.pid).toBe(await coreProcessId(app, secondPid))
+  await expect(third.call("meetings.get", { meetingId: own.meetingId })).rejects.toMatchObject({ code: "not_found" })
+  await expect(third.call("answer.get", { answerId: typed })).rejects.toMatchObject({ code: "not_found" })
+  await expect.poll(async () => (await third.call("session.get", {})).state, { timeout: CORE_READY_MS }).toBe("live")
+  const begunAgain = (await third.call("meetings.list", {})).meetings
+  expect(begunAgain).toMatchObject([{ status: "live", keep: false }])
+  expect(begunAgain[0].meetingId).not.toBe(own.meetingId)
+  // The same panel says of this answer too where it went, under what it says of the first, and the shell lists neither.
+  await expect(gone).toHaveCount(2, { timeout: CORE_READY_MS })
+  await expect(gone.last()).toBeVisible()
+  await expect(answers).toHaveCount(0)
+  await expect(panel.locator("body")).not.toContainText(OWNER)
+  await expect(panel.locator("body")).not.toContainText(OWNER_LINE)
+  expect(await askedByTheApp(panel)).toEqual([])
+
+  // Stop erases the meeting that was begun in the erased one's place, and the core is left with no meeting at all.
+  await toolbar.getByRole("button", { name: "Stop", exact: true }).click()
+  await expect(toolbar.getByRole("button", { name: "Listen" })).toBeVisible()
+  expect((await third.call("meetings.list", {})).meetings).toEqual([])
+  third.close()
+  // What was asked and answered is content: no log has a word of it.
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor", "ENG-101", "billing"])).toEqual([])
+})
