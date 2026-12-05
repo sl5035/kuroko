@@ -2,6 +2,7 @@ import path from "node:path"
 import { RpcError } from "@kuroko/protocol"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
 import { createConnector } from "../connectors/registry"
+import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
 import { drain } from "../ingest/jobs"
@@ -47,7 +48,7 @@ export function devHandlers({ db, clock, random, logger, files, wake }: DevDepen
         wake()
       }
       const { events, chunks } = countAccountRows(db, account.id)
-      const { rejected, heldBack } = await countLeftOut(seams, connector, account.id, streams)
+      const { rejected, heldBack } = await settleLeftOut(seams, connector, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
     }
   }
@@ -71,10 +72,10 @@ async function workspaceStreams(connector: Connector): Promise<string[]> {
 }
 
 /**
- * What the streams hold that the account does not, counted in their files as they are and not in what one load happened
- * to read: a folder that was loaded before and never put right is told of each time.
+ * Counts what the streams hold that the account does not, in their files as they are and not in what one load happened to
+ * read: a folder never put right is told of each time. The failures recorded for what the files no longer hold are forgotten.
  */
-async function countLeftOut(
+async function settleLeftOut(
   { db, clock }: { db: Db; clock: Clock },
   connector: Connector,
   accountId: string,
@@ -87,8 +88,10 @@ async function countLeftOut(
     const rejected = new Set<string>()
     if (windowEnd !== null) {
       for await (const { failures } of givingWay(clock, connector.sync(stream, null, { end: windowEnd }))) {
-        for (const { source, kind, objectId } of failures) rejected.add(JSON.stringify([source, kind, objectId]))
+        for (const failure of failures) rejected.add(itemKey(failure))
       }
+      // A failure recorded for a line that has gone, moved or been put right is over, and no event of its object would ever end it.
+      await forgetOtherFailures({ db, clock }, { accountId, stream }, rejected)
     }
     left.rejected += rejected.size
     // What it held back runs on from the cursor: from the stream's first event dated after now.

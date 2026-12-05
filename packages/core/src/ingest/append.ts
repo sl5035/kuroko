@@ -2,7 +2,7 @@ import { z } from "zod"
 import { sourceEventSchema, type Batch, type ItemFailure, type SourceEvent } from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import type { Random } from "../platform/random"
-import { clearFailure, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
+import { clearFailure, listFailures, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
 import type { UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
@@ -47,6 +47,9 @@ interface StaleUnit {
   unit: UnitRef
   removal: boolean
 }
+
+/** How many of a stream's failures are looked at before the event loop gets its turn. */
+export const FAILURE_PAGE_SIZE = 200
 
 const HOUR_MS = 3_600_000
 // An item is set aside at its third failure and tried again after each of these waits; after the last it is given up.
@@ -115,6 +118,26 @@ export function appendBatch(
     saveCursor(db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: receivedAt })
     return { ...counts, failures: failures.length }
   })
+}
+
+/**
+ * Forgets every failure a stream is recorded with but those of the items whose keys are given, for a caller that has read
+ * the stream whole and knows what still fails in it: no event ends the failure of a line that names no object.
+ */
+export async function forgetOtherFailures(
+  { db, clock }: { db: Db; clock: Clock },
+  stream: StreamRef,
+  failing: ReadonlySet<string>
+): Promise<void> {
+  const next = (after?: Item): Item[] => listFailures(db, stream, { after, limit: FAILURE_PAGE_SIZE })
+  for (let page = next(); page.length > 0; page = next(page.at(-1))) {
+    const over = page.filter((item) => !failing.has(itemKey(item)))
+    db.transaction(() => {
+      for (const item of over) clearFailure(db, { ...stream, ...item })
+    })
+    // One page, then the event loop gets its turn: a stream with many failures keeps no live work waiting.
+    await clock.turn()
+  }
 }
 
 /** Stores one event, and returns the keys of the units it leaves stale; undefined when the log already holds it. */
@@ -233,7 +256,8 @@ function distinctItems(failures: ItemFailure[]): ItemFailure[] {
   return [...new Map(failures.map((failure) => [itemKey(failure), failure])).values()]
 }
 
-function itemKey({ source, kind, objectId }: Item): string {
+/** What tells one item of a stream from another, as one text. */
+export function itemKey({ source, kind, objectId }: Item): string {
   return JSON.stringify([source, kind, objectId])
 }
 

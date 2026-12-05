@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import type { ItemFailure, SourceEvent } from "../../src/connectors/contract"
-import { eventIdOf, failureRetryDelayMs } from "../../src/ingest/append"
+import { eventIdOf, FAILURE_PAGE_SIZE, failureRetryDelayMs, forgetOtherFailures, itemKey } from "../../src/ingest/append"
 import { type Random, seededRandom } from "../../src/platform/random"
 import { readHead, readPlacement, readStream } from "../../src/store"
 import {
@@ -24,8 +24,10 @@ import {
   removal,
   rows,
   SECOND,
+  START,
   storedEvents,
   STREAM,
+  TurnCountingClock,
   type Bench
 } from "./support"
 
@@ -755,6 +757,67 @@ describe("appendBatch and items that failed", () => {
 
     expect(failures(bench)).toHaveLength(4)
     expect(bench.db.get("SELECT max(attempts) AS most FROM sync_failure")).toEqual({ most: 1 })
+  })
+})
+
+describe("forgetOtherFailures", () => {
+  const failed = (objectId: string, kind = "message"): ItemFailure => ({ source: "slack", kind, objectId, reason: "unreadable_item" })
+
+  test("forgets the failures of a stream but those of the items it is given, which stay as they were", async () => {
+    const bench = openBench()
+    append(bench, [], { failures: [failed("m1"), failed("m2"), failed("m3"), failed("m2", "comment")] })
+    bench.clock.advance(MINUTE)
+    append(bench, [], { failures: [failed("m2")] })
+    const before = failures(bench)
+
+    await forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set([failed("m2"), failed("m9")].map(itemKey)))
+
+    expect(before).toHaveLength(4)
+    expect(failures(bench)).toMatchObject([{ kind: "message", objectId: "m2", attempts: 2, firstAt: at(0), lastAt: at(1) }])
+    expect(before).toContainEqual(failures(bench)[0])
+  })
+
+  test("given no item, forgets every failure of the stream, and none of another stream or another account", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [], { failures: [failed("m1"), failed("m2")] })
+    append(bench, [], { failures: [failed("m1")], stream: "channel:another" })
+    append(bench, [], { failures: [failed("m1")], accountId: OTHER_ACCOUNT })
+
+    await forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set())
+
+    expect(bench.db.all("SELECT account_id AS accountId, stream FROM sync_failure ORDER BY account_id")).toEqual([
+      { accountId: OTHER_ACCOUNT, stream: STREAM },
+      { accountId: ACCOUNT, stream: "channel:another" }
+    ])
+  })
+
+  test("goes through more failures than a page of them holds, and gives the event loop its turn after each page", async () => {
+    const clock = new TurnCountingClock(START)
+    const bench = openBench(clock)
+    const name = (number: number): string => `m${String(number).padStart(4, "0")}`
+    const all = Array.from({ length: FAILURE_PAGE_SIZE * 2 + 30 }, (_, n) => failed(name(n)))
+    append(bench, [], { failures: all })
+    // One of every seven stays, on each of the three pages.
+    const kept = all.filter((_, n) => n % 7 === 0)
+
+    await forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set(kept.map(itemKey)))
+
+    expect(failures(bench).map((failure) => failure.objectId)).toEqual(kept.map((failure) => failure.objectId))
+    expect(clock.turns).toBe(3)
+  })
+
+  test("leaves the stream as it was when the store refuses a deletion: no page is half forgotten", async () => {
+    const bench = openBench()
+    append(bench, [], { failures: [failed("m1"), failed("m2"), failed("m3")] })
+    const before = failures(bench)
+    bench.db.exec(
+      "CREATE TRIGGER refuse_m3 BEFORE DELETE ON sync_failure WHEN OLD.object_id = 'm3' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+
+    await expect(forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set())).rejects.toThrow("refused by the test")
+
+    expect(failures(bench)).toEqual(before)
   })
 })
 

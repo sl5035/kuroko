@@ -36,6 +36,9 @@ export interface FailureRef extends StreamRef {
   objectId: string
 }
 
+/** What names a failing item within its stream. */
+export type FailedItem = Pick<FailureRef, "source" | "kind" | "objectId">
+
 /** How an item that could not be read stands: how often it has failed, and whether it is set aside. */
 export interface FailureCount {
   attempts: number
@@ -175,6 +178,23 @@ export function readFailure(db: Db, { accountId, stream, source, kind, objectId 
     source,
     kind,
     objectId
+  )
+}
+
+/**
+ * The items a stream is recorded as failing with, in the order of source, kind and id: at most `limit` of them, those
+ * that follow `after` when it is given. No failure has three empty names, so a page after nothing begins with the first.
+ */
+export function listFailures(db: Db, { accountId, stream }: StreamRef, page: { after?: FailedItem; limit: number }): FailedItem[] {
+  return db.all<FailedItem>(
+    `SELECT source, kind, object_id AS objectId FROM sync_failure
+     WHERE account_id = ? AND stream = ? AND (source, kind, object_id) > (?, ?, ?) ORDER BY source, kind, object_id LIMIT ?`,
+    accountId,
+    stream,
+    page.after?.source ?? "",
+    page.after?.kind ?? "",
+    page.after?.objectId ?? "",
+    page.limit
   )
 }
 

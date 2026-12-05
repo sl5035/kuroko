@@ -576,6 +576,33 @@ describe("kuroko seed", () => {
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
 
+  test("leaves sources and status counting the failures the folder still holds: a line that moved once, and one that is gone not at all", async () => {
+    const { home } = ownTempHome()
+    const folder = path.join(ownTempHome().home, "notes")
+    const [first = "", second = ""] = fs.readFileSync(path.join(SMALL_WORKSPACE, "docs.jsonl"), "utf8").split("\n")
+    fs.mkdirSync(folder)
+    /** Runs a command on the data folder with a core of its own, and returns its exit status with the line it prints for the account. */
+    const ran = async (...argv: string[]): Promise<[number, string | undefined]> => {
+      const host = ownHost()
+      const status = await runCommand([...argv, ...homeFlag(home)], host, createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) }))
+      const printed = host.stdout().split("\n")
+      return [status, printed.find((line) => line.includes('fixture "notes"'))]
+    }
+    const seeded = async (...docs: string[]): Promise<number> => {
+      fs.writeFileSync(path.join(folder, "docs.jsonl"), docs.map((line) => `${line}\n`).join(""))
+      return (await ran("seed", folder))[0]
+    }
+    const account = (failures: string): string => `fixture-notes: fixture "notes", connected, 2 events, 6 chunks, ${failures}`
+
+    const spoilt = [await seeded(first, "not an event", second), await ran("sources")]
+    const moved = [await seeded(first, second, "not an event"), await ran("sources")]
+    const putRight = [await seeded(first, second), await ran("sources"), await ran("status")]
+
+    expect(spoilt).toEqual([1, [0, account("1 failure")]])
+    expect(moved).toEqual([1, [0, account("1 failure")]])
+    expect(putRight).toEqual([0, [0, account("0 failures")], [0, `  ${account("0 failures")}`]])
+  })
+
   test("against a running core that does not serve the development methods, explains that in one line and exits with 1", async () => {
     const { home, client } = await ownTestCore({ clock: clockAfter(SMALL_WORKSPACE) })
     const host = ownHost()

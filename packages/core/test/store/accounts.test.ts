@@ -3,10 +3,12 @@ import {
   countAccountRows,
   insertAccount,
   listAccounts,
+  listFailures,
   listStreams,
   markStreamError,
   markStreamOk,
-  saveCursor
+  saveCursor,
+  saveFailure
 } from "../../src/store/index"
 import { ACCOUNT, append, at, connect, deriveQueued, document, message, openBench, OTHER_ACCOUNT } from "../ingest/support"
 
@@ -47,6 +49,33 @@ describe("listStreams", () => {
       { stream: "tracker", cursor: { page: 3 }, windowEnd: at(2), lastOkAt: at(2), lastError: null, updatedAt: at(2) }
     ])
     expect(listStreams(db, "acct-unknown")).toEqual([])
+  })
+})
+
+describe("listFailures", () => {
+  test("gives the items a stream is failing with, a page at a time in the order of source, kind and id, and no other stream's", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const failed = (source: string, kind: string, objectId: string, stream = "chat", accountId = ACCOUNT): void =>
+      saveFailure(db, { accountId, stream, source, kind, objectId }, { reason: "unreadable_item", attempts: 1, at: at(0), nextAt: null })
+    failed("slack", "message", "m2")
+    failed("slack", "message", "m1")
+    failed("slack", "comment", "m9")
+    failed("fixture", "unknown", "7")
+    failed("slack", "message", "m3", "tracker")
+    failed("slack", "message", "m4", "chat", OTHER_ACCOUNT)
+    const page = (after?: { source: string; kind: string; objectId: string }, limit = 2) =>
+      listFailures(db, { accountId: ACCOUNT, stream: "chat" }, { after, limit })
+    const item = (source: string, kind: string, objectId: string) => ({ source, kind, objectId })
+
+    const first = page()
+    const second = page(first.at(-1))
+
+    expect(first).toEqual([item("fixture", "unknown", "7"), item("slack", "comment", "m9")])
+    expect(second).toEqual([item("slack", "message", "m1"), item("slack", "message", "m2")])
+    expect(page(second.at(-1))).toEqual([])
+    expect(page(undefined, 50)).toEqual([...first, ...second])
+    expect(listFailures(db, { accountId: ACCOUNT, stream: "nowhere" }, { limit: 50 })).toEqual([])
   })
 })
 

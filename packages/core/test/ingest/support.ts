@@ -47,6 +47,16 @@ export class TurnHoldingClock extends FakeClock {
   }
 }
 
+/** A clock that counts the turns of the event loop asked of it. */
+export class TurnCountingClock extends FakeClock {
+  turns = 0
+
+  override turn(): Promise<void> {
+    this.turns += 1
+    return super.turn()
+  }
+}
+
 /**
  * Opens a bench with one connected account in it; the database is closed and its folder removed when the test finishes.
  * Its clock starts where every bench's does, and is `clock` when the test brings one.

@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { devHandlers } from "../../src/server/dev"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
-import { createTestPlatform, FakeClock } from "../../src/testing/index"
+import { createTestPlatform } from "../../src/testing/index"
 import {
   ACCOUNT,
   at,
@@ -18,6 +18,7 @@ import {
   START,
   storedChunks,
   storedEvents,
+  TurnCountingClock,
   type Bench
 } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
@@ -53,16 +54,6 @@ async function seeding(bench: Bench = openBench()) {
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   return { bench, wakes, rpcLogger: logger, seed: (folder: string) => peer.request(1, "dev.seed", { path: folder }) }
-}
-
-/** A clock that counts the turns of the event loop asked of it. */
-class TurnCountingClock extends FakeClock {
-  turns = 0
-
-  override turn(): Promise<void> {
-    this.turns += 1
-    return super.turn()
-  }
 }
 
 /** A cursor of the fixture connector that stands after so many lines, whatever those lines are. */
@@ -243,6 +234,74 @@ describe("dev.seed", () => {
     expect(failing).toBe(3)
     expect(await seed(folder)).toMatchObject({ result: { events: 3, chunks: 2, rejected: 0 } })
     expect(countAccountRows(bench.db, "fixture-demo")).toEqual({ events: 3, chunks: 2, failures: 0 })
+  })
+
+  test("forgets the failure of a line that names no object once a load no longer finds the line there, and counts a line that moved once", async () => {
+    const folder = workspace("demo", {})
+    const file = path.join(folder, "chat.jsonl")
+    fs.writeFileSync(file, `${lines([KICKOFF])}not an event\n${lines([REPLY])}`)
+    const { bench, seed } = await seeding()
+    const failing = (): unknown[] => bench.db.all("SELECT source, kind, object_id AS objectId FROM sync_failure ORDER BY object_id")
+
+    const spoilt = await seed(folder)
+    const atFirst = failing()
+    fs.writeFileSync(file, `${lines([KICKOFF, REPLY])}not an event\n`)
+    const moved = await seed(folder)
+    const onceMoved = failing()
+    fs.writeFileSync(file, lines([KICKOFF, REPLY]))
+
+    expect([spoilt, moved]).toMatchObject([{ result: { events: 2, rejected: 1 } }, { result: { events: 2, rejected: 1 } }])
+    // A line that says nothing of its object is named by where it stands.
+    expect(atFirst).toEqual([{ source: "fixture", kind: "unknown", objectId: "2" }])
+    expect(onceMoved).toEqual([{ source: "fixture", kind: "unknown", objectId: "3" }])
+    expect(await seed(folder)).toMatchObject({ result: { events: 2, rejected: 0 } })
+    expect(failing()).toEqual([])
+  })
+
+  test("forgets the failure of a line that named its object under a kind no event has, once the line is put right", async () => {
+    const folder = workspace("demo", { chat: [KICKOFF] })
+    const file = path.join(folder, "chat.jsonl")
+    fs.appendFileSync(file, `${JSON.stringify({ ...REPLY, kind: "mesage" })}\n`)
+    const { bench, seed } = await seeding()
+
+    const spoilt = await seed(folder)
+    const failing = bench.db.all("SELECT source, kind, object_id AS objectId FROM sync_failure")
+    fs.writeFileSync(file, lines([KICKOFF, REPLY]))
+
+    expect(spoilt).toMatchObject({ result: { events: 1, rejected: 1 } })
+    expect(failing).toEqual([{ source: "slack", kind: "mesage", objectId: "m-reply" }])
+    expect(await seed(folder)).toMatchObject({ result: { events: 2, rejected: 0 } })
+    expect(countAccountRows(bench.db, "fixture-demo")).toMatchObject({ events: 2, failures: 0 })
+  })
+
+  test("keeps the failures a load still finds in a stream, each with what was counted of it, and those of the streams it did not touch", async () => {
+    const folder = workspace("demo", { chat: [KICKOFF] })
+    const [chat, tracker] = [path.join(folder, "chat.jsonl"), path.join(folder, "tracker.jsonl")]
+    fs.appendFileSync(chat, `not an event\n${JSON.stringify({ ...ASIDE, reactions: 3 })}\n`)
+    fs.writeFileSync(tracker, `nor is this\n${lines([TICKET])}`)
+    const { bench, seed } = await seeding()
+    await seed(folder)
+    const before = rows(bench.db, "sync_failure")
+    bench.clock.advance(MINUTE)
+
+    fs.appendFileSync(chat, lines([REPLY]))
+    const grown = await seed(folder)
+    const afterItGrew = rows(bench.db, "sync_failure")
+    // The line that names no object goes: the file is read again from its start, and the line that stays is counted once more.
+    fs.writeFileSync(chat, `${lines([KICKOFF])}${JSON.stringify({ ...ASIDE, reactions: 3 })}\n${lines([REPLY])}`)
+
+    expect(before).toHaveLength(3)
+    expect(grown).toMatchObject({ result: { events: 3, rejected: 3 } })
+    expect(afterItGrew).toEqual(before)
+    expect(await seed(folder)).toMatchObject({ result: { events: 3, rejected: 2 } })
+    expect(
+      bench.db.all(
+        "SELECT stream, kind, object_id AS objectId, attempts, first_at AS firstAt, last_at AS lastAt FROM sync_failure ORDER BY stream"
+      )
+    ).toEqual([
+      { stream: "chat", kind: "message", objectId: "m-aside", attempts: 2, firstAt: at(0), lastAt: at(1) },
+      { stream: "tracker", kind: "unknown", objectId: "1", attempts: 1, firstAt: at(0), lastAt: at(0) }
+    ])
   })
 
   test("loads the events a file gained anywhere, not only at its end", async () => {
