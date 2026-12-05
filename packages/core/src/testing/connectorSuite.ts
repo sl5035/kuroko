@@ -142,10 +142,11 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       const second = await syncAll(bench, subject)
       if (!second.incremental) return
       for (const { stream, batches, events } of first.read) {
-        const again = second.read.find((read) => read.stream === stream)?.events ?? 0
+        const again = second.read.find((read) => read.stream === stream) ?? { batches: 0, events: 0 }
+        // Less in either measure is less: batches that hold no event tell nothing in events, and an overlap may hold every event.
         check(
-          batches < 2 || again < events,
-          `a second sync read all ${events} events of stream ${JSON.stringify(stream)} again from its stored cursor: ` +
+          batches < 2 || again.batches < batches || again.events < events,
+          `a second sync read all ${batches} batches of stream ${JSON.stringify(stream)}, ${events} events, again from its stored cursor: ` +
             "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
         )
       }

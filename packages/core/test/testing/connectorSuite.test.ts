@@ -278,11 +278,53 @@ describe("connectorSuite", () => {
     const ended = await outcomes(subject(rereading))
 
     expect(ended[RESUMES ?? ""]).toBe(
-      'a second sync read all 6 events of stream "chat" again from its stored cursor: ' +
+      'a second sync read all 4 batches of stream "chat", 6 events, again from its stored cursor: ' +
         "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
     )
     // Nothing is lost or repeated by it: the log forgives what it already holds, so no other test can tell.
     expect({ ...ended, [RESUMES ?? ""]: PASSED }).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("passes a connector that resumes on a stream whose batches hold no event: it is judged by the batches it reads again", async () => {
+    // Three pages the connector keeps nothing of, each yielded as a batch with its cursor.
+    const quiet = paged({ ...PAGES, quiet: [[], [], []] })
+
+    expect(await outcomes(subject(quiet))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("passes a connector that reads the one batch that holds a stream's events again, having read fewer batches than at first", async () => {
+    // The tracker's first page is empty, and the lagging cursor has the second sync read its second page again: every event, half the batches.
+    const overlapping = paged({ ...PAGES, tracker: [[], [TICKET]] }, { cursorAfter: (pagesRead) => Math.max(0, pagesRead - 1) })
+
+    expect(await outcomes(subject(overlapping))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("passes a connector that reads a short overlap again in as many batches as its first read took: it is judged by the events too", async () => {
+    // From no cursor a stream comes three events to a batch. From a cursor, which counts events, its last two come again, one to a batch.
+    const smallSteps: ConnectorSubject["build"] = () => ({
+      source: "made-up",
+      capabilities: { incremental: true, fidelity: "upsert", push: false },
+      streams: () => Promise.resolve(Object.keys(PAGES)),
+      async *sync(stream, cursor, window) {
+        const events = (PAGES[stream] ?? []).flat().filter((event) => event.occurredAt <= window.end)
+        const [from, size] = typeof cursor === "number" ? [Math.max(0, cursor - 2), 1] : [0, 3]
+        for (let read = from; read < events.length; read += size) {
+          const batch = events.slice(read, read + size)
+          yield { events: batch, cursor: read + batch.length, failures: [] }
+        }
+      }
+    })
+
+    expect(await outcomes(subject(smallSteps))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("fails a connector that says it resumes and reads a stream whose batches hold no event whole again", async () => {
+    const rereading = paged({ quiet: [[], [], []], ...PAGES }, { ignoresCursor: true })
+
+    expect((await outcomes(subject(rereading)))[RESUMES ?? ""]).toBe(
+      'a second sync read all 3 batches of stream "quiet", 0 events, again from its stored cursor: ' +
+        "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+    )
   })
 
   test("passes a connector that reads every stream whole again on each sync, when it does not say it resumes from a cursor", async () => {
