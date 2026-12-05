@@ -720,6 +720,30 @@ describe("what a process writes out", () => {
   })
 })
 
+describe("a doc comment", () => {
+  const FILES = [...CORE_SOURCE, ...PROTOCOL_SOURCE, ...TESTS, "apps/desktop/src/main/index.ts", "eslint.config.js"]
+  const PARTED = finding("kuroko/doc-comments", "describes nothing")
+
+  it.each([
+    ["another doc comment", "/** What the first is. */\n/** What the second is. */\nexport const second = 2\n\nexport const first = 1"],
+    ["a line comment", "/** What the first is. */\n// Why the second is what it is.\nexport const second = 2\n\nexport const first = 1"],
+    ["a comment after an empty line", "/**\n * What the first is.\n */\n\n/* Why the second is what it is. */\nexport const second = 2"]
+  ])("that is followed by %s is an error: what was put under it has parted it from what it describes", async (_what, code) => {
+    for (const file of FILES) expect(await lint(UNTYPED, file, code), file).toEqual([PARTED])
+  })
+
+  it("may stand over what it describes, and a comment of another kind over a comment", async () => {
+    const code = [
+      "/** What the first is. */\nexport const first = 1",
+      "// Why the second is what it is,\n// on two lines.\nexport const second = 2",
+      "/* A remark. */\n/** What the third is. */\nexport const third = 3",
+      'export const fourth = {\n  /** What it holds. */\n  held: 4,\n  // And why.\n  why: "so"\n}'
+    ].join("\n\n")
+
+    for (const file of FILES) expect(await lint(UNTYPED, file, code), file).toEqual([])
+  })
+})
+
 // Type information needs a file TypeScript can find, so these snippets are linted in this file's place.
 describe("promises in packages/", () => {
   const file = path.relative(ROOT, import.meta.filename)

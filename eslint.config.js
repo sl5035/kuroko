@@ -369,13 +369,30 @@ function requireStaticImports(context) {
   }
 }
 
+/** Reports a doc comment that another comment follows: code put under it, with a comment of its own, parted it from what it describes. */
+function keepDocComments(context) {
+  const { sourceCode } = context
+  return {
+    Program() {
+      for (const comment of sourceCode.getAllComments()) {
+        if (comment.type !== "Block" || !comment.value.startsWith("*")) continue
+        const next = sourceCode.getTokenAfter(comment, { includeComments: true })
+        if (next?.type !== "Block" && next?.type !== "Line") continue
+        const message = "Another comment follows this doc comment, so it describes nothing. Put it directly over what it describes."
+        context.report({ loc: comment.loc, message })
+      }
+    }
+  }
+}
+
 // One check under two names: a file can fall under both, and ESLint keeps one set of options per rule name.
 const KUROKO_PLUGIN = {
   rules: {
     "package-imports": { meta: { schema: { type: "array" } }, create: forbidImports },
     "seam-imports": { meta: { schema: { type: "array" } }, create: forbidImports },
     "core-layers": { meta: { schema: [{ type: "object" }] }, create: enforceCoreLayers },
-    "static-imports": { meta: { schema: [] }, create: requireStaticImports }
+    "static-imports": { meta: { schema: [] }, create: requireStaticImports },
+    "doc-comments": { meta: { schema: [] }, create: keepDocComments }
   }
 }
 
@@ -416,6 +433,7 @@ export default tseslint.config(
       "no-var": "error",
       "prefer-const": "error",
       "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX],
+      "kuroko/doc-comments": "error",
       // By default the rule lets @ts-expect-error through when a description follows it.
       "@typescript-eslint/ban-ts-comment": ["error", { "ts-expect-error": true }],
       "@typescript-eslint/consistent-type-imports": ["error", { fixStyle: "inline-type-imports" }],

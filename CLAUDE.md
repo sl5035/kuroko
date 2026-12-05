@@ -302,6 +302,7 @@ Follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/
 
 **Docs and comments**
 - `/** */` doc comments go on exported declarations whose name and types do not already say everything. The summary is one sentence ending in a period. The two-line rule still applies.
+- A doc comment stands directly over what it describes. The lint refuses one that another comment follows: that is what code leaves behind when it is put, with a comment of its own, between a doc comment and its declaration.
 - TODOs read `// TODO: <issue link> - <what to do>`. They name no person, and anything deferred states a concrete trigger or date.
 
 **Language rules**

@@ -124,7 +124,6 @@ const TRANSCRIPT_EVENT_SCHEMA = z
   })
   .refine(({ startMs, endMs }) => endMs >= startMs, { path: ["endMs"] })
 
-/** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 // A letter, a numeral, a mark of punctuation or a symbol: what a question that says anything holds at least one of.
 const SAID = /[\p{L}\p{N}\p{P}\p{S}]/u
 
@@ -136,6 +135,7 @@ export function saysSomething(question: string): boolean {
   return SAID.test(question)
 }
 
+/** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
   hello: {
     params: z.strictObject({ client: z.string().min(1), protocolVersion: z.int() }),
