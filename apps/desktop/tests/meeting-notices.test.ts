@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest"
+import { NO_NOTICES, noticeLine, noticesReducer, type NoticeAction } from "../src/renderer/lib/meetingNotices"
+import type { MeetingNotice } from "../src/shared/meeting"
+
+const shell = (notice: MeetingNotice): NoticeAction => ({ type: "shell", notice })
+const stream = (code: "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "audio_gap", channel: "microphone" | "system") =>
+  ({ type: "session", code, channel }) satisfies NoticeAction
+
+/** The line a window shows once it has heard all of this, in this order. */
+function lineAfter(...heard: NoticeAction[]): string | null {
+  return noticeLine(heard.reduce(noticesReducer, NO_NOTICES))
+}
+
+const microphoneDenied = shell({ code: "source_failed", source: "microphone", failure: "denied" })
+const microphoneSilent = shell({ code: "source_silent", source: "microphone" })
+const systemFailed = shell({ code: "source_failed", source: "system", failure: "denied" })
+const systemSilent = shell({ code: "source_silent", source: "system" })
+const noSource = shell({ code: "capture_ended", reason: "no_source" })
+const restarting = shell({ code: "capture_restarting" })
+
+const MICROPHONE_DENIED = /^Microphone access was denied\./
+const MICROPHONE_SILENT = /^The microphone isn't sending any sound\./
+const SYSTEM_FAILED = /^System audio needs macOS 13 or newer/
+const SYSTEM_SILENT = /^No sound is coming from this Mac's audio\./
+const NO_SOURCE = /^No audio source could be opened, so the meeting is paused\./
+const RESTARTING = /^The audio capture stopped by itself\./
+const RECONNECTING = /^The connection to speech-to-text was lost\./
+
+describe("what the sources of the capture say", () => {
+  it("is nothing while nothing was said", () => {
+    expect(lineAfter()).toBeNull()
+  })
+
+  it("is shown until that source opens, is heard again, or is swapped in place for the same one", () => {
+    expect(lineAfter(microphoneDenied)).toMatch(MICROPHONE_DENIED)
+    expect(lineAfter(microphoneDenied, shell({ code: "source_opened", source: "microphone" }))).toBeNull()
+    expect(lineAfter(microphoneSilent, shell({ code: "source_heard", source: "microphone" }))).toBeNull()
+    expect(lineAfter(microphoneSilent, shell({ code: "source_swapped", source: "microphone", fellBack: false }))).toBeNull()
+    expect(lineAfter(shell({ code: "source_swapped", source: "microphone", fellBack: true }))).toMatch(
+      /^The microphone you picked is gone,/
+    )
+  })
+
+  it("is kept for each source, so that one source's recovery never hides what the other said", () => {
+    expect(lineAfter(systemFailed, microphoneSilent, shell({ code: "source_heard", source: "microphone" }))).toMatch(SYSTEM_FAILED)
+    expect(lineAfter(microphoneSilent, shell({ code: "source_opened", source: "system" }))).toMatch(MICROPHONE_SILENT)
+    expect(
+      lineAfter(microphoneSilent, shell({ code: "source_opened", source: "system" }), shell({ code: "source_heard", source: "microphone" }))
+    ).toBeNull()
+  })
+
+  // Without system audio nothing the other side says is heard.
+  it("puts system audio that failed before anything of the microphone", () => {
+    expect(lineAfter(microphoneDenied, systemFailed)).toMatch(SYSTEM_FAILED)
+    expect(lineAfter(systemFailed, microphoneDenied)).toMatch(SYSTEM_FAILED)
+  })
+
+  // System audio is silent whenever nothing plays: that line must not hide a microphone that hears nothing of the user.
+  it("puts whatever there is to say of the microphone before system audio that is merely silent", () => {
+    expect(lineAfter(systemSilent)).toMatch(SYSTEM_SILENT)
+    expect(lineAfter(systemSilent, microphoneDenied)).toMatch(MICROPHONE_DENIED)
+    expect(lineAfter(microphoneSilent, systemSilent)).toMatch(MICROPHONE_SILENT)
+    expect(lineAfter(systemSilent, shell({ code: "source_swapped", source: "microphone", fellBack: true }))).toMatch(
+      /^The microphone you picked is gone,/
+    )
+    expect(lineAfter(systemSilent, microphoneSilent, shell({ code: "source_heard", source: "microphone" }))).toMatch(SYSTEM_SILENT)
+  })
+
+  // A capture reports each source it is started on, and nothing of one it was started without.
+  it("is forgotten when a capture starts: a source the new capture was started without says nothing more", () => {
+    expect(lineAfter(systemSilent, microphoneDenied, shell({ code: "capture_starting" }))).toBeNull()
+    expect(lineAfter(systemSilent, shell({ code: "capture_starting" }), microphoneSilent)).toMatch(MICROPHONE_SILENT)
+    expect(lineAfter(microphoneDenied, shell({ code: "capture_starting" }), systemSilent)).toMatch(SYSTEM_SILENT)
+  })
+})
+
+describe("what is said of the meeting as a whole", () => {
+  it("comes before what a channel's stream says, which comes before what a source says", () => {
+    expect(lineAfter(microphoneSilent, stream("stt_reconnecting", "system"))).toMatch(RECONNECTING)
+    expect(lineAfter(microphoneSilent, stream("stt_reconnecting", "system"), shell({ code: "core_lost" }))).toMatch(
+      /^Kuroko's core stopped\./
+    )
+    expect(lineAfter(microphoneSilent, shell({ code: "capture_ended", reason: "window_failed" }))).toMatch(
+      /^The audio capture kept stopping,/
+    )
+  })
+
+  // Each source said why it did not open, and only that tells the user what to do about it.
+  it("gives way to why no source could be opened, in the source's own words", () => {
+    expect(lineAfter(microphoneDenied, noSource)).toMatch(MICROPHONE_DENIED)
+    expect(lineAfter(shell({ code: "source_failed", source: "microphone", failure: "not_found" }), noSource)).toMatch(
+      /^The microphone picked earlier was not found\./
+    )
+    expect(lineAfter(microphoneDenied, systemFailed, noSource)).toMatch(SYSTEM_FAILED)
+    expect(lineAfter(noSource)).toMatch(NO_SOURCE)
+  })
+
+  it("is over once the session is live again", () => {
+    expect(lineAfter(noSource, { type: "live" })).toBeNull()
+    expect(lineAfter(stream("stt_failed", "system"), { type: "live" })).toBeNull()
+    expect(lineAfter(shell({ code: "core_lost" }), microphoneSilent, { type: "live" })).toMatch(MICROPHONE_SILENT)
+  })
+
+  it("is taken back when it was that the capture is being started again, once the capture runs", () => {
+    expect(lineAfter(restarting)).toMatch(RESTARTING)
+    expect(lineAfter(restarting, shell({ code: "capture_running" }))).toBeNull()
+    expect(lineAfter(restarting, shell({ code: "capture_running" }), microphoneSilent)).toMatch(MICROPHONE_SILENT)
+    expect(lineAfter(restarting, shell({ code: "capture_starting" }))).toMatch(RESTARTING)
+  })
+
+  it("stays when the capture runs and it was anything else", () => {
+    expect(lineAfter(shell({ code: "core_lost" }), shell({ code: "capture_running" }))).toMatch(/^Kuroko's core stopped\./)
+    expect(lineAfter(stream("stt_auth", "microphone"), shell({ code: "capture_running" }))).toMatch(/refused the key/)
+  })
+
+  // An idle toolbar has no Resume, and no capture that could be starting again.
+  it("is forgotten once no meeting is in session, with what the sources and the streams said", () => {
+    for (const said of [restarting, noSource, shell({ code: "capture_ended", reason: "window_failed" }), shell({ code: "core_lost" })]) {
+      expect(lineAfter(said, { type: "idle" })).toBeNull()
+    }
+    expect(lineAfter(stream("stt_failed", "system"), { type: "idle" })).toBeNull()
+    expect(lineAfter(stream("stt_auth", "system"), { type: "idle" })).toBeNull()
+    expect(lineAfter(microphoneDenied, stream("stt_reconnecting", "system"), { type: "idle" })).toBeNull()
+  })
+
+  it("is kept once no meeting is in session when it is how the meeting ended in the shell, until the next one is live", () => {
+    const ended = shell({ code: "meeting_ended", kept: true })
+    expect(lineAfter(microphoneSilent, ended, { type: "idle" })).toMatch(/^The meeting ended because Kuroko's core is not running\./)
+    expect(lineAfter(ended, { type: "idle" }, { type: "live" })).toBeNull()
+  })
+})
+
+describe("what the core says of a channel's stream", () => {
+  it("is shown while either channel's stream is being connected again", () => {
+    expect(lineAfter(stream("stt_reconnecting", "microphone"), stream("stt_reconnecting", "system"))).toMatch(RECONNECTING)
+    expect(
+      lineAfter(stream("stt_reconnecting", "microphone"), stream("stt_reconnecting", "system"), stream("stt_recovered", "microphone"))
+    ).toMatch(RECONNECTING)
+    expect(lineAfter(stream("stt_reconnecting", "system"), stream("stt_recovered", "system"))).toBeNull()
+  })
+
+  it("is said of the meeting as a whole when the stream failed for good, or its key was refused", () => {
+    expect(lineAfter(stream("stt_failed", "system"))).toMatch(/^Speech-to-text kept failing,/)
+    expect(lineAfter(stream("stt_auth", "microphone"))).toMatch(/^The speech-to-text provider refused the key,/)
+  })
+
+  // A gap is counted where the capture is shown, and is nothing a user can act on.
+  it("changes nothing when it is a gap in the audio", () => {
+    expect(lineAfter(stream("audio_gap", "system"))).toBeNull()
+    expect(lineAfter(microphoneSilent, stream("audio_gap", "microphone"))).toMatch(MICROPHONE_SILENT)
+  })
+})

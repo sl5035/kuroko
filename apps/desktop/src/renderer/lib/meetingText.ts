@@ -3,7 +3,10 @@ import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
 import type { MeetingNotice } from "@shared/meeting"
 
-type SourceNotice = Extract<MeetingNotice, { source: CaptureSource }>
+/** What the shell says of one source of the capture. */
+export type SourceNotice = Extract<MeetingNotice, { source: CaptureSource }>
+/** What the shell says of a meeting as a whole and a window puts into words: that a capture starts or runs has none. */
+export type MeetingWideNotice = Exclude<MeetingNotice, SourceNotice | { code: "capture_starting" | "capture_running" }>
 
 /** Why a control of the meeting was refused, in words for the user. */
 export function meetingError(error: CoreFailure): string {
@@ -50,7 +53,7 @@ export function sessionNoticeText(code: "stt_reconnecting" | "stt_failed" | "stt
 }
 
 /** What to show of a meeting's capture as a whole, or of a meeting whose core went away. */
-export function meetingNoticeText(said: Exclude<MeetingNotice, SourceNotice>): string {
+export function meetingNoticeText(said: MeetingWideNotice): string {
   switch (said.code) {
     case "capture_restarting":
       return t("The audio capture stopped by itself. Kuroko is starting it again.")

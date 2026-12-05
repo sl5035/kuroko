@@ -671,14 +671,20 @@ describe("the capture of a meeting", () => {
     capture.say({ status: "silent", source: "system" })
     capture.say({ status: "heard", source: "system" })
     capture.say({ status: "restarting", reason: "renderer_gone" })
+    capture.say({ status: "started" })
 
+    // That a capture starts and that it runs are said too: a window then lets go of what was said before of the
+    // sources, and of the capture being started again.
     expect(notices).toEqual([
+      { code: "capture_starting" },
       { code: "source_opened", source: "system" },
       { code: "source_failed", source: "microphone", failure: "denied" },
+      { code: "capture_running" },
       { code: "source_swapped", source: "microphone", fellBack: true },
       { code: "source_silent", source: "system" },
       { code: "source_heard", source: "system" },
-      { code: "capture_restarting" }
+      { code: "capture_restarting" },
+      { code: "capture_running" }
     ])
   })
 

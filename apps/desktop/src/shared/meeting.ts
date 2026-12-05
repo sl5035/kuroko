@@ -11,6 +11,10 @@ export type MeetingNotice =
   | { code: "source_swapped"; source: CaptureSource; fellBack: boolean }
   | { code: "source_silent"; source: CaptureSource }
   | { code: "source_heard"; source: CaptureSource }
+  /** A capture is being started: it says afresh of each source it has, and nothing of one it was started without. */
+  | { code: "capture_starting" }
+  /** The capture runs, in the window it was started in or in the one made in its place. */
+  | { code: "capture_running" }
   /** The capture window had to be made again, and the capture is being started in it. */
   | { code: "capture_restarting" }
   /** The capture ended by itself, so the meeting was paused: no source could be opened, or its window kept failing. */
