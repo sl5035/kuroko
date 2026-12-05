@@ -16,7 +16,7 @@ import {
   showSection,
   test,
   windowAt,
-  windowsAndFocus
+  windowCount
 } from "./support"
 
 /**
@@ -244,7 +244,7 @@ test("an answer loses its lines, and what it showed of its sources, once a meeti
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })
 
-test("an answer loses its lines once an object its model was sent is deleted at its source, and no window is made or takes the focus for it", async ({
+test("an answer loses its lines once an object its model was sent is deleted at its source, and no window is made for it", async ({
   home,
   launchApp,
   models
@@ -264,7 +264,7 @@ test("an answer loses its lines once an object its model was sent is deleted at 
   await expect(standing(panel, 0)).toHaveText("Cited")
   await expect(answer.getByText(OWNER_LINE)).toBeVisible()
   await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
-  const before = await windowsAndFocus(app, [toolbar, panel])
+  const windowsBefore = await windowCount(app, [toolbar, panel])
 
   // The tracker deletes the issue, and the next read of the workspace brings the deletion. No meeting changed, and no
   // core started: the core names the answer whose lines it erased, and the panel shows it as the core then has it.
@@ -274,7 +274,7 @@ test("an answer loses its lines once an object its model was sent is deleted at 
   await expect(answer).not.toContainText(OWNER_LINE)
   await expect(answer).not.toContainText(ISSUE_TITLE)
   await expect(answer).toContainText(OWNER)
-  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual(before)
+  expect(await windowCount(app, [toolbar, panel])).toBe(windowsBefore)
   const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
   expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
   core.close()
@@ -374,7 +374,7 @@ test("an answer asked in a meeting leaves the panel when the meeting is erased, 
   const open = (): Promise<boolean> => panel.evaluate<boolean>(`window.api.invoke("answers:open-source", ${cited})`)
   expect(await open()).toBe(true)
   expect(await opened()).toHaveLength(1)
-  const before = await windowsAndFocus(app, [toolbar, panel])
+  const windowsBefore = await windowCount(app, [toolbar, panel])
 
   // The meeting is discarded, and the answer asked in it goes with it. The core names the answer, and the panel has
   // one quiet line where it was: not its question, which was said in the meeting, nor its line. The other answer stays.
@@ -387,7 +387,7 @@ test("an answer asked in a meeting leaves the panel when the meeting is erased, 
   await expect(panel.locator("body")).not.toContainText(OWNER_LINE)
   const places = await Promise.all([gone.boundingBox(), answers.first().boundingBox()])
   expect(places[0]?.y).toBeLessThan(places[1]?.y ?? 0)
-  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual(before)
+  expect(await windowCount(app, [toolbar, panel])).toBe(windowsBefore)
   // The shell has let go of it too: no window is listed it, and the source it cited is opened no more.
   expect(await panel.evaluate(`window.api.invoke("answers:ids")`)).toEqual([outside])
   expect(await open()).toBe(false)

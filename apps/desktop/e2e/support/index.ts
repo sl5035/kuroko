@@ -161,13 +161,20 @@ export function focusedWindow(app: ElectronApplication): Promise<string | undefi
 }
 
 /**
- * How many windows the shell has, shown or not, and which of them has the focus, once the shell has answered each of
- * `pages` a request made now: it takes a page's requests in their order, so what a page asked of it before is done.
+ * How many windows the shell has, shown or not, once the shell has answered each of `pages` a request made now: it takes
+ * a page's requests in their order, so what a page asked of it before is done.
+ */
+export async function windowCount(app: ElectronApplication, pages: Page[]): Promise<number> {
+  await Promise.all(pages.map((page) => page.evaluate(`window.api.invoke("windows:state")`)))
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+}
+
+/**
+ * That number, and which of the windows has the focus. Behind a locked screen none ever reads as having it: only a test
+ * that has seen a window read so, and is skipped where none can, learns anything from this.
  */
 export async function windowsAndFocus(app: ElectronApplication, pages: Page[]): Promise<{ windows: number; focused: string | undefined }> {
-  await Promise.all(pages.map((page) => page.evaluate(`window.api.invoke("windows:state")`)))
-  const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
-  return { windows, focused: await focusedWindow(app) }
+  return { windows: await windowCount(app, pages), focused: await focusedWindow(app) }
 }
 
 /**
