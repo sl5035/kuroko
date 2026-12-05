@@ -442,15 +442,19 @@ describe("connectorSuite, for a connector that reads over HTTP", () => {
     }))
   )
 
-  /** A connector that asks its source for each page through the platform's HTTP seam; `pagesLeftOut` are never asked for. */
-  function overHttp(host: string, pagesLeftOut = 0): ConnectorSubject["build"] {
+  /**
+   * A connector that asks its source for each page through the platform's HTTP seam; `pagesLeftOut` are never asked for.
+   * One that `namesItsWindow` tells the source in every request where its window ends.
+   */
+  function overHttp(host: string, pagesLeftOut = 0, namesItsWindow = false): ConnectorSubject["build"] {
     return (platform): Connector => ({
       source: "made-up",
       capabilities: { incremental: true, fidelity: "upsert", push: false },
       streams: () => Promise.resolve(Object.keys(PAGES)),
       async *sync(stream, cursor, window) {
         for (let page = typeof cursor === "number" ? cursor : 0; page < (PAGES[stream]?.length ?? 0) - pagesLeftOut; page++) {
-          const response = await platform.http.fetch(pageUrl(stream, page).replace(HOST, host))
+          const url = pageUrl(stream, page).replace(HOST, host)
+          const response = await platform.http.fetch(namesItsWindow ? `${url}?until=${window.end}` : url)
           const whole = EVENTS_SCHEMA.parse(await response.json())
           const events = whole.filter((event) => event.occurredAt <= window.end)
           if (events.length < whole.length) {
@@ -473,6 +477,21 @@ describe("connectorSuite, for a connector that reads over HTTP", () => {
     expect(ended[TWICE ?? ""]).toMatch(
       /^after one sync of every stream, the log lacks 2 of the 7 events the recorded source holds, among them /
     )
+  })
+
+  test("passes a connector that names its window's end in every request, given a recorded response for each of the four moments it syncs at", async () => {
+    // The moment inside the recording, the one after all of it, and one and two minutes after that one.
+    const moments = [CONTENTS.during, CONTENTS.at, at(61), at(62)]
+    const askedUntil = (until: string): RecordedExchange[] =>
+      exchanges.map(({ request, response }) => ({ request: { ...request, url: `${request.url}?until=${until}` }, response }))
+    const windowed = overHttp(HOST, 0, true)
+
+    const ended = await outcomes(subject(windowed, { exchanges: moments.flatMap(askedUntil) }, [HOST]))
+    const lacking = await outcomes(subject(windowed, { exchanges: moments.slice(0, 3).flatMap(askedUntil) }, [HOST]))
+
+    expect(ended).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+    // Without the responses of the latest moment, the reading from the start that is made then has nothing to play back.
+    expect(lacking[TWICE ?? ""]).toBe(`no unused recording answers GET ${HOST}`)
   })
 
   test("fails every test of a connector whose host was not declared: the platform refuses its requests", async () => {
