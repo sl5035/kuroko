@@ -200,6 +200,31 @@ describe("a core that has loaded the small workspace", () => {
     expect(db.all("SELECT * FROM chunk")).toEqual(before.chunks)
   })
 
+  test("rebuilt from its log, has written every chunk again and holds each as it was, with the index in step and every search answered as before", async () => {
+    const testCore = await seededCore()
+    const db = ownConnection(testCore)
+    const searches = (): Promise<unknown[]> =>
+      Promise.all(QUESTIONS.map(({ terms }) => testCore.client.call("search.query", { query: terms.join(" "), limit: 50 })))
+    // Every write to a chunk leaves a row here, whatever the write puts in the chunk.
+    db.exec(`
+      CREATE TABLE chunk_write (rowid INTEGER PRIMARY KEY, kind TEXT NOT NULL) STRICT;
+      CREATE TRIGGER note_chunk_insert AFTER INSERT ON chunk BEGIN INSERT INTO chunk_write (kind) VALUES ('insert'); END;
+      CREATE TRIGGER note_chunk_update AFTER UPDATE ON chunk BEGIN INSERT INTO chunk_write (kind) VALUES ('update'); END;
+      CREATE TRIGGER note_chunk_delete AFTER DELETE ON chunk BEGIN INSERT INTO chunk_write (kind) VALUES ('delete'); END;
+    `)
+    const before = { chunks: db.all("SELECT * FROM chunk ORDER BY rowid"), found: await searches() }
+
+    const rebuilt = await testCore.client.call("index.rebuild", {})
+
+    expect(rebuilt).toEqual({ accounts: [{ accountId: SMALL, units: 28, chunks: 33, failed: 0 }] })
+    expect(db.all("SELECT kind, count(*) AS writes FROM chunk_write GROUP BY kind")).toEqual([{ kind: "update", writes: 33 }])
+    expect(db.all("SELECT * FROM chunk ORDER BY rowid")).toEqual(before.chunks)
+    expect(await searches()).toEqual(before.found)
+    db.exec("INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('integrity-check', 1)")
+    expect(await testCore.client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+    testCore.platform.logger.assertNoContent(WORKSPACE_TEXT)
+  })
+
   test("keeps nothing of the message that was deleted: its events hold no content, no chunk holds it, and no search finds it", async () => {
     const testCore = await seededCore()
     const db = ownConnection(testCore)

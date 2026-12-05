@@ -77,6 +77,15 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "index.rebuild": {
+    params: {},
+    result: {
+      accounts: [
+        { accountId: "acct-work", units: 28, chunks: 33, failed: 0 },
+        { accountId: "acct-side", units: 0, chunks: 0, failed: 2 }
+      ]
+    }
+  },
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
@@ -106,6 +115,7 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "index.rebuild",
       "dev.seed"
     ])
   })
@@ -313,6 +323,27 @@ describe("the method table", () => {
     })
   })
 
+  describe("index.rebuild", () => {
+    const { result } = METHODS["index.rebuild"]
+    const REBUILT = SAMPLES["index.rebuild"].result.accounts[0]
+
+    it("accepts a result for a core that has no account", () => {
+      expect(result.parse({ accounts: [] })).toStrictEqual({ accounts: [] })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the accounts", [REBUILT]],
+      ["counts for the whole core in place of each account's", { units: 28, chunks: 33, failed: 0 }],
+      ["an account without its id", { accounts: [{ ...REBUILT, accountId: undefined }] }],
+      ["an account that does not say how many units failed", { accounts: [{ ...REBUILT, failed: undefined }] }],
+      ["an account with an unknown key", { accounts: [{ ...REBUILT, label: "A made-up workspace" }] }],
+      ["a negative count", { accounts: [{ ...REBUILT, chunks: -33 }] }],
+      ["a fractional count", { accounts: [{ ...REBUILT, units: 27.5 }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("dev.seed", () => {
     const { params, result } = METHODS["dev.seed"]
 
@@ -360,6 +391,7 @@ describe("the method table", () => {
       | "search.query"
       | "search.open"
       | "sources.list"
+      | "index.rebuild"
       | "dev.seed"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
@@ -409,6 +441,10 @@ describe("the method table", () => {
     >()
     expectTypeOf<MethodParams<"sources.list">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"sources.list">["accounts"][number]["status"]>().toEqualTypeOf<"connected" | "paused" | "error">()
+    expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
+      accounts: { accountId: string; units: number; chunks: number; failed: number }[]
+    }>()
     expectTypeOf<MethodParams<"dev.seed">>().toEqualTypeOf<{ path: string }>()
     expectTypeOf<MethodResult<"dev.seed">>().toEqualTypeOf<{
       accountId: string

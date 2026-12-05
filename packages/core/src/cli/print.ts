@@ -4,6 +4,7 @@ type Health = MethodResult<"health">
 type Account = MethodResult<"sources.list">["accounts"][number]
 type Search = MethodResult<"search.query">
 type Seeded = MethodResult<"dev.seed">
+type Rebuilt = MethodResult<"index.rebuild">
 
 // What a terminal acts on instead of showing: the control characters of ASCII, line breaks among them, and those above them.
 const CONTROL_CHARACTER = /\p{Cc}/gu
@@ -61,6 +62,21 @@ export function describeRejected(rejected: number): string {
   return rejected === 1
     ? "1 item is not an event and was left out: correct its line and seed again"
     : `${rejected} items are not events and were left out: correct their lines and seed again`
+}
+
+/** Each account whose chunks were cut again, with how many units that was and how many chunks they came to. */
+export function describeRebuild({ accounts }: Rebuilt): string {
+  const rebuilt = accounts.map(({ accountId, units, chunks }) => {
+    return `rebuilt the index of ${printable(accountId)}: ${counted(units, "unit")}, ${counted(chunks, "chunk")}`
+  })
+  return lines(accounts.length === 0 ? ["no sources are connected: there is nothing to rebuild"] : rebuilt)
+}
+
+/** What to tell of the units a rebuild could not derive. */
+export function describeNotDerived(failed: number): string {
+  return failed === 1
+    ? "1 unit could not be derived and keeps the chunks it had: the core's log names its error"
+    : `${failed} units could not be derived and keep the chunks they had: the core's log names their errors`
 }
 
 /** "1 event", "2 events". */

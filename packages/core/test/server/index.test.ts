@@ -1,0 +1,105 @@
+import { describe, expect, test } from "vitest"
+import { indexHandlers } from "../../src/server/index"
+import { setAccountStatus } from "../../src/store/index"
+import {
+  ACCOUNT,
+  append,
+  assertIndexInStep,
+  connect,
+  deriveQueued,
+  document,
+  issue,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  rows,
+  search,
+  type Bench
+} from "../ingest/support"
+import { greetedPeer, serveRpc, successOf } from "./support"
+
+const NOT_WRITTEN = "Nobody wrote this down."
+
+/** The index methods on a socket, over the bench's store. */
+async function rebuilding(bench: Bench) {
+  const { socketPath, logger } = await serveRpc(indexHandlers(bench))
+  const peer = await greetedPeer(socketPath)
+  return { rpcLogger: logger, rebuild: () => peer.request(1, "index.rebuild", {}) }
+}
+
+/** A bench whose two accounts hold chunks: an issue and a thread in one, a document in the other. */
+async function twoAccounts(): Promise<Bench> {
+  const bench = openBench()
+  connect(bench.db, OTHER_ACCOUNT)
+  append(bench, [issue("issue-1"), message("m1"), message("m2", { parentId: "m1", text: "Monday works." })])
+  append(bench, [document("doc-1")], { accountId: OTHER_ACCOUNT })
+  await deriveQueued(bench)
+  return bench
+}
+
+describe("index.rebuild", () => {
+  test("cuts the chunks of every account again from the log, and answers with what each account then holds", async () => {
+    const bench = await twoAccounts()
+    const before = rows(bench.db, "chunk")
+    bench.db.run("UPDATE chunk SET text = ?", NOT_WRITTEN)
+    const { rebuild } = await rebuilding(bench)
+
+    expect(await rebuild()).toEqual(
+      successOf(1, {
+        accounts: [
+          { accountId: OTHER_ACCOUNT, units: 1, chunks: 1, failed: 0 },
+          { accountId: ACCOUNT, units: 2, chunks: 2, failed: 0 }
+        ]
+      })
+    )
+
+    expect(before).toHaveLength(3)
+    expect(rows(bench.db, "chunk")).toEqual(before)
+    expect(search(bench.db, "nobody")).toEqual([])
+    assertIndexInStep(bench.db)
+  })
+
+  test("answers with no account when none is connected", async () => {
+    const bench = openBench()
+    bench.db.run("DELETE FROM source_account")
+
+    expect(await (await rebuilding(bench)).rebuild()).toEqual(successOf(1, { accounts: [] }))
+  })
+
+  test("leaves an account that is being removed out of its answer, and that account's chunks as they are", async () => {
+    const bench = await twoAccounts()
+    bench.db.run("UPDATE chunk SET text = ?", NOT_WRITTEN)
+    setAccountStatus(bench.db, OTHER_ACCOUNT, "disconnected")
+    const { rebuild } = await rebuilding(bench)
+
+    expect(await rebuild()).toEqual(successOf(1, { accounts: [{ accountId: ACCOUNT, units: 2, chunks: 2, failed: 0 }] }))
+
+    expect(search(bench.db, "nobody")).toEqual([NOT_WRITTEN])
+  })
+
+  test("says how many units of an account could not be derived, and rebuilds the rest", async () => {
+    const bench = openBench()
+    // The message's time is no real instant, so the key of its unit cannot be read back.
+    append(bench, [issue("issue-1"), message("m1", { createdAt: "2026-13-45T25:61:61.000Z" })])
+    await deriveQueued(bench)
+    bench.db.run("UPDATE chunk SET text = ?", NOT_WRITTEN)
+    const { rebuild } = await rebuilding(bench)
+
+    expect(await rebuild()).toEqual(successOf(1, { accounts: [{ accountId: ACCOUNT, units: 1, chunks: 1, failed: 1 }] }))
+
+    expect(search(bench.db, "nobody")).toEqual([])
+  })
+
+  test("logs counts and the account's id, and nothing of what the chunks hold", async () => {
+    const bench = await twoAccounts()
+    const { rebuild, rpcLogger } = await rebuilding(bench)
+
+    await rebuild()
+
+    expect(bench.logger.records.map((record) => [record.event, record.fields.accountId])).toEqual([
+      ["index_rebuilt", OTHER_ACCOUNT],
+      ["index_rebuilt", ACCOUNT]
+    ])
+    for (const logger of [bench.logger, rpcLogger]) logger.assertNoContent(["rollout", "Monday", "Launch plan", "signing keys", "issue-1"])
+  })
+})

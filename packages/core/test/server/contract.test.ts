@@ -31,6 +31,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   }),
   "search.open": ({ chunkId }) => ({ chunkId }),
   "sources.list": () => ({}),
+  "index.rebuild": () => ({}),
   "dev.seed": () => ({ path: SMALL_WORKSPACE })
 }
 

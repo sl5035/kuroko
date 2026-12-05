@@ -56,6 +56,7 @@ pnpm check
 pnpm kuroko seed fixtures/workspaces/small          # load the made-up sample workspace as a source
 pnpm kuroko search "who owns the billing migration"  # search it; --limit <n>, --source <name> and --json refine the answer
 pnpm kuroko sources                                  # list the connected sources and what each holds
+pnpm kuroko rebuild index                            # derive the search index again from the event log, in place
 pnpm kuroko status                                   # the core's health, its background work and its sources
 pnpm kuroko serve --dev                              # run the core in the foreground; --dev also serves the development methods
 ```

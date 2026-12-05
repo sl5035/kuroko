@@ -115,6 +115,24 @@ export const METHODS = {
     dev: false
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
+  // Cuts every account's chunks again from the event log, in place, and answers once that is done.
+  "index.rebuild": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      accounts: z.array(
+        z.strictObject({
+          accountId: z.string(),
+          // The units cut again, and the chunks they were cut into.
+          units: COUNT_SCHEMA,
+          chunks: COUNT_SCHEMA,
+          // Units that could not be derived: each keeps the chunks it had.
+          failed: COUNT_SCHEMA
+        })
+      )
+    }),
+    window: false,
+    dev: false
+  },
   // Loads a folder of made-up events as an account named after the folder, and answers once all of it can be searched.
   "dev.seed": {
     params: z.strictObject({ path: z.string().startsWith("/") }),

@@ -6,7 +6,16 @@ import { KurokoError } from "../platform/errors"
 import type { Platform } from "../platform/index"
 import { defaultHome } from "../platform/paths"
 import { homeFlag, parseFlags, parseFlagsAndArgument, UsageError } from "./flags"
-import { describeRejected, describeSearch, describeSeed, describeSources, describeStatus, printable } from "./print"
+import {
+  describeNotDerived,
+  describeRebuild,
+  describeRejected,
+  describeSearch,
+  describeSeed,
+  describeSources,
+  describeStatus,
+  printable
+} from "./print"
 
 /** What the command line needs from the process it runs in. */
 export interface CliIo extends EntryHost {
@@ -20,6 +29,7 @@ export type Command =
   | { name: "serve"; home: string; dev: boolean }
   | { name: "seed"; home: string; folder: string }
   | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
+  | { name: "rebuild"; home: string }
 
 /** A command that asks a core something and prints the answer. */
 type Question = Exclude<Command, { name: "serve" }>
@@ -42,6 +52,8 @@ const USAGE = `usage: kuroko <command> [options]
       search what the sources hold; --source may be given more than once
   sources [--home <dir>] [--json]
       list the connected sources
+  rebuild index [--home <dir>]
+      derive the search index again from the event log, in place
 
 --home defaults to KUROKO_HOME, or else to the development data folder.`
 const CLIENT_NAME = "kuroko-cli"
@@ -51,6 +63,7 @@ const EXIT_USAGE = 2
 const TEXT = { type: "string" } as const
 const SWITCH = { type: "boolean" } as const
 const MOST_HITS = 50
+const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 
 /**
  * Runs one `kuroko` command and resolves to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood.
@@ -103,6 +116,12 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
       const search = { name, home: homeOf(flags.home), json: flags.json ?? false, query: argument }
       return { ...search, ...limitFlag(flags.limit), ...sourceFlags(flags.source) }
     }
+    case "rebuild": {
+      const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT }, REBUILD_WHAT)
+      // The index is all that is derived from the log so far.
+      if (argument !== "index") throw new UsageError(REBUILD_WHAT)
+      return { name, home: homeOf(flags.home) }
+    }
     default:
       throw new UsageError(name === undefined ? "no command given" : "unknown command")
   }
@@ -139,6 +158,13 @@ async function answer(command: Question, client: Client): Promise<Answer> {
       const { query, limit, sources } = command
       const found = await client.call("search.query", { query, limit, sources })
       return { text: command.json ? json(found) : describeSearch(found) }
+    }
+    case "rebuild": {
+      const rebuilt = await client.call("index.rebuild", {})
+      const text = describeRebuild(rebuilt)
+      const failed = rebuilt.accounts.reduce((units, account) => units + account.failed, 0)
+      // A rebuild that left units as they were has not rebuilt the index, whatever else it cut again.
+      return failed === 0 ? { text } : { text, problem: describeNotDerived(failed) }
     }
   }
 }

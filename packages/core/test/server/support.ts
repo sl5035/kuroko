@@ -74,6 +74,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "search.query": () => ({ hits: [], vectorSearch: "off" }),
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),
+  "index.rebuild": () => ({ accounts: [] }),
   "dev.seed": () => SEEDED
 }
 

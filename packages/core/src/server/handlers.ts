@@ -2,6 +2,7 @@ import { PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import type { LoopDelay } from "../platform/loopDelay"
 import { countJobs } from "../store/jobs"
 import { type DevDependencies, devHandlers } from "./dev"
+import { indexHandlers } from "./index"
 import type { ServiceHandlers } from "./rpc"
 import { searchHandlers } from "./search"
 import { sourcesHandlers } from "./sources"
@@ -49,6 +50,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     },
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
+    ...indexHandlers(dependencies),
     ...devHandlers(dependencies)
   }
 }

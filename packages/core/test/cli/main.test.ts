@@ -35,6 +35,8 @@ const USAGE = `usage: kuroko <command> [options]
       search what the sources hold; --source may be given more than once
   sources [--home <dir>] [--json]
       list the connected sources
+  rebuild index [--home <dir>]
+      derive the search index again from the event log, in place
 
 --home defaults to KUROKO_HOME, or else to the development data folder.
 `
@@ -54,6 +56,7 @@ const DEV_METHODS_OFF =
   "kuroko: KurokoError: the core running on this data folder does not serve the development methods: " +
   "stop it, or run it with `kuroko serve --dev`\n"
 const KEYWORD_ONLY = "keyword search only: vector search is off\n"
+const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
 const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
   (stream) => `  ${stream}: last read at 2026-11-07T00:00:00.000Z`
@@ -153,6 +156,11 @@ describe("parseCommand", () => {
     expect(parseCommand(["seed", "--home", "/data/kuroko", "fixtures/made-up"], io)).toEqual(seed)
   })
 
+  test("reads rebuild when it is told to rebuild the index, wherever among the options that stands", () => {
+    expect(parseCommand(["rebuild", "index", "--home", "/data/kuroko"], io)).toEqual({ name: "rebuild", home: "/data/kuroko" })
+    expect(parseCommand(["rebuild", "--home=/data/kuroko", "index"], io)).toEqual({ name: "rebuild", home: "/data/kuroko" })
+  })
+
   test("reads search with its query alone, leaving the limit and the sources to the core", () => {
     expect(parseCommand(["search", "who owns the rollout", "--home", "/data/kuroko"], io)).toEqual({
       name: "search",
@@ -189,6 +197,7 @@ describe("parseCommand", () => {
     expect(parseCommand(["sources"], io)).toMatchObject({ home: development })
     expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["rebuild", "index"], io)).toMatchObject({ home: development })
   })
 
   test("a command without --home gets KUROKO_HOME when it is set", () => {
@@ -233,7 +242,15 @@ describe("parseCommand", () => {
     [["search", "wombat-value", "--limit"], "an option is missing its value, or was given one it does not take"],
     [["search", "wombat-value", "--source="], "--source needs a name"],
     [["search", "wombat-value", "--source", "slack", "--source", ""], "--source needs a name"],
-    [["search", "-wombat-value"], "unknown option"]
+    [["search", "-wombat-value"], "unknown option"],
+    [["rebuild"], REBUILD_WHAT],
+    [["rebuild", "--home", "/data/kuroko"], REBUILD_WHAT],
+    [["rebuild", ""], REBUILD_WHAT],
+    [["rebuild", "wombat-value"], REBUILD_WHAT],
+    [["rebuild", "Index"], REBUILD_WHAT],
+    [["rebuild", "index", "wombat-value"], "unexpected argument"],
+    [["rebuild", "index", "--json"], "unknown option"],
+    [["rebuild", "index", "--home="], "--home needs a folder"]
   ])("%j is a usage error that says what is wrong without repeating what was typed", (argv, reason) => {
     expect(() => parseCommand(argv, io)).toThrow(UsageError)
     expect(() => parseCommand(argv, io)).toThrow(new RegExp(`^${reason}$`))
@@ -721,6 +738,78 @@ describe("kuroko sources", () => {
   })
 })
 
+describe("kuroko rebuild index", () => {
+  test("has the core that is running on the data folder cut its chunks again, and prints what each source then holds", async () => {
+    const { home, client, platform } = await loadedCore()
+    const before = await client.call("search.query", { query: "webhook retries" })
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "index", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
+    expect(host.stderr()).toBe("")
+    expect(platform.logger.records.filter((record) => record.event === "index_rebuilt").map((record) => record.fields)).toEqual([
+      { accountId: "fixture-small", units: 28, chunks: 33, failed: 0, durationMs: 0 }
+    ])
+    expect(await client.call("search.query", { query: "webhook retries" })).toEqual(before)
+  })
+
+  test("starts a core of its own when none is running, and rebuilds what an earlier command loaded", async () => {
+    const { home, paths } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost(), platform())
+    const [rebuilding, searching] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["rebuild", "index", ...homeFlag(home)], rebuilding, platform())).toBe(0)
+    expect(await runCommand(["search", "read-only window", "--limit", "1", ...homeFlag(home)], searching, platform())).toBe(0)
+
+    expect(rebuilding.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
+    expect(searching.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\)\n/)
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test("says so when no source is connected, and exits with 0", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "index", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("no sources are connected: there is nothing to rebuild\n")
+    expect(host.stderr()).toBe("")
+  })
+
+  test("asks for the rebuild with no parameters, and prints a line for each account the core answers with", async () => {
+    const accounts = [
+      { accountId: "acct-work", units: 1, chunks: 1, failed: 0 },
+      { accountId: "acct-side", units: 0, chunks: 0, failed: 0 }
+    ]
+    const standIn = await answeringCore({ "index.rebuild": { accounts } })
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "index", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(standIn.calls()).toEqual([{ method: "index.rebuild", params: {} }])
+    expect(host.stdout()).toBe("rebuilt the index of acct-work: 1 unit, 1 chunk\nrebuilt the index of acct-side: 0 units, 0 chunks\n")
+  })
+
+  test.each([
+    [[1, 0], "kuroko: 1 unit could not be derived and keeps the chunks it had: the core's log names its error\n"],
+    [[2, 5], "kuroko: 7 units could not be derived and keep the chunks they had: the core's log names their errors\n"]
+  ])("exits with 1 when units could not be derived, %j in two accounts, having printed what was rebuilt", async (failed, complaint) => {
+    const accounts = [
+      { accountId: "acct-work", units: 3, chunks: 4, failed: failed[0] },
+      { accountId: "acct-side", units: 1, chunks: 1, failed: failed[1] }
+    ]
+    const standIn = await answeringCore({ "index.rebuild": { accounts } })
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "index", ...homeFlag(standIn.home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe("rebuilt the index of acct-work: 3 units, 4 chunks\nrebuilt the index of acct-side: 1 unit, 1 chunk\n")
+    expect(host.stderr()).toBe(complaint)
+  })
+})
+
 describe("a command that meets a core in the middle of starting or stopping", () => {
   /** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
   async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
@@ -889,6 +978,16 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(host.stdout()).toBe(`seeded fixture-${SHOWN}\\u007f\\u009b31m: 1 stream, 1 event, 1 chunk\n`)
   })
 
+  test("rebuild prints an account's id the same way", async () => {
+    const accounts = [{ accountId: `fixture-${ESCAPE}${UPPER}`, units: 1, chunks: 1, failed: 0 }]
+    const standIn = await answeringCore({ "index.rebuild": { accounts } })
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "index", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`rebuilt the index of fixture-${SHOWN}\\u007f\\u009b31m: 1 unit, 1 chunk\n`)
+  })
+
   test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {
     const refusal = new RpcError("conflict", `account fixture-${ESCAPE}${UPPER} already holds another folder of that name`)
     const standIn = await standInCore((request, connection) => {
@@ -978,6 +1077,8 @@ describe("a command line that is not understood", () => {
     [["seed"], "seed needs a folder"],
     [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
     [["sources", "wombat-value"], "unexpected argument"],
+    [["rebuild"], REBUILD_WHAT],
+    [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["--help"], "unknown command"]
   ])("%j prints what is wrong and the usage to stderr, and exits with 2", async (argv, reason) => {
     const host = ownHost()
