@@ -101,6 +101,55 @@ describe("what a deletion leaves on disk", () => {
     expect(fs.existsSync(`${bench.db.file}-wal`)).toBe(false)
   })
 
+  test("while the store is open its database file holds a deleted text that had reached it until the next checkpoint", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const reached = tracesOnDisk(bench)
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(bench)
+
+    // The deletion has overwritten the text in the write-ahead log only: the file is as it was until the log is copied into it.
+    const untilThen = tracesIn(fs.readFileSync(bench.db.file))
+    bench.db.exec("PRAGMA wal_checkpoint(PASSIVE)")
+
+    expect(reached).toEqual(TRACES)
+    expect(untilThen).toEqual(TRACES)
+    expect(tracesIn(fs.readFileSync(bench.db.file))).toEqual([])
+  })
+
+  test("while the store is open its write-ahead log holds a deleted text through a checkpoint, until later writes overwrite it", async () => {
+    const bench = openBench()
+    const inLog = (): string[] => tracesIn(fs.readFileSync(`${bench.db.file}-wal`))
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(bench)
+    const afterTheDeletion = inLog()
+
+    // A checkpoint copies the log into the database file, and leaves the log's own bytes as they are.
+    bench.db.exec("PRAGMA wal_checkpoint(RESTART)")
+    const afterACheckpoint = { log: inLog(), file: tracesIn(fs.readFileSync(bench.db.file)) }
+    // What is written next starts the log again from its beginning, and so comes to overwrite what the log held.
+    let batches = 0
+    while (inLog().length > 0 && batches < 100) {
+      const later = Array.from({ length: 5 }, (_, n) =>
+        message(`m-later-${batches}-${n}`, {
+          text: `Made-up note: ${"the plover count ".repeat(40)}`,
+          createdAt: at(200 + batches * 20 + n)
+        })
+      )
+      append(bench, later)
+      await deriveQueued(bench)
+      batches += 1
+    }
+
+    expect(afterTheDeletion).toEqual(TRACES)
+    expect(afterACheckpoint).toEqual({ log: TRACES, file: [] })
+    expect(batches).toBeGreaterThan(0)
+    expect(inLog()).toEqual([])
+  })
+
   test("a copy of the database taken after the deletion holds nothing of the text either", async () => {
     const bench = openBench()
     append(bench, [...others(), DOOMED])
