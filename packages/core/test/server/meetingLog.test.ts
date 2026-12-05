@@ -323,6 +323,22 @@ describe("erasing a meeting", () => {
     expect(JSON.stringify(bench.db.all("SELECT * FROM source_event"))).not.toMatch(/heron|okapi/i)
   })
 
+  test("leaves no hash of what its lines said, and the hash of another meeting's line as it was", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    const hashes = (): unknown[] => bench.db.all("SELECT seq, content_hash AS hash FROM source_event ORDER BY seq")
+    const before = hashes()
+
+    meetingLog.erase("meeting-1")
+
+    const hash = expect.stringMatching(/^[0-9a-f]{64}$/)
+    expect(before).toEqual([
+      { seq: 1, hash },
+      { seq: 2, hash },
+      { seq: 3, hash }
+    ])
+    expect(hashes()).toEqual([{ seq: 1, hash: "" }, { seq: 2, hash: "" }, before[2], { seq: 4, hash: "" }, { seq: 5, hash: "" }])
+  })
+
   test("takes its chunks out of the search in the same step, and leaves the background work nothing of it to do", async () => {
     const { bench, meetingLog } = await twoMeetings()
 

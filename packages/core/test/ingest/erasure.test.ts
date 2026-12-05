@@ -197,6 +197,97 @@ describe("what a deletion leaves on disk", () => {
   })
 })
 
+describe("what a deletion leaves of the hash of a content", () => {
+  const HASH = expect.stringMatching(/^[0-9a-f]{64}$/)
+
+  /** The hash kept with each version of an object, in the order the versions were stored. */
+  function hashesOf({ db }: Bench, objectId: string): string[] {
+    return db
+      .all<{ hash: string }>("SELECT content_hash AS hash FROM source_event WHERE object_id = ? ORDER BY seq", objectId)
+      .map((row) => row.hash)
+  }
+
+  /** Which of the hashes the database file holds once everything written has reached it. */
+  function hashesOnDisk({ db }: Bench, hashes: string[]): string[] {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    const bytes = fs.readFileSync(db.file)
+    return hashes.filter((hash) => bytes.includes(hash))
+  }
+
+  test("a deleted message keeps no hash of any version of what it said, in the log's rows or in the database file", async () => {
+    const bench = openBench()
+    const reworded = message("m-secret", { text: `${SECRET}\nNobody else holds a copy.`, createdAt: at(30) }, { occurredAt: at(31) })
+    append(bench, [...others(), DOOMED, reworded])
+    await deriveQueued(bench)
+    const before = hashesOf(bench, "m-secret")
+    const reached = hashesOnDisk(bench, before)
+
+    append(bench, [removal("tombstone", DOOMED, at(32))])
+    await deriveQueued(bench)
+
+    expect(before).toEqual([HASH, HASH])
+    expect(reached).toEqual(before)
+    // Its two versions and its removal: none holds content, so none holds a hash.
+    expect(hashesOf(bench, "m-secret")).toEqual(["", "", ""])
+    expect(hashesOnDisk(bench, before)).toEqual([])
+    expect(hashesOf(bench, "m-other-0")).toEqual([HASH])
+  })
+
+  test("a version that turns up after the deletion is stored with no hash of what it says", () => {
+    const bench = openBench()
+    const late = message("m-secret", { text: `${SECRET}\nAn earlier wording nobody had read.`, createdAt: at(30) }, { occurredAt: at(31) })
+    // The same content hashes alike wherever it is stored: another store says what the hash would have been.
+    const elsewhere = openBench()
+    append(elsewhere, [late])
+    const hash = hashesOf(elsewhere, "m-secret")
+    append(bench, [DOOMED])
+    append(bench, [removal("tombstone", DOOMED, at(32))])
+
+    append(bench, [late])
+
+    expect(hash).toEqual([HASH])
+    expect(hashesOf(bench, "m-secret")).toEqual(["", "", ""])
+    expect(hashesOnDisk(bench, hash)).toEqual([])
+  })
+
+  test("an object that is deleted before it was ever read is stored with no hash, as every event that holds no content is", () => {
+    const bench = openBench()
+
+    append(bench, [removal("tombstone", DOOMED, at(31)), removal("absent", message("m-unseen"), at(31))])
+
+    expect(hashesOf(bench, "m-secret")).toEqual([""])
+    expect(hashesOf(bench, "m-unseen")).toEqual([""])
+  })
+
+  test("an object that is merely out of sight keeps its content, and so the hash of it", () => {
+    const bench = openBench()
+    append(bench, [DOOMED])
+
+    append(bench, [removal("absent", DOOMED, at(31))])
+
+    expect(hashesOf(bench, "m-secret")).toEqual([HASH, ""])
+  })
+
+  test("a removed account leaves no hash of what was read through it in the database file", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, others())
+    append(bench, [DOOMED], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+    const before = hashesOf(bench, "m-secret")
+    const reached = hashesOnDisk(bench, before)
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const taken = await drain(bench, disconnectHandlers(bench))
+
+    expect(before).toEqual([HASH])
+    expect(reached).toEqual(before)
+    expect(taken).toMatchObject({ failed: 0 })
+    expect(hashesOf(bench, "m-secret")).toEqual([])
+    expect(hashesOnDisk(bench, before)).toEqual([])
+  })
+})
+
 describe("what an answer copied from a text that is deleted", () => {
   const ANSWER = "Wren Okonkwo holds the periwinklemongoose token [E1]"
 

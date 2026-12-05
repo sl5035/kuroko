@@ -166,7 +166,8 @@ function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: 
     occurredAt: event.occurredAt,
     receivedAt,
     actorRef: event.actorRef,
-    contentHash: sha256(canonicalJson(event.payload)),
+    // Content that is not kept leaves no hash either: a guess at a short text could be checked against it.
+    contentHash: withoutContent ? "" : sha256(canonicalJson(event.payload)),
     visibility: event.visibility,
     payloadJson: withoutContent ? null : JSON.stringify(event.payload)
   })

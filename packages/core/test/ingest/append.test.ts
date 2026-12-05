@@ -349,7 +349,10 @@ describe("appendBatch", () => {
       { seq: 3, objectId: "m1", sourceVersion: at(2), op: "upsert", payload: null },
       { seq: 4, objectId: "m1", sourceVersion: at(3), op: "tombstone", payload: null }
     ])
-    const erased = before.map((row) => ("object_id" in row && row.object_id === "m1" ? { ...row, payload_json: null } : row))
+    // Nothing of a row changes but what it held, and the hash of that: of an erased text no hash is kept.
+    const erased = before.map((row) =>
+      "object_id" in row && row.object_id === "m1" ? { ...row, payload_json: null, content_hash: "" } : row
+    )
     expect(rows(bench.db, "source_event").slice(0, 3)).toEqual(erased)
   })
 
@@ -993,9 +996,17 @@ describe("the event log", () => {
     const bench = openBench()
     append(bench, [message("m1")])
 
-    for (const change of ["occurred_at = '2030-01-01T00:00:00.000Z'", "payload_json = '{}'", "visibility = 'dm'", "actor_ref = 'U-theo'"]) {
+    const changes = [
+      "occurred_at = '2030-01-01T00:00:00.000Z'",
+      "payload_json = '{}'",
+      "visibility = 'dm'",
+      "actor_ref = 'U-theo'",
+      "content_hash = ''",
+      "content_hash = 'another-hash'"
+    ]
+    for (const change of changes) {
       expect(() => bench.db.run(`UPDATE source_event SET ${change} WHERE seq = 1`), change).toThrow(
-        "source_event is append-only: an update may only erase a payload"
+        "source_event is append-only: an update may only erase a payload and its hash"
       )
     }
     expect(storedEvents(bench.db)).toMatchObject([{ seq: 1, payload: { text: "The rollout starts on Monday." } }])
@@ -1033,11 +1044,15 @@ describe("the event log", () => {
     expect(rows(bench.db, "source_event")).toEqual(before)
   })
 
-  test("lets a payload be erased, and nothing else with it", () => {
+  test("lets a payload be erased, with its hash or without, and nothing else with it", () => {
     const bench = openBench()
-    append(bench, [message("m1")])
+    append(bench, [message("m1"), message("m2")])
 
     expect(() => bench.db.run("UPDATE source_event SET payload_json = NULL, via = 'push' WHERE seq = 1")).toThrow(/append-only/)
+    expect(() => bench.db.run("UPDATE source_event SET payload_json = NULL, content_hash = 'another-hash' WHERE seq = 1")).toThrow(
+      /append-only/
+    )
     expect(bench.db.run("UPDATE source_event SET payload_json = NULL WHERE seq = 1").changes).toBe(1)
+    expect(bench.db.run("UPDATE source_event SET payload_json = NULL, content_hash = '' WHERE seq = 2").changes).toBe(1)
   })
 })

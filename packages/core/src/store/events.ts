@@ -26,6 +26,7 @@ export interface NewEvent extends ObjectRef {
   occurredAt: string
   receivedAt: string
   actorRef: string | null
+  /** The hash of the content, and empty where the event holds none: a hash would tell whether a guess at an erased text is right. */
   contentHash: string
   visibility: Visibility
   /** Null for a removal, and for a version of an object that has since been deleted. */
@@ -126,10 +127,13 @@ export function insertEvent(db: Db, event: NewEvent): number | undefined {
   return inserted.changes === 1 ? inserted.lastInsertRowid : undefined
 }
 
-/** Erases the content of every version of an object older than the given one. The rows stay: that the object existed remains on record. */
+/**
+ * Erases the content of every version of an object older than the given one, and the hash of that content with it.
+ * The rows stay: that the object existed remains on record.
+ */
 export function erasePayloadsBefore(db: Db, { accountId, source, objectId }: ObjectRef, version: VersionRef): void {
   db.run(
-    `UPDATE source_event SET payload_json = NULL
+    `UPDATE source_event SET payload_json = NULL, content_hash = ''
      WHERE account_id = ? AND source = ? AND object_id = ? AND (occurred_at, source_version) < (?, ?) AND payload_json IS NOT NULL`,
     accountId,
     source,
