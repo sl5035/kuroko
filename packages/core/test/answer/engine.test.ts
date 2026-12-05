@@ -825,6 +825,18 @@ describe("an answer asked in a meeting", () => {
     expect(logger.records.map((record) => record.event)).toEqual(["timing"])
   })
 
+  test("has its search leave the meeting's own lines out, which a question asked outside a meeting asks of no search", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told, asked } = engineOver(bench, ALL_TITLES)
+
+    runner.reply(said("NOT_RECORDED"), ended())
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed", meetingId: meeting(bench) }))
+    runner.reply(said("NOT_RECORDED"), ended())
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect(asked.map((input) => input.filters)).toEqual([{ exceptMeeting: "meeting-1" }, undefined])
+  })
+
   test("is stopped when it is told that its meeting is erased while its search is under way: it ends as cancelled, and the model is not asked", async () => {
     const bench = await seededBench()
     const erasures: (() => void)[] = []

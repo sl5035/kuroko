@@ -359,6 +359,24 @@ describe("openStore on a database of a build that kept the hash of a content it 
     ])
   })
 
+  test("starts all the same while another program reads the database, which keeps the log from being emptied, and says so", () => {
+    const paths = folderWithErasedContent(5)
+    const reader = closing(openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() }))
+    // A reader in the middle of its transaction holds the log from where it began to read.
+    reader.exec("BEGIN")
+    reader.get("SELECT count(*) AS stored FROM source_event")
+    const logger = new MemoryLogger()
+
+    const db = closing(openStore({ paths, clock: new FakeClock(NOON), logger, vecExtensionPath: null }))
+    reader.exec("COMMIT")
+
+    expect([schemaVersion(db), db.all(HASHES)]).toEqual([BUILT_IN, CLEARED])
+    expect(holding(paths).map((files) => files.filter((file) => file.startsWith("backups/")))).toEqual([[], []])
+    expect(logger.records.filter((record) => record.level === "warn").map(({ scope, event, fields }) => [scope, event, fields])).toEqual([
+      ["store", "log_not_emptied_after_migration", {}]
+    ])
+  })
+
   test("a migration that fails after the hashes went leaves the database at its schema, under the rule its log had", () => {
     const paths = folderWithErasedContent(5)
     const failing: Migration = { version: 6, name: "failing", sql: "CREATE TABLE settings (key TEXT)" }

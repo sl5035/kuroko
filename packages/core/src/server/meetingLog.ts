@@ -32,8 +32,8 @@ export interface MeetingLog {
   /** Appends every line of a meeting that is kept again; the log takes the ones it lacks, which a process that died may have left. */
   catchUp(meetingId: string): void
   /**
-   * Ends the answers still asked in a meeting, appends a removal for each of its lines the log holds and cuts their units again: the log
-   * and the search have lost its text when it returns. Call it in the transaction that deletes any meeting: it has the database's files cleared too.
+   * Ends the answers still worked out in a meeting, appends a removal for each line the log holds of it and cuts their units again: the
+   * log and the search have lost its text by then. Call it in the transaction that deletes a meeting: the database's files are cleared too.
    */
   erase(meetingId: string): void
   /** What a job runner needs to catch up the meetings whose lines the log did not take: each is tried until the log has them. */
