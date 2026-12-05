@@ -231,13 +231,15 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   await settings.getByRole("heading", { name: "Models", exact: true }).scrollIntoViewIfNeeded()
   await settings.screenshot({ path: test.info().outputPath("models.png") })
 
-  // Notes are saved with the button, and by leaving the field.
+  // Notes are saved when their field is left, by a press on Save as by any other way out of it.
   await showSection(settings, "Notes")
   const notes = settings.getByLabel("Background notes")
   await expect(notes).toHaveValue("")
   await expect(settings.getByText("0 of 4,000 characters")).toBeVisible()
   await notes.fill(NOTES)
   await expect(status).toHaveText("Not saved yet")
+  // The caret is in the field, so the press leaves it, and that saves: the save switches Save off before the press is
+  // over. What the button sends by itself is checked where a save has failed and the caret is not in the field.
   await save.click()
   await expect(status).toHaveText("Saved")
   expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(NOTES)
@@ -371,7 +373,7 @@ test("notes that were typed are saved when the settings window is closed, and wh
   expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
 })
 
-test("notes typed while no core runs stay as typed when their section is left, and are saved once a core runs", async ({
+test("notes typed while no core runs stay as typed when their section is left, and Save sends them once a core runs", async ({
   home,
   launchApp
 }) => {
@@ -394,6 +396,9 @@ test("notes typed while no core runs stay as typed when their section is left, a
   await expect(notes).toHaveValue(NOTES)
   await expect(settings.getByRole("status")).toHaveText("Not saved yet")
   await expect(settings.getByRole("alert")).toHaveText("Kuroko's core is not running right now. Try again in a moment.")
+  // The caret is not in the field, so the press does not leave it and only the button can send the notes: a press that
+  // left the field would save them by that, whatever the button did.
+  await expect(notes).not.toBeFocused()
   await settings.getByRole("button", { name: "Save" }).click()
   await expect(settings.getByRole("status")).toHaveText("Saved")
   await expect(settings.getByRole("alert")).toHaveCount(0)
