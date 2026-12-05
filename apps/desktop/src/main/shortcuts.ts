@@ -2,6 +2,7 @@ import { globalShortcut } from "electron"
 import { screenQuestion } from "../shared/answers"
 import type { ScreenAskReply } from "../shared/ipc"
 import type { ShortcutAction } from "../shared/types"
+import type { ScreenReplies } from "./answers/screen"
 import type { MeetingController } from "./meeting/controller"
 import type { SettingsStore } from "./services/settings"
 import type { WindowManager } from "./windows/WindowManager"
@@ -14,6 +15,8 @@ interface Deps {
   meeting: Pick<MeetingController, "standing" | "start" | "pause" | "resume">
   /** Captures the screen and asks the core a question about it. */
   askAboutScreen(question: string): Promise<ScreenAskReply>
+  /** What came of the questions the shell asks by itself, kept for the panel to take. */
+  screenReplies: Pick<ScreenReplies, "keep">
 }
 
 /**
@@ -24,16 +27,17 @@ export class ShortcutManager {
   private readonly actions: Record<ShortcutAction, () => void>
 
   constructor(private readonly deps: Deps) {
-    const { windows, meeting, askAboutScreen } = deps
+    const { windows, meeting, askAboutScreen, screenReplies } = deps
     this.actions = {
       showToolbar: () => windows.centerMain(),
       toggleAll: () => windows.toggleAll(),
       // The one shortcut that means "I want to type": it focuses the answer box.
       chat: () => windows.togglePanel("answers", { focusInput: true }),
-      // No window asked, so the panel is told what came of it: the answer to follow, or why there is none.
+      // No window asked, so what came of it is kept for the panel: the answer to follow, or why there is none. The
+      // panel takes it once its page is there, which it may not be yet when this press is what made its window.
       screenshot: () => {
         windows.showPanel("answers")
-        void askAboutScreen(screenQuestion()).then((reply) => windows.send("chat", "answers:screen", reply))
+        void askAboutScreen(screenQuestion()).then((reply) => screenReplies.keep(reply))
       },
       // A control that is refused answers with why, which a shortcut has nowhere to show: the toolbar's own controls do.
       listen: () => {

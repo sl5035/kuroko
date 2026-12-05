@@ -19,10 +19,10 @@ export interface AnswersView {
   asking: boolean
   /** What kept the last request from being done, in words, or null. */
   refusal: string | null
-  /** Asks the core a question. Its answer comes as the core's events, a checked line at a time. */
-  ask(question: string): void
-  /** Has the shell capture the screen and ask the core the question about it. */
-  askAboutScreen(question: string): void
+  /** Asks the core a question, and says whether the core took it. Its answer comes as the core's events, a checked line at a time. */
+  ask(question: string): Promise<boolean>
+  /** Has the shell capture the screen and ask the core the question about it, and says whether the core took the question. */
+  askAboutScreen(question: string): Promise<boolean>
   /** Puts the question of an answer to the core once more, about the screen again where it first went with a picture of it. */
   askAgain(answerId: string): void
   /** Has the shell open a source an answer cites, by the answer's id and the source's number. */
@@ -84,36 +84,50 @@ export function useAnswers(): AnswersView {
     if (state === "ready") [...unsettled(held.current), ...erasable(held.current)].forEach(read)
   })
 
+  /** Takes what came of a question about the screen, and says whether the core took the question. */
   const asked = useCallback(
-    (reply: ScreenAskReply, question: string | null) => {
+    (reply: ScreenAskReply, question: string | null): boolean => {
       if (reply.ok) {
         dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true })
         if (question === null) read(reply.answerId)
       } else setRefusal("message" in reply ? reply.message : failureInWords(reply.error))
+      return reply.ok
     },
     [read]
   )
-  // The shell asked by itself, for a shortcut, in words this window was not told.
-  useEvent("answers:screen", (reply) => asked(reply, null))
+  // The shell asked by itself, for a shortcut, in words this window was not told. What came of it waits at the shell:
+  // it is taken when the shell says so, and as this window is made, which can be after the shell said so.
+  const takeScreenReplies = useCallback(() => {
+    void api.invoke("answers:screen-replies").then(
+      (replies) => replies.forEach((reply) => asked(reply, null)),
+      (err: unknown) => log("error", "answers", "screen replies not read", plainError(err))
+    )
+  }, [asked])
+  useEffect(takeScreenReplies, [takeScreenReplies])
+  useEvent("answers:screen", takeScreenReplies)
 
   const ask = useCallback((question: string) => {
     setRefusal(null)
     setAsking(true)
-    void core.call("answer.ask", { question }).then((reply) => {
+    return core.call("answer.ask", { question }).then((reply) => {
       setAsking(false)
       if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false })
       else setRefusal(failureInWords(reply.error))
+      return reply.ok
     })
   }, [])
   const askAboutScreen = useCallback(
     (question: string) => {
       setRefusal(null)
       setAsking(true)
-      void api
+      return api
         .invoke("answers:ask-screen", question)
         .then(
           (reply) => asked(reply, question),
-          () => setRefusal(notCarried())
+          () => {
+            setRefusal(notCarried())
+            return false
+          }
         )
         .finally(() => setAsking(false))
     },
@@ -123,8 +137,7 @@ export function useAnswers(): AnswersView {
     (answerId: string) => {
       const { question = null, aboutScreen = false } = held.current.find((known) => known.answerId === answerId) ?? {}
       if (question === null) return
-      if (aboutScreen) askAboutScreen(question)
-      else ask(question)
+      void (aboutScreen ? askAboutScreen(question) : ask(question))
     },
     [ask, askAboutScreen]
   )

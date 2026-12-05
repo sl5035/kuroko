@@ -17,6 +17,28 @@ export interface ScreenQuestionDeps {
 const SCOPE = "answers"
 
 /**
+ * What came of each question about the screen that the shell asked by itself, kept until the panel takes it. A message
+ * with it would be lost on a page that is still loading, as the panel's is when the question's shortcut made its window.
+ */
+export class ScreenReplies {
+  private readonly waiting: ScreenAskReply[] = []
+
+  /** `tellPanel` tells the panel that something waits for it, which a page that is not there yet does not hear. */
+  constructor(private readonly deps: { tellPanel(): void }) {}
+
+  /** Keeps what came of a question until the panel takes it, and tells the panel that it waits. */
+  keep(reply: ScreenAskReply): void {
+    this.waiting.push(reply)
+    this.deps.tellPanel()
+  }
+
+  /** Hands over what waits, the oldest first, and keeps none of it: each reply is taken once. */
+  take(): ScreenAskReply[] {
+    return this.waiting.splice(0)
+  }
+}
+
+/**
  * Makes what asks the core a question about the screen: a picture of it goes with the question, as its image. A
  * picture that could not be taken is said in words, and nothing is asked then.
  */

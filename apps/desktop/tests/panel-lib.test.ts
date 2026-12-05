@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest"
 import { plainError } from "../src/renderer/lib/errors"
-import { insertByTime } from "../src/renderer/lib/panel"
+import { boxAfterAsk, insertByTime } from "../src/renderer/lib/panel"
+
+describe("the box a question is typed in, once the core has answered for the question sent from it", () => {
+  const QUESTION = "what did we decide about the cutover"
+
+  it("is empty when the core took the question", () => {
+    expect(boxAfterAsk(QUESTION, QUESTION, true)).toBe("")
+  })
+
+  // A core that is being started again takes no question: the words are still there to send once it runs.
+  it("still holds the question when the core did not take it", () => {
+    expect(boxAfterAsk(QUESTION, QUESTION, false)).toBe(QUESTION)
+  })
+
+  it("keeps what was typed since the question was sent, whether the core took the question or not", () => {
+    expect(boxAfterAsk("and who owns it", QUESTION, true)).toBe("and who owns it")
+    expect(boxAfterAsk("and who owns it", QUESTION, false)).toBe("and who owns it")
+    expect(boxAfterAsk("", QUESTION, false)).toBe("")
+  })
+})
 
 describe("transcript lines on screen", () => {
   const line = (text: string, at: number) => ({ text, at })

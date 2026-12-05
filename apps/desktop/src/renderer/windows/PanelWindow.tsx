@@ -9,6 +9,7 @@ import { useAnswers } from "@/lib/answers"
 import { MOST_QUESTION_CHARACTERS } from "@/lib/answerState"
 import { useWindowDrag } from "@/lib/drag"
 import { useLiveTranscript, useMeeting } from "@/lib/meeting"
+import { boxAfterAsk } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
 import { toTurns, type Interim, type TranscriptLine, type Turn } from "@/lib/transcript"
 import { useEvent, useSettings } from "@/lib/hooks"
@@ -151,9 +152,9 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
     const question = input.trim()
     if (asking || (!question && !withScreen)) return
     list.pin()
-    setInput("")
-    if (withScreen) askAboutScreen(question || screenQuestion())
-    else ask(question)
+    const taken = withScreen ? askAboutScreen(question || screenQuestion()) : ask(question)
+    // Until the core has the question the box keeps it: one the core did not take is still there to send again.
+    void taken.then((ok) => setInput((holds) => boxAfterAsk(holds, input, ok)))
     inputRef.current?.focus()
   }
   const { pin, follow } = list

@@ -73,6 +73,7 @@ function bridge() {
   /** What the shell does for answers, each as the test says: the ids of this run's, a screen question and a source to open. */
   const answers = { ids: vi.fn(() => ["a1", "a2"]) }
   const askAboutScreen = vi.fn(async (_question: string): Promise<ScreenAskReply> => ({ ok: true, answerId: "a3" }))
+  const screenReplies = { take: vi.fn((): ScreenAskReply[] => [{ ok: true, answerId: "a4" }]) }
   const openSource = vi.fn(async (_citation: { answerId: string; n: number }) => true)
   const logs = { reveal: vi.fn() }
   const core = { status: { state: "stopped", reason: null } }
@@ -89,13 +90,14 @@ function bridge() {
   const keychain = standInKeychain()
   const vaultFile = path.join(dir, "vault.json")
   const vault = new Vault(vaultFile, { box: keychainBox(keychain), logger: { warn: () => {} } })
-  registerIpc({ settings, windows, meeting, logs, core, relay, answers, askAboutScreen, openSource, capture, vault } as never)
+  const deps = { settings, windows, meeting, logs, core, relay, answers, askAboutScreen, screenReplies, openSource, capture, vault }
+  registerIpc(deps as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
     return handler({ sender: panel, senderFrame: frame }, ...args)
   }
-  return { settings, windows, meeting, answers, askAboutScreen, openSource, logs, capture, vault, vaultFile, keychain, invoke, frame }
+  return { ...deps, vaultFile, keychain, invoke, frame }
 }
 
 describe("what the bridge answers", () => {
@@ -166,6 +168,13 @@ describe("what a window is told", () => {
     const { answers, invoke } = bridge()
     expect(await invoke("answers:ids", "another-run")).toEqual(["a1", "a2"])
     expect(answers.ids).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  // A shortcut's question is no window's: what came of it waits in the shell, and is taken from there.
+  it("of the questions about the screen that the shell asked by itself: what came of each, taken as it is handed over", async () => {
+    const { screenReplies, invoke } = bridge()
+    expect(await invoke("answers:screen-replies", "all of them")).toEqual([{ ok: true, answerId: "a4" }])
+    expect(screenReplies.take).toHaveBeenCalledExactlyOnceWith()
   })
 })
 

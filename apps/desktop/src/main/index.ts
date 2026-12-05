@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
-import { screenQuestions } from "./answers/screen"
+import { screenQuestions, ScreenReplies } from "./answers/screen"
 import { sourceOpener } from "./answers/sources"
 import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
@@ -124,7 +124,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   })
   // Only an address the core sent as a citation's gets this far, and the system browser is all that opens it.
   const openSource = sourceOpener({ answers, openExternal: (url) => shell.openExternal(url), logger })
-  const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen })
+  const screenReplies = new ScreenReplies({ tellPanel: () => windows.send("chat", "answers:screen", undefined) })
+  const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
   let lastShortcuts = JSON.stringify(settings.get().shortcuts)
   const applySettings = () => {
@@ -159,6 +160,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       relay,
       answers,
       askAboutScreen,
+      screenReplies,
       openSource,
       capture,
       vault

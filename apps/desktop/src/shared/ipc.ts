@@ -93,6 +93,11 @@ export interface InvokeMap {
   /** Captures the screen and asks the core the question about it, with the picture as the question's image. */
   "answers:ask-screen": (question: string) => ScreenAskReply
   /**
+   * What came of each question about the screen that the shell asked by itself, for a shortcut, and that no window took
+   * yet: the oldest first, each handed over once. The panel asks when its page is made, and when it is told that one waits.
+   */
+  "answers:screen-replies": () => ScreenAskReply[]
+  /**
    * Opens the source an answer cites in the system browser, and answers whether it did. A window names the answer
    * and the source's number, never an address: the shell opens only one the core sent, and only over http or https.
    */
@@ -133,8 +138,8 @@ export interface EventMap {
   "settings:changed": SettingsView
   /** The section the settings window is to show: a window asked for the settings on it while they were open. */
   "windows:settings-section": SettingsSectionName
-  /** What came of a question about the screen that the shell asked by itself, for a shortcut. The panel alone is told. */
-  "answers:screen": ScreenAskReply
+  /** Something came of a question about the screen that the shell asked by itself, and waits to be taken. The panel alone is told. */
+  "answers:screen": undefined
   /** The user asked to type: put the cursor in the answer box. */
   "panel:focus-input": undefined
   /** An event of the core's that the protocol marks for windows. */
@@ -170,6 +175,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "meeting:discard",
   "answers:ids",
   "answers:ask-screen",
+  "answers:screen-replies",
   "answers:open-source",
   "core:call",
   "core:state",

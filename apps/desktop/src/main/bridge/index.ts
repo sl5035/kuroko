@@ -1,6 +1,7 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
 import type { RunAnswers } from "../answers/runAnswers"
+import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
 import type { CaptureManager } from "../capture/manager"
 import type { MeetingController } from "../meeting/controller"
@@ -35,6 +36,8 @@ export interface IpcDeps {
   answers: Pick<RunAnswers, "ids">
   /** Captures the screen and asks the core a question about it. */
   askAboutScreen(question: string): Promise<ScreenAskReply>
+  /** What came of the questions about the screen that the shell asked by itself, until a window takes it. */
+  screenReplies: Pick<ScreenReplies, "take">
   /** Opens the source an answer cites in the system browser, and answers whether it did. */
   openSource(citation: SourceRef): Promise<boolean>
   capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
@@ -76,7 +79,7 @@ function registerListener<K extends SendChannel>(channel: K, fn: Listener<K>, wi
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, meeting, logger, logs, core, relay, answers, askAboutScreen, openSource, capture, vault } = deps
+  const { settings, windows, meeting, logger, logs, core, relay, answers, askAboutScreen, screenReplies, openSource, capture, vault } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -132,6 +135,7 @@ export function registerIpc(deps: IpcDeps): void {
     // Refused before the screen is captured: a picture is taken only for a question that can be asked.
     return question === null ? { ok: false, error: { code: "invalid_params" } } : askAboutScreen(question)
   })
+  handle("answers:screen-replies", () => screenReplies.take())
   handle("answers:open-source", (_e, input) => {
     const citation = sourceRef(input)
     return citation === null ? false : openSource(citation)
