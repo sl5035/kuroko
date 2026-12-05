@@ -72,8 +72,10 @@ interface Run<PagePort> {
   started: boolean
   /** Whether the page has said anything since the last look. */
   heard: boolean
-  /** The sources the page has itself said failed or are waited for: of those there is nothing left to say for it. */
-  spokenOf: Set<CaptureSource>
+  /** Where the page last said each source stands, of those it has said that of. */
+  sources: Map<CaptureSource, "opened" | "failed" | "waiting">
+  /** The sources that had opened when the shell said they are waited for, since the capture did not come to run. */
+  owed: CaptureSource[]
   cancelLook(): void
 }
 
@@ -156,7 +158,7 @@ export class CaptureManager<PagePort> {
   private launch(options: CaptureOptions): void {
     const window = this.deps.makeWindow()
     const { shell: port, page } = this.deps.makeChannel()
-    const run: Run<PagePort> = { window, port, started: false, heard: false, spokenOf: new Set(), cancelLook: nothing }
+    const run: Run<PagePort> = { window, port, started: false, heard: false, sources: new Map(), owed: [], cancelLook: nothing }
     this.run = run
     port.onMessage((data) => this.hear(run, data))
     window.onGone((reason) => this.restart(run, reason))
@@ -167,7 +169,10 @@ export class CaptureManager<PagePort> {
     // is said for it: that each source is waited for, whether the page answers nothing or opened it and runs nothing.
     run.cancelLook = this.deps.setTimer(() => {
       for (const source of CAPTURE_SOURCES[options.source]) {
-        if (!run.spokenOf.has(source)) this.tell(this.stage, { status: "waiting", source })
+        const stands = run.sources.get(source)
+        if (stands === "failed" || stands === "waiting") continue
+        if (stands === "opened") run.owed.push(source)
+        this.tell(this.stage, { status: "waiting", source })
       }
     }, START_UNANSWERED_MS)
   }
@@ -208,8 +213,13 @@ export class CaptureManager<PagePort> {
       this.offset = this.clock
       this.watch(run)
       this.tell("running", status)
+      // A source that had opened was said to be waited for while the capture did not run. Now that it does, the
+      // source is said to have opened once more, which is what takes that back.
+      for (const source of run.owed) this.tell("running", { status: "opened", source })
     } else {
-      if (status.status === "failed" || status.status === "waiting") run.spokenOf.add(status.source)
+      if (status.status === "opened" || status.status === "failed" || status.status === "waiting") {
+        run.sources.set(status.source, status.status)
+      }
       this.tell(this.stage, status)
     }
   }

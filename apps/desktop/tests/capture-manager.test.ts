@@ -604,17 +604,31 @@ describe("a capture window that stops answering", () => {
     expect(said).toHaveLength(before)
   })
 
-  // A page whose audio thread never opens has opened its sources and hears nothing of them.
-  it("is spoken for where a source it opened does not come to run", () => {
+  // A page whose audio thread is slow to open, or never opens, has opened its sources and hears nothing of them.
+  it("is spoken for where a source it opened does not come to run, which is taken back once the capture runs", () => {
     const { manager, latest, said, pass } = setup()
     manager.start({ source: "both", deviceId: "" })
     latest().page.say({ status: "waiting", source: "microphone" })
     latest().page.say({ status: "opened", source: "system" })
 
     pass(10_000)
-
     expect(said.at(-1)).toEqual({ status: "waiting", source: "system" })
     expect(said.filter(({ status }) => status === "waiting")).toHaveLength(2)
+
+    // The source is said to have opened once more, which is what takes back that it is waited for.
+    latest().page.say({ status: "started" })
+    expect(said.slice(-2)).toEqual([{ status: "started" }, { status: "opened", source: "system" }])
+  })
+
+  it("is spoken for where a source opened after the page had said that it is waited for", () => {
+    const { manager, latest, said, pass } = setup()
+    manager.start({ source: "microphone", deviceId: "" })
+    latest().page.say({ status: "waiting", source: "microphone" })
+    latest().page.say({ status: "opened", source: "microphone" })
+
+    pass(10_000)
+
+    expect(said.at(-1)).toEqual({ status: "waiting", source: "microphone" })
   })
 
   it("is not spoken for once its capture runs", () => {
