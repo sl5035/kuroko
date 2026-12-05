@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Activity, Captions, Cpu, KeyRound, NotebookPen } from "lucide-react"
+import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen } from "lucide-react"
 import { t } from "@shared/i18n"
 import { SettingsDiagnostics } from "./SettingsDiagnostics"
 import { SettingsKeys } from "./SettingsKeys"
@@ -7,13 +7,17 @@ import { SettingsMeetings } from "./SettingsMeetings"
 import { SettingsModels } from "./SettingsModels"
 import { SettingsNotes } from "./SettingsNotes"
 import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar"
+import { SettingsSources } from "./SettingsSources"
+import { SettingsUsage } from "./SettingsUsage"
 
 /** The window's sections, in the sidebar's order: the window opens on the first. Another section is another line here. */
 const SECTIONS: SettingsSection[] = [
   { id: "keys", label: t("Keys"), icon: KeyRound, view: SettingsKeys },
   { id: "models", label: t("Models"), icon: Cpu, view: SettingsModels },
   { id: "notes", label: t("Notes"), icon: NotebookPen, view: SettingsNotes },
+  { id: "sources", label: t("Sources"), icon: Cable, view: SettingsSources },
   { id: "meetings", label: t("Meetings"), icon: Captions, view: SettingsMeetings },
+  { id: "usage", label: t("Usage"), icon: ChartColumn, view: SettingsUsage },
   { id: "diagnostics", label: t("Diagnostics"), icon: Activity, view: SettingsDiagnostics }
 ]
 

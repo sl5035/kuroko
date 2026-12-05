@@ -9,6 +9,8 @@ import { standInMicrophone, toneWav } from "./microphone"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
 const APP_FOLDER = path.resolve(__dirname, "../..")
+/** The sample workspace, which a core loads only through a development method. */
+export const SAMPLE_WORKSPACE = path.resolve(APP_FOLDER, "../../fixtures/workspaces/small")
 const CORE_SERVICE_NAME = "Kuroko Core"
 /** Long enough for the second that passes before a first restart, and for a core to start after it. */
 export const CORE_READY_MS = 15_000

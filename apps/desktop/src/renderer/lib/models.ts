@@ -91,6 +91,17 @@ export const EFFORTS: Array<{ effort: Effort; label: string }> = Object.keys(EFF
   .filter(isEffort)
   .map((effort) => ({ effort, label: EFFORT_WORDS[effort] }))
 
+/**
+ * The names the core counts its model calls under, each in the words it has in this section, in the section's order:
+ * the roles, then the embedding model's own name, which no setting has.
+ */
+export const METERED_ROLES: ReadonlyArray<{ role: string; label: string }> = [
+  ...Object.keys(ROLE_WORDS)
+    .filter(isModelRole)
+    .map((role) => ({ role, label: ROLE_WORDS[role].label })),
+  { role: "embed", label: t("Embedding") }
+]
+
 /** A row for each role the core's setting names, in the setting's own order, with the role in words. */
 export function roleRows(roles: Roles): Array<{ role: ModelRole; label: string; about: string }> {
   return Object.keys(roles)

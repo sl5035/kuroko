@@ -1,6 +1,16 @@
 import { expect, type ElectronApplication } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
-import { connectWhenServed, CORE_READY_MS, coreProcessId, filesHolding, loggedOf, quitApp, showSection, test } from "./support"
+import {
+  connectWhenServed,
+  CORE_READY_MS,
+  coreProcessId,
+  filesHolding,
+  loggedOf,
+  quitApp,
+  SAMPLE_WORKSPACE,
+  showSection,
+  test
+} from "./support"
 
 const SETTINGS_TITLE = "Kuroko Settings"
 /** Nobody's key: no provider is ever sent it. */
@@ -125,7 +135,9 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Keys",
     "Models",
     "Notes",
+    "Sources",
     "Meetings",
+    "Usage",
     "Diagnostics"
   ])
   await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeVisible()
@@ -238,4 +250,64 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
   await quitApp(app)
   expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
+})
+
+test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // What the sections have to show is asked of the core by a client of the test's own, which also loads the source.
+  const client = await connectWhenServed(homePaths(home).socket)
+
+  // With nothing connected, the section says so, and how a source is connected for now.
+  await showSection(settings, "Sources")
+  await expect(settings.getByText(/^No source is connected yet\. For now a source is connected from the command line: /)).toBeVisible()
+  await settings.screenshot({ path: test.info().outputPath("sources-none.png") })
+
+  // The section was open all along: it asks the core again by itself, and lists the sample workspace once it is loaded.
+  await client.call("dev.seed", { path: SAMPLE_WORKSPACE })
+  const { accounts } = await client.call("sources.list", {})
+  expect(accounts).toHaveLength(1)
+  const [{ label, source: kind, events, chunks, streams }] = accounts
+  // The sample holds more than one of each, so what the section says of them is in the plural.
+  expect(Math.min(events, chunks, streams.length)).toBeGreaterThan(1)
+  const source = settings.getByRole("region", { name: label, exact: true })
+  await expect(source).toBeVisible({ timeout: ASKED_AGAIN_MS })
+  await expect(source.getByText(kind, { exact: true })).toBeVisible()
+  await expect(source.getByRole("status")).toHaveText("Connected")
+  await expect(source.getByText(`${events.toLocaleString("en-US")} events · ${chunks.toLocaleString("en-US")} chunks`)).toBeVisible()
+  await expect(source.getByText(/could not be read/)).toHaveCount(0)
+  // Each stream is a row, with the time of day the core read it through, by this Mac's clock as the page reads it.
+  await expect(source.getByRole("rowheader")).toHaveText(streams.map(({ stream }) => stream))
+  const readAt = streams.map(({ lastOkAt }) => {
+    if (lastOkAt === null) throw new Error("the load left a stream that was not read through")
+    const [time, half] = new Date(lastOkAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).split(/\s/)
+    return new RegExp(`, ${time}\\s${half}$`)
+  })
+  await expect(source.getByRole("cell")).toHaveText(readAt)
+  await expect(settings.getByText(/^No source is connected yet/)).toHaveCount(0)
+  await settings.screenshot({ path: test.info().outputPath("sources.png") })
+
+  // No model was called: the core holds no key, and loading a source asks no model without one.
+  await showSection(settings, "Usage")
+  await expect(settings.getByText("No model was called in the last seven days.")).toBeVisible()
+  expect((await client.call("usage.summary", {})).usage).toEqual([])
+  await settings.screenshot({ path: test.info().outputPath("usage.png") })
+  client.close()
+
+  // A core that goes is said to be away, over the source that was read of it. The section is itself again once a core
+  // runs, with nothing asked of it: the source is in the database the next core opens.
+  await showSection(settings, "Sources")
+  await expect(source).toBeVisible()
+  process.kill(await coreProcessId(app), "SIGKILL")
+  await expect(
+    settings.getByText("Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs.")
+  ).toBeVisible()
+  await expect(source.getByRole("rowheader")).toHaveText(streams.map(({ stream }) => stream))
+  await settings.screenshot({ path: test.info().outputPath("sources-core-away.png") })
+  await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
+  await expect(source.getByRole("status")).toHaveText("Connected")
 })

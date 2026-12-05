@@ -2,12 +2,19 @@ import { expect, type Page } from "@playwright/test"
 import fs from "node:fs"
 import path from "node:path"
 import { homePaths, type CoreConnection } from "@kuroko/core/client"
-import { connectWhenServed, CORE_READY_MS, coreProcessId, filesHolding, openedWithStandInKey, quitApp, test } from "./support"
+import {
+  connectWhenServed,
+  CORE_READY_MS,
+  coreProcessId,
+  filesHolding,
+  openedWithStandInKey,
+  quitApp,
+  SAMPLE_WORKSPACE,
+  test
+} from "./support"
 
 /** Nobody's key: no provider is ever sent it. */
 const MADE_UP_KEY = "sk-made-up-openai-key-for-the-vault-0123456789"
-/** The sample workspace, which a core loads only through a development method. */
-const SAMPLE_WORKSPACE = path.resolve(__dirname, "../../../fixtures/workspaces/small")
 
 /** The names the core says it holds a key under, asked by a client of the test's own. */
 async function heldBy(client: CoreConnection): Promise<string[]> {
