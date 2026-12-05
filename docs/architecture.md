@@ -55,7 +55,7 @@ The core is a separate process, although it is written in the same language as t
 - **A crash is contained.** If the core dies, the shell starts it again and the windows stay up.
 - **The main process stays responsive.** Database work and parsing happen elsewhere.
 - **It forces the protocol.** A boundary that exists only by convention erodes; a process boundary does not.
-- **The same core runs without a window**, for the command line, the tests and the evaluation code.
+- **The same core runs without a window**, for the command line, the tests and the evaluation code. There it is not a process of its own: a `kuroko` command or a test starts the core inside its own process, and still talks to it over its socket.
 
 ## The protocol
 
@@ -88,7 +88,7 @@ Every contact the core has with time, randomness, the network, its keys and its 
 | Logger | JSON lines in `<data folder>/logs/core.log` | Collected in memory; a test asserts that no content reached it |
 | Event-loop delay | Node's monitor | A fixed reading |
 
-Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket, and only the wiring in `main.ts` builds the real seams: all other code is handed its clock, its random source, its logger and its network client. The lint enforces both, and holds the packages' tests to the same rules, all but the seams' own tests, which connect to servers on the loopback interface. So a test of the core neither sleeps nor reaches the network. The end-to-end tests start the real app, which runs on the real clock, so they wait by polling.
+Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket, and only the wiring in `main.ts` builds the real seams, but for the real clock that the evaluation's command line builds to time its benchmark: all other code is handed its clock, its random source, its logger and its network client. The lint enforces both, and holds the packages' tests to the same rules, all but the seams' own tests, which connect to servers on the loopback interface. So a test of the core neither sleeps nor reaches the network. The end-to-end tests start the real app, which runs on the real clock, so they wait by polling.
 
 All the core's outbound traffic passes through the HTTP or WebSocket seam. It lets through `https` and `wss` to a host on the allow-list, and plain `http` and `ws` only to this Mac itself when that address is on the list with its port. A host is matched exactly, and a redirect is never followed. Each provider adds its own hosts when it is first used, or only the host of the endpoint the user set in its place, and tests pin the providers' own hosts.
 
@@ -143,7 +143,7 @@ The fast path is a fixed plan with no tools.
 
 1. Retrieve.
 2. If no excerpt was found by key or by word, stop: "not recorded". An excerpt that only search by meaning found is not enough to ask about. The answer model is not called, unless a screenshot came with the question, which only the model can read.
-3. Re-check that each excerpt is still the current version of its object. If one has changed, none is used and the answer ends as not recorded: it is not answered around what is left.
+3. Re-check that each excerpt is still the current version of its object. If one has changed, none is used and the answer ends as not recorded, unless a screenshot came with the question, which is then still put to the model: it is not answered around what is left.
 4. Build an evidence pack of numbered excerpts, each labelled with its source and date, wrapped as quoted material. Text from sources is data, never instructions.
 5. Generate with the fast answer model.
 6. **Check every line in code before it is shown:** it must cite an excerpt in the pack, or the screenshot when one came with the question; the numbers and names it uses must appear in the excerpts it cites; and it must hold no link. A line that rests on the screenshot alone cannot be checked this way, and is marked as such. A line is also held back if an excerpt changed while the model was replying.

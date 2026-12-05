@@ -2,7 +2,7 @@
 
 How the app in `apps/desktop` is built, and what holds in it today. [CLAUDE.md](../CLAUDE.md) has the rules that hold everywhere, and [architecture.md](architecture.md) says how the parts fit together.
 
-The app in `apps/desktop` is mid-move onto the core. Paths below are relative to `apps/desktop`.
+The app in `apps/desktop` is the shell and the interface. Answers, meetings and the product's settings are the core's: the shell calls no model, and keeps no answer, no line of a meeting and none of those settings. This much of the app's work is done in the shell and not in the core. The shell runs a meeting: it starts and ends the core's session, runs the capture beside it and sends the core the audio frames. It takes the screenshot for a question about the screen. It keeps the keys in the vault and hands them to the core. It keeps five settings of its own in `shell/settings.json` of the data folder (what to listen to, which microphone, hiding from screen capture, starting at login and the shortcuts), and the toolbar's position beside them. Of the answers of one run it remembers which it asked for and where their sources are, in memory only. Paths below are relative to `apps/desktop`.
 
 | Folder | Holds |
 |---|---|
@@ -12,7 +12,8 @@ The app in `apps/desktop` is mid-move onto the core. Paths below are relative to
 | `src/capture/` | The interface's audio capture: the device policy, the audio graph, the worklet, the resampler, the framer and the page that runs them |
 | `src/shared/` | What both sides import: types, the bridge contract, interface text |
 | `resources/` | Icons and the entitlements file |
-| `tests/` | The app's tests |
+| `tests/` | The app's unit tests, which Vitest runs |
+| `e2e/` | The tests of the whole app, which Playwright runs under `pnpm e2e`; [testing.md](testing.md) says what they cover |
 | `out/` | What `pnpm build` writes; not in the repository |
 | `release/` | The packaged app that `pnpm build:local` signs; not in the repository |
 
