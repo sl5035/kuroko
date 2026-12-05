@@ -165,12 +165,24 @@ describe("the scripted provider", () => {
     onTestFinished(() => socket.terminate())
     let answered = 0
     let told = (): void => {}
-    socket.on("message", () => {
+    const messages: unknown[] = []
+    socket.on("message", (data) => {
       answered += 1
+      messages.push(JSON.parse(String(data)))
       told()
     })
     await once(socket, "open")
     return {
+      /** What the provider has said to this stream so far. */
+      said: (): unknown[] => [...messages],
+      /** Resolves once the provider has said one more thing to this stream. */
+      nextSaid: (): Promise<void> => new Promise((resolve) => (told = resolve)),
+      /** Cuts the stream off as a core that is killed does, and resolves once it has closed. */
+      async cutOff(): Promise<void> {
+        const closed = once(socket, "close")
+        socket.terminate()
+        await closed
+      },
       /** Sends the samples in messages of 100 ms. The provider answers each full second, so its answers say how far it has read. */
       async send(samples: Int16Array, seconds: number): Promise<void> {
         const bytes = bytesOf(samples)
@@ -200,6 +212,28 @@ describe("the scripted provider", () => {
     expect(second).toMatchObject({ authorization: null, parameters: {} })
     expect(heardAs(second.lastSecond)).not.toBe("the tone")
     expect(stt.heard()).toEqual({ streams: 2, audioBytes: 3 * 2 * OUTPUT_RATE_HZ })
+  })
+
+  // A meeting that is carried on by the core started in a killed core's place has two streams, of which one has closed.
+  it("goes on listing a stream that was cut off, and says its words to the stream opened after it from that stream's own start", async () => {
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
+    const key = { Authorization: "Token made-up-key" }
+    const cutOff = await streamTo(stt.url, key)
+    const heardByTheFirst = cutOff.nextSaid()
+    stt.say("the quokka ships", "final")
+    await heardByTheFirst
+    await cutOff.cutOff()
+    const opened = await streamTo(stt.url, key)
+    const heardByTheSecond = opened.nextSaid()
+    stt.say("on friday", "final")
+    await heardByTheSecond
+
+    expect(stt.heard().streams).toBe(2)
+    expect(stt.streams()).toMatchObject([{ authorization: "Token made-up-key" }, { authorization: "Token made-up-key" }])
+    expect(cutOff.said()).toMatchObject([{ channel: { alternatives: [{ transcript: "the quokka ships" }] } }])
+    // The first stream's line ended half a second into that stream. The second stream's begins where its own audio does.
+    const line = { transcript: "on friday", words: [{ word: "on", start: 0.1 }, { word: "friday" }] }
+    expect(opened.said()).toMatchObject([{ type: "Results", is_final: true, speech_final: true, channel: { alternatives: [line] } }])
   })
 
   it("measures a stream that was told half the rate an octave down", async () => {
