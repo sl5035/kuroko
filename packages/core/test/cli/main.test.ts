@@ -21,6 +21,7 @@ import { parseCommand } from "../../src/cli/main"
 import { describeAnswerEnd, describeSearch } from "../../src/cli/print"
 import { connectCore } from "../../src/client/index"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -40,8 +41,9 @@ const USAGE = `usage: kuroko <command> [options]
       load a folder of made-up events, such as fixtures/workspaces/small, as a source
   search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
       search what the sources hold; --source may be given more than once
-  ask "<question>" [--home <dir>] [--json]
-      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded
+  ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
+      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
+      --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
   usage [--home <dir>] [--json]
       print what the model calls used, by day and by role: their number, their tokens and their cost
   sources [--home <dir>] [--json]
@@ -89,6 +91,7 @@ const KEYWORD_ONLY = "keyword search only: search by meaning is off\n"
 const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 // What status prints of the models and the vectors of a core that holds no key.
 const NO_MODELS = ["answer model: not set up", "embedding model: not set up", "vectors: 0 embedded, 0 waiting"]
+const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ").replaceAll(".", "\\.")}`
@@ -340,6 +343,23 @@ describe("parseCommand", () => {
     expect(parseCommand(["ask", "--home", "/data/kuroko", "--", "-who owns it?"], io)).toMatchObject({ question: "-who owns it?" })
   })
 
+  test("reads ask with the meeting the question is asked in, and with a meeting alone, which leaves the question to be taken from it", () => {
+    const asked = { name: "ask", home: "/data/kuroko", json: false, question: "Who owns it?", meetingId: "meeting-1" }
+
+    expect(parseCommand(["ask", "Who owns it?", "--meeting", "meeting-1", "--home", "/data/kuroko"], io)).toEqual(asked)
+    expect(parseCommand(["ask", "--meeting=meeting-1", "--home", "/data/kuroko", "--json", "Who owns it?"], io)).toEqual({
+      ...asked,
+      json: true
+    })
+    expect(parseCommand(["ask", "--home", "/data/kuroko", "--meeting", "meeting-1"], io)).toStrictEqual({
+      name: "ask",
+      home: "/data/kuroko",
+      json: false,
+      question: undefined,
+      meetingId: "meeting-1"
+    })
+  })
+
   test("reads usage as it reads status", () => {
     expect(parseCommand(["usage", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: false })
     expect(parseCommand(["usage", "--json", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: true })
@@ -409,9 +429,14 @@ describe("parseCommand", () => {
     [["search", "wombat-value", "--source="], "--source needs a name"],
     [["search", "wombat-value", "--source", "slack", "--source", ""], "--source needs a name"],
     [["search", "-wombat-value"], "unknown option"],
-    [["ask"], "ask needs a question"],
-    [["ask", "--json"], "ask needs a question"],
-    [["ask", ""], "ask needs a question"],
+    [["ask"], ASK_WHAT],
+    [["ask", "--json"], ASK_WHAT],
+    [["ask", ""], ASK_WHAT],
+    [["ask", "", "--meeting", "wombat-value"], ASK_WHAT],
+    [["ask", "--meeting", ""], "--meeting needs the id of a meeting"],
+    [["ask", "wombat-value", "--meeting="], "--meeting needs the id of a meeting"],
+    [["ask", "wombat-value", "--meeting"], "an option is missing its value, or was given one it does not take"],
+    [["ask", "--meeting", "wombat-value", "numbat-value", "quokka-value"], "unexpected argument"],
     [["ask", "wombat-value", "numbat-value"], "unexpected argument"],
     [["ask", "wombat-value", "--limit", "3"], "unknown option"],
     [["ask", "wombat-value", "--home="], "--home needs a folder"],
@@ -1238,6 +1263,133 @@ describe("kuroko ask", () => {
 
     expect(host.stdout()).toBe("")
     expect(host.stderr()).toBe("kuroko: RpcError: answer.ask params are invalid: question: too_big\n")
+  })
+
+  /**
+   * A core with its models in which a meeting that is not kept is in session and has heard these lines, each two seconds
+   * long and a second after the one before it.
+   */
+  async function coreInMeeting(lines: readonly [channel: "microphone" | "system", text: string][]) {
+    const core = await coreWithModels()
+    const { meetingId } = await core.client.call("session.start", { title: "Billing sync", keep: false, source: "transcript" })
+    for (const [index, [channel, text]] of lines.entries()) {
+      const startMs = index * 3_000
+      await core.client.call("session.transcriptEvent", { kind: "final", channel, text, startMs, endMs: startMs + 2_000 })
+    }
+    // A line of the microphone is stored once the echo filter has had its second with it.
+    core.platform.clock.advance(ECHO_HOLD_MS)
+    return { ...core, meetingId }
+  }
+
+  /** What the first request the stand-in was sent holds after the evidence, line by line, without the notice of the conversation. */
+  function afterTheEvidence({ requests }: { requests: readonly Parameters<typeof excerptTitled>[0][] }): string[] {
+    const lines = (requests[0]?.messages[0]?.text ?? "").split("\n")
+    return lines.slice(lines.lastIndexOf("</evidence>") + 3)
+  }
+
+  test("--meeting alone answers what the other side said last in that meeting, and prints first which question that was", async () => {
+    const { home, llm, meetingId } = await coreInMeeting([
+      ["system", "Next up is the billing migration."],
+      ["system", STATUS_QUESTION],
+      ["microphone", "Let me look that up."]
+    ])
+    llm.reply((request) => [headline(request)])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "--meeting", meetingId, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `question: ${STATUS_QUESTION}`,
+      `${HEADLINE} [1]`,
+      UNCONFIRMED,
+      "sources:",
+      TICKET_SOURCE,
+      NO_TIME,
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(afterTheEvidence(llm)).toEqual([
+      "<conversation>",
+      "Them: Next up is the billing migration.",
+      `Them: ${STATUS_QUESTION}`,
+      "You: Let me look that up.",
+      "</conversation>",
+      "",
+      `Question: ${STATUS_QUESTION}`
+    ])
+  })
+
+  test("--meeting with a question sends the meeting's last lines with it, and searches a short one with the other side's line before it", async () => {
+    const { home, llm, meetingId } = await coreInMeeting([
+      ["system", "Let us look at ENG-101 next."],
+      ["microphone", "Sure."]
+    ])
+    llm.reply((request) => [headline(request)])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "And its status?", "--meeting", meetingId, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, UNCONFIRMED, "sources:", TICKET_SOURCE, NO_TIME, ""])
+    expect(afterTheEvidence(llm)).toEqual([
+      "<conversation>",
+      "Them: Let us look at ENG-101 next.",
+      "You: Sure.",
+      "</conversation>",
+      "",
+      "Question: And its status?"
+    ])
+    expect(llm.embedRequests.filter((request) => request.purpose === "query").map((request) => request.texts)).toEqual([
+      ["Let us look at ENG-101 next. And its status?"]
+    ])
+  })
+
+  test("--meeting alone with --json says in the JSON which question was taken", async () => {
+    const { home, llm, meetingId } = await coreInMeeting([["system", STATUS_QUESTION]])
+    llm.reply((request) => [headline(request)])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "--json", "--meeting", meetingId, ...homeFlag(home)], host)).toBe(0)
+
+    expect(JSON.parse(host.stdout())).toMatchObject({
+      outcome: "cited",
+      question: STATUS_QUESTION,
+      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }]
+    })
+  })
+
+  test("--meeting alone prints one line to stderr and exits with 1 when only the user spoke in the meeting: no model is asked", async () => {
+    const { home, llm, meetingId } = await coreInMeeting([["microphone", STATUS_QUESTION]])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "--meeting", meetingId, ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe("")
+    expect(host.stderr()).toBe("kuroko: RpcError: the other side said nothing in the meeting's last two minutes to take as the question\n")
+    expect(llm.requests).toEqual([])
+  })
+
+  test("--meeting prints one line to stderr and exits with 1 for an id no meeting has, without repeating the id", async () => {
+    const { home, llm } = await coreWithModels()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", STATUS_QUESTION, "--meeting", "wombat-value", ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe("")
+    expect(host.stderr()).toBe("kuroko: RpcError: no meeting has that id\n")
+    expect(llm.requests).toEqual([])
+  })
+
+  test("--meeting leaves nothing the meeting said, and nothing of the question taken from it, in the log of the core it asks", async () => {
+    const { home, llm, platform, meetingId } = await coreInMeeting([
+      ["system", "Quillfeather wants the numbat ledger closed."],
+      ["microphone", "The okapi count is not in yet."],
+      ["system", STATUS_QUESTION]
+    ])
+    llm.reply((request) => [headline(request)])
+
+    expect(await runCommand(["ask", "--meeting", meetingId, ...homeFlag(home)], ownHost())).toBe(0)
+
+    platform.logger.assertNoContent(["Quillfeather", "numbat", "okapi", "ledger closed", "the status of", "In Review"])
   })
 })
 

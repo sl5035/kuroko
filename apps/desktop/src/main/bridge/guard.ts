@@ -36,8 +36,9 @@ export function meetingOptions(input: unknown): { keep: boolean } | null {
   return { keep: input.keep }
 }
 
-// The protocol's own schema of a question: what a window sends is held to what the core would take.
-const QUESTION_SCHEMA = METHODS["answer.ask"].params.shape.question
+// The protocol's own schema of a question: what a window sends is held to what the core would take. The core takes a
+// call without one, for a question heard in a meeting; of the screen a question is always asked in words.
+const QUESTION_SCHEMA = METHODS["answer.ask"].params.shape.question.unwrap()
 
 /** A question a window sends to be asked about the screen, or null when the core would not take it as one. */
 export function questionAsked(input: unknown): string | null {

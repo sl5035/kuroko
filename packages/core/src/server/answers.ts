@@ -49,8 +49,10 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
 /** The methods that ask a question, follow its answer and keep what the user made of it. */
 export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; answers: AnswerEngine }): AnswerHandlers {
   return {
-    // A question that comes over the protocol was put by the user, in words of their own.
-    "answer.ask": ({ question, image }) => ({ answerId: answers.ask({ question, image, trigger: "typed" }) }),
+    // A question in words was typed by the user. A call without one is the user asking, by hand, for what the other side said.
+    "answer.ask": ({ question, meetingId, image }) => {
+      return { answerId: answers.ask({ question, meetingId, image, trigger: question === undefined ? "manual" : "typed" }) }
+    },
     "answer.cancel": ({ answerId }) => ({ cancelled: answers.cancel(answerId) }),
     "answer.feedback"({ answerId, verdict }) {
       if (readAnswer(db, answerId) === undefined) throw noSuchAnswer()
@@ -81,8 +83,10 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
 function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): void {
   const { answerId } = event
   switch (event.type) {
-    case "state":
-      return publish("answer.state", { answerId, state: event.state })
+    case "state": {
+      const { type: _type, ...state } = event
+      return publish("answer.state", state)
+    }
     case "line":
       return publish("answer.line", { answerId, line: lineOf(event.line) })
     case "citations": {

@@ -119,6 +119,7 @@ export {
   listMeetings,
   meetingLines,
   readMeeting,
+  recentMeetingLines,
   setMeetingStatus,
   unfinishedMeetings,
   type Meeting,
@@ -127,7 +128,8 @@ export {
   type MeetingStatus,
   type MeetingSummary,
   type MeetingWord,
-  type NewMeetingLine
+  type NewMeetingLine,
+  type RecentMeetingLine
 } from "./meetings"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"

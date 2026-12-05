@@ -51,6 +51,9 @@ export interface MeetingLine extends NewMeetingLine {
   seq: number
 }
 
+/** A line as whoever reads a meeting's last minutes needs it: who said it, what it says, and whether it is an echo. */
+export type RecentMeetingLine = Pick<MeetingLine, "seq" | "channel" | "text" | "echo">
+
 interface MeetingRow extends Omit<MeetingSummary, "keep"> {
   keep: number
 }
@@ -154,6 +157,22 @@ export function meetingLines(db: Db, meetingId: string): MeetingLine[] {
       words: wordsJson === null ? null : WORDS_SCHEMA.parse(JSON.parse(wordsJson)),
       echo: echo === 1
     }))
+}
+
+/**
+ * The lines of a meeting that ended in the last `windowMs` of its own clock, in the order of their numbers, without their
+ * words' times. That clock stands where the meeting's last line ended, so a meeting that is over has its last minutes too.
+ */
+export function recentMeetingLines(db: Db, meetingId: string, windowMs: number): RecentMeetingLine[] {
+  return db
+    .all<Omit<RecentMeetingLine, "echo"> & { echo: number }>(
+      `SELECT seq, channel, text, is_echo AS echo FROM meeting_segment
+       WHERE meeting_id = ?1 AND end_ms >= (SELECT max(end_ms) FROM meeting_segment WHERE meeting_id = ?1) - ?2
+       ORDER BY seq`,
+      meetingId,
+      windowMs
+    )
+    .map(({ echo, ...line }) => ({ ...line, echo: echo === 1 }))
 }
 
 // SQLite has no boolean: the column holds 0 or 1.

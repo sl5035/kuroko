@@ -94,6 +94,11 @@ export function describeSearch({ hits, legs }: Search): string {
 }
 
 /** A line of an answer as it is printed: a bullet under its dash, and after the text the numbers of the sources it rests on. */
+/** The question an answer is for, when the core took it from a meeting: printed above the answer's lines. */
+export function describeQuestion(question: string): string {
+  return lines([`question: ${printable(question)}`])
+}
+
 export function describeAnswerLine({ kind, text, citations, screenOnly }: AnswerLine): string {
   const marks = [...citations.map((n) => `[${n}]`), ...(screenOnly ? ["[screen]"] : [])].join("")
   return lines([`${kind === "bullet" ? "- " : ""}${printable(text)} ${marks}`])

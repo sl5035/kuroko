@@ -1,4 +1,4 @@
-import { RpcError } from "@kuroko/protocol"
+import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import type { Retrieval } from "../index/types"
 import { ProviderError, type LlmImage } from "../models/types"
 import { errorFields, type LogFields } from "../platform/logger"
@@ -11,21 +11,34 @@ import {
   type AnswerTimings,
   type AnswerTrigger
 } from "../store/answers"
+import type { Db } from "../store/database"
 import type { ObjectRef } from "../store/events"
+import { readMeeting } from "../store/meetings"
+import { readConversation, searchQuery } from "./conversation"
 import type { EvidencePack } from "./evidence"
-import { newProgress, runFastPath, type AbstainReason, type FastPathHooks, type FastPathProgress, type FastPathSeams } from "./fastPath"
+import {
+  newProgress,
+  runFastPath,
+  type AbstainReason,
+  type FastPathHooks,
+  type FastPathProgress,
+  type FastPathRequest,
+  type FastPathSeams
+} from "./fastPath"
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
 import { FAST_PROMPT } from "./prompts/fast"
 
 /** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
 export type FailureCode = "not_configured" | "rate_limited" | "provider_error" | "internal"
 
+/** A question to answer. It names its words, the meeting to take them from, or both. */
 export interface AskRequest {
-  question: string
+  /** Left out, the question is the last thing the other side said in the meeting. */
+  question?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
   trigger: AnswerTrigger
-  /** The meeting the question was asked in, if any: the answer then goes when that meeting does. */
+  /** The meeting the question was asked in, if any: its last lines go to the model, and the answer goes when it does. */
   meetingId?: string
 }
 
@@ -65,7 +78,8 @@ export interface AnswerEnd {
  * excerpt no line cited yet, it tells every excerpt cited so far, so a line's numbers can be shown for what they are at once.
  */
 export type AnswerEvent =
-  | { type: "state"; answerId: string; state: "retrieving" | "generating" }
+  | { type: "state"; answerId: string; state: "retrieving"; question: string }
+  | { type: "state"; answerId: string; state: "generating" }
   | { type: "line"; answerId: string; line: AnswerLine }
   | { type: "citations"; answerId: string; citations: CitedExcerpt[] }
   | AnswerEnd
@@ -74,7 +88,10 @@ export type AnswerEvent =
 export type AnswerSink = (event: AnswerEvent) => void
 
 export interface AnswerEngine {
-  /** Stores the question as a running answer and returns its id at once. The answer is worked out afterwards, and told to the sink. */
+  /**
+   * Stores the question as a running answer and returns its id at once. The answer is worked out afterwards, and told to the sink.
+   * Throws an RpcError, and stores nothing, for a meeting that does not exist and for a request that holds no question.
+   */
   ask(request: AskRequest): string
   /** Stops a running answer, which ends as cancelled before this returns. False when no answer with that id is running. */
   cancel(answerId: string): boolean
@@ -102,6 +119,9 @@ interface Ending {
   state: AnswerOutcome
   reason: AbstainReason | FailureCode | null
 }
+
+/** A request as it is answered: the question it came to, and what its meeting adds to the search and for the model. */
+type Understood = Omit<FastPathRequest, "answerId" | "signal">
 
 const SCOPE = "answer"
 
@@ -138,14 +158,16 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     }
   }
 
-  async function work(answerId: string, request: AskRequest, run: Run): Promise<void> {
+  async function work(answerId: string, asked: Understood, run: Run): Promise<void> {
     // The caller has the id before anything is told of the answer, and the search does not run inside the caller's own call.
     await clock.turn()
     if (!runs.has(answerId)) return
     // Nothing is told of an answer once it has ended, also when it is the sink itself that cancels it as it is told something.
     const hooks: FastPathHooks = {
       state(state) {
-        if (runs.has(answerId)) sink({ type: "state", answerId, state })
+        if (!runs.has(answerId)) return
+        // The first thing told of an answer names its question: whoever follows one that was taken from a meeting never typed it.
+        sink(state === "retrieving" ? { type: "state", answerId, state, question: asked.question } : { type: "state", answerId, state })
       },
       line(line) {
         if (!runs.has(answerId)) return
@@ -160,10 +182,9 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         sink({ type: "line", answerId, line: shown(line) })
       }
     }
-    const { question, image } = request
     let ending: Ending
     try {
-      ending = await runFastPath(options, { answerId, question, image, signal: run.controller.signal }, run.progress, hooks)
+      ending = await runFastPath(options, { answerId, ...asked, signal: run.controller.signal }, run.progress, hooks)
     } catch (err) {
       // A cancelled answer has ended already, and what its unwinding throws is the cancellation itself.
       if (!runs.has(answerId)) return
@@ -177,13 +198,14 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
   return {
     ask(request) {
       const startedAt = clock.monotonic()
+      const asked = understood(db, request)
       const answerId = newId(clock, random)
       insertAnswer(db, {
         id: answerId,
         meetingId: request.meetingId ?? null,
         askedAt: new Date(clock.now()).toISOString(),
         trigger: request.trigger,
-        question: request.question,
+        question: asked.question,
         promptVersion: FAST_PROMPT.version
       })
       const run: Run = {
@@ -197,7 +219,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       }
       runs.set(answerId, run)
       // The isolation boundary: whatever the end of an answer throws is logged by name, and the core goes on serving.
-      void work(answerId, request, run).catch((err: unknown) => logger.error(SCOPE, "run_failed", { answerId, ...errorFields(err) }))
+      void work(answerId, asked, run).catch((err: unknown) => logger.error(SCOPE, "run_failed", { answerId, ...errorFields(err) }))
       return answerId
     },
     cancel(answerId) {
@@ -208,6 +230,29 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       return true
     }
   }
+}
+
+/**
+ * What a request asks, read once, as it is asked: the conversation the question was put in is the one it is answered with.
+ * Throws the RpcError to refuse the request with.
+ */
+function understood(db: Db, { question, meetingId, image }: AskRequest): Understood {
+  if (meetingId === undefined) {
+    if (question === undefined) throw new RpcError("invalid_params", "a request holds neither a question nor a meeting to take one from")
+    return { question, image }
+  }
+  if (readMeeting(db, meetingId) === undefined) throw new RpcError("not_found", "no meeting has that id")
+  const { text, theirs } = readConversation(db, meetingId)
+  // The channel is the speaker: a question nobody typed is the other side's last line, and never one of the user's own.
+  const taken = question ?? theirs.at(-1)
+  if (taken === undefined) {
+    throw new RpcError("invalid_params", "the other side said nothing in the meeting's last two minutes to take as the question", {
+      messageKey: NO_QUESTION_HEARD
+    })
+  }
+  // What the other side said before the question: before its line that was taken, or last of all when the question was typed.
+  const before = theirs.at(question === undefined ? -2 : -1)
+  return { question: taken, query: searchQuery(taken, before), conversation: text, image }
 }
 
 /** The code for what kept an answer from being worked out. Only a failure of the provider is told as one. */

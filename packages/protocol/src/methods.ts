@@ -231,13 +231,21 @@ export const METHODS = {
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
+  // A call names a question, a meeting or both. An id no meeting has is answered `not_found`.
   "answer.ask": {
-    params: z.strictObject({
-      question: z.string().min(1).max(2_000),
-      // The user's screen as the question is asked, for a question about what it shows. A line of the answer may then
-      // rest on the image in place of an excerpt, which the line says as `screenOnly`.
-      image: IMAGE_SCHEMA.optional()
-    }),
+    params: z
+      .strictObject({
+        // Left out, the question is the last thing the other side said in the meeting's last two minutes: when it said
+        // nothing there, the call is refused with `invalid_params` and the message key NO_QUESTION_HEARD.
+        question: z.string().min(1).max(2_000).optional(),
+        // The meeting the question is asked in. Its last lines go to the model as the conversation so far, which says
+        // what the question is about and is nothing an answer may rest on. The answer goes when the meeting does.
+        meetingId: MEETING_ID_SCHEMA.optional(),
+        // The user's screen as the question is asked, for a question about what it shows. A line of the answer may then
+        // rest on the image in place of an excerpt, which the line says as `screenOnly`.
+        image: IMAGE_SCHEMA.optional()
+      })
+      .refine(({ question, meetingId }) => question !== undefined || meetingId !== undefined, { path: ["question"] }),
     result: ANSWER_REF_SCHEMA,
     window: true,
     dev: false

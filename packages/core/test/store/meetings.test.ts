@@ -6,6 +6,7 @@ import {
   listMeetings,
   meetingLines,
   readMeeting,
+  recentMeetingLines,
   setMeetingStatus,
   unfinishedMeetings,
   type Db,
@@ -197,6 +198,52 @@ describe("meetingLines", () => {
     expect(meetingLines(db, "meeting-1")).toEqual([])
     expect(meetingLines(db, "meeting-2").map((stored) => stored.text)).toEqual(["Only here."])
     expect(meetingLines(db, "meeting-9")).toEqual([])
+  })
+})
+
+describe("recentMeetingLines", () => {
+  test("gives the lines that ended within so many milliseconds of the meeting's last line's end, in the order of their numbers", () => {
+    const { db } = openBench()
+    meeting(db, "meeting-1")
+    appendMeetingLine(db, line("meeting-1", 1, "Too early by a millisecond.", { startMs: 0, endMs: 9_999 }))
+    appendMeetingLine(db, line("meeting-1", 2, "Just in time.", { startMs: 9_000, endMs: 10_000, channel: "microphone" }))
+    appendMeetingLine(db, line("meeting-1", 4, "The last to end.", { startMs: 60_000, endMs: 70_000 }))
+    appendMeetingLine(db, line("meeting-1", 3, "Stored late, under a lower number.", { startMs: 50_000, endMs: 69_000 }))
+
+    expect(recentMeetingLines(db, "meeting-1", 60_000)).toEqual([
+      { seq: 2, channel: "microphone", text: "Just in time.", echo: false },
+      { seq: 3, channel: "system", text: "Stored late, under a lower number.", echo: false },
+      { seq: 4, channel: "system", text: "The last to end.", echo: false }
+    ])
+    expect(recentMeetingLines(db, "meeting-1", 0).map((recent) => recent.seq)).toEqual([4])
+    expect(recentMeetingLines(db, "meeting-1", 70_000).map((recent) => recent.seq)).toEqual([1, 2, 3, 4])
+  })
+
+  test("gives an echo as one, and counts back from it when it is the last line to end", () => {
+    const { db } = openBench()
+    meeting(db, "meeting-1")
+    appendMeetingLine(db, line("meeting-1", 1, "Said by the other side.", { startMs: 0, endMs: 4_000 }))
+    appendMeetingLine(db, line("meeting-1", 2, "said by the other side", { startMs: 100, endMs: 5_000, channel: "microphone", echo: true }))
+
+    expect(recentMeetingLines(db, "meeting-1", 1_000)).toEqual([
+      { seq: 1, channel: "system", text: "Said by the other side.", echo: false },
+      { seq: 2, channel: "microphone", text: "said by the other side", echo: true }
+    ])
+    expect(recentMeetingLines(db, "meeting-1", 999).map((recent) => recent.seq)).toEqual([2])
+  })
+
+  test("gives a meeting's own lines and no other meeting's, and none for a meeting without lines or one that does not exist", () => {
+    const { db } = openBench()
+    meeting(db, "meeting-1")
+    meeting(db, "meeting-2")
+    appendMeetingLine(db, line("meeting-2", 1, "Only here.", { startMs: 500_000, endMs: 501_000 }))
+    meeting(db, "meeting-3")
+    appendMeetingLine(db, line("meeting-3", 1, "Long before the other meeting's line."))
+
+    expect(recentMeetingLines(db, "meeting-1", 120_000)).toEqual([])
+    expect(recentMeetingLines(db, "meeting-2", 120_000).map((recent) => recent.text)).toEqual(["Only here."])
+    expect(recentMeetingLines(db, "meeting-3", 120_000).map((recent) => recent.text)).toEqual(["Long before the other meeting's line."])
+    expect(recentMeetingLines(db, "meeting-9", 120_000)).toEqual([])
   })
 })
 

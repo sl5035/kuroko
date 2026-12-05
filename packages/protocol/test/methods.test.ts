@@ -147,7 +147,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     }
   },
   "answer.ask": {
-    params: { question: "When does the rollout start?", image: { mediaType: "image/png", base64: PNG } },
+    params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
   },
   "answer.cancel": { params: { answerId: "01JE0ANSWER" }, result: { cancelled: true } },
@@ -727,6 +727,20 @@ describe("the method table", () => {
       expect(params.safeParse({ question: "q".repeat(2_000) }).success).toBe(true)
     })
 
+    it("takes the meeting the question is asked in with it, and a meeting alone, whose last question is then the one", () => {
+      const inMeeting = { question, meetingId: "made-up-meeting" }
+
+      expect(params.parse(inMeeting)).toStrictEqual(inMeeting)
+      expect(params.parse({ meetingId: "made-up-meeting" })).toStrictEqual({ meetingId: "made-up-meeting" })
+      expect(params.safeParse({ meetingId: "m".repeat(100), image: { mediaType: "image/jpeg", base64: JPEG } }).success).toBe(true)
+    })
+
+    it("says of a call that names neither where it falls short: at the question, with nothing of what was sent", () => {
+      const refused = params.safeParse({ image: { mediaType: "image/png", base64: PNG } })
+
+      expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["question"], "custom"]])
+    })
+
     it("takes a PNG or a JPEG with the question, of up to 6 MB once decoded", () => {
       const jpeg = { question, image: { mediaType: "image/jpeg", base64: JPEG } }
 
@@ -736,10 +750,16 @@ describe("the method table", () => {
     })
 
     it.each([
-      ["no question", {}],
+      ["neither a question nor a meeting", {}],
+      ["a picture with neither a question nor a meeting", { image: { mediaType: "image/png", base64: PNG } }],
       ["an empty question", { question: "" }],
+      ["an empty question with a meeting, which is no way to leave the question out", { question: "", meetingId: "made-up-meeting" }],
       ["a question of 2,001 characters", { question: "q".repeat(2_001) }],
       ["a question that is not a string", { question: [question] }],
+      ["a meeting named by nothing", { question, meetingId: "" }],
+      ["a meeting named by 101 characters", { question, meetingId: "m".repeat(101) }],
+      ["a meeting that is not named by a string", { meetingId: 7 }],
+      ["a list of meetings", { question, meetingId: ["made-up-meeting"] }],
       ["a PNG one byte over 6 MB", { question, image: picture("image/png", PNG_OPENING, MOST_IMAGE_BYTES + 1) }],
       ["a JPEG that is said to be a PNG", { question, image: { mediaType: "image/png", base64: JPEG } }],
       ["a PNG that is said to be a JPEG", { question, image: { mediaType: "image/jpeg", base64: PNG } }],
@@ -1345,7 +1365,8 @@ describe("the method table", () => {
 
   it("gives the answer and usage methods their own parameter and result types", () => {
     expectTypeOf<MethodParams<"answer.ask">>().toEqualTypeOf<{
-      question: string
+      question?: string | undefined
+      meetingId?: string | undefined
       image?: { mediaType: "image/png" | "image/jpeg"; base64: string } | undefined
     }>()
     expectTypeOf<MethodResult<"answer.ask">>().toEqualTypeOf<{ answerId: string }>()

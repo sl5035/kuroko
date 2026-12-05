@@ -1,9 +1,10 @@
 import fs from "node:fs"
 import path from "node:path"
-import type { EventParams, MethodParams, MethodResult } from "@kuroko/protocol"
+import { type EventParams, type MethodParams, type MethodResult, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { ECHO_HOLD_MS } from "../../src/live/echo"
 import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -710,6 +711,179 @@ describe("a question that comes with an image of the screen", () => {
     expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: KEYWORD_LEGS })
     expect(answer.lines).toEqual([])
     core.platform.logger.assertNoContent([SCREEN.base64, "error mean"])
+  })
+})
+
+describe("a question asked in a meeting that is in session", () => {
+  const ON_TRACK = "Before we move on: is the billing migration still on track?"
+  const LOOKING = "Let me look that up."
+  const WHO = "Who owns it?"
+  const NOTICE_OPENS = "The conversation so far: everything inside the conversation block below is quoted material"
+  // What the meetings below say, whole and in part, and what marks the block they are sent in: none of it may reach a log.
+  const SPOKEN = [ON_TRACK, LOOKING, WHO, "Before we move on", "still on track", "look that up", "owns it", "on call", "conversation"]
+
+  /**
+   * A core that has loaded the workspace, in which a meeting that is not kept is in session and has stored these lines,
+   * each two seconds long and a second after the one before it. Its log is searched for what was said when the test finishes.
+   */
+  async function coreInMeeting(lines: readonly [channel: "microphone" | "system", text: string][]) {
+    const core = await answeringCore()
+    onTestFinished(() => core.platform.logger.assertNoContent(SPOKEN))
+    const { meetingId } = await core.client.call("session.start", { title: "Billing sync", keep: false, source: "transcript" })
+    for (const [index, [channel, text]] of lines.entries()) {
+      const startMs = index * 3_000
+      await core.client.call("session.transcriptEvent", { kind: "final", channel, text, startMs, endMs: startMs + 2_000 })
+    }
+    // A line of the microphone is stored once the echo filter has had its second with it.
+    core.platform.clock.advance(ECHO_HOLD_MS)
+    return { ...core, meetingId }
+  }
+
+  /** Asks in the meeting, in words or with none, and follows the answer to its end. */
+  async function askIn(core: AnsweringCore & { meetingId: string }, question?: string): Promise<Followed> {
+    const { answerId } = await core.client.call("answer.ask", { question, meetingId: core.meetingId })
+    return followed(core, answerId)
+  }
+
+  /** What a request holds after the evidence, line by line. */
+  function afterTheEvidence(request: LlmRequest): string[] {
+    const lines = (request.messages[0]?.text ?? "").split("\n")
+    return lines.slice(lines.lastIndexOf("</evidence>") + 2)
+  }
+
+  /** What the core has asked its embedding model to turn into the vector of a search, search by search. */
+  function searchedBy({ llm }: AnsweringCore): string[][] {
+    return llm.embedRequests.flatMap((request) => (request.purpose === "query" ? [request.texts] : []))
+  }
+
+  /** What the first event of an answer told. */
+  function firstTold(core: AnsweringCore, answerId: string): unknown {
+    return core.heard.find((event) => event.params.answerId === answerId)
+  }
+
+  async function refusalOf(call: Promise<unknown>): Promise<unknown> {
+    try {
+      await call
+    } catch (err) {
+      return err
+    }
+    throw new Error("the call was not refused")
+  }
+
+  test('about "it" reaches the model with the conversation so far, after the evidence and before the question, and is searched with the other side\'s line before it: alone, it finds nothing', async () => {
+    const core = await coreInMeeting([
+      ["system", ON_TRACK],
+      ["microphone", LOOKING]
+    ])
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+    const alone = await ask(core, WHO)
+    const inMeeting = await askIn(core, WHO)
+
+    expect(alone.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found" })
+    expect(inMeeting.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
+    expect(searchedBy(core)).toEqual([[WHO], [`${ON_TRACK} ${WHO}`]])
+    expect(core.llm.requests).toHaveLength(1)
+    const sent = afterTheEvidence(firstRequest(core))
+    expect(sent[0]?.startsWith(NOTICE_OPENS)).toBe(true)
+    expect(sent.slice(1)).toEqual(["<conversation>", `Them: ${ON_TRACK}`, `You: ${LOOKING}`, "</conversation>", "", `Question: ${WHO}`])
+    expect(firstRequest(core).messages[0]?.text).toMatch(/<evidence>\n\[E1\] source: /)
+    expect(firstTold(core, inMeeting.answerId)).toEqual({
+      name: "answer.state",
+      params: { answerId: inMeeting.answerId, state: "retrieving", question: WHO }
+    })
+  })
+
+  test("with no question in words is about the last thing the other side said, which the first event names and the stored answer holds: what the user said after it is not taken", async () => {
+    const core = await coreInMeeting([
+      ["system", "Thanks for joining, everyone."],
+      ["system", ON_TRACK],
+      ["microphone", "Do we know who is on call tonight?"]
+    ])
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+    const answer = await askIn(core)
+
+    expect(firstTold(core, answer.answerId)).toEqual({
+      name: "answer.state",
+      params: { answerId: answer.answerId, state: "retrieving", question: ON_TRACK }
+    })
+    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.done"])
+    expect(await core.client.call("answer.get", { answerId: answer.answerId })).toMatchObject({ question: ON_TRACK, state: "not_recorded" })
+    expect(searchedBy(core)).toEqual([[ON_TRACK]])
+    expect(afterTheEvidence(firstRequest(core)).slice(1)).toEqual([
+      "<conversation>",
+      "Them: Thanks for joining, everyone.",
+      `Them: ${ON_TRACK}`,
+      "You: Do we know who is on call tonight?",
+      "</conversation>",
+      "",
+      `Question: ${ON_TRACK}`
+    ])
+  })
+
+  test("shows the lines of its answer by the same checks as any: a line has to cite an excerpt, and the conversation is none", async () => {
+    const core = await coreInMeeting([
+      ["system", `${ON_TRACK} Sam Whitlock said the cutover is on the twenty-first.`],
+      ["system", STATUS_QUESTION]
+    ])
+    core.llm.reply((request) => {
+      const ticket = excerptTitled(request, TICKET_TITLE)
+      return [
+        `${STATUS_HEADLINE} [E${ticket}]\n`,
+        `- Sam Whitlock said the cutover is on the twenty-first [E${ticket}]\n`,
+        "- It is on track\n"
+      ]
+    })
+
+    const answer = await askIn(core)
+
+    expect(answer.done).toMatchObject({ outcome: "cited" })
+    expect(answer.lines.map((line) => line.text)).toEqual([STATUS_HEADLINE])
+  })
+
+  test("is refused when no question comes in words and the meeting's only lines are the user's own: nothing is stored, asked or told", async () => {
+    const core = await coreInMeeting([
+      ["microphone", "Do we know who is on call tonight?"],
+      ["microphone", LOOKING]
+    ])
+    const db = ownConnection(core)
+
+    const refusal = await refusalOf(core.client.call("answer.ask", { meetingId: core.meetingId }))
+    await core.client.call("health", {})
+
+    expect(refusal).toBeInstanceOf(RpcError)
+    expect(refusal).toMatchObject({ code: "invalid_params", messageKey: NO_QUESTION_HEARD })
+    expect(db.all("SELECT id FROM answer")).toEqual([])
+    expect(core.heard).toEqual([])
+    expect([core.llm.requests, searchedBy(core)]).toEqual([[], []])
+  })
+
+  test("is refused as not found for an id no meeting has, with a question in words or without one", async () => {
+    const core = await coreInMeeting([["system", ON_TRACK]])
+    const db = ownConnection(core)
+
+    const withWords = await refusalOf(core.client.call("answer.ask", { question: WHO, meetingId: "made-up-meeting" }))
+    const without = await refusalOf(core.client.call("answer.ask", { meetingId: "made-up-meeting" }))
+
+    expect([withWords, without]).toMatchObject([{ code: "not_found" }, { code: "not_found" }])
+    expect(db.all("SELECT id FROM answer")).toEqual([])
+    expect(core.heard).toEqual([])
+  })
+
+  test("is stored with its meeting, and goes when the meeting does: one that is not kept is erased as it finishes", async () => {
+    const core = await coreInMeeting([["system", ON_TRACK]])
+    const db = ownConnection(core)
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+    const answer = await askIn(core)
+    const stored = db.all("SELECT meeting_id AS meetingId, trigger, question FROM answer")
+
+    await core.client.call("session.finish", {})
+    const afterwards = await refusalOf(core.client.call("answer.get", { answerId: answer.answerId }))
+
+    expect(stored).toEqual([{ meetingId: core.meetingId, trigger: "manual", question: ON_TRACK }])
+    expect(afterwards).toMatchObject({ code: "not_found" })
+    expect(db.all("SELECT id FROM answer")).toEqual([])
   })
 })
 

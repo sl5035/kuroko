@@ -34,6 +34,10 @@ export interface FastPathRequest {
   /** Names the answer in the record of what was read and in the cost meter. */
   answerId: string
   question: string
+  /** What the search is asked; the question itself when omitted. */
+  query?: string
+  /** The last lines of the meeting the question was asked in, wrapped: context for the model, which no line may cite. */
+  conversation?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
   /** Aborts when the answer is cancelled: the run then hands nothing more on. */
@@ -99,7 +103,7 @@ export async function runFastPath(
   const { db, clock, retrieve } = seams
   hooks.state("retrieving")
   const searchedAt = clock.monotonic()
-  const retrieval = await retrieve({ query: request.question, limit: RETRIEVAL_LIMIT, signal: request.signal })
+  const retrieval = await retrieve({ query: request.query ?? request.question, limit: RETRIEVAL_LIMIT, signal: request.signal })
   request.signal.throwIfAborted()
   progress.retrievalMs = Math.round(clock.monotonic() - searchedAt)
   progress.legs = retrieval.legs
@@ -164,7 +168,7 @@ function unchanged(db: Db, read: ChunkRow): boolean {
 /** Asks the model once and reads its reply as it arrives. */
 async function generate(
   { db, clock, logger, runner }: FastPathSeams,
-  { answerId, question, image, signal }: FastPathRequest,
+  { answerId, question, conversation, image, signal }: FastPathRequest,
   pack: EvidencePack,
   progress: FastPathProgress,
   hooks: FastPathHooks
@@ -172,7 +176,7 @@ async function generate(
   const screen = image !== undefined
   const notes = readSettings(db, logger)["answer.notes"].trim()
   const today = new Date(clock.now()).toISOString().slice(0, 10)
-  const text = fastMessage({ today, evidence: pack.text, question: escapeWrapper(question), screen })
+  const text = fastMessage({ today, evidence: pack.text, conversation, question: escapeWrapper(question), screen })
   const request: RoleRequest = {
     system: FAST_PROMPT.instructions,
     ...(notes === "" ? {} : { cachedContext: fastNotes(notes) }),

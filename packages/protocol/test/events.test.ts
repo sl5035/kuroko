@@ -33,7 +33,7 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   },
   "session.notice": { code: "stt_reconnecting", channel: "microphone" },
   "meetings.changed": { meetingId: "made-up-meeting" },
-  "answer.state": { answerId: "01JE0ANSWER", state: "retrieving" },
+  "answer.state": { answerId: "01JE0ANSWER", state: "retrieving", question: "When does the rollout start?" },
   "answer.line": {
     answerId: "01JE0ANSWER",
     line: { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false }
@@ -203,6 +203,22 @@ describe("the event table", () => {
     for (const state of ["running", "done", "cited", ""]) expect(params.safeParse({ answerId: "01JE0ANSWER", state }).success).toBe(false)
   })
 
+  it("answer.state names the question the answer is for with its first stage, as the words it came to", () => {
+    const { params } = EVENTS["answer.state"]
+    const searching = { answerId: "01JE0ANSWER", state: "retrieving", question: "So are we still good for the 21st?" }
+
+    expect(params.parse(searching)).toStrictEqual(searching)
+  })
+
+  it.each([
+    ["the first stage without its question", { answerId: "01JE0ANSWER", state: "retrieving" }],
+    ["the question over again with the second stage", { answerId: "01JE0ANSWER", state: "generating", question: "When does it start?" }],
+    ["a question that is not a string", { answerId: "01JE0ANSWER", state: "retrieving", question: ["When does it start?"] }],
+    ["the meeting beside the question: the answer is asked for by its id", { ...SAMPLES["answer.state"], meetingId: "made-up-meeting" }]
+  ])("answer.state rejects %s", (_label, value) => {
+    expect(EVENTS["answer.state"].params.safeParse(value).success).toBe(false)
+  })
+
   it("answer.line carries a headline or a bullet, with the excerpts it cites or the word that it rests on the screen alone", () => {
     const { params } = EVENTS["answer.line"]
     const lines = [
@@ -337,7 +353,11 @@ describe("the event table", () => {
       channel: MeetingChannel
     }>()
     expectTypeOf<EventParams<"meetings.changed">>().toEqualTypeOf<{ meetingId: string }>()
-    expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{ answerId: string; state: "retrieving" | "generating" }>()
+    expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{
+      answerId: string
+      state: "retrieving" | "generating"
+      question?: string | undefined
+    }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
       answerId: string
       line: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }

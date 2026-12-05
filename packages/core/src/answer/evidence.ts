@@ -32,8 +32,8 @@ const NOTICE = [
 ].join(" ")
 const OPENING = "<evidence>"
 const CLOSING = "</evidence>"
-// The start of anything that reads as one of the wrapper's two markers, however it is spaced or cased.
-const MARKER = /<(?=\s*\/?\s*evidence)/gi
+// The start of anything that reads as a marker of this wrapper or of the conversation's, however it is spaced or cased.
+const MARKER = /<(?=\s*\/?\s*(?:evidence|conversation))/gi
 // The bracket of a line that opens as an excerpt's label line does, behind the blanks before it.
 const LABEL_OPENING = /^(\s*)\[(?=\s*E\s*\d+\s*\])/gim
 // A form feed and a vertical tab: each breaks a line for whoever reads it, and is no start of a line to a pattern.
@@ -44,7 +44,7 @@ const FIELD_DOT = /·/g
 const VISIBILITY_WORDS: Readonly<Record<Visibility, string>> = { public: "public", private: "private", dm: "direct message" }
 
 /**
- * Makes text that holds one of the wrapper's markers harmless: inside the wrapper it can then neither close it nor open
+ * Makes text that holds a marker of either wrapper harmless: inside one it can then neither close it nor open
  * another. What cannot be seen is dropped first: with such a mark inside it, a marker would read as one and match as none.
  */
 export function escapeWrapper(text: string): string {

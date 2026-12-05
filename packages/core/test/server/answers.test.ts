@@ -1,10 +1,11 @@
+import { NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createRetriever } from "../../src/index/retrieval"
 import type { LlmRequest, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
-import { readAnswer } from "../../src/store/index"
-import { chunkTitled, DESIGN_TITLE, OWNER_TITLE, QUESTION, seededBench } from "../answer/support"
+import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
+import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench } from "../answer/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
@@ -51,8 +52,13 @@ function ownerReply(request: LlmRequest): string[] {
   return [`${HEADLINE} ${ticket}\n`, `- ${BULLET} ${ticket}\n`]
 }
 
-async function ask(peer: Peer, question: string = QUESTION): Promise<string> {
-  const answer = await peer.request(1, "answer.ask", { question })
+function ask(peer: Peer, question: string = QUESTION): Promise<string> {
+  return askWith(peer, { question })
+}
+
+/** Calls answer.ask with these parameters, and returns the id of the answer the core began. */
+async function askWith(peer: Peer, params: { question?: string; meetingId?: string }): Promise<string> {
+  const answer = await peer.request(1, "answer.ask", params)
   if (typeof answer !== "object" || answer === null || !("result" in answer))
     throw new Error(`the question was refused: ${JSON.stringify(answer)}`)
   return (answer.result as { answerId: string }).answerId
@@ -79,7 +85,7 @@ describe("answer.ask", () => {
     const n = numberOf(llm, OWNER_TITLE)
     const line = { citations: [n], screenOnly: false, confirmed: false }
     expect(told).toEqual([
-      { method: "answer.state", params: { answerId, state: "retrieving" } },
+      { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },
       { method: "answer.state", params: { answerId, state: "generating" } },
       {
         method: "answer.citations",
@@ -139,7 +145,7 @@ describe("answer.ask", () => {
     const answerId = await ask(peer, "What is the budget?")
 
     expect(await toldUntilDone(peer)).toEqual([
-      { method: "answer.state", params: { answerId, state: "retrieving" } },
+      { method: "answer.state", params: { answerId, state: "retrieving", question: "What is the budget?" } },
       {
         method: "answer.done",
         params: {
@@ -191,6 +197,153 @@ describe("answer.ask", () => {
     await toldUntilDone(peer)
 
     for (const log of logs) log.assertNoContent(["billing", "migration", "Brandt", "Okafor", "ENG-101", "In Review", "ledger"])
+  })
+})
+
+describe("answer.ask with the meeting the question is asked in", () => {
+  /** One line of the made-up meeting: who said it, what, and when it ended on the meeting's clock. */
+  type Said = [channel: MeetingChannel, text: string, endMs: number]
+
+  const MEETING = "meeting-1"
+  const ON_TRACK = "Is the billing migration on track?"
+  const SAYS_SO = "Sam Whitlock says so."
+  const WHO = "Who owns it?"
+  const SPOKEN = [ON_TRACK, SAYS_SO, WHO, "Sam Whitlock", "on track", "billing", "migration"]
+
+  /** Stores a meeting that holds these lines, numbered in the order given. */
+  function hold(db: Db, lines: readonly Said[]): void {
+    insertMeeting(db, { id: MEETING, title: "Billing sync", startedAt: ASKED_AT, keep: true })
+    lines.forEach(([channel, text, endMs], index) => {
+      const line = { meetingId: MEETING, seq: index + 1, channel, startMs: Math.max(0, endMs - 900), endMs, text, words: null }
+      appendMeetingLine(db, { ...line, echo: false, createdAt: ASKED_AT })
+    })
+  }
+
+  /** What the one request the stand-in was sent holds after the evidence, line by line, without the notice of the conversation. */
+  function afterTheEvidence(llm: { requests: readonly LlmRequest[] }): string[] {
+    const lines = (llm.requests[0]?.messages[0]?.text ?? "").split("\n")
+    return lines.slice(lines.lastIndexOf("</evidence>") + 3)
+  }
+
+  function answersStored(db: Db): number {
+    return db.get<{ answers: number }>("SELECT count(*) AS answers FROM answer")?.answers ?? -1
+  }
+
+  test("sends the model the conversation so far with a question about it, and searches with the other side's line: alone, the question finds nothing", async () => {
+    const { bench, llm, peer } = await answering()
+    hold(bench.db, [
+      ["system", ON_TRACK, 4_000],
+      ["microphone", SAYS_SO, 7_000]
+    ])
+    llm.reply(["NOT_RECORDED\n"])
+
+    const alone = await ask(peer, WHO)
+    const toldAlone = await toldUntilDone(peer)
+    const inMeeting = await askWith(peer, { question: WHO, meetingId: MEETING })
+    const toldInMeeting = await toldUntilDone(peer)
+
+    expect(toldAlone.map((event) => event.method)).toEqual(["answer.state", "answer.done"])
+    expect(toldAlone.at(-1)?.params).toMatchObject({ answerId: alone, outcome: "not_recorded", reason: "nothing_found" })
+    expect(toldInMeeting[0]).toEqual({ method: "answer.state", params: { answerId: inMeeting, state: "retrieving", question: WHO } })
+    expect(toldInMeeting.at(-1)?.params).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(llm.requests).toHaveLength(1)
+    expect(numberOf(llm, KICKOFF_TITLE)).toBeGreaterThan(0)
+    expect(afterTheEvidence(llm)).toEqual([
+      "<conversation>",
+      `Them: ${ON_TRACK}`,
+      `You: ${SAYS_SO}`,
+      "</conversation>",
+      "",
+      `Question: ${WHO}`
+    ])
+    expect(readAnswer(bench.db, inMeeting)).toMatchObject({ meetingId: MEETING, question: WHO, trigger: "typed" })
+    expect(readAnswer(bench.db, alone)).toMatchObject({ meetingId: null, question: WHO, trigger: "typed" })
+  })
+
+  test("takes the other side's last line as the question when the call brings none, and says with the first stage which it took", async () => {
+    const { bench, llm, peer } = await answering()
+    hold(bench.db, [
+      ["system", "Thanks for joining, everyone.", 2_000],
+      ["system", ON_TRACK, 4_000],
+      ["microphone", SAYS_SO, 7_000]
+    ])
+    llm.reply(["NOT_RECORDED\n"])
+
+    const answerId = await askWith(peer, { meetingId: MEETING })
+    const told = await toldUntilDone(peer)
+
+    expect(told.slice(0, 2)).toEqual([
+      { method: "answer.state", params: { answerId, state: "retrieving", question: ON_TRACK } },
+      { method: "answer.state", params: { answerId, state: "generating" } }
+    ])
+    expect(afterTheEvidence(llm).at(-1)).toBe(`Question: ${ON_TRACK}`)
+    expect(readAnswer(bench.db, answerId)).toMatchObject({ meetingId: MEETING, question: ON_TRACK, trigger: "manual" })
+    expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({ result: { question: ON_TRACK, state: "not_recorded" } })
+  })
+
+  test("refuses a call that brings no question for a meeting whose only lines are the user's own, with the key an interface has words for", async () => {
+    const { bench, llm, peer } = await answering()
+    hold(bench.db, [
+      ["microphone", "Do we know who owns the billing migration?", 4_000],
+      ["microphone", SAYS_SO, 7_000]
+    ])
+
+    const refusal = await peer.request(1, "answer.ask", { meetingId: MEETING })
+
+    expect(refusal).toEqual(
+      errorOf(1, "invalid_params", "the other side said nothing in the meeting's last two minutes to take as the question", {
+        messageKey: NO_QUESTION_HEARD
+      })
+    )
+    expect(answersStored(bench.db)).toBe(0)
+    expect(llm.requests).toEqual([])
+    expect(peer.unread()).toEqual([])
+  })
+
+  test("answers not_found for an id no meeting has, with a question or without one, and stores nothing", async () => {
+    const { bench, llm, peer } = await answering()
+    hold(bench.db, [["system", ON_TRACK, 4_000]])
+
+    expect(await peer.request(1, "answer.ask", { question: WHO, meetingId: "wombat-value" })).toEqual(
+      errorOf(1, "not_found", "no meeting has that id")
+    )
+    expect(await peer.request(2, "answer.ask", { meetingId: "wombat-value" })).toEqual(errorOf(2, "not_found", "no meeting has that id"))
+    expect(answersStored(bench.db)).toBe(0)
+    expect(llm.requests).toEqual([])
+  })
+
+  test("refuses a call that names neither a question nor a meeting as invalid_params, and says where it falls short", async () => {
+    const { bench, peer } = await answering()
+
+    expect(await peer.request(1, "answer.ask", {})).toEqual(
+      errorOf(1, "invalid_params", "answer.ask params are invalid: question: custom", {
+        details: { issues: [{ path: ["question"], code: "custom" }] }
+      })
+    )
+    expect(answersStored(bench.db)).toBe(0)
+  })
+
+  test("writes nothing of the conversation, nor of the question it took from it, to a log: not for an answer, and not for a refusal", async () => {
+    const { bench, llm, peer, logs } = await answering()
+    hold(bench.db, [
+      ["system", ON_TRACK, 4_000],
+      ["microphone", SAYS_SO, 7_000],
+      ["system", WHO, 9_000]
+    ])
+    llm.reply(ownerReply)
+    llm.reply(["NOT_RECORDED\n"])
+
+    await askWith(peer, { meetingId: MEETING })
+    await toldUntilDone(peer)
+    await askWith(peer, { question: QUESTION, meetingId: MEETING })
+    await toldUntilDone(peer)
+    bench.db.run("DELETE FROM meeting_segment WHERE channel = 'system'")
+    const refusal = await peer.request(2, "answer.ask", { meetingId: MEETING })
+
+    expect(refusal).toMatchObject({ error: { data: { code: "invalid_params", messageKey: NO_QUESTION_HEARD } } })
+    expect(JSON.stringify(refusal)).not.toMatch(/Whitlock|billing|track/i)
+    expect(llm.requests.map((request) => request.messages[0]?.text.includes(`You: ${SAYS_SO}`))).toEqual([true, true])
+    for (const log of logs) log.assertNoContent([...SPOKEN, QUESTION, "conversation", "Brandt", "Okafor", "ENG-101"])
   })
 })
 

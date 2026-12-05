@@ -49,6 +49,12 @@ export const ERROR_OBJECT_SCHEMA = z.strictObject({
 
 export type ErrorObject = z.infer<typeof ERROR_OBJECT_SCHEMA>
 
+/**
+ * The message key of an `answer.ask` that is refused because it brought no question and its meeting holds none to take:
+ * the other side said nothing in the meeting's last two minutes.
+ */
+export const NO_QUESTION_HEARD = "answer.noQuestionHeard"
+
 export interface RpcErrorOptions {
   /** What an interface turns into words for the user. */
   messageKey?: string

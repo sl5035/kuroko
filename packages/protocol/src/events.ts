@@ -71,7 +71,15 @@ export const EVENTS = {
   },
   // What an answer is doing before its first line: searching, then waiting for the model.
   "answer.state": {
-    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, state: z.enum(["retrieving", "generating"]) }),
+    params: z
+      .strictObject({
+        answerId: ANSWER_ID_SCHEMA,
+        state: z.enum(["retrieving", "generating"]),
+        // The question the answer is for, as it was typed or as it was taken from a meeting: with the state retrieving,
+        // which is the first thing told of an answer, and with no other.
+        question: z.string().optional()
+      })
+      .refine(({ state, question }) => (state === "retrieving") === (question !== undefined)),
     window: true
   },
   // One line of an answer, sent the moment it has passed its checks. Nothing else of a model's reply is ever sent.

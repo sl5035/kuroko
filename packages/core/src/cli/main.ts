@@ -27,6 +27,7 @@ import {
   describeMeeting,
   describeMeetings,
   describeNotDerived,
+  describeQuestion,
   describeRebuild,
   describeRejected,
   describeReplay,
@@ -54,7 +55,7 @@ export type Command =
   | { name: "serve"; home: string; dev: boolean }
   | { name: "seed"; home: string; folder: string }
   | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
-  | { name: "ask"; home: string; json: boolean; question: string }
+  | { name: "ask"; home: string; json: boolean; question?: string; meetingId?: string }
   | { name: "rebuild"; home: string }
   | { name: "replay"; home: string; file: string; fast: boolean; keep: boolean }
   | { name: "meetings"; home: string; json: boolean; action?: { verb: "show" | "delete"; meetingId: string } }
@@ -91,8 +92,9 @@ const USAGE = `usage: kuroko <command> [options]
       load a folder of made-up events, such as fixtures/workspaces/small, as a source
   search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
       search what the sources hold; --source may be given more than once
-  ask "<question>" [--home <dir>] [--json]
-      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded
+  ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
+      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
+      --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
   usage [--home <dir>] [--json]
       print what the model calls used, by day and by role: their number, their tokens and their cost
   sources [--home <dir>] [--json]
@@ -126,11 +128,12 @@ const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const
 const TEXT = { type: "string" } as const
 const SWITCH = { type: "boolean" } as const
 const MOST_HITS = 50
+const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 const MEETINGS_A_PAGE = 200
-const ANSWER_EVENTS = ["answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
 
 /**
  * Runs one `kuroko` command to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood, 130 or 143 on a signal.
@@ -187,8 +190,12 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
       return { name, home: homeOf(flags.home), json: flags.json ?? false }
     }
     case "ask": {
-      const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT, json: SWITCH }, "ask needs a question")
-      return { name, home: homeOf(flags.home), json: flags.json ?? false, question: argument }
+      const { flags, positionals } = parseFlagsAndArguments(rest, { home: TEXT, json: SWITCH, meeting: TEXT })
+      const [question, ...surplus] = positionals
+      if (surplus.length > 0) throw new UsageError(UNEXPECTED_ARGUMENT)
+      if (flags.meeting === "") throw new UsageError("--meeting needs the id of a meeting")
+      if (question === "" || (question === undefined && flags.meeting === undefined)) throw new UsageError(ASK_WHAT)
+      return { name, home: homeOf(flags.home), json: flags.json ?? false, question, meetingId: flags.meeting }
     }
     case "settings": {
       const { flags, positionals } = parseFlagsAndArguments(rest, { home: TEXT, json: SWITCH })
@@ -365,12 +372,14 @@ async function seed(folder: string, client: Client): Promise<Answer> {
  * is returned comes after them: the sources, how the answer ended, and how long it took.
  */
 async function ask(
-  { question, json: asJson }: Extract<Question, { name: "ask" }>,
+  { question, meetingId, json: asJson }: Extract<Question, { name: "ask" }>,
   client: Client,
   stdout: CliIo["stdout"]
 ): Promise<Answer> {
   const lines: AnswerLine[] = []
   let citations: EventParams<"answer.citations">["citations"] = []
+  // The question the core took from the meeting, when the command brought none: what its answer is an answer to.
+  let taken: string | undefined
   // Known only once the core has taken the question; events that arrive before that are kept in `early`.
   const asked: { answerId: string | undefined } = { answerId: undefined }
   const early: (() => void)[] = []
@@ -382,6 +391,14 @@ async function ask(
     }
   }
   const ended = new Promise<EventParams<"answer.done">>((resolve) => {
+    client.on(
+      "answer.state",
+      ofThisAnswer((told: EventParams<"answer.state">) => {
+        if (question !== undefined || told.question === undefined) return
+        taken = told.question
+        if (!asJson) stdout.write(describeQuestion(taken))
+      })
+    )
     client.on(
       "answer.line",
       ofThisAnswer(({ line }) => {
@@ -401,14 +418,14 @@ async function ask(
     )
   })
   await client.subscribe([...ANSWER_EVENTS])
-  asked.answerId = (await client.call("answer.ask", { question })).answerId
+  asked.answerId = (await client.call("answer.ask", { question, meetingId })).answerId
   for (const hear of early.splice(0)) hear()
   // A core that stops takes the connection with it: without this, an answer whose end never came would be waited for without end.
   const cutOff = client.closed.then((): never => {
     throw new RpcError("unavailable", "the connection to the core closed before the answer had ended")
   })
   const end = await Promise.race([ended, cutOff])
-  const text = asJson ? json({ ...end, lines, citations }) : describeAnswerEnd(end, citations, lines)
+  const text = asJson ? json({ ...end, question: taken, lines, citations }) : describeAnswerEnd(end, citations, lines)
   if (end.error === undefined) return { text }
   // Which key is missing is the first thing to know of a model that is not set up.
   const keysNotSet = end.error === "not_configured" ? await modelKeysNotSet(client) : []

@@ -40,7 +40,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   }),
   "search.open": ({ chunkId }) => ({ chunkId }),
   "sources.list": () => ({}),
-  "answer.ask": () => ({ question: "What did the okapi-word team decide about webhook retries?" }),
+  "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
   "answer.cancel": ({ answerId }) => ({ answerId }),
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
   "answer.get": ({ answerId }) => ({ answerId }),
@@ -136,6 +136,42 @@ describe.each(METHOD_NAMES)("%s, called on a core over its socket", (method) => 
     expect(refusal.error.message).toMatch(new RegExp(`^${method.replace(".", "\\.")} params are invalid: `))
     expect(JSON.stringify(refusal)).not.toMatch(/wombat|numbat/)
     platform.logger.assertNoContent(["wombat-value", "numbatKey"])
+  })
+})
+
+describe("answer.ask, called on a core over its socket in each shape it takes", () => {
+  const QUESTION = "What did the okapi-word team decide about webhook retries?"
+
+  test.each<[string, (loaded: Loaded) => MethodParams<"answer.ask">]>([
+    ["a question alone", () => ({ question: QUESTION })],
+    ["a question with the meeting it is asked in", ({ meetingId }) => ({ question: QUESTION, meetingId })],
+    ["a meeting alone, whose last line of the other side is then the question", ({ meetingId }) => ({ meetingId })]
+  ])("takes %s, and answers with the id of an answer it holds", async (_shape, params) => {
+    const { core, client, platform, loaded } = await loadedCore()
+    const peer = await greetedPeer(core.socketPath)
+
+    const answer = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request("id-plugh-42", "answer.ask", params(loaded)))
+
+    const { answerId } = METHODS["answer.ask"].result.parse(answer.result)
+    expect(await client.call("answer.get", { answerId })).toMatchObject({ answerId })
+    expect(platform.logger.records.filter((record) => record.level === "error")).toEqual([])
+    platform.logger.assertNoContent(["okapi-word", "heron"])
+  })
+
+  test.each<[string, unknown]>([
+    ["neither a question nor a meeting", {}],
+    ["a meeting named by nothing", { meetingId: "" }],
+    ["an empty question beside a meeting", { question: "", meetingId: "wombat-value" }]
+  ])("refuses %s with invalid_params", async (_shape, params) => {
+    const { core, platform } = await ownTestCore({ devMethods: true })
+    const peer = await greetedPeer(core.socketPath)
+
+    const refusal = JSON_RPC_ERROR_RESPONSE_SCHEMA.parse(await peer.request(7, "answer.ask", params))
+
+    expect(refusal.error.data.code).toBe("invalid_params")
+    expect(refusal.error.message).toMatch(/^answer\.ask params are invalid: /)
+    expect(JSON.stringify(refusal)).not.toMatch(/wombat/)
+    platform.logger.assertNoContent(["wombat-value"])
   })
 })
 
