@@ -28,6 +28,26 @@ interface AppFixtures {
 /** A line for the scripted provider to say. No log may hold a word of it. */
 export const SCRIPTED_LINE = "the quokka ships on friday"
 
+/** The shortest word of a line that is looked for in the logs by itself: a log has "the" and "is" in lines of its own. */
+const SHORTEST_TELLING_WORD = 5
+
+/** A text's words in lower case, each between two spaces, so that a phrase is found in it only as whole words. */
+function wordsOf(text: string): string {
+  return ` ${(text.toLowerCase().match(/[a-z]+/g) ?? []).join(" ")} `
+}
+
+/**
+ * What the app's two logs hold of lines said in a meeting: a line that is there word for word, and any of its longer
+ * words, wherever it is. A test says lines whose longer words no log has of its own, so what is found is a transcript's.
+ */
+export function loggedOf(home: string, lines: readonly string[]): string[] {
+  const logs = ["shell.log", "core.log"].map((log) => fs.readFileSync(path.join(homePaths(home).logsDir, log), "utf8").toLowerCase())
+  const words = logs.map(wordsOf)
+  const whole = lines.filter((line) => words.some((log) => log.includes(wordsOf(line))))
+  const telling = lines.flatMap((line) => line.split(" ")).filter((word) => word.length >= SHORTEST_TELLING_WORD)
+  return [...new Set([...whole, ...telling.filter((word) => logs.some((log) => log.includes(word.toLowerCase())))])]
+}
+
 /** A test that gets its data folder and its app from here, so that neither outlives it. */
 export const test = base.extend<AppFixtures>({
   // eslint-disable-next-line no-empty-pattern -- Playwright reads what a fixture needs from this pattern, and this one needs nothing

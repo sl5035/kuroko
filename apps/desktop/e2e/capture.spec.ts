@@ -4,7 +4,7 @@ import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
 import type { CaptureState } from "../src/shared/capture"
 import type { MeetingReply } from "../src/shared/ipc"
-import { CORE_READY_MS, hearingCore, SCRIPTED_LINE, startedOnStandInMicrophone as started, test, toolbarFitted } from "./support"
+import { CORE_READY_MS, hearingCore, loggedOf, SCRIPTED_LINE, startedOnStandInMicrophone as started, test, toolbarFitted } from "./support"
 import { audioInputHeldBack } from "./support/microphone"
 
 /** A frame is 20 ms of audio at 16 kHz: 320 samples, fifty times a second. */
@@ -208,9 +208,7 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
   expect(meetings).toMatchObject([{ status: "finished", keep: true }])
   const kept = await core.call("meetings.get", { meetingId: meetings[0].meetingId })
   expect(kept.lines).toMatchObject([{ channel: "microphone", text: SCRIPTED_LINE, echo: false }])
-  for (const log of ["shell.log", "core.log"]) {
-    expect(fs.readFileSync(path.join(homePaths(home).logsDir, log), "utf8")).not.toContain("quokka")
-  }
+  expect(loggedOf(home, [SCRIPTED_LINE])).toEqual([])
 })
 
 // Without Chromium's stand-in for asking the user, each request is put to the shell, which is what answers it.

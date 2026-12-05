@@ -5,6 +5,7 @@ import {
   CORE_READY_MS,
   coreProcessId,
   hearingCore,
+  loggedOf,
   SCRIPTED_LINE,
   startedOnStandInMicrophone,
   test,
@@ -41,8 +42,11 @@ test("the toolbar, the transcript tab and the Meetings section show a meeting as
 
   // A client of the test's own runs the meeting and says its words itself, as a replay does: no audio is needed.
   await core.call("session.start", { source: "transcript", keep: true, title: "Cutover check-in" })
-  const say = (kind: "partial" | "final", channel: "microphone" | "system", text: string, startMs: number, endMs: number) =>
-    core.call("session.transcriptEvent", { kind, channel, text, startMs, endMs })
+  const said: string[] = []
+  const say = (kind: "partial" | "final", channel: "microphone" | "system", text: string, startMs: number, endMs: number) => {
+    said.push(text)
+    return core.call("session.transcriptEvent", { kind, channel, text, startMs, endMs })
+  }
   await say("final", "system", "the cutover is on friday", 0, 1_500)
 
   // The toolbar started nothing: it shows a meeting because the core says that one runs, and that it is kept.
@@ -107,6 +111,8 @@ test("the toolbar, the transcript tab and the Meetings section show a meeting as
   await expect(settings.getByText(/^No meetings yet\./)).toBeVisible()
   expect((await core.call("meetings.list", {})).meetings).toEqual([])
   core.close()
+  // The panel and the Meetings section drew those lines. Neither log holds one of them, or a word that is theirs.
+  expect(loggedOf(home, said)).toEqual([])
 })
 
 test("a meeting that went with its core is over on the toolbar and in the transcript tab once a core runs again", async ({
@@ -141,6 +147,7 @@ test("a meeting that went with its core is over on the toolbar and in the transc
   // The windows asked that core where its session stands: the toolbar offers Listen again, and the erased line is gone.
   await expect(toolbar.getByRole("button", { name: "Listen" })).toBeVisible({ timeout: CORE_READY_MS })
   await expect(panel.getByText(/^The live transcript shows here while listening\./)).toBeVisible()
+  expect(loggedOf(home, [line])).toEqual([])
 })
 
 test("Listen starts a meeting that the toolbar follows, kept or not, and Stop leaves one that is kept in the Meetings section with its lines", async ({
@@ -215,4 +222,6 @@ test("Listen starts a meeting that the toolbar follows, kept or not, and Stop le
   else await expect(settings.getByText("Nothing was said in this meeting.")).toBeVisible()
   await settings.screenshot({ path: test.info().outputPath("meeting.png") })
   core.close()
+  // The panel and the Meetings section drew what the provider said. Neither log holds a line of it, or a word that is its own.
+  expect(loggedOf(home, ["the quokka ships", SCRIPTED_LINE])).toEqual([])
 })
