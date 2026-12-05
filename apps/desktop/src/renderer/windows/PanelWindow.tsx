@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Check, ChevronDown, Copy, Mic, Monitor } from "lucide-react"
 import type { SessionState } from "@kuroko/protocol"
 import { screenQuestion } from "@shared/answers"
@@ -6,8 +6,7 @@ import { AUDIO_SOURCE_LABELS, type AudioSource, type PanelTab } from "@shared/ty
 import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
 import { useAnswers } from "@/lib/answers"
-import { MOST_QUESTION_CHARACTERS, type AnswerView } from "@/lib/answerState"
-import { endInWords, lineMarks, sourceInWords, standingInWords, unconfirmedInWords } from "@/lib/answerText"
+import { MOST_QUESTION_CHARACTERS } from "@/lib/answerState"
 import { useWindowDrag } from "@/lib/drag"
 import { useLiveTranscript, useMeeting } from "@/lib/meeting"
 import { useStickToBottom } from "@/lib/scroll"
@@ -15,6 +14,7 @@ import { toTurns, type Interim, type TranscriptLine, type Turn } from "@/lib/tra
 import { useEvent, useSettings } from "@/lib/hooks"
 import { cn, copyText } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { PanelAnswer } from "./PanelAnswer"
 
 /** The panel under the toolbar: only the composer until there is something to show, then answers or the transcript. */
 export function PanelWindow() {
@@ -128,9 +128,9 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   )
 }
 
-/** The questions put to the core and what it answered: plain for now, each line as the text the core sent and nothing more. */
+/** The questions put to the core in this run and what it answered, the newest last, over the box the next one is typed in. */
 function Answers({ onContent }: { onContent: (has: boolean) => void }) {
-  const { answers, asking, refusal, ask, askAboutScreen, openSource } = useAnswers()
+  const { answers, asking, refusal, ask, askAboutScreen, askAgain, openSource, describeSource, stop, judge } = useAnswers()
   const [input, setInput] = useState("")
   const [scrolled, setScrolled] = useState(false)
   const lineCount = answers.reduce((count, answer) => count + answer.lines.length, 0)
@@ -156,6 +156,23 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
     else ask(question)
     inputRef.current?.focus()
   }
+  const { pin, follow } = list
+  const content = useRef<HTMLDivElement>(null)
+  // A source that is opened makes its answer taller with no new line: the list stays on its end through that too.
+  useEffect(() => {
+    if (!content.current) return
+    const observer = new ResizeObserver(follow)
+    observer.observe(content.current)
+    return () => observer.disconnect()
+  }, [follow, hasContent])
+  /** An answer that is asked again is a new one, under the others: the list goes down to it. */
+  const again = useCallback(
+    (answerId: string) => {
+      pin()
+      askAgain(answerId)
+    },
+    [pin, askAgain]
+  )
 
   return (
     <>
@@ -168,9 +185,21 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
           }}
           className={cn("scroll min-h-0 flex-1 px-4 pb-1", scrolled && "fade-top")}
         >
-          {answers.map((answer, i) => (
-            <AnswerCard key={answer.answerId} answer={answer} dim={i < answers.length - 1} onOpen={openSource} />
-          ))}
+          <div ref={content}>
+            {answers.map((answer, i) => (
+              <PanelAnswer
+                key={answer.answerId}
+                answer={answer}
+                dim={i < answers.length - 1}
+                asking={asking}
+                onOpenSource={openSource}
+                onDescribeSource={describeSource}
+                onStop={stop}
+                onJudge={judge}
+                onAskAgain={again}
+              />
+            ))}
+          </div>
         </div>
       )}
 
@@ -224,61 +253,6 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
     </>
   )
 }
-
-/**
- * A question and the answer the core gave it. A line is the text the core sent, drawn as text: nothing in it becomes
- * a link, a picture or markup. A source is opened by the shell, which is named the answer and the source's number.
- */
-const AnswerCard = memo(function AnswerCard({
-  answer,
-  dim,
-  onOpen
-}: {
-  answer: AnswerView
-  dim: boolean
-  onOpen: (answerId: string, n: number) => void
-}) {
-  const { answerId, question, lines, sources, state } = answer
-  const end = endInWords(answer)
-  const unconfirmed = unconfirmedInWords(lines)
-  return (
-    <article className={cn("selectable py-3 transition-opacity duration-150 ease-out", dim && "opacity-50 hover:opacity-100")}>
-      <p className="mb-2 border-l-2 border-white/[0.14] pl-2.5 text-body text-fg-3">
-        <span className="mr-1.5 text-meta font-medium text-fg-4">{t("You")}</span>
-        {question}
-      </p>
-      {lines.map((line, i) => (
-        <p key={i} className={cn("text-content", line.kind === "headline" ? "font-semibold text-white" : "pl-3 text-fg-2")}>
-          {line.text} <span className="text-meta text-fg-4">{lineMarks(line)}</span>
-        </p>
-      ))}
-      {sources.length > 0 && (
-        <ul className="mt-2 space-y-0.5 text-ui text-fg-3">
-          {sources.map((source) => (
-            <li key={source.n} className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate">{sourceInWords(source)}</span>
-              {source.linked !== false && (
-                <button
-                  type="button"
-                  title={t("Open this source in your browser")}
-                  className="shrink-0 font-medium text-accent hover:text-white"
-                  onClick={() => onOpen(answerId, source.n)}
-                >
-                  {t("Open")}
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {unconfirmed && <p className="mt-2 text-meta text-fg-4">{unconfirmed}</p>}
-      <p className="mt-2 text-ui text-fg-3">
-        <span className="font-medium text-fg-2">{standingInWords(state)}</span>
-        {end && ` · ${end}`}
-      </p>
-    </article>
-  )
-})
 
 /** The channel is the speaker: the microphone is you, system audio is them. */
 function speakerName(side: Turn["side"]): string {

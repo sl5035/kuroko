@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { dragStep, panelLayout, questionAsked, rendererSettingsPatch, sourceRef, trustedFrame } from "../src/main/bridge/guard"
+import {
+  dragStep,
+  panelLayout,
+  questionAsked,
+  rendererSettingsPatch,
+  settingsSection,
+  sourceRef,
+  trustedFrame
+} from "../src/main/bridge/guard"
 
 describe("IPC boundaries", () => {
   it("refuses subframes, missing frames and unowned renderers", () => {
@@ -80,6 +88,12 @@ describe("IPC boundaries", () => {
       { answerId: "a1", n: Number.NaN }
     ]) {
       expect(sourceRef(input)).toBeNull()
+    }
+  })
+  it("accepts the section of the settings a key is added in, and takes anything else for no section named", () => {
+    expect(settingsSection("keys")).toBe("keys")
+    for (const input of [undefined, null, "", "Keys", "diagnostics", "keys ", ["keys"], { section: "keys" }, 0]) {
+      expect(settingsSection(input)).toBeNull()
     }
   })
   it("accepts only a sane panel layout", () => {

@@ -74,10 +74,15 @@ export interface SettingsView extends Settings {
  */
 export type Channel = "you" | "them"
 
+/** A section of the settings window that a window can ask for by name: where a key is added. */
+export type SettingsSectionName = "keys"
+
 export interface WindowsState {
   /** The attached panel is visible. */
   chat: boolean
   panelTab: PanelTab
+  /** The section the settings window was last asked to show, which its page opens on; null when it was asked for none. */
+  settingsSection: SettingsSectionName | null
 }
 
 /**

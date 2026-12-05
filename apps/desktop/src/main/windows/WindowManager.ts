@@ -2,7 +2,7 @@ import { app, BrowserWindow, screen, type BrowserWindowConstructorOptions, type 
 import { EventEmitter } from "node:events"
 import { t } from "../../shared/i18n"
 import type { EventChannel, EventMap } from "../../shared/ipc"
-import type { DragStep, PanelTab, WindowKind, WindowsState } from "../../shared/types"
+import type { DragStep, PanelTab, SettingsSectionName, WindowKind, WindowsState } from "../../shared/types"
 import { MAIN_TOP_MARGIN, MOVE_STEP, PANEL_OVERLAP, READY_HEIGHT, SETTINGS_BACKGROUND, WINDOW_SPECS } from "./config"
 import { centered, centeredToolbar, clampToolbar, panelPosition, type Point, type Rect } from "./layout"
 import type { AppPage } from "./page"
@@ -42,6 +42,8 @@ export class WindowManager extends EventEmitter {
   /** Visibility snapshot taken by hideAll so showAll can restore it. Non-null while everything is hidden. */
   private restoreSet: WindowKind[] | null = null
   private panelTab: PanelTab = "answers"
+  /** The section the settings window was last asked for. Its page reads it when it is made, which no message outruns. */
+  private settingsSection: SettingsSectionName | null = null
   /**
    * The panel is just its composer (the height it measures) until there is something to show, then its expanded
    * height: the spec's, or whatever the user last resized it to.
@@ -89,7 +91,7 @@ export class WindowManager extends EventEmitter {
   }
 
   state(): WindowsState {
-    return { chat: this.isVisible("chat"), panelTab: this.panelTab }
+    return { chat: this.isVisible("chat"), panelTab: this.panelTab, settingsSection: this.settingsSection }
   }
 
   /** Show the panel on a tab (focusInput: see show()). */
@@ -165,14 +167,16 @@ export class WindowManager extends EventEmitter {
 
   /**
    * The settings window, which only the user opens: unlike the overlay it takes focus. There is only ever one,
-   * and asking for it again brings it forward.
+   * and asking for it again brings it forward. With a section it shows that one, and otherwise stays as it is.
    */
-  showSettings(): void {
+  showSettings(section: SettingsSectionName | null = null): void {
+    this.settingsSection = section
     // Shown by the user while everything is hidden, it is no longer for a show-all to bring back: once closed, that
     // would open it again with nobody asking.
     if (this.restoreSet) this.restoreSet = this.restoreSet.filter((kind) => kind !== "settings")
     const open = this.get("settings")
     if (open) {
+      if (section !== null) this.send("settings", "windows:settings-section", section)
       if (open.isMinimized()) open.restore()
       showWindow(open, true)
       return

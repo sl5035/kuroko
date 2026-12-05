@@ -1,5 +1,5 @@
 import { METHODS } from "@kuroko/protocol"
-import { isAudioSource, type DragStep, type WindowSettings } from "../../shared/types"
+import { isAudioSource, type DragStep, type SettingsSectionName, type WindowSettings } from "../../shared/types"
 import type { SourceRef } from "../answers/sources"
 
 /** Only an owned top-level renderer may invoke privileged main-process handlers. */
@@ -50,6 +50,11 @@ export function sourceRef(input: unknown): SourceRef | null {
   if (!input || typeof input !== "object") return null
   const { answerId, n } = input as Record<string, unknown>
   return typeof answerId === "string" && typeof n === "number" && Number.isInteger(n) && n > 0 ? { answerId, n } : null
+}
+
+/** The section a window asks the settings window to be shown on, or null when it names none that can be asked for. */
+export function settingsSection(input: unknown): SettingsSectionName | null {
+  return input === "keys" ? input : null
 }
 
 /** The panel's layout report, or null when malformed. The composer's height is rounded up and kept within reason. */

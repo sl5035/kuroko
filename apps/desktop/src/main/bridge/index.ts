@@ -10,7 +10,16 @@ import type { Supervisor } from "../supervisor/supervisor"
 import type { Vault } from "../vault/vault"
 import type { WindowManager } from "../windows/WindowManager"
 import type { CoreRelay } from "./core"
-import { dragStep, meetingOptions, panelLayout, questionAsked, rendererSettingsPatch, sourceRef, trustedFrame } from "./guard"
+import {
+  dragStep,
+  meetingOptions,
+  panelLayout,
+  questionAsked,
+  rendererSettingsPatch,
+  settingsSection,
+  sourceRef,
+  trustedFrame
+} from "./guard"
 import { vaultRequests } from "./vault"
 
 export interface IpcDeps {
@@ -97,7 +106,7 @@ export function registerIpc(deps: IpcDeps): void {
     if (step) windows.drag(step)
   })
   handle("windows:center-toolbar", () => windows.centerMain())
-  handle("windows:show-settings", () => windows.showSettings())
+  handle("windows:show-settings", (_e, section) => windows.showSettings(settingsSection(section)))
   handle("logs:reveal", () => logs.reveal())
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.

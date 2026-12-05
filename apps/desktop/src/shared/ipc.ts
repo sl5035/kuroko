@@ -14,7 +14,7 @@ import type {
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
-import type { CoreStatus, SettingsView, WindowKind, WindowSettings, WindowsState, PanelTab, DragStep } from "./types"
+import type { CoreStatus, SettingsSectionName, SettingsView, WindowKind, WindowSettings, WindowsState, PanelTab, DragStep } from "./types"
 
 /** The methods of the core's that a window may call: the ones the protocol marks for windows. */
 export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
@@ -69,8 +69,8 @@ export interface InvokeMap {
   "windows:fit": (size: { width: number; height: number }) => void
   /** Put the toolbar back at the top centre of the screen the pointer is on. */
   "windows:center-toolbar": () => void
-  /** Open the settings window, or bring it forward when it is already open. */
-  "windows:show-settings": () => void
+  /** Open the settings window, or bring it forward when it is already open: on a section, when one is named. */
+  "windows:show-settings": (section?: SettingsSectionName) => void
   /** Show the log folder in the file manager. */
   "logs:reveal": () => void
   /** Write a renderer diagnostic into the app log. */
@@ -131,6 +131,8 @@ export interface EventMap {
   "windows:state": WindowsState
   "panel:tab": PanelTab
   "settings:changed": SettingsView
+  /** The section the settings window is to show: a window asked for the settings on it while they were open. */
+  "windows:settings-section": SettingsSectionName
   /** What came of a question about the screen that the shell asked by itself, for a shortcut. The panel alone is told. */
   "answers:screen": ScreenAskReply
   /** The user asked to type: put the cursor in the answer box. */
@@ -183,6 +185,7 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "windows:state",
   "panel:tab",
   "settings:changed",
+  "windows:settings-section",
   "answers:screen",
   "panel:focus-input",
   "core:event",

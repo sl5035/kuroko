@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { t } from "@shared/i18n"
 import type { ScreenAskReply } from "@shared/ipc"
 import { api, log } from "./api"
-import { answersReducer, NO_ANSWERS, shownAnswers, unfinished, type AnswerView } from "./answerState"
+import { answersReducer, NO_ANSWERS, shownAnswers, unsettled, type AnswerVerdict, type AnswerView } from "./answerState"
 import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
@@ -23,8 +23,16 @@ export interface AnswersView {
   ask(question: string): void
   /** Has the shell capture the screen and ask the core the question about it. */
   askAboutScreen(question: string): void
+  /** Puts the question of an answer to the core once more, about the screen again where it first went with a picture of it. */
+  askAgain(answerId: string): void
   /** Has the shell open a source an answer cites, by the answer's id and the source's number. */
   openSource(answerId: string, n: number): void
+  /** Asks the core what a cited piece of text is, for a source the window knows by its kind alone. */
+  describeSource(answerId: string, chunkId: string): void
+  /** Has the core stop an answer it is working out, which then ends as stopped. */
+  stop(answerId: string): void
+  /** Has the core keep what the user makes of an answer that has ended. */
+  judge(answerId: string, verdict: AnswerVerdict): void
 }
 
 /**
@@ -63,18 +71,18 @@ export function useAnswers(): AnswersView {
     }
     dispatch({ type: "said", said })
     // What the core has stored is what the answer came to, also where this window missed what led there.
-    if (said.event === "answer.done" && unfinished(held.current).includes(said.params.answerId)) read(said.params.answerId)
+    if (said.event === "answer.done" && unsettled(held.current).includes(said.params.answerId)) read(said.params.answerId)
   })
   useEvent("core:state", ({ state }) => {
+    dispatch({ type: "coreIs", state })
     // A core that is ready again says nothing of what the one before it was working out: it is asked.
-    if (state === "ready") unfinished(held.current).forEach(read)
-    else if (state === "failed" || state === "stopped") dispatch({ type: "coreGone" })
+    if (state === "ready") unsettled(held.current).forEach(read)
   })
 
   const asked = useCallback(
     (reply: ScreenAskReply, question: string | null) => {
       if (reply.ok) {
-        dispatch({ type: "asked", answerId: reply.answerId, question })
+        dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true })
         if (question === null) read(reply.answerId)
       } else setRefusal("message" in reply ? reply.message : failureInWords(reply.error))
     },
@@ -88,7 +96,7 @@ export function useAnswers(): AnswersView {
     setAsking(true)
     void core.call("answer.ask", { question }).then((reply) => {
       setAsking(false)
-      if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question })
+      if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false })
       else setRefusal(failureInWords(reply.error))
     })
   }, [])
@@ -106,6 +114,15 @@ export function useAnswers(): AnswersView {
     },
     [asked]
   )
+  const askAgain = useCallback(
+    (answerId: string) => {
+      const { question = null, aboutScreen = false } = held.current.find((known) => known.answerId === answerId) ?? {}
+      if (question === null) return
+      if (aboutScreen) askAboutScreen(question)
+      else ask(question)
+    },
+    [ask, askAboutScreen]
+  )
   const openSource = useCallback((answerId: string, n: number) => {
     setRefusal(null)
     void api.invoke("answers:open-source", { answerId, n }).then(
@@ -115,6 +132,32 @@ export function useAnswers(): AnswersView {
       () => setRefusal(notCarried())
     )
   }, [])
+  const describeSource = useCallback((answerId: string, chunkId: string) => {
+    // A piece the core no longer has as it was cited stays named by its kind: nothing is said of a call that found none.
+    void core.call("search.open", { chunkId }).then((reply) => {
+      if (!reply.ok) return
+      const { title, ts, url } = reply.result
+      dispatch({ type: "described", answerId, chunkId, facts: { title, ts, linked: url !== null } })
+    })
+  }, [])
+  const stop = useCallback(
+    (answerId: string) => {
+      setRefusal(null)
+      void core.call("answer.cancel", { answerId }).then((reply) => {
+        if (!reply.ok) setRefusal(failureInWords(reply.error))
+        // The core was not working it out any more: it had ended, and what it came to is asked for.
+        else if (!reply.result.cancelled) read(answerId)
+      })
+    },
+    [read]
+  )
+  const judge = useCallback((answerId: string, verdict: AnswerVerdict) => {
+    setRefusal(null)
+    void core.call("answer.feedback", { answerId, verdict }).then((reply) => {
+      if (reply.ok) dispatch({ type: "judged", answerId, verdict })
+      else setRefusal(failureInWords(reply.error))
+    })
+  }, [])
 
-  return { answers: shownAnswers(answers), asking, refusal, ask, askAboutScreen, openSource }
+  return { answers: shownAnswers(answers), asking, refusal, ask, askAboutScreen, askAgain, openSource, describeSource, stop, judge }
 }

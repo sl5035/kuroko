@@ -37,10 +37,13 @@ const fake = vi.hoisted(() => {
     handlers: Array<[string, Handler, boolean]> = []
     webContents = {
       sent: [] as string[],
+      /** What was sent on each of those channels, in the same order. */
+      payloads: [] as unknown[],
       openHandler: null as ((details: { url: string }) => unknown) | null,
       listeners: [] as Array<[string, Handler]>,
-      send(channel: string) {
+      send(channel: string, payload?: unknown) {
         this.sent.push(channel)
+        this.payloads.push(payload)
       },
       setWindowOpenHandler(handler: (details: { url: string }) => unknown) {
         this.openHandler = handler
@@ -341,7 +344,7 @@ describe("the capture window", () => {
     expect(windows.isCapture(main.webContents)).toBe(false)
     windows.broadcast("windows:state", windows.state())
     expect(capture.webContents.sent).toEqual([])
-    expect(windows.state()).toEqual({ chat: false, panelTab: "answers" })
+    expect(windows.state()).toEqual({ chat: false, panelTab: "answers", settingsSection: null })
   })
 
   it("is the caller's to destroy: closing every other window leaves it, and once it has gone it is known no more", () => {
@@ -462,8 +465,44 @@ describe("the settings window", () => {
     expect(settings.calls).toEqual(["restore", "show", "focus"])
   })
 
+  // Its page asks where the windows stand once it is made, which no message sent to a page that still loads outruns.
+  it("is made for the section a window asked for, which its page reads from where the windows stand", () => {
+    const { windows } = setup()
+    expect(windows.state().settingsSection).toBeNull()
+
+    windows.showSettings("keys")
+
+    expect(windows.state().settingsSection).toBe("keys")
+    expect(fake.state.windows[1].webContents.sent).not.toContain("windows:settings-section")
+  })
+
+  it("is told the section a window asks for while it is open, and is brought forward on it", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    settings.calls.length = 0
+
+    windows.showSettings("keys")
+
+    expect(fake.state.windows).toHaveLength(2)
+    expect(settings.webContents.sent).toEqual(["windows:settings-section"])
+    expect(settings.webContents.payloads).toEqual(["keys"])
+    expect(settings.calls).toEqual(["show", "focus"])
+  })
+
+  it("stays on the section it shows when it is asked for with none, and is then made for none either", () => {
+    const { windows } = setup()
+    windows.showSettings("keys")
+    const settings = fake.state.windows[1]
+    settings.emit("ready-to-show")
+
+    windows.showSettings()
+
+    expect(settings.webContents.sent).toEqual([])
+    expect(windows.state().settingsSection).toBeNull()
+  })
+
   // Nothing but a click of the user's leads to it, so no event in the background can take focus with it.
-  it("is opened in two places only: the tray's item and the request the toolbar's gear makes", () => {
+  it("is opened in two places only: the tray's item and the request a window's button makes", () => {
     const openers = shellSource().filter(({ text }) => /\.showSettings\(/.test(text))
     expect(openers.map(({ name }) => name).sort()).toEqual(["src/main/bridge/index.ts", "src/main/tray.ts"])
   })

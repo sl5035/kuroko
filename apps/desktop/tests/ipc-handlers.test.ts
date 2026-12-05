@@ -292,10 +292,24 @@ describe("a meeting's controls", () => {
 })
 
 describe("what a window asks the shell to show", () => {
-  it("is the settings window, for the toolbar's gear", async () => {
+  it("is the settings window as it is, for the toolbar's gear", async () => {
     const { windows, invoke } = bridge()
     expect(await invoke("windows:show-settings")).toBeUndefined()
-    expect(windows.showSettings).toHaveBeenCalledExactlyOnceWith()
+    expect(windows.showSettings).toHaveBeenCalledExactlyOnceWith(null)
+  })
+
+  it("is the settings window on Keys, for a button that leads to where a key is added", async () => {
+    const { windows, invoke } = bridge()
+    expect(await invoke("windows:show-settings", "keys")).toBeUndefined()
+    expect(windows.showSettings).toHaveBeenCalledExactlyOnceWith("keys")
+  })
+
+  // A window names a section and nothing else: what is not one opens the settings as they are.
+  it("is the settings window as it is when a window names a section there is no asking for", async () => {
+    const { windows, invoke } = bridge()
+    await invoke("windows:show-settings", "diagnostics")
+    await invoke("windows:show-settings", { section: "keys" })
+    expect(windows.showSettings.mock.calls).toEqual([[null], [null]])
   })
 
   // Which folder is the shell's to say: a window that named one could have any folder opened.

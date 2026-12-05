@@ -24,7 +24,7 @@ export function useSettings(): [SettingsView | null, (patch: Partial<WindowSetti
 }
 
 export function useWindowsState(): WindowsState {
-  const [state, setState] = useState<WindowsState>({ chat: false, panelTab: "answers" })
+  const [state, setState] = useState<WindowsState>({ chat: false, panelTab: "answers", settingsSection: null })
   useEffect(() => {
     void api.invoke("windows:state").then(setState)
   }, [])
