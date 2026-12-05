@@ -1,0 +1,207 @@
+import path from "node:path"
+import { openDatabase, type Db, type SqlValue } from "../../../src/store/database"
+import { migrate } from "../../../src/store/migrate"
+import { MIGRATIONS } from "../../../src/store/migrations"
+import { MemoryLogger } from "../../../src/testing/index"
+import { closing, tempDir } from "../support"
+
+const TIME = "2026-10-10T09:00:00.000Z"
+const ACCOUNT = "acct-work"
+
+type Row = Record<string, SqlValue>
+
+/** The tables of the first two migrations: the settings, and what is known of the sources. */
+export const KNOWLEDGE_TABLES = ["chunk", "job", "object_head", "settings", "source_account", "source_event", "sync_failure", "sync_stream"]
+
+/** The tables of the third migration: what is recorded of model calls, of vectors and of answers. */
+export const MODEL_AND_ANSWER_TABLES = [
+  "answer",
+  "answer_citation",
+  "answer_feedback",
+  "chunk_embedding",
+  "embed_queue",
+  "model_call",
+  "read_audit",
+  "vector_index"
+]
+
+/** A database as the build with the first `version` migrations left it, closed when the test finishes. */
+export function databaseAt(version: number): Db {
+  const db = closing(openDatabase({ file: path.join(tempDir(), "kuroko.db"), vecExtensionPath: null, logger: new MemoryLogger() }))
+  migrate(db, MIGRATIONS.slice(0, version), { logger: new MemoryLogger() })
+  return db
+}
+
+/** Brings a database to the schema of the first `version` migrations, and returns the versions before and after. */
+export function migrateTo(db: Db, version: number): { from: number; to: number } {
+  return migrate(db, MIGRATIONS.slice(0, version), { logger: new MemoryLogger() })
+}
+
+/** A row in every table of the first two migrations: a setting, and an account with a message that was read, cut and queued. */
+export function fillKnowledge(db: Db): void {
+  insert(db, "settings", { key: "answer.notes", value_json: '"I lead the billing team."' })
+  insert(db, "source_account", {
+    id: ACCOUNT,
+    source: "fixture",
+    label: "A made-up workspace",
+    config_json: "{}",
+    status: "connected",
+    created_at: TIME
+  })
+  insert(db, "sync_stream", {
+    account_id: ACCOUNT,
+    stream: "channel:launch",
+    cursor_json: '{"line":2}',
+    window_end: TIME,
+    last_ok_at: TIME,
+    last_error: null,
+    updated_at: TIME
+  })
+  insert(db, "sync_failure", {
+    account_id: ACCOUNT,
+    stream: "channel:launch",
+    source: "slack",
+    kind: "message",
+    object_id: "m9",
+    reason: "http_500",
+    attempts: 1,
+    first_at: TIME,
+    last_at: TIME,
+    next_at: null
+  })
+  insert(db, "source_event", {
+    event_id: "event-1",
+    account_id: ACCOUNT,
+    source: "slack",
+    kind: "message",
+    object_id: "m1",
+    source_version: "v1",
+    op: "upsert",
+    via: "poll",
+    occurred_at: TIME,
+    received_at: TIME,
+    actor_ref: null,
+    content_hash: "none",
+    visibility: "public",
+    payload_json: '{"text":"The rollout starts on Monday."}'
+  })
+  insert(db, "object_head", {
+    account_id: ACCOUNT,
+    source: "slack",
+    object_id: "m1",
+    kind: "message",
+    latest_seq: 1,
+    op: "upsert",
+    occurred_at: TIME,
+    source_version: "v1",
+    created_at: TIME,
+    parent_id: null,
+    container_id: "C-launch",
+    key: null
+  })
+  insert(db, "chunk", {
+    id: "chunk-1",
+    account_id: ACCOUNT,
+    source: "slack",
+    unit_key: "thread:m1",
+    ordinal: 0,
+    unit_kind: "thread",
+    title: "#launch",
+    text: "The rollout starts on Monday.",
+    spans_json: "[]",
+    text_hash: "text-hash",
+    meta_hash: "meta-hash",
+    url: null,
+    ts: TIME,
+    visibility: "public",
+    derivation_id: "derivation-1"
+  })
+  insert(db, "job", {
+    id: "job-1",
+    kind: "derive",
+    key: "thread:m1",
+    payload_json: "{}",
+    status: "pending",
+    attempts: 0,
+    run_at: TIME,
+    locked_until: null,
+    last_error: null,
+    created_at: TIME,
+    updated_at: TIME
+  })
+}
+
+/**
+ * A row in every table of the third migration, about the chunk `fillKnowledge` left: a model call, a vector index with
+ * the chunk embedded and queued again, and an answer with its citation, its verdict and the reading it took.
+ */
+export function fillModelsAndAnswers(db: Db): void {
+  insert(db, "model_call", {
+    id: "call-1",
+    role: "answer.fast",
+    provider: "made-up-provider",
+    model: "made-up-model",
+    input_tokens: 1200,
+    cached_tokens: 1000,
+    output_tokens: 80,
+    cost_usd: 0.0031,
+    first_token_ms: 640,
+    total_ms: 1900,
+    outcome: "ok",
+    error_code: null,
+    at: TIME,
+    purpose_ref: "answer-1"
+  })
+  insert(db, "vector_index", { name: "chunk_vec_1", model: "made-up-embedding", dimensions: 512, created_at: TIME })
+  insert(db, "chunk_embedding", { chunk_rowid: 1, index_name: "chunk_vec_1", text_hash: "text-hash", embedded_at: TIME })
+  insert(db, "embed_queue", {
+    chunk_rowid: 1,
+    index_name: "chunk_vec_1",
+    text_hash: "newer-text-hash",
+    attempts: 2,
+    next_at: TIME,
+    last_error: "rate_limited"
+  })
+  insert(db, "answer", {
+    id: "answer-1",
+    meeting_id: null,
+    asked_at: TIME,
+    trigger: "typed",
+    question: "When does the rollout start?",
+    state: "cited",
+    reason: null,
+    text: "On Monday [1].",
+    prompt_version: "made-up-prompt-1",
+    timings_json: '{"totalMs":1900}'
+  })
+  insert(db, "answer_citation", { answer_id: "answer-1", n: 1, chunk_id: "chunk-1", source: "slack", object_id: "m1", event_seq: 1 })
+  insert(db, "answer_feedback", { answer_id: "answer-1", verdict: "right", at: TIME })
+  insert(db, "read_audit", { at: TIME, actor: "answer", purpose_ref: "answer-1", chunk_id: "chunk-1" })
+}
+
+/** Stores one row, naming its columns, so that a test says what a table held under the schema it was filled at. */
+export function insert(db: Db, table: string, row: Row): void {
+  const columns = Object.keys(row)
+  db.run(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, ...Object.values(row))
+}
+
+/** Every row of each of the tables, to compare what a migration found with what it left. */
+export function rowsOf(db: Db, tables: string[]): Record<string, unknown[]> {
+  return Object.fromEntries(tables.map((table) => [table, db.all(`SELECT * FROM ${table} ORDER BY rowid`)]))
+}
+
+/** The names of the database's own tables, without those the full-text index and the engine keep for themselves. */
+export function tableNames(db: Db): string[] {
+  return db
+    .all<{ name: string }>(
+      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'chunk_fts%' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )
+    .map((row) => row.name)
+}
+
+/** The names of the tables that are strict: those that refuse a value of another type than their column's. */
+export function strictTableNames(db: Db): string[] {
+  return db
+    .all<{ name: string }>("SELECT name FROM pragma_table_list WHERE strict = 1 AND schema = 'main' ORDER BY name")
+    .map((row) => row.name)
+}

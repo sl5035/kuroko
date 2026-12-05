@@ -60,7 +60,7 @@ Inside `packages/core/src`:
 | `cli/` | The `kuroko` command |
 | `testing/` | Test doubles and the shared connector suite, exported as `@kuroko/core/testing` |
 
-Built so far: the seams, the store with the event log and the chunks derived from it, the `fixture` connector, ingest up to searchable chunks, keyword search, the server and the command line. `models/`, `ledger/`, `answer/` and `live/` do not exist yet, and neither do vector search, the embedding queue or any connector to a real source.
+Built so far: the seams, the store with the event log and the chunks derived from it, the `fixture` connector, ingest up to searchable chunks, keyword search, the server and the command line. `models/`, `ledger/`, `answer/` and `live/` do not exist yet, and neither do vector search, the embedding queue or any connector to a real source. The database already has the tables they will write (model calls, vector bookkeeping, answers, meetings and their lines), and nothing writes them yet.
 
 ### Dependency rules
 
