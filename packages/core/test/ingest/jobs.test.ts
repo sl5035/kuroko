@@ -187,6 +187,27 @@ describe("enqueue", () => {
     expect(dueAt).toEqual([at(0, 40), at(0, 45), at(0, 54), at(1), at(1)])
     expect(jobs(bench)).toMatchObject([{ status: "pending", attempts: 1, runAt: at(0, 58) }])
   })
+
+  test("a job waiting for another try beyond a request's delay is brought forward to that delay, and no request puts it off again", async () => {
+    const bench = openBench()
+    const failing = { tidy: recording(["attic"]).handler }
+    askWhenQuiet(bench)
+    bench.clock.advance(10 * SECOND)
+    await runDue(bench, failing, { limit: 10 })
+    bench.clock.advance(30 * SECOND)
+    await runDue(bench, failing, { limit: 10 })
+    const nextTry = jobs(bench)[0]?.runAt
+    bench.clock.advance(20 * SECOND)
+
+    askWhenQuiet(bench)
+    const broughtForward = jobs(bench)[0]?.runAt
+    bench.clock.advance(4 * SECOND)
+    askWhenQuiet(bench)
+
+    // The second failure, at forty seconds, set the next try two minutes on. What is asked for at a minute waits its own ten seconds.
+    expect([nextTry, broughtForward]).toEqual([at(2, 40), at(1, 10)])
+    expect(jobs(bench)).toMatchObject([{ status: "pending", attempts: 2, runAt: at(1, 10) }])
+  })
 })
 
 describe("runDue", () => {

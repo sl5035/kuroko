@@ -261,6 +261,45 @@ describe("the job that empties the log", () => {
     ])
   })
 
+  test("empties the log two seconds after an erasure made while it waits for another try, and not only at that try", async () => {
+    const bench = openBench()
+    const reader = closing(openDatabase({ file: bench.db.file, vecExtensionPath: null, logger: bench.logger }))
+    reader.exec("BEGIN")
+    reader.get("SELECT count(*) AS stored FROM source_event")
+    erase(bench, "m1")
+    await deriveQueued(bench)
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const first = await drain(bench, truncationHandlers(bench))
+    bench.clock.advance(30 * SECOND)
+    const second = await drain(bench, truncationHandlers(bench))
+    const nextTry = requests(bench)
+    reader.exec("COMMIT")
+    bench.clock.advance(8 * SECOND)
+
+    erase(bench, "m2")
+    await deriveQueued(bench)
+    const asked = requests(bench)
+    const logHoldsText = (): boolean => fs.readFileSync(`${bench.db.file}-wal`).includes("The rollout starts on Monday.")
+    bench.clock.advance(TRUNCATE_QUIET_MS - 1)
+    const early = { ...(await drain(bench, truncationHandlers(bench))), text: logHoldsText() }
+    bench.clock.advance(1)
+    const run = { ...(await drain(bench, truncationHandlers(bench))), text: logHoldsText() }
+
+    // The runs at two and at thirty-two seconds failed, which put the next off by two minutes: far beyond what an erasure waits.
+    const failedTwice = { key: TRUNCATE_LOG_JOB, payload: "{}", status: "pending", attempts: 2, lastError: "LogInUseError" }
+    expect([first, second]).toEqual([
+      { done: 0, failed: 1 },
+      { done: 0, failed: 1 }
+    ])
+    expect(nextTry).toEqual([{ ...failedTwice, runAt: at(2, 32) }])
+    expect(asked).toEqual([{ ...failedTwice, runAt: at(0, 42) }])
+    expect([early, run]).toEqual([
+      { done: 0, failed: 0, text: true },
+      { done: 1, failed: 0, text: false }
+    ])
+    expect(requests(bench)).toEqual([])
+  })
+
   test("throws a LogInUseError that names no file and nothing of what the database holds", async () => {
     const bench = openBench()
     const reader = closing(openDatabase({ file: bench.db.file, vecExtensionPath: null, logger: bench.logger }))

@@ -57,6 +57,7 @@ export function jobRetryDelayMs(attempts: number): number {
 /**
  * Asks for a job. While one for the same kind and key waits, asking with a delay puts it off, up to its longest wait, and asking
  * without one makes it due at once: a burst of requests becomes one run. One that is already running runs once more afterwards.
+ * One that failed and waits for another try beyond the delay asked with is tried once that delay has passed.
  */
 export function enqueue({ db, clock, random }: { db: Db; clock: Clock; random: Random }, request: JobRequest): void {
   const { kind, key, payload, delayMs = 0, maxWaitMs = delayMs } = request
@@ -72,7 +73,9 @@ export function enqueue({ db, clock, random }: { db: Db; clock: Clock; random: R
   } else if (open.runAt > at) {
     // A job whose time has come is left as it is; one that waits is put off or brought forward, never past its longest wait.
     const latest = isoTime(Date.parse(open.createdAt) + maxWaitMs)
-    const next = delayMs === 0 ? at : laterOf(open.runAt, runAt < latest ? runAt : latest)
+    // The wait for another try is the queue's own, and nothing that was asked for: a request waits its own delay, and no longer.
+    const waitsForTry = open.attempts > 0 && runAt < open.runAt
+    const next = delayMs === 0 ? at : waitsForTry ? runAt : laterOf(open.runAt, runAt < latest ? runAt : latest)
     if (next !== open.runAt) rescheduleJob(db, open.id, { runAt: next, at })
   }
 }
