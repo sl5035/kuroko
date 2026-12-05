@@ -1,0 +1,91 @@
+{
+  "benchmark": "search",
+  "date": "2026-12-05T13:20:53.529Z",
+  "machine": {
+    "model": "Apple M5 Pro",
+    "cores": 15,
+    "memoryGb": 24,
+    "platform": "darwin arm64",
+    "loadAverage": 2.37
+  },
+  "versions": {
+    "node": "v24.18.0",
+    "sqlite": "3.53.1",
+    "sqliteVec": "v0.1.9"
+  },
+  "corpus": {
+    "seed": 1,
+    "chunks": 300000,
+    "wordsPerChunk": 150,
+    "dimensions": 512,
+    "clusters": 1000,
+    "vectors": "made up, by no embedding model: each lies near the centre of one cluster, about 300 to a cluster, and far from every other cluster. A question's nearest chunks are all of one cluster, which the first pass of a search by meaning cannot miss, so recallAt10 is near 1 by construction: it shows that the two passes work together. What the first pass drops on a real embedding model's vectors is not measured here.",
+    "sourceShares": {
+      "slack": 0.4,
+      "linear": 0.2,
+      "github": 0.2,
+      "gdrive": 0.1,
+      "meeting": 0.1
+    }
+  },
+  "build": {
+    "chunksMs": 42378,
+    "vectorsMs": 9147,
+    "databaseBytes": 1233408000
+  },
+  "queries": {
+    "each": 200,
+    "passes": 3,
+    "hits": 10,
+    "hitsPerLeg": 50,
+    "words": 4,
+    "commonestLeftOut": 42,
+    "sourceFilter": "linear"
+  },
+  "latencyMs": {
+    "keyword": {
+      "all": {
+        "p50": 15.03,
+        "p95": 41.33
+      },
+      "oneSource": {
+        "p50": 20.34,
+        "p95": 61.78
+      }
+    },
+    "vectorExactScan": {
+      "all": {
+        "p50": 140.3,
+        "p95": 144.43
+      },
+      "oneSource": {
+        "p50": 75.51,
+        "p95": 78.42
+      }
+    },
+    "vector": {
+      "all": {
+        "p50": 20.69,
+        "p95": 21.28
+      },
+      "oneSource": {
+        "p50": 4.65,
+        "p95": 4.83
+      }
+    },
+    "hybrid": {
+      "all": {
+        "p50": 36.37,
+        "p95": 62.69
+      },
+      "oneSource": {
+        "p50": 25.19,
+        "p95": 66.86
+      }
+    }
+  },
+  "recallAt10": {
+    "all": 0.992,
+    "oneSource": 1
+  }
+}

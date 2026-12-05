@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "../src/main/bridge/guard"
+import {
+  dragStep,
+  panelLayout,
+  questionAsked,
+  rendererSettingsPatch,
+  settingsSection,
+  sourceRef,
+  trustedFrame
+} from "../src/main/bridge/guard"
 
 describe("IPC boundaries", () => {
   it("refuses subframes, missing frames and unowned renderers", () => {
@@ -9,38 +17,96 @@ describe("IPC boundaries", () => {
     expect(trustedFrame(true, {}, main)).toBe(false)
     expect(trustedFrame(true, null, null)).toBe(false)
   })
-  it("preserves user preferences without allowing credential replacement", () => {
-    expect(rendererSettingsPatch({ outputLanguage: "ru", stealth: false, ownKey: { baseUrl: "https://example.invalid" }, unexpected: true }))
-      .toEqual({ outputLanguage: "ru", stealth: false })
+  // Through this channel a window could once turn off hiding from screen capture, add a login item, take a key
+  // from every other app and replace the instructions the model is given.
+  it("lets a window change the settings it has a control for, and drops every other key", () => {
+    expect(
+      rendererSettingsPatch({
+        audioSource: "system",
+        audioDeviceId: "usb-microphone",
+        autoAnswer: "questions",
+        stealth: false,
+        autoLaunch: true,
+        shortcuts: { chat: "CommandOrControl+C" },
+        prompts: [{ id: "default", title: "Planted", content: "Planted instructions." }],
+        activePromptId: "default",
+        ownKey: { baseUrl: "https://example.invalid" },
+        unexpected: true
+      })
+    ).toEqual({ audioSource: "system", audioDeviceId: "usb-microphone" })
+    expect(rendererSettingsPatch({ stealth: false })).toEqual({})
   })
   it("rejects malformed patch containers", () => {
     for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input)).toThrow()
   })
-  it("rejects non-boolean native preferences before they can be saved", () => {
-    for (const key of ["autoLaunch", "stealth"]) {
-      expect(() => rendererSettingsPatch({ [key]: "yes" })).toThrow("expected a boolean")
+  it("refuses a value its setting cannot hold, before it can be saved", () => {
+    for (const patch of [{ audioSource: "everything" }, { audioSource: 42 }, { audioDeviceId: 7 }, { audioDeviceId: "x".repeat(257) }]) {
+      expect(() => rendererSettingsPatch(patch)).toThrow(`Invalid ${Object.keys(patch)[0]}: expected `)
     }
-    expect(rendererSettingsPatch({ autoLaunch: false })).toEqual({ autoLaunch: false })
+    expect(rendererSettingsPatch({ audioDeviceId: "" })).toEqual({ audioDeviceId: "" })
   })
   it("accepts only well-formed drag steps", () => {
     expect(dragStep({ phase: "start" })).toEqual({ phase: "start" })
     expect(dragStep({ phase: "move", dx: 12.5, dy: -40 })).toEqual({ phase: "move", dx: 12.5, dy: -40 })
     expect(dragStep({ phase: "end", extra: "ignored" })).toEqual({ phase: "end" })
-    for (const input of [null, "move", { phase: "jump" }, { phase: "move", dx: "1", dy: 0 }, { phase: "move", dx: 1 },
-      { phase: "move", dx: Number.NaN, dy: 0 }, { phase: "move", dx: 1e9, dy: 0 }]) {
+    for (const input of [
+      null,
+      "move",
+      { phase: "jump" },
+      { phase: "move", dx: "1", dy: 0 },
+      { phase: "move", dx: 1 },
+      { phase: "move", dx: Number.NaN, dy: 0 },
+      { phase: "move", dx: 1e9, dy: 0 }
+    ]) {
       expect(dragStep(input)).toBeNull()
     }
   })
-  it("accepts heard words to answer as any non-empty text, however long the row", () => {
-    expect(heardText("  How would you scale it?  ")).toBe("How would you scale it?")
-    expect(heardText("x".repeat(20_000))).toHaveLength(20_000)
-    for (const input of [null, 42, "", "   "]) expect(heardText(input)).toBeNull()
+  // The protocol's own limits, which the core holds a question to as well: 2,000 characters, and not none.
+  it("accepts a question about the screen as the text the core would take, and nothing else", () => {
+    expect(questionAsked("What does this error mean?")).toBe("What does this error mean?")
+    expect(questionAsked("x".repeat(2_000))).toHaveLength(2_000)
+    for (const input of [null, undefined, 42, "", "x".repeat(2_001), ["What?"], { question: "What?" }]) {
+      expect(questionAsked(input)).toBeNull()
+    }
+  })
+  // A window names a source by the answer and the number it is cited under. An address is never part of it.
+  it("accepts a source to open as an answer's id and a whole number from 1, and keeps nothing else a window sends", () => {
+    expect(sourceRef({ answerId: "a1", n: 2 })).toEqual({ answerId: "a1", n: 2 })
+    expect(sourceRef({ answerId: "a1", n: 2, url: "https://planted.invalid/" })).toEqual({ answerId: "a1", n: 2 })
+    for (const input of [
+      null,
+      undefined,
+      "a1",
+      "https://planted.invalid/",
+      { answerId: "a1" },
+      { n: 1 },
+      { answerId: 7, n: 1 },
+      { answerId: "a1", n: "1" },
+      { answerId: "a1", n: 0 },
+      { answerId: "a1", n: -1 },
+      { answerId: "a1", n: 1.5 },
+      { answerId: "a1", n: Number.NaN }
+    ]) {
+      expect(sourceRef(input)).toBeNull()
+    }
+  })
+  it("accepts the section of the settings a key is added in, and takes anything else for no section named", () => {
+    expect(settingsSection("keys")).toBe("keys")
+    for (const input of [undefined, null, "", "Keys", "diagnostics", "keys ", ["keys"], { section: "keys" }, 0]) {
+      expect(settingsSection(input)).toBeNull()
+    }
   })
   it("accepts only a sane panel layout", () => {
     expect(panelLayout({ expanded: true, readyHeight: 108.4 })).toEqual({ expanded: true, readyHeight: 109 })
     expect(panelLayout({ expanded: false, readyHeight: 60 })).toEqual({ expanded: false, readyHeight: 60 })
-    for (const input of [null, { expanded: "yes", readyHeight: 100 }, { expanded: true }, { expanded: false, readyHeight: Number.NaN },
-      { expanded: false, readyHeight: 12 }, { expanded: false, readyHeight: 5000 }]) {
+    for (const input of [
+      null,
+      { expanded: "yes", readyHeight: 100 },
+      { expanded: true },
+      { expanded: false, readyHeight: Number.NaN },
+      { expanded: false, readyHeight: 12 },
+      { expanded: false, readyHeight: 5000 }
+    ]) {
       expect(panelLayout(input)).toBeNull()
     }
   })

@@ -1,0 +1,35 @@
+{
+  "name": "@kuroko/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kuroko's core: all product state and logic, in a process that runs without a window.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/main.ts",
+    "./bench": "./src/bench.ts",
+    "./client": "./src/client/index.ts",
+    "./clock": "./src/platform/clock.ts",
+    "./events": "./src/connectors/contract.ts",
+    "./process": "./src/bin/core.ts",
+    "./testing": "./src/testing/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "catalog:",
+    "@kuroko/protocol": "workspace:*",
+    "openai": "catalog:",
+    "sqlite-vec": "0.1.9",
+    "ws": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@kuroko/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The contract between Kuroko's core and its clients: schemas, the method table and a typed client.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

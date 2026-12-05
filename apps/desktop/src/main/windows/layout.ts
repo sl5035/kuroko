@@ -35,6 +35,11 @@ export function centeredToolbar(toolbar: Size, area: Rect, topMargin: number): P
   return { x: Math.round(area.x + (area.width - toolbar.width) / 2), y: area.y + topMargin }
 }
 
+/** An ordinary window's first spot on a display: the middle of its work area. */
+export function centered(size: Size, area: Rect): Point {
+  return { x: Math.round(area.x + (area.width - size.width) / 2), y: Math.round(area.y + (area.height - size.height) / 2) }
+}
+
 /** Like Math.min(Math.max()), but when `min` exceeds `max` the lower edge wins, so the top or left stays visible. */
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))

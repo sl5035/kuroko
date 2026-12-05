@@ -1,0 +1,113 @@
+import { type MethodResult, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
+import type { AnswerEngine } from "../answer/engine"
+import type { Retrieve } from "../index/types"
+import { type ModelCatalog, resolveRole } from "../models/config"
+import type { LoopDelay } from "../platform/loopDelay"
+import type { Secrets } from "../platform/secrets"
+import { countJobs } from "../store/jobs"
+import { readSettings } from "../store/settings"
+import { countVectors, findVectorIndex } from "../store/vectors"
+import { answerHandlers } from "./answers"
+import { type DevDependencies, devHandlers } from "./dev"
+import { indexHandlers } from "./index"
+import type { MeetingLog } from "./meetingLog"
+import { meetingsHandlers } from "./meetings"
+import type { ServiceHandlers } from "./rpc"
+import { searchHandlers } from "./search"
+import { secretsHandlers } from "./secrets"
+import { sessionHandlers, type SessionService } from "./session"
+import { settingsHandlers } from "./settings"
+import { sourcesHandlers } from "./sources"
+import type { SttChoice } from "./stt"
+import { usageHandlers } from "./usage"
+
+export interface HandlerDependencies extends DevDependencies {
+  coreVersion: string
+  /** The id of the process the core runs in. */
+  pid: number
+  schemaVersion: number
+  vectorSearch: boolean
+  loopDelay: LoopDelay
+  secrets: Secrets
+  stt: SttChoice
+  sessionService: SessionService
+  meetingLog: MeetingLog
+  /** The models each provider has: with the keys and the settings, it says whether a model answers. */
+  catalog: ModelCatalog
+  retrieve: Retrieve
+  answers: AnswerEngine
+  /** `clock.monotonic()` at the moment the core started. */
+  startedAt: number
+  /** Told once a key or a setting has changed, either of which can change the models the core uses. */
+  modelsMayHaveChanged(): void
+  /** Begins stopping the core; called once the shutdown call has been answered. */
+  stop(): void
+}
+
+const CAPABILITIES: readonly string[] = []
+
+/** A handler for every method a caller supplies: those that report on the core itself and stop it, and each family's own. */
+export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
+  const { coreVersion, pid, schemaVersion, vectorSearch, db, clock, logger, loopDelay, secrets, catalog, models, startedAt, stop } =
+    dependencies
+  const { stt, sessionService, meetingLog } = dependencies
+
+  /** Whether a model answers: the settings name one whose key is set, or a key is set for a provider that has one. */
+  function answerModelIsSetUp(): boolean {
+    try {
+      resolveRole("answer.fast", readSettings(db, logger), secrets, catalog)
+      return true
+    } catch (err) {
+      if (err instanceof RpcError && err.code === "not_configured") return false
+      throw err
+    }
+  }
+
+  /** The vectors of the embedding model in use; none at all while no model is in use, or nothing was ever embedded with it. */
+  function vectorCounts(): MethodResult<"health">["vectors"] {
+    const embedding = models.embedding()
+    const index = embedding === null ? undefined : findVectorIndex(db, embedding)
+    return index === undefined ? { embedded: 0, waiting: 0 } : countVectors(db, index)
+  }
+
+  return {
+    hello({ protocolVersion }) {
+      if (protocolVersion !== PROTOCOL_VERSION) {
+        throw new RpcError("version_mismatch", `the client speaks protocol version ${protocolVersion}, the core ${PROTOCOL_VERSION}`, {
+          details: { coreProtocolVersion: PROTOCOL_VERSION, clientProtocolVersion: protocolVersion }
+        })
+      }
+      return { protocolVersion: PROTOCOL_VERSION, coreVersion, capabilities: [...CAPABILITIES], pid }
+    },
+    health() {
+      return {
+        // Without vector search the core still answers, from keyword search alone.
+        status: vectorSearch ? "ok" : "degraded",
+        coreVersion,
+        uptimeMs: Math.round(clock.monotonic() - startedAt),
+        schemaVersion,
+        vectorSearch,
+        eventLoopDelayMs: { p50: loopDelay.p50(), p99: loopDelay.p99() },
+        jobs: countJobs(db),
+        sttProvider: stt.configured(),
+        session: sessionService.standing().state,
+        models: { answer: answerModelIsSetUp(), embedding: models.embedding() !== null },
+        vectors: vectorCounts()
+      }
+    },
+    shutdown(_params, { afterResponse }) {
+      afterResponse(stop)
+      return {}
+    },
+    ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),
+    ...settingsHandlers(dependencies),
+    ...searchHandlers(dependencies),
+    ...sourcesHandlers(dependencies),
+    ...answerHandlers(dependencies),
+    ...usageHandlers(dependencies),
+    ...indexHandlers(dependencies),
+    ...sessionHandlers(sessionService),
+    ...meetingsHandlers({ db, meetingLog, standing: sessionService.standing }),
+    ...devHandlers(dependencies)
+  }
+}

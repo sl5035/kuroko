@@ -1,0 +1,490 @@
+import { once } from "node:events"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import vm from "node:vm"
+import { describe, expect, it, onTestFinished } from "vitest"
+import { WebSocket } from "ws"
+import { launches } from "../e2e/support/launches"
+import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
+import { scriptedModelServer } from "../e2e/support/modelServer"
+import { filesHolding } from "../e2e/support/scan"
+import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
+import { Framer } from "../src/capture/framer"
+import { OUTPUT_RATE_HZ, Resampler } from "../src/capture/resampler"
+import { Logger } from "../src/main/services/logger"
+import { stoppedAfterTest } from "./stoppedAfterTest"
+
+// The tests of the whole app cannot hear behind a locked screen, so what they would check of the sound is checked
+// here as well, on what the capture's own resampler and framer make of the file the stand-in microphone plays.
+const FILE_RATE_HZ = 44_100
+const WAV_HEADER_BYTES = 44
+/** What Chromium's stand-in microphone takes of a file at a time: 10 ms at its own rate, which is the file's. */
+const STAND_IN_BUFFER_FRAMES = 441
+/** A block of the audio thread. */
+const BLOCK = 128
+
+/** The file's tone as the audio thread hands it on, between -1 and 1: played round and round for `seconds`, at the file's rate. */
+function filePlayed(seconds: number): Float32Array {
+  const wav = toneWav()
+  const read = (index: number): number => wav.readInt16LE(WAV_HEADER_BYTES + 2 * (index % FILE_RATE_HZ)) / 32_768
+  return Float32Array.from({ length: seconds * FILE_RATE_HZ }, (_, index) => read(index))
+}
+
+/** The samples of the frames the capture makes of sound it is told came at `toldHz`, as its page makes them. */
+function captured(sound: ArrayLike<number>, toldHz: number, asBlock = (samples: Float32Array): ArrayLike<number> => samples): Int16Array {
+  const resampler = new Resampler(toldHz)
+  const framer = new Framer()
+  const samples: number[] = []
+  for (let at = 0; at + BLOCK <= sound.length; at += BLOCK) {
+    const block = Float32Array.from({ length: BLOCK }, (_, index) => sound[at + index])
+    for (const frame of framer.push(resampler.push(asBlock(block)), (at * OUTPUT_RATE_HZ) / toldHz)) samples.push(...frame.samples)
+  }
+  return Int16Array.from(samples)
+}
+
+/** The last second of samples at 16 kHz, measured as a provider that reads them at that rate would. */
+function lastSecond(samples: Int16Array): Sound {
+  return soundOf(samples.subarray(-OUTPUT_RATE_HZ), OUTPUT_RATE_HZ)
+}
+
+/** Samples as the bytes a stream is sent: 16 bits each, the low byte first. */
+function bytesOf(samples: Int16Array): Buffer {
+  const bytes = Buffer.alloc(samples.length * 2)
+  samples.forEach((sample, index) => bytes.writeInt16LE(sample, index * 2))
+  return bytes
+}
+
+describe("the file the stand-in microphone plays", () => {
+  // Chromium's stand-in plays at 44.1 kHz and takes a file 10 ms at a time. Where a file ends inside such a step, as one
+  // of another rate does too, it fills the rest with silence: the tone then comes round with a gap, and measures a higher pitch.
+  it("has the stand-in microphone's own rate and fills its buffers whole, so that it comes round with no gap", () => {
+    const wav = toneWav()
+    const frames = (wav.length - WAV_HEADER_BYTES) / 2
+
+    expect({ channels: wav.readUInt16LE(22), rateHz: wav.readUInt32LE(24), bits: wav.readUInt16LE(34) }).toEqual({
+      channels: 1,
+      rateHz: 44_100,
+      bits: 16
+    })
+    expect(frames % STAND_IN_BUFFER_FRAMES).toBe(0)
+  })
+})
+
+describe("what a provider is sent, measured", () => {
+  it("is the stand-in microphone's tone when the capture made its frames of the file at the file's rate", () => {
+    const sound = lastSecond(captured(filePlayed(3), FILE_RATE_HZ))
+
+    expect(sound.hertz).toBeGreaterThan(439)
+    expect(sound.hertz).toBeLessThan(441)
+    expect(sound.peak).toBeGreaterThan(7_900)
+    expect(sound.peak).toBeLessThan(8_100)
+    expect(heardAs(sound)).toBe("the tone")
+  })
+
+  it("is not the tone when the capture was told another rate than the sound came at: the pitch moves", () => {
+    const fast = lastSecond(captured(filePlayed(3), 48_000))
+    const at48000 = Float32Array.from(
+      { length: 3 * 48_000 },
+      (_, index) => (8_000 / 32_768) * Math.sin((2 * Math.PI * 440 * index) / 48_000)
+    )
+    const slow = lastSecond(captured(at48000, 44_100))
+
+    expect(Math.round(slow.hertz)).toBe(404)
+    expect(Math.round(fast.hertz)).toBe(479)
+    expect(heardAs(slow)).toBe(`peak ${slow.peak}, 404 Hz`)
+    expect(heardAs(fast)).toBe(`peak ${fast.peak}, 479 Hz`)
+  })
+
+  it("is not the tone when it is silence", () => {
+    const sound = lastSecond(captured(new Float32Array(3 * FILE_RATE_HZ), FILE_RATE_HZ))
+
+    expect(sound).toEqual({ peak: 0, hertz: 0 })
+    expect(heardAs(sound)).toBe("peak 0, 0 Hz")
+  })
+
+  it("is not the tone when its samples are scaled wrongly: more than 2.5 times as loud as the file, or less than 2.5 times as quiet", () => {
+    const tone = captured(filePlayed(3), FILE_RATE_HZ)
+    const scaled = (by: number): string => heardAs(lastSecond(tone.map((sample) => Math.round(sample * by))))
+
+    expect([scaled(2.4), scaled(1 / 2.4)]).toEqual(["the tone", "the tone"])
+    expect(scaled(2.6)).toMatch(/^peak 2\d{4}, 440 Hz$/)
+    expect(scaled(1 / 2.6)).toMatch(/^peak 3\d{3}, 440 Hz$/)
+    // A sample left between -1 and 1, as the audio thread hands it on, is all but silence in 16 bits.
+    expect(heardAs(lastSecond(tone.map((sample) => Math.sign(sample))))).toBe("peak 1, 440 Hz")
+  })
+
+  it("is not the tone when the frame of the audio clock a block begins with is read as a sample", () => {
+    let frame = 0
+    const withItsFrame = (samples: Float32Array): number[] => [(frame += BLOCK), ...samples]
+
+    expect(heardAs(lastSecond(captured(filePlayed(3), FILE_RATE_HZ, withItsFrame)))).not.toBe("the tone")
+  })
+
+  it("has no pitch for no samples, and counts a change of sign once across samples that are zero", () => {
+    expect(soundOf(new Int16Array(0), OUTPUT_RATE_HZ)).toEqual({ peak: 0, hertz: 0 })
+    // Two changes of sign in eight samples, read at 8 Hz: one period a second.
+    expect(soundOf(Int16Array.of(5, 0, 0, -7, -2, 0, 3, 3), 8)).toEqual({ peak: 7, hertz: 1 })
+  })
+})
+
+// Only a test of the whole app, on a Mac that is not locked, shows that Electron acts on the module. What it asks for is run here.
+describe("the module a launch on the stand-in microphone has Electron load first", () => {
+  /** Runs the module on a stand-in for Electron's command line, and gives the features that are disabled once it has run. */
+  function disabledAfter(switches: Map<string, string>): string | undefined {
+    const commandLine = {
+      // Electron answers with no text for a switch that is not set.
+      getSwitchValue: (name: string): string => switches.get(name) ?? "",
+      appendSwitch: (name: string, value: string): void => void switches.set(name, value)
+    }
+    vm.runInNewContext(UNSANDBOXED_AUDIO_SERVICE, {
+      require: (name: string) => (name === "electron" ? { app: { commandLine } } : undefined)
+    })
+    return switches.get("disable-features")
+  }
+
+  it("adds the audio service's sandbox to the features Playwright's loader disabled, and takes none of them back", () => {
+    const afterTheLoader = new Map([
+      ["disable-features", "PaintHolding,MediaRouter"],
+      ["enable-features", "CDPScreenshotNewSurface"]
+    ])
+
+    expect(disabledAfter(afterTheLoader)).toBe("PaintHolding,MediaRouter,AudioServiceSandbox")
+    expect(afterTheLoader.get("enable-features")).toBe("CDPScreenshotNewSurface")
+  })
+
+  it("disables that feature alone where none was disabled before", () => {
+    expect(disabledAfter(new Map())).toBe("AudioServiceSandbox")
+  })
+})
+
+describe("the scripted provider", () => {
+  /** Opens a stream as a core does, and gives what sends it audio and waits for the provider's answer to each second of it. */
+  async function streamTo(url: string, headers: Record<string, string>) {
+    const socket = new WebSocket(url, { headers })
+    onTestFinished(() => socket.terminate())
+    let answered = 0
+    let told = (): void => {}
+    const messages: unknown[] = []
+    socket.on("message", (data) => {
+      answered += 1
+      messages.push(JSON.parse(String(data)))
+      told()
+    })
+    await once(socket, "open")
+    return {
+      /** What the provider has said to this stream so far. */
+      said: (): unknown[] => [...messages],
+      /** Resolves once the provider has said one more thing to this stream. */
+      nextSaid: (): Promise<void> => new Promise((resolve) => (told = resolve)),
+      /** Cuts the stream off as a core that is killed does, and resolves once it has closed. */
+      async cutOff(): Promise<void> {
+        const closed = once(socket, "close")
+        socket.terminate()
+        await closed
+      },
+      /** Sends the samples in messages of 100 ms. The provider answers each full second, so its answers say how far it has read. */
+      async send(samples: Int16Array, seconds: number): Promise<void> {
+        const bytes = bytesOf(samples)
+        for (let from = 0; from < bytes.length; from += 3_200) socket.send(bytes.subarray(from, from + 3_200))
+        while (answered < seconds) await new Promise<void>((resolve) => (told = resolve))
+      }
+    }
+  }
+
+  it("keeps what each stream was opened with, and measures the last second it was sent at the rate its request gave", async () => {
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
+    const tone = captured(filePlayed(3), FILE_RATE_HZ).subarray(-OUTPUT_RATE_HZ)
+
+    const asACore = await streamTo(`${stt.url}/?encoding=linear16&sample_rate=16000&model=nova-3`, { Authorization: "Token made-up-key" })
+    // A second of silence, then a second of the tone: only the last second is measured.
+    await asACore.send(Int16Array.of(...new Int16Array(OUTPUT_RATE_HZ), ...tone), 2)
+    const bare = await streamTo(stt.url, {})
+    await bare.send(tone, 1)
+
+    const [first, second] = stt.streams()
+    expect(first).toMatchObject({
+      authorization: "Token made-up-key",
+      parameters: { encoding: "linear16", sample_rate: "16000", model: "nova-3" }
+    })
+    expect(heardAs(first.lastSecond)).toBe("the tone")
+    // A stream that does not say at which rate its samples are to be read has sent no tone a provider could hear.
+    expect(second).toMatchObject({ authorization: null, parameters: {} })
+    expect(heardAs(second.lastSecond)).not.toBe("the tone")
+    expect(stt.heard()).toEqual({ streams: 2, audioBytes: 3 * 2 * OUTPUT_RATE_HZ })
+  })
+
+  // A meeting that is carried on by the core started in a killed core's place has two streams, of which one has closed.
+  it("goes on listing a stream that was cut off, and says its words to the stream opened after it from that stream's own start", async () => {
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
+    const key = { Authorization: "Token made-up-key" }
+    const cutOff = await streamTo(stt.url, key)
+    const heardByTheFirst = cutOff.nextSaid()
+    stt.say("the quokka ships", "final")
+    await heardByTheFirst
+    await cutOff.cutOff()
+    const opened = await streamTo(stt.url, key)
+    const heardByTheSecond = opened.nextSaid()
+    stt.say("on friday", "final")
+    await heardByTheSecond
+
+    expect(stt.heard().streams).toBe(2)
+    expect(stt.streams()).toMatchObject([{ authorization: "Token made-up-key" }, { authorization: "Token made-up-key" }])
+    expect(cutOff.said()).toMatchObject([{ channel: { alternatives: [{ transcript: "the quokka ships" }] } }])
+    // The first stream's line ended half a second into that stream. The second stream's begins where its own audio does.
+    const line = { transcript: "on friday", words: [{ word: "on", start: 0.1 }, { word: "friday" }] }
+    expect(opened.said()).toMatchObject([{ type: "Results", is_final: true, speech_final: true, channel: { alternatives: [line] } }])
+  })
+
+  it("measures a stream that was told half the rate an octave down", async () => {
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
+    const stream = await streamTo(`${stt.url}/?encoding=linear16&sample_rate=8000`, { Authorization: "Token made-up-key" })
+    await stream.send(captured(filePlayed(3), FILE_RATE_HZ).subarray(-OUTPUT_RATE_HZ), 1)
+
+    expect(Math.round(stt.streams()[0].lastSecond.hertz)).toBe(220)
+  })
+})
+
+// A test of the whole app looks for the key it handed over in every file the app leaves, the shell's log among them.
+describe("the search of a data folder for a key", () => {
+  const KEY = "made-up-key-for-this-search-0123456789"
+
+  /** A data folder whose shell log was handed a line that holds `key`, by the shell's own logger, and has written it. */
+  async function folderWhoseLogWasHanded(key: string): Promise<string> {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-scan-"))
+    onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }))
+    const log = path.join(folder, "logs", "shell.log")
+    new Logger(log, "info", false).info("vault", "key removed", { name: "deepgram.apiKey", value: key })
+    while (!fs.existsSync(log) || !fs.readFileSync(log, "utf8").includes("key removed"))
+      await new Promise((resolve) => setImmediate(resolve))
+    return folder
+  }
+
+  it("finds the shell's log once a line of it holds the key, and no file that does not", async () => {
+    const folder = await folderWhoseLogWasHanded(KEY)
+    fs.writeFileSync(path.join(folder, "vault.json"), "{}")
+
+    expect(filesHolding(folder, KEY)).toEqual([path.join(folder, "logs", "shell.log")])
+  })
+
+  // The shell's logger cuts a key of such a shape short, so its log would not be found to hold a key it was handed whole.
+  it.each(["sk-made-up-openai-key-for-the-vault-0123456789", "sk-made-up-key-for-the-scripted-model-provider"])(
+    "refuses to look for %s, which the shell's log could have been handed and not be found to hold",
+    async (key) => {
+      const folder = await folderWhoseLogWasHanded(key)
+
+      expect(fs.readFileSync(path.join(folder, "logs", "shell.log"), "utf8")).not.toContain(key)
+      expect(() => filesHolding(folder, key)).toThrow(`the shell's logger cuts ${key} short`)
+    }
+  )
+})
+
+// The provider a test of the whole app has its core ask in OpenAI's place, reached here on this Mac as a core reaches it.
+describe("the scripted model provider", () => {
+  const KEY = "sk-made-up-key-for-this-test"
+  const OWNER = "Who owns the billing migration?"
+  /** Excerpts as the answer engine labels and numbers them. Only the second holds both names and the day the owner changed. */
+  const EXCERPTS = [
+    [
+      "source: slack · title: #billing-migration, 2026-10-01 09:45 · date: 2026-10-01 · visibility: public",
+      "Maya Okafor (2026-10-01 10:10): The design doc is coming."
+    ],
+    [
+      "source: linear · title: ENG-101 Migrate billing to the new ledger service · date: 2026-11-05 · visibility: public",
+      "Status: In Review · Assignee: Theo Brandt\n\nHistory:\n2026-10-10: assignee Maya Okafor → Theo Brandt"
+    ],
+    [
+      "source: slack · title: #billing-migration, 2026-10-12 09:30 · date: 2026-10-12 · visibility: public",
+      "Theo Brandt (2026-10-12 09:40): Picking up the backfill."
+    ]
+  ]
+
+  /** A request for a reply as the core's adapter for OpenAI sends one: the instructions, then the answer engine's one message. */
+  function asking(question: string, excerpts: string[][], said: string[] = []): Record<string, unknown> {
+    const evidence = excerpts.map(([label, text], index) => `[E${index + 1}] ${label}\n${text}`).join("\n\n")
+    // A question asked in a meeting brings the meeting's last lines, wrapped, between the evidence and the question.
+    const conversation = said.length === 0 ? "" : `The conversation so far.\n<conversation>\n${said.join("\n")}\n</conversation>\n\n`
+    const message = `Today's date: 2026-12-05\n\nWhat follows is quoted material.\n<evidence>\n${evidence}\n</evidence>\n\n${conversation}Question: ${question}`
+    return {
+      model: "gpt-made-up",
+      input: [
+        { role: "developer", content: "Answer from the numbered excerpts alone." },
+        { role: "user", content: message }
+      ],
+      reasoning: { effort: "low" },
+      max_output_tokens: 1_024,
+      store: false,
+      stream: true
+    }
+  }
+
+  function post(url: string, body: unknown, authorization: string | null = `Bearer ${KEY}`): Promise<Response> {
+    const headers = { "content-type": "application/json", ...(authorization === null ? {} : { authorization }) }
+    return fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
+  }
+
+  /** The text of a streamed reply, put together from its pieces. The stream has to end by saying that the reply is complete. */
+  async function replyOf(response: Response): Promise<string> {
+    expect(response.headers.get("content-type")).toBe("text/event-stream")
+    const events = (await response.text())
+      .split("\n\n")
+      .filter((event) => event !== "")
+      .map((event) => JSON.parse(event.slice(event.indexOf("data: ") + "data: ".length)) as { type: string; delta?: string })
+    expect(events.at(-1)?.type).toBe("response.completed")
+    return events.flatMap(({ type, delta }) => (type === "response.output_text.delta" && delta !== undefined ? [delta] : [])).join("")
+  }
+
+  /** A vector as OpenAI sends one when asked for base64: the bytes of its 32-bit floats, the low byte first. */
+  function floatsOf(encoded: string): number[] {
+    const bytes = Buffer.from(encoded, "base64")
+    return Array.from({ length: bytes.length / 4 }, (_, index) => bytes.readFloatLE(index * 4))
+  }
+
+  it("reads the excerpts and the question out of a request, and cites the excerpt that holds both names and the day", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))
+
+    expect(reply).toBe("Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E2]")
+    expect(models.requests()).toEqual([
+      {
+        kind: "text",
+        model: "gpt-made-up",
+        question: OWNER,
+        excerpts: EXCERPTS.map(([label, text], index) => ({ n: index + 1, label, text })),
+        said: [],
+        reply
+      }
+    ])
+  })
+
+  it("reads the conversation so far out of a request that brings one, a line for each thing said, and the question after it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = ["Them: the cutover is on friday", "You: I will check", `Them: ${OWNER}`]
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS, said)))
+    await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS, ["Them: one line"])))
+
+    // What was said is no excerpt: the reply cites what it cited without it.
+    expect(reply).toBe("Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E2]")
+    expect(models.requests()).toMatchObject([
+      { kind: "text", question: OWNER, said, excerpts: [{ n: 1 }, { n: 2 }, { n: 3 }] },
+      { kind: "text", question: OWNER, said: ["Them: one line"] }
+    ])
+  })
+
+  it("says that nothing is recorded to a question it has no reply for, and to its own when no excerpt holds what the reply says", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const [onlyMaya, , onlyTheo] = EXCERPTS
+
+    const unknown = await replyOf(await post(`${models.url}/responses`, asking("What is the budget for the billing migration?", EXCERPTS)))
+    const unanswered = await replyOf(await post(`${models.url}/responses`, asking(OWNER, [onlyMaya, onlyTheo])))
+    const nothingSent = await replyOf(await post(`${models.url}/responses`, asking(OWNER, [])))
+
+    expect([unknown, unanswered, nothingSent]).toEqual(["NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED"])
+    expect(models.requests().map((request) => (request.kind === "text" ? request.excerpts.length : null))).toEqual([3, 2, 0])
+  })
+
+  it("refuses a request that comes without its key, and serves nothing of it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const embedding = { model: "embedding-made-up", input: ["the billing migration"], dimensions: 4 }
+
+    const refusals = [
+      await post(`${models.url}/responses`, asking(OWNER, EXCERPTS), null),
+      await post(`${models.url}/responses`, asking(OWNER, EXCERPTS), "Bearer sk-made-up-key-of-another"),
+      await post(`${models.url}/embeddings`, embedding, KEY)
+    ]
+
+    expect(refusals.map((refusal) => refusal.status)).toEqual([401, 401, 401])
+    for (const refusal of refusals) expect(await refusal.json()).toMatchObject({ error: { code: "invalid_api_key" } })
+    expect(models.requests()).toEqual([])
+    expect(models.refused()).toBe(3)
+    // With the key, a request it does not serve is turned down too, and is no request it refused for want of the key.
+    expect((await post(`${models.url}/chat/completions`, asking(OWNER, EXCERPTS))).status).toBe(404)
+    expect((await post(`${models.url}/embeddings`, { ...embedding, dimensions: 0 })).status).toBe(400)
+    expect((await post(`${models.url}/responses`, { ...asking(OWNER, EXCERPTS), stream: false })).status).toBe(400)
+    expect(models.requests()).toEqual([])
+    expect(models.refused()).toBe(3)
+  })
+
+  it("makes of each text a vector of the length asked for and of unit length, the same for the same words, in the form asked for", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const texts = ["The billing migration!", "the MIGRATION: billing", "Webhook retries are capped", "…"]
+    const request = { model: "embedding-made-up", input: texts, dimensions: 8 }
+
+    const asBytes = (await (await post(`${models.url}/embeddings`, { ...request, encoding_format: "base64" })).json()) as {
+      data: Array<{ index: number; embedding: string }>
+      usage: { prompt_tokens: number }
+    }
+    const asNumbers = (await (await post(`${models.url}/embeddings`, request)).json()) as { data: Array<{ embedding: number[] }> }
+
+    const vectors = asBytes.data.map(({ embedding }) => floatsOf(embedding))
+    expect(asBytes.data.map(({ index }) => index)).toEqual([0, 1, 2, 3])
+    expect(vectors.map((vector) => vector.length)).toEqual([8, 8, 8, 8])
+    // A text with no word in it has a vector of unit length as well: a core refuses one that has none.
+    for (const vector of vectors) expect(Math.hypot(...vector)).toBeCloseTo(1, 6)
+    expect(vectors[1]).toEqual(vectors[0])
+    expect(vectors[2]).not.toEqual(vectors[0])
+    asNumbers.data.forEach(({ embedding }, index) => expect(embedding.map(Math.fround)).toEqual(vectors[index]))
+    expect(asBytes.usage.prompt_tokens).toBe(10)
+    expect(models.requests()).toEqual([
+      { kind: "embeddings", model: "embedding-made-up", dimensions: 8, texts },
+      { kind: "embeddings", model: "embedding-made-up", dimensions: 8, texts }
+    ])
+  })
+
+  it("keeps a reply back while a test holds the replies, serves what else it is sent meanwhile, and replies once it is let go", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const held = models.holdReplies()
+    let replied = false
+
+    const reply = post(`${models.url}/responses`, asking(OWNER, EXCERPTS)).then((response) => {
+      replied = true
+      return response
+    })
+    await held.arrived
+    // A request sent after the one that is held is answered, and the held one still is not.
+    expect((await post(`${models.url}/embeddings`, { model: "embedding-made-up", input: ["billing"], dimensions: 4 })).status).toBe(200)
+    expect(replied).toBe(false)
+    expect(models.requests().map(({ kind }) => kind)).toEqual(["text", "embeddings"])
+    held.release()
+
+    expect(await replyOf(await reply)).toContain("[E2]")
+    // Once the replies are let go, the next one is not kept back.
+    expect(await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))).toContain("[E2]")
+  })
+})
+
+// A test of the whole app has its app quit by the fixture that launched it, when the test is over.
+describe("the apps a test of the whole app launches", () => {
+  /** What quits an app, a name here, and the names it was asked to quit. */
+  function quitting() {
+    const quit: string[] = []
+    return { quit, launched: launches(async (app: string) => void quit.push(app)) }
+  }
+
+  // A test whose time runs out while its app launches ends as this one does: with the launch still going on.
+  it("are each quit when the test is over, in the order they were launched, also one that is still starting then", async () => {
+    const { quit, launched } = quitting()
+    let starts = (_app: string): void => {}
+
+    expect(await launched.note(Promise.resolve("first"))).toBe("first")
+    void launched.note(new Promise<string>((resolve) => (starts = resolve)))
+    const over = launched.quitAll()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(quit).toEqual(["first"])
+    starts("second")
+    await over
+
+    expect(quit).toEqual(["first", "second"])
+  })
+
+  it("leave none to quit of a launch that failed, which whoever awaits the launch hears of", async () => {
+    const { quit, launched } = quitting()
+
+    await expect(launched.note(Promise.reject<string>(new Error("the app could not be started")))).rejects.toThrow("could not be started")
+    await launched.quitAll()
+
+    expect(quit).toEqual([])
+  })
+})

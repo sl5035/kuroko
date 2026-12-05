@@ -37,14 +37,13 @@ describe("where the data folder is", () => {
 })
 
 describe("what is inside the data folder", () => {
-  it("keeps the log under logs/ and everything else the app stores under shell/", () => {
+  it("keeps the log under logs/, the vault in the folder itself, and everything else the app stores under shell/", () => {
     expect(dataPaths({ appData: APP_DATA, packaged: true, env: { KUROKO_HOME: "/home" } })).toEqual({
       home: "/home",
       log: "/home/logs/shell.log",
+      vault: "/home/vault.json",
       settings: "/home/shell/settings.json",
-      meetings: "/home/shell/meetings.json",
       windowPosition: "/home/shell/window-position.json",
-      transcripts: "/home/shell/transcripts",
       chromium: "/home/shell/chromium"
     })
   })

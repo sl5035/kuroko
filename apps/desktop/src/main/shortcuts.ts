@@ -1,7 +1,9 @@
 import { globalShortcut } from "electron"
-import type { ShortcutAction, Shortcuts } from "../shared/types"
-import type { ChatService } from "./services/chat"
-import type { RecordingSession } from "./services/session"
+import { screenQuestion } from "../shared/answers"
+import type { ScreenAskReply } from "../shared/ipc"
+import type { ShortcutAction } from "../shared/types"
+import type { ScreenReplies } from "./answers/screen"
+import type { MeetingController } from "./meeting/controller"
 import type { SettingsStore } from "./services/settings"
 import type { WindowManager } from "./windows/WindowManager"
 import { copyFocusedSelection } from "./copy"
@@ -10,36 +12,41 @@ import { isCopyChord } from "./copy-menu"
 interface Deps {
   settings: SettingsStore
   windows: WindowManager
-  session: RecordingSession
-  chat: ChatService
+  meeting: Pick<MeetingController, "standing" | "start" | "pause" | "resume">
+  /** Captures the screen and asks the core a question about it. */
+  askAboutScreen(question: string): Promise<ScreenAskReply>
+  /** What came of the questions the shell asks by itself, kept for the panel to take. */
+  screenReplies: Pick<ScreenReplies, "keep">
 }
 
 /**
- * Global shortcuts, read from settings and re-registered whenever they change.
- * Conflicts (another app already owns the key) are recorded on the settings
- * store so the Settings page can show them.
+ * Global shortcuts, read from settings and re-registered whenever they change. A key that another app already
+ * owns is recorded on the settings store, so that the panel can say so.
  */
 export class ShortcutManager {
   private readonly actions: Record<ShortcutAction, () => void>
 
   constructor(private readonly deps: Deps) {
-    const { windows, session, chat } = deps
+    const { windows, meeting, askAboutScreen, screenReplies } = deps
     this.actions = {
       showToolbar: () => windows.centerMain(),
       toggleAll: () => windows.toggleAll(),
       // The one shortcut that means "I want to type": it focuses the answer box.
       chat: () => windows.togglePanel("answers", { focusInput: true }),
+      // No window asked, so what came of it is kept for the panel: the answer to follow, or why there is none. The
+      // panel takes it once its page is there, which it may not be yet when this press is what made its window.
       screenshot: () => {
         windows.showPanel("answers")
-        void chat.screenshot().catch(() => {})
+        void askAboutScreen(screenQuestion()).then((reply) => screenReplies.keep(reply))
       },
+      // A control that is refused answers with why, which a shortcut has nowhere to show: the toolbar's own controls do.
       listen: () => {
-        const { status } = session.state()
-        if (status === "idle") {
+        const standing = meeting.standing
+        if (standing === "idle") {
           windows.showPanel("transcript")
-          void session.start().catch(() => {})
-        } else if (status === "recording") session.pause()
-        else if (status === "paused") session.resume()
+          void meeting.start({ keep: true })
+        } else if (standing === "live") void meeting.pause()
+        else if (standing === "paused") void meeting.resume()
       },
       moveLeft: () => windows.moveMain(-1, 0),
       moveRight: () => windows.moveMain(1, 0),
@@ -56,7 +63,7 @@ export class ShortcutManager {
     for (const action of Object.keys(this.actions) as ShortcutAction[]) {
       const accelerator = shortcuts[action]?.trim()
       if (!accelerator) continue
-      let ok = false
+      let ok: boolean
       try {
         const run = this.actions[action]
         // Bound to the copy chord: selected text in a Kuroko window is copied instead (the key goes to
@@ -79,13 +86,3 @@ export class ShortcutManager {
     globalShortcut.unregisterAll()
   }
 }
-
-export function isValidAccelerator(value: string): boolean {
-  const parts = value.split("+").map((p) => p.trim()).filter(Boolean)
-  if (parts.length < 2) return false
-  const modifiers = new Set(["CommandOrControl", "Command", "Control", "Ctrl", "Cmd", "Alt", "Option", "Shift", "Super", "Meta"])
-  const key = parts[parts.length - 1]
-  return parts.slice(0, -1).every((p) => modifiers.has(p)) && !modifiers.has(key) && key.length > 0
-}
-
-export type { Shortcuts }

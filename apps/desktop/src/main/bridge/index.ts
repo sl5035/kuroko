@@ -1,23 +1,47 @@
-import { app, ipcMain, shell, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
-import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../shared/ipc"
-import type { ChatService } from "../services/chat"
-import type { OwnKeyService } from "../services/ownKey"
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
+import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { RunAnswers } from "../answers/runAnswers"
+import type { ScreenReplies } from "../answers/screen"
+import type { SourceRef } from "../answers/sources"
+import type { CaptureManager } from "../capture/manager"
+import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
-import type { MeetingStore } from "../services/meetings"
-import type { RecordingSession } from "../services/session"
 import type { SettingsStore } from "../services/settings"
+import type { Supervisor } from "../supervisor/supervisor"
+import type { Vault } from "../vault/vault"
 import type { WindowManager } from "../windows/WindowManager"
-import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
+import type { CoreRelay } from "./core"
+import {
+  dragStep,
+  meetingOptions,
+  panelLayout,
+  questionAsked,
+  rendererSettingsPatch,
+  settingsSection,
+  sourceRef,
+  trustedFrame
+} from "./guard"
+import { vaultRequests } from "./vault"
 
 export interface IpcDeps {
   settings: SettingsStore
   windows: WindowManager
-  session: RecordingSession
-  chat: ChatService
-  meetings: MeetingStore
+  meeting: Pick<MeetingController, "start" | "pause" | "resume" | "finish" | "discard" | "onNotice">
   logger: Logger
-  ownKey: OwnKeyService
-  transcripts: { reveal: () => void }
+  logs: { reveal: () => void }
+  core: Pick<Supervisor, "status">
+  /** What carries a window's call to the core. It also sends the core's events and each change of its state to every window. */
+  relay: Pick<CoreRelay, "call">
+  /** The answers of this run of the app. */
+  answers: Pick<RunAnswers, "ids">
+  /** Captures the screen and asks the core a question about it. */
+  askAboutScreen(question: string): Promise<ScreenAskReply>
+  /** What came of the questions about the screen that the shell asked by itself, until a window takes it. */
+  screenReplies: Pick<ScreenReplies, "take">
+  /** Opens the source an answer cites in the system browser, and answers whether it did. */
+  openSource(citation: SourceRef): Promise<boolean>
+  capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
+  vault: Pick<Vault, "set" | "remove">
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -35,8 +59,8 @@ function registerHandler<K extends InvokeChannel>(channel: K, fn: Handler<K>, wi
       return await fn(event, ...(args as Parameters<InvokeMap[K]>))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      if (channel !== "session:audio") console.error(`[ipc] ${channel}: ${message}`)
-      throw new Error(message)
+      console.error(`[ipc] ${channel}: ${message}`)
+      throw new Error(message, { cause: err })
     }
   })
 }
@@ -54,17 +78,8 @@ function registerListener<K extends SendChannel>(channel: K, fn: Listener<K>, wi
   })
 }
 
-let ownKeyFormPending = false
-
-/** The tray's "Use your own API key…": the panel on Answers with the own-key form open. */
-export function openOwnKeyForm(windows: WindowManager): void {
-  ownKeyFormPending = true
-  windows.showPanel("answers")
-  windows.send("chat", "ownkey:open", undefined)
-}
-
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, meetings, logger, ownKey, transcripts } = deps
+  const { settings, windows, meeting, logger, logs, core, relay, answers, askAboutScreen, screenReplies, openSource, capture, vault } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -77,10 +92,7 @@ export function registerIpc(deps: IpcDeps): void {
 
   // Windows
   handle("windows:state", () => windows.state())
-  handle("windows:show", (_e, kind) => windows.show(kind))
   handle("windows:hide", (_e, kind) => windows.hide(kind))
-  handle("windows:toggle", (_e, kind) => windows.toggle(kind))
-  handle("windows:toggle-all", () => windows.toggleAll())
   handle("panel:show", (_e, tab) => windows.showPanel(tab))
   handle("panel:toggle", (_e, tab) => windows.togglePanel(tab))
   handle("panel:set-tab", (_e, tab) => windows.setPanelTab(tab))
@@ -97,77 +109,53 @@ export function registerIpc(deps: IpcDeps): void {
     if (step) windows.drag(step)
   })
   handle("windows:center-toolbar", () => windows.centerMain())
-  handle("transcripts:reveal", () => transcripts.reveal())
-  handle("app:quit", () => app.quit())
-  handle("app:open-logs", () => {
-    shell.showItemInFolder(logger.file)
-  })
+  handle("windows:show-settings", (_e, section) => windows.showSettings(settingsSection(section)))
+  handle("logs:reveal", () => logs.reveal())
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.
     logger[entry.level]?.(`ui:${entry.scope}`, entry.message, entry.data)
   })
 
-  // Recording session
-  handle("session:state", () => session.state())
-  handle("session:start", () => session.start())
-  handle("session:pause", () => session.pause())
-  handle("session:resume", () => session.resume())
-  handle("session:finish", () => session.finish())
-  handle("session:cancel", () => session.cancel())
-  handle("session:audio", (_e, pcm16) => session.sendAudio(pcm16))
-  handle("session:transcript", () => session.transcriptText())
+  // The meeting. A window asks for one and controls it here; where it stands and what is said in it come from the core.
+  handle("meeting:start", (_e, input) => {
+    const options = meetingOptions(input)
+    return options === null ? { ok: false, error: { code: "invalid_params" } } : meeting.start(options)
+  })
+  handle("meeting:pause", () => meeting.pause())
+  handle("meeting:resume", () => meeting.resume())
+  handle("meeting:finish", () => meeting.finish())
+  handle("meeting:discard", () => meeting.discard())
+  meeting.onNotice((notice) => windows.broadcast("meeting:notice", notice))
 
-  // Chat
-  handle("chat:history", () => chat.getHistory())
-  handle("chat:send", (_e, text) => {
-    // Fire and forget: the reply streams back through events.
-    void chat.send(text)
+  // Answers. A window asks the core and follows an answer through core:call and core:event: here is what only the
+  // shell can do for one. It names an answer by its id and a source by its number, and never an address.
+  handle("answers:ids", () => answers.ids())
+  handle("answers:ask-screen", (_e, input) => {
+    const question = questionAsked(input)
+    // Refused before the screen is captured: a picture is taken only for a question that can be asked.
+    return question === null ? { ok: false, error: { code: "invalid_params" } } : askAboutScreen(question)
   })
-  handle("chat:answer", (_e, input) => {
-    const heard = heardText(input)
-    return heard ? chat.answer(heard) : false
+  handle("answers:screen-replies", () => screenReplies.take())
+  handle("answers:open-source", (_e, input) => {
+    const citation = sourceRef(input)
+    return citation === null ? false : openSource(citation)
   })
-  handle("chat:clear", () => chat.clear())
-  handle("chat:screenshot", (_e, prompt) => chat.screenshot(prompt))
 
-  // Your own API key
-  handle("ownkey:models", (_e, input) => ownKey.models(input))
-  handle("ownkey:save", async (_e, input) => {
-    await ownKey.save(input)
-    return settings.view()
-  })
-  handle("ownkey:pending", () => {
-    const pending = ownKeyFormPending
-    ownKeyFormPending = false
-    return pending
-  })
-  handle("ownkey:clear", () => {
-    ownKey.clear()
-    return settings.view()
-  })
+  // The core.
+  handle("core:call", (_e, method, params) => relay.call(method, params))
+  handle("core:state", () => core.status)
+
+  // The audio capture. A window is told where it stands and never starts or stops it.
+  handle("capture:state", () => capture.state())
+  capture.onStatus(() => windows.broadcast("capture:state", capture.state()))
+
+  // Keys. A window hands one over or has one removed, and is told how that went: no channel answers with a key.
+  const keys = vaultRequests(vault)
+  handle("vault:set", (_e, input) => keys.set(input))
+  handle("vault:remove", (_e, input) => keys.remove(input))
 
   // Push events from services to every window.
-  session.on("state", (state) => {
-    // Audio capture lives in the panel: it must exist (shown or not) whenever a session runs.
-    if (state.status !== "idle") windows.ensure("chat")
-    windows.broadcast("session:state", state)
-  })
-  session.on("transcript", (event) => windows.broadcast("session:transcript", event))
-  session.on("utterance", (utterance) => void chat.autoAnswer(utterance))
-  chat.on("message", (message) => windows.broadcast("chat:message", message))
-  // A hands-free answer is useless if the chat window is hidden.
-  // Background: never un-hides the app on its own; the answer waits in chat until the user shows it.
-  chat.on("auto-answer", () => windows.showPanel("answers", { background: true }))
-  chat.on("chunk", (chunk) => windows.send("chat", "chat:chunk", chunk))
-  chat.on("busy", (busy) => windows.broadcast("chat:busy", busy))
-  chat.on("cleared", () => windows.broadcast("chat:cleared", undefined))
-  meetings.on("changed", () => windows.broadcast("meetings:changed", undefined))
   windows.on("state", (state) => windows.broadcast("windows:state", state))
-  settings.onChange(() => {
-    windows.broadcast("settings:changed", settings.view())
-    // Session state carries the audio source, so the recording window restarts
-    // its capture when the source or device changes mid-session.
-    windows.broadcast("session:state", session.state())
-  })
+  settings.onChange(() => windows.broadcast("settings:changed", settings.view()))
   settings.on("conflicts", () => windows.broadcast("settings:changed", settings.view()))
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { centeredToolbar, clampToolbar, panelPosition } from "../src/main/windows/layout"
+import { centered, centeredToolbar, clampToolbar, panelPosition } from "../src/main/windows/layout"
 
 // A 14-inch MacBook's work area: the menu bar takes the top 33 points.
 const AREA = { x: 0, y: 33, width: 1512, height: 949 }
@@ -38,6 +38,18 @@ describe("toolbar clamping", () => {
   it("works on a display left of the primary one", () => {
     const left = { x: -1920, y: 0, width: 1920, height: 1080 }
     expect(clampToolbar({ x: -10, y: 500 }, TOOLBAR, null, OVERLAP, left)).toEqual({ x: -360, y: 500 })
+  })
+})
+
+describe("an ordinary window's first position", () => {
+  const SETTINGS = { width: 760, height: 520 }
+
+  it("is the middle of the work area, on whole points", () => {
+    expect(centered(SETTINGS, AREA)).toEqual({ x: 376, y: 248 })
+  })
+
+  it("is the middle of a display left of the primary one, too", () => {
+    expect(centered(SETTINGS, { x: -1920, y: 0, width: 1920, height: 1080 })).toEqual({ x: -1340, y: 280 })
   })
 })
 

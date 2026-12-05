@@ -1,0 +1,1425 @@
+import { describe, expect, expectTypeOf, it } from "vitest"
+import type { EventName } from "../src/events"
+import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
+import { SECRET_NAMES, type SecretName } from "../src/secrets"
+import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
+import {
+  SETTING_KEYS,
+  type SettingChanges,
+  type SettingKey,
+  SETTINGS,
+  type Settings,
+  SETTINGS_SCHEMA,
+  WINDOW_SETTING_KEYS,
+  type WindowSettingKey
+} from "../src/settings"
+
+type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
+
+const TIME = "2026-03-02T09:00:00.000Z"
+const LATER = "2026-03-09T09:00:00.000Z"
+// The bytes every PNG and every JPEG opens with, each followed by bytes that are no picture at all.
+const PNG_OPENING = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const JPEG_OPENING = [0xff, 0xd8, 0xff, 0xe0]
+const PNG = Buffer.from([...PNG_OPENING, 1, 2, 3, 4]).toString("base64")
+const JPEG = Buffer.from([...JPEG_OPENING, 1, 2]).toString("base64")
+const MOST_IMAGE_BYTES = 6 * 1024 * 1024
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+/** Every setting as a core that was told nothing has it. */
+const SETTINGS_AS_NEW = SETTINGS_SCHEMA.parse(Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default])))
+// Every setting as a core has it once its user has changed each of them.
+const CHANGED: Settings = {
+  "answer.notes": "I lead the billing team.\nI joined in March.",
+  "stt.provider": "deepgram",
+  "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" },
+  "models.roles": {
+    "answer.fast": { provider: "openai", model: "made-up-wombat-2", effort: "low" },
+    "answer.deep": null,
+    classify: null,
+    extract: { provider: "anthropic", model: "made-up-quoll-1", effort: "none" }
+  },
+  "models.embedding": { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
+  "models.endpoints": { anthropic: "http://localhost:8787" }
+}
+const MEETING = {
+  meetingId: "made-up-meeting",
+  title: "Cutover check-in",
+  startedAt: TIME,
+  endedAt: LATER,
+  status: "finished",
+  keep: true,
+  lines: 2
+} as const
+
+// One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
+const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
+  hello: {
+    params: { client: "cli", protocolVersion: 1 },
+    result: { protocolVersion: 1, coreVersion: "0.1.0", capabilities: ["events"], pid: 4242 }
+  },
+  health: {
+    params: {},
+    result: {
+      status: "ok",
+      coreVersion: "0.1.0",
+      uptimeMs: 1234.5,
+      schemaVersion: 3,
+      vectorSearch: true,
+      eventLoopDelayMs: { p50: 0.4, p99: 7.9 },
+      jobs: { pending: 12, running: 1, failed: 0 },
+      sttProvider: "assemblyai",
+      session: "live",
+      models: { answer: true, embedding: false },
+      vectors: { embedded: 31, waiting: 2 }
+    }
+  },
+  shutdown: { params: {}, result: {} },
+  "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
+  "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
+  "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
+  "secrets.status": {
+    params: {},
+    result: {
+      secrets: [
+        { name: "openai.apiKey", set: true },
+        { name: "anthropic.apiKey", set: false },
+        { name: "assemblyai.apiKey", set: false },
+        { name: "deepgram.apiKey", set: true }
+      ]
+    }
+  },
+  "settings.get": { params: {}, result: { settings: CHANGED } },
+  "settings.update": {
+    params: { changes: { "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } },
+    result: { settings: { ...SETTINGS_AS_NEW, "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } }
+  },
+  "settings.set": { params: { changes: { "answer.notes": "", "stt.endpoints": CHANGED["stt.endpoints"] } }, result: { settings: CHANGED } },
+  "search.query": {
+    params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER, legs: ["keyword"] },
+    result: {
+      hits: [
+        {
+          chunkId: "c0ffee",
+          source: "slack",
+          unitKind: "thread",
+          title: "#launch: The rollout starts on Monday.",
+          snippet: "Maya Okafor (2026-03-02 09:00): The rollout starts on Monday.",
+          url: "https://chat.example.test/launch/m1",
+          ts: TIME,
+          visibility: "private",
+          score: 3.25,
+          legs: ["keyword", "vector"]
+        }
+      ],
+      legs: { exact: "ok", keyword: "ok", vector: "timed_out" }
+    }
+  },
+  "search.open": {
+    params: { chunkId: "c0ffee" },
+    result: {
+      text: "Maya Okafor (2026-03-02 09:00): The rollout starts on Monday.",
+      title: "#launch: The rollout starts on Monday.",
+      url: null,
+      source: "slack",
+      ts: TIME,
+      visibility: "dm",
+      spans: [{ objectId: "m1", start: 0, end: 61, current: true }]
+    }
+  },
+  "sources.list": {
+    params: {},
+    result: {
+      accounts: [
+        {
+          accountId: "acct-work",
+          source: "slack",
+          label: "A made-up workspace",
+          status: "connected",
+          streams: [
+            { stream: "channel:launch", lastOkAt: TIME, lastError: null },
+            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET" }
+          ],
+          events: 54,
+          chunks: 33,
+          failures: 1
+        }
+      ]
+    }
+  },
+  "answer.ask": {
+    params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
+    result: { answerId: "01JE0ANSWER" }
+  },
+  "answer.cancel": { params: { answerId: "01JE0ANSWER" }, result: { cancelled: true } },
+  "answer.feedback": { params: { answerId: "01JE0ANSWER", verdict: "right" }, result: {} },
+  "answer.get": {
+    params: { answerId: "01JE0ANSWER" },
+    result: {
+      answerId: "01JE0ANSWER",
+      askedAt: TIME,
+      question: "When does the rollout start?",
+      state: "cited",
+      reason: null,
+      error: null,
+      lines: [
+        { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false },
+        { kind: "bullet", text: "The deploy follows on Tuesday.", citations: [1, 2], screenOnly: false, confirmed: false }
+      ],
+      citations: [
+        { n: 1, chunkId: "c0ffee", source: "slack" },
+        { n: 2, chunkId: "decaf", source: "gdrive" }
+      ],
+      timings: TIMINGS,
+      verdict: "right"
+    }
+  },
+  "usage.summary": {
+    params: { since: TIME },
+    result: {
+      usage: [
+        { day: "2026-03-02", role: "answer.fast", calls: 3, inputTokens: 2_700, cachedTokens: 900, outputTokens: 120, costUsd: 0.0049 },
+        { day: "2026-03-02", role: "embed", calls: 2, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: null }
+      ]
+    }
+  },
+  "index.rebuild": {
+    params: {},
+    result: {
+      accounts: [
+        { accountId: "acct-work", units: 28, chunks: 33, failed: 0 },
+        { accountId: "acct-side", units: 0, chunks: 0, failed: 2 }
+      ]
+    }
+  },
+  "session.start": {
+    params: { title: "Cutover check-in", keep: false, source: "audio", continues: "made-up-meeting" },
+    result: { meetingId: "made-up-meeting" }
+  },
+  "session.pause": { params: {}, result: {} },
+  "session.resume": { params: {}, result: {} },
+  "session.finish": { params: {}, result: { meetingId: "made-up-meeting", lines: 14 } },
+  "session.discard": { params: {}, result: {} },
+  "session.get": { params: {}, result: { state: "paused", meetingId: "made-up-meeting" } },
+  "session.transcriptEvent": {
+    params: { kind: "final", channel: "system", text: "So are we still good for the 21st?", startMs: 15_300, endMs: 18_900 },
+    result: {}
+  },
+  "meetings.list": {
+    params: { limit: 20, before: LATER },
+    result: {
+      meetings: [MEETING, { ...MEETING, meetingId: "made-up-live", title: null, endedAt: null, status: "live", keep: false, lines: 0 }]
+    }
+  },
+  "meetings.get": {
+    params: { meetingId: "made-up-meeting" },
+    result: {
+      meeting: MEETING,
+      lines: [
+        { seq: 1, channel: "system", startMs: 15_300, endMs: 18_900, text: "So are we still good for the 21st?", echo: false },
+        { seq: 2, channel: "microphone", startMs: 15_800, endMs: 19_200, text: "we still good for the 21st", echo: true }
+      ]
+    }
+  },
+  "meetings.delete": { params: { meetingId: "made-up-meeting" }, result: {} },
+  "dev.seed": {
+    params: { path: "/made-up/workspaces/small" },
+    result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
+  }
+}
+
+const HIT = SAMPLES["search.query"].result.hits[0]
+const OPENED = SAMPLES["search.open"].result
+const ACCOUNT = SAMPLES["sources.list"].result.accounts[0]
+const SAID = SAMPLES["session.transcriptEvent"].params
+const LINE = SAMPLES["meetings.get"].result.lines[0]
+const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
+const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as const
+const ALL_LEGS_OK = { exact: "ok", keyword: "ok", vector: "ok" }
+const STORED_ANSWER = SAMPLES["answer.get"].result
+const USED = SAMPLES["usage.summary"].result.usage[0]
+
+const NOT_OBJECTS = [
+  ["nothing", undefined],
+  ["null", null],
+  ["a list", []],
+  ["a string", "{}"],
+  ["a number", 7]
+] as const
+
+describe("the method table", () => {
+  it("lists every method the core serves", () => {
+    expect(METHOD_NAMES).toEqual([
+      "hello",
+      "health",
+      "shutdown",
+      "events.subscribe",
+      "events.unsubscribe",
+      "secrets.set",
+      "secrets.status",
+      "settings.get",
+      "settings.update",
+      "settings.set",
+      "search.query",
+      "search.open",
+      "sources.list",
+      "answer.ask",
+      "answer.cancel",
+      "answer.feedback",
+      "answer.get",
+      "usage.summary",
+      "index.rebuild",
+      ...SESSION_METHODS,
+      "session.transcriptEvent",
+      ...MEETINGS_METHODS,
+      "dev.seed"
+    ])
+  })
+
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+    const forWindows = [
+      "health",
+      "secrets.status",
+      "settings.get",
+      "settings.update",
+      "search.query",
+      "search.open",
+      "sources.list",
+      "answer.ask",
+      "answer.cancel",
+      "answer.feedback",
+      "answer.get",
+      "usage.summary",
+      "session.get",
+      ...MEETINGS_METHODS
+    ]
+
+    expect(WINDOW_METHODS).toEqual(forWindows)
+    expect(METHOD_NAMES.filter((name) => METHODS[name].window)).toEqual(forWindows)
+  })
+
+  // The client that runs a session feeds it, so in the app the shell does, and starts the capture with it: a session a
+  // window started would have no capture. A window is left session.get, which says where the session stands.
+  it.each(["session.start", "session.pause", "session.resume", "session.finish", "session.discard"] as const)(
+    "keeps %s from windows, as a method that runs a session",
+    (method) => {
+      expect(METHODS[method].window).toBe(false)
+    }
+  )
+
+  // A window captures audio and sends frames: words that claim to have been heard come from a replay or another client.
+  it("keeps the method that takes a client's own transcript from windows", () => {
+    expect(METHODS["session.transcriptEvent"].window).toBe(false)
+  })
+
+  // A key travels from the shell or the command line to the core: a window is only ever told whether one is set.
+  it("keeps the method that hands the core a key from windows", () => {
+    expect(METHODS["secrets.set"].window).toBe(false)
+  })
+
+  // A window has settings.update, which takes the settings a window may change and no other.
+  it("keeps the method that changes any setting from windows", () => {
+    expect(METHODS["settings.set"].window).toBe(false)
+  })
+
+  it("marks dev.seed as the one development method, which no window may call", () => {
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed"])
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
+  })
+
+  describe.each(METHOD_NAMES)("%s", (method) => {
+    const { params, result } = SAMPLES[method]
+
+    it("accepts valid params and a valid result", () => {
+      expect(METHODS[method].params.parse(params)).toStrictEqual(params)
+      expect(METHODS[method].result.parse(result)).toStrictEqual(result)
+    })
+
+    it("rejects params with an unknown key", () => {
+      expect(METHODS[method].params.safeParse({ ...params, extra: true }).success).toBe(false)
+    })
+
+    it("rejects a result with an unknown key", () => {
+      expect(METHODS[method].result.safeParse({ ...result, extra: true }).success).toBe(false)
+    })
+
+    it.each(NOT_OBJECTS)("rejects %s as params", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+    })
+
+    it.each(NOT_OBJECTS)("rejects %s as a result", (_label, value) => {
+      expect(METHODS[method].result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  it.each([
+    ["an empty client name", { client: "", protocolVersion: 1 }],
+    ["a client name that is not a string", { client: 7, protocolVersion: 1 }],
+    ["no client name", { protocolVersion: 1 }],
+    ["a fractional protocol version", { client: "cli", protocolVersion: 1.5 }],
+    ["a protocol version written as a string", { client: "cli", protocolVersion: "1" }],
+    ["no protocol version", { client: "cli" }]
+  ])("hello rejects %s", (_label, params) => {
+    expect(METHODS.hello.params.safeParse(params).success).toBe(false)
+  })
+
+  it.each([
+    ["a fractional protocol version", { ...SAMPLES.hello.result, protocolVersion: 1.5 }],
+    ["a core version that is not a string", { ...SAMPLES.hello.result, coreVersion: 1 }],
+    ["capabilities that are not a list", { ...SAMPLES.hello.result, capabilities: "events" }],
+    ["a capability that is not a string", { ...SAMPLES.hello.result, capabilities: ["events", 7] }],
+    ["no process id", { ...SAMPLES.hello.result, pid: undefined }],
+    ["a process id that no process has: none at all", { ...SAMPLES.hello.result, pid: 0 }],
+    ["a negative process id", { ...SAMPLES.hello.result, pid: -4242 }],
+    ["a fractional process id", { ...SAMPLES.hello.result, pid: 4242.5 }],
+    ["a process id written as a string", { ...SAMPLES.hello.result, pid: "4242" }]
+  ])("hello's result rejects %s", (_label, result) => {
+    expect(METHODS.hello.result.safeParse(result).success).toBe(false)
+  })
+
+  it.each([
+    ["a status other than ok or degraded", { ...SAMPLES.health.result, status: "starting" }],
+    ["an uptime that is not a number", { ...SAMPLES.health.result, uptimeMs: "1234" }],
+    ["a fractional schema version", { ...SAMPLES.health.result, schemaVersion: 3.5 }],
+    ["a vector search flag that is not a boolean", { ...SAMPLES.health.result, vectorSearch: "yes" }],
+    ["no event loop delay", { ...SAMPLES.health.result, eventLoopDelayMs: undefined }],
+    ["an event loop delay without its 99th percentile", { ...SAMPLES.health.result, eventLoopDelayMs: { p50: 0.4 } }],
+    ["an unknown key inside the event loop delay", { ...SAMPLES.health.result, eventLoopDelayMs: { p50: 0.4, p99: 7.9, p999: 30 } }],
+    ["a delay that is not a finite number", { ...SAMPLES.health.result, eventLoopDelayMs: { p50: Number.NaN, p99: 7.9 } }],
+    ["no job counts", { ...SAMPLES.health.result, jobs: undefined }],
+    ["job counts without the failed ones", { ...SAMPLES.health.result, jobs: { pending: 12, running: 1 } }],
+    ["an unknown key among the job counts", { ...SAMPLES.health.result, jobs: { pending: 12, running: 1, failed: 0, done: 40 } }],
+    ["a negative job count", { ...SAMPLES.health.result, jobs: { pending: -1, running: 1, failed: 0 } }],
+    ["a fractional job count", { ...SAMPLES.health.result, jobs: { pending: 12, running: 0.5, failed: 0 } }],
+    ["no word on speech-to-text, which is null when no provider is set up", { ...SAMPLES.health.result, sttProvider: undefined }],
+    ["a speech-to-text provider there is no client for", { ...SAMPLES.health.result, sttProvider: "whisper" }],
+    ["a flag in place of the provider's name", { ...SAMPLES.health.result, sttProvider: true }],
+    ["no word on the session", { ...SAMPLES.health.result, session: undefined }],
+    ["a state the session never has", { ...SAMPLES.health.result, session: "recording" }],
+    ["a flag in place of the session's state", { ...SAMPLES.health.result, session: true }],
+    ["no word on which models are set up", { ...SAMPLES.health.result, models: undefined }],
+    ["no word on whether an embedding model is set up", { ...SAMPLES.health.result, models: { answer: true } }],
+    [
+      "a model's name in place of whether one is set up",
+      { ...SAMPLES.health.result, models: { answer: "made-up-model", embedding: false } }
+    ],
+    ["an unknown key among the models", { ...SAMPLES.health.result, models: { answer: true, embedding: false, speech: true } }],
+    ["no count of vectors", { ...SAMPLES.health.result, vectors: undefined }],
+    ["vectors without the count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31 } }],
+    ["a negative count of vectors", { ...SAMPLES.health.result, vectors: { embedded: -1, waiting: 2 } }],
+    ["a fractional count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31, waiting: 0.5 } }]
+  ])("health's result rejects %s", (_label, result) => {
+    expect(METHODS.health.result.safeParse(result).success).toBe(false)
+  })
+
+  it("health's result takes a core that has no speech-to-text provider set up and runs no session", () => {
+    const quiet = { ...SAMPLES.health.result, sttProvider: null, session: "idle" }
+
+    expect(METHODS.health.result.parse(quiet)).toStrictEqual(quiet)
+  })
+
+  describe.each(["events.subscribe", "events.unsubscribe"] as const)("%s", (method) => {
+    it("accepts an empty list of topics", () => {
+      expect(METHODS[method].params.parse({ topics: [] })).toStrictEqual({ topics: [] })
+    })
+
+    it.each([
+      ["a topic that is not an event", { topics: ["core.status", "core.unheard"] }],
+      ["topics that are not a list", { topics: "core.status" }],
+      ["no topics", {}]
+    ])("rejects %s", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+      expect(METHODS[method].result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("secrets.set", () => {
+    const { params, result } = METHODS["secrets.set"]
+    const name = "openai.apiKey"
+    const lineSeparator = String.fromCharCode(0x2028)
+    const paragraphSeparator = String.fromCharCode(0x2029)
+
+    it.each(SECRET_NAMES)("takes a key for %s, and null to have it forgotten", (named) => {
+      expect(params.parse({ name: named, value: "made-up-key" })).toStrictEqual({ name: named, value: "made-up-key" })
+      expect(params.parse({ name: named, value: null })).toStrictEqual({ name: named, value: null })
+    })
+
+    it("takes a key of 1 to 500 characters that a request's header can hold, spaces and tabs among them too", () => {
+      expect(params.parse({ name, value: "k" })).toStrictEqual({ name, value: "k" })
+      expect(params.parse({ name, value: "k".repeat(500) })).toStrictEqual({ name, value: "k".repeat(500) })
+      expect(params.parse({ name, value: "made up\tkey: +/=._~-" })).toStrictEqual({ name, value: "made up\tkey: +/=._~-" })
+      expect(params.parse({ name, value: " made-up-key " })).toStrictEqual({ name, value: " made-up-key " })
+    })
+
+    it.each([
+      ["no name", { value: "made-up-key" }],
+      ["a name no key has", { name: "voyage.apiKey", value: "made-up-key" }],
+      ["a name in other letter case", { name: "OpenAI.apiKey", value: "made-up-key" }],
+      ["the name of the variable a key is read from", { name: "OPENAI_API_KEY", value: "made-up-key" }],
+      ["no value", { name }],
+      ["an empty key", { name, value: "" }],
+      ["a key that is spaces alone", { name, value: "          " }],
+      ["a key that is a tab and spaces alone", { name, value: " \t " }],
+      ["a key that is a no-break space alone", { name, value: String.fromCharCode(0xa0) }],
+      ["a key of 500 spaces", { name, value: " ".repeat(500) }],
+      ["a key of 501 characters", { name, value: "k".repeat(501) }],
+      ["a key with a line feed in it", { name, value: "made-up\nkey" }],
+      ["a key that ends in a line feed", { name, value: "made-up-key\n" }],
+      ["a key with a carriage return in it", { name, value: "made-up\rkey" }],
+      ["a key with a line separator in it", { name, value: `made-up${lineSeparator}key` }],
+      ["a key with a paragraph separator in it", { name, value: `made-up${paragraphSeparator}key` }],
+      ["a key with an ellipsis in it, which no request header carries", { name, value: `made-up${String.fromCharCode(0x2026)}key` }],
+      ["a key that ends in a zero-width space", { name, value: `made-up-key${String.fromCharCode(0x200b)}` }],
+      ["a key with an escape character in it", { name, value: `made-up${String.fromCharCode(0x1b)}key` }],
+      ["a key with a zero-width space in it", { name, value: `made-up${String.fromCharCode(0x200b)}key` }],
+      ["a key with the ellipsis of a masked key in it", { name, value: `made-up-${String.fromCharCode(0x2026)}x9Qf` }],
+      ["a key with a no-break space in it", { name, value: `made-up${String.fromCharCode(0xa0)}key` }],
+      ["a key with a letter that is not of ASCII", { name, value: `made-up-cl${String.fromCharCode(0xe9)}` }],
+      ["a key with a NUL in it", { name, value: `made-up${String.fromCharCode(0)}key` }],
+      ["a key with a delete character in it", { name, value: `made-up${String.fromCharCode(0x7f)}key` }],
+      ["a key that is a number", { name, value: 7 }],
+      ["a list of keys", { name, value: ["made-up-key"] }],
+      ["a flag in place of the key", { name, value: false }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: a result has no room for a key", () => {
+      expect(result.safeParse({ name, value: "made-up-key" }).success).toBe(false)
+      expect(result.safeParse({ value: "made-up-key" }).success).toBe(false)
+    })
+  })
+
+  describe("secrets.status", () => {
+    const { result } = METHODS["secrets.status"]
+    const STATUS = { name: "openai.apiKey", set: true }
+
+    it.each([
+      ["a key beside the word on whether it is set", { secrets: [{ ...STATUS, value: "made-up-key" }] }],
+      ["a key in place of the word on whether it is set", { secrets: [{ name: STATUS.name, set: "made-up-key" }] }],
+      ["a name no key has", { secrets: [{ name: "voyage.apiKey", set: true }] }],
+      ["an entry that does not say whether the key is set", { secrets: [{ name: STATUS.name }] }],
+      ["the names alone", { secrets: ["openai.apiKey"] }],
+      ["an object by name in place of the list", { secrets: { "openai.apiKey": true } }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["settings.get", "settings.update", "settings.set"] as const)("%s", (method) => {
+    const { result } = METHODS[method]
+    const settings = SAMPLES["settings.get"].result.settings
+
+    it("answers with every setting, those of a core that was told nothing too", () => {
+      expect(result.parse({ settings: SETTINGS_AS_NEW })).toStrictEqual({ settings: SETTINGS_AS_NEW })
+    })
+
+    it.each([
+      ["a result that leaves every setting out", { settings: {} }],
+      ["a result that leaves one setting out", { settings: Object.fromEntries(Object.entries(SETTINGS_AS_NEW).slice(1)) }],
+      ["a setting no table has", { settings: { ...settings, "answer.mood": "cheerful" } }],
+      ["a value that does not fit its setting", { settings: { ...settings, "answer.notes": 7 } }],
+      ["the settings without the member that holds them", settings]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["settings.update", "settings.set"] as const)("%s", (method) => {
+    const { params } = METHODS[method]
+
+    it("takes no change at all, and a change left undefined as none", () => {
+      expect(params.parse({ changes: {} })).toStrictEqual({ changes: {} })
+      expect(params.safeParse({ changes: { "answer.notes": undefined } }).success).toBe(true)
+    })
+
+    it.each([
+      ["no changes", {}],
+      ["a setting no table has", { changes: { "answer.mood": "cheerful" } }],
+      ["a setting no table has beside one it has", { changes: { "answer.notes": "made-up notes", "answer.mood": "cheerful" } }],
+      ["notes of 4,001 characters", { changes: { "answer.notes": "n".repeat(4_001) } }],
+      ["notes that are not a string", { changes: { "answer.notes": ["made-up notes"] } }],
+      ["null in place of a value", { changes: { "answer.notes": null } }],
+      ["a speech-to-text provider there is no client for", { changes: { "stt.provider": "whisper" } }],
+      ["a list of changes", { changes: [{ "answer.notes": "made-up notes" }] }],
+      ["the value outside the changes", { "answer.notes": "made-up notes" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  // Where audio is sent is not a window's to decide: settings.update has no such key, and settings.set checks the address.
+  it("settings.update takes no address for speech-to-text, and settings.set only one that is encrypted or on this Mac", () => {
+    const local = { changes: { "stt.endpoints": { assemblyai: "ws://127.0.0.1:8765/v3/ws" } } }
+
+    expect(METHODS["settings.set"].params.parse(local)).toStrictEqual(local)
+    expect(METHODS["settings.update"].params.safeParse(local).success).toBe(false)
+    expect(
+      METHODS["settings.set"].params.safeParse({ changes: { "stt.endpoints": { assemblyai: "ws://stt.example.test" } } }).success
+    ).toBe(false)
+  })
+
+  describe("the settings each of the two changing methods takes", () => {
+    const taken = (method: "settings.update" | "settings.set"): string[] => Object.keys(METHODS[method].params.shape.changes.shape)
+    const takes = (method: "settings.update" | "settings.set", key: SettingKey): boolean =>
+      METHODS[method].params.safeParse({ changes: { [key]: SETTINGS[key].default } }).success
+
+    it("are every setting for settings.set, and for settings.update the ones a window may change", () => {
+      expect(taken("settings.set")).toEqual([...SETTING_KEYS])
+      expect(taken("settings.update")).toEqual([...WINDOW_SETTING_KEYS])
+    })
+
+    it.each(SETTING_KEYS)("%s is taken by settings.set, and by settings.update only if a window may change it", (key) => {
+      expect(takes("settings.set", key)).toBe(true)
+      expect(takes("settings.update", key)).toBe(SETTINGS[key].window)
+    })
+  })
+
+  describe("search.query", () => {
+    const { params, result } = METHODS["search.query"]
+
+    it("takes a query alone, and then asks for ten hits from every source and any time", () => {
+      expect(params.parse({ query: "rollout" })).toStrictEqual({ query: "rollout", limit: 10 })
+    })
+
+    it("takes a query of 1 to 500 characters and a limit of 1 to 50", () => {
+      expect(params.parse({ query: "r", limit: 1 })).toStrictEqual({ query: "r", limit: 1 })
+      expect(params.parse({ query: "r".repeat(500), limit: 50 })).toStrictEqual({ query: "r".repeat(500), limit: 50 })
+    })
+
+    it("takes an empty list of sources, which is no source at all", () => {
+      expect(params.parse({ query: "rollout", sources: [] })).toStrictEqual({ query: "rollout", limit: 10, sources: [] })
+    })
+
+    it("takes the legs to search by, any of the three and each alone", () => {
+      const every = { query: "rollout", limit: 10, legs: ["exact", "keyword", "vector"] }
+
+      expect(params.parse(every)).toStrictEqual(every)
+      for (const leg of ["exact", "keyword", "vector"]) expect(params.safeParse({ query: "rollout", legs: [leg] }).success).toBe(true)
+    })
+
+    it.each([
+      ["no query", {}],
+      ["an empty query", { query: "" }],
+      ["a query of 501 characters", { query: "r".repeat(501) }],
+      ["a query that is not a string", { query: ["rollout"] }],
+      ["a limit of 0", { query: "rollout", limit: 0 }],
+      ["a limit of 51", { query: "rollout", limit: 51 }],
+      ["a fractional limit", { query: "rollout", limit: 2.5 }],
+      ["a limit written as a string", { query: "rollout", limit: "5" }],
+      ["sources that are not a list", { query: "rollout", sources: "slack" }],
+      ["a source with no name", { query: "rollout", sources: ["slack", ""] }],
+      ["a time without its milliseconds", { query: "rollout", since: "2026-03-02T09:00:00Z" }],
+      ["a time in another zone", { query: "rollout", until: "2026-03-02T09:00:00.000+01:00" }],
+      ["a date alone", { query: "rollout", since: "2026-03-02" }],
+      ["a time that is a number", { query: "rollout", until: 1_772_442_000_000 }],
+      ["no leg at all to search by", { query: "rollout", legs: [] }],
+      ["a leg no search has", { query: "rollout", legs: ["keyword", "graph"] }],
+      ["one leg in place of the list", { query: "rollout", legs: "vector" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("accepts a result with no hits, and one whose legs ended in any of the five ways", () => {
+      const legs = { exact: "off", keyword: "ok", vector: "failed" }
+
+      expect(result.parse({ hits: [], legs: ALL_LEGS_OK })).toStrictEqual({ hits: [], legs: ALL_LEGS_OK })
+      expect(result.parse({ hits: [], legs })).toStrictEqual({ hits: [], legs })
+      expect(result.safeParse({ hits: [], legs: { ...legs, vector: "timed_out" } }).success).toBe(true)
+      expect(result.safeParse({ hits: [], legs: { ...legs, vector: "partial" } }).success).toBe(true)
+    })
+
+    it("accepts a hit found by any of the legs", () => {
+      const hits = [{ ...HIT, legs: ["exact", "keyword", "vector"] }]
+
+      expect(result.parse({ hits, legs: ALL_LEGS_OK })).toStrictEqual({ hits, legs: ALL_LEGS_OK })
+    })
+
+    it.each([
+      ["a result that does not say how the legs ended", { hits: [] }],
+      ["a result that says only whether vector search ran, as the protocol once did", { hits: [], vectorSearch: "off" }],
+      ["a result that leaves a leg out", { hits: [], legs: { exact: "ok", keyword: "ok" } }],
+      ["a leg that ended in a way no leg can", { hits: [], legs: { ...ALL_LEGS_OK, vector: "skipped" } }],
+      ["a leg no search has", { hits: [], legs: { ...ALL_LEGS_OK, graph: "ok" } }],
+      ["a hit with an unknown key", { hits: [{ ...HIT, text: "The rollout starts on Monday." }], legs: ALL_LEGS_OK }],
+      ["a hit without its snippet", { hits: [{ ...HIT, snippet: undefined }], legs: ALL_LEGS_OK }],
+      ["a hit without its link, which is null when there is none", { hits: [{ ...HIT, url: undefined }], legs: ALL_LEGS_OK }],
+      ["a hit whose visibility is none of the three", { hits: [{ ...HIT, visibility: "secret" }], legs: ALL_LEGS_OK }],
+      ["a hit whose time is not in the fixed form", { hits: [{ ...HIT, ts: "2026-03-02 09:00" }], legs: ALL_LEGS_OK }],
+      ["a hit whose score is not a number", { hits: [{ ...HIT, score: "3.25" }], legs: ALL_LEGS_OK }],
+      ["a hit found by a leg no search has", { hits: [{ ...HIT, legs: ["keyword", "graph"] }], legs: ALL_LEGS_OK }]
+    ])("rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("search.open", () => {
+    const { params, result } = METHODS["search.open"]
+
+    it.each([
+      ["no chunk id", {}],
+      ["an empty chunk id", { chunkId: "" }],
+      ["a chunk id that is not a string", { chunkId: 7 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("accepts a chunk with a link and one with no spans", () => {
+      const linked = { ...OPENED, url: "https://chat.example.test/launch/m1", spans: [] }
+
+      expect(result.parse(linked)).toStrictEqual(linked)
+    })
+
+    it.each([
+      ["a chunk without its text", { ...OPENED, text: undefined }],
+      ["a chunk whose visibility is none of the three", { ...OPENED, visibility: "secret" }],
+      ["a span with an unknown key", { ...OPENED, spans: [{ objectId: "m1", start: 0, end: 61, current: true, eventSeq: 4 }] }],
+      ["a span that does not say whether it is current", { ...OPENED, spans: [{ objectId: "m1", start: 0, end: 61 }] }],
+      ["a span that starts before the text does", { ...OPENED, spans: [{ objectId: "m1", start: -1, end: 61, current: true }] }],
+      ["a span that ends between two characters", { ...OPENED, spans: [{ objectId: "m1", start: 0, end: 60.5, current: true }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.list", () => {
+    const { result } = METHODS["sources.list"]
+
+    it("accepts no accounts, and an account that is paused or in error with no stream read yet", () => {
+      const idle = [
+        { ...ACCOUNT, status: "paused", streams: [] },
+        { ...ACCOUNT, status: "error", streams: [] }
+      ]
+
+      expect(result.parse({ accounts: [] })).toStrictEqual({ accounts: [] })
+      expect(result.parse({ accounts: idle })).toStrictEqual({ accounts: idle })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the accounts", [ACCOUNT]],
+      ["an account that is being removed", { accounts: [{ ...ACCOUNT, status: "disconnected" }] }],
+      ["an account with an unknown key", { accounts: [{ ...ACCOUNT, config: { path: "/made-up" } }] }],
+      ["an account without its count of failures", { accounts: [{ ...ACCOUNT, failures: undefined }] }],
+      ["an account with a negative count", { accounts: [{ ...ACCOUNT, events: -1 }] }],
+      [
+        "a stream with an unknown key",
+        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: null, lastError: null, cursor: 7 }] }] }
+      ],
+      [
+        "a stream whose last good run is not a time",
+        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: "now", lastError: null }] }] }
+      ]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.ask", () => {
+    const { params, result } = METHODS["answer.ask"]
+    const question = "When does the rollout start?"
+    const picture = (mediaType: string, bytes: number[], length = bytes.length) => ({
+      mediaType,
+      base64: Buffer.concat([Buffer.from(bytes), Buffer.alloc(length - bytes.length)]).toString("base64")
+    })
+
+    it("takes a question alone, of 1 to 2,000 characters", () => {
+      expect(params.parse({ question })).toStrictEqual({ question })
+      expect(params.parse({ question: "?" })).toStrictEqual({ question: "?" })
+      expect(params.parse({ question: "  Who owns it? " })).toStrictEqual({ question: "  Who owns it? " })
+      expect(params.parse({ question: "誰" })).toStrictEqual({ question: "誰" })
+      expect(params.safeParse({ question: "q".repeat(2_000) }).success).toBe(true)
+    })
+
+    it("takes the meeting the question is asked in with it, and a meeting alone, whose last question is then the one", () => {
+      const inMeeting = { question, meetingId: "made-up-meeting" }
+
+      expect(params.parse(inMeeting)).toStrictEqual(inMeeting)
+      expect(params.parse({ meetingId: "made-up-meeting" })).toStrictEqual({ meetingId: "made-up-meeting" })
+      expect(params.safeParse({ meetingId: "m".repeat(100), image: { mediaType: "image/jpeg", base64: JPEG } }).success).toBe(true)
+    })
+
+    it("says of a call that names neither where it falls short: at the question, with nothing of what was sent", () => {
+      const refused = params.safeParse({ image: { mediaType: "image/png", base64: PNG } })
+
+      expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["question"], "custom"]])
+    })
+
+    it("takes an answer to ask again in place of a question and a meeting: the core holds what was asked, of whatever length", () => {
+      expect(params.parse({ again: "01JE0ANSWER" })).toStrictEqual({ again: "01JE0ANSWER" })
+    })
+
+    it("says of a call that names an answer to ask again and something beside it where it goes wrong: at that answer", () => {
+      const refused = params.safeParse({ again: "01JE0ANSWER", question })
+
+      expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["again"], "custom"]])
+    })
+
+    it("takes a PNG or a JPEG with the question, of up to 6 MB once decoded", () => {
+      const jpeg = { question, image: { mediaType: "image/jpeg", base64: JPEG } }
+
+      expect(params.parse(jpeg)).toStrictEqual(jpeg)
+      expect(params.safeParse({ question, image: picture("image/png", PNG_OPENING, MOST_IMAGE_BYTES) }).success).toBe(true)
+      expect(params.safeParse({ question, image: picture("image/jpeg", JPEG_OPENING, MOST_IMAGE_BYTES) }).success).toBe(true)
+    })
+
+    it.each([
+      ["neither a question nor a meeting", {}],
+      ["a picture with neither a question nor a meeting", { image: { mediaType: "image/png", base64: PNG } }],
+      ["an empty question", { question: "" }],
+      ["an empty question with a meeting, which is no way to leave the question out", { question: "", meetingId: "made-up-meeting" }],
+      ["a question of blanks alone", { question: "   " }],
+      [
+        "a question of blanks with a meeting, which is no way to leave the question out either",
+        { question: " \n\t", meetingId: "made-up-meeting" }
+      ],
+      ["a question of nothing that can be seen", { question: "\u200B\u2060\uFEFF", meetingId: "made-up-meeting" }],
+      ["a question of 2,001 characters", { question: "q".repeat(2_001) }],
+      ["a question that is not a string", { question: [question] }],
+      ["a meeting named by nothing", { question, meetingId: "" }],
+      ["a meeting named by 101 characters", { question, meetingId: "m".repeat(101) }],
+      ["a meeting that is not named by a string", { meetingId: 7 }],
+      ["a list of meetings", { question, meetingId: ["made-up-meeting"] }],
+      ["a PNG one byte over 6 MB", { question, image: picture("image/png", PNG_OPENING, MOST_IMAGE_BYTES + 1) }],
+      ["a JPEG that is said to be a PNG", { question, image: { mediaType: "image/png", base64: JPEG } }],
+      ["a PNG that is said to be a JPEG", { question, image: { mediaType: "image/jpeg", base64: PNG } }],
+      ["bytes that open as no picture does", { question, image: picture("image/png", [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) }],
+      ["a picture of a kind no model is sent", { question, image: { mediaType: "image/gif", base64: PNG } }],
+      ["a picture with no bytes", { question, image: { mediaType: "image/png", base64: "" } }],
+      ["a picture that is not base64", { question, image: { mediaType: "image/png", base64: `${PNG.slice(0, 11)}!?` } }],
+      ["base64 that stops in the middle of a group", { question, image: { mediaType: "image/png", base64: PNG.slice(0, 13) } }],
+      ["base64 with a line break in it", { question, image: { mediaType: "image/png", base64: `${PNG.slice(0, 12)}\n${PNG.slice(12)}` } }],
+      ["a data URL in place of the base64", { question, image: { mediaType: "image/png", base64: `data:image/png;base64,${PNG}` } }],
+      ["a picture without its kind", { question, image: { base64: PNG } }],
+      ["a picture with an unknown key", { question, image: { mediaType: "image/png", base64: PNG, name: "screen.png" } }],
+      ["the base64 alone in place of the picture", { question, image: PNG }],
+      ["an answer's id, which the core gives and takes from nobody", { question, answerId: "01JE0ANSWER" }],
+      ["an answer to ask again with a question beside it", { again: "01JE0ANSWER", question }],
+      ["an answer to ask again with a meeting beside it", { again: "01JE0ANSWER", meetingId: "made-up-meeting" }],
+      ["an answer to ask again with a picture beside it", { again: "01JE0ANSWER", image: { mediaType: "image/png", base64: PNG } }],
+      ["an answer to ask again that is named by nothing", { again: "" }],
+      ["an answer to ask again that is not named by a string", { again: 7 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no id", {}],
+      ["an empty id", { answerId: "" }],
+      ["an id that is not a string", { answerId: 7 }],
+      ["the answer beside its id: an answer arrives as events", { answerId: "01JE0ANSWER", lines: [] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["answer.cancel", "answer.get"] as const)("%s", (method) => {
+    it.each([
+      ["no id", {}],
+      ["an empty id", { answerId: "" }],
+      ["an id that is not a string", { answerId: 7 }],
+      ["a list of ids", { answerId: ["01JE0ANSWER"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.cancel", () => {
+    const { result } = METHODS["answer.cancel"]
+
+    it("says whether an answer was stopped, also when none was", () => {
+      expect(result.parse({ cancelled: false })).toStrictEqual({ cancelled: false })
+    })
+
+    it.each([
+      ["nothing on whether an answer was stopped", {}],
+      ["a word in place of the flag", { cancelled: "yes" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.feedback", () => {
+    const { params } = METHODS["answer.feedback"]
+
+    it("takes either verdict", () => {
+      for (const verdict of ["right", "wrong"]) {
+        expect(params.parse({ answerId: "01JE0ANSWER", verdict })).toStrictEqual({ answerId: "01JE0ANSWER", verdict })
+      }
+    })
+
+    it.each([
+      ["no id", { verdict: "right" }],
+      ["an empty id", { answerId: "", verdict: "right" }],
+      ["no verdict", { answerId: "01JE0ANSWER" }],
+      ["a verdict that is neither of the two", { answerId: "01JE0ANSWER", verdict: "unsure" }],
+      ["a flag in place of the verdict", { answerId: "01JE0ANSWER", verdict: true }],
+      ["a note beside the verdict", { answerId: "01JE0ANSWER", verdict: "wrong", note: "It was Tuesday." }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.get", () => {
+    const { result } = METHODS["answer.get"]
+    const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null }
+
+    it("accepts an answer in every state it can be stored in", () => {
+      const ended = [
+        { ...running, state: "not_recorded", reason: "nothing_found", timings: { ...TIMINGS, firstTextMs: null, firstLineMs: null } },
+        { ...running, state: "failed", error: "not_configured", timings: TIMINGS },
+        { ...running, state: "failed", error: "interrupted" },
+        { ...STORED_ANSWER, state: "cancelled" },
+        { ...STORED_ANSWER, state: "partial", verdict: "wrong" },
+        { ...STORED_ANSWER, state: "conflicting", verdict: null }
+      ]
+
+      expect(result.parse(running)).toStrictEqual(running)
+      for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
+    })
+
+    it("accepts a line that rests on the screen alone, and so cites no excerpt", () => {
+      const lines = [{ kind: "headline", text: "The dashboard shows two failed jobs.", citations: [], screenOnly: true, confirmed: false }]
+
+      expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it("accepts a line whose claim was confirmed, beside one whose claim was not", () => {
+      const lines = [{ ...STORED_ANSWER.lines[0], confirmed: true }, STORED_ANSWER.lines[1]]
+
+      expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it.each([
+      ["an answer without its question", { ...STORED_ANSWER, question: undefined }],
+      ["a state no answer has", { ...STORED_ANSWER, state: "following_up" }],
+      ["a reason no abstention gives", { ...STORED_ANSWER, state: "not_recorded", reason: "outranked" }],
+      ["an error no answer fails with", { ...STORED_ANSWER, state: "failed", error: "timeout" }],
+      ["a reason left out, which is null when there is none", { ...STORED_ANSWER, reason: undefined }],
+      ["a time of asking that is not in the fixed form", { ...STORED_ANSWER, askedAt: "2026-03-02 09:00" }],
+      ["a line of a kind no answer has", { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], kind: "side" }] }],
+      [
+        "a line that still carries its citation marks as a member",
+        { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], marks: "[E1]" }] }
+      ],
+      ["a line that cites excerpt 0", { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], citations: [0] }] }],
+      [
+        "a line that does not say whether it rests on the screen",
+        { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], screenOnly: undefined }] }
+      ],
+      [
+        "a line that does not say whether what it claims was confirmed",
+        { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], confirmed: undefined }] }
+      ],
+      ["a citation without its chunk", { ...STORED_ANSWER, citations: [{ n: 1, source: "slack" }] }],
+      ["a citation that carries the excerpt's text", { ...STORED_ANSWER, citations: [{ ...STORED_ANSWER.citations[0], text: "Monday." }] }],
+      ["timings without the total", { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+      ["a verdict that is neither of the two", { ...STORED_ANSWER, verdict: "unsure" }],
+      ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("usage.summary", () => {
+    const { params, result } = METHODS["usage.summary"]
+
+    it("takes no time at all, which asks for every call", () => {
+      expect(params.parse({})).toStrictEqual({})
+    })
+
+    it.each([
+      ["a date alone", { since: "2026-03-02" }],
+      ["a time in another zone", { since: "2026-03-02T09:00:00.000+01:00" }],
+      ["a time that is a number", { since: 1_772_442_000_000 }],
+      ["an end beside the start", { since: TIME, until: LATER }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("accepts a result for a core that has called no model", () => {
+      expect(result.parse({ usage: [] })).toStrictEqual({ usage: [] })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the rows", [USED]],
+      ["a day with its time", { usage: [{ ...USED, day: TIME }] }],
+      ["a row without its role", { usage: [{ ...USED, role: undefined }] }],
+      ["a negative count of calls", { usage: [{ ...USED, calls: -1 }] }],
+      ["a fractional count of tokens", { usage: [{ ...USED, inputTokens: 2_700.5 }] }],
+      ["a negative cost", { usage: [{ ...USED, costUsd: -0.01 }] }],
+      ["a cost left out, which is null when it is not known", { usage: [{ ...USED, costUsd: undefined }] }],
+      ["a cost written as text", { usage: [{ ...USED, costUsd: "$0.0049" }] }],
+      ["a row with the model's name: a row is a day and a role", { usage: [{ ...USED, model: "made-up-model" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("index.rebuild", () => {
+    const { result } = METHODS["index.rebuild"]
+    const REBUILT = SAMPLES["index.rebuild"].result.accounts[0]
+
+    it("accepts a result for a core that has no account", () => {
+      expect(result.parse({ accounts: [] })).toStrictEqual({ accounts: [] })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the accounts", [REBUILT]],
+      ["counts for the whole core in place of each account's", { units: 28, chunks: 33, failed: 0 }],
+      ["an account without its id", { accounts: [{ ...REBUILT, accountId: undefined }] }],
+      ["an account that does not say how many units failed", { accounts: [{ ...REBUILT, failed: undefined }] }],
+      ["an account with an unknown key", { accounts: [{ ...REBUILT, label: "A made-up workspace" }] }],
+      ["a negative count", { accounts: [{ ...REBUILT, chunks: -33 }] }],
+      ["a fractional count", { accounts: [{ ...REBUILT, units: 27.5 }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.seed", () => {
+    const { params, result } = METHODS["dev.seed"]
+
+    it.each([
+      ["no path", {}],
+      ["an empty path", { path: "" }],
+      ["a path that is not absolute", { path: "fixtures/workspaces/small" }],
+      ["a path that is not a string", { path: ["/made-up/workspaces/small"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    const loaded = { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 0 }
+
+    it.each([
+      ["a result without its account", { ...loaded, accountId: undefined }],
+      ["a negative count", { ...loaded, events: -54 }],
+      ["the names of the streams in place of their number", { ...loaded, streams: ["slack"] }],
+      ["a result that does not say how many lines were left out", { ...loaded, rejected: undefined }],
+      ["a result that does not say how many events were held back", { ...loaded, heldBack: undefined }],
+      ["a flag in place of the number of lines left out", { ...loaded, rejected: true }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.start", () => {
+    const { params, result } = METHODS["session.start"]
+
+    it("takes the source alone, and then starts a meeting of its own that is kept and has no title", () => {
+      expect(params.parse({ source: "audio" })).toStrictEqual({ source: "audio", keep: true })
+      expect(params.parse({ source: "transcript" })).toStrictEqual({ source: "transcript", keep: true })
+    })
+
+    it("takes a title of 1 to 200 characters, a meeting that is not kept, and a meeting to carry on in", () => {
+      const whole = { title: "t".repeat(200), keep: false, source: "audio", continues: "made-up-meeting" }
+
+      expect(params.parse(whole)).toStrictEqual(whole)
+      expect(params.parse({ title: "t", source: "audio" })).toStrictEqual({ title: "t", source: "audio", keep: true })
+    })
+
+    it.each([
+      ["no source", {}],
+      ["a source that is neither audio nor a transcript", { source: "video" }],
+      ["a title of 201 characters", { source: "audio", title: "t".repeat(201) }],
+      ["an empty title: a meeting with none is given none", { source: "audio", title: "" }],
+      ["a title that is not a string", { source: "audio", title: ["Cutover check-in"] }],
+      ["null in place of a title", { source: "audio", title: null }],
+      ["a word in place of the flag that says whether to keep the meeting", { source: "audio", keep: "no" }],
+      ["an empty id of the meeting to carry on in", { source: "audio", continues: "" }],
+      ["an id of 101 characters", { source: "audio", continues: "m".repeat(101) }],
+      ["a key for speech-to-text: a key is the core's to hold", { source: "audio", apiKey: "made-up-key" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a result without its meeting", {}],
+      ["a meeting that is not named by a string", { meetingId: 7 }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.finish", () => {
+    const { result } = METHODS["session.finish"]
+
+    it("answers with the meeting and how many lines it held, which is none for a meeting nobody spoke in", () => {
+      expect(result.parse({ meetingId: "made-up-meeting", lines: 0 })).toStrictEqual({ meetingId: "made-up-meeting", lines: 0 })
+    })
+
+    it.each([
+      ["a result without its meeting", { lines: 14 }],
+      ["a result that does not say how many lines there were", { meetingId: "made-up-meeting" }],
+      ["a negative number of lines", { meetingId: "made-up-meeting", lines: -1 }],
+      ["the lines themselves in place of their number", { meetingId: "made-up-meeting", lines: [LINE] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.get", () => {
+    const { result } = METHODS["session.get"]
+
+    it.each(["idle", "starting", "live", "paused", "finishing"] as const)("answers with a session that is %s", (state) => {
+      const meetingId = state === "idle" ? null : "made-up-meeting"
+
+      expect(result.parse({ state, meetingId })).toStrictEqual({ state, meetingId })
+    })
+
+    it.each([
+      ["a state the session never has", { state: "recording", meetingId: "made-up-meeting" }],
+      ["a result that does not say where the session stands", { meetingId: "made-up-meeting" }],
+      ["a result without its meeting, which is null for a session that is idle", { state: "idle" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("session.transcriptEvent", () => {
+    const { params } = METHODS["session.transcriptEvent"]
+
+    it("takes words in progress and a finished line, on either channel, with a text of up to 10,000 characters", () => {
+      for (const kind of ["partial", "final"] as const) {
+        for (const channel of ["microphone", "system"] as const) {
+          expect(params.parse({ ...SAID, kind, channel })).toStrictEqual({ ...SAID, kind, channel })
+        }
+      }
+      expect(params.safeParse({ ...SAID, text: "w".repeat(10_000) }).success).toBe(true)
+    })
+
+    it("takes the end of a turn, which carries no words and says when in its end time", () => {
+      const turnEnd = { kind: "turnEnd", channel: "system", text: "", startMs: 18_900, endMs: 18_900 }
+
+      expect(params.parse(turnEnd)).toStrictEqual(turnEnd)
+    })
+
+    it("takes a line that begins with the meeting, and one that ends at the moment it begins", () => {
+      expect(params.safeParse({ ...SAID, startMs: 0, endMs: 0 }).success).toBe(true)
+      expect(params.safeParse({ ...SAID, startMs: 15_300, endMs: 15_300 }).success).toBe(true)
+    })
+
+    it("takes a time up to a day into the session, which is the longest a session's own clock runs", () => {
+      expect(MAX_SESSION_MS).toBe(24 * 60 * 60 * 1000)
+      expect(params.safeParse({ ...SAID, startMs: MAX_SESSION_MS, endMs: MAX_SESSION_MS }).success).toBe(true)
+    })
+
+    it.each([
+      ["a kind of event there is none of", { ...SAID, kind: "word" }],
+      ["no kind", { ...SAID, kind: undefined }],
+      ["a channel that is neither of the two", { ...SAID, channel: "them" }],
+      ["no channel", { ...SAID, channel: undefined }],
+      ["no text", { ...SAID, text: undefined }],
+      ["a text of 10,001 characters", { ...SAID, text: "w".repeat(10_001) }],
+      ["a text that is a list of words", { ...SAID, text: ["So", "are", "we"] }],
+      ["no start time", { ...SAID, startMs: undefined }],
+      ["no end time", { ...SAID, endMs: undefined }],
+      ["a line that ends before it begins", { ...SAID, startMs: 18_900, endMs: 15_300 }],
+      ["a time before the meeting began", { ...SAID, startMs: -1 }],
+      ["a time between two milliseconds", { ...SAID, endMs: 18_900.5 }],
+      ["a time that is no number", { ...SAID, endMs: Number.NaN }],
+      ["a time without end", { ...SAID, endMs: Number.POSITIVE_INFINITY }],
+      ["a line that ends more than a day into the session", { ...SAID, endMs: MAX_SESSION_MS + 1 }],
+      ["a line that begins more than a day into the session", { ...SAID, startMs: MAX_SESSION_MS + 1, endMs: MAX_SESSION_MS + 2 }],
+      ["a time near the largest a number holds exactly", { ...SAID, endMs: Number.MAX_SAFE_INTEGER }],
+      ["a time written as a string", { ...SAID, startMs: "15300" }],
+      ["a time in seconds beside the milliseconds", { ...SAID, startSeconds: 15.3 }],
+      ["the moment it was sent at, which is a recording's to know", { ...SAID, atMs: 19_000 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("meetings.list", () => {
+    const { params, result } = METHODS["meetings.list"]
+
+    it("takes nothing at all, and then asks for the fifty newest meetings", () => {
+      expect(params.parse({})).toStrictEqual({ limit: 50 })
+    })
+
+    it("takes a limit of 1 to 200, and a time before which the meetings began", () => {
+      expect(params.parse({ limit: 1 })).toStrictEqual({ limit: 1 })
+      expect(params.parse({ limit: 200, before: TIME })).toStrictEqual({ limit: 200, before: TIME })
+    })
+
+    it.each([
+      ["a limit of 0", { limit: 0 }],
+      ["a limit of 201", { limit: 201 }],
+      ["a fractional limit", { limit: 2.5 }],
+      ["a limit written as a string", { limit: "5" }],
+      ["a time without its milliseconds", { before: "2026-03-02T09:00:00Z" }],
+      ["a date alone", { before: "2026-03-02" }],
+      ["the id of a meeting in place of the time", { before: "made-up-meeting" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("accepts a result with no meetings, and a meeting of each status", () => {
+      const meetings = (["live", "paused", "finished", "interrupted"] as const).map((status) => ({ ...MEETING, status }))
+
+      expect(result.parse({ meetings: [] })).toStrictEqual({ meetings: [] })
+      expect(result.parse({ meetings })).toStrictEqual({ meetings })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the meetings", [MEETING]],
+      ["a meeting without its id", { meetings: [{ ...MEETING, meetingId: undefined }] }],
+      ["a meeting without its title, which is null when it has none", { meetings: [{ ...MEETING, title: undefined }] }],
+      ["a meeting whose start is not a time", { meetings: [{ ...MEETING, startedAt: "this morning" }] }],
+      ["a meeting without its end, which is null while it runs", { meetings: [{ ...MEETING, endedAt: undefined }] }],
+      ["a meeting whose status is none of the four", { meetings: [{ ...MEETING, status: "recording" }] }],
+      ["a meeting that does not say whether it is kept", { meetings: [{ ...MEETING, keep: undefined }] }],
+      ["a meeting with a negative number of lines", { meetings: [{ ...MEETING, lines: -1 }] }],
+      ["a meeting with its lines in place of their number", { meetings: [{ ...MEETING, lines: [LINE] }] }],
+      ["a meeting with an unknown key", { meetings: [{ ...MEETING, calendarEventId: "made-up-event" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["meetings.get", "meetings.delete"] as const)("%s", (method) => {
+    it.each([
+      ["no meeting", {}],
+      ["an empty id", { meetingId: "" }],
+      ["an id of 101 characters", { meetingId: "m".repeat(101) }],
+      ["an id that is not a string", { meetingId: 7 }],
+      ["a list of ids", { meetingId: ["made-up-meeting"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("meetings.get", () => {
+    const { result } = METHODS["meetings.get"]
+    const GOT = SAMPLES["meetings.get"].result
+
+    it("accepts a meeting nobody spoke in", () => {
+      const silent = { meeting: { ...MEETING, lines: 0 }, lines: [] }
+
+      expect(result.parse(silent)).toStrictEqual(silent)
+    })
+
+    it.each([
+      ["the lines without their meeting", { lines: GOT.lines }],
+      ["the meeting without its lines", { meeting: MEETING }],
+      ["a line numbered 0", { ...GOT, lines: [{ ...LINE, seq: 0 }] }],
+      ["a line on a channel that is neither of the two", { ...GOT, lines: [{ ...LINE, channel: "them" }] }],
+      ["a line that begins before the meeting does", { ...GOT, lines: [{ ...LINE, startMs: -1 }] }],
+      ["a line that does not say whether it is an echo", { ...GOT, lines: [{ ...LINE, echo: undefined }] }],
+      ["a line without its text", { ...GOT, lines: [{ ...LINE, text: undefined }] }],
+      ["a line with an unknown key", { ...GOT, lines: [{ ...LINE, speaker: "Ines Calder" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  it.each(METHOD_NAMES)("isMethodName knows %s", (name) => {
+    expect(isMethodName(name)).toBe(true)
+  })
+
+  it.each([
+    "",
+    "nope",
+    "Health",
+    "core.status",
+    "session",
+    "session.state",
+    "meetings",
+    "toString",
+    "constructor",
+    "__proto__",
+    "hasOwnProperty"
+  ])("isMethodName does not know %j", (name) => {
+    expect(isMethodName(name)).toBe(false)
+  })
+
+  it("gives every method its own parameter and result types", () => {
+    expectTypeOf<MethodName>().toEqualTypeOf<
+      | "hello"
+      | "health"
+      | "shutdown"
+      | "events.subscribe"
+      | "events.unsubscribe"
+      | "secrets.set"
+      | "secrets.status"
+      | "settings.get"
+      | "settings.update"
+      | "settings.set"
+      | "search.query"
+      | "search.open"
+      | "sources.list"
+      | "answer.ask"
+      | "answer.cancel"
+      | "answer.feedback"
+      | "answer.get"
+      | "usage.summary"
+      | "index.rebuild"
+      | (typeof SESSION_METHODS)[number]
+      | "session.transcriptEvent"
+      | (typeof MEETINGS_METHODS)[number]
+      | "dev.seed"
+    >()
+    expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
+    expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
+      protocolVersion: number
+      coreVersion: string
+      capabilities: string[]
+      pid: number
+    }>()
+    expectTypeOf<MethodParams<"health">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"health">>().toEqualTypeOf<{
+      status: "ok" | "degraded"
+      coreVersion: string
+      uptimeMs: number
+      schemaVersion: number
+      vectorSearch: boolean
+      eventLoopDelayMs: { p50: number; p99: number }
+      jobs: { pending: number; running: number; failed: number }
+      sttProvider: "assemblyai" | "deepgram" | null
+      session: SessionState
+      models: { answer: boolean; embedding: boolean }
+      vectors: { embedded: number; waiting: number }
+    }>()
+    expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
+    expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
+  })
+
+  it("gives the secrets methods their own parameter and result types, none of which returns a key", () => {
+    expectTypeOf<MethodParams<"secrets.set">>().toEqualTypeOf<{ name: SecretName; value: string | null }>()
+    expectTypeOf<MethodResult<"secrets.set">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"secrets.status">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"secrets.status">>().toEqualTypeOf<{ secrets: { name: SecretName; set: boolean }[] }>()
+  })
+
+  it("gives the settings methods their own parameter and result types", () => {
+    expectTypeOf<MethodParams<"settings.get">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"settings.get">>().toEqualTypeOf<{ settings: Settings }>()
+    expectTypeOf<MethodParams<"settings.update">>().toEqualTypeOf<{ changes: Pick<SettingChanges, WindowSettingKey> }>()
+    expectTypeOf<MethodResult<"settings.update">>().toEqualTypeOf<{ settings: Settings }>()
+    expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{ changes: SettingChanges }>()
+    expectTypeOf<MethodResult<"settings.set">>().toEqualTypeOf<{ settings: Settings }>()
+  })
+
+  it("gives the session and meetings methods their own parameter and result types", () => {
+    type Meeting = {
+      meetingId: string
+      title: string | null
+      startedAt: string
+      endedAt: string | null
+      status: "live" | "paused" | "finished" | "interrupted"
+      keep: boolean
+      lines: number
+    }
+
+    expectTypeOf<MethodParams<"session.start">>().toEqualTypeOf<{
+      source: "audio" | "transcript"
+      title?: string | undefined
+      keep?: boolean | undefined
+      continues?: string | undefined
+    }>()
+    expectTypeOf<MethodResult<"session.start">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<MethodParams<"session.pause" | "session.resume" | "session.discard">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"session.pause" | "session.resume" | "session.discard">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"session.finish">>().toEqualTypeOf<{ meetingId: string; lines: number }>()
+    expectTypeOf<MethodResult<"session.get">>().toEqualTypeOf<{ state: SessionState; meetingId: string | null }>()
+    expectTypeOf<MethodParams<"session.transcriptEvent">>().toEqualTypeOf<{
+      kind: "partial" | "final" | "turnEnd"
+      channel: MeetingChannel
+      text: string
+      startMs: number
+      endMs: number
+    }>()
+    expectTypeOf<MethodResult<"session.transcriptEvent">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"meetings.list">>().toEqualTypeOf<{ limit?: number | undefined; before?: string | undefined }>()
+    expectTypeOf<MethodResult<"meetings.list">>().toEqualTypeOf<{ meetings: Meeting[] }>()
+    expectTypeOf<MethodParams<"meetings.get">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<MethodResult<"meetings.get">>().toEqualTypeOf<{
+      meeting: Meeting
+      lines: { seq: number; channel: MeetingChannel; startMs: number; endMs: number; text: string; echo: boolean }[]
+    }>()
+    expectTypeOf<MethodParams<"meetings.delete">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<MethodResult<"meetings.delete">>().toEqualTypeOf<Record<string, never>>()
+  })
+
+  it("gives the search and source methods their own parameter and result types", () => {
+    expectTypeOf<MethodParams<"search.query">>().toEqualTypeOf<{
+      query: string
+      limit?: number | undefined
+      sources?: string[] | undefined
+      since?: string | undefined
+      until?: string | undefined
+      legs?: ("exact" | "keyword" | "vector")[] | undefined
+    }>()
+    expectTypeOf<MethodResult<"search.query">>().toEqualTypeOf<{
+      hits: {
+        chunkId: string
+        source: string
+        unitKind: string
+        title: string
+        snippet: string
+        url: string | null
+        ts: string
+        visibility: "public" | "private" | "dm"
+        score: number
+        legs: ("exact" | "keyword" | "vector")[]
+      }[]
+      legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus }
+    }>()
+    expectTypeOf<MethodParams<"search.open">>().toEqualTypeOf<{ chunkId: string }>()
+    expectTypeOf<MethodResult<"search.open">["spans"]>().toEqualTypeOf<
+      { objectId: string; start: number; end: number; current: boolean }[]
+    >()
+    expectTypeOf<MethodParams<"sources.list">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"sources.list">["accounts"][number]["status"]>().toEqualTypeOf<"connected" | "paused" | "error">()
+    expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
+      accounts: { accountId: string; units: number; chunks: number; failed: number }[]
+    }>()
+    expectTypeOf<MethodParams<"dev.seed">>().toEqualTypeOf<{ path: string }>()
+    expectTypeOf<MethodResult<"dev.seed">>().toEqualTypeOf<{
+      accountId: string
+      streams: number
+      events: number
+      chunks: number
+      rejected: number
+      heldBack: number
+    }>()
+  })
+
+  it("gives the answer and usage methods their own parameter and result types", () => {
+    expectTypeOf<MethodParams<"answer.ask">>().toEqualTypeOf<{
+      question?: string | undefined
+      meetingId?: string | undefined
+      image?: { mediaType: "image/png" | "image/jpeg"; base64: string } | undefined
+      again?: string | undefined
+    }>()
+    expectTypeOf<MethodResult<"answer.ask">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodParams<"answer.cancel">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodResult<"answer.cancel">>().toEqualTypeOf<{ cancelled: boolean }>()
+    expectTypeOf<MethodParams<"answer.feedback">>().toEqualTypeOf<{ answerId: string; verdict: "right" | "wrong" }>()
+    expectTypeOf<MethodResult<"answer.feedback">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"answer.get">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodResult<"answer.get">>().toEqualTypeOf<{
+      answerId: string
+      askedAt: string
+      question: string
+      state: "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
+      reason: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | null
+      error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
+      lines: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }[]
+      citations: { n: number; chunkId: string; source: string }[]
+      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number } | null
+      verdict: "right" | "wrong" | null
+    }>()
+    expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()
+    expectTypeOf<MethodResult<"usage.summary">["usage"][number]>().toEqualTypeOf<{
+      day: string
+      role: string
+      calls: number
+      inputTokens: number
+      cachedTokens: number
+      outputTokens: number
+      costUsd: number | null
+    }>()
+  })
+})

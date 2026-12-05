@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef } from "react"
 
 interface Scrollable {
   scrollTop: number
@@ -14,21 +14,26 @@ export function isNearBottom(el: Omit<Scrollable, "scrollTo">, slack = 24): bool
 
 /**
  * Keep a list on its newest content while the reader is at the bottom, and leave it alone once they scroll up.
- * `pin` jumps back to following, for when the user adds content themselves.
+ * `pin` jumps back to following, for when the user adds content themselves, and `follow` goes to the newest
+ * content now, for a list that grows by more than its `deps` tell.
  */
 export function useStickToBottom<T extends Scrollable>(deps: unknown[]) {
   const ref = useRef<T | null>(null)
   const stick = useRef(true)
-  useEffect(() => {
+  // Both are the same function at every render, so that an effect or a callback built on one stays the same too.
+  const follow = useCallback(() => {
     if (stick.current) ref.current?.scrollTo({ top: ref.current.scrollHeight })
-  }, deps)
+  }, [])
+  const pin = useCallback(() => {
+    stick.current = true
+  }, [])
+  useEffect(follow, deps)
   return {
     ref,
     onScroll: () => {
       if (ref.current) stick.current = isNearBottom(ref.current)
     },
-    pin: () => {
-      stick.current = true
-    }
+    pin,
+    follow
   }
 }

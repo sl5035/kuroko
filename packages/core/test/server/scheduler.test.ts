@@ -1,0 +1,518 @@
+import { describe, expect, onTestFinished, test } from "vitest"
+import { enqueue, type JobHandlers } from "../../src/ingest/jobs"
+import { createScheduler, type Scheduler } from "../../src/server/scheduler"
+import { leaseJob, openJob } from "../../src/store/index"
+import { FakeClock } from "../../src/testing/index"
+import { at, HOUR, MINUTE, openBench, SECOND, type Bench } from "../ingest/support"
+import { aborted, eventLoopTurn } from "./support"
+
+interface JobSnapshot {
+  key: string
+  status: string
+  attempts: number
+  lockedUntil: string | null
+}
+
+function jobs(bench: Bench): JobSnapshot[] {
+  return bench.db.all<JobSnapshot>("SELECT key, status, attempts, locked_until AS lockedUntil FROM job ORDER BY created_at, key")
+}
+
+/** Asks for a job of the made-up kind "tidy", named by its key. */
+function ask(bench: Bench, key: string, delayMs?: number): void {
+  enqueue(bench, { kind: "tidy", key, payload: key, delayMs })
+}
+
+/** A scheduler over the bench's queue whose handler keeps the keys it was given; it is stopped when the test finishes. */
+function scheduling(bench: Bench, handler?: (key: string) => void | Promise<void>) {
+  const ran: string[] = []
+  const handlers: JobHandlers = {
+    tidy: async (payload) => {
+      ran.push(String(payload))
+      await handler?.(String(payload))
+    }
+  }
+  const scheduler = createScheduler({ ...bench, handlers })
+  onTestFinished(() => scheduler.stop())
+  return { scheduler, ran }
+}
+
+/** Starts a scheduler and lets it do everything it can do before a timer has to fire. */
+async function started(scheduler: Scheduler): Promise<void> {
+  scheduler.start()
+  await eventLoopTurn()
+}
+
+/** Lets the scheduler go on so many times: after each job it waits for the clock, which this moves without passing any time. */
+async function goOn(bench: Bench, times: number): Promise<void> {
+  for (let n = 0; n < times; n++) {
+    bench.clock.advance(0)
+    await eventLoopTurn()
+  }
+}
+
+/** A clock that counts the timers that are set and have neither fired nor been cancelled. */
+class CountingClock extends FakeClock {
+  pendingTimers = 0
+  timersSet = 0
+
+  override setTimeout(fn: () => void, ms: number): () => void {
+    let counted = true
+    const settle = (): void => {
+      if (counted) this.pendingTimers -= 1
+      counted = false
+    }
+    this.pendingTimers += 1
+    this.timersSet += 1
+    const cancel = super.setTimeout(() => {
+      settle()
+      fn()
+    }, ms)
+    return () => {
+      settle()
+      cancel()
+    }
+  }
+}
+
+/** A clock on which every reading is a millisecond later than the one before, as a real clock moves on between two readings. */
+class TickingClock extends FakeClock {
+  private readings = 0
+
+  override now(): number {
+    return super.now() + this.readings++
+  }
+}
+
+/** A bench on a clock that counts its timers, set to the moment every bench starts at. */
+function benchCountingTimers(): { bench: Bench; clock: CountingClock } {
+  const clock = new CountingClock(Date.parse(at(0)))
+  return { bench: { ...openBench(), clock }, clock }
+}
+
+/** A promise and the function that settles it, for a handler the test holds back. */
+function gate(): { opened: Promise<void>; open(): void } {
+  let open = (): void => {}
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open: () => open() }
+}
+
+describe("a scheduler that has started", () => {
+  test("runs the jobs that are due, oldest first, and removes each from the queue", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) {
+      ask(bench, key)
+      bench.clock.advance(SECOND)
+    }
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    await goOn(bench, 2)
+
+    expect(ran).toEqual(["attic", "cellar", "shed"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("does nothing before it is started", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench)
+
+    scheduler.wake()
+    await eventLoopTurn()
+
+    expect(ran).toEqual([])
+    expect(jobs(bench)).toMatchObject([{ key: "attic", status: "pending" }])
+  })
+
+  test("takes one job, then gives the event loop its turn through the clock before it takes the next", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    const first = ran.length
+    await eventLoopTurn()
+    const stillFirst = ran.length
+    await goOn(bench, 1)
+    const second = ran.length
+    await goOn(bench, 1)
+
+    expect([first, stillFirst, second, ran.length]).toEqual([1, 1, 2, 3])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("runs a job that waits for its time when that time arrives, and not a moment before", async () => {
+    const bench = openBench()
+    ask(bench, "attic", 10 * SECOND)
+    ask(bench, "cellar", HOUR)
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    bench.clock.advance(10 * SECOND - 1)
+    await eventLoopTurn()
+    const early = [...ran]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    expect(early).toEqual([])
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toMatchObject([{ key: "cellar", status: "pending" }])
+  })
+
+  test("runs a job whose time comes between two of its readings of the clock, whatever that time is", async () => {
+    const left: string[] = []
+
+    for (let delayMs = 0; delayMs <= 12; delayMs++) {
+      const bench = { ...openBench(), clock: new TickingClock(Date.parse(at(0))) }
+      const { scheduler, ran } = scheduling(bench)
+      await started(scheduler)
+      ask(bench, "attic", delayMs)
+      scheduler.wake()
+      await eventLoopTurn()
+      // Ten hours pass: whatever timer the scheduler has set has fired by then.
+      for (let turn = 0; turn < 3; turn++) {
+        bench.clock.advance(10 * HOUR)
+        await eventLoopTurn()
+      }
+      if (ran.length === 0) left.push(`a job due ${delayMs} ms after it was asked for`)
+    }
+
+    expect(left).toEqual([])
+  })
+
+  test("runs such a job when its own time comes, and not when the job after it falls due", async () => {
+    const late: string[] = []
+
+    for (let delayMs = 0; delayMs <= 12; delayMs++) {
+      const bench = { ...openBench(), clock: new TickingClock(Date.parse(at(0))) }
+      const { scheduler, ran } = scheduling(bench)
+      await started(scheduler)
+      ask(bench, "cellar", HOUR)
+      ask(bench, "attic", delayMs)
+      scheduler.wake()
+      await eventLoopTurn()
+      // Seconds pass, far less than the hour the cellar waits: only a waking set for the attic itself has come by then.
+      for (let turn = 0; turn < 3; turn++) {
+        bench.clock.advance(SECOND)
+        await eventLoopTurn()
+      }
+      if (ran.join() !== "attic") late.push(`a job due ${delayMs} ms after it was asked for, of which ran: ${ran.join()}`)
+    }
+
+    expect(late).toEqual([])
+  })
+
+  test("waits for the end of a runner's hold on a job that was asked for again, with one timer and not one after another", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, (key) => {
+      // Another runner takes the cellar for five minutes, and it is asked for again meanwhile.
+      if (key !== "attic") return
+      ask(bench, "cellar")
+      leaseJob(bench.db, openJob(bench.db, "tidy", "cellar")?.id ?? "", { until: at(5), at: at(0) })
+      ask(bench, "cellar")
+    })
+
+    await started(scheduler)
+    await goOn(bench, 5)
+    const whileHeld = { ran: [...ran], timers: clock.pendingTimers, set: clock.timersSet }
+    clock.advance(5 * MINUTE)
+    await eventLoopTurn()
+
+    // The turn after the attic's job, and then the one wait for the hold to end.
+    expect(whileHeld).toEqual({ ran: ["attic"], timers: 1, set: 2 })
+    expect(ran).toEqual(["attic", "cellar"])
+  })
+
+  test("sets its next waking by the job that falls due first, whichever was queued first", async () => {
+    const bench = openBench()
+    ask(bench, "cellar", HOUR)
+    ask(bench, "attic", MINUTE)
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    bench.clock.advance(MINUTE)
+    await eventLoopTurn()
+
+    expect(ran).toEqual(["attic"])
+  })
+
+  test("does not see a job queued while it waits until it is woken, and then runs it at once", async () => {
+    const bench = openBench()
+    const { scheduler, ran } = scheduling(bench)
+    await started(scheduler)
+
+    ask(bench, "attic")
+    await eventLoopTurn()
+    const unseen = [...ran]
+    scheduler.wake()
+    await eventLoopTurn()
+
+    expect(unseen).toEqual([])
+    expect(ran).toEqual(["attic"])
+  })
+
+  test("woken for a job that is not due yet, runs it when its time arrives", async () => {
+    const bench = openBench()
+    ask(bench, "cellar", HOUR)
+    const { scheduler, ran } = scheduling(bench)
+    await started(scheduler)
+
+    ask(bench, "attic", MINUTE)
+    scheduler.wake()
+    await eventLoopTurn()
+    bench.clock.advance(MINUTE)
+    await eventLoopTurn()
+
+    expect(ran).toEqual(["attic"])
+  })
+
+  test("reads the queue again when it is woken while reading it, so a job queued in that moment is not left waiting", async () => {
+    const bench = openBench()
+    const { scheduler, ran } = scheduling(bench)
+    await started(scheduler)
+
+    // The wake makes the scheduler read the queue in the next microtask; the job arrives in the one after, with a wake of its own.
+    scheduler.wake()
+    queueMicrotask(() => {
+      ask(bench, "attic")
+      scheduler.wake()
+    })
+    await eventLoopTurn()
+
+    expect(ran).toEqual(["attic"])
+  })
+
+  test("runs a job its handler queued, in a later turn", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, (key) => {
+      if (key === "attic") ask(bench, "cellar")
+    })
+
+    await started(scheduler)
+    await goOn(bench, 1)
+
+    expect(ran).toEqual(["attic", "cellar"])
+  })
+
+  test("tries a job that failed again when its retry time arrives, and goes on with the others meanwhile", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    let failures = 0
+    const { scheduler, ran } = scheduling(bench, (key) => {
+      if (key === "attic" && failures++ === 0) throw new TypeError("could not tidy the okapi-word attic")
+    })
+
+    await started(scheduler)
+    await goOn(bench, 1)
+    const afterTheFailure = jobs(bench)
+    bench.clock.advance(30 * SECOND)
+    await eventLoopTurn()
+
+    expect(afterTheFailure).toMatchObject([{ key: "attic", status: "pending", attempts: 1 }])
+    expect(ran).toEqual(["attic", "cellar", "attic"])
+    expect(jobs(bench)).toEqual([])
+    bench.logger.assertNoContent(["okapi-word"])
+  })
+
+  test("leaves the jobs of kinds it has no handler for", async () => {
+    const bench = openBench()
+    enqueue(bench, { kind: "polish", key: "attic", payload: "attic" })
+    enqueue(bench, { kind: "polish", key: "cellar", payload: "cellar", delayMs: MINUTE })
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    bench.clock.advance(MINUTE)
+    await eventLoopTurn()
+
+    expect(ran).toEqual([])
+    expect(jobs(bench)).toMatchObject([
+      { key: "attic", status: "pending" },
+      { key: "cellar", status: "pending" }
+    ])
+  })
+})
+
+describe("the timers of a scheduler", () => {
+  test("are one at a time: none while nothing waits, and one for the job that falls due first", async () => {
+    const { bench, clock } = benchCountingTimers()
+    const { scheduler } = scheduling(bench)
+
+    await started(scheduler)
+    const idle = clock.pendingTimers
+    ask(bench, "attic", MINUTE)
+    ask(bench, "cellar", HOUR)
+    scheduler.wake()
+    await eventLoopTurn()
+
+    expect([idle, clock.pendingTimers]).toEqual([0, 1])
+  })
+
+  test("are cancelled when a wake or a stop cuts the wait short, so none is left behind to keep a process alive", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "attic", MINUTE)
+    const { scheduler } = scheduling(bench)
+    await started(scheduler)
+
+    scheduler.wake()
+    await eventLoopTurn()
+    const afterWake = clock.pendingTimers
+    await scheduler.stop()
+
+    expect([afterWake, clock.pendingTimers]).toEqual([1, 0])
+  })
+
+  test("are not set for a job of a kind the scheduler has no handler for", async () => {
+    const { bench, clock } = benchCountingTimers()
+    enqueue(bench, { kind: "polish", key: "attic", payload: "attic", delayMs: MINUTE })
+    const { scheduler } = scheduling(bench)
+
+    await started(scheduler)
+
+    expect(clock.pendingTimers).toBe(0)
+  })
+})
+
+describe("a scheduler that starts on a queue a dead process left", () => {
+  test("lets go of the jobs that process was holding and runs them at once, however long their leases had to run", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    for (const key of ["attic", "cellar"]) leaseJob(bench.db, openJob(bench.db, "tidy", key)?.id ?? "", { until: at(5), at: at(0) })
+    // Asked for again while it was held: pending, yet still under its dead runner's lease.
+    ask(bench, "cellar")
+    const held = jobs(bench)
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    await goOn(bench, 1)
+
+    expect(held).toEqual([
+      { key: "attic", status: "running", attempts: 0, lockedUntil: at(5) },
+      { key: "cellar", status: "pending", attempts: 0, lockedUntil: at(5) }
+    ])
+    expect(ran).toEqual(["attic", "cellar"])
+    expect(jobs(bench)).toEqual([])
+    expect(bench.logger.records).toEqual([{ level: "info", scope: "jobs", event: "released", fields: { jobs: 2 } }])
+  })
+
+  test("logs nothing about leases when none was held", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { scheduler } = scheduling(bench)
+
+    await started(scheduler)
+
+    expect(bench.logger.records).toEqual([])
+  })
+})
+
+describe("stop", () => {
+  test("resolves at once while the scheduler waits for a job's time, and that job stays queued for the next start", async () => {
+    const bench = openBench()
+    ask(bench, "attic", MINUTE)
+    const { scheduler, ran } = scheduling(bench)
+    await started(scheduler)
+
+    await scheduler.stop()
+    bench.clock.advance(HOUR)
+    scheduler.wake()
+    await eventLoopTurn()
+
+    expect(ran).toEqual([])
+    expect(jobs(bench)).toMatchObject([{ key: "attic", status: "pending" }])
+  })
+
+  test("resolves while the scheduler is giving the event loop its turn, without the clock having to move", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    const { scheduler, ran } = scheduling(bench)
+    await started(scheduler)
+
+    await scheduler.stop()
+    await goOn(bench, 3)
+
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toMatchObject([{ key: "cellar" }, { key: "shed" }])
+  })
+
+  test("waits for the job in flight to finish, and takes no other after it", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    const held = gate()
+    const { scheduler, ran } = scheduling(bench, (key) => (key === "attic" ? held.opened : undefined))
+    await started(scheduler)
+    const settled: string[] = []
+
+    const stopping = scheduler.stop().then(() => settled.push("stopped"))
+    await eventLoopTurn()
+    const whileInFlight = { settled: [...settled], jobs: jobs(bench).map((job) => [job.key, job.status]) }
+    held.open()
+    await stopping
+
+    expect(whileInFlight).toEqual({
+      settled: [],
+      jobs: [
+        ["attic", "running"],
+        ["cellar", "pending"]
+      ]
+    })
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toMatchObject([{ key: "cellar", status: "pending" }])
+  })
+
+  test("calls off the job in flight by the signal that job was handed, and resolves once it has ended", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    const handed: (AbortSignal | undefined)[] = []
+    const handlers: JobHandlers = {
+      // A job that waits on something that never comes, as on a provider that does not answer.
+      tidy: async (_payload, signal) => {
+        handed.push(signal)
+        if (signal !== undefined) await aborted(signal)
+      }
+    }
+    const scheduler = createScheduler({ ...bench, handlers })
+    onTestFinished(() => scheduler.stop())
+    await started(scheduler)
+    const whileInFlight = handed.map((signal) => signal?.aborted)
+
+    await scheduler.stop()
+
+    expect(whileInFlight).toEqual([false])
+    expect(handed.map((signal) => signal?.aborted)).toEqual([true])
+    expect(jobs(bench)).toMatchObject([{ key: "cellar", status: "pending" }])
+  })
+
+  test("resolves for a scheduler that was never started, and can be called again", async () => {
+    const { scheduler } = scheduling(openBench())
+
+    await expect(scheduler.stop()).resolves.toBeUndefined()
+    await expect(scheduler.stop()).resolves.toBeUndefined()
+  })
+})
+
+describe("a queue that cannot be read", () => {
+  test("is logged by the error's name, ends the background work, and still lets the scheduler stop", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench)
+    bench.db.exec("ALTER TABLE job RENAME TO job_okapi")
+
+    await started(scheduler)
+    scheduler.wake()
+    await eventLoopTurn()
+
+    expect(ran).toEqual([])
+    expect(bench.logger.records).toEqual([
+      { level: "error", scope: "jobs", event: "scheduler_failed", fields: { error: "Error", code: "ERR_SQLITE_ERROR" } }
+    ])
+    await expect(scheduler.stop()).resolves.toBeUndefined()
+  })
+})

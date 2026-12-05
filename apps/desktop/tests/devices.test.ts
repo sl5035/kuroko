@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/renderer/lib/devices"
+import { microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/capture/devices"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
 const builtIn: AudioDevice = { kind: "audioinput", deviceId: "mac", groupId: "g-mac", label: "MacBook Pro Microphone (Built-in)" }
@@ -27,7 +27,10 @@ describe("the microphone to open", () => {
   })
 
   it("is the system default when labels are hidden, before mic permission", () => {
-    const hidden = [{ ...defaultOf(airPods), label: "" }, { ...builtIn, label: "" }]
+    const hidden = [
+      { ...defaultOf(airPods), label: "" },
+      { ...builtIn, label: "" }
+    ]
     expect(microphoneFor("", hidden)).toEqual({ deviceId: "", groupId: "g-pods" })
   })
 })

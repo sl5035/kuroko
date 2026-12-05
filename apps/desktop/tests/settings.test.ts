@@ -1,9 +1,9 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { SettingsStore } from "../src/main/services/settings"
-import { DEFAULT_PROMPT, DEFAULT_SHORTCUTS } from "../src/shared/types"
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS } from "../src/shared/types"
 
 const dirs: string[] = []
 function tmpFile(): string {
@@ -19,19 +19,19 @@ describe("SettingsStore", () => {
   it("starts from defaults and persists updates", () => {
     const file = tmpFile()
     const store = new SettingsStore(file)
-    expect(store.get().outputLanguage).toBe("en")
-    store.update({ outputLanguage: "ru", stealth: false })
+    expect(store.get()).toEqual(DEFAULT_SETTINGS)
+    store.update({ audioSource: "system", stealth: false })
     const reloaded = new SettingsStore(file)
-    expect(reloaded.get().outputLanguage).toBe("ru")
+    expect(reloaded.get().audioSource).toBe("system")
     expect(reloaded.get().stealth).toBe(false)
   })
 
   it("tightens an existing settings file without requiring an update", () => {
     const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ outputLanguage: "fr" }), { mode: 0o644 })
+    fs.writeFileSync(file, JSON.stringify({ audioSource: "system" }), { mode: 0o644 })
     fs.chmodSync(path.dirname(file), 0o755)
     const store = new SettingsStore(file)
-    expect(store.get().outputLanguage).toBe("fr")
+    expect(store.get().audioSource).toBe("system")
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700)
   })
@@ -43,16 +43,32 @@ describe("SettingsStore", () => {
       cloud: { token: "fixture-token", email: "fixture@example.invalid" },
       transcriptionEngine: "cloud",
       shortcuts: { dashboard: "Alt+D", listen: "Alt+L" },
-      outputLanguage: "fr"
+      audioSource: "system"
     }
     fs.writeFileSync(file, JSON.stringify(saved))
     const store = new SettingsStore(file)
-    expect(store.get()).toMatchObject({ outputLanguage: "fr", shortcuts: { listen: "Alt+L" } })
+    expect(store.get()).toMatchObject({ audioSource: "system", shortcuts: { listen: "Alt+L" } })
     const gone = /existing-device-id|fixture-token|fixture@example\.invalid|transcriptionEngine|dashboard/
     expect(JSON.stringify(store.get())).not.toMatch(gone)
     expect(JSON.stringify(store.view())).not.toMatch(gone)
-    store.update({ outputLanguage: "de" })
+    store.update({ audioSource: "both" })
     expect(fs.readFileSync(file, "utf8")).not.toMatch(gone)
+  })
+  // Nothing in the app could set these, so they held whatever was written into the file.
+  it("drops an answer language, an answer length and prompts that an earlier build kept", () => {
+    const file = tmpFile()
+    const saved = {
+      outputLanguage: "ru",
+      answerLength: "short",
+      prompts: [{ id: "mine", title: "Mine", content: "Answer like a pirate.", notes: "Planted notes." }],
+      activePromptId: "mine",
+      audioSource: "system"
+    }
+    fs.writeFileSync(file, JSON.stringify(saved))
+    const store = new SettingsStore(file)
+    expect(store.get()).toEqual({ ...DEFAULT_SETTINGS, audioSource: "system" })
+    store.update({ audioSource: "both" })
+    expect(fs.readFileSync(file, "utf8")).not.toMatch(/outputLanguage|answerLength|prompts|activePromptId|pirate|Planted/)
   })
   it("normalizes malformed saved native boolean settings", () => {
     const file = tmpFile()
@@ -62,60 +78,59 @@ describe("SettingsStore", () => {
     expect(store.get().stealth).toBe(true)
   })
 
-  it("never ends up without a prompt or with a dangling active id", () => {
-    const store = new SettingsStore(tmpFile())
-    store.update({ prompts: [], activePromptId: "nope" })
-    expect(store.get().prompts).toEqual([DEFAULT_PROMPT])
-    expect(store.get().activePromptId).toBe(DEFAULT_PROMPT.id)
-    store.update({ prompts: [{ id: "a", title: "A", content: "x" }, { id: "b", title: "B", content: "y" }], activePromptId: "b" })
-    expect(store.activePrompt().id).toBe("b")
-    store.update({ prompts: [{ id: "a", title: "A", content: "x" }] })
-    expect(store.activePrompt().id).toBe("a")
+  it("takes the default for a saved value its setting cannot hold", () => {
+    const file = tmpFile()
+    fs.writeFileSync(file, JSON.stringify({ audioSource: 42, audioDeviceId: { id: "usb" } }))
+    expect(new SettingsStore(file).get()).toEqual(DEFAULT_SETTINGS)
+  })
+
+  // An earlier build kept the key of its own answers in this file, sealed. Nothing reads it any more, so it goes.
+  it("erases at once what an earlier build saved and this one does not keep, the key it sealed there among it", () => {
+    const file = tmpFile()
+    const saved = {
+      audioSource: "system",
+      autoAnswer: "questions",
+      ownKey: { baseUrl: "https://models.invalid/v1", model: "any", key: "enc:c2VhbGVkLW1hZGUtdXAta2V5" },
+      __v: 4
+    }
+    fs.writeFileSync(file, JSON.stringify(saved))
+
+    const store = new SettingsStore(file)
+
+    expect(store.get()).toEqual({ ...DEFAULT_SETTINGS, audioSource: "system" })
+    const written = fs.readFileSync(file, "utf8")
+    expect(written).not.toMatch(/ownKey|autoAnswer|models\.invalid|c2VhbGVk/)
+    expect(JSON.parse(written)).toMatchObject({ audioSource: "system" })
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+  })
+
+  it("leaves a file alone that holds only what it keeps, until a setting changes", () => {
+    const file = tmpFile()
+    const store = new SettingsStore(file)
+    store.update({ audioSource: "system" })
+    const written = fs.readFileSync(file, "utf8")
+    fs.writeFileSync(file, `${written}\n`)
+
+    expect(new SettingsStore(file).get().audioSource).toBe("system")
+
+    expect(fs.readFileSync(file, "utf8")).toBe(`${written}\n`)
   })
 
   it("survives a corrupt file", () => {
     const file = tmpFile()
     fs.writeFileSync(file, "{not json")
     const store = new SettingsStore(file)
-    expect(store.get().outputLanguage).toBe("en")
-  })
-
-  it("recovers when every saved prompt is malformed", () => {
-    const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ prompts: [null, { id: 5 }, { content: false }], activePromptId: "missing" }))
-    const store = new SettingsStore(file)
-    expect(store.activePrompt()).toEqual(DEFAULT_PROMPT)
+    expect(store.get()).toEqual(DEFAULT_SETTINGS)
   })
 
   it("notifies listeners", () => {
     const store = new SettingsStore(tmpFile())
     const seen: string[] = []
-    const off = store.onChange((s) => seen.push(s.outputLanguage))
-    store.update({ outputLanguage: "fr" })
+    const off = store.onChange((s) => seen.push(s.audioSource))
+    store.update({ audioSource: "system" })
     off()
-    store.update({ outputLanguage: "de" })
-    expect(seen).toEqual(["fr"])
-  })
-})
-
-describe("prompt migration", () => {
-  it("upgrades a saved copy of any earlier default, keeps custom prompts", async () => {
-    const { LEGACY_DEFAULT_SYSTEM_PROMPTS, DEFAULT_SYSTEM_PROMPT } = await import("../src/shared/types")
-    expect(LEGACY_DEFAULT_SYSTEM_PROMPTS).toHaveLength(3)
-    for (const old of LEGACY_DEFAULT_SYSTEM_PROMPTS) {
-      const file = tmpFile()
-      fs.writeFileSync(file, JSON.stringify({
-        prompts: [
-          // CRLF line endings must not defeat the comparison.
-          { id: "default", title: "Meeting assistant", content: old.replace(/\n/g, "\r\n") },
-          { id: "mine", title: "Mine", content: "Answer like a pirate." }
-        ],
-        activePromptId: "default"
-      }))
-      const prompts = new SettingsStore(file).get().prompts
-      expect(prompts[0].content).toBe(DEFAULT_SYSTEM_PROMPT)
-      expect(prompts[1].content).toBe("Answer like a pirate.")
-    }
+    store.update({ audioSource: "microphone" })
+    expect(seen).toEqual(["system"])
   })
 })
 
@@ -130,46 +145,29 @@ describe("shortcuts", () => {
     expect(store.get().shortcuts.listen).toBe("")
   })
 
-  it("unbinds shortcuts still on the old Ctrl+Alt defaults, keeping custom keys", () => {
-    const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({
-      shortcuts: { toggleAll: "CommandOrControl+Alt+B", chat: "CommandOrControl+Alt+C", listen: "Shift+F9", moveLeft: "CommandOrControl+Alt+Left" }
-    }))
-    expect(unbound(new SettingsStore(file).get().shortcuts)).toEqual([["listen", "Shift+F9"]])
-  })
-
-  it("keeps a key the user binds, even one that used to be a default, across a reload", () => {
+  it("keeps the keys a user binds across a reload", () => {
     const file = tmpFile()
     const store = new SettingsStore(file)
     store.update({ shortcuts: { ...DEFAULT_SHORTCUTS, toggleAll: "CommandOrControl+B", moveUp: "CommandOrControl+Up" } })
-    expect(unbound(store.get().shortcuts)).toEqual([["toggleAll", "CommandOrControl+B"], ["moveUp", "CommandOrControl+Up"]])
-    expect(unbound(new SettingsStore(file).get().shortcuts)).toEqual([["toggleAll", "CommandOrControl+B"], ["moveUp", "CommandOrControl+Up"]])
-  })
-
-  it("unbinds shortcuts still on the plain Ctrl defaults, keeping custom keys", () => {
-    const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({
-      __v: 3,
-      shortcuts: {
-        showToolbar: "CommandOrControl+Space",
-        toggleAll: "CommandOrControl+B",
-        listen: "CommandOrControl+L",
-        chat: "CommandOrControl+Shift+C",
-        screenshot: "CommandOrControl+Enter",
-        dashboard: "CommandOrControl+D",
-        moveLeft: "CommandOrControl+Left",
-        moveRight: "CommandOrControl+Right",
-        moveUp: "Alt+Up",
-        moveDown: "CommandOrControl+Down"
-      }
-    }))
-    expect(unbound(new SettingsStore(file).get().shortcuts)).toEqual([["moveUp", "Alt+Up"]])
-
-    const retired = tmpFile()
-    fs.writeFileSync(retired, JSON.stringify({ shortcuts: { chat: "CommandOrControl+C" } }))
-    expect(new SettingsStore(retired).get().shortcuts.chat).toBe("")
+    expect(unbound(store.get().shortcuts)).toEqual([
+      ["toggleAll", "CommandOrControl+B"],
+      ["moveUp", "CommandOrControl+Up"]
+    ])
+    expect(unbound(new SettingsStore(file).get().shortcuts)).toEqual([
+      ["toggleAll", "CommandOrControl+B"],
+      ["moveUp", "CommandOrControl+Up"]
+    ])
   })
 })
+
+/** Gives the event loop its turns until the log's stream has written what `there` looks for: no look waits on a clock. */
+async function written(there: () => boolean): Promise<void> {
+  while (!there()) await new Promise((resolve) => setImmediate(resolve))
+}
+
+function holds(file: string, text: string): boolean {
+  return fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(text)
+}
 
 describe("logger", () => {
   it("writes lines and redacts secrets", async () => {
@@ -180,7 +178,7 @@ describe("logger", () => {
     const logger = new Logger(file, "debug", false)
     logger.info("audio", "capture started", { opened: ["microphone", "system"] })
     logger.error("chat", "failed", new Error("boom"))
-    await new Promise((r) => setTimeout(r, 60))
+    await written(() => holds(file, "[chat] failed"))
     const text = fs.readFileSync(file, "utf8")
     expect(text).toContain("[audio] capture started")
     expect(text).toContain('"opened":["microphone","system"]')
@@ -198,40 +196,15 @@ describe("logger", () => {
     const file = path.join(dir, "logs", "shell.log")
     const logger = new Logger(file, "info", false)
     logger.info("app", "starting")
-    await vi.waitFor(() => expect(fs.statSync(file).mode & 0o777).toBe(0o600))
+    await written(() => holds(file, "starting"))
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700)
 
     // One line past the 5 MB limit: the full file becomes shell.log.1 at once, and a new shell.log is started.
     logger.info("app", "x".repeat(5 * 1024 * 1024))
     expect(fs.existsSync(`${file}.1`)).toBe(true)
     logger.info("app", "after the rotation")
-    await vi.waitFor(() => expect(fs.readFileSync(file, "utf8")).toContain("after the rotation"))
+    await written(() => holds(file, "after the rotation"))
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
-  })
-})
-
-describe("auto-answer", () => {
-  it("is off for a new install, and turned off once for settings saved before 1.2.5", () => {
-    const file = tmpFile()
-    expect(new SettingsStore(file).get().autoAnswer).toBe("off")
-    fs.writeFileSync(file, JSON.stringify({ autoAnswer: "questions", __v: 2 }))
-    expect(new SettingsStore(file).get().autoAnswer).toBe("off")
-  })
-
-  it("keeps the user's choice made after that", () => {
-    const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ autoAnswer: "questions", __v: 2 }))
-    const store = new SettingsStore(file)
-    store.update({ autoAnswer: "always" })
-    expect(new SettingsStore(file).get().autoAnswer).toBe("always")
-  })
-
-  it("is available only with the user's own key", async () => {
-    const { autoAnswerAllowed } = await import("../src/shared/types")
-    expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", key: "" } })).toBe(true)
-    expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", hasKey: false } })).toBe(true)
-    expect(autoAnswerAllowed({ ownKey: null })).toBe(false)
-    // A window asks before its settings have loaded.
-    expect(autoAnswerAllowed(null)).toBe(false)
   })
 })

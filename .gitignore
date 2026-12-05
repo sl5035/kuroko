@@ -1,6 +1,7 @@
 node_modules/
 out/
 release/
+test-results/
 *.log
 *.tsbuildinfo
 .env
@@ -10,3 +11,6 @@ release/
 .idea/
 .vscode/
 *.local
+
+# A test report written by hand must never reach a commit or the format check.
+.vitest/

@@ -1,0 +1,248 @@
+{
+  "suite": "retrieval",
+  "workspace": "small",
+  "embedding": "vectors made from word hashes by the core's test double: no embedding model",
+  "chunks": 33,
+  "cannotShow": [
+    "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 33",
+    "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning brings all 33 chunks, and every hit of keyword search counts as found by both"
+  ],
+  "questions": {
+    "answerable": 10,
+    "unanswerable": 2
+  },
+  "legs": {
+    "keyword": "exact, keyword",
+    "vector": "vector",
+    "both": "exact, keyword, vector"
+  },
+  "scores": {
+    "keyword": {
+      "recallAt5": 0.8417,
+      "recallAt10": 0.9,
+      "mrr": 0.845
+    },
+    "vector": {
+      "recallAt5": 0.7667,
+      "recallAt10": 0.8667,
+      "mrr": 0.706
+    },
+    "both": {
+      "recallAt5": 0.8167,
+      "recallAt10": 0.85,
+      "mrr": 0.8
+    }
+  },
+  "perQuestion": [
+    {
+      "id": "owner",
+      "kind": "changed",
+      "scores": {
+        "keyword": {
+          "recallAt5": 0.5,
+          "recallAt10": 0.5,
+          "reciprocalRank": 0.2
+        },
+        "vector": {
+          "recallAt5": 0,
+          "recallAt10": 0.5,
+          "reciprocalRank": 0.1429
+        },
+        "both": {
+          "recallAt5": 0,
+          "recallAt10": 0,
+          "reciprocalRank": 0
+        }
+      }
+    },
+    {
+      "id": "due-date",
+      "kind": "changed",
+      "scores": {
+        "keyword": {
+          "recallAt5": 0.5,
+          "recallAt10": 0.5,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 0,
+          "recallAt10": 0.5,
+          "reciprocalRank": 0.1667
+        },
+        "both": {
+          "recallAt5": 0.5,
+          "recallAt10": 0.5,
+          "reciprocalRank": 1
+        }
+      }
+    },
+    {
+      "id": "webhook-retries",
+      "kind": "changed",
+      "scores": {
+        "keyword": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 0.5
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 0.5
+        }
+      }
+    },
+    {
+      "id": "status",
+      "kind": "changed",
+      "scores": {
+        "keyword": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        }
+      }
+    },
+    {
+      "id": "dual-write-period",
+      "kind": "changed",
+      "scores": {
+        "keyword": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        }
+      }
+    },
+    {
+      "id": "pdf-export-owner",
+      "kind": "unchanged",
+      "scores": {
+        "keyword": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        }
+      }
+    },
+    {
+      "id": "reviewer",
+      "kind": "unchanged",
+      "scores": {
+        "keyword": {
+          "recallAt5": 0.75,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        }
+      }
+    },
+    {
+      "id": "feature-flag",
+      "kind": "unchanged",
+      "scores": {
+        "keyword": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 0.25
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        }
+      }
+    },
+    {
+      "id": "read-only-window",
+      "kind": "unchanged",
+      "scores": {
+        "keyword": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 0.25
+        },
+        "both": {
+          "recallAt5": 1,
+          "recallAt10": 1,
+          "reciprocalRank": 0.5
+        }
+      }
+    },
+    {
+      "id": "design-author",
+      "kind": "unchanged",
+      "scores": {
+        "keyword": {
+          "recallAt5": 0.6667,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        },
+        "vector": {
+          "recallAt5": 0.6667,
+          "recallAt10": 0.6667,
+          "reciprocalRank": 1
+        },
+        "both": {
+          "recallAt5": 0.6667,
+          "recallAt10": 1,
+          "reciprocalRank": 1
+        }
+      }
+    }
+  ]
+}

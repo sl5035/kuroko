@@ -1,0 +1,50 @@
+import type { Happening } from "./timeline"
+
+export interface Person {
+  id: string
+  name: string
+  /** The other names the text calls this person by. */
+  aliases: string[]
+}
+
+/** A place where chat messages are posted. */
+export interface Channel {
+  id: string
+  /** As the chat itself keeps it, without the # people write before it; null for a direct conversation, which has no name. */
+  name: string | null
+  visibility: "public" | "private" | "dm"
+}
+
+export interface Question {
+  id: string
+  /** Whether the answer has always been the same, replaced an earlier one, or is nowhere in the world. */
+  kind: "unchanged" | "changed" | "unanswerable"
+  question: string
+  /** The gold answer; null when the world cannot answer the question. */
+  answer: string | null
+  /** The value a changed answer replaced; null for the other kinds. */
+  previous: string | null
+  /**
+   * What supports the answer: a task's key, a pull request as "#214", the id of a comment, document or message, or a
+   * transcript line as "<meeting id>/<line number>".
+   */
+  evidence: string[]
+  /** What states only the value a changed answer replaced, named the same way: to cite it for the answer is to cite what is stale. */
+  previousEvidence: string[]
+  /** Words a keyword search for the question should find together; for an unanswerable question, words found nowhere. */
+  terms: string[]
+}
+
+/** A made-up workspace that knows its own truth: what happened, in order, and the questions that truth answers. */
+export interface World {
+  name: string
+  description: string
+  /** The first and the last moment at which anything in the world may happen. */
+  start: string
+  end: string
+  people: Person[]
+  channels: Channel[]
+  /** Everything that happened, oldest first: each change is applied to what the entries before it left. */
+  timeline: Happening[]
+  questions: Question[]
+}

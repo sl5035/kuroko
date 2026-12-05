@@ -5,12 +5,20 @@ packages:
 # electron-builder needs a flat node_modules to collect the app's dependencies.
 nodeLinker: hoisted
 
+# Dependencies change only when someone runs an install: a script never reinstalls them on its way.
+verifyDepsBeforeRun: false
+
 catalog:
+  "@anthropic-ai/sdk": ^1.17.0
   "@types/node": ^24.10.0
+  "@types/ws": ^8.18.2
+  openai: ^7.34.0
+  tsx: ^4.23.15
   typescript: ^5.9.3
   vitest: ^5.0.5
+  ws: ^8.22.0
+  zod: ^4.6.7
 
 allowBuilds:
-  electron: true
   electron-winstaller: false
   esbuild: true

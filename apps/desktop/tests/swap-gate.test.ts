@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { SwapGate } from "../src/renderer/lib/swap-gate"
+import { SwapGate } from "../src/capture/swap-gate"
 
 function deferred() {
   let resolve = (): void => {}

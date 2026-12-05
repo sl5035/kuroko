@@ -1,0 +1,247 @@
+import type { EventParams, MethodResult } from "@kuroko/protocol"
+
+type Health = MethodResult<"health">
+type Account = MethodResult<"sources.list">["accounts"][number]
+type Search = MethodResult<"search.query">
+type Seeded = MethodResult<"dev.seed">
+type Rebuilt = MethodResult<"index.rebuild">
+type Settings = MethodResult<"settings.get">["settings"]
+type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
+type Meeting = MethodResult<"meetings.list">["meetings"][number]
+type Line = Pick<MethodResult<"meetings.get">["lines"][number], "channel" | "startMs" | "text" | "echo">
+type Usage = MethodResult<"usage.summary">["usage"]
+type AnswerLine = EventParams<"answer.line">["line"]
+type AnswerCitation = EventParams<"answer.citations">["citations"][number]
+type AnswerEnd = EventParams<"answer.done">
+type Legs = Search["legs"]
+
+// What a terminal acts on instead of showing: the control characters of ASCII, line breaks among them, and those above them.
+const CONTROL_CHARACTER = /\p{Cc}/gu
+// How search by meaning is said to have taken no part.
+const WITHOUT_MEANING: Readonly<Record<Exclude<Legs["vector"], "ok" | "partial">, string>> = {
+  off: "is off",
+  timed_out: "timed out",
+  failed: "failed"
+}
+const NOT_RECORDED: Readonly<Record<NonNullable<AnswerEnd["reason"]>, string>> = {
+  nothing_found: "nothing in the sources matches the question",
+  source_stale: "what was found has changed at its source since it was indexed",
+  model_said_so: "the sources that were found do not answer the question",
+  needs_deep_search: "the question needs more than a fast answer can do",
+  unsupported: "no line of the reply was supported by the sources it cited"
+}
+const FAILED: Readonly<Record<NonNullable<AnswerEnd["error"]>, string>> = {
+  not_configured: "no model is set up to answer, or its provider refused the key",
+  rate_limited: "the model's provider is limiting requests: ask again in a moment",
+  provider_error: "the model's provider failed",
+  internal: "the core failed while it worked the answer out: its log names the error",
+  interrupted: "the core stopped before the answer had ended"
+}
+// What is said of an answer whose lines do not tell how it ended.
+const ENDED_AS: Readonly<Partial<Record<AnswerEnd["outcome"], string>>> = {
+  partial: "partial: the reply's headline did not pass its checks, or no line that did cites a source",
+  conflicting: "conflicting: the sources disagree, and nothing says which of them holds",
+  cancelled: "cancelled"
+}
+// What is said under lines of which one is not confirmed: its words were checked, and it can still say what its source does not.
+const UNCONFIRMED = "unconfirmed: nothing checked what a line says of the sources it cites, so read each line with its source"
+
+/**
+ * Text that came from a source, a file's name or another process, as it may be printed: every control character is
+ * written out as its code, so that none can move the cursor, colour the screen or pass for a line of its own.
+ */
+export function printable(text: string): string {
+  return text.replace(CONTROL_CHARACTER, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`)
+}
+
+/** The health of a core and what it holds, a line for each fact. */
+export function describeStatus(health: Health, accounts: Account[]): string {
+  const { p50, p99 } = health.eventLoopDelayMs
+  const { pending, running, failed } = health.jobs
+  return lines([
+    `status: ${health.status}`,
+    `core version: ${printable(health.coreVersion)}`,
+    `uptime: ${health.uptimeMs} ms`,
+    `schema version: ${health.schemaVersion}`,
+    `vector search: ${health.vectorSearch ? "available" : "unavailable"}`,
+    `answer model: ${health.models.answer ? "set up" : "not set up"}`,
+    `embedding model: ${health.models.embedding ? "set up" : "not set up"}`,
+    `vectors: ${health.vectors.embedded} embedded, ${health.vectors.waiting} waiting`,
+    `event-loop delay: p50 ${p50.toFixed(1)} ms, p99 ${p99.toFixed(1)} ms`,
+    `background jobs: ${pending} waiting, ${running} running, ${failed} failed`,
+    `speech-to-text: ${health.sttProvider ?? "not set up"}`,
+    `session: ${health.session}`,
+    ...(accounts.length === 0 ? ["sources: none"] : ["sources:", ...accounts.flatMap(accountLines).map((line) => `  ${line}`)])
+  ])
+}
+
+/** Each connected account with what it holds, and under it each of its streams with how its last runs went. */
+export function describeSources(accounts: Account[]): string {
+  return lines(accounts.length === 0 ? ["no sources are connected"] : accounts.flatMap(accountLines))
+}
+
+/** Each hit by rank with its title, source, date and the legs that found it, and under it the stretch of text that matched. */
+export function describeSearch({ hits, legs }: Search): string {
+  const found = hits.flatMap(({ title, source, ts, snippet, legs: foundBy }, index) => {
+    const rank = `${index + 1}. `
+    return [
+      `${rank}${printable(title)} (${printable(source)}, ${ts.slice(0, 10)}) [${foundBy.join(", ")}]`,
+      `${" ".repeat(rank.length)}${printable(snippet)}`
+    ]
+  })
+  // Said every time, so that a list from keyword search alone is never taken for all there is to find.
+  return lines([...(hits.length === 0 ? ["no hits"] : found), describeLegs(legs)])
+}
+
+/** The question an answer is for, when the core took it from a meeting: printed above the answer's lines. */
+export function describeQuestion(question: string): string {
+  return lines([`question: ${printable(question)}`])
+}
+
+/** A line of an answer as it is printed: a bullet under its dash, and after the text the numbers of the sources it rests on. */
+export function describeAnswerLine({ kind, text, citations, screenOnly }: AnswerLine): string {
+  const marks = [...citations.map((n) => `[${n}]`), ...(screenOnly ? ["[screen]"] : [])].join("")
+  return lines([`${kind === "bullet" ? "- " : ""}${printable(text)} ${marks}`])
+}
+
+/**
+ * What is printed once an answer has ended, after its lines: how it ended where they do not tell, why nothing is recorded, that
+ * their claims went unchecked, each source by its number, a search that went without meaning or with it in part, and how long it took.
+ */
+export function describeAnswerEnd({ outcome, reason, timings, legs }: AnswerEnd, citations: AnswerCitation[], shown: AnswerLine[]): string {
+  const ended = reason === undefined ? ENDED_AS[outcome] : `not recorded: ${NOT_RECORDED[reason]}`
+  const sources = citations.map(({ n, title, source, ts, url }) => {
+    return `  [${n}] ${printable(title)} (${printable(source)}, ${ts.slice(0, 10)})${url === null ? "" : ` ${printable(url)}`}`
+  })
+  const took = [
+    ...(timings.retrievalMs === null ? [] : [`search ${timings.retrievalMs} ms`]),
+    ...(timings.firstTextMs === null ? [] : [`first text ${timings.firstTextMs} ms`]),
+    ...(timings.firstLineMs === null ? [] : [`first line ${timings.firstLineMs} ms`]),
+    `total ${timings.totalMs} ms`
+  ]
+  return lines([
+    ...(ended === undefined ? [] : [ended]),
+    ...(shown.some((line) => !line.confirmed) ? [UNCONFIRMED] : []),
+    ...(sources.length === 0 ? [] : ["sources:", ...sources]),
+    // Said whenever search by meaning took no part or reached only some chunks: the answer may have missed what it would find.
+    ...(legs === null || legs.vector === "ok" ? [] : [describeLegs(legs)]),
+    `timings: ${took.join(", ")}`
+  ])
+}
+
+/** What to tell of an answer that failed: what failed and, where no model is set up, the keys that are not set. */
+export function describeAnswerFailure(error: NonNullable<AnswerEnd["error"]>, keysNotSet: string[]): string {
+  const keys = error === "not_configured" && keysNotSet.length > 0 ? `; not set: ${keysNotSet.join(", ")}` : ""
+  return `the answer failed: ${FAILED[error]}${keys}`
+}
+
+/** What the model calls used, a line for each day and role: its calls, its tokens and its cost. */
+export function describeUsage(usage: Usage): string {
+  const rows = usage.map(({ day, role, calls, inputTokens, cachedTokens, outputTokens, costUsd }) => {
+    const tokens = `${inputTokens} tokens in, ${cachedTokens} of them cached, ${outputTokens} out`
+    return `${day}  ${printable(role)}: ${counted(calls, "call")}, ${tokens}, ${costUsd === null ? "cost unknown" : `$${costUsd.toFixed(4)}`}`
+  })
+  return lines(usage.length === 0 ? ["no model call is recorded"] : rows)
+}
+
+/** What an account holds after a load, and how many events the load left for a later one. */
+export function describeSeed({ accountId, streams, events, chunks, heldBack }: Seeded): string {
+  const holds = [counted(streams, "stream"), counted(events, "event"), counted(chunks, "chunk")].join(", ")
+  const left = `${counted(heldBack, "event")} ${heldBack === 1 ? "was" : "were"} left for a later seed`
+  // Said with its reason: a file whose dates run past today loads another amount on another day.
+  const later = heldBack === 0 ? [] : [`${left}: a stream is read up to its first event dated after now`]
+  return lines([`seeded ${printable(accountId)}: ${holds}`, ...later])
+}
+
+/** What to tell of the items a load read that are not events. */
+export function describeRejected(rejected: number): string {
+  return rejected === 1
+    ? "1 item is not an event and was left out: correct its line and seed again"
+    : `${rejected} items are not events and were left out: correct their lines and seed again`
+}
+
+/** Each account whose chunks were cut again, with how many units that was and how many chunks they came to. */
+export function describeRebuild({ accounts }: Rebuilt): string {
+  const rebuilt = accounts.map(({ accountId, units, chunks }) => {
+    return `rebuilt the index of ${printable(accountId)}: ${counted(units, "unit")}, ${counted(chunks, "chunk")}`
+  })
+  return lines(accounts.length === 0 ? ["no sources are connected: there is nothing to rebuild"] : rebuilt)
+}
+
+/** What to tell of the units a rebuild could not derive. */
+export function describeNotDerived(failed: number): string {
+  return failed === 1
+    ? "1 unit could not be derived and keeps the chunks it had: the core's log names its error"
+    : `${failed} units could not be derived and keep the chunks they had: the core's log names their errors`
+}
+
+/** Each setting on a line of its own. Its value is written as JSON, so a text shows its quotes, and its line breaks as their codes. */
+export function describeSettings(settings: Settings): string {
+  return lines(Object.entries(settings).map(([key, value]) => `${key}: ${printable(JSON.stringify(value))}`))
+}
+
+/** Each name a key can have on a line of its own, with whether a key is set under it. No key is printed: the core answers with none. */
+export function describeSecrets(secrets: SecretStatus[]): string {
+  return lines(secrets.map(({ name, set }) => `${name}: ${set ? "set" : "not set"}`))
+}
+
+/** Each meeting on a line of its own, newest first: its id, when it began, how it stands, what it holds and its title. */
+export function describeMeetings(meetings: Meeting[]): string {
+  return lines(meetings.length === 0 ? ["no meetings are kept"] : meetings.map(meetingLine))
+}
+
+/** A meeting on one line, and under it its lines in the order they were spoken, which is not always the order they were stored in. */
+export function describeMeeting({ meeting, lines: stored }: MethodResult<"meetings.get">): string {
+  const spoken = stored.toSorted((first, second) => first.startMs - second.startMs || first.seq - second.seq)
+  return `${meetingLine(meeting)}\n${spoken.map(describeLine).join("")}`
+}
+
+/** A line of a meeting: when it began, who spoke and what was said. The channel is the speaker, and an echo is marked. */
+export function describeLine({ channel, startMs, text, echo }: Line): string {
+  const speaker = channel === "microphone" ? "you" : "them"
+  return `  ${elapsed(startMs).padStart(5)}  ${speaker}${echo ? " (echo)" : ""}: ${printable(text)}\n`
+}
+
+/** How a replay ended: the meeting it made and what that held, and that it is gone again unless it was to be kept. */
+export function describeReplay({ meetingId, lines: stored }: MethodResult<"session.finish">, kept: boolean): string {
+  const held = `meeting ${printable(meetingId)}: ${counted(stored, "line")}`
+  return `${held} ${kept ? "stored" : "heard, and erased with the meeting: replay with --keep to keep them"}\n`
+}
+
+/** "1 event", "2 events". */
+export function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`
+}
+
+function accountLines({ accountId, source, label, status, streams, events, chunks, failures }: Account): string[] {
+  const holds = [counted(events, "event"), counted(chunks, "chunk"), counted(failures, "failure")].join(", ")
+  return [
+    `${printable(accountId)}: ${printable(source)} ${printable(JSON.stringify(label))}, ${status}, ${holds}`,
+    ...streams.map(({ stream, lastOkAt, lastError }) => {
+      // A run reads a stream up to the moment it began, which for a made-up workspace can lie before the file's end.
+      const read = lastOkAt === null ? "never read through" : `last read at ${lastOkAt}`
+      return `  ${printable(stream)}: ${read}${lastError === null ? "" : `, last run failed with ${printable(lastError)}`}`
+    })
+  ]
+}
+
+function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Meeting): string {
+  const began = `${startedAt.slice(0, 10)} ${startedAt.slice(11, 16)}`
+  const named = title === null ? "no title" : printable(JSON.stringify(title))
+  return `${printable(meetingId)}: ${began}, ${status}, ${counted(stored, "line")}, ${named}`
+}
+
+/** Milliseconds into a meeting as minutes and seconds, such as "12:05". */
+function elapsed(ms: number): string {
+  return `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
+}
+
+function describeLegs(legs: Legs): string {
+  if (legs.vector === "ok") return "keyword search and search by meaning"
+  if (legs.vector === "partial") return "keyword search and search by meaning, which does not reach every chunk yet"
+  return `keyword search only: search by meaning ${WITHOUT_MEANING[legs.vector]}`
+}
+
+function lines(text: string[]): string {
+  return text.map((line) => `${line}\n`).join("")
+}

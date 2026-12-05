@@ -1,8 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { Llm } from "../src/main/services/llm"
+import { describe, expect, it } from "vitest"
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 const APP_ROOT = path.resolve(path.dirname(THIS_FILE), "..")
@@ -24,9 +23,7 @@ const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
 
 /** Every host the app's own code names, and why. A new destination fails the test until it is added here. */
 const PINNED_HOSTS: Record<string, string> = {
-  "api.openai.com": "an own-key preset",
-  localhost: "the Ollama own-key preset, and the development server in the page's content security policy",
-  "openrouter.ai": "an own-key preset",
+  localhost: "the development server in the policy for the page it serves, and the scripted providers the end-to-end tests run on this Mac",
   "www.apple.com": "the property-list DTD named in the entitlements file; nothing fetches it"
 }
 
@@ -48,12 +45,8 @@ function sourceFiles(folder = APP_ROOT): SourceFile[] {
   })
 }
 
-// There is no Kuroko server: a request goes to the endpoint the user configured, or nowhere.
+// There is no Kuroko server, and the shell sends nothing anywhere: what leaves this Mac leaves it from the core.
 describe("network destinations", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
   it("upstream's names, hosts, endpoints and shared token appear nowhere in the app's source", () => {
     const found = sourceFiles().flatMap(({ name, text }) =>
       UPSTREAM.filter(([, pattern]) => pattern.test(text)).map(([what]) => `${name}: ${what}`)
@@ -68,14 +61,5 @@ describe("network destinations", () => {
       for (const [, host] of text.matchAll(/\b(?:https?|wss?):\/\/([a-z0-9.-]+)/gi)) hosts.add(host.toLowerCase())
     }
     expect([...hosts].sort()).toEqual(Object.keys(PINNED_HOSTS).sort())
-  })
-
-  it("answers without an own key point to the own-key setup, and nothing is sent", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch")
-    const llm = new Llm({ get: () => ({ ownKey: null, outputLanguage: "en" }) as never })
-    await expect(llm.chat([{ role: "user", content: "hi" }])).rejects.toThrow(/own API key/)
-    await expect(llm.chat([{ role: "user", content: "hi" }], () => {})).rejects.toThrow(/own API key/)
-    await expect(llm.vision("AAAA", "What is on screen?")).rejects.toThrow(/own API key/)
-    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

@@ -1,0 +1,1094 @@
+import { createHash } from "node:crypto"
+import { describe, expect, test } from "vitest"
+import type { ItemFailure, SourceEvent } from "../../src/connectors/contract"
+import {
+  AccountBeingRemovedError,
+  eventIdOf,
+  FAILURE_PAGE_SIZE,
+  failureRetryDelayMs,
+  forgetOtherFailures,
+  itemKey
+} from "../../src/ingest/append"
+import { disconnectAccount } from "../../src/ingest/disconnect"
+import { type Random, seededRandom } from "../../src/platform/random"
+import { readHead, readPlacement, readStream } from "../../src/store"
+import {
+  ACCOUNT,
+  append,
+  at,
+  comment,
+  connect,
+  deriveQueued,
+  document,
+  HOUR,
+  issue,
+  line,
+  message,
+  MINUTE,
+  openBench,
+  OTHER_ACCOUNT,
+  queuedUnits,
+  refuseObject,
+  removal,
+  rows,
+  SECOND,
+  START,
+  storedEvents,
+  STREAM,
+  TurnCountingClock,
+  type Bench
+} from "./support"
+
+const WRITTEN_TABLES = ["source_event", "object_head", "job", "sync_stream", "sync_failure"] as const
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+function head(bench: Bench, source: string, objectId: string) {
+  return readHead(bench.db, { accountId: ACCOUNT, source, objectId })
+}
+
+/** How many rows the connection has changed so far, in any table and by any means. */
+function totalChanges(bench: Bench): number {
+  return bench.db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
+}
+
+/** A version of the message m1 written so many minutes after the start, and its deletion then. */
+function written(minutes: number): SourceEvent {
+  return message("m1", { text: `What m1 said at minute ${minutes}.` }, { occurredAt: at(minutes) })
+}
+
+function deleted(minutes: number): SourceEvent {
+  return removal("tombstone", message("m1"), at(minutes))
+}
+
+function failures(bench: Bench) {
+  return bench.db.all<{ objectId: string }>(
+    `SELECT stream, source, kind, object_id AS objectId, reason, attempts, first_at AS firstAt, last_at AS lastAt, next_at AS nextAt
+     FROM sync_failure ORDER BY object_id`
+  )
+}
+
+describe("failureRetryDelayMs", () => {
+  test("plans nothing before the third failure, then waits 1, 6 and 24 hours, then gives the item up", () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map(failureRetryDelayMs)).toEqual([null, null, HOUR, 6 * HOUR, 24 * HOUR, null, null])
+  })
+})
+
+describe("eventIdOf", () => {
+  test("is the hash of the account, the source, the kind, the object and the version", () => {
+    const event = message("m1", {}, { sourceVersion: "v7" })
+
+    expect(eventIdOf(ACCOUNT, event)).toBe(sha256(JSON.stringify([ACCOUNT, "slack", "message", "m1", "v7"])))
+    expect(eventIdOf("another-account", event)).not.toBe(eventIdOf(ACCOUNT, event))
+  })
+})
+
+describe("appendBatch", () => {
+  test("stores each event with its identity, the hash of its content and the time it was received", () => {
+    const bench = openBench()
+    bench.clock.advance(90 * SECOND)
+    const event = message("m1", { text: "The rollout starts on Monday." }, { actorRef: "U-maya", visibility: "private", via: "push" })
+
+    expect(append(bench, [event])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+
+    const sortedByKey = {
+      authorName: "Maya Okafor",
+      containerId: "C-launch",
+      containerName: "launch",
+      createdAt: at(0),
+      parentId: null,
+      text: "The rollout starts on Monday.",
+      url: "https://chat.example.test/launch/m1"
+    }
+    expect(rows(bench.db, "source_event")).toEqual([
+      {
+        seq: 1,
+        event_id: sha256(JSON.stringify([ACCOUNT, "slack", "message", "m1", at(0)])),
+        account_id: ACCOUNT,
+        source: "slack",
+        kind: "message",
+        object_id: "m1",
+        source_version: at(0),
+        op: "upsert",
+        via: "push",
+        occurred_at: at(0),
+        received_at: at(1, 30),
+        actor_ref: "U-maya",
+        content_hash: sha256(JSON.stringify(sortedByKey)),
+        visibility: "private",
+        payload_json: JSON.stringify(event.payload)
+      }
+    ])
+  })
+
+  test("hashes content with its keys sorted at every depth, and stores it in the order the connector gave", () => {
+    const bench = openBench()
+    const change = { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: at(-60), actorRef: null }
+    append(bench, [issue("issue-1", { fields: { status: "In Progress", assignee: "Theo Brandt" }, changes: [change] })])
+
+    const sortedByKey = {
+      authorName: "Theo Brandt",
+      changes: [{ actorRef: null, at: at(-60), field: "assignee", from: "Maya Okafor", to: "Theo Brandt" }],
+      containerId: "team-platform",
+      createdAt: at(0),
+      fields: { assignee: "Theo Brandt", status: "In Progress" },
+      key: "ENG-142",
+      text: "The keys expire at the end of the quarter.",
+      title: "Rotate the signing keys",
+      url: "https://tracker.example.test/issue/issue-1"
+    }
+    const stored = bench.db.get<{ contentHash: string; payloadJson: string }>(
+      "SELECT content_hash AS contentHash, payload_json AS payloadJson FROM source_event"
+    )
+    expect(stored?.contentHash).toBe(sha256(JSON.stringify(sortedByKey)))
+    expect(stored?.payloadJson).toContain('"fields":{"status":"In Progress","assignee":"Theo Brandt"}')
+  })
+
+  test("appending a batch a second time adds nothing and changes nothing", () => {
+    const bench = openBench()
+    const events = [message("m1"), message("m2", { parentId: "m1", createdAt: at(1) }), issue("issue-1")]
+    const first = append(bench, events)
+    const before = WRITTEN_TABLES.map((table) => rows(bench.db, table))
+    const changesBefore = totalChanges(bench)
+
+    const second = append(bench, events)
+
+    expect(first).toEqual({ inserted: 3, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(second).toEqual({ inserted: 0, duplicates: 3, failures: 0, erasedAnswers: [] })
+    expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
+    // The one row written is the stream's, whose cursor is saved again.
+    expect(totalChanges(bench) - changesBefore).toBe(1)
+  })
+
+  test("a duplicate uses up no place in the log: the next new event follows the last one stored", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { createdAt: at(1) })])
+    append(bench, [message("m1"), message("m2", { createdAt: at(1) })])
+
+    append(bench, [message("m3", { createdAt: at(2) })])
+
+    expect(storedEvents(bench.db).map((event) => [event.seq, event.objectId])).toEqual([
+      [1, "m1"],
+      [2, "m2"],
+      [3, "m3"]
+    ])
+  })
+
+  test("a duplicate that arrives later does not put off the derivation already queued", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+    const queued = rows(bench.db, "job")
+    bench.clock.advance(5 * SECOND)
+
+    append(bench, [message("m1")])
+
+    expect(rows(bench.db, "job")).toEqual(queued)
+  })
+
+  test("a batch whose last event makes the append throw stores nothing, the cursor included", () => {
+    const bench = openBench()
+    refuseObject(bench.db, "m3")
+    const failed: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
+
+    expect(() => append(bench, [message("m1"), issue("issue-1"), message("m3")], { cursor: "page-2", failures: [failed] })).toThrow(
+      "refused by the test"
+    )
+
+    expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual([[], [], [], [], []])
+    expect(append(bench, [message("m1"), issue("issue-1")], { cursor: "page-2" })).toEqual({
+      inserted: 2,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+  })
+
+  test.each(["sync_failure", "job", "sync_stream"])(
+    "a batch that fails at its write to %s, after its events are in, stores nothing either: no event and no head stay behind",
+    (table) => {
+      const bench = openBench()
+      bench.db.exec(`CREATE TRIGGER refuse_write BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
+      const failed: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
+
+      expect(() => append(bench, [message("m1"), issue("issue-1")], { cursor: "page-2", failures: [failed] })).toThrow(
+        "refused by the test"
+      )
+
+      expect(WRITTEN_TABLES.map((written) => rows(bench.db, written))).toEqual([[], [], [], [], []])
+    }
+  )
+
+  test("a batch that fails when it clears the failure of an item it read, after its events are in, stores nothing either", () => {
+    const bench = openBench()
+    append(bench, [], { failures: [{ source: "slack", kind: "message", objectId: "m1", reason: "unreadable_item" }] })
+    const before = WRITTEN_TABLES.map((table) => rows(bench.db, table))
+    bench.db.exec("CREATE TRIGGER refuse_write BEFORE DELETE ON sync_failure BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    expect(() => append(bench, [message("m1"), issue("issue-1")], { cursor: "page-2" })).toThrow("refused by the test")
+
+    expect(before[4]).toHaveLength(1)
+    expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
+  })
+
+  test("refuses a batch for an account that does not exist", () => {
+    const bench = openBench()
+
+    expect(() => append(bench, [message("m1")], { accountId: "acct-nobody" })).toThrow(/FOREIGN KEY constraint failed/)
+
+    expect(rows(bench.db, "source_event")).toEqual([])
+  })
+
+  test("refuses a batch for an account that is being removed, whatever it brings, and stores nothing of it", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m1")], { cursor: "page-1" })
+    disconnectAccount(bench, ACCOUNT)
+    const before = WRITTEN_TABLES.map((table) => rows(bench.db, table))
+    const failed: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
+
+    expect(() => append(bench, [message("m2"), issue("issue-1")], { cursor: "page-2", failures: [failed] })).toThrow(
+      new AccountBeingRemovedError(`account ${ACCOUNT} is being removed: nothing more is stored for it`)
+    )
+    expect(() => append(bench, [], { cursor: "page-2" })).toThrow(AccountBeingRemovedError)
+
+    expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
+    expect(append(bench, [message("m2")], { accountId: OTHER_ACCOUNT })).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+  })
+
+  test("an edit becomes a second version, and the head moves to it", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })])
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(4) })])
+
+    expect(storedEvents(bench.db)).toMatchObject([
+      { seq: 1, objectId: "m1", sourceVersion: at(0), payload: { text: "The rollout starts on Monday." } },
+      { seq: 2, objectId: "m1", sourceVersion: at(4), payload: { text: "The rollout starts on Tuesday." } }
+    ])
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, op: "upsert", occurredAt: at(4), sourceVersion: at(4) })
+  })
+
+  test("a version that arrives late but is older than the head is stored and moves nothing", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(4) })])
+    const headBefore = head(bench, "slack", "m1")
+    const queued = rows(bench.db, "job")
+    bench.clock.advance(MINUTE)
+
+    expect(append(bench, [message("m1", { text: "The rollout starts on Monday." })])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+
+    expect(storedEvents(bench.db)).toMatchObject([
+      { seq: 1, sourceVersion: at(4), payload: { text: "The rollout starts on Tuesday." } },
+      { seq: 2, sourceVersion: at(0), payload: { text: "The rollout starts on Monday." } }
+    ])
+    expect(head(bench, "slack", "m1")).toEqual(headBefore)
+    expect(rows(bench.db, "job")).toEqual(queued)
+  })
+
+  test("among versions of the same moment, the one whose name sorts last is the head", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "second" }, { sourceVersion: "edit-0002" })])
+    append(bench, [message("m1", { text: "first" }, { sourceVersion: "edit-0001" })])
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, sourceVersion: "edit-0002" })
+
+    append(bench, [message("m1", { text: "third" }, { sourceVersion: "edit-0003" })])
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 3, sourceVersion: "edit-0003" })
+  })
+
+  test("names that hold a character beyond the basic plane sort as the log sorts them: the head and the erasure agree", () => {
+    // Code point by code point the deletion's name is the later one; compared as UTF-16 units it would be the earlier.
+    const said = message("m1", { text: "What m1 said." }, { sourceVersion: "edit-\uFF5E" })
+    const gone: SourceEvent = { ...removal("tombstone", message("m1"), at(0)), sourceVersion: "edit-\u{1D49C}" }
+
+    const outcomes = [
+      [said, gone],
+      [gone, said]
+    ].map((arrivals) => {
+      const bench = openBench()
+      for (const event of arrivals) append(bench, [event])
+      const versions = storedEvents(bench.db).filter((event) => event.op === "upsert")
+      return { head: head(bench, "slack", "m1")?.op, content: versions.map((event) => event.payload) }
+    })
+
+    expect(outcomes).toEqual([
+      { head: "tombstone", content: [null] },
+      { head: "tombstone", content: [null] }
+    ])
+  })
+
+  test("the head takes what places an object from its content: when it was made, its parent, its container and its key", () => {
+    const bench = openBench()
+    append(bench, [
+      message("m2", { parentId: "m1", createdAt: at(3) }),
+      issue("issue-1"),
+      comment("c1", { parentId: "issue-1", createdAt: at(7) }),
+      document("doc-1", { containerId: "folder-plans" }),
+      line(11)
+    ])
+
+    const placed = bench.db.all(
+      `SELECT object_id AS id, kind, created_at AS createdAt, parent_id AS parentId, container_id AS containerId, key
+       FROM object_head ORDER BY id`
+    )
+    expect(placed).toEqual([
+      { id: "c1", kind: "comment", createdAt: at(7), parentId: "issue-1", containerId: null, key: null },
+      { id: "doc-1", kind: "document", createdAt: at(0), parentId: null, containerId: "folder-plans", key: null },
+      { id: "issue-1", kind: "issue", createdAt: at(0), parentId: null, containerId: "team-platform", key: "ENG-142" },
+      { id: "m2", kind: "message", createdAt: at(3), parentId: "m1", containerId: "C-launch", key: null },
+      { id: "meeting-1:11", kind: "transcript_segment", createdAt: at(0, 55), parentId: null, containerId: "meeting-1", key: null }
+    ])
+  })
+
+  test("a tombstone erases the content of every version of the object, and leaves the rows", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The first wording." }), message("m2", { text: "Another message." }, { occurredAt: at(1) })])
+    append(bench, [message("m1", { text: "The second wording." }, { occurredAt: at(2) })])
+    const before = rows(bench.db, "source_event")
+
+    append(bench, [removal("tombstone", message("m1"), at(3))])
+
+    expect(storedEvents(bench.db)).toEqual([
+      { seq: 1, objectId: "m1", sourceVersion: at(0), op: "upsert", payload: null },
+      { seq: 2, objectId: "m2", sourceVersion: at(1), op: "upsert", payload: expect.objectContaining({ text: "Another message." }) },
+      { seq: 3, objectId: "m1", sourceVersion: at(2), op: "upsert", payload: null },
+      { seq: 4, objectId: "m1", sourceVersion: at(3), op: "tombstone", payload: null }
+    ])
+    // Nothing of a row changes but what it held, and the hash of that: of an erased text no hash is kept.
+    const erased = before.map((row) =>
+      "object_id" in row && row.object_id === "m1" ? { ...row, payload_json: null, content_hash: "" } : row
+    )
+    expect(rows(bench.db, "source_event").slice(0, 3)).toEqual(erased)
+  })
+
+  test("a deleted object's head keeps what placed it, and the object is no longer live", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+
+    append(bench, [removal("tombstone", issue("issue-1"), at(3))])
+
+    expect(head(bench, "linear", "issue-1")).toEqual({
+      accountId: ACCOUNT,
+      source: "linear",
+      objectId: "issue-1",
+      kind: "issue",
+      latestSeq: 2,
+      op: "tombstone",
+      occurredAt: at(3),
+      sourceVersion: at(3),
+      createdAt: at(0),
+      parentId: null,
+      containerId: "team-platform",
+      key: "ENG-142"
+    })
+    expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "linear", objectId: "issue-1" })).toBeUndefined()
+  })
+
+  test("a version that turns up after the deletion is stored without its content", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The first wording." })])
+    append(bench, [removal("tombstone", message("m1"), at(3))])
+
+    expect(append(bench, [message("m1", { text: "A wording nobody had seen." }, { occurredAt: at(1) })])).toMatchObject({ inserted: 1 })
+
+    expect(storedEvents(bench.db).map((event) => [event.sourceVersion, event.payload])).toEqual([
+      [at(0), null],
+      [at(3), null],
+      [at(1), null]
+    ])
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, op: "tombstone" })
+  })
+
+  test("a tombstone older than the head leaves the version written after it its content, and the head where it was", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "Written again after a deletion." }, { occurredAt: at(5) })])
+
+    append(bench, [removal("tombstone", message("m1"), at(3))])
+
+    expect(storedEvents(bench.db)[0]).toMatchObject({ payload: { text: "Written again after a deletion." } })
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, op: "upsert" })
+  })
+
+  test.each<[string, SourceEvent[], [string, boolean][], string]>([
+    [
+      "a version from before the deletion that arrives after the object went out of sight",
+      [written(0), deleted(3), removal("absent", message("m1"), at(5)), written(1)],
+      [
+        [at(0), false],
+        [at(1), false]
+      ],
+      "absent"
+    ],
+    [
+      "a version from before the deletion that arrives after the object was written again",
+      [written(0), deleted(3), written(6), written(1)],
+      [
+        [at(0), false],
+        [at(1), false],
+        [at(6), true]
+      ],
+      "upsert"
+    ],
+    [
+      "a deletion that arrives after the object was written again",
+      [written(1), written(6), deleted(3)],
+      [
+        [at(1), false],
+        [at(6), true]
+      ],
+      "upsert"
+    ],
+    [
+      "a deletion that arrives after the object went out of sight",
+      [written(1), removal("absent", message("m1"), at(5)), deleted(3)],
+      [[at(1), false]],
+      "absent"
+    ]
+  ])("%s: what was written before the deletion keeps no content", (_what, arrivals, kept, headOp) => {
+    const bench = openBench()
+
+    for (const event of arrivals) append(bench, [event])
+
+    const versions = storedEvents(bench.db).filter((event) => event.op === "upsert")
+    expect(versions.map((event) => [event.sourceVersion, event.payload !== null]).sort()).toEqual(kept)
+    expect(head(bench, "slack", "m1")).toMatchObject({ op: headOp })
+  })
+
+  test("a tombstone erases nothing of an object with the same id in another account or under another source", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m1"), message("m1", {}, { source: "teams" })])
+    append(bench, [message("m1")], { accountId: OTHER_ACCOUNT })
+
+    append(bench, [removal("tombstone", message("m1"), at(3))])
+
+    expect(bench.db.all("SELECT account_id AS accountId, source, payload_json IS NULL AS erased FROM source_event ORDER BY seq")).toEqual([
+      { accountId: ACCOUNT, source: "slack", erased: 1 },
+      { accountId: ACCOUNT, source: "teams", erased: 0 },
+      { accountId: OTHER_ACCOUNT, source: "slack", erased: 0 },
+      { accountId: ACCOUNT, source: "slack", erased: 1 }
+    ])
+  })
+
+  test("a deletion withholds nothing from a late version of an object with the same id in another account or under another source", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    const elsewhere = (minutes: number): SourceEvent => ({ ...written(minutes), source: "teams" })
+    append(bench, [written(0), deleted(3), elsewhere(6)])
+    append(bench, [written(6)], { accountId: OTHER_ACCOUNT })
+
+    // Older than the deletion of the first m1, and of objects that were never deleted.
+    append(bench, [elsewhere(1)])
+    append(bench, [written(1)], { accountId: OTHER_ACCOUNT })
+
+    const upserts = "SELECT account_id AS accountId, source, occurred_at AS occurredAt, payload_json IS NULL AS erased FROM source_event"
+    expect(bench.db.all(`${upserts} WHERE op = 'upsert' ORDER BY seq`)).toEqual([
+      { accountId: ACCOUNT, source: "slack", occurredAt: at(0), erased: 1 },
+      { accountId: ACCOUNT, source: "teams", occurredAt: at(6), erased: 0 },
+      { accountId: OTHER_ACCOUNT, source: "slack", occurredAt: at(6), erased: 0 },
+      { accountId: ACCOUNT, source: "teams", occurredAt: at(1), erased: 0 },
+      { accountId: OTHER_ACCOUNT, source: "slack", occurredAt: at(1), erased: 0 }
+    ])
+  })
+
+  test("an object that is absent keeps its content but is no longer live", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })])
+
+    append(bench, [removal("absent", message("m1"), at(3))])
+
+    expect(storedEvents(bench.db)).toMatchObject([
+      { seq: 1, op: "upsert", payload: { text: "The rollout starts on Monday." } },
+      { seq: 2, op: "absent", payload: null }
+    ])
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, op: "absent", createdAt: at(0), containerId: "C-launch" })
+    expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "slack", objectId: "m1" })).toBeUndefined()
+  })
+
+  test("an older version that arrives while its object is absent keeps its content, as the versions before it do", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })])
+    append(bench, [removal("absent", message("m1"), at(3))])
+
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(1) })])
+
+    expect(storedEvents(bench.db).map((event) => [event.sourceVersion, event.payload !== null])).toEqual([
+      [at(0), true],
+      [at(3), false],
+      [at(1), true]
+    ])
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, op: "absent" })
+  })
+
+  test("a removal of an object never seen is stored, and makes no unit stale", () => {
+    const bench = openBench()
+
+    expect(append(bench, [removal("tombstone", message("m1"), at(3))])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ op: "tombstone", createdAt: null, parentId: null, containerId: null, key: null })
+    expect(rows(bench.db, "job")).toEqual([])
+  })
+
+  test("a message whose time is no real instant is stored like any other, and its batch with it", () => {
+    const bench = openBench()
+
+    expect(append(bench, [message("m1"), message("m2", { createdAt: "2026-13-45T25:61:61.000Z" })])).toEqual({
+      inserted: 2,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([
+      `window:C-launch:${at(0)}`,
+      "window:C-launch:2026-13-45T25:60:00.000Z"
+    ])
+  })
+
+  test("saves the cursor and the window's end with the events", () => {
+    const bench = openBench()
+    bench.clock.advance(MINUTE)
+
+    append(bench, [message("m1")], { cursor: { page: "next-17", seen: ["m1"] } })
+
+    expect(readStream(bench.db, { accountId: ACCOUNT, stream: STREAM })).toEqual({
+      cursor: { page: "next-17", seen: ["m1"] },
+      windowEnd: at(0),
+      lastOkAt: null,
+      lastError: null,
+      updatedAt: at(1)
+    })
+    expect(readStream(bench.db, { accountId: ACCOUNT, stream: "channel:another" })).toBeUndefined()
+  })
+
+  test("a later batch replaces the cursor, and each stream has its own", () => {
+    const bench = openBench()
+    append(bench, [message("m1")], { cursor: 1 })
+    append(bench, [message("m2")], { cursor: 2 })
+    append(bench, [issue("issue-1")], { cursor: "other", stream: "team:platform" })
+
+    expect(readStream(bench.db, { accountId: ACCOUNT, stream: STREAM })?.cursor).toBe(2)
+    expect(readStream(bench.db, { accountId: ACCOUNT, stream: "team:platform" })?.cursor).toBe("other")
+  })
+})
+
+describe("appendBatch, whatever order the events arrive in", () => {
+  /** A made-up history of two messages: each has several versions at moments of its own, written, deleted or gone out of sight. */
+  function history(random: Random): SourceEvent[] {
+    return ["m1", "m2"].flatMap((objectId, object) =>
+      Array.from({ length: 2 + random.int(5) }, (_, version) => {
+        const minutes = version * 2 + object
+        const placed = { parentId: random.int(2) === 0 ? null : "m0", containerId: random.int(2) === 0 ? "C-launch" : "C-random" }
+        const said = message(objectId, { ...placed, text: `What ${objectId} said at minute ${minutes}.` }, { occurredAt: at(minutes) })
+        const change = random.int(5)
+        return change < 3 ? said : removal(change === 3 ? "tombstone" : "absent", said, at(minutes))
+      })
+    )
+  }
+
+  function shuffled<T>(items: T[], random: Random): T[] {
+    const mixed = [...items]
+    for (let last = mixed.length - 1; last > 0; last--) {
+      const other = random.int(last + 1)
+      const moved = mixed[last]
+      mixed[last] = mixed[other] as T
+      mixed[other] = moved as T
+    }
+    return mixed
+  }
+
+  /** What a store holds once the events have arrived one by one, told without the order they arrived in. */
+  async function loaded(events: SourceEvent[]) {
+    const bench = openBench()
+    for (const event of events) append(bench, [event])
+    await deriveQueued(bench)
+    return {
+      events: bench.db.all<{ op: string; payload_json: string | null }>(
+        "SELECT event_id, op, payload_json FROM source_event ORDER BY event_id"
+      ),
+      heads: bench.db.all(
+        `SELECT h.object_id, e.event_id, h.op, h.occurred_at, h.source_version, h.created_at, h.parent_id, h.container_id, h.key
+         FROM object_head h JOIN source_event e ON e.seq = h.latest_seq ORDER BY h.object_id`
+      ),
+      chunks: bench.db.all("SELECT unit_key, ordinal, title, text, ts FROM chunk ORDER BY unit_key, ordinal")
+    }
+  }
+
+  test("holds the same events with the same content, the same heads and the same chunks as when they arrive as they happened", async () => {
+    const erased = new Set<boolean>()
+    for (let seed = 1; seed <= 40; seed++) {
+      const random = seededRandom(seed)
+      const happened = history(random)
+      const inOrder = await loaded(happened.toSorted((a, b) => (a.occurredAt < b.occurredAt ? -1 : 1)))
+
+      expect(await loaded(shuffled(happened, random)), `seed ${seed}`).toEqual(inOrder)
+      for (const event of inOrder.events.filter((stored) => stored.op === "upsert")) erased.add(event.payload_json === null)
+    }
+    // The histories hold both kinds of version: some written before a deletion, some never deleted.
+    expect(erased).toEqual(new Set([true, false]))
+  })
+})
+
+describe("appendBatch and items that failed", () => {
+  const unreadable: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
+
+  test("an event that does not match the schema is recorded as a failure and skipped, and the rest is stored", () => {
+    const bench = openBench()
+    const wrong = { ...message("m2"), visibility: "everyone" } as unknown as SourceEvent
+    const shapeless = "not an event" as unknown as SourceEvent
+
+    expect(append(bench, [message("m1"), wrong, shapeless, message("m3")])).toEqual({
+      inserted: 2,
+      duplicates: 0,
+      failures: 2,
+      erasedAnswers: []
+    })
+
+    expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["m1", "m3"])
+    expect(failures(bench)).toEqual([
+      {
+        stream: STREAM,
+        source: "slack",
+        kind: "message",
+        objectId: "m2",
+        reason: "invalid_event",
+        attempts: 1,
+        firstAt: at(0),
+        lastAt: at(0),
+        nextAt: null
+      },
+      {
+        stream: STREAM,
+        source: "unknown",
+        kind: "unknown",
+        objectId: "unknown",
+        reason: "invalid_event",
+        attempts: 1,
+        firstAt: at(0),
+        lastAt: at(0),
+        nextAt: null
+      }
+    ])
+  })
+
+  test("a message that names the empty string as its parent is no event: no thread could be told apart by that name", () => {
+    const bench = openBench()
+
+    expect(append(bench, [message("m1"), message("m2", { parentId: "" })])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 1,
+      erasedAnswers: []
+    })
+
+    expect(failures(bench)).toMatchObject([{ source: "slack", kind: "message", objectId: "m2", reason: "invalid_event" }])
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([`window:C-launch:${at(0)}`])
+  })
+
+  test("an event whose content does not fit its kind is invalid too", () => {
+    const bench = openBench()
+    const wrong: SourceEvent = { ...issue("issue-1"), kind: "message" }
+
+    expect(append(bench, [wrong])).toEqual({ inserted: 0, duplicates: 0, failures: 1, erasedAnswers: [] })
+    expect(failures(bench)).toMatchObject([{ source: "linear", kind: "message", objectId: "issue-1", reason: "invalid_event" }])
+  })
+
+  test("records what the connector could not read: each report counts, until the item is set aside at its third failure", () => {
+    const bench = openBench()
+    const seen: unknown[] = []
+
+    for (let run = 0; run < 3; run++) {
+      append(bench, [], { failures: [unreadable] })
+      seen.push(bench.db.get("SELECT attempts, first_at AS firstAt, last_at AS lastAt, next_at AS nextAt FROM sync_failure"))
+      bench.clock.advance(10 * MINUTE)
+    }
+
+    expect(seen).toEqual([
+      { attempts: 1, firstAt: at(0), lastAt: at(0), nextAt: null },
+      { attempts: 2, firstAt: at(0), lastAt: at(10), nextAt: null },
+      { attempts: 3, firstAt: at(0), lastAt: at(20), nextAt: at(20 + 60) }
+    ])
+    expect(failures(bench)).toHaveLength(1)
+  })
+
+  test("an item that is set aside is counted again only from the time planned for it: after 1, 6 and 24 hours, and then given up", () => {
+    const bench = openBench()
+    for (let run = 0; run < 3; run++) append(bench, [], { failures: [unreadable] })
+    const seen: [reportedAt: number, attempts: unknown, lastAt: unknown, nextAt: unknown][] = []
+
+    // Minutes after the start. The third failure, at the start, planned the next try for an hour later.
+    for (const minutes of [1, 59, 60, 61, 60 + 359, 60 + 360, 420 + 1439, 420 + 1440, 1860 + 1]) {
+      bench.clock.advance(minutes * MINUTE - (bench.clock.now() - Date.parse(at(0))))
+      append(bench, [], { failures: [unreadable] })
+      const row = bench.db.get<{ attempts: number; lastAt: string; nextAt: string | null }>(
+        "SELECT attempts, last_at AS lastAt, next_at AS nextAt FROM sync_failure"
+      )
+      seen.push([minutes, row?.attempts, row?.lastAt, row?.nextAt])
+    }
+
+    expect(seen).toEqual([
+      [1, 3, at(0), at(60)],
+      [59, 3, at(0), at(60)],
+      [60, 4, at(60), at(420)],
+      [61, 4, at(60), at(420)],
+      [419, 4, at(60), at(420)],
+      [420, 5, at(420), at(1860)],
+      [1859, 5, at(420), at(1860)],
+      [1860, 6, at(1860), null],
+      [1861, 7, at(1861), null]
+    ])
+  })
+
+  test("an item that failed is no longer counted as failing once an event of it is stored", () => {
+    const bench = openBench()
+    const wrong = { ...issue("issue-1"), visibility: "everyone" } as unknown as SourceEvent
+    append(bench, [wrong], { failures: [unreadable] })
+    const before = failures(bench).map((failure) => failure.objectId)
+    bench.clock.advance(MINUTE)
+
+    expect(append(bench, [issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+
+    expect(before).toEqual(["issue-1", "m9"])
+    expect(failures(bench).map((failure) => failure.objectId)).toEqual(["m9"])
+  })
+
+  test("an item whose read failed once is cleared by the next read of it, though the log held it already", () => {
+    const bench = openBench()
+    append(bench, [message("m9")])
+    append(bench, [], { failures: [unreadable] })
+
+    expect(append(bench, [message("m9")])).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+
+    expect(failures(bench)).toEqual([])
+  })
+
+  test("a removal of an item clears its failure too, and an event of another item, kind, source or stream clears nothing", () => {
+    const bench = openBench()
+    const others = [message("m8"), comment("m9"), message("m9", {}, { source: "teams" })]
+    append(bench, [], { failures: [unreadable] })
+    append(bench, others)
+    append(bench, [message("m9")], { stream: "channel:another" })
+    const afterTheOthers = failures(bench).length
+
+    append(bench, [removal("tombstone", message("m9"), at(3))])
+
+    expect(afterTheOthers).toBe(1)
+    expect(failures(bench)).toEqual([])
+  })
+
+  test("a batch that brings an event of an item and a failure of it keeps the failure, and goes on counting", () => {
+    const bench = openBench()
+    append(bench, [], { failures: [unreadable] })
+    bench.clock.advance(MINUTE)
+
+    expect(append(bench, [message("m9")], { failures: [unreadable] })).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 1,
+      erasedAnswers: []
+    })
+
+    expect(failures(bench)).toMatchObject([{ objectId: "m9", attempts: 2, firstAt: at(0), lastAt: at(1) }])
+  })
+
+  test("an item reported more than once in a batch fails once, under the reason given last", () => {
+    const bench = openBench()
+
+    expect(append(bench, [], { failures: [unreadable, { ...unreadable, reason: "too_large" }] })).toMatchObject({ failures: 1 })
+
+    expect(failures(bench)).toMatchObject([{ objectId: "m9", reason: "too_large", attempts: 1 }])
+  })
+
+  test("keeps failures apart by stream, source, kind and object", () => {
+    const bench = openBench()
+    append(bench, [], { failures: [unreadable, { ...unreadable, objectId: "m8" }, { ...unreadable, kind: "comment" }] })
+    append(bench, [], { failures: [unreadable], stream: "channel:another" })
+
+    expect(failures(bench)).toHaveLength(4)
+    expect(bench.db.get("SELECT max(attempts) AS most FROM sync_failure")).toEqual({ most: 1 })
+  })
+})
+
+describe("forgetOtherFailures", () => {
+  const failed = (objectId: string, kind = "message"): ItemFailure => ({ source: "slack", kind, objectId, reason: "unreadable_item" })
+
+  test("forgets the failures of a stream but those of the items it is given, which stay as they were", async () => {
+    const bench = openBench()
+    append(bench, [], { failures: [failed("m1"), failed("m2"), failed("m3"), failed("m2", "comment")] })
+    bench.clock.advance(MINUTE)
+    append(bench, [], { failures: [failed("m2")] })
+    const before = failures(bench)
+
+    await forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set([failed("m2"), failed("m9")].map(itemKey)))
+
+    expect(before).toHaveLength(4)
+    expect(failures(bench)).toMatchObject([{ kind: "message", objectId: "m2", attempts: 2, firstAt: at(0), lastAt: at(1) }])
+    expect(before).toContainEqual(failures(bench)[0])
+  })
+
+  test("given no item, forgets every failure of the stream, and none of another stream or another account", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [], { failures: [failed("m1"), failed("m2")] })
+    append(bench, [], { failures: [failed("m1")], stream: "channel:another" })
+    append(bench, [], { failures: [failed("m1")], accountId: OTHER_ACCOUNT })
+
+    await forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set())
+
+    expect(bench.db.all("SELECT account_id AS accountId, stream FROM sync_failure ORDER BY account_id")).toEqual([
+      { accountId: OTHER_ACCOUNT, stream: STREAM },
+      { accountId: ACCOUNT, stream: "channel:another" }
+    ])
+  })
+
+  test("goes through more failures than a page of them holds, and gives the event loop its turn after each page", async () => {
+    const clock = new TurnCountingClock(START)
+    const bench = openBench(clock)
+    const name = (number: number): string => `m${String(number).padStart(4, "0")}`
+    const all = Array.from({ length: FAILURE_PAGE_SIZE * 2 + 30 }, (_, n) => failed(name(n)))
+    append(bench, [], { failures: all })
+    // One of every seven stays, on each of the three pages.
+    const kept = all.filter((_, n) => n % 7 === 0)
+
+    await forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set(kept.map(itemKey)))
+
+    expect(failures(bench).map((failure) => failure.objectId)).toEqual(kept.map((failure) => failure.objectId))
+    expect(clock.turns).toBe(3)
+  })
+
+  test("leaves the stream as it was when the store refuses a deletion: no page is half forgotten", async () => {
+    const bench = openBench()
+    append(bench, [], { failures: [failed("m1"), failed("m2"), failed("m3")] })
+    const before = failures(bench)
+    bench.db.exec(
+      "CREATE TRIGGER refuse_m3 BEFORE DELETE ON sync_failure WHEN OLD.object_id = 'm3' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+
+    await expect(forgetOtherFailures(bench, { accountId: ACCOUNT, stream: STREAM }, new Set())).rejects.toThrow("refused by the test")
+
+    expect(failures(bench)).toEqual(before)
+  })
+})
+
+describe("appendBatch and the units an event leaves stale", () => {
+  test("queues the unit of each new head: at once for an issue or a document, after ten quiet seconds for messages", () => {
+    const bench = openBench()
+
+    append(bench, [message("m1"), issue("issue-1"), document("doc-1"), line(3)])
+
+    expect(queuedUnits(bench.db)).toEqual([
+      { kind: "derive", unitKey: "doc:doc-1", status: "pending", runAt: at(0) },
+      { kind: "derive", unitKey: "meeting:meeting-1:0", status: "pending", runAt: at(0) },
+      { kind: "derive", unitKey: "object:issue-1", status: "pending", runAt: at(0) },
+      { kind: "derive", unitKey: `window:C-launch:${at(0)}`, status: "pending", runAt: at(0, 10) }
+    ])
+  })
+
+  test("a burst of replies to one thread is one job, put off by each reply", () => {
+    const bench = openBench()
+    append(bench, [message("m2", { parentId: "m1", createdAt: at(1) })])
+    bench.clock.advance(4 * SECOND)
+    append(bench, [message("m3", { parentId: "m1", createdAt: at(1, 4) })])
+    bench.clock.advance(4 * SECOND)
+    append(bench, [message("m4", { parentId: "m1", createdAt: at(1, 8) })])
+
+    expect(queuedUnits(bench.db)).toEqual([{ kind: "derive", unitKey: "thread:m1", status: "pending", runAt: at(0, 18) }])
+  })
+
+  test("replies that never stop put their thread's job off for a minute at most", () => {
+    const bench = openBench()
+
+    for (let reply = 0; reply < 10; reply++) {
+      append(bench, [message(`m-reply-${reply}`, { parentId: "m1", createdAt: at(0, reply * 9) })])
+      bench.clock.advance(9 * SECOND)
+    }
+
+    expect(queuedUnits(bench.db)).toEqual([{ kind: "derive", unitKey: "thread:m1", status: "pending", runAt: at(1) }])
+  })
+
+  test.each(["tombstone", "absent"] as const)(
+    "a message that is %s makes its unit due at once, though the unit was waiting for quiet",
+    (op) => {
+      const bench = openBench()
+      append(bench, [message("m2", { parentId: "m1", createdAt: at(1) }), message("m3", { parentId: "m1", createdAt: at(2) })])
+      bench.clock.advance(4 * SECOND)
+
+      append(bench, [removal(op, message("m3", { parentId: "m1" }), at(3))])
+      const afterTheRemoval = queuedUnits(bench.db)
+      bench.clock.advance(SECOND)
+      append(bench, [message("m4", { parentId: "m1", createdAt: at(4) })])
+
+      expect(afterTheRemoval).toEqual([{ kind: "derive", unitKey: "thread:m1", status: "pending", runAt: at(0, 4) }])
+      expect(queuedUnits(bench.db)).toEqual(afterTheRemoval)
+    }
+  )
+
+  test("a removal queues a unit of messages without a quiet period, also in a batch that brings the unit new messages", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { createdAt: at(1) })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [message("m3", { createdAt: at(2) }), removal("tombstone", message("m2"), at(3)), message("m4", { createdAt: at(4) })])
+
+    expect(queuedUnits(bench.db)).toEqual([{ kind: "derive", unitKey: `window:C-launch:${at(0)}`, status: "pending", runAt: at(0) }])
+  })
+
+  test("a message's first reply leaves both its window and its new thread stale", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [message("m2", { parentId: "m1", createdAt: at(1) })])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1", `window:C-launch:${at(0)}`])
+  })
+
+  test("a second reply leaves only the thread stale", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { parentId: "m1", createdAt: at(1) })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [message("m3", { parentId: "m1", createdAt: at(2) })])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1"])
+  })
+
+  test("losing its only reply sends a message back to its window, and both units are stale again", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { parentId: "m1", createdAt: at(1) })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [removal("tombstone", message("m2"), at(2))])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1", `window:C-launch:${at(0)}`])
+  })
+
+  test("a message that moves to another window leaves both windows stale", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { createdAt: at(2) })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [message("m1", { createdAt: at(2), containerId: "C-archive" }, { occurredAt: at(40) })])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([`window:C-archive:${at(0)}`, `window:C-launch:${at(0)}`])
+  })
+
+  test("a deletion leaves stale the unit the object was in", () => {
+    const bench = openBench()
+    append(bench, [line(9)])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [removal("tombstone", line(9), at(5))])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["meeting:meeting-1:1"])
+  })
+
+  test("a comment's unit is stale again when what it was made on arrives or gets another name, and only then", () => {
+    const bench = openBench()
+    append(bench, [comment("c1", { parentId: "issue-1" }), comment("c2", { parentId: "issue-2" })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [issue("issue-1", { title: "Rotate the signing keys" })])
+    const afterArrival = queuedUnits(bench.db).map((job) => job.unitKey)
+    bench.db.exec("DELETE FROM job")
+    append(bench, [issue("issue-1", { title: "Rotate the signing keys", fields: { status: "Done" } }, { occurredAt: at(1) })])
+    const afterAnotherField = queuedUnits(bench.db).map((job) => job.unitKey)
+    bench.db.exec("DELETE FROM job")
+    append(bench, [issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: at(2) })])
+
+    expect(afterArrival).toEqual(["object:c1", "object:issue-1"])
+    expect(afterAnotherField).toEqual(["object:issue-1"])
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:c1", "object:issue-1"])
+  })
+
+  test("a comment leaves only its own unit stale, not the unit of what it was made on", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [comment("c1", { parentId: "issue-1" })])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:c1"])
+  })
+})
+
+describe("the event log", () => {
+  test("the database itself refuses to change a field of a stored event", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    const changes = [
+      "occurred_at = '2030-01-01T00:00:00.000Z'",
+      "payload_json = '{}'",
+      "visibility = 'dm'",
+      "actor_ref = 'U-theo'",
+      "content_hash = ''",
+      "content_hash = 'another-hash'"
+    ]
+    for (const change of changes) {
+      expect(() => bench.db.run(`UPDATE source_event SET ${change} WHERE seq = 1`), change).toThrow(
+        "source_event is append-only: an update may only erase a payload and its hash"
+      )
+    }
+    expect(storedEvents(bench.db)).toMatchObject([{ seq: 1, payload: { text: "The rollout starts on Monday." } }])
+  })
+
+  test("the database itself refuses to delete an event while its account is connected, paused or in error", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    for (const status of ["connected", "paused", "error"]) {
+      bench.db.run("UPDATE source_account SET status = ? WHERE id = ?", status, ACCOUNT)
+      expect(() => bench.db.run("DELETE FROM source_event WHERE seq = 1"), status).toThrow(
+        "source_event is append-only: rows are removed only with a disconnected account"
+      )
+    }
+    expect(storedEvents(bench.db)).toHaveLength(1)
+  })
+
+  test("the database itself refuses to replace a stored event, whether by its identity or by its place in the log", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+    const before = rows(bench.db, "source_event")
+    const rest =
+      "account_id, source, kind, object_id, source_version, op, via, occurred_at, received_at, actor_ref, content_hash, visibility"
+    const replacements = [
+      `INSERT OR REPLACE INTO source_event (event_id, ${rest}, payload_json) SELECT event_id, ${rest}, '{}' FROM source_event`,
+      `REPLACE INTO source_event (seq, event_id, ${rest}, payload_json) SELECT seq, 'another-id', ${rest}, NULL FROM source_event`
+    ]
+
+    for (const replacement of replacements) {
+      expect(() => bench.db.run(replacement), replacement).toThrow(
+        "source_event is append-only: rows are removed only with a disconnected account"
+      )
+    }
+    expect(rows(bench.db, "source_event")).toEqual(before)
+  })
+
+  test("lets a payload be erased, with its hash or without, and nothing else with it", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2")])
+
+    expect(() => bench.db.run("UPDATE source_event SET payload_json = NULL, via = 'push' WHERE seq = 1")).toThrow(/append-only/)
+    expect(() => bench.db.run("UPDATE source_event SET payload_json = NULL, content_hash = 'another-hash' WHERE seq = 1")).toThrow(
+      /append-only/
+    )
+    expect(bench.db.run("UPDATE source_event SET payload_json = NULL WHERE seq = 1").changes).toBe(1)
+    expect(bench.db.run("UPDATE source_event SET payload_json = NULL, content_hash = '' WHERE seq = 2").changes).toBe(1)
+  })
+})

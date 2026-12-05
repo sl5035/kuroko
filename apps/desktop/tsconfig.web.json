@@ -9,5 +9,5 @@
     "noUncheckedIndexedAccess": false,
     "paths": { "@/*": ["./src/renderer/*"], "@shared/*": ["./src/shared/*"] }
   },
-  "include": ["src/renderer", "src/shared"]
+  "include": ["src/renderer", "src/capture", "src/shared"]
 }

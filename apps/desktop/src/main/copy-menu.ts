@@ -1,7 +1,7 @@
 import type { ContextMenuParams, MenuItemConstructorOptions } from "electron"
 import { t } from "../shared/i18n"
 
-/** Ctrl+C / Cmd+C, however the user wrote it in Settings. */
+/** Ctrl+C / Cmd+C, however the shortcut's setting spells it. */
 export function isCopyChord(accelerator: string): boolean {
   return /^(CommandOrControl|CmdOrCtrl|Control|Ctrl|Command|Cmd)\+C$/i.test(accelerator.replace(/\s+/g, ""))
 }
@@ -18,7 +18,9 @@ export const HAS_SELECTION_JS = `(() => {
 })()`
 
 /** The right-click menu: the usual editing items in text boxes, Copy on selected text, nothing elsewhere. */
-export function contextMenuTemplate(params: Pick<ContextMenuParams, "isEditable" | "selectionText" | "editFlags">): MenuItemConstructorOptions[] {
+export function contextMenuTemplate(
+  params: Pick<ContextMenuParams, "isEditable" | "selectionText" | "editFlags">
+): MenuItemConstructorOptions[] {
   if (params.isEditable) {
     return [
       { role: "cut", label: t("Cut"), enabled: params.editFlags.canCut },

@@ -1,27 +1,19 @@
-export interface Exchange<M> {
-  question: M | null
-  replies: M[]
-}
+import type { MethodParams } from "@kuroko/protocol"
 
-/** The conversation as question-and-answer pairs, oldest first. An answer with no open question stands on its own. */
-export function toExchanges<M extends { role: "user" | "assistant" }>(messages: M[]): Exchange<M>[] {
-  const out: Exchange<M>[] = []
-  for (const m of messages) {
-    const open = out[out.length - 1]
-    if (m.role === "user") out.push({ question: m, replies: [] })
-    else if (open?.question && open.replies.length === 0) open.replies.push(m)
-    else out.push({ question: null, replies: [m] })
-  }
-  return out
+/**
+ * What the question box asks the core: the question, in the meeting that is live while one is. The core then sends
+ * its model the meeting's last lines as what the question is about, and lets the answer go with the meeting.
+ */
+export function boxQuestion(question: string, meetingId: string | null): MethodParams<"answer.ask"> {
+  return meetingId === null ? { question } : { question, meetingId }
 }
 
 /**
- * The transcript row that gets the Answer button: the last thing said, while listening, unless you said it.
- * Answer replies to the last utterance heard, so the button only appears where that is someone else's.
+ * What the question box holds once the core has answered for the question sent from it: nothing when the core took the
+ * question, and the question still when it did not. What was typed since the question was sent stays either way.
  */
-export function answerRow(turns: { side: "you" | "them" | "other" }[], listening: boolean): number {
-  const last = turns.length - 1
-  return listening && last >= 0 && turns[last].side !== "you" ? last : -1
+export function boxAfterAsk(holds: string, sent: string, taken: boolean): string {
+  return taken && holds === sent ? "" : holds
 }
 
 /** Adds a transcript line by when it was said: a line of yours is released a second late, after any echo check. */

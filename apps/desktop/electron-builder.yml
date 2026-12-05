@@ -1,0 +1,55 @@
+# How electron-builder packages Kuroko: one signed app for an Apple Silicon Mac, left in release/.
+# No installer or archive is made, and nothing is published or sent to Apple for notarization.
+appId: io.github.sl5035.kuroko
+productName: Kuroko
+directories:
+  output: release
+  buildResources: resources
+files:
+  - out/**/*
+  - package.json
+asar: true
+extraResources:
+  - from: resources/tray.png
+    to: tray.png
+  # The library the core loads into SQLite for vector search. It sits beside app.asar, not inside it: the
+  # system loads a library from a file of its own, and cannot load one from inside an archive.
+  - from: ../../node_modules/sqlite-vec-darwin-arm64/vec0.dylib
+    to: vec0.dylib
+publish: null
+# An app left unsigned could not start: the fuses below change the Electron binary after its maker signed it,
+# and Apple Silicon runs a changed binary only once it is signed again. So packaging fails instead.
+forceCodeSigning: true
+
+mac:
+  category: public.app-category.productivity
+  icon: resources/icon-1024.png
+  target:
+    - target: dir
+      arch: arm64
+  hardenedRuntime: true
+  # The helper processes are signed with the same entitlements as the app itself.
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.plist
+  notarize: false
+  extendInfo:
+    # Kuroko lives in the menu bar and has no Dock icon.
+    LSUIElement: true
+    # Node loads compiled code from any folder NODE_COMPILE_CACHE names, and no fuse stops it: this variable does,
+    # just by being set. macOS sets it for a start from Finder, `open` or login, not for the binary run directly.
+    LSEnvironment:
+      NODE_DISABLE_COMPILE_CACHE: "1"
+    NSMicrophoneUsageDescription: "Kuroko transcribes your meetings from the microphone."
+    NSAudioCaptureUsageDescription: "Kuroko can transcribe the other side of the call from system audio."
+    NSScreenCaptureUsageDescription: "Kuroko can analyze what is on your screen when you ask it to."
+
+# Switches set inside the Electron binary before it is signed, so that changing one breaks the signature.
+electronFuses:
+  # The binary runs only as Kuroko: not as a plain Node, and with no Node options or Node inspector from outside.
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  # The app's source comes from app.asar alone. What the main process reads from it is checked against the hash kept
+  # in Info.plist; a helper process checks nothing, so the shell reads the core's file before it starts the core.
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true

@@ -4,6 +4,11 @@ import path from "node:path"
 export type LogLevel = "debug" | "info" | "warn" | "error"
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 }
+
+export function isLogLevel(value: unknown): value is LogLevel {
+  return typeof value === "string" && Object.hasOwn(LEVELS, value)
+}
+
 const MAX_BYTES = 5 * 1024 * 1024
 const KEEP_ROTATIONS = 3
 
@@ -98,6 +103,12 @@ function format(data: unknown): string {
   } catch {
     return String(data)
   }
+}
+
+/** What may be logged of an error: its code when it has one, else its name. Its message could quote anything. */
+export function errorLabel(err: unknown): string {
+  if (typeof err === "object" && err !== null && "code" in err && typeof err.code === "string") return err.code
+  return err instanceof Error ? err.name : typeof err
 }
 
 /** Keys and tokens must never reach the log file. */

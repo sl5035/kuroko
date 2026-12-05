@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { EventChannel, EventMap } from "@shared/ipc"
-import type { SessionState, SettingsView, WindowsState } from "@shared/types"
+import type { SettingsView, WindowSettings, WindowsState } from "@shared/types"
 import { api } from "./api"
+import { refreshWhileVisible } from "./refresh"
 
 /** Subscribe to a main-process event for the lifetime of the component. */
 export function useEvent<K extends EventChannel>(channel: K, handler: (payload: EventMap[K]) => void): void {
@@ -10,33 +11,20 @@ export function useEvent<K extends EventChannel>(channel: K, handler: (payload: 
   useEffect(() => api.on(channel, (payload) => ref.current(payload)), [channel])
 }
 
-export function useSettings(): [SettingsView | null, (patch: Partial<SettingsView>) => Promise<void>] {
+export function useSettings(): [SettingsView | null, (patch: Partial<WindowSettings>) => Promise<void>] {
   const [settings, setSettings] = useState<SettingsView | null>(null)
   useEffect(() => {
     void api.invoke("settings:get").then(setSettings)
   }, [])
   useEvent("settings:changed", setSettings)
-  const update = useCallback(async (patch: Partial<SettingsView>) => {
-    const { version, shortcutConflicts, ownKey, ...rest } = patch
-    void version, shortcutConflicts, ownKey
-    setSettings(await api.invoke("settings:update", rest))
+  const update = useCallback(async (patch: Partial<WindowSettings>) => {
+    setSettings(await api.invoke("settings:update", patch))
   }, [])
   return [settings, update]
 }
 
-const IDLE: SessionState = { status: "idle", startedAt: null, notice: null, connected: false, audioSource: "both", audioDeviceId: "" }
-
-export function useSessionState(): SessionState {
-  const [state, setState] = useState<SessionState>(IDLE)
-  useEffect(() => {
-    void api.invoke("session:state").then(setState)
-  }, [])
-  useEvent("session:state", setState)
-  return state
-}
-
 export function useWindowsState(): WindowsState {
-  const [state, setState] = useState<WindowsState>({ chat: false, panelTab: "answers" })
+  const [state, setState] = useState<WindowsState>({ chat: false, panelTab: "answers", settingsSection: null })
   useEffect(() => {
     void api.invoke("windows:state").then(setState)
   }, [])
@@ -70,6 +58,11 @@ export function useFitWindow<T extends HTMLElement>(extra = { width: 0, height: 
     }
   }, [extra.width, extra.height])
   return ref
+}
+
+/** Calls `refresh` every `everyMs` while this window is in sight, and at once each time it comes back into sight. */
+export function useRefreshWhileVisible(refresh: () => void, everyMs: number): void {
+  useEffect(() => refreshWhileVisible(document, refresh, everyMs), [refresh, everyMs])
 }
 
 /** mm:ss elapsed since `since`, ticking once a second. */

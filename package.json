@@ -10,12 +10,16 @@
   "scripts": {
     "dev": "pnpm --filter @kuroko/desktop dev",
     "build": "pnpm --filter @kuroko/desktop build",
-    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test",
+    "build:local": "bash scripts/build-local.sh",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm eval fixtures --check && pnpm test",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r typecheck",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "pnpm --filter @kuroko/desktop e2e",
+    "kuroko": "tsx packages/core/src/bin/kuroko.ts",
+    "eval": "tsx packages/evals/src/cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -23,6 +27,7 @@
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "typescript-eslint": "^8.74.0",
     "vitest": "catalog:"

@@ -1,7 +1,7 @@
 import { CATALOGS } from "./catalogs"
 
 /** The interface language. Another one is a locales/<code>.json that scripts/i18n.mjs builds into the catalogs. */
-export const LOCALE = "en"
+const LOCALE = "en"
 
 /**
  * Interface text. The English text is the key, with `{name}` placeholders for values, and is what shows when

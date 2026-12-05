@@ -2,31 +2,62 @@
 // The preload only forwards channels listed here; the renderer gets full typing.
 
 import type {
-  ChatChunk,
-  ChatMessage,
-  Meeting,
-  ScreenshotResult,
-  SessionState,
-  OwnKeyInput,
-  Settings,
-  SettingsView,
-  TranscriptEvent,
-  WindowKind,
-  WindowsState,
-  PanelTab,
-  DragStep
-} from "./types"
+  ErrorCode,
+  EventName,
+  EventParams,
+  EVENTS,
+  MethodName,
+  MethodParams,
+  MethodResult,
+  METHODS,
+  SecretName
+} from "@kuroko/protocol"
+import type { CaptureState } from "./capture"
+import type { MeetingNotice } from "./meeting"
+import type { CoreStatus, SettingsSectionName, SettingsView, WindowKind, WindowSettings, WindowsState, PanelTab, DragStep } from "./types"
+
+/** The methods of the core's that a window may call: the ones the protocol marks for windows. */
+export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
+
+/** The events of the core's that a window may hear: the ones the protocol marks for windows. */
+export type WindowEvent = { [E in EventName]: (typeof EVENTS)[E]["window"] extends true ? E : never }[EventName]
+
+/** What a window is told of a call that failed: the protocol's code for it, and the key of the words to show if the core gave one. */
+export interface CoreFailure {
+  code: ErrorCode
+  messageKey?: string
+}
+
+/** The answer to a call. A failure is a value as well: an error thrown across the bridge would keep only its message. */
+export type CoreCallReply<M extends WindowMethod = WindowMethod> = { ok: true; result: MethodResult<M> } | { ok: false; error: CoreFailure }
+
+/**
+ * The answer to a control of the meeting: done, or the core's code for why not, with `unavailable` while the core is
+ * away. Where the meeting then stands is what the core says of its session, on `core:event`.
+ */
+export type MeetingReply = { ok: true } | { ok: false; error: CoreFailure }
+
+/** The answer to a key being saved or removed: done, or what went wrong, in words for the user. It never holds a key. */
+export type VaultReply = { ok: true } | { ok: false; message: string }
+
+/**
+ * The answer to a question about the screen: the id its answer has at the core, whose events a window then follows.
+ * A screen that could not be captured is said in words for the user, and nothing was asked then. A question the core
+ * did not take is answered with the core's code.
+ */
+export type ScreenAskReply = { ok: true; answerId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
+
+/** One of the core's events, as the shell passes it on to the windows. */
+export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
 
 /** Renderer -> main request/response. */
 export interface InvokeMap {
   "settings:get": () => SettingsView
-  "settings:update": (patch: Partial<Settings>) => SettingsView
+  /** Changes the settings a window has a control for, and no others. */
+  "settings:update": (patch: Partial<WindowSettings>) => SettingsView
 
   "windows:state": () => WindowsState
-  "windows:show": (kind: WindowKind) => void
   "windows:hide": (kind: WindowKind) => void
-  "windows:toggle": (kind: WindowKind) => boolean
-  "windows:toggle-all": () => void
   /** Show the panel on a tab; toggle hides it when it is already showing that tab. */
   "panel:show": (tab: PanelTab) => void
   "panel:toggle": (tab: PanelTab) => void
@@ -38,42 +69,58 @@ export interface InvokeMap {
   "windows:fit": (size: { width: number; height: number }) => void
   /** Put the toolbar back at the top centre of the screen the pointer is on. */
   "windows:center-toolbar": () => void
-  /** Show the last saved transcript (.txt) in the file manager, or the transcripts folder when there is none. */
-  "transcripts:reveal": () => void
-  "app:quit": () => void
-  /** Reveal the log file in the OS file manager. */
-  "app:open-logs": () => void
+  /** Open the settings window, or bring it forward when it is already open: on a section, when one is named. */
+  "windows:show-settings": (section?: SettingsSectionName) => void
+  /** Show the log folder in the file manager. */
+  "logs:reveal": () => void
   /** Write a renderer diagnostic into the app log. */
   "app:log": (entry: { level: "debug" | "info" | "warn" | "error"; scope: string; message: string; data?: unknown }) => void
 
-  "session:state": () => SessionState
-  "session:start": () => SessionState
-  "session:pause": () => SessionState
-  "session:resume": () => SessionState
-  /** Stops transcription, saves the meeting, returns it (null when nothing was said). */
-  "session:finish": () => Meeting | null
-  "session:cancel": () => SessionState
-  "session:audio": (pcm16: ArrayBuffer) => void
-  "session:transcript": () => string
-  /** The most recent finished utterance, if any. */
+  /** Starts a meeting in the core, and the capture once the core has accepted it. `keep`: false for one that is erased when it ends. */
+  "meeting:start": (options: { keep: boolean }) => MeetingReply
+  "meeting:pause": () => MeetingReply
+  "meeting:resume": () => MeetingReply
+  /** Ends the meeting once its last words are stored. While the core is away it ends in the shell, with the lines it had. */
+  "meeting:finish": () => MeetingReply
+  /** Ends the meeting and erases it. */
+  "meeting:discard": () => MeetingReply
 
-  "chat:history": () => ChatMessage[]
-  /** Streams the reply through chat:chunk / chat:message events. */
-  "chat:send": (text: string) => void
-  /** Answer the last thing heard in the meeting right now, whatever the hands-free setting. */
-  /** Answer the words the user picked in the transcript (a long row is quoted from its end); false while a reply runs. */
-  "chat:answer": (heard: string) => boolean
-  "chat:clear": () => void
-  "chat:screenshot": (prompt?: string) => ScreenshotResult
+  /**
+   * The ids of the answers the app asked for in this run, oldest first, the last hundred at the most. A window that
+   * is made again reads each of them from the core (`answer.get`): the shell keeps the ids in memory and no answer.
+   */
+  "answers:ids": () => string[]
+  /** Captures the screen and asks the core the question about it, with the picture as the question's image. */
+  "answers:ask-screen": (question: string) => ScreenAskReply
+  /**
+   * What came of each question about the screen that the shell asked by itself, for a shortcut, and that no window took
+   * yet: the oldest first, each handed over once. The panel asks when its page is made, and when it is told that one waits.
+   */
+  "answers:screen-replies": () => ScreenAskReply[]
+  /**
+   * Opens the source an answer cites in the system browser, and answers whether it did. A window names the answer
+   * and the source's number, never an address: the shell opens only one the core sent, and only over http or https.
+   */
+  "answers:open-source": (citation: { answerId: string; n: number }) => boolean
 
-  /** The models an OpenAI-compatible endpoint offers (empty key: the saved one, or none). */
-  "ownkey:models": (input: OwnKeyInput) => string[]
-  /** Check the endpoint, key and model with one tiny request, then use them for every AI request. */
-  "ownkey:save": (input: OwnKeyInput) => SettingsView
-  "ownkey:clear": () => SettingsView
-  /** True once after the tray asked for the own-key form (the panel takes it when it loads). */
-  "ownkey:pending": () => boolean
+  /**
+   * Calls a method of the core's. The shell passes on only a method the protocol marks for windows, and only with
+   * parameters that match its schema. `api.core.call` makes this request with the types of the method it names.
+   */
+  "core:call": (method: WindowMethod, params: unknown) => CoreCallReply
+  /** How the core is doing now, and why. */
+  "core:state": () => CoreStatus
 
+  /** Where the audio capture stands, and what each channel has passed on. No window starts or stops a capture. */
+  "capture:state": () => CaptureState
+
+  /**
+   * Seals a key in the vault and hands it to the core. A key travels this one way: no channel answers with one, and
+   * which keys exist a window asks the core (`secrets.status`).
+   */
+  "vault:set": (key: { name: SecretName; value: string }) => VaultReply
+  /** Removes a key from the vault and has the core forget it. */
+  "vault:remove": (key: { name: SecretName }) => VaultReply
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -84,20 +131,23 @@ export interface SendMap {
 
 /** Main -> renderer push events. */
 export interface EventMap {
-  "session:state": SessionState
-  "session:transcript": TranscriptEvent
+  /** What the shell itself says of a meeting: of its capture, and of a core that went away in it. */
+  "meeting:notice": MeetingNotice
   "windows:state": WindowsState
   "panel:tab": PanelTab
   "settings:changed": SettingsView
-  "chat:message": ChatMessage
-  "chat:chunk": ChatChunk
-  "chat:busy": boolean
-  "chat:cleared": undefined
-  "meetings:changed": undefined
-  /** The tray asked for the own-key form. */
-  "ownkey:open": undefined
+  /** The section the settings window is to show: a window asked for the settings on it while they were open. */
+  "windows:settings-section": SettingsSectionName
+  /** Something came of a question about the screen that the shell asked by itself, and waits to be taken. The panel alone is told. */
+  "answers:screen": undefined
   /** The user asked to type: put the cursor in the answer box. */
   "panel:focus-input": undefined
+  /** An event of the core's that the protocol marks for windows. */
+  "core:event": CoreEvent
+  /** How the core is doing and why, at each change. */
+  "core:state": CoreStatus
+  /** Where the audio capture stands, each time it or one of its sources says something of itself. */
+  "capture:state": CaptureState
 }
 
 export type InvokeChannel = keyof InvokeMap
@@ -108,62 +158,60 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "settings:get",
   "settings:update",
   "windows:state",
-  "windows:show",
   "windows:hide",
-  "windows:toggle",
-  "windows:toggle-all",
   "panel:show",
   "panel:toggle",
   "panel:set-tab",
   "panel:layout",
   "windows:fit",
   "windows:center-toolbar",
-  "transcripts:reveal",
-  "app:quit",
-  "app:open-logs",
+  "windows:show-settings",
+  "logs:reveal",
   "app:log",
-  "session:state",
-  "session:start",
-  "session:pause",
-  "session:resume",
-  "session:finish",
-  "session:cancel",
-  "session:audio",
-  "session:transcript",
-  "chat:history",
-  "chat:send",
-  "chat:answer",
-  "chat:clear",
-  "chat:screenshot",
-  "ownkey:models",
-  "ownkey:save",
-  "ownkey:clear",
-  "ownkey:pending"
+  "meeting:start",
+  "meeting:pause",
+  "meeting:resume",
+  "meeting:finish",
+  "meeting:discard",
+  "answers:ids",
+  "answers:ask-screen",
+  "answers:screen-replies",
+  "answers:open-source",
+  "core:call",
+  "core:state",
+  "capture:state",
+  "vault:set",
+  "vault:remove"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]
 
 export const EVENT_CHANNELS: EventChannel[] = [
-  "session:state",
-  "session:transcript",
+  "meeting:notice",
   "windows:state",
   "panel:tab",
   "settings:changed",
-  "chat:message",
-  "chat:chunk",
-  "chat:busy",
-  "chat:cleared",
-  "meetings:changed",
-  "ownkey:open",
-  "panel:focus-input"
+  "windows:settings-section",
+  "answers:screen",
+  "panel:focus-input",
+  "core:event",
+  "core:state",
+  "capture:state"
 ]
+
+/**
+ * The one channel that carries a port: the shell sends it to the capture window alone, and the preload passes the
+ * port into that window's page. Nothing a page can call reaches it.
+ */
+export const CAPTURE_PORT_CHANNEL = "capture:port"
 
 /** Shape exposed on `window.api` by the preload script. */
 export interface RendererApi {
-  invoke<K extends InvokeChannel>(
-    channel: K,
-    ...args: Parameters<InvokeMap[K]>
-  ): Promise<Awaited<ReturnType<InvokeMap[K]>>>
+  invoke<K extends InvokeChannel>(channel: K, ...args: Parameters<InvokeMap[K]>): Promise<Awaited<ReturnType<InvokeMap[K]>>>
   send<K extends SendChannel>(channel: K, ...args: Parameters<SendMap[K]>): void
   on<K extends EventChannel>(channel: K, listener: (payload: EventMap[K]) => void): () => void
+  core: {
+    /** The core:call request, typed by the method it names: the answer holds that method's result. */
+    call<M extends WindowMethod>(method: M, params: MethodParams<M>): Promise<CoreCallReply<M>>
+  }
 }

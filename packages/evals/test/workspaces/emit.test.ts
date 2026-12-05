@@ -1,0 +1,634 @@
+import { type SourceEvent, sourceEventSchema } from "@kuroko/core/events"
+import { describe, expect, test } from "vitest"
+import { emitWorkspace, type ObjectRef, SOURCES, STREAM_FILES, workspaceFiles } from "../../src/workspaces/emit"
+import { SMALL_WORLD } from "../../src/workspaces/small"
+import type { Happening, MessagePosted } from "../../src/world/timeline"
+import type { Question, World } from "../../src/world/world"
+import { happenings, holds, only, searchableText } from "../support"
+
+const EMITTED = emitWorkspace(SMALL_WORLD)
+const FILES = workspaceFiles(SMALL_WORLD)
+const ALL_EVENTS = SOURCES.flatMap((source) => EMITTED.events[source])
+const ANSWERABLE = EMITTED.questions.filter((question) => question.answer !== null)
+
+// The keyword index stems words, so "managing" would answer a search for "manager": no word may even begin like a term.
+const UNANSWERABLE_ROOTS = ["budget", "account", "manag"]
+
+/** The object a thing in the world became, by the id the world knows it by. */
+function objectOf(worldId: string): ObjectRef {
+  const ref = EMITTED.objects.get(worldId)
+  if (ref === undefined) throw new Error(`nothing in the world is called ${worldId}`)
+  return ref
+}
+
+/** Every version of an object, oldest first. */
+function versionsOf(ref: ObjectRef): SourceEvent[] {
+  return EMITTED.events[ref.source].filter((event) => event.objectId === ref.objectId)
+}
+
+function headOf(ref: ObjectRef): SourceEvent {
+  return only(versionsOf(ref).slice(-1))
+}
+
+/** The payload of every version of an object that carries one, oldest first. */
+function payloadsOf(ref: ObjectRef) {
+  return versionsOf(ref).flatMap((event) => (event.op === "upsert" ? [event.payload] : []))
+}
+
+/** Whether a version says `value` is the case now: in its title or text, or as one of the fields it shows. */
+function says(event: SourceEvent, value: string): boolean {
+  if (event.op !== "upsert") return false
+  return holds(searchableText(event), value) || ("fields" in event.payload && Object.values(event.payload.fields).includes(value))
+}
+
+/** Whether a version says `earlier` was the case before `now`: in its title or text, or as a change it recorded from one to the other. */
+function saysItWas(event: SourceEvent, earlier: string, now: string): boolean {
+  if (event.op !== "upsert") return false
+  if (holds(searchableText(event), earlier)) return true
+  return "changes" in event.payload && event.payload.changes.some((change) => change.from === earlier && change.to === now)
+}
+
+function key(event: Pick<SourceEvent, "source" | "objectId">): string {
+  return `${event.source} ${event.objectId}`
+}
+
+describe("the files of the small world", () => {
+  test("are one stream for each source, the workspace and its questions", () => {
+    expect(Object.keys(FILES).sort()).toEqual([
+      "docs.jsonl",
+      "github.jsonl",
+      "linear.jsonl",
+      "meetings.jsonl",
+      "questions.json",
+      "slack.jsonl",
+      "workspace.json"
+    ])
+  })
+
+  test.each(SOURCES)("every line of the %s stream is one event that fits the event schema", (source) => {
+    const lines = (FILES[STREAM_FILES[source]] ?? "").split("\n")
+
+    expect(lines.pop()).toBe("")
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.map((line) => sourceEventSchema.parse(JSON.parse(line)))).toEqual(EMITTED.events[source])
+    expect(EMITTED.events[source].filter((event) => event.source !== source)).toEqual([])
+  })
+
+  test("come out byte for byte the same when the world is emitted again", () => {
+    const again = workspaceFiles(SMALL_WORLD)
+
+    expect(Object.keys(again)).toEqual(Object.keys(FILES))
+    for (const [name, text] of Object.entries(FILES)) expect(Buffer.from(again[name] ?? "").equals(Buffer.from(text)), name).toBe(true)
+  })
+
+  test("workspace.json says what the world is, when it runs and who is in it", () => {
+    const workspace: unknown = JSON.parse(FILES["workspace.json"] ?? "")
+
+    expect(workspace).toEqual({
+      name: "small",
+      description: SMALL_WORLD.description,
+      start: "2026-10-01T00:00:00.000Z",
+      end: "2026-11-06T23:59:59.999Z",
+      people: SMALL_WORLD.people
+    })
+    expect(Object.keys(EMITTED.workspace)).toEqual(["name", "description", "start", "end", "people"])
+    expect(EMITTED.workspace.people.map((person) => Object.keys(person))).toEqual(SMALL_WORLD.people.map(() => ["id", "name", "aliases"]))
+  })
+
+  test("questions.json holds every question, with its evidence named as objects of the streams", () => {
+    const questions: unknown = JSON.parse(FILES["questions.json"] ?? "")
+
+    expect(questions).toEqual(EMITTED.questions)
+    expect(EMITTED.questions.map((question) => Object.keys(question))).toEqual(
+      SMALL_WORLD.questions.map(() => ["id", "kind", "question", "answer", "previous", "evidence", "previousEvidence", "terms"])
+    )
+    expect(EMITTED.questions.map((question) => question.id)).toEqual(SMALL_WORLD.questions.map((question) => question.id))
+  })
+
+  test("the two JSON files are laid out as the formatter lays them out, so formatting the repository leaves them alone", () => {
+    expect(FILES["workspace.json"]).toContain('\n      "aliases": ["Sam", "Whit"]\n')
+    expect(FILES["questions.json"]).toContain('\n    "evidence": [],\n    "previousEvidence": [],\n    "terms": ["budget"]\n  },\n')
+    expect(FILES["questions.json"]).toContain('\n      {\n        "source": "linear",\n        "objectId": "issue:ENG-102"\n      },\n')
+    expect(FILES["workspace.json"]?.endsWith("\n  ]\n}\n")).toBe(true)
+    expect(FILES["questions.json"]?.endsWith("\n  }\n]\n")).toBe(true)
+  })
+})
+
+describe("the events of the small world", () => {
+  test("number between 40 and 80", () => {
+    expect(ALL_EVENTS.length).toBeGreaterThanOrEqual(40)
+    expect(ALL_EVENTS.length).toBeLessThanOrEqual(80)
+  })
+
+  test("are one for each thing a source saw happen, and one for each line of a meeting", () => {
+    const count = (...types: string[]): number => SMALL_WORLD.timeline.filter((happening) => types.includes(happening.type)).length
+    const lines = happenings(SMALL_WORLD, "meeting.held").flatMap((meeting) => meeting.lines)
+
+    expect(Object.fromEntries(SOURCES.map((source) => [source, EMITTED.events[source].length]))).toEqual({
+      slack: count("message.posted", "message.edited", "message.deleted"),
+      linear: count("task.created", "task.changed"),
+      github: count("pull_request.opened", "pull_request.reviewed", "pull_request.commented", "pull_request.merged"),
+      gdrive: count("document.written", "document.edited"),
+      meeting: lines.length
+    })
+  })
+
+  test("name each object by an id that begins with its kind, and never use one id for two kinds", () => {
+    expect(ALL_EVENTS.filter((event) => !event.objectId.startsWith(`${event.kind}:`))).toEqual([])
+    for (const ref of EMITTED.objects.values()) expect(new Set(versionsOf(ref).map((event) => event.kind)).size, ref.objectId).toBe(1)
+  })
+
+  test("give every thing in the world an object of its own: within a source no two things share an id", () => {
+    const things = [...EMITTED.objects.values()].map(key)
+
+    expect(new Set(things).size).toBe(things.length)
+    expect([...new Set(ALL_EVENTS.map(key))].sort()).toEqual([...things].sort())
+  })
+
+  test("never report one version of an object twice", () => {
+    const versions = ALL_EVENTS.map((event) => JSON.stringify([event.source, event.kind, event.objectId, event.sourceVersion]))
+
+    expect(new Set(versions).size).toBe(versions.length)
+  })
+
+  test.each(SOURCES)("come in the order the %s source would deliver them", (source) => {
+    const times = EMITTED.events[source].map((event) => event.occurredAt)
+
+    expect(times).toEqual([...times].sort())
+  })
+
+  test("give each later version of an object a later time and a version that sorts after the one before", () => {
+    for (const ref of EMITTED.objects.values()) {
+      const times = versionsOf(ref).map((version) => version.occurredAt)
+      const names = versionsOf(ref).map((version) => version.sourceVersion)
+
+      expect(times.length, ref.objectId).toBeGreaterThan(0)
+      // A list equals its sorted self without repeats only when every entry sorts after the one before.
+      expect([times, names], ref.objectId).toEqual([[...new Set(times)].sort(), [...new Set(names)].sort()])
+    }
+  })
+
+  test("are never dated outside the world's range: not when they happened, were created, or had a field changed", () => {
+    const dates = ALL_EVENTS.flatMap((event) => {
+      if (event.op !== "upsert") return [event.occurredAt]
+      const changed = "changes" in event.payload ? event.payload.changes.map((change) => change.at) : []
+      return [event.occurredAt, event.payload.createdAt, ...changed]
+    })
+
+    expect(dates.length).toBeGreaterThan(ALL_EVENTS.length)
+    expect(dates.filter((date) => date < SMALL_WORLD.start || date > SMALL_WORLD.end)).toEqual([])
+  })
+
+  test("were all read in one backfill, by the people the world names", () => {
+    const ids = SMALL_WORLD.people.map((person) => person.id)
+
+    expect(ALL_EVENTS.filter((event) => event.via !== "backfill" || event.actorRef === null || !ids.includes(event.actorRef))).toEqual([])
+  })
+})
+
+describe("chat messages", () => {
+  test("a message carries where it was posted, who wrote it and a link, under an id made of its channel and its time", () => {
+    expect(versionsOf(objectOf("handover"))).toEqual([
+      {
+        source: "slack",
+        objectId: "message:C01/1791626820.000000",
+        sourceVersion: "2026-10-10T10:07:00.000Z",
+        via: "backfill",
+        occurredAt: "2026-10-10T10:07:00.000Z",
+        actorRef: "maya",
+        visibility: "public",
+        kind: "message",
+        op: "upsert",
+        payload: {
+          url: "https://slack.example/archives/C01/p1791626820000000",
+          createdAt: "2026-10-10T10:07:00.000Z",
+          authorName: "Maya Okafor",
+          containerId: "C01",
+          containerName: "billing-migration",
+          parentId: null,
+          text: "Theo's got it from here"
+        }
+      }
+    ])
+  })
+
+  test("a reply names the message that started its thread, and no other message names a parent", () => {
+    for (const posted of happenings(SMALL_WORLD, "message.posted")) {
+      const parents = payloadsOf(objectOf(posted.id)).map((payload) => ("parentId" in payload ? payload.parentId : undefined))
+
+      expect(new Set(parents), posted.id).toEqual(new Set([posted.thread === undefined ? null : objectOf(posted.thread).objectId]))
+    }
+  })
+
+  test("a message is as visible as its channel, and a direct conversation has no name", () => {
+    const seen = ALL_EVENTS.flatMap((event) =>
+      event.op === "upsert" && "containerName" in event.payload
+        ? [`${event.payload.containerId} ${event.payload.containerName} ${event.visibility}`]
+        : []
+    )
+
+    expect([...new Set(seen)].sort()).toEqual(["C01 billing-migration public", "C02 billing-team public", "D01 null dm"])
+  })
+
+  test("the edited message has two versions: what was posted first, then the edit under the same id", () => {
+    const edit = only(happenings(SMALL_WORLD, "message.edited"))
+    const posted = only(happenings(SMALL_WORLD, "message.posted").filter((message) => message.id === edit.message))
+    const versions = versionsOf(objectOf(edit.message))
+
+    expect(versions.map((version) => [version.op, version.occurredAt, version.sourceVersion, searchableText(version)])).toEqual([
+      ["upsert", posted.at, posted.at, posted.text],
+      ["upsert", edit.at, edit.at, edit.text]
+    ])
+    expect(payloadsOf(objectOf(edit.message)).map((payload) => payload.createdAt)).toEqual([posted.at, posted.at])
+  })
+
+  test("the deleted message is posted and then ends in a tombstone, which carries nothing", () => {
+    const deletion = only(happenings(SMALL_WORLD, "message.deleted"))
+    const versions = versionsOf(objectOf(deletion.message))
+
+    expect(versions.map((version) => [version.op, version.payload === null])).toEqual([
+      ["upsert", false],
+      ["tombstone", true]
+    ])
+    expect(headOf(objectOf(deletion.message))).toMatchObject({ kind: "message", occurredAt: deletion.at, sourceVersion: deletion.at })
+  })
+
+  test("nothing else is ever removed", () => {
+    expect(ALL_EVENTS.filter((event) => event.op !== "upsert")).toHaveLength(1)
+  })
+})
+
+describe("tasks", () => {
+  test("each version of ENG-101 shows its fields as the tracker shows them, a person by name", () => {
+    const fields = payloadsOf(objectOf("ENG-101")).map((payload) => ("fields" in payload ? payload.fields : undefined))
+
+    expect(fields).toEqual([
+      { status: "Todo", assignee: "Maya Okafor", dueDate: "2026-11-14" },
+      { status: "Todo", assignee: "Theo Brandt", dueDate: "2026-11-14" },
+      { status: "In Progress", assignee: "Theo Brandt", dueDate: "2026-11-14" },
+      { status: "In Review", assignee: "Theo Brandt", dueDate: "2026-11-14" },
+      { status: "In Review", assignee: "Theo Brandt", dueDate: "2026-11-21" }
+    ])
+  })
+
+  test("each version of ENG-101 carries every change the tracker has recorded up to then", () => {
+    const changes = payloadsOf(objectOf("ENG-101")).map((payload) => ("changes" in payload ? payload.changes : undefined))
+    const recorded = [
+      { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T10:05:00.000Z", actorRef: "maya" },
+      { field: "status", from: "Todo", to: "In Progress", at: "2026-10-12T09:20:00.000Z", actorRef: "theo" },
+      { field: "status", from: "In Progress", to: "In Review", at: "2026-11-03T10:00:00.000Z", actorRef: "theo" },
+      { field: "dueDate", from: "2026-11-14", to: "2026-11-21", at: "2026-11-05T09:10:00.000Z", actorRef: "ines" }
+    ]
+
+    expect(changes).toEqual([0, 1, 2, 3, 4].map((count) => recorded.slice(0, count)))
+  })
+
+  test("a task keeps its key, title, author and link through every version", () => {
+    const kept = payloadsOf(objectOf("ENG-102")).map((payload) => ({ ...payload, fields: undefined, changes: undefined }))
+
+    expect(kept).toHaveLength(3)
+    expect(new Set(kept.map((payload) => JSON.stringify(payload))).size).toBe(1)
+    expect(kept[0]).toMatchObject({
+      url: "https://linear.example/issue/ENG-102",
+      createdAt: "2026-10-02T10:00:00.000Z",
+      authorName: "Ines Calder",
+      key: "ENG-102",
+      title: "Invoice PDF export",
+      containerId: null
+    })
+  })
+})
+
+describe("the pull request", () => {
+  test("is open with its reviewer named, and then merged with that change recorded", () => {
+    const versions = payloadsOf(objectOf("#214")).map((payload) => ("fields" in payload ? [payload.fields, payload.changes] : undefined))
+
+    expect(versions).toEqual([
+      [{ state: "open", reviewer: "Maya Okafor" }, []],
+      [
+        { state: "merged", reviewer: "Maya Okafor" },
+        [{ field: "state", from: "open", to: "merged", at: "2026-11-02T09:45:00.000Z", actorRef: "theo" }]
+      ]
+    ])
+    expect(headOf(objectOf("#214"))).toMatchObject({
+      objectId: "pull_request:tallybrook/ledger-service#214",
+      payload: { key: "#214", containerId: "tallybrook/ledger-service", url: "https://github.example/tallybrook/ledger-service/pull/214" }
+    })
+  })
+
+  test("every review and comment is a comment on it, by the person who wrote it", () => {
+    const written = [...happenings(SMALL_WORLD, "pull_request.reviewed"), ...happenings(SMALL_WORLD, "pull_request.commented")]
+
+    expect(written.length).toBeGreaterThan(0)
+    for (const comment of written) {
+      expect(versionsOf(objectOf(comment.id)), comment.id).toMatchObject([
+        {
+          objectId: `comment:${comment.id}`,
+          kind: "comment",
+          actorRef: comment.by,
+          payload: { parentId: objectOf("#214").objectId, text: comment.text, createdAt: comment.at }
+        }
+      ])
+    }
+  })
+})
+
+describe("the document", () => {
+  test("names its author on its first line and puts each section under a heading", () => {
+    const [first, second] = payloadsOf(objectOf("billing-migration-design")).map((payload) => payload.text)
+
+    expect(first?.split("\n\n").filter((_block, index) => index % 2 === 1)).toEqual([
+      "## Goal",
+      "## Dual-write",
+      "## Webhooks",
+      "## Backfill",
+      "## Cutover"
+    ])
+    expect(first?.startsWith("Author: Maya Okafor\n\n## Goal\n\nMove invoice and payment writes")).toBe(true)
+    expect(second).toBe(first?.replace("one week", "two weeks"))
+    expect(second).not.toBe(first)
+  })
+
+  test("keeps the author it was written by when someone else edits it", () => {
+    expect(versionsOf(objectOf("billing-migration-design")).map((version) => version.actorRef)).toEqual(["maya", "theo"])
+    expect(payloadsOf(objectOf("billing-migration-design")).map((payload) => [payload.authorName, payload.createdAt])).toEqual([
+      ["Maya Okafor", "2026-10-05T14:00:00.000Z"],
+      ["Maya Okafor", "2026-10-05T14:00:00.000Z"]
+    ])
+  })
+})
+
+describe("the transcript", () => {
+  test("is one segment for each line, in order, final when the line has been said", () => {
+    const meeting = only(happenings(SMALL_WORLD, "meeting.held"))
+    const segments = EMITTED.events.meeting.map((event) => (event.op === "upsert" && "seq" in event.payload ? event.payload : undefined))
+
+    expect(segments.map((segment) => [segment?.seq, segment?.startMs, segment?.endMs, segment?.text])).toEqual(
+      meeting.lines.map((line, seq) => [seq, line.startMs, line.endMs, line.text])
+    )
+    expect(EMITTED.events.meeting[5]).toMatchObject({
+      objectId: "transcript_segment:billing-sync-2026-11-04/5",
+      occurredAt: "2026-11-04T15:00:46.500Z",
+      visibility: "private",
+      payload: { url: null, createdAt: "2026-11-04T15:00:46.500Z", meetingId: "billing-sync-2026-11-04", meetingTitle: "Billing sync" }
+    })
+  })
+
+  test("puts the lines of whoever recorded the meeting on the microphone and everyone else's on the system channel", () => {
+    const meeting = only(happenings(SMALL_WORLD, "meeting.held"))
+    const channels = EMITTED.events.meeting.map((event) =>
+      event.op === "upsert" && "channel" in event.payload ? event.payload.channel : ""
+    )
+
+    expect(channels).toEqual(meeting.lines.map((line) => (line.speaker === meeting.by ? "microphone" : "system")))
+    expect(new Set(channels)).toEqual(new Set(["microphone", "system"]))
+  })
+})
+
+describe("the questions of the small world", () => {
+  test("every piece of evidence, for an answer and for what it replaced, is an object the streams hold", () => {
+    for (const question of EMITTED.questions) {
+      for (const ref of [...question.evidence, ...question.previousEvidence]) {
+        expect(versionsOf(ref).length, `${question.id}: ${ref.objectId}`).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  test("only a changed answer has evidence for what it replaced, and some of them have: none of it is evidence for the answer too", () => {
+    const withEarlier = EMITTED.questions.filter((question) => question.previousEvidence.length > 0)
+
+    expect(withEarlier.map((question) => question.kind)).toEqual(withEarlier.map(() => "changed"))
+    expect(withEarlier.length).toBeGreaterThanOrEqual(3)
+    for (const question of withEarlier) {
+      expect(
+        question.previousEvidence.filter((ref) => question.evidence.some((current) => key(current) === key(ref))),
+        question.id
+      ).toEqual([])
+    }
+  })
+
+  test("the newest version of what is evidence only for a replaced value does not say the answer", () => {
+    for (const question of EMITTED.questions) {
+      const saying = question.previousEvidence.filter((ref) => says(headOf(ref), question.answer ?? ""))
+
+      expect(saying, question.id).toEqual([])
+    }
+  })
+
+  test("the newest version of some evidence says the answer, in its text or as a field it shows", () => {
+    expect(ANSWERABLE.length).toBeGreaterThanOrEqual(8)
+    for (const question of ANSWERABLE) {
+      const saying = question.evidence.filter((ref) => says(headOf(ref), question.answer ?? ""))
+
+      expect(saying.length, question.id).toBeGreaterThan(0)
+    }
+  })
+
+  test("some version of the evidence of a changed answer says what it was before, in its text or as a change it recorded", () => {
+    const changed = EMITTED.questions.filter((question) => question.kind === "changed")
+
+    expect(changed.length).toBeGreaterThanOrEqual(4)
+    for (const question of changed) {
+      const versions = [...question.evidence, ...question.previousEvidence].flatMap(versionsOf)
+
+      expect(
+        versions.filter((version) => saysItWas(version, question.previous ?? "", question.answer ?? "")).length,
+        question.id
+      ).toBeGreaterThan(0)
+    }
+  })
+
+  test("a fact a source keeps as a field is answered by that field, and what it replaced by the change the source recorded", () => {
+    const fields = { owner: "assignee", "due-date": "dueDate", status: "status", "pdf-export-owner": "assignee", reviewer: "reviewer" }
+
+    for (const [id, field] of Object.entries(fields)) {
+      const question = only(EMITTED.questions.filter((asked) => asked.id === id))
+      const newest = question.evidence.flatMap((ref) => payloadsOf(ref).slice(-1))
+      const tracked = only(newest.flatMap((payload) => ("fields" in payload ? [payload] : [])))
+      const replaced = tracked.changes.filter((change) => change.field === field).at(-1)?.from
+
+      expect({ shown: tracked.fields[field], replaced: replaced ?? null }, id).toEqual({
+        shown: question.answer,
+        replaced: question.previous
+      })
+    }
+  })
+
+  test("the terms of an answerable question are all found, as whole words, in the newest version of one piece of its evidence", () => {
+    for (const question of ANSWERABLE) {
+      const matching = question.evidence.filter((ref) => question.terms.every((term) => holds(searchableText(headOf(ref)), term)))
+
+      expect(question.terms.length, question.id).toBeGreaterThanOrEqual(2)
+      expect(matching.length, question.id).toBeGreaterThan(0)
+    }
+  })
+
+  test("no event holds a word that so much as begins like a term of an unanswerable question", () => {
+    const unanswerable = EMITTED.questions.filter((question) => question.kind === "unanswerable")
+    const everything = ALL_EVENTS.map((event) => JSON.stringify(event).toLowerCase()).join("\n")
+
+    expect(unanswerable.map((question) => question.terms)).toEqual([["budget"], ["account", "manager"]])
+    for (const term of unanswerable.flatMap((question) => question.terms)) {
+      expect(
+        UNANSWERABLE_ROOTS.filter((root) => term.startsWith(root)),
+        term
+      ).toHaveLength(1)
+    }
+    expect(UNANSWERABLE_ROOTS.filter((root) => everything.includes(root))).toEqual([])
+    expect(everything).not.toContain("account manager")
+  })
+
+  test("every name a person is called by is used somewhere in the text", () => {
+    const text = ALL_EVENTS.map(searchableText).join("\n")
+    const names = SMALL_WORLD.people.flatMap((person) => person.aliases)
+
+    expect(names.length).toBeGreaterThan(SMALL_WORLD.people.length)
+    expect(names.filter((name) => !holds(text, name))).toEqual([])
+  })
+})
+
+describe("emitting any world", () => {
+  const HELLO: MessagePosted = {
+    type: "message.posted",
+    at: "2026-10-01T09:00:00.000Z",
+    by: "ada",
+    channel: "C09",
+    id: "hello",
+    text: "Hello, wombat."
+  }
+  const TINY: World = {
+    name: "tiny",
+    description: "One person and one channel.",
+    start: "2026-10-01T00:00:00.000Z",
+    end: "2026-10-01T23:59:59.999Z",
+    people: [{ id: "ada", name: "Ada Quill", aliases: [] }],
+    channels: [{ id: "C09", name: "general", visibility: "public" }],
+    timeline: [HELLO],
+    questions: []
+  }
+
+  test("gives a world of one message one event, and every other stream empty", () => {
+    const files = workspaceFiles(TINY)
+
+    expect(emitWorkspace(TINY).events.slack).toHaveLength(1)
+    expect(files["slack.jsonl"]?.split("\n")).toHaveLength(2)
+    expect({ ...files, "slack.jsonl": undefined, "workspace.json": undefined }).toEqual({
+      "linear.jsonl": "",
+      "github.jsonl": "",
+      "docs.jsonl": "",
+      "meetings.jsonl": "",
+      "questions.json": "[]\n"
+    })
+  })
+
+  const BROKEN: [what: string, happening: Happening, named: string][] = [
+    ["a person", { ...HELLO, by: "nobody" }, 'the person "nobody"'],
+    ["a channel", { ...HELLO, channel: "C00" }, 'the channel "C00"'],
+    ["a thread", { ...HELLO, thread: "elsewhere" }, 'the message "elsewhere"'],
+    [
+      "a message to edit",
+      { type: "message.edited", at: HELLO.at, by: "ada", message: "elsewhere", text: "Hi." },
+      'the message "elsewhere"'
+    ],
+    ["a message to delete", { type: "message.deleted", at: HELLO.at, by: "ada", message: "elsewhere" }, 'the message "elsewhere"'],
+    ["a task to change", { type: "task.changed", at: HELLO.at, by: "ada", task: "ENG-9", field: "status", to: "Done" }, 'the task "ENG-9"'],
+    ["a pull request to merge", { type: "pull_request.merged", at: HELLO.at, by: "ada", number: 9 }, "the pull request 9"],
+    ["a document to edit", { type: "document.edited", at: HELLO.at, by: "ada", document: "notes", sections: [] }, 'the document "notes"']
+  ]
+
+  test.each(BROKEN)("refuses a timeline that refers to %s the world does not have by then", (_what, happening, named) => {
+    expect(() => emitWorkspace({ ...TINY, timeline: [happening] })).toThrow(
+      `the world refers to ${named}, which does not exist at that point`
+    )
+  })
+
+  test("refuses a question whose evidence is nothing the world has", () => {
+    const question: Omit<Question, "evidence"> = {
+      id: "q",
+      kind: "unchanged",
+      question: "Who said hello?",
+      answer: "Ada Quill",
+      previous: null,
+      previousEvidence: [],
+      terms: ["hello"]
+    }
+
+    expect(() => emitWorkspace({ ...TINY, questions: [{ ...question, evidence: ["elsewhere"] }] })).toThrow('the evidence "elsewhere"')
+    expect(() => emitWorkspace({ ...TINY, questions: [{ ...question, evidence: [], previousEvidence: ["elsewhere"] }] })).toThrow(
+      'the evidence "elsewhere"'
+    )
+    expect(
+      emitWorkspace({ ...TINY, questions: [{ ...question, evidence: ["hello"], previousEvidence: ["hello"] }] }).questions
+    ).toMatchObject([
+      {
+        id: "q",
+        evidence: [{ source: "slack", objectId: "message:C09/1790845200.000000" }],
+        previousEvidence: [{ source: "slack", objectId: "message:C09/1790845200.000000" }]
+      }
+    ])
+  })
+
+  const BUDGET: MessagePosted = { ...HELLO, id: "budget", text: "The budget is forty thousand." }
+  const TASK: Happening = {
+    type: "task.created",
+    at: HELLO.at,
+    by: "ada",
+    task: "ENG-1",
+    title: "Count the wombats",
+    description: "A made-up task.",
+    status: "Todo",
+    assignee: "ada",
+    dueDate: "2026-10-20"
+  }
+  const LATER = "2026-10-01T10:00:00.000Z"
+  const SAME_MOMENT: [what: string, timeline: Happening[], complaint: string][] = [
+    [
+      "two messages posted in one channel at one moment",
+      [HELLO, BUDGET],
+      'the things "hello" and "budget" of the world would be one object, slack message:C09/1790845200.000000'
+    ],
+    [
+      "a task of which two fields change at one moment",
+      [
+        TASK,
+        { type: "task.changed", at: LATER, by: "ada", task: "ENG-1", field: "status", to: "In Progress" },
+        { type: "task.changed", at: LATER, by: "ada", task: "ENG-1", field: "dueDate", to: "2026-10-27" }
+      ],
+      `two events of the world are both the version ${LATER} of linear issue:ENG-1`
+    ],
+    [
+      "a message that is posted and deleted at one moment",
+      [HELLO, { type: "message.deleted", at: HELLO.at, by: "ada", message: "hello" }],
+      `two events of the world are both the version ${HELLO.at} of slack message:C09/1790845200.000000`
+    ],
+    [
+      "a message that is posted and edited at one moment",
+      [HELLO, { type: "message.edited", at: HELLO.at, by: "ada", message: "hello", text: "Hello, numbat." }],
+      `two events of the world are both the version ${HELLO.at} of slack message:C09/1790845200.000000`
+    ],
+    ["two things under one id", [TASK, { ...TASK, at: LATER }], 'the world has two things called "ENG-1"'],
+    ["a message under the id of a task", [TASK, { ...HELLO, id: "ENG-1" }], 'the world has two things called "ENG-1"']
+  ]
+
+  test.each(SAME_MOMENT)("refuses %s: ingest would take the second for the first, and keep only one", (_what, timeline, complaint) => {
+    expect(() => emitWorkspace({ ...TINY, timeline })).toThrow(complaint)
+  })
+
+  test("takes messages of one moment in two channels, and two changes to a task a moment apart", () => {
+    const elsewhere: World = { ...TINY, channels: [...TINY.channels, { id: "C10", name: "random", visibility: "public" }] }
+    const apart: Happening[] = [
+      TASK,
+      { type: "task.changed", at: LATER, by: "ada", task: "ENG-1", field: "status", to: "In Progress" },
+      { type: "task.changed", at: "2026-10-01T10:00:00.001Z", by: "ada", task: "ENG-1", field: "dueDate", to: "2026-10-27" }
+    ]
+
+    expect(emitWorkspace({ ...elsewhere, timeline: [HELLO, { ...BUDGET, channel: "C10" }] }).events.slack).toHaveLength(2)
+    expect(emitWorkspace({ ...TINY, timeline: apart }).events.linear).toHaveLength(3)
+  })
+
+  test("refuses to emit an event the schema refuses, and names the event without repeating what it says", () => {
+    const emit = (): unknown => emitWorkspace({ ...TINY, timeline: [{ ...HELLO, at: "2026-10-01" }] })
+
+    expect(emit).toThrow(/^the message event of slack message:C09\/1790812800\.000000 at 2026-10-01 does not fit the event schema$/)
+  })
+})

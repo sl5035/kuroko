@@ -2,18 +2,12 @@ import fs from "node:fs"
 import path from "node:path"
 import { EventEmitter } from "node:events"
 import {
-  DEFAULT_PROMPT,
   DEFAULT_SETTINGS,
   DEFAULT_SHORTCUTS,
-  LANGUAGES,
-  LEGACY_DEFAULT_SHORTCUTS,
-  RETIRED_DEFAULT_SHORTCUTS,
-  LEGACY_DEFAULT_SYSTEM_PROMPTS,
-  type Prompt,
+  isAudioSource,
   type Settings,
   type SettingsView,
-  type ShortcutAction,
-  type Shortcuts
+  type ShortcutAction
 } from "../../shared/types"
 
 /**
@@ -23,16 +17,16 @@ export class SettingsStore extends EventEmitter {
   private data: Settings
   private shortcutConflicts: ShortcutAction[] = []
 
-  constructor(
-    private readonly file: string,
-    private readonly meta: { version: string } = { version: "0.0.0" }
-  ) {
+  constructor(private readonly file: string) {
     super()
-    this.data = this.load()
+    const { settings, stale } = this.load()
+    this.data = settings
+    // What an earlier build saved and this one does not keep goes from the file at once: one of them sealed a key there.
+    if (stale) this.persist()
   }
 
   get(): Settings {
-    return { ...this.data, prompts: this.data.prompts.map((p) => ({ ...p })) }
+    return { ...this.data }
   }
 
   update(patch: Partial<Settings>): Settings {
@@ -48,10 +42,6 @@ export class SettingsStore extends EventEmitter {
     return () => this.off("change", listener)
   }
 
-  activePrompt(): Prompt {
-    return this.data.prompts.find((p) => p.id === this.data.activePromptId) ?? this.data.prompts[0] ?? DEFAULT_PROMPT
-  }
-
   /** Recorded by the shortcut manager; not persisted. */
   setShortcutConflicts(actions: ShortcutAction[]): void {
     this.shortcutConflicts = actions
@@ -59,35 +49,28 @@ export class SettingsStore extends EventEmitter {
   }
 
   view(): SettingsView {
-    const settings = this.get()
-    return {
-      ...settings,
-      // The API key never leaves the main process.
-      ownKey: settings.ownKey ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) } : null,
-      version: this.meta.version,
-      shortcutConflicts: [...this.shortcutConflicts]
-    }
+    return { ...this.get(), shortcutConflicts: [...this.shortcutConflicts] }
   }
 
-  private load(): Settings {
+  /** The settings the file holds, and whether it holds anything else besides: `stale` is a file to be written again. */
+  private load(): { settings: Settings; stale: boolean } {
     try {
       if (fs.existsSync(this.file)) {
-        // Tighten permissions on load: nothing is written until a setting changes.
-        try { fs.chmodSync(this.file, 0o600); fs.chmodSync(path.dirname(this.file), 0o700) }
-        catch { console.warn("[settings] could not tighten existing settings permissions") }
-        const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings> & { __v?: number }
-        // v2: "microphone" used to be the silent default; nobody chose it. Move to mic + system.
-        if ((raw.__v ?? 1) < 2 && raw.audioSource === "microphone") raw.audioSource = "both"
-        // v3 (1.2.5): auto-answer is off until turned on. It used to be on by default, so turn it off once.
-        if ((raw.__v ?? 1) < 3) raw.autoAnswer = "off"
-        // v4: no global keys by default. Unbind shortcuts still on an earlier default once; keys picked later stay.
-        if ((raw.__v ?? 1) < 4) raw.shortcuts = withoutEarlierDefaults(raw.shortcuts)
-        return normalize({ ...DEFAULT_SETTINGS, ...raw })
+        // Tighten permissions on load: a file that holds only settings is not written until one changes.
+        try {
+          fs.chmodSync(this.file, 0o600)
+          fs.chmodSync(path.dirname(this.file), 0o700)
+        } catch {
+          console.warn("[settings] could not tighten existing settings permissions")
+        }
+        const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings>
+        const stale = typeof raw === "object" && raw !== null && Object.keys(raw).some((key) => !SAVED_KEYS.has(key))
+        return { settings: normalize({ ...DEFAULT_SETTINGS, ...raw }), stale }
       }
     } catch (err) {
       console.error("[settings] failed to read settings, using defaults:", err)
     }
-    return normalize({ ...DEFAULT_SETTINGS })
+    return { settings: normalize({ ...DEFAULT_SETTINGS }), stale: false }
   }
 
   private persist(): void {
@@ -103,50 +86,23 @@ export class SettingsStore extends EventEmitter {
   }
 }
 
-const SETTINGS_VERSION = 4
+/** Saved in the file as __v, so that a later change to what is saved can tell which files it has to upgrade. */
+const SETTINGS_VERSION = 5
+/** Every key a file of this version holds. */
+const SAVED_KEYS = new Set([...Object.keys(DEFAULT_SETTINGS), "__v"])
 
-/** Saved shortcuts with every key still on an earlier default (Ctrl+Alt chords, plain Ctrl chords) unbound. */
-function withoutEarlierDefaults(saved: Shortcuts | undefined): Shortcuts | undefined {
-  if (!saved || typeof saved !== "object") return saved
-  const earlierDefaults = [LEGACY_DEFAULT_SHORTCUTS, ...RETIRED_DEFAULT_SHORTCUTS]
-  const out = { ...saved }
-  for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutAction[]) {
-    const v = out[key]
-    if (typeof v === "string" && earlierDefaults.some((d) => d[key] === v.trim())) out[key] = ""
-  }
-  return out
-}
-
+/** Settings in which every value is one its setting can hold: a saved value that is not becomes the default. */
 export function normalize(s: Settings): Settings {
-  const squash = (t: string) => t.replace(/\s+/g, " ").trim()
-  const prompts = (Array.isArray(s.prompts) && s.prompts.length > 0
-    ? s.prompts.filter((p) => p && typeof p.id === "string" && typeof p.content === "string")
-    : [DEFAULT_PROMPT]
-  ).map((p) =>
-    // A prompt still on an earlier default follows the current one; edited prompts stay as they are.
-    LEGACY_DEFAULT_SYSTEM_PROMPTS.some((old) => squash(p.content) === squash(old)) ? { ...p, content: DEFAULT_PROMPT.content } : p
-  )
-  if (prompts.length === 0) prompts.push({ ...DEFAULT_PROMPT })
-  const activePromptId = prompts.some((p) => p.id === s.activePromptId) ? s.activePromptId : prompts[0].id
   const shortcuts = { ...DEFAULT_SHORTCUTS }
   for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutAction[]) {
     const v = s.shortcuts?.[key]
     if (typeof v === "string") shortcuts[key] = v.trim()
   }
-  // Named key by key: whatever else an earlier build saved (its account, its device id) is dropped.
+  // Named key by key: whatever else an earlier build saved (its account, its device id, its own key) is dropped.
   return {
-    audioSource: s.audioSource,
-    audioDeviceId: s.audioDeviceId,
-    autoAnswer: s.autoAnswer,
-    answerLength: s.answerLength,
-    prompts: prompts.length > 0 ? prompts : [DEFAULT_PROMPT],
-    activePromptId,
+    audioSource: isAudioSource(s.audioSource) ? s.audioSource : DEFAULT_SETTINGS.audioSource,
+    audioDeviceId: typeof s.audioDeviceId === "string" ? s.audioDeviceId : DEFAULT_SETTINGS.audioDeviceId,
     shortcuts,
-    ownKey:
-      s.ownKey && typeof s.ownKey.baseUrl === "string" && /^https?:\/\//i.test(s.ownKey.baseUrl) && typeof s.ownKey.model === "string" && s.ownKey.model
-        ? { baseUrl: s.ownKey.baseUrl, model: s.ownKey.model, key: typeof s.ownKey.key === "string" ? s.ownKey.key : "" }
-        : null,
-    outputLanguage: LANGUAGES.some((l) => l.code === s.outputLanguage) ? s.outputLanguage : "en",
     autoLaunch: s.autoLaunch === true,
     stealth: s.stealth !== false
   }

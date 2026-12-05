@@ -1,0 +1,33 @@
+{
+  "name": "small",
+  "description": "One project at Tallybrook, a made-up company that sells invoicing software: moving billing onto a new ledger service.",
+  "start": "2026-10-01T00:00:00.000Z",
+  "end": "2026-11-06T23:59:59.999Z",
+  "people": [
+    {
+      "id": "maya",
+      "name": "Maya Okafor",
+      "aliases": ["Maya"]
+    },
+    {
+      "id": "theo",
+      "name": "Theo Brandt",
+      "aliases": ["Theo"]
+    },
+    {
+      "id": "sam",
+      "name": "Sam Whitlock",
+      "aliases": ["Sam", "Whit"]
+    },
+    {
+      "id": "ines",
+      "name": "Ines Calder",
+      "aliases": ["Ines"]
+    },
+    {
+      "id": "jonas",
+      "name": "Jonas Reiter",
+      "aliases": ["Jonas"]
+    }
+  ]
+}

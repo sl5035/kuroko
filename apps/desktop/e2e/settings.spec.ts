@@ -1,0 +1,507 @@
+import { expect, type ElectronApplication } from "@playwright/test"
+import { homePaths } from "@kuroko/core/client"
+import {
+  answeringCore,
+  closeSettings,
+  connectWhenServed,
+  CORE_READY_MS,
+  coreProcessId,
+  filesHolding,
+  focusedWindow,
+  loggedOf,
+  quitApp,
+  SAMPLE_WORKSPACE,
+  SETTINGS_TITLE,
+  showSection,
+  test
+} from "./support"
+import { focusHeldBack } from "./support/screen"
+
+/** Nobody's key: no provider is ever sent it. */
+const MADE_UP_KEY = "made-up-anthropic-key-for-the-settings-0123456789"
+/** Notes whose longer words no log has of its own, so one that is found there came from the notes. */
+const NOTES = "my wombat squad owns the quokka rollout"
+const LATER_NOTES = "the numbat crew minds the bilby burrow"
+/** A question the scripted model provider answers from the sample workspace, with a line that cites its source. */
+const USAGE_QUESTION = "Who owns ENG-101, the billing migration?"
+/** The page asks a running core again every five seconds: long enough for that to have happened twice over. */
+const ASKED_AGAIN_MS = 15_000
+
+/** The roles a row of Usage can be of, in the order the section lists them, each under its name there. */
+const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
+  { role: "answer.fast", label: "Fast answers" },
+  { role: "answer.deep", label: "Deep answers" },
+  { role: "classify", label: "Classifying" },
+  { role: "extract", label: "Extracting" },
+  { role: "embed", label: "Embedding" }
+]
+
+/** What a core counts of the calls for one role on one day, as much of it as Usage shows. */
+interface Used {
+  calls: number
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  costUsd: number | null
+}
+
+/** Two days of one role as one. A cost the core does not know adds nothing, and the sum is unknown only when both are. */
+function added(one: Used, other: Used): Used {
+  return {
+    calls: one.calls + other.calls,
+    inputTokens: one.inputTokens + other.inputTokens,
+    cachedTokens: one.cachedTokens + other.cachedTokens,
+    outputTokens: one.outputTokens + other.outputTokens,
+    costUsd: one.costUsd === null ? other.costUsd : one.costUsd + (other.costUsd ?? 0)
+  }
+}
+
+/** The cells of a row of Usage after its name, as the section has to write them: the counts, then the cost to a hundredth of a cent. */
+function cellsOf({ calls, inputTokens, cachedTokens, outputTokens, costUsd }: Used): string[] {
+  const counts = [calls, inputTokens, cachedTokens, outputTokens].map((count) => count.toLocaleString("en-US"))
+  if (costUsd === null) return [...counts, "Unknown"]
+  return [...counts, costUsd > 0 && costUsd < 0.0001 ? "< $0.0001" : `$${costUsd.toFixed(4)}`]
+}
+
+/** The titles of the app's windows as the shell has them, which is what their frames show. */
+function windowTitles(app: ElectronApplication): Promise<string[]> {
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getTitle()))
+}
+
+/**
+ * Has the settings page keep what it shows from now on in `window.statesShown`, oldest first: each state, with
+ * "| facts" after it while the page lists what the core says of itself. A page that was loaded again would have lost it.
+ */
+const KEEP_STATES_SHOWN = `void (() => {
+  const shown = () => {
+    const state = document.querySelector('[role="status"]')?.innerText.replace(/\\s+/g, " ") ?? null
+    return document.querySelector("dl") ? state + " | facts" : state
+  }
+  window.statesShown = [shown()]
+  const keep = () => {
+    if (window.statesShown.at(-1) !== shown()) window.statesShown.push(shown())
+  }
+  new MutationObserver(keep).observe(document.body, { subtree: true, childList: true, characterData: true })
+})()`
+
+/** What a section says over what it holds while the core that went is started again. */
+const CORE_STARTED_AGAIN = "Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs."
+
+/**
+ * Kills the app's core, and the one started in its place once that one serves: the second exit is followed by two
+ * seconds in which no core runs, which is long enough for a test to type something into a section.
+ */
+async function coreKilledTwice(app: ElectronApplication, home: string): Promise<void> {
+  const first = await coreProcessId(app)
+  process.kill(first, "SIGKILL")
+  const second = await coreProcessId(app, first)
+  const served = await connectWhenServed(homePaths(home).socket)
+  served.close()
+  process.kill(second, "SIGKILL")
+}
+
+test("the settings window shows what the core is doing, follows it through a restart, and closes without quitting the app", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  // What the window has to show is asked of the core by a client of the test's own.
+  const client = await connectWhenServed(homePaths(home).socket)
+  const { coreVersion } = await client.call("health", {})
+  client.close()
+
+  // Nothing opens the window but the user: until the gear is clicked there is the toolbar alone.
+  expect(await windowTitles(app)).not.toContain(SETTINGS_TITLE)
+  const gear = toolbar.getByRole("button", { name: "Settings" })
+  const [settings] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  expect(settings.url()).toMatch(/#\/settings$/)
+
+  // The window opens on the first section its sidebar lists. What the core is doing is in the last one.
+  await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeVisible()
+  await showSection(settings, "Diagnostics")
+  await expect(settings.getByRole("status")).toHaveText("Running")
+  await expect(settings.getByText(coreVersion, { exact: true })).toBeVisible()
+  await expect(settings.getByRole("button", { name: "Open the log folder" })).toBeVisible()
+  await settings.screenshot({ path: test.info().outputPath("settings.png") })
+
+  // An ordinary window under its own title, which the page's title has not replaced. It is hidden from screen
+  // capture as the overlay is, and does not float over the other apps as the overlay does.
+  const made = await app.evaluate(({ BrowserWindow }, title) => {
+    const window = BrowserWindow.getAllWindows().find((candidate) => candidate.getTitle() === title)
+    return window && { hiddenFromCapture: window.isContentProtected(), floating: window.isAlwaysOnTop(), resizable: window.isResizable() }
+  }, SETTINGS_TITLE)
+  expect(made).toEqual({ hiddenFromCapture: true, floating: false, resizable: true })
+
+  // There is only ever one: asked for again, no second window is made.
+  await toolbar.evaluate(`window.api.invoke("windows:show-settings")`)
+  expect((await windowTitles(app)).filter((title) => title === SETTINGS_TITLE)).toHaveLength(1)
+
+  // While the window is in sight the page asks the core again by itself, so the uptime it shows moves on. Whether it
+  // stops out of sight cannot be seen from here: Playwright holds every page it drives in sight.
+  const uptime = settings.locator('dt:text-is("Uptime") + dd')
+  const uptimeShown = await uptime.textContent()
+  await expect.poll(() => uptime.textContent(), { timeout: ASKED_AGAIN_MS }).not.toBe(uptimeShown)
+
+  const loadedAt = await settings.evaluate(`performance.timeOrigin`)
+  await settings.evaluate(KEEP_STATES_SHOWN)
+  process.kill(await coreProcessId(app), "SIGKILL")
+  // "Starting…" shows between the two for as long as the new core takes to answer, which can be less than a frame.
+  // What a core said of itself goes when that core does: the list comes back only with the next core's own answer.
+  await expect
+    .poll(() => settings.evaluate(`window.statesShown.filter((shown) => shown !== "Starting…")`), { timeout: CORE_READY_MS })
+    .toEqual(["Running | facts", "Restarting The core stopped unexpectedly. Kuroko is starting it again.", "Running", "Running | facts"])
+  // The core that was started in the first one's place answers for itself, in the page that was there all along.
+  await expect(settings.getByText(coreVersion, { exact: true })).toBeVisible()
+  expect(await settings.evaluate(`performance.timeOrigin`)).toBe(loadedAt)
+
+  // Closing the window closes that window: the toolbar stays, and the gear opens the settings again.
+  await closeSettings(app, settings)
+  expect(await windowTitles(app)).not.toContain(SETTINGS_TITLE)
+  await expect(toolbar.getByRole("button", { name: "Ask" })).toBeVisible()
+  const [reopened] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  await showSection(reopened, "Diagnostics")
+  await expect(reopened.getByRole("status")).toHaveText("Running")
+})
+
+// Behind a locked screen or a screen saver no window of any app takes the focus, whatever the code does. So this is a
+// test of its own, skipped there: nothing else that is checked of the settings window waits behind it.
+test("the settings window takes the focus when the user opens it", async ({ launchApp }) => {
+  test.skip(focusHeldBack(), "the Mac's screen is locked or its screen saver is up, and no window takes the focus then")
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+
+  // It is shown a moment after it is made, and has the focus from then on.
+  await expect.poll(() => focusedWindow(app)).toBe(SETTINGS_TITLE)
+})
+
+test("the Keys, Models and Notes sections show what the core holds, and what is saved in them is what the core then holds", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // What the sections have to show, and what became of what they saved, is asked of the core by a client of the test's own.
+  const client = await connectWhenServed(homePaths(home).socket)
+  const status = settings.getByRole("status")
+  const save = settings.getByRole("button", { name: "Save" })
+
+  // Keys is where the window opens, as the first section the sidebar lists: a row for each provider under what its key
+  // is for, and no key set.
+  await expect(settings.getByRole("navigation", { name: "Settings" }).getByRole("button")).toHaveText([
+    "Keys",
+    "Models",
+    "Notes",
+    "Sources",
+    "Meetings",
+    "Usage",
+    "Diagnostics"
+  ])
+  await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeVisible()
+  const answers = settings.getByRole("region", { name: "Answers" })
+  const speech = settings.getByRole("region", { name: "Speech-to-text" })
+  await expect(answers.getByRole("heading", { level: 3 })).toHaveText(["OpenAI", "Anthropic"])
+  await expect(speech.getByRole("heading", { level: 3 })).toHaveText(["AssemblyAI", "Deepgram"])
+  await expect(status).toHaveText(["Not set", "Not set", "Not set", "Not set"])
+  await expect(speech.getByText(/^Opt out of model training in your AssemblyAI account/)).toBeVisible()
+
+  // With no key for a model that answers, Models says so, and where one goes.
+  await showSection(settings, "Models")
+  const noAnswerKey = settings.getByText("No key for a model that answers is set yet, so Kuroko can't answer. Add one under Keys.")
+  await expect(noAnswerKey).toBeVisible()
+
+  // What the shell will not take as a key is not saved, and the row says why in the shell's own words.
+  await showSection(settings, "Keys")
+  const anthropic = settings.getByRole("form", { name: "Anthropic" })
+  const field = anthropic.getByLabel("Anthropic key")
+  await field.fill("no key is written with an é")
+  await anthropic.getByRole("button", { name: "Save" }).click()
+  await expect(anthropic.getByRole("alert")).toHaveText(
+    "Kuroko can't use that as a key. Paste it again as your provider shows it: 500 characters at most, on one line."
+  )
+  await expect(anthropic.getByRole("status")).toHaveText("Not set")
+
+  // A key that is saved is marked so because the core says that it holds it, and the page has nothing of it after that.
+  await field.fill(MADE_UP_KEY)
+  await anthropic.getByRole("button", { name: "Save" }).click()
+  await expect(anthropic.getByRole("status")).toHaveText("Saved")
+  await expect(anthropic.getByRole("alert")).toHaveCount(0)
+  await expect(field).toHaveValue("")
+  expect(await settings.content()).not.toContain(MADE_UP_KEY)
+  const held = (await client.call("secrets.status", {})).secrets.filter(({ set }) => set)
+  expect(held.map(({ name }) => name)).toEqual(["anthropic.apiKey"])
+  await settings.screenshot({ path: test.info().outputPath("keys.png") })
+
+  // Models has a row for every role the core has and one for the embedding model, each left to the core.
+  await showSection(settings, "Models")
+  const rows = ["Fast answers", "Deep answers", "Classifying", "Extracting", "Embedding"]
+  await expect(settings.getByRole("group").getByRole("heading")).toHaveText(rows)
+  for (const row of rows) await expect(settings.getByRole("group", { name: row }).getByLabel("Provider")).toHaveValue("default")
+  // The section asked the core which keys it holds before this question was put, so that answer is in by now.
+  await settings.evaluate(`window.api.core.call("secrets.status", {})`)
+  await expect(noAnswerKey).toHaveCount(0)
+
+  // A role that is given a provider is not saved before it has a model.
+  const fast = settings.getByRole("group", { name: "Fast answers" })
+  await expect(status).toHaveText("Saved")
+  await fast.getByLabel("Provider").selectOption({ label: "Anthropic" })
+  await expect(status).toHaveText("Fast answers has a provider and no model. Type the model's name, or choose Default.")
+  await expect(save).toBeDisabled()
+  // A name the protocol does not take is refused on its way to the core, which the section says by the error's code.
+  await fast.getByLabel("Model", { exact: true }).fill("claude made up")
+  await expect(status).toHaveText("Not saved yet")
+  await save.click()
+  await expect(settings.getByRole("alert")).toHaveText("Kuroko can't use that value. Check what you entered, then try again.")
+  expect((await client.call("settings.get", {})).settings["models.roles"]["answer.fast"]).toBeNull()
+  // With a name it does take, the role is what the core then holds, beside the roles that were not touched.
+  await fast.getByLabel("Model", { exact: true }).fill("claude-made-up-5")
+  await save.click()
+  await expect(status).toHaveText("Saved")
+  await expect(settings.getByRole("alert")).toHaveCount(0)
+  expect((await client.call("settings.get", {})).settings["models.roles"]).toEqual({
+    "answer.fast": { provider: "anthropic", model: "claude-made-up-5", effort: "low" },
+    "answer.deep": null,
+    classify: null,
+    extract: null
+  })
+  await settings.getByRole("heading", { name: "Models", exact: true }).scrollIntoViewIfNeeded()
+  await settings.screenshot({ path: test.info().outputPath("models.png") })
+
+  // Notes are saved when their field is left, by a press on Save as by any other way out of it.
+  await showSection(settings, "Notes")
+  const notes = settings.getByLabel("Background notes")
+  await expect(notes).toHaveValue("")
+  await expect(settings.getByText("0 of 4,000 characters")).toBeVisible()
+  await notes.fill(NOTES)
+  await expect(status).toHaveText("Not saved yet")
+  // The caret is in the field, so the press leaves it, and that saves: the save switches Save off before the press is
+  // over. What the button sends by itself is checked where a save has failed and the caret is not in the field.
+  await save.click()
+  await expect(status).toHaveText("Saved")
+  expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(NOTES)
+  await notes.fill(LATER_NOTES)
+  await notes.blur()
+  await expect(status).toHaveText("Saved")
+  expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(LATER_NOTES)
+  await settings.screenshot({ path: test.info().outputPath("notes.png") })
+  // Notes that another client changes are shown as the core then holds them, without being asked for.
+  await client.call("settings.set", { changes: { "answer.notes": NOTES } })
+  await expect(notes).toHaveValue(NOTES)
+  client.close()
+
+  // A core that goes is said to be away, over what was read of it. The section is itself again once a core runs, with
+  // nothing asked of it: the notes are in the database the next core opens.
+  process.kill(await coreProcessId(app), "SIGKILL")
+  await expect(
+    settings.getByText("Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs.")
+  ).toBeVisible()
+  await settings.screenshot({ path: test.info().outputPath("notes-core-away.png") })
+  await expect(notes).toHaveValue(NOTES)
+  await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
+  await notes.fill(LATER_NOTES)
+  await save.click()
+  await expect(status).toHaveText("Saved")
+  const next = await connectWhenServed(homePaths(home).socket)
+  expect((await next.call("settings.get", {})).settings["answer.notes"]).toBe(LATER_NOTES)
+  next.close()
+
+  // The notes are the core's to keep, in its database: no log has a word of them. The key is sealed, and nowhere as it was typed.
+  expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
+  await quitApp(app)
+  expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
+})
+
+test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // What the sections have to show is asked of the core by a client of the test's own, which also loads the source.
+  const client = await connectWhenServed(homePaths(home).socket)
+
+  // With nothing connected, the section says so, and how a source is connected for now.
+  await showSection(settings, "Sources")
+  await expect(settings.getByText(/^No source is connected yet\. For now a source is connected from the command line: /)).toBeVisible()
+  await settings.screenshot({ path: test.info().outputPath("sources-none.png") })
+
+  // The section was open all along: it asks the core again by itself, and lists the sample workspace once it is loaded.
+  await client.call("dev.seed", { path: SAMPLE_WORKSPACE })
+  const { accounts } = await client.call("sources.list", {})
+  expect(accounts).toHaveLength(1)
+  const [{ label, source: kind, events, chunks, streams }] = accounts
+  // The sample holds more than one of each, so what the section says of them is in the plural.
+  expect(Math.min(events, chunks, streams.length)).toBeGreaterThan(1)
+  const source = settings.getByRole("region", { name: label, exact: true })
+  await expect(source).toBeVisible({ timeout: ASKED_AGAIN_MS })
+  await expect(source.getByText(kind, { exact: true })).toBeVisible()
+  await expect(source.getByRole("status")).toHaveText("Connected")
+  await expect(source.getByText(`${events.toLocaleString("en-US")} events · ${chunks.toLocaleString("en-US")} chunks`)).toBeVisible()
+  await expect(source.getByText(/could not be read/)).toHaveCount(0)
+  // Each stream is a row, with the time of day the core read it through, by this Mac's clock as the page reads it.
+  await expect(source.getByRole("rowheader")).toHaveText(streams.map(({ stream }) => stream))
+  const readAt = streams.map(({ lastOkAt }) => {
+    if (lastOkAt === null) throw new Error("the load left a stream that was not read through")
+    const [time, half] = new Date(lastOkAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).split(/\s/)
+    return new RegExp(`, ${time}\\s${half}$`)
+  })
+  await expect(source.getByRole("cell")).toHaveText(readAt)
+  await expect(settings.getByText(/^No source is connected yet/)).toHaveCount(0)
+  await settings.screenshot({ path: test.info().outputPath("sources.png") })
+
+  // No model was called: the core holds no key, and loading a source asks no model without one.
+  await showSection(settings, "Usage")
+  await expect(settings.getByText("No model was called in the last seven days.")).toBeVisible()
+  expect((await client.call("usage.summary", {})).usage).toEqual([])
+  await settings.screenshot({ path: test.info().outputPath("usage.png") })
+  client.close()
+
+  // A core that goes is said to be away, over the source that was read of it. The section is itself again once a core
+  // runs, with nothing asked of it: the source is in the database the next core opens.
+  await showSection(settings, "Sources")
+  await expect(source).toBeVisible()
+  process.kill(await coreProcessId(app), "SIGKILL")
+  await expect(
+    settings.getByText("Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs.")
+  ).toBeVisible()
+  await expect(source.getByRole("rowheader")).toHaveText(streams.map(({ stream }) => stream))
+  await settings.screenshot({ path: test.info().outputPath("sources-core-away.png") })
+  await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
+  await expect(source.getByRole("status")).toHaveText("Connected")
+})
+
+test("the Usage section lists what the model calls used under each column, by role, for today and for the last seven days", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  // The calls are made for a client of the test's own, on the scripted provider and none other: a vector for every
+  // chunk of the sample workspace, and one question answered from it.
+  const client = await answeringCore(home, models)
+  const { answerId } = await client.call("answer.ask", { question: USAGE_QUESTION })
+  await expect.poll(async () => (await client.call("answer.get", { answerId })).state, { timeout: CORE_READY_MS }).toBe("cited")
+
+  // A core counts by the day and the role. Every call it counted is today's, so both periods have to show them all.
+  const { usage } = await client.call("usage.summary", {})
+  const rows = USAGE_ROLES.flatMap(({ role, label }) => {
+    const days: Used[] = usage.filter((day) => day.role === role)
+    return days.length === 0 ? [] : [{ label, cells: cellsOf(days.reduce(added)) }]
+  })
+  expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Embedding"])
+  // What the answer's model used differs from column to column, so a number under another column's name is found.
+  expect(new Set(rows[0].cells).size).toBe(rows[0].cells.length)
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Usage")
+  await expect(settings.getByRole("columnheader")).toHaveText(["Role", "Calls", "Tokens in", "Cached", "Tokens out", "Cost"])
+  for (const period of ["Today", "Last seven days"]) {
+    // A period is its name over a row for each role that was called, and a row is the role's name before its numbers.
+    const shown = settings.getByRole("rowgroup").filter({ has: settings.getByRole("rowheader", { name: period, exact: true }) })
+    await expect(shown.getByRole("rowheader")).toHaveText([period, ...rows.map(({ label }) => label)])
+    for (const { label, cells } of rows) {
+      const row = shown.getByRole("row").filter({ has: settings.getByRole("rowheader", { name: label, exact: true }) })
+      await expect(row.getByRole("cell")).toHaveText(cells)
+    }
+  }
+  await expect(settings.getByText("No model was called in the last seven days.")).toHaveCount(0)
+  await settings.screenshot({ path: test.info().outputPath("usage-by-role.png") })
+  client.close()
+})
+
+test("notes that were typed are saved when the settings window is closed, and when Kuroko quits, with the caret still in the field", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const gear = toolbar.getByRole("button", { name: "Settings" })
+  const [settings] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  // What became of the notes is asked of the core by a client of the test's own.
+  const client = await connectWhenServed(homePaths(home).socket)
+  const notesHeld = async (): Promise<string> => (await client.call("settings.get", {})).settings["answer.notes"]
+
+  // The field is never left, and Save never pressed: closing the window is all that happens to what was typed.
+  await showSection(settings, "Notes")
+  await expect(settings.getByLabel("Background notes")).toHaveValue("")
+  await settings.getByLabel("Background notes").fill(NOTES)
+  await expect(settings.getByRole("status")).toHaveText("Not saved yet")
+  expect(await notesHeld()).toBe("")
+  await closeSettings(app, settings)
+  await expect.poll(notesHeld).toBe(NOTES)
+  client.close()
+
+  // The window that is opened next shows them, and what is typed over them goes to the core as Kuroko quits.
+  const [reopened] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  await showSection(reopened, "Notes")
+  await expect(reopened.getByLabel("Background notes")).toHaveValue(NOTES)
+  await reopened.getByLabel("Background notes").fill(LATER_NOTES)
+  await expect(reopened.getByRole("status")).toHaveText("Not saved yet")
+  await quitApp(app)
+
+  // The core of the next run opens the database the first one closed.
+  await launchApp()
+  const next = await connectWhenServed(homePaths(home).socket)
+  expect((await next.call("settings.get", {})).settings["answer.notes"]).toBe(LATER_NOTES)
+  next.close()
+  expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
+})
+
+test("notes typed while no core runs stay as typed when their section is left, and Save sends them once a core runs", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Notes")
+  const notes = settings.getByLabel("Background notes")
+  await expect(notes).toHaveValue("")
+
+  await coreKilledTwice(app, home)
+  await expect(settings.getByText(CORE_STARTED_AGAIN)).toBeVisible()
+  await notes.fill(NOTES)
+  // Leaving the section leaves the field, and the save that makes is answered at once: no core runs.
+  await showSection(settings, "Models")
+  await showSection(settings, "Notes")
+
+  // The section has the notes of the core to show once one runs, and over them what was typed, with why it is not saved.
+  await expect(settings.getByText(CORE_STARTED_AGAIN)).toHaveCount(0, { timeout: CORE_READY_MS })
+  await expect(notes).toHaveValue(NOTES)
+  await expect(settings.getByRole("status")).toHaveText("Not saved yet")
+  await expect(settings.getByRole("alert")).toHaveText("Kuroko's core is not running right now. Try again in a moment.")
+  // The caret is not in the field, so the press does not leave it and only the button can send the notes: a press that
+  // left the field would save them by that, whatever the button did.
+  await expect(notes).not.toBeFocused()
+  await settings.getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByRole("status")).toHaveText("Saved")
+  await expect(settings.getByRole("alert")).toHaveCount(0)
+  const client = await connectWhenServed(homePaths(home).socket)
+  expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(NOTES)
+  client.close()
+})
+
+test("a key typed into the Keys section while no core runs is still in its field once a core runs", async ({ home, launchApp }) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // Keys is shown only once no core runs, so nothing has told this window yet which keys are held.
+  await showSection(settings, "Diagnostics")
+  await expect(settings.getByRole("status")).toHaveText("Running")
+
+  await coreKilledTwice(app, home)
+  await showSection(settings, "Keys")
+  await expect(settings.getByText("A key you save now is sealed all the same, and reaches the core when it starts.")).toBeVisible()
+  const deepgram = settings.getByRole("form", { name: "Deepgram" })
+  await deepgram.getByLabel("Deepgram key").fill(MADE_UP_KEY)
+
+  // The core that is started next says which keys it holds. The row then says so, and has what was typed into it.
+  await expect(deepgram.getByRole("status")).toHaveText("Not set", { timeout: CORE_READY_MS })
+  await expect(deepgram.getByLabel("Deepgram key")).toHaveValue(MADE_UP_KEY)
+  await expect(deepgram.getByRole("button", { name: "Save" })).toBeEnabled()
+})

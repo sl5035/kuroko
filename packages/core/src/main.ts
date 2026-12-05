@@ -1,0 +1,404 @@
+import path from "node:path"
+import { type Client, RpcError } from "@kuroko/protocol"
+import packageJson from "../package.json"
+import { connectCore } from "./client/index"
+import { createRetriever } from "./index/retrieval"
+import { derivationHandlers } from "./ingest/derive"
+import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { truncationHandlers } from "./ingest/truncate"
+import { STT_PROVIDERS } from "./live/stt/index"
+import { createAnthropicProvider } from "./models/anthropic"
+import { withCassette, type Cassette } from "./models/cassette"
+import { CATALOG, costOf } from "./models/catalog"
+import { createOpenAiProvider } from "./models/openai"
+import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
+import { createModelRunner } from "./models/run"
+import { type Clock, systemClock } from "./platform/clock"
+import { errorCode } from "./platform/errors"
+import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
+import { createPlatform, type Platform } from "./platform/index"
+import type { Logger } from "./platform/logger"
+import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
+import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
+import { createAnswers, tellAnswersChanged } from "./server/answers"
+import { createEmbeddingWork, followedBy } from "./server/embedding"
+import { createHandlers } from "./server/handlers"
+import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
+import { createRpcServer, type RpcServer } from "./server/rpc"
+import { createScheduler } from "./server/scheduler"
+import { createSessionService } from "./server/session"
+import { chooseStt, type SttProviderTable } from "./server/stt"
+import {
+  correctVectorTimes,
+  failRunningAnswers,
+  MIGRATIONS,
+  openDatabase,
+  openStore,
+  readSettings,
+  removeOrphanVectors,
+  schemaVersion,
+  unfinishedMeetings,
+  type Db
+} from "./store/index"
+import { deleteUnkeptLeftovers } from "./store/meetings"
+
+export interface StartCoreOptions {
+  /** The data folder; it is created when missing, and a relative path is resolved against the working directory. */
+  home: string
+  /** Seams to use in place of the real ones. */
+  platform?: Partial<Platform>
+  /** The sqlite-vec library to load: undefined finds the installed package's, null loads none. */
+  vecExtensionPath?: string | null
+  /** What `hello` and `health` report; the package's own version when omitted. */
+  coreVersion?: string
+  /** Whether the core serves the methods the protocol marks as development ones; when omitted it does not. */
+  devMethods?: boolean
+  /** The speech-to-text providers a session may use, in place of the real ones. */
+  sttProviders?: SttProviderTable
+  /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
+  adapters?: ProviderAdapters
+  /**
+   * Has every call to a model provider recorded, or answered from a recording with no provider reached. A recording holds
+   * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
+   */
+  cassette?: Cassette
+}
+
+/** A running core. */
+export interface Core {
+  paths: HomePaths
+  socketPath: string
+  /** Stops the core and returns `stopped`; calling it again changes nothing. */
+  stop(): Promise<void>
+  /** Settles once the core has stopped, whoever asked it to; rejects if something could not be closed. */
+  stopped: Promise<void>
+}
+
+interface Parts {
+  paths: HomePaths
+  lock: HomeLock
+  platform: ReturnType<typeof createPlatform>
+  db: Db
+  /** `clock.monotonic()` at the moment the core started. */
+  startedAt: number
+  coreVersion: string
+  devMethods: boolean
+  sttProviders: SttProviderTable
+  adapters: ProviderAdapters
+}
+
+export interface UseCoreOptions extends StartCoreOptions {
+  /** The name the connection to the core says hello under. */
+  client: string
+  /**
+   * Ends the use when it aborts: the connection is closed, which fails every call still waiting on it, nothing is tried
+   * again, and a core that was started for the use is stopped before `withCore` rejects.
+   */
+  signal?: AbortSignal
+}
+
+const SCOPE = "core"
+// The one place that names the adapters: every call to a provider goes through the one built here, on the Http seam's fetch.
+const ADAPTERS: ProviderAdapters = { openai: createOpenAiProvider, anthropic: createAnthropicProvider }
+// What an answer failed with when the core that was working it out died before it had ended.
+const INTERRUPTED = "interrupted"
+// How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
+const HANDOVER_TRIES = 50
+const HANDOVER_WAIT_MS = 100
+
+/**
+ * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
+ * A core that is just starting or stopping there is waited for: `use` then runs again from its start, so once it has done what
+ * cannot be done twice it must let no `unavailable` out. `use` is handed the caller's own clock beside the client, to time by.
+ */
+export async function withCore<T>(options: UseCoreOptions, use: (client: Client, clock: Clock) => Promise<T>): Promise<T> {
+  const clock = options.platform?.clock ?? systemClock()
+  for (let tries = 1; ; tries++) {
+    try {
+      return await useOrStart(options, (client) => use(client, clock))
+    } catch (err) {
+      // A use that was told to end has lost its connection to that, and not to a core that will serve again.
+      if (tries === HANDOVER_TRIES || options.signal?.aborted === true || !isHandover(err)) throw err
+      await clock.sleep(HANDOVER_WAIT_MS, options.signal)
+    }
+  }
+}
+
+async function useOrStart<T>({ client, signal, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted()
+  const served = await connectIfServed(homePaths(path.resolve(start.home)).socket, client)
+  if (served !== undefined) return closingAfter(served, use, signal)
+  const core = await startCore(start)
+  try {
+    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use, signal)
+  } finally {
+    await core.stop()
+  }
+}
+
+async function connectIfServed(socketPath: string, client: string): Promise<Client | undefined> {
+  try {
+    return await connectCore({ socketPath, client })
+  } catch (err) {
+    const code = errorCode(err)
+    // No socket file, or one that nothing serves: no core is serving this data folder.
+    if (code === "ENOENT" || code === "ECONNREFUSED") return undefined
+    throw err
+  }
+}
+
+async function closingAfter<T>(client: Client, use: (client: Client) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const leave = (): void => client.close()
+  signal?.addEventListener("abort", leave, { once: true })
+  try {
+    signal?.throwIfAborted()
+    return await use(client)
+  } finally {
+    signal?.removeEventListener("abort", leave)
+    client.close()
+  }
+}
+
+/**
+ * Whether a failure is what a core in the middle of starting or stopping looks like from outside: it owns the folder
+ * and serves no socket yet, or it cut a connection off before the call on it was answered.
+ */
+function isHandover(err: unknown): boolean {
+  const code = errorCode(err)
+  // What the system reports for a connection that the other side cut off while it was being made.
+  const cutOff = code === "ECONNRESET" || code === "EPIPE"
+  return cutOff || err instanceof HomeInUseError || (err instanceof RpcError && err.code === "unavailable")
+}
+
+/**
+ * Starts a core on a data folder: takes the folder's lock, opens and migrates the database, then serves the folder's socket.
+ * Rejects with HomeInUseError when a running core owns the folder, having changed nothing in it.
+ */
+export async function startCore(options: StartCoreOptions): Promise<Core> {
+  const paths = homePaths(path.resolve(options.home))
+  prepareHome(paths)
+  // Taken before the log, the database or the socket is touched, and held until all three are closed again.
+  const lock = lockHome(paths)
+  try {
+    // Asked before the store is opened: whatever answers there is using this folder, lock or no lock.
+    await clearStaleSocket(paths.socket)
+    return await open(paths, lock, options)
+  } catch (err) {
+    lock.release()
+    throw err
+  }
+}
+
+/** Opens the log and the store of a folder whose lock is held, and serves them. */
+async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions): Promise<Core> {
+  const platform = createPlatform({ paths, overrides: options.platform })
+  const startedAt = platform.clock.monotonic()
+  let db: Db | undefined
+  try {
+    eraseUnkeptBeforeCopy(paths, platform.logger)
+    db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
+    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS, adapters = ADAPTERS, cassette } = options
+    return await serve({
+      paths,
+      lock,
+      platform,
+      db,
+      startedAt,
+      coreVersion,
+      devMethods,
+      sttProviders,
+      adapters: withCassette(adapters, cassette)
+    })
+  } catch (err) {
+    db?.close()
+    // The start failure is the error to report; a log that cannot be written out on the way adds nothing to it.
+    await platform.close().catch(() => {})
+    throw err
+  }
+}
+
+/**
+ * Erases what a process that died left of the meetings that were not to be kept, in a database that is about to be migrated.
+ * A migration is run behind a copy of the database: erased only once the store is open, such a meeting would stay in the copy.
+ */
+function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
+  const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
+  try {
+    if (schemaVersion(db) >= MIGRATIONS.length) return
+    const erased = deleteUnkeptLeftovers(db)
+    if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text
+ * provider and the session. Before any of it is served, it settles what a process that died in the middle of a meeting left.
+ */
+function prepareMeetings(
+  { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
+  meetingLog: MeetingLog,
+  publish: RpcServer["publish"]
+) {
+  const { clock, logger, random, secrets, allowList, sockets } = platform
+  const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
+  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, meetingLog, publish })
+  // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
+  for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
+  sessionService.session.recover()
+  return { meetingLog, stt, sessionService }
+}
+
+/** Puts an open store on the socket, and returns the handle that takes it all down again. */
+async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters }: Parts): Promise<Core> {
+  const { clock, logger, random, secrets } = platform
+  const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
+  let follow: (stop: Promise<void>) => void = () => {}
+  const stopped = new Promise<void>((resolve) => {
+    follow = resolve
+  })
+  let stopping = false
+  const stop = (): Promise<void> => {
+    if (!stopping) {
+      stopping = true
+      follow(release())
+    }
+    return stopped
+  }
+
+  const state = { coreVersion, schemaVersion: schemaVersion(db), vectorSearch: db.vectorSearch }
+  const seams = { db, clock, random, logger }
+  const settings = (): ReturnType<typeof readSettings> => readSettings(db, logger)
+  const providers = createProviderRegistry({
+    adapters,
+    catalog: CATALOG,
+    secrets,
+    settings,
+    http: platform.http,
+    // A part of the list of its own: a host it revokes with a key that is gone stays for a session whose speech-to-text is reached there.
+    allowList: platform.allowList.part(),
+    logger
+  })
+  const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
+  const embedding = createEmbeddingWork({ ...seams, models })
+  const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
+  const meetingLog = createMeetingLog({
+    db,
+    clock,
+    random,
+    logger,
+    wake: () => scheduler.wake(),
+    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
+  })
+  const scheduler = createScheduler({
+    db,
+    clock,
+    logger,
+    handlers: {
+      // A unit that was cut again may hold chunks that wait for their vectors.
+      ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
+      ...disconnectHandlers({
+        db,
+        clock,
+        random,
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
+      }),
+      ...truncationHandlers({ db, clock, random }),
+      ...embedding.handlers,
+      ...meetingLog.handlers
+    }
+  })
+  // An answer is told of on the socket, which is served only once everything here is built.
+  const answers = createAnswers({
+    ...seams,
+    runner: models,
+    retrieve,
+    saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
+    publish: (event, params) => rpc.publish(event, params)
+  })
+  // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
+  resumeRemovals({ db, clock, random })
+  settleWhatADeadCoreLeft(db, logger)
+  const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
+  embedding.modelMayHaveChanged()
+  const handlers = createHandlers({
+    ...state,
+    ...seams,
+    ...meetings,
+    pid: process.pid,
+    loopDelay: platform.loopDelay,
+    secrets,
+    catalog: CATALOG,
+    models,
+    retrieve,
+    answers,
+    files: (root) => platform.files(root),
+    startedAt,
+    wake() {
+      embedding.chunksMayWait()
+      scheduler.wake()
+    },
+    modelsMayHaveChanged() {
+      providers.mayHaveChanged()
+      embedding.modelMayHaveChanged()
+      scheduler.wake()
+    },
+    // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
+    stop: () => void stop().catch(() => {})
+  })
+  const { session } = meetings.sessionService
+  const rpc = createRpcServer({ handlers, devMethods, logger, clock, random, onAudio: (id, frame) => session.audio(id, frame) })
+  const server = await listenUnixSocket(paths.socket, (connection) => rpc.accept(connection), clock)
+
+  async function closeSocket(): Promise<void> {
+    const closed = server.close()
+    rpc.closeAll()
+    await closed
+  }
+
+  async function release(): Promise<void> {
+    rpc.publish("core.status", { status: "stopping" })
+    // While the connections are still there to hear of it, and the store is still open to take what the session holds.
+    meetings.sessionService.interrupt()
+    // While the socket still carries their end to whoever follows them, and well before the store closes.
+    answers.cancelAll()
+    await closeSocket()
+    try {
+      // The store stays open until the background work has let go of it.
+      await scheduler.stop()
+      db.close()
+      logger.info(SCOPE, "stopped", { uptimeMs: uptimeMs() })
+    } finally {
+      try {
+        await platform.close()
+      } finally {
+        lock.release()
+      }
+    }
+  }
+
+  try {
+    logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
+  } catch (err) {
+    // A start that fails this late must not leave the socket serving a core that reported it could not start.
+    await closeSocket()
+    throw err
+  }
+  // Begun last, so that a start that fails has no background work to stop before its store is closed.
+  scheduler.start()
+  return { paths, socketPath: paths.socket, stop, stopped }
+}
+
+/**
+ * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, and
+ * while the vector extension was not loaded a chunk that went left its vector behind, and one that took another time the old time.
+ */
+function settleWhatADeadCoreLeft(db: Db, logger: Platform["logger"]): void {
+  const answers = failRunningAnswers(db, INTERRUPTED)
+  if (answers > 0) logger.info("answer", "interrupted", { answers })
+  const vectors = removeOrphanVectors(db)
+  if (vectors > 0) logger.info("store", "orphan_vectors_removed", { vectors })
+  const times = correctVectorTimes(db)
+  if (times > 0) logger.info("store", "vector_times_corrected", { vectors: times })
+}

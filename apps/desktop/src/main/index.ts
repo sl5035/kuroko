@@ -1,29 +1,43 @@
-import { app, BrowserWindow, desktopCapturer, dialog, safeStorage, session as electronSession, shell } from "electron"
-import fs from "node:fs"
+import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
 import path from "node:path"
-import { openOwnKeyForm, registerIpc } from "./bridge"
+import { RunAnswers } from "./answers/runAnswers"
+import { screenQuestions, ScreenReplies } from "./answers/screen"
+import { sourceOpener } from "./answers/sources"
+import { registerIpc } from "./bridge"
+import { relayCore } from "./bridge/core"
+import { CaptureManager } from "./capture/manager"
+import { captureChannel, captureWindow } from "./capture/window"
+import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
-import { Logger, type LogLevel } from "./services/logger"
+import { installPermissionHandlers } from "./permissions"
+import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
-import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
-import { Llm } from "./services/llm"
-import { MeetingStore } from "./services/meetings"
-import { RecordingSession } from "./services/session"
 import { SettingsStore } from "./services/settings"
-import { saveTranscriptFile } from "./services/transcriptFiles"
-import { autoAnswerAllowed } from "../shared/types"
 import { t } from "../shared/i18n"
-import { OwnKeyService } from "./services/ownKey"
-import { keychainBox, sealLegacyOwnKey } from "./services/secretBox"
+import { handOverKeys } from "./vault/handOver"
+import { keychainBox } from "./vault/secretBox"
+import { Vault } from "./vault/vault"
 import { ShortcutManager } from "./shortcuts"
-import { saveSessionOnQuit } from "./quit"
+import { finishBeforeQuit } from "./quit"
+import { coreSupervisor } from "./supervisor"
+import { setTimer } from "./timer"
 import { createTray } from "./tray"
+import { appPage, capturePage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
 
 start()
 
 function start(): void {
+  // Node has acted on its variables and Chromium is about to act on its switches, so the app starts again
+  // with neither. Nothing else has run: no debugger listens yet and the data folder is not open.
+  if (app.isPackaged && dropRuntimeSettings(process.env, process.argv)) {
+    app.relaunch({ execPath: process.execPath, args: [] })
+    app.exit(0)
+    return
+  }
+  // An installed app takes one thing from its environment: where its data folder is.
   const paths = dataPaths({ appData: app.getPath("appData"), packaged: app.isPackaged, env: process.env })
   // The data folder comes first: Electron keeps the single-instance lock inside it.
   if (!dataFolderOpened(paths)) {
@@ -31,7 +45,7 @@ function start(): void {
   } else if (!app.requestSingleInstanceLock()) {
     app.quit()
   } else {
-    bootstrap(paths)
+    bootstrap(paths, developmentSwitches(app.isPackaged, process.env))
   }
 }
 
@@ -52,48 +66,66 @@ function dataFolderOpened(paths: DataPaths): boolean {
   return true
 }
 
-function bootstrap(paths: DataPaths): void {
+function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   app.commandLine.appendSwitch("disable-background-timer-throttling")
   process.on("uncaughtException", (err) => console.error("[main] uncaught:", err))
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
-
-  const logger = new Logger(paths.log, (process.env.KUROKO_LOG_LEVEL as LogLevel) || "info")
+  const logger = new Logger(paths.log, switches.logLevel)
   captureConsole(logger)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
-  const settings = new SettingsStore(paths.settings, { version: app.getVersion() })
-  const box = keychainBox(safeStorage)
-  const llm = new Llm(settings, box)
-  const meetings = new MeetingStore(paths.meetings)
-  // Each finished session is also a .txt under transcripts/ in the data folder.
-  let lastTranscript: string | null = null
-  const openTranscripts = () => {
-    fs.mkdirSync(paths.transcripts, { recursive: true, mode: 0o700 })
-    void shell.openPath(paths.transcripts)
+  const settings = new SettingsStore(paths.settings)
+  const vault = new Vault(paths.vault, { box: keychainBox(safeStorage), logger })
+  // The log folder in the file manager, with the shell's own log selected.
+  const openLogs = (): void => shell.showItemInFolder(logger.file)
+  const pages = {
+    app: appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl),
+    capture: capturePage(path.join(__dirname, "../renderer/capture.html"), switches.rendererUrl)
   }
-  // After Stop: the file manager opens with the new .txt selected.
-  const transcripts = {
-    reveal: () => (lastTranscript && fs.existsSync(lastTranscript) ? shell.showItemInFolder(lastTranscript) : openTranscripts())
-  }
-  const session = new RecordingSession({
-    settings,
-    meetings,
-    onFinished: (meeting) => {
-      lastTranscript = saveTranscriptFile(paths.transcripts, meeting, logger) ?? lastTranscript
-    }
+  const preload = path.join(__dirname, "../preload/index.js")
+  const windows = new WindowManager(preload, new PlacementStore(paths.windowPosition), pages.app, pages.capture)
+  const core = coreSupervisor({
+    home: paths.home,
+    mainFolder: __dirname,
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    env: process.env,
+    kill: (pid, signal) => void process.kill(pid, signal),
+    logger
   })
-  const windows = new WindowManager(path.join(__dirname, "../preload/index.js"), new PlacementStore(paths.windowPosition))
-  const chat = new ChatService({
-    settings,
-    llm,
-    session,
+  // Before the meeting's controller, which hears of a ready core after this does: a core that is started again in a
+  // meeting has been sent its keys by the time it is asked to carry the meeting on.
+  handOverKeys({ vault, core, logger })
+  const capture = new CaptureManager({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    // The meeting takes the audio: each frame goes to the core, or is kept while the core is away.
+    sink: (frame) => meeting.hear(frame),
+    logger
+  })
+  const meeting = new MeetingController({
+    core,
+    capture,
+    captureOptions: () => ({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
+    setTimer,
+    logger
+  })
+  // The shell asks no model and holds no answer: of the answers of this run it keeps the ids, and where their sources are.
+  const answers = new RunAnswers()
+  const relay = relayCore({ core, meeting, answers, windows, setTimer, logger })
+  const askAboutScreen = screenQuestions({
     capture: captureScreen,
     hideForCapture: () => windows.hideForCapture(),
-    canAutoAnswer: () => autoAnswerAllowed(settings.get())
+    ask: (params) => relay.ask(params),
+    logger
   })
-  const shortcuts = new ShortcutManager({ settings, windows, session, chat })
-  const ownKey = new OwnKeyService({ settings, box })
+  // Only an address the core sent as a citation's gets this far, and the system browser is all that opens it.
+  const openSource = sourceOpener({ answers, openExternal: (url) => shell.openExternal(url), logger })
+  const screenReplies = new ScreenReplies({ tellPanel: () => windows.send("chat", "answers:screen", undefined) })
+  const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
   let lastShortcuts = JSON.stringify(settings.get().shortcuts)
   const applySettings = () => {
@@ -107,38 +139,56 @@ function bootstrap(paths: DataPaths): void {
     }
   }
 
-  app.whenReady().then(() => {
-    try {
-      sealLegacyOwnKey(settings, box)
-    } catch {
-      logger.warn("settings", "The existing API key needs an available OS keychain; the saved setting was retained.")
-    }
+  const onReady = (): void => {
     app.dock?.hide()
-    installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, meetings, logger, ownKey, transcripts })
-    instrument({ logger, settings, session, chat, windows })
+    core.start()
+    installPermissionHandlers({
+      session: electronSession.defaultSession,
+      windows,
+      contentsOf: (frame) => webContents.fromFrame(frame),
+      pages,
+      refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window }),
+      granted: ({ permission, window }) => logger.info("permissions", "request granted", { permission, window })
+    })
+    registerIpc({
+      settings,
+      windows,
+      meeting,
+      logger,
+      logs: { reveal: openLogs },
+      core,
+      relay,
+      answers,
+      askAboutScreen,
+      screenReplies,
+      openSource,
+      capture,
+      vault
+    })
+    instrument({ logger, settings, windows })
     applySettings()
     settings.onChange(applySettings)
+    // What to listen to, or the microphone, may be what changed: a capture that runs is started again on it.
+    settings.onChange(() => meeting.sourceChanged())
     windows.createMain()
-    createTray(windows, {
-      openLogs: () => shell.showItemInFolder(logger.file),
-      openTranscripts,
-      ownKey: () => openOwnKeyForm(windows)
-    })
+    createTray(windows, core, { openLogs })
     shortcuts.register()
 
-    // KUROKO_AUTOSTART=listen opens the live transcript and starts recording once the windows are up
-    // (manual testing; the user stops it from the toolbar).
-    if (process.env.KUROKO_AUTOSTART === "listen") {
+    // For testing by hand: the user stops it from the toolbar.
+    if (switches.listenAtStart) {
       setTimeout(() => {
         windows.showPanel("transcript")
-        session.start().then(
-          () => logger.info("app", "autostart: recording"),
-          (err) => logger.warn("app", "autostart failed", err)
-        )
+        void meeting.start({ keep: true }).then((reply) => {
+          if (reply.ok) logger.info("app", "autostart: listening")
+          else logger.warn("app", "autostart refused", { code: reply.error.code })
+        })
       }, 2500)
     }
-  })
+  }
+  void app
+    .whenReady()
+    .then(onReady)
+    .catch((err: unknown) => logger.error("app", "start-up failed", err))
 
   app.on("second-instance", () => windows.showMain())
   app.on("activate", () => {
@@ -151,7 +201,7 @@ function bootstrap(paths: DataPaths): void {
     logger.info("app", "quitting")
     shortcuts.unregister()
   })
-  saveSessionOnQuit(app, session)
+  finishBeforeQuit(app, { windows, relay, meeting, capture, core, setTimer, logger })
 }
 
 /** Everything already written with console.* lands in the log file too. */
@@ -176,35 +226,15 @@ function captureConsole(logger: Logger): void {
 interface InstrumentDeps {
   logger: Logger
   settings: SettingsStore
-  session: RecordingSession
-  chat: ChatService
   windows: WindowManager
 }
 
-/** Log the lifecycle events that matter when diagnosing a session afterwards. */
-function instrument({ logger, settings, session, chat, windows }: InstrumentDeps): void {
-  let lastStatus = ""
-  session.on("state", (state) => {
-    if (state.status === lastStatus) return
-    lastStatus = state.status
-    logger.info("session", `status ${state.status}`, {
-      connected: state.connected,
-      source: state.audioSource,
-      device: state.audioDeviceId || "default",
-      notice: state.notice
-    })
-  })
-  session.on("utterance", (u) => logger.info("session", "utterance", { speaker: u.speaker, chars: u.text.length }))
-  chat.on("message", (m) => logger.info("chat", `${m.role}/${m.kind}`, { chars: m.text.length }))
-  chat.on("busy", (busy) => logger.debug("chat", `busy ${busy}`))
-  chat.on("timing", (timing: AnswerTiming) => logger.info("timing", describeTiming(timing)))
+/** Log the lifecycle events that matter when diagnosing a meeting afterwards. */
+function instrument({ logger, settings, windows }: InstrumentDeps): void {
   settings.onChange((s) =>
     logger.info("settings", "changed", {
       source: s.audioSource,
       device: s.audioDeviceId || "default",
-      autoAnswer: s.autoAnswer,
-      answerLength: s.answerLength,
-      outputLanguage: s.outputLanguage,
       stealth: s.stealth
     })
   )
@@ -228,30 +258,4 @@ function safeJson(value: unknown): string {
   } catch {
     return String(value)
   }
-}
-
-/**
- * Answers the renderer's getDisplayMedia({audio: true}) with system audio, without
- * showing a picker. The "video" half is the requesting window's own frame: we never
- * use the video. The audio is a CoreAudio tap, on macOS 13 and later (it needs the
- * NSAudioCaptureUsageDescription plist key, set in package.json build.mac.extendInfo).
- */
-function installSystemAudioHandler(): void {
-  electronSession.defaultSession.setDisplayMediaRequestHandler(
-    (request, callback) => {
-      const frame = request.frame && !request.frame.isDestroyed?.() ? request.frame : null
-      if (frame) {
-        callback({ video: frame, audio: "loopback" })
-        return
-      }
-      desktopCapturer
-        .getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } })
-        .then((sources) => callback(sources.length ? { video: sources[0], audio: "loopback" } : {}))
-        .catch((err) => {
-          console.warn("[audio] display media request failed:", err)
-          callback({})
-        })
-    },
-    { useSystemPicker: false }
-  )
 }

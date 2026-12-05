@@ -13,68 +13,36 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
-    "dist": "electron-vite build && electron-builder"
+    "e2e": "electron-vite build && playwright test"
   },
-  "build": {
-    "appId": "io.github.sl5035.kuroko",
-    "productName": "Kuroko",
-    "directories": {
-      "output": "release",
-      "buildResources": "resources"
-    },
-    "files": [
-      "out/**/*",
-      "package.json"
-    ],
-    "asar": true,
-    "extraResources": [
-      {
-        "from": "resources/tray.png",
-        "to": "tray.png"
-      }
-    ],
-    "mac": {
-      "category": "public.app-category.productivity",
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "icon": "resources/icon-1024.png",
-      "artifactName": "Kuroko-${version}-${arch}.${ext}",
-      "hardenedRuntime": true,
-      "entitlements": "resources/entitlements.mac.plist",
-      "entitlementsInherit": "resources/entitlements.mac.plist",
-      "extendInfo": {
-        "NSMicrophoneUsageDescription": "Kuroko transcribes your meetings from the microphone.",
-        "NSAudioCaptureUsageDescription": "Kuroko can transcribe the other side of the call from system audio.",
-        "NSScreenCaptureUsageDescription": "Kuroko can analyze what is on your screen when you ask it to.",
-        "LSUIElement": true
-      }
-    }
-  },
-  "dependencies": {
-    "@fontsource-variable/inter": "^5.3.0",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "lucide-react": "^1.57.0",
-    "openai": "^7.34.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "tailwind-merge": "^2.6.0"
-  },
+  "dependencies": {},
   "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@kuroko/core": "workspace:*",
+    "@kuroko/protocol": "workspace:*",
+    "@playwright/test": "^1.65.2",
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "catalog:",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/ws": "catalog:",
     "@vitejs/plugin-react": "^6.1.2",
     "autoprefixer": "^10.6.1",
-    "electron": "^44.8.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "electron": "44.8.0",
     "electron-builder": "^26.15.3",
     "electron-vite": "^6.0.0",
+    "js-yaml": "^4.3.2",
+    "lucide-react": "^1.57.0",
     "postcss": "^8.5.30",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^2.6.0",
     "tailwindcss": "^3.4.17",
     "typescript": "catalog:",
     "vite": "^8.3.4",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "ws": "catalog:"
   }
 }
