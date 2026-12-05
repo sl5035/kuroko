@@ -21,10 +21,10 @@ const FRAME_SAMPLES = 320
 /** Long enough for a window to be made, its page loaded and a microphone opened in it, on a busy machine. */
 const CAPTURE_READY_MS = 20_000
 /**
- * The fewest frames a second that count as keeping up. A hosted runner has no audio hardware, and Chromium's stand-in
- * for it runs behind real time there (23 a second were seen), so on one the rate is only held to going at all.
+ * Whether this is a hosted runner. It has no audio hardware, and Chromium's stand-in for it runs behind real time
+ * there, with breaks in the sound: 23 frames a second were seen, and the stand-in microphone's 440 Hz measured 457.
  */
-const SLOWEST_FRAMES_PER_SECOND = process.env.CI ? 10 : 40
+const ON_HOSTED_RUNNER = Boolean(process.env.CI)
 
 /** Asks for a control of the meeting over the bridge, as the toolbar's buttons do. A capture runs only in a meeting. */
 function meeting(window: Page, control: "start" | "finish" | "discard", options?: { keep: boolean }): Promise<MeetingReply> {
@@ -190,6 +190,7 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
   launchApp
 }) => {
   test.skip(audioInputHeldBack(), "the Mac's screen is locked or its lid is closed, and macOS then starts no audio input")
+  test.skip(ON_HOSTED_RUNNER, "a hosted runner plays the stand-in microphone behind real time and with breaks in the sound")
   const { app, toolbar, settings } = await started(launchApp)
   const core = await hearingCore(home, stt)
   const said: string[] = []
@@ -204,7 +205,7 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
 
   // About fifty frames a second, each beginning where the one before it ended, and nothing of the other channel.
   const steady = await followed(settings, 150, await captureState(settings))
-  expect(steady.framesPerSecond).toBeGreaterThan(SLOWEST_FRAMES_PER_SECOND)
+  expect(steady.framesPerSecond).toBeGreaterThan(40)
   expect(steady.framesPerSecond).toBeLessThan(60)
   expect(steady.state).toMatchObject({ stage: "running", restarts: 0, system: { frames: 0, lastSample: null, gaps: 0 } })
   expect(steady.state.microphone.gaps).toBe(0)
