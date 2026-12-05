@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
-import { backupDatabase, pruneBackups } from "../../src/store/backup"
+import { backupDatabase, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies } from "../../src/store/backup"
 import { openDatabase, type Db } from "../../src/store/database"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { closing, fileMode, tempDir } from "./support"
@@ -140,6 +140,131 @@ describe("backupDatabase", () => {
   })
 })
 
+describe("copyBeforeMigrating", () => {
+  test("writes a whole copy for its owner only, under a name that tells the schema version it holds and is no backup's", () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+
+    const copy = copyBeforeMigrating(db, 7, { dir: backups, clock: new FakeClock(NOON), logger: new MemoryLogger() })
+    db.run(INSERT, "written after the copy")
+
+    expect(copy).toEqual({ file: path.join(backups, `${copyName(0)}.unused-7`), backup: path.join(backups, copyName(0)), version: 7 })
+    expect(fs.readdirSync(backups)).toEqual([`${copyName(0)}.unused-7`])
+    expect([backups, copy.file].map(fileMode)).toEqual(["700", "600"])
+    expect(bodies(open(copy.file))).toEqual(["first", "second"])
+  })
+
+  test("refuses when a backup taken at the same instant has the name the copy would get, and writes nothing", () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    backupDatabase(db, { dir: backups, clock: new FakeClock(NOON), logger: new MemoryLogger() })
+
+    expect(() => copyBeforeMigrating(db, 7, { dir: backups, clock: new FakeClock(NOON), logger: new MemoryLogger() })).toThrow(
+      `a copy named ${copyName(0)} is already in the backups folder`
+    )
+
+    expect(fs.readdirSync(backups)).toEqual([copyName(0)])
+  })
+
+  test("clears away what an interrupted backup left, as a backup does", () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    fs.mkdirSync(backups)
+    fs.writeFileSync(path.join(backups, `${copyName(-2)}.partial`), "left behind")
+
+    copyBeforeMigrating(db, 7, { dir: backups, clock: new FakeClock(NOON), logger: new MemoryLogger() })
+
+    expect(fs.readdirSync(backups)).toEqual([`${copyName(0)}.unused-7`])
+  })
+})
+
+describe("settleCopy", () => {
+  /** A backups folder that holds a backup from an hour before noon, and a copy taken at noon before a migration from version 7. */
+  function folderWithCopy() {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    backupDatabase(db, { dir: backups, clock: new FakeClock(NOON - HOUR), logger: new MemoryLogger() })
+    const copy = copyBeforeMigrating(db, 7, { dir: backups, clock: new FakeClock(NOON), logger: new MemoryLogger() })
+    return { backups, copy }
+  }
+
+  test("deletes a copy whose schema version the database still has, and nothing else", () => {
+    const { backups, copy } = folderWithCopy()
+
+    expect(settleCopy(copy, 7)).toBeUndefined()
+
+    expect(fs.readdirSync(backups)).toEqual([copyName(-1)])
+  })
+
+  test("makes a backup of a copy the schema has moved on from, named after the moment it was taken", () => {
+    const { backups, copy } = folderWithCopy()
+
+    expect(settleCopy(copy, 8)).toBe(path.join(backups, copyName(0)))
+
+    expect(fs.readdirSync(backups).sort()).toEqual([copyName(-1), copyName(0)])
+    expect(fileMode(path.join(backups, copyName(0)))).toBe("600")
+    expect(bodies(open(path.join(backups, copyName(0))))).toEqual(["first", "second"])
+  })
+})
+
+describe("settleUnusedCopies", () => {
+  test("settles each copy that was left unused by the version it holds, and touches no other file", () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    backupDatabase(db, { dir: backups, clock: new FakeClock(NOON - 2 * HOUR), logger: new MemoryLogger() })
+    copyBeforeMigrating(db, 6, { dir: backups, clock: new FakeClock(NOON - HOUR), logger: new MemoryLogger() })
+    copyBeforeMigrating(db, 7, { dir: backups, clock: new FakeClock(NOON), logger: new MemoryLogger() })
+    const others = [
+      `${copyName(1)}.partial`,
+      "kuroko-copied-by-hand.db.unused-7",
+      `${copyName(1)}.unused-seven`,
+      `${copyName(1)}.unused-7.txt`
+    ]
+    for (const name of others) fs.writeFileSync(path.join(backups, name), "not a copy left unused")
+    const logger = new MemoryLogger()
+
+    settleUnusedCopies(backups, 7, logger)
+
+    expect(fs.readdirSync(backups).sort()).toEqual([copyName(-2), copyName(-1), ...others].sort())
+    expect(logger.records).toEqual([])
+  })
+
+  test("does nothing in a folder that is not there, and does not make it", () => {
+    const backups = path.join(tempDir(), "backups")
+
+    settleUnusedCopies(backups, 7, new MemoryLogger())
+
+    expect(fs.existsSync(backups)).toBe(false)
+  })
+
+  test("logs a copy it cannot settle by its name and goes on to settle the others", () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    // A folder under a copy's name: removing a file there fails, as it does for a copy its owner has locked.
+    fs.mkdirSync(path.join(backups, `${copyName(-2)}.unused-7`), { recursive: true })
+    copyBeforeMigrating(db, 7, { dir: backups, clock: new FakeClock(NOON - HOUR), logger: new MemoryLogger() })
+    const logger = new MemoryLogger()
+
+    expect(() => settleUnusedCopies(backups, 7, logger)).not.toThrow()
+
+    expect(fs.readdirSync(backups)).toEqual([`${copyName(-2)}.unused-7`])
+    expect(logger.records).toEqual([
+      {
+        level: "warn",
+        scope: "store",
+        event: "unused_copy_not_settled",
+        fields: { file: `${copyName(-2)}.unused-7`, error: "SystemError", code: "ERR_FS_EISDIR" }
+      }
+    ])
+  })
+})
+
 describe("pruneBackups", () => {
   /** A backups folder holding a copy for each of the hours, and the path of the newest. */
   function backupsFolder(hours: number[]): { backups: string; newest: string } {
@@ -188,6 +313,15 @@ describe("pruneBackups", () => {
     pruneBackups({ dir: backups, keep: 2, newest, logger: new MemoryLogger() })
 
     expect(fs.readdirSync(backups).sort()).toEqual([copyName(0), copyName(1), `${copyName(3)}.partial`])
+  })
+
+  test("does not count a copy that no migration has moved on from, so it never takes a backup's place nor is deleted as one", () => {
+    const { backups, newest } = backupsFolder([0, 1])
+    fs.writeFileSync(path.join(backups, `${copyName(-1)}.unused-7`), "taken before a migration")
+
+    pruneBackups({ dir: backups, keep: 2, newest, logger: new MemoryLogger() })
+
+    expect(fs.readdirSync(backups).sort()).toEqual([`${copyName(-1)}.unused-7`, copyName(0), copyName(1)].sort())
   })
 
   test("logs a copy it cannot delete by its name and goes on to delete the others", () => {

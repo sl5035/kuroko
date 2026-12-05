@@ -5,6 +5,8 @@ import { z } from "zod"
 import { homePaths, type HomePaths } from "../../src/platform/paths"
 import {
   backupDatabase,
+  type Db,
+  migrate,
   type Migration,
   MIGRATIONS,
   openDatabase,
@@ -13,7 +15,9 @@ import {
   schemaVersion,
   writeSetting
 } from "../../src/store"
+import { copyBeforeMigrating } from "../../src/store/backup"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { startProcess, temporary } from "../platform/support"
 import { closing, fileMode, tempDir } from "./support"
 
 const NOON = Date.UTC(2026, 11, 4, 12)
@@ -168,8 +172,9 @@ describe("openStore on a database that has a schema and a migration pending", ()
     fs.mkdirSync(paths.backupsDir)
     fs.writeFileSync(path.join(paths.backupsDir, copyName(1)), "a copy from the same instant")
 
-    expect(() => upgrade(paths, 1, [ADD_NOTE])).toThrow(/EEXIST/)
+    expect(() => upgrade(paths, 1, [ADD_NOTE])).toThrow(`a copy named ${copyName(1)} is already in the backups folder`)
 
+    expect(copies(paths)).toEqual([copyName(1)])
     expect(isOpen(paths)).toBe(false)
     const { db } = upgrade(paths, 0, [])
     expect(schemaVersion(db)).toBe(BUILT_IN)
@@ -215,4 +220,107 @@ describe("openStore on a database that has a schema and a migration pending", ()
     )
     expect(schemaVersion(beforeTheFirst)).toBe(BUILT_IN)
   })
+})
+
+describe("openStore on a data folder where a start was cut short behind its copy", () => {
+  /** The store at this build's schema, and the copy a start on the given day took before migrating it and never settled. */
+  function leftBehindItsCopy(day: number): { paths: HomePaths; live: Db } {
+    const paths = preparedPaths(tempDir())
+    existingStore(paths, { language: "English" })
+    const live = closing(openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() }))
+    copyBeforeMigrating(live, BUILT_IN, { dir: paths.backupsDir, clock: new FakeClock(NOON + day * DAY), logger: new MemoryLogger() })
+    return { paths, live }
+  }
+
+  test("deletes the copy when the schema never moved on from it, whether or not a migration is pending now", () => {
+    const pending = leftBehindItsCopy(1)
+    const none = leftBehindItsCopy(1)
+    const left = [copies(pending.paths), copies(none.paths)]
+
+    upgrade(pending.paths, 2, [ADD_NOTE])
+    upgrade(none.paths, 2, [])
+
+    expect(left).toEqual([[`${copyName(1)}.unused-${BUILT_IN}`], [`${copyName(1)}.unused-${BUILT_IN}`]])
+    expect(copies(pending.paths)).toEqual([copyName(2)])
+    expect(copies(none.paths)).toEqual([])
+  })
+
+  test("keeps the copy as the backup from before the migrations that went in, under the name of the moment it was taken", () => {
+    const { paths, live } = leftBehindItsCopy(1)
+    // The first of two migrations went in before the start was cut short.
+    migrate(live, [...MIGRATIONS, ADD_NOTE], { logger: new MemoryLogger() })
+
+    const { db } = upgrade(paths, 2, [ADD_NOTE, ADD_OWNER])
+
+    expect(copies(paths)).toEqual([copyName(1), copyName(2)])
+    const versions = [1, 2].map((day) =>
+      schemaVersion(
+        closing(openDatabase({ file: path.join(paths.backupsDir, copyName(day)), vecExtensionPath: null, logger: new MemoryLogger() }))
+      )
+    )
+    expect(versions).toEqual([BUILT_IN, BUILT_IN + 1])
+    expect(schemaVersion(db)).toBe(BUILT_IN + 2)
+  })
+
+  test("starts all the same when the copy cannot be settled, and logs which it was", () => {
+    const paths = preparedPaths(tempDir())
+    existingStore(paths, {})
+    const stuck = `${copyName(1)}.unused-${BUILT_IN}`
+    // A folder under the copy's name: removing a file there fails, as it does for one its owner has locked.
+    fs.mkdirSync(path.join(paths.backupsDir, stuck), { recursive: true })
+
+    const { db, logger } = upgrade(paths, 2, [ADD_NOTE])
+
+    expect(schemaVersion(db)).toBe(BUILT_IN + 1)
+    expect(copies(paths)).toEqual([stuck, copyName(2)])
+    expect(logger.records.map((record) => [record.level, record.event, record.fields.file])).toEqual([
+      ["warn", "unused_copy_not_settled", stuck],
+      ["info", "migration_applied", undefined]
+    ])
+  })
+})
+
+describe("openStore after starts that were killed while they migrated", () => {
+  /**
+   * Starts a process that opens the store as a build with one more migration would, on the given day, and kills it once
+   * its copy is whole. Returns the signal that ended the process.
+   */
+  async function killedBehindItsCopy(paths: HomePaths, day: number): Promise<string | null> {
+    const before = copies(paths)
+    const child = startProcess("test/store/upgrade-store.ts", [temporary(paths.home), String(NOON + day * DAY)])
+    const ended = new Promise((resolve) => child.once("close", resolve))
+    while (child.exitCode === null && child.signalCode === null) {
+      const names = await fs.promises.readdir(paths.backupsDir)
+      if (names.some((name) => !before.includes(name)) && names.every((name) => !name.includes(".partial"))) break
+    }
+    child.kill("SIGKILL")
+    await ended
+    return child.signalCode
+  }
+
+  // Starting a process takes a moment, and on a busy machine longer than a test usually gets.
+  test(
+    "leave one copy between them, which is no backup: the next start clears it away, and the earlier backups keep their places",
+    { timeout: 60_000 },
+    async () => {
+      const paths = preparedPaths(tempDir())
+      existingStore(paths, { language: "English" })
+      const live = closing(openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() }))
+      for (const day of [-3, -2, -1])
+        backupDatabase(live, { dir: paths.backupsDir, clock: new FakeClock(NOON + day * DAY), logger: new MemoryLogger() })
+      // Held while the processes run: each takes its copy and then waits for this lock, which its migration needs.
+      live.exec("BEGIN IMMEDIATE")
+
+      const signals = [await killedBehindItsCopy(paths, 1), await killedBehindItsCopy(paths, 2), await killedBehindItsCopy(paths, 3)]
+      const left = copies(paths)
+      live.exec("ROLLBACK")
+      const { db } = upgrade(paths, 4, [ADD_NOTE])
+
+      expect(signals).toEqual(["SIGKILL", "SIGKILL", "SIGKILL"])
+      expect(left).toEqual([...[-3, -2, -1].map(copyName), `${copyName(3)}.unused-${BUILT_IN}`])
+      expect(copies(paths)).toEqual([-2, -1, 4].map(copyName))
+      expect(schemaVersion(db)).toBe(BUILT_IN + 1)
+      expect(db.all("SELECT * FROM settings")).toEqual([{ key: "language", value_json: '"English"', note: null }])
+    }
+  )
 })

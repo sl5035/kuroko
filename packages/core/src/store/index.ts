@@ -1,8 +1,7 @@
-import fs from "node:fs"
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
-import { backupDatabase, pruneBackups } from "./backup"
+import { copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
 import { openDatabase, type Db } from "./database"
 import { migrate, schemaVersion, type Migration } from "./migrate"
 import { MIGRATIONS } from "./migrations"
@@ -110,12 +109,6 @@ export interface OpenStoreOptions {
   migrations?: readonly Migration[]
 }
 
-/** A copy of the database, and the schema version the database had when the copy was taken. */
-interface Copy {
-  file: string
-  version: number
-}
-
 /** Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema. */
 export function openStore({ paths, clock, logger, vecExtensionPath, migrations = MIGRATIONS }: OpenStoreOptions): Db {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath, logger })
@@ -128,31 +121,26 @@ export function openStore({ paths, clock, logger, vecExtensionPath, migrations =
   return db
 }
 
-/** Migrates with a copy taken first. The copy stays only if the schema then changed, and older copies go only once all of it did. */
+/** Migrates with a copy taken first. It becomes a backup only if the schema then changed, and older copies go only once all of it did. */
 function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { dir: string; clock: Clock; logger: Logger }): void {
   const { dir, clock, logger } = backups
-  let copy: Copy | undefined
+  // What a start that was killed left. It is settled before this start migrates, which would make any copy look moved on from.
+  settleUnusedCopies(dir, schemaVersion(db), logger)
+  let copy: UnusedCopy | undefined
   const takeCopy = (): void => {
-    copy = { file: backupDatabase(db, { dir, clock, logger }), version: schemaVersion(db) }
+    copy = copyBeforeMigrating(db, schemaVersion(db), { dir, clock, logger })
   }
   try {
     migrate(db, migrations, { logger, beforeMigrate: takeCopy })
   } catch (err) {
     // A start that fails again and again would otherwise leave a copy each time, each the same as the database still is.
     try {
-      if (copy !== undefined) discardIfUnused(db, copy)
+      if (copy !== undefined) settleCopy(copy, schemaVersion(db))
     } catch {
-      // The migration's failure is the error to report; a copy that could not be cleared away adds nothing to it.
+      // The migration's failure is the error to report; a copy that could not be settled adds nothing to it.
     }
     throw err
   }
-  if (copy === undefined || discardIfUnused(db, copy)) return
-  pruneBackups({ dir, keep: BACKUPS_KEPT, newest: copy.file, logger })
-}
-
-/** Deletes a copy the schema has not moved on from, which holds nothing the database does not, and says whether it did. */
-function discardIfUnused(db: Db, copy: Copy): boolean {
-  if (schemaVersion(db) !== copy.version) return false
-  fs.rmSync(copy.file)
-  return true
+  const kept = copy === undefined ? undefined : settleCopy(copy, schemaVersion(db))
+  if (kept !== undefined) pruneBackups({ dir, keep: BACKUPS_KEPT, newest: kept, logger })
 }
