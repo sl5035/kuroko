@@ -166,7 +166,7 @@ Rules for the evaluation code:
 - `pnpm format` rewrites files to the formatter's style.
 - `pnpm dev` runs the desktop app from the source tree, with the interface served by a development server. It fetches Electron's binary first when that is missing. With `--watch` it also rebuilds the shell as its code changes and restarts the app.
 - `pnpm build` builds the desktop app into `apps/desktop/out`.
-- `pnpm e2e` builds the desktop app and starts it under Playwright (`apps/desktop/e2e`), on a temporary data folder. The app's windows appear on screen while it runs.
+- `pnpm e2e` builds the desktop app and starts it under Playwright (`apps/desktop/e2e`), on a temporary data folder. The app's windows appear on screen while it runs, and the screen has to be unlocked: behind a locked screen no window takes the focus, which the settings test checks its window does.
 - `pnpm build:local` builds the desktop app, packages it, signs it with the first Apple Development certificate in the keychain, and replaces `/Applications/Kuroko.app` with it. It refuses to run while Kuroko is running.
 - `pnpm kuroko <command>` runs the command line: `status` prints the core's health, `serve` runs the core in the foreground. `--home <dir>` names the data folder; without it the command line uses the development folder, never the installed app's.
 
