@@ -43,6 +43,14 @@ function turn(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
+/**
+ * Lets a quit run its whole course: an app that nothing holds up has exited three turns of the event loop after it
+ * was asked to, so one that has not exited after these ten is waiting for something.
+ */
+async function settled(): Promise<void> {
+  for (let turns = 0; turns < 10; turns++) await turn()
+}
+
 describe("quitting", () => {
   it("saves nothing when nothing is recording: it stops the core and exits", async () => {
     const app = electronApp()
@@ -50,7 +58,8 @@ describe("quitting", () => {
     const supervisor = core()
     finishBeforeQuit(app as never, idle as never, supervisor)
     app.quit()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
     expect(idle.finish).not.toHaveBeenCalled()
     expect(supervisor.stop).toHaveBeenCalledOnce()
     // The first quit waits for the core, and the second goes through.
@@ -64,12 +73,13 @@ describe("quitting", () => {
     finishBeforeQuit(app as never, running as never, core())
 
     app.quit()
-    await new Promise((resolve) => setImmediate(resolve))
+    await settled()
     expect(running.finish).toHaveBeenCalledOnce()
     expect(app.exited).toBe(false)
 
     saved()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
     expect(running.finish).toHaveBeenCalledOnce()
   })
 
@@ -78,7 +88,8 @@ describe("quitting", () => {
     const running = session(true, async () => null)
     finishBeforeQuit(app as never, running as never, core())
     app.quit()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
   })
 
   it("still exits when saving fails", async () => {
@@ -87,7 +98,8 @@ describe("quitting", () => {
     const supervisor = core()
     finishBeforeQuit(app as never, running as never, supervisor)
     app.quit()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
     expect(supervisor.stop).toHaveBeenCalledOnce()
   })
 })
@@ -101,11 +113,13 @@ describe("the core on quitting", () => {
     finishBeforeQuit(app as never, running as never, supervisor)
 
     app.quit()
-    await turn()
+    await settled()
     expect(supervisor.stop).not.toHaveBeenCalled()
+    expect(app.exited).toBe(false)
 
     saved()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
     expect(supervisor.stop).toHaveBeenCalledOnce()
   })
 
@@ -115,13 +129,16 @@ describe("the core on quitting", () => {
     finishBeforeQuit(app as never, session(false, async () => null) as never, supervisor)
 
     app.quit()
-    await turn()
-    await turn()
+    await settled()
     expect(supervisor.stop).toHaveBeenCalledOnce()
     expect(app.exited).toBe(false)
+    // The quit that goes through is asked for only when the core has gone: until then there has been the one.
+    expect(app.willQuit).toBe(1)
 
     supervisor.gone()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
+    expect(app.willQuit).toBe(2)
   })
 
   it("is stopped once, however often quit is asked for while it stops", async () => {
@@ -130,13 +147,14 @@ describe("the core on quitting", () => {
     finishBeforeQuit(app as never, session(false, async () => null) as never, supervisor)
 
     app.quit()
-    await turn()
+    await settled()
     app.quit()
-    await turn()
+    await settled()
     expect(app.exited).toBe(false)
 
     supervisor.gone()
-    await vi.waitFor(() => expect(app.exited).toBe(true))
+    await settled()
+    expect(app.exited).toBe(true)
     expect(supervisor.stop).toHaveBeenCalledOnce()
   })
 })

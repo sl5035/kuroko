@@ -47,6 +47,8 @@ function setup(options: { forkFails?: () => boolean } = {}) {
   let now = 0
   const timers: Array<{ due: number; fn: () => void }> = []
   const processes: FakeProcess[] = []
+  /** How often a process was asked for, whether or not one could be started. */
+  const starts = { asked: 0 }
   const attempts: Array<{ answer(client: Client): void; refuse(err: Error): void }> = []
   const logged: string[] = []
   const heard: Array<`${CoreState} ${CoreStateReason}`> = []
@@ -57,6 +59,7 @@ function setup(options: { forkFails?: () => boolean } = {}) {
 
   const supervisor = new Supervisor({
     fork: () => {
+      starts.asked += 1
       if (options.forkFails?.()) throw Object.assign(new Error("too many processes"), { code: "EAGAIN" })
       const forked = new FakeProcess()
       processes.push(forked)
@@ -121,7 +124,7 @@ function setup(options: { forkFails?: () => boolean } = {}) {
     return done
   }
 
-  return { supervisor, processes, attempts, logged, heard, socket, pass, answer, refuse, exit, finished }
+  return { supervisor, processes, starts, attempts, logged, heard, socket, pass, answer, refuse, exit, finished }
 }
 
 describe("starting the core", () => {
@@ -320,7 +323,7 @@ describe("a core whose process goes without being asked to", () => {
     expect(processes).toHaveLength(6)
   })
 
-  it("counts a process that could not be started like one that went", async () => {
+  it("is started again a second after its process could not be started at all", async () => {
     let failing = true
     const { supervisor, processes, heard, logged, pass } = setup({ forkFails: () => failing })
 
@@ -332,6 +335,26 @@ describe("a core whose process goes without being asked to", () => {
     await pass(1 * SECOND)
     expect(processes).toHaveLength(1)
     expect(supervisor.state).toBe("starting")
+  })
+
+  it("counts a process that could not be started like one that went: the waits grow, and the fifth failure is the last", async () => {
+    const { supervisor, starts, heard, logged, pass } = setup({ forkFails: () => true })
+
+    supervisor.start()
+
+    for (const [index, seconds] of [1, 2, 5, 10].entries()) {
+      expect(supervisor.state).toBe("restarting")
+      await pass(seconds * SECOND - 1)
+      expect(starts.asked).toBe(index + 1)
+      await pass(1)
+      expect(starts.asked).toBe(index + 2)
+    }
+    expect(supervisor.state).toBe("failed")
+    expect(heard).toEqual([...Array<string>(4).fill("restarting spawn_failed"), "failed too_many_exits"])
+    expect(logged.at(-1)).toBe('error [core] state failed {"reason":"too_many_exits","exits":5}')
+    await pass(10 * MINUTE)
+    expect(starts.asked).toBe(5)
+    expect(supervisor.state).toBe("failed")
   })
 })
 
@@ -350,6 +373,24 @@ describe("a connection that closes while the process lives on", () => {
     expect(supervisor.client).toBe(second)
     expect(processes).toHaveLength(1)
     expect(heard).toEqual(["starting start_requested", "ready connected", "starting connection_lost", "ready connected"])
+  })
+
+  // The socket of a core that is killed can close before its exit is reported, and nothing tells the two apart.
+  it("is taken for one to make again until the process is seen to have gone, which is then said as well", async () => {
+    const { supervisor, processes, heard, socket, pass, answer, exit } = setup()
+    supervisor.start()
+    const client = await answer()
+
+    client.close()
+    await settle()
+    await exit(9)
+
+    expect(heard).toEqual(["starting start_requested", "ready connected", "starting connection_lost", "restarting process_exited"])
+    await pass(1 * SECOND - 1)
+    expect(socket.asked).toBe(2)
+    await pass(1)
+    expect(processes).toHaveLength(2)
+    expect(heard.at(-1)).toBe("starting restart_due")
   })
 
   it("ends the process when it cannot be made again within 15 seconds", async () => {
