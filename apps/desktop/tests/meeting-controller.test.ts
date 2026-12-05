@@ -11,12 +11,11 @@ import {
   RpcError,
   type AudioChannel,
   type AudioFrame,
-  type Client,
   type EventParams
 } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import type { CaptureManagerStatus, CaptureOptions } from "../src/main/capture/manager"
-import { MeetingController, type MeetingStanding } from "../src/main/meeting/controller"
+import { MeetingController, type MeetingConnection, type MeetingStanding } from "../src/main/meeting/controller"
 import { finishBeforeQuit } from "../src/main/quit"
 import type { MeetingReply } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
@@ -57,6 +56,7 @@ function scriptedCore(name = "meeting") {
   let begun = 0
   const asked: Array<{ method: string; params: Record<string, unknown> }> = []
   const frames: AudioFrame[] = []
+  let unwritten = 0
   const holding = new Set<string>()
   const held: Array<() => void> = []
   const refusals = new Map<string, RpcError>()
@@ -149,7 +149,7 @@ function scriptedCore(name = "meeting") {
     else queueMicrotask(answer)
   }
 
-  const client = createClient({
+  const connection = createClient({
     send(data) {
       if (typeof data === "string") receive(data)
       else frames.push(decodeAudioFrame(data))
@@ -162,9 +162,14 @@ function scriptedCore(name = "meeting") {
       closed = fn
     }
   })
+  const client: MeetingConnection = { ...connection, bufferedAmount: () => unwritten }
 
   return {
     client,
+    /** Says how many bytes this connection was sent that the core has not read yet. */
+    leavesUnread(bytes: number): void {
+      unwritten = bytes
+    },
     asked,
     frames,
     /** The methods asked for from the `from`th call on, in order. */
@@ -201,10 +206,10 @@ function supervised() {
   const listeners: Array<(state: CoreState, reason: "connected") => void> = []
   const core = {
     state: "stopped" as CoreState,
-    client: null as Client | null,
+    client: null as MeetingConnection | null,
     onChange: (listener: (state: CoreState, reason: "connected") => void): void => void listeners.push(listener),
     /** The core comes to a state, with its connection when that is ready, and every listener is told. */
-    becomes(state: CoreState, client: Client | null = null): void {
+    becomes(state: CoreState, client: MeetingConnection | null = null): void {
       core.state = state
       core.client = state === "ready" ? client : null
       for (const listener of listeners) listener(state, "connected")
@@ -704,6 +709,107 @@ describe("the capture of a meeting", () => {
 
     expect(await controller.resume()).toEqual(DONE)
     expect(capture.starts).toHaveLength(2)
+  })
+})
+
+// A core that is suspended or stuck keeps its connection open, so nothing says that it has gone.
+describe("a core that answers nothing in a meeting", () => {
+  /** A live meeting whose core then takes what it is sent and answers nothing, and what became of the control asked of it. */
+  async function unanswered(control: "pause" | "finish" | "discard") {
+    const made = setup()
+    await made.controller.start({ keep: true })
+    made.core.mute()
+    const outcome: { reply?: MeetingReply } = {}
+    void made.controller[control]().then((reply) => (outcome.reply = reply))
+    await settle()
+    made.timers.advance(14_999)
+    await settle()
+    expect(outcome.reply).toBeUndefined()
+    expect(made.capture.running).not.toBeNull()
+    made.timers.advance(1)
+    await settle()
+    return { ...made, outcome }
+  }
+
+  it("has a finish end the meeting in the shell after 15 seconds: the capture stops, and the windows are told", async () => {
+    const { controller, capture, notices, outcome } = await unanswered("finish")
+
+    expect(outcome.reply).toEqual(DONE)
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
+    expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true })
+  })
+
+  it.each(["pause", "discard"] as const)(
+    "has a %s end the meeting in the shell as well, and answers that it was not done",
+    async (control) => {
+      const { controller, capture, notices, outcome } = await unanswered(control)
+
+      expect(outcome.reply).toEqual(refusedWith("unavailable"))
+      expect(controller.standing).toBe("idle")
+      expect(capture.running).toBeNull()
+      expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true })
+    }
+  )
+
+  // A core that wakes does what it was asked: a session it then paused would be nobody's to resume or to end.
+  it("asks the core to finish the session after a pause it did not answer, and after no other control", async () => {
+    expect((await unanswered("pause")).core.methods().at(-1)).toBe("session.finish")
+    expect((await unanswered("finish")).core.methods().filter((method) => method === "session.finish")).toHaveLength(1)
+    expect((await unanswered("discard")).core.methods().at(-1)).toBe("session.discard")
+  })
+
+  it("leaves a paused meeting as it is when a resume is not answered: nothing of it is captured", async () => {
+    const { core, controller, capture, timers, notices } = setup()
+    await controller.start({ keep: true })
+    await controller.pause()
+    core.mute()
+
+    const resumed = controller.resume()
+    await settle()
+    timers.advance(15_000)
+
+    expect(await resumed).toEqual(refusedWith("unavailable"))
+    expect(controller.standing).toBe("paused")
+    expect(capture.running).toBeNull()
+    expect(notices).toEqual([])
+  })
+
+  it("is sent no frame while more than five seconds of audio wait to be written to it: the last five seconds are kept instead", async () => {
+    const { core, controller } = setup()
+    await controller.start({ keep: true })
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
+
+    // Five seconds of both channels, as 16-bit samples, are 320,000 bytes.
+    core.leavesUnread(320_001)
+    for (let index = 1; index <= 300; index++) controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, index))
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 300))
+    expect(core.frames).toHaveLength(1)
+
+    // Once the core has read on, what was kept goes first, in the order it was captured, and then the live frames.
+    core.leavesUnread(320_000)
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 301))
+    expect(core.frames.map(({ channel, firstSample }) => `${channel}@${firstSample / FRAME_SAMPLES}`)).toEqual([
+      "0@0",
+      ...Array.from({ length: 249 }, (_, index) => `0@${51 + index}`),
+      "0@300",
+      "1@300",
+      "0@301"
+    ])
+  })
+
+  it("is not sent, once it reads again, what was kept of a meeting that was paused since", async () => {
+    const { core, controller } = setup()
+    await controller.start({ keep: true })
+    core.leavesUnread(320_001)
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 0))
+    core.leavesUnread(0)
+    await controller.pause()
+    await controller.resume()
+
+    controller.hear(frame(AUDIO_CHANNEL_MICROPHONE, 500))
+
+    expect(core.frames.map(({ firstSample }) => firstSample / FRAME_SAMPLES)).toEqual([500])
   })
 })
 

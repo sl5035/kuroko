@@ -7,6 +7,8 @@ export { defaultHome, homePaths, type HomePaths } from "../platform/paths"
 export interface CoreConnection extends Client {
   /** What the core answered to `hello`: its versions, and the id of its process, which tells which core this is. */
   readonly hello: MethodResult<"hello">
+  /** Bytes this side was given to send that are not yet written to the core: they pile up while the core does not read. */
+  bufferedAmount(): number
 }
 
 /**
@@ -14,7 +16,8 @@ export interface CoreConnection extends Client {
  * Rejects with the system's error (ENOENT, ECONNREFUSED) when no core listens, and with RpcError `version_mismatch` when versions differ.
  */
 export async function connectCore(options: { socketPath: string; client: string }): Promise<CoreConnection> {
-  const client = createClient(await connectUnixSocket(options.socketPath))
+  const socket = await connectUnixSocket(options.socketPath)
+  const client = createClient(socket)
   let hello: MethodResult<"hello">
   try {
     hello = await client.call("hello", { client: options.client, protocolVersion: PROTOCOL_VERSION })
@@ -29,5 +32,5 @@ export async function connectCore(options: { socketPath: string; client: string 
     client.close()
     throw err
   }
-  return { ...client, hello }
+  return { ...client, hello, bufferedAmount: () => socket.bufferedAmount() }
 }

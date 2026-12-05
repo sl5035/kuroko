@@ -40,6 +40,20 @@ describe("connectCore", () => {
     await expect(client.call("health", {})).rejects.toMatchObject({ code: "unavailable" })
   })
 
+  // A client that sends audio has no other way to see that the core has stopped reading.
+  test("says how many bytes it was sent that are not yet written to the core: none while nothing waits", async () => {
+    const { core } = await ownTestCore()
+    const client = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
+    onTestFinished(() => client.close())
+    const idle = client.bufferedAmount()
+
+    // More than the socket takes in one write, so part of it is still queued when the call returns.
+    client.sendAudio({ channel: 0, firstSample: 0, samples: new Int16Array(2 * 1024 * 1024) })
+
+    expect(idle).toBe(0)
+    expect(client.bufferedAmount()).toBeGreaterThan(0)
+  })
+
   test("sends hello with the protocol version it speaks", async () => {
     const standIn = await standInCore((request, connection) => {
       connection.send(JSON.stringify(buildSuccessResponse(request.id, { ...GREETING, protocolVersion: PROTOCOL_VERSION })))

@@ -1,3 +1,4 @@
+import type { CoreConnection } from "@kuroko/core/client"
 import {
   AUDIO_CHANNEL_MICROPHONE,
   AUDIO_CHANNEL_SYSTEM,
@@ -43,9 +44,12 @@ const DECISIONS: Readonly<Record<MeetingStanding, Readonly<Record<MeetingControl
   waiting: { start: "conflict", pause: "unavailable", resume: "unavailable", finish: "leave", discard: "unavailable" }
 }
 
+/** The core's connection as a meeting uses it: the protocol's client, and how much it was sent that is not yet written. */
+export type MeetingConnection = Client & Pick<CoreConnection, "bufferedAmount">
+
 export interface MeetingControllerDeps {
   /** The core's supervisor: how the core is doing, its connection while it is ready, and each change of its state. */
-  core: Pick<Supervisor, "state" | "client" | "onChange">
+  core: Pick<Supervisor, "state" | "onChange"> & { readonly client: MeetingConnection | null }
   /** The audio capture, whose sink is `hear`. */
   capture: Pick<CaptureManager<unknown>, "start" | "stop" | "onStatus">
   /** What to capture, read each time a capture is started. */
@@ -71,12 +75,17 @@ const SCOPE = "meeting"
 const DONE: MeetingReply = { ok: true }
 /** How long the core has to answer. A core that is suspended or stuck answers nothing, so the shell does. */
 const ANSWER_DEADLINE_MS = 15_000
-/** How much audio of each channel is kept for a core that is away: the last five seconds. */
+/** How much audio of each channel is kept for a core that is away, or that takes nothing: the last five seconds. */
 const KEPT_SAMPLES = 5 * AUDIO_SAMPLE_RATE_HZ
+/** How much may wait to be written to the core before its frames are kept instead: five seconds of both channels. */
+const BACKLOG_BYTES = 2 * KEPT_SAMPLES * Int16Array.BYTES_PER_ELEMENT
 
 function refused(code: CoreFailure["code"]): Refused {
   return { ok: false, error: { code } }
 }
+
+/** What a call is given up with that the core has not answered in time. */
+const UNANSWERED = refused("unavailable")
 
 /** What a window is told of an error of the core's: its code, and the key of the words to show if the core gave one. */
 function failure(err: RpcError): CoreFailure {
@@ -96,13 +105,13 @@ export class MeetingController {
   private current: MeetingStanding = "idle"
   private meeting: Meeting | null = null
   /** The connection the meeting's session is on: only this one may send it audio. */
-  private client: Client | null = null
+  private client: MeetingConnection | null = null
   /** The connection whose events are listened to, and what became of asking the core to send them. */
-  private followed: { client: Client; subscribed: Promise<Asked<"events.subscribe">> } | null = null
+  private followed: { client: MeetingConnection; subscribed: Promise<Asked<"events.subscribe">> } | null = null
   /** The connection a meeting that waits is being carried on over, so that it is asked for once. */
-  private carrying: Client | null = null
+  private carrying: MeetingConnection | null = null
   /** What the core last said of its session, and on which connection: a start learns its meeting's id only after it. */
-  private heard: { client: Client; said: EventParams<"session.state"> } | null = null
+  private heard: { client: MeetingConnection; said: EventParams<"session.state"> } | null = null
   /** What the capture that runs was started on, or null while none runs. */
   private captured: CaptureOptions | null = null
   /** The frames a core that is away was not sent, per channel, oldest first. */
@@ -172,10 +181,23 @@ export class MeetingController {
     return this.control("discard", "session.discard", () => this.end())
   }
 
-  /** The capture's sink: a frame goes to the core at once, or is kept while the core is away. */
+  /** The capture's sink: a frame goes to the core at once, or is kept while the core is away or reads nothing. */
   hear(frame: AudioFrame): void {
-    if (this.current === "live") this.client?.sendAudio(frame)
-    else if (this.current === "waiting") this.keep(frame)
+    if (this.current === "waiting") this.keep(frame)
+    else if (this.current === "live" && this.client !== null) this.send(this.client, frame)
+  }
+
+  /**
+   * Sends a frame, after what was kept before it. A core that has stopped reading is sent nothing: what waits for it
+   * would grow without end and reach it all at once, so the last five seconds are kept, as for a core that is away.
+   */
+  private send(client: MeetingConnection, frame: AudioFrame): void {
+    if (client.bufferedAmount() > BACKLOG_BYTES) {
+      this.keep(frame)
+      return
+    }
+    this.sendKept(client)
+    client.sendAudio(frame)
   }
 
   /** What to capture has changed: a capture that runs is started again, on what is wanted now. */
@@ -195,14 +217,26 @@ export class MeetingController {
     const { meeting, client } = this
     if (decision !== "ask" || meeting === null || client === null) return refused(decision === "unavailable" ? decision : "conflict")
     const answer = await this.ask(client, method, {})
-    if (!answer.ok) return answer
     // A meeting that ended meanwhile, or whose core went, is no longer this answer's to change.
-    if (this.meeting === meeting && this.client === client) done()
+    const still = this.meeting === meeting && this.client === client
+    if (answer === UNANSWERED && still && control !== "resume") this.abandon(control, client)
+    if (!answer.ok) return answer
+    if (still) done()
     return DONE
   }
 
+  /**
+   * Ends the meeting in the shell when the core has not answered what was to stop the listening: nothing says that
+   * such a core has gone, and the microphone would stay open for it.
+   */
+  private abandon(control: MeetingControl, client: MeetingConnection): void {
+    this.leave()
+    // A core that wakes does what it was asked, and a session it then pauses would be nobody's to resume or to end.
+    if (control === "pause") void this.ask(client, "session.finish", {})
+  }
+
   /** Asks the core, and answers with its result or with the code of what went wrong. It never rejects. */
-  private async ask<M extends MethodName>(client: Client, method: M, params: MethodParams<M>): Promise<Asked<M>> {
+  private async ask<M extends MethodName>(client: MeetingConnection, method: M, params: MethodParams<M>): Promise<Asked<M>> {
     // Giving the call up is what ends it here: the connection stops waiting for an answer.
     const overdue = new AbortController()
     const cancelDeadline = this.deps.setTimer(() => overdue.abort(), ANSWER_DEADLINE_MS)
@@ -211,7 +245,7 @@ export class MeetingController {
     } catch (err) {
       if (overdue.signal.aborted) {
         this.deps.logger.warn(SCOPE, "call not answered", { method, waitedMs: ANSWER_DEADLINE_MS })
-        return refused("unavailable")
+        return UNANSWERED
       }
       // The error's message is a developer's, and stays in the shell.
       if (err instanceof RpcError) return { ok: false, error: failure(err) }
@@ -237,12 +271,12 @@ export class MeetingController {
   }
 
   /** Subscriptions are a connection's own, so each new connection is asked for what the core says of its session. */
-  private follow(client: Client): void {
+  private follow(client: MeetingConnection): void {
     client.on("session.state", (said) => this.coreSaid(client, said))
     this.followed = { client, subscribed: this.ask(client, "events.subscribe", { topics: ["session.state"] }) }
   }
 
-  private coreSaid(client: Client, said: EventParams<"session.state">): void {
+  private coreSaid(client: MeetingConnection, said: EventParams<"session.state">): void {
     this.heard = { client, said }
     if (this.client === client && this.meeting?.id === said.meetingId) this.obey(said)
   }
@@ -256,7 +290,7 @@ export class MeetingController {
   }
 
   /** A meeting that has just been begun stands as the core last said, which by now may be other than live. */
-  private catchUp(client: Client, meetingId: string): void {
+  private catchUp(client: MeetingConnection, meetingId: string): void {
     const heard = this.heard
     if (heard !== null && heard.client === client && heard.said.meetingId === meetingId && heard.said.state !== "starting")
       this.obey(heard.said)
@@ -266,6 +300,8 @@ export class MeetingController {
   private stand(standing: "live" | "paused" | "finishing"): void {
     if (this.current !== standing) this.deps.logger.info(SCOPE, standing, { meetingId: this.meeting?.id })
     this.current = standing
+    // What was kept for a core that read nothing is not for a session that listens no more.
+    if (standing !== "live") this.kept = noFrames()
     this.capture(standing === "live")
   }
 
@@ -311,7 +347,7 @@ export class MeetingController {
    * Carries the meeting on in a core that is ready again: the same meeting when it was kept, which that core left
    * interrupted, and another when it was not, which went with its core. The frames kept meanwhile are sent first.
    */
-  private async carryOn(meeting: Meeting, client: Client): Promise<void> {
+  private async carryOn(meeting: Meeting, client: MeetingConnection): Promise<void> {
     this.carrying = client
     const followed = this.followed
     const subscribed = followed?.client === client ? await followed.subscribed : refused("unavailable")
@@ -375,8 +411,11 @@ export class MeetingController {
   }
 
   /** Sends what was kept in the order it was captured: both channels count from one clock. */
-  private sendKept(client: Client): void {
-    const frames = [...this.kept[AUDIO_CHANNEL_MICROPHONE].frames, ...this.kept[AUDIO_CHANNEL_SYSTEM].frames]
+  private sendKept(client: MeetingConnection): void {
+    const { [AUDIO_CHANNEL_MICROPHONE]: microphone, [AUDIO_CHANNEL_SYSTEM]: system } = this.kept
+    // Asked with every frame that is sent, and nearly always with nothing kept.
+    if (microphone.frames.length + system.frames.length === 0) return
+    const frames = [...microphone.frames, ...system.frames]
     this.kept = noFrames()
     for (const frame of frames.sort((a, b) => a.firstSample - b.firstSample)) client.sendAudio(frame)
   }

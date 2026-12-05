@@ -17,7 +17,7 @@ import type { WindowManager } from "../windows/WindowManager"
 
 export interface CoreRelayDeps {
   /** The core's supervisor: its connection to the core while the core is ready, and each change of the core's state. */
-  core: Pick<Supervisor, "client" | "onChange">
+  core: Pick<Supervisor, "onChange"> & { readonly client: Client | null }
   windows: Pick<WindowManager, "broadcast">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void

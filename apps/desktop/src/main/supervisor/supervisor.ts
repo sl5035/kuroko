@@ -33,7 +33,7 @@ interface Run {
   process: CoreProcess
   /** `ending` once the supervisor has set about ending the process itself: from then on only its exit matters. */
   stage: "connecting" | "connected" | "ending"
-  client: Client | null
+  client: CoreConnection | null
   timedOut: boolean
   refusals: number
   lastRefusal: string | null
@@ -86,7 +86,7 @@ export class Supervisor {
   }
 
   /** The connection to the core while it is ready, and nothing otherwise. */
-  get client(): Client | null {
+  get client(): CoreConnection | null {
     return this.current.state === "ready" && this.run !== null ? this.run.client : null
   }
 
