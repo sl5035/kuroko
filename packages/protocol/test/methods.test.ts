@@ -275,7 +275,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, run the session and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -289,13 +289,22 @@ describe("the method table", () => {
       "answer.feedback",
       "answer.get",
       "usage.summary",
-      ...SESSION_METHODS,
+      "session.get",
       ...MEETINGS_METHODS
     ]
 
     expect(WINDOW_METHODS).toEqual(forWindows)
     expect(METHOD_NAMES.filter((name) => METHODS[name].window)).toEqual(forWindows)
   })
+
+  // The client that runs a session feeds it, so in the app the shell does, and starts the capture with it: a session a
+  // window started would have no capture. A window is left session.get, which says where the session stands.
+  it.each(["session.start", "session.pause", "session.resume", "session.finish", "session.discard"] as const)(
+    "keeps %s from windows, as a method that runs a session",
+    (method) => {
+      expect(METHODS[method].window).toBe(false)
+    }
+  )
 
   // A window captures audio and sends frames: words that claim to have been heard come from a replay or another client.
   it("keeps the method that takes a client's own transcript from windows", () => {

@@ -708,8 +708,10 @@ describe("what the bridge carries, against what the protocol marks for windows",
   })
 
   // Nor is what is kept from windows nothing: were it, the refusals above would have been tried on no method at all.
-  it("keeps something from windows: the methods that stop the core, hand it a key and change any setting among them", () => {
-    expect(KEPT_FROM_WINDOWS).toEqual(expect.arrayContaining(["shutdown", "secrets.set", "settings.set"]))
+  it("keeps something from windows: the methods that stop the core, hand it a key, change any setting and run a meeting among them", () => {
+    const runAMeeting = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard"]
+
+    expect(KEPT_FROM_WINDOWS).toEqual(expect.arrayContaining(["shutdown", "secrets.set", "settings.set", ...runAMeeting]))
   })
 })
 
@@ -740,6 +742,28 @@ describe("the relay on a real connection to a core", () => {
 
     expect(await core.client.call("health", {})).toMatchObject({ status: "ok" })
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  // The shell runs a meeting, and starts and stops the capture with it: a window asks the shell, on the meeting's channels.
+  it("leaves the core's session alone when a window asks to start one, or to pause, resume, finish or discard the one that runs", async () => {
+    const { core, relay, logger } = await relayed()
+    const refused = { ok: false, error: { code: "method_not_found" } }
+
+    const start = await relay.call("session.start", { source: "transcript", title: "The okapi review" })
+    const before = await relay.call("session.get", {})
+    const { meetingId } = await core.client.call("session.start", { source: "transcript" })
+    const controls: CoreCallReply[] = []
+    for (const control of ["session.pause", "session.resume", "session.finish", "session.discard"]) {
+      controls.push(await relay.call(control, {}))
+    }
+
+    expect(start).toStrictEqual(refused)
+    expect(before).toStrictEqual({ ok: true, result: { state: "idle", meetingId: null } })
+    expect(controls).toStrictEqual([refused, refused, refused, refused])
+    expect(await relay.call("session.get", {})).toStrictEqual({ ok: true, result: { state: "live", meetingId } })
+    // Each refusal is logged, and the title the window sent with its start is in none of them.
+    expect(logger.warn).toHaveBeenCalledTimes(5)
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("okapi")
   })
 
   // A key travels from the shell to the core. A window is told whether one is set, and can neither set one nor read one.

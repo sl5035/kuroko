@@ -334,21 +334,23 @@ export const METHODS = {
       continues: MEETING_ID_SCHEMA.optional()
     }),
     result: z.strictObject({ meetingId: z.string() }),
-    window: true,
+    // No window runs a session, by this method or by pause, resume, finish and discard: the client that starts one
+    // owns it and feeds it. In the app that is the shell, which starts and stops the capture with the session.
+    window: false,
     dev: false
   },
   // Closes the speech-to-text streams, which a provider bills for while they are open, until the session is resumed.
-  "session.pause": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
-  "session.resume": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "session.pause": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  "session.resume": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Waits for the last words, then ends the session. A meeting that is not kept is erased, having held so many lines.
   "session.finish": {
     params: NOTHING_SCHEMA,
     result: z.strictObject({ meetingId: z.string(), lines: COUNT_SCHEMA }),
-    window: true,
+    window: false,
     dev: false
   },
   // Ends the session and erases its meeting, whether it was to be kept or not.
-  "session.discard": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "session.discard": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   "session.get": {
     params: NOTHING_SCHEMA,
     // The meeting is null while the session is idle.

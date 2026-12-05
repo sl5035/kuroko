@@ -541,10 +541,8 @@ describe("a session that takes audio", () => {
 })
 
 describe("what a window may ask of the session", () => {
-  test("is to run it, read it and keep the meetings, and not to say what was heard: that is a client's that did its own listening", () => {
-    const forWindows = ["start", "pause", "resume", "finish", "discard", "get"].map((verb) => `session.${verb}`)
-
-    expect(WINDOW_METHODS.filter((method) => method.startsWith("session."))).toEqual(forWindows)
+  test("is to read it and keep the meetings: running it is for the client that feeds it, and saying what was heard for one that did its own listening", () => {
+    expect(WINDOW_METHODS.filter((method) => method.startsWith("session."))).toEqual(["session.get"])
     expect(WINDOW_METHODS.filter((method) => method.startsWith("meetings."))).toEqual(["meetings.list", "meetings.get", "meetings.delete"])
     expect(WINDOW_METHODS).not.toContain("session.transcriptEvent")
   })
