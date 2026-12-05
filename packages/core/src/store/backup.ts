@@ -47,7 +47,10 @@ export function backupDatabase(db: Db, { dir, clock, logger }: BackupOptions): s
   return file
 }
 
-/** Deletes the oldest copies in a backups folder beyond `keep`; one that cannot be deleted is logged and left where it is. */
+/**
+ * Deletes the oldest copies in a backups folder beyond `keep`; one that cannot be deleted is logged and left where it is.
+ * A copy made before a text was deleted still holds that text, and keeps it until it is pruned here: nothing else erases a copy.
+ */
 export function pruneBackups({ dir, keep, newest, logger }: PruneOptions): void {
   // The newest copy is never a candidate, so a clock that went backwards cannot make a backup delete itself.
   const earlier = fs
