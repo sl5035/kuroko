@@ -1045,6 +1045,31 @@ describe("a question asked in a meeting that is in session", () => {
     expect([core.llm.requests, searchedBy(core)]).toEqual([[], []])
   })
 
+  test.each([
+    ["blanks alone", "   "],
+    ["nothing that can be seen", "\u200B"]
+  ])(
+    "is refused when its question in words is %s, which is no question and no way to leave it out: nothing is stored, searched or asked",
+    async (_what, question) => {
+      const core = await coreInMeeting([
+        ["system", ON_TRACK],
+        ["microphone", "Do we know who is on call tonight?"]
+      ])
+      const db = ownConnection(core)
+
+      const refusals = [
+        await refusalOf(core.client.call("answer.ask", { question, meetingId: core.meetingId })),
+        await refusalOf(core.client.call("answer.ask", { question }))
+      ]
+      await core.client.call("health", {})
+
+      expect(refusals).toMatchObject([{ code: "invalid_params" }, { code: "invalid_params" }])
+      expect(db.all("SELECT id FROM answer")).toEqual([])
+      expect(core.heard).toEqual([])
+      expect([core.llm.requests, searchedBy(core)]).toEqual([[], []])
+    }
+  )
+
   test("is refused as not found for an id no meeting has, with a question in words or without one", async () => {
     const core = await coreInMeeting([["system", ON_TRACK]])
     const db = ownConnection(core)

@@ -5,6 +5,7 @@ import {
   isSettingKey,
   type MethodResult,
   RpcError,
+  saysSomething,
   SETTING_CHANGES_SCHEMA,
   SETTING_KEYS,
   type SettingChanges
@@ -194,7 +195,8 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
       const [question, ...surplus] = positionals
       if (surplus.length > 0) throw new UsageError(UNEXPECTED_ARGUMENT)
       if (flags.meeting === "") throw new UsageError("--meeting needs the id of a meeting")
-      if (question === "" || (question === undefined && flags.meeting === undefined)) throw new UsageError(ASK_WHAT)
+      // Blanks alone are no question, and the core would refuse them: said here, where the message can say what to type.
+      if (question === undefined ? flags.meeting === undefined : !saysSomething(question)) throw new UsageError(ASK_WHAT)
       return { name, home: homeOf(flags.home), json: flags.json ?? false, question, meetingId: flags.meeting }
     }
     case "settings": {

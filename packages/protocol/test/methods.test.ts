@@ -724,6 +724,8 @@ describe("the method table", () => {
     it("takes a question alone, of 1 to 2,000 characters", () => {
       expect(params.parse({ question })).toStrictEqual({ question })
       expect(params.parse({ question: "?" })).toStrictEqual({ question: "?" })
+      expect(params.parse({ question: "  Who owns it? " })).toStrictEqual({ question: "  Who owns it? " })
+      expect(params.parse({ question: "誰" })).toStrictEqual({ question: "誰" })
       expect(params.safeParse({ question: "q".repeat(2_000) }).success).toBe(true)
     })
 
@@ -754,6 +756,12 @@ describe("the method table", () => {
       ["a picture with neither a question nor a meeting", { image: { mediaType: "image/png", base64: PNG } }],
       ["an empty question", { question: "" }],
       ["an empty question with a meeting, which is no way to leave the question out", { question: "", meetingId: "made-up-meeting" }],
+      ["a question of blanks alone", { question: "   " }],
+      [
+        "a question of blanks with a meeting, which is no way to leave the question out either",
+        { question: " \n\t", meetingId: "made-up-meeting" }
+      ],
+      ["a question of nothing that can be seen", { question: "\u200B\u2060\uFEFF", meetingId: "made-up-meeting" }],
       ["a question of 2,001 characters", { question: "q".repeat(2_001) }],
       ["a question that is not a string", { question: [question] }],
       ["a meeting named by nothing", { question, meetingId: "" }],

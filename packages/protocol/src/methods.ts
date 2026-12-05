@@ -125,6 +125,17 @@ const TRANSCRIPT_EVENT_SCHEMA = z
   .refine(({ startMs, endMs }) => endMs >= startMs, { path: ["endMs"] })
 
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
+// A letter, a numeral, a mark of punctuation or a symbol: what a question that says anything holds at least one of.
+const SAID = /[\p{L}\p{N}\p{P}\p{S}]/u
+
+/**
+ * Whether a question says anything. One of blanks alone, or of what cannot be seen, such as a zero-width space, says
+ * nothing: `answer.ask` refuses it as it does an empty one, and it is no way to leave the question out.
+ */
+export function saysSomething(question: string): boolean {
+  return SAID.test(question)
+}
+
 export const METHODS = {
   hello: {
     params: z.strictObject({ client: z.string().min(1), protocolVersion: z.int() }),
@@ -237,7 +248,7 @@ export const METHODS = {
       .strictObject({
         // Left out, the question is the last thing the other side said in the meeting's last two minutes: when it said
         // nothing there, the call is refused with `invalid_params` and the message key NO_QUESTION_HEARD.
-        question: z.string().min(1).max(2_000).optional(),
+        question: z.string().min(1).max(2_000).refine(saysSomething).optional(),
         // The meeting the question is asked in. Its last lines go to the model as the conversation so far, which says
         // what the question is about and is nothing an answer may rest on. The answer goes when the meeting does.
         meetingId: MEETING_ID_SCHEMA.optional(),
