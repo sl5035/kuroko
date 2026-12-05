@@ -56,25 +56,25 @@
     "@fontsource-variable/inter": "^5.3.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.57.0",
-    "openai": "^7.34.0",
+    "lucide-react": "^1.86.0",
+    "openai": "^7.68.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tailwind-merge": "^2.6.0"
+    "tailwind-merge": "^2.6.2"
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.2",
-    "autoprefixer": "^10.6.1",
-    "electron": "^44.8.0",
-    "electron-builder": "^26.15.3",
+    "@vitejs/plugin-react": "^6.3.1",
+    "autoprefixer": "^10.7.1",
+    "electron": "^44.12.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
-    "postcss": "^8.5.30",
+    "postcss": "^8.5.34",
     "tailwindcss": "^3.4.17",
     "typescript": "catalog:",
-    "vite": "^8.3.4",
+    "vite": "^8.4.1",
     "vitest": "catalog:"
   }
 }
