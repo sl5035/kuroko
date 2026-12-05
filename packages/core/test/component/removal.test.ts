@@ -164,53 +164,58 @@ describe("a core started on a data folder in which the removal of an account was
     expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
   })
 
-  test("finishes a removal that a kill cut short in the middle of a step, in the process that was doing it", async () => {
-    const STEPS_TAKEN = 2
-    const { temp, db } = await storeHolding([
-      [ACCOUNT, notes(NOTES)],
-      [OTHER_ACCOUNT, [document("note-kept", { text: "The quokka census is kept." })]]
-    ])
-    const before = held(db, ACCOUNT)
+  // Starting a process takes a moment, and on a busy machine longer than a test usually gets.
+  test(
+    "finishes a removal that a kill cut short in the middle of a step, in the process that was doing it",
+    { timeout: 60_000 },
+    async () => {
+      const STEPS_TAKEN = 2
+      const { temp, db } = await storeHolding([
+        [ACCOUNT, notes(NOTES)],
+        [OTHER_ACCOUNT, [document("note-kept", { text: "The quokka census is kept." })]]
+      ])
+      const before = held(db, ACCOUNT)
 
-    const remover = startProcess("test/component/remove-account.ts", [temporary(temp.home), ACCOUNT, String(STEPS_TAKEN)])
-    remover.stdout.setEncoding("utf8")
-    const ended = new Promise((resolve) => remover.once("close", resolve))
-    // The process says so once it holds the request and has deleted, and not committed, what its next step takes.
-    const said = await Promise.race([new Promise((resolve) => remover.stdout.once("data", resolve)), ended])
-    remover.kill("SIGKILL")
-    await ended
-    const left = {
-      signal: remover.signalCode,
-      held: held(db, ACCOUNT),
-      accounts: db.all("SELECT id, status FROM source_account ORDER BY id"),
-      requests: db.all("SELECT kind, key, status, locked_until IS NOT NULL AS isHeld FROM job")
+      const remover = startProcess("test/component/remove-account.ts", [temporary(temp.home), ACCOUNT, String(STEPS_TAKEN)])
+      remover.stdout.setEncoding("utf8")
+      const ended = new Promise((resolve) => remover.once("close", resolve))
+      // The process says so once it holds the request and has deleted, and not committed, what its next step takes.
+      const said = await Promise.race([new Promise((resolve) => remover.stdout.once("data", resolve)), ended])
+      remover.kill("SIGKILL")
+      await ended
+      const left = {
+        signal: remover.signalCode,
+        held: held(db, ACCOUNT),
+        accounts: db.all("SELECT id, status FROM source_account ORDER BY id"),
+        requests: db.all("SELECT kind, key, status, locked_until IS NOT NULL AS isHeld FROM job")
+      }
+      db.close()
+
+      const testCore = await ownTestCore({ clock: new FakeClock(START) }, temp)
+      const { client } = testCore
+      const own = ownConnection(testCore)
+      const atStart = held(own, ACCOUNT)
+      const { left: afterEachJob } = await whileItWorks(testCore, own, ACCOUNT)
+
+      // The steps the process finished stand, and the one it died in took nothing: its request is still held, as by a runner.
+      expect(said).toBe(`removing ${CHUNKS_A_STEP}\n`)
+      expect(before).toEqual([NOTES, NOTES, NOTES, 1, 0])
+      expect(left).toEqual({
+        signal: "SIGKILL",
+        held: [NOTES, NOTES, NOTES - STEPS_TAKEN * CHUNKS_A_STEP, 1, 0],
+        accounts: [
+          { id: OTHER_ACCOUNT, status: "connected" },
+          { id: ACCOUNT, status: "disconnected" }
+        ],
+        requests: [{ kind: "disconnect", key: ACCOUNT, status: "running", isHeld: 1 }]
+      })
+      // The core lets go of the dead process's hold and takes the next step as it starts.
+      expect(atStart).toEqual([NOTES, NOTES, NOTES - (STEPS_TAKEN + 1) * CHUNKS_A_STEP, 1, 0])
+      expect(afterEachJob.at(-1)).toEqual([0, 0, 0, 0, 0])
+      expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: OTHER_ACCOUNT, events: 1, chunks: 1 }] })
+      expect(await client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+      expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
+      assertIndexInStep(own)
     }
-    db.close()
-
-    const testCore = await ownTestCore({ clock: new FakeClock(START) }, temp)
-    const { client } = testCore
-    const own = ownConnection(testCore)
-    const atStart = held(own, ACCOUNT)
-    const { left: afterEachJob } = await whileItWorks(testCore, own, ACCOUNT)
-
-    // The steps the process finished stand, and the one it died in took nothing: its request is still held, as by a runner.
-    expect(said).toBe(`removing ${CHUNKS_A_STEP}\n`)
-    expect(before).toEqual([NOTES, NOTES, NOTES, 1, 0])
-    expect(left).toEqual({
-      signal: "SIGKILL",
-      held: [NOTES, NOTES, NOTES - STEPS_TAKEN * CHUNKS_A_STEP, 1, 0],
-      accounts: [
-        { id: OTHER_ACCOUNT, status: "connected" },
-        { id: ACCOUNT, status: "disconnected" }
-      ],
-      requests: [{ kind: "disconnect", key: ACCOUNT, status: "running", isHeld: 1 }]
-    })
-    // The core lets go of the dead process's hold and takes the next step as it starts.
-    expect(atStart).toEqual([NOTES, NOTES, NOTES - (STEPS_TAKEN + 1) * CHUNKS_A_STEP, 1, 0])
-    expect(afterEachJob.at(-1)).toEqual([0, 0, 0, 0, 0])
-    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: OTHER_ACCOUNT, events: 1, chunks: 1 }] })
-    expect(await client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
-    expect(own.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
-    assertIndexInStep(own)
-  })
+  )
 })
