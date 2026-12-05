@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest"
+import { RunAnswers } from "../src/main/answers/runAnswers"
+
+const TICKET = "https://linear.example/issue/ENG-101"
+const THREAD = "https://slack.example/archives/C01/p1792492500000000"
+
+describe("the answers of this run", () => {
+  it("are listed by their ids, in the order the app asked for them, each one once", () => {
+    const answers = new RunAnswers()
+    expect(answers.ids()).toEqual([])
+
+    answers.asked("a1")
+    answers.asked("a2")
+    answers.asked("a1")
+
+    expect(answers.ids()).toEqual(["a1", "a2"])
+  })
+
+  it("keep the address of each source the core says an answer cites, by the source's number", () => {
+    const answers = new RunAnswers()
+    answers.asked("a1")
+
+    answers.cited("a1", [{ n: 1, url: TICKET }])
+    // Each time the core tells of an answer's sources it tells of all of them so far.
+    answers.cited("a1", [
+      { n: 1, url: TICKET },
+      { n: 2, url: THREAD }
+    ])
+
+    expect(answers.sourceOf("a1", 1)).toBe(TICKET)
+    expect(answers.sourceOf("a1", 2)).toBe(THREAD)
+  })
+
+  it("have no address for a source that has none, for a number the answer does not cite, or for another answer", () => {
+    const answers = new RunAnswers()
+    answers.asked("a1")
+    answers.asked("a2")
+    answers.cited("a1", [
+      { n: 1, url: TICKET },
+      { n: 2, url: null }
+    ])
+
+    expect(answers.sourceOf("a1", 2)).toBeNull()
+    expect(answers.sourceOf("a1", 3)).toBeNull()
+    expect(answers.sourceOf("a2", 1)).toBeNull()
+    expect(answers.sourceOf("never-asked", 1)).toBeNull()
+  })
+
+  // The core tells every client that listens of every answer, so the shell hears of what the command line asks as well.
+  it("neither list nor open the sources of an answer the app did not ask for", () => {
+    const answers = new RunAnswers()
+
+    answers.cited("asked-elsewhere", [{ n: 1, url: TICKET }])
+
+    expect(answers.ids()).toEqual([])
+    expect(answers.sourceOf("asked-elsewhere", 1)).toBeNull()
+  })
+
+  // An event can be heard before the call that asked the question has been answered with the answer's id.
+  it("keep what the core said of an answer before the app was told the answer's id", () => {
+    const answers = new RunAnswers()
+
+    answers.cited("a1", [{ n: 1, url: TICKET }])
+    answers.asked("a1")
+
+    expect(answers.ids()).toEqual(["a1"])
+    expect(answers.sourceOf("a1", 1)).toBe(TICKET)
+  })
+
+  it("are the last hundred: the hundred-and-first takes the place of the first, sources and all", () => {
+    const answers = new RunAnswers()
+    for (let asked = 1; asked <= 100; asked++) {
+      answers.asked(`a${asked}`)
+      answers.cited(`a${asked}`, [{ n: 1, url: TICKET }])
+    }
+    expect(answers.ids()).toHaveLength(100)
+    expect(answers.ids()[0]).toBe("a1")
+    expect(answers.sourceOf("a1", 1)).toBe(TICKET)
+
+    answers.asked("a101")
+
+    expect(answers.ids()).toHaveLength(100)
+    expect(answers.ids()[0]).toBe("a2")
+    expect(answers.ids().at(-1)).toBe("a101")
+    expect(answers.sourceOf("a1", 1)).toBeNull()
+    expect(answers.sourceOf("a2", 1)).toBe(TICKET)
+  })
+})

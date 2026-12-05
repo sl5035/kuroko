@@ -1,0 +1,58 @@
+/** A source as the core tells of it with an answer, as much of it as the shell keeps. */
+export interface CitedSource {
+  /** The number the answer's lines cite it by. */
+  n: number
+  /** Its address at its source, or null when it has none. */
+  url: string | null
+}
+
+/** How many answers are kept: one more takes the place of the one heard of longest ago. */
+const MOST_ANSWERS = 100
+
+interface Kept {
+  /** Whether this app asked for it: the core tells of the answers its other clients ask for as well. */
+  asked: boolean
+  /** The address of each source it cites, by the source's number. */
+  urls: Map<number, string>
+}
+
+/**
+ * The answers of this run of the app: which ones it asked for, and the address of each source the core said one
+ * cites. The last hundred are kept, in memory and nowhere else, so a window that is made again can ask for them.
+ */
+export class RunAnswers {
+  /** By the answer's id. A Map lists its keys in the order they were added, so the first was heard of longest ago. */
+  private readonly answers = new Map<string, Kept>()
+
+  /** Notes an answer this app asked for, under the id the core gave it. */
+  asked(answerId: string): void {
+    this.kept(answerId).asked = true
+  }
+
+  /** Keeps the addresses of the sources the core says an answer cites. */
+  cited(answerId: string, citations: readonly CitedSource[]): void {
+    const { urls } = this.kept(answerId)
+    for (const { n, url } of citations) if (url !== null) urls.set(n, url)
+  }
+
+  /** The ids of the answers this app asked for, the oldest first. */
+  ids(): string[] {
+    return [...this.answers].filter(([, { asked }]) => asked).map(([answerId]) => answerId)
+  }
+
+  /** The address of the source an answer of this app's cites under a number, or null when the core told of none. */
+  sourceOf(answerId: string, n: number): string | null {
+    const answer = this.answers.get(answerId)
+    return answer?.asked ? (answer.urls.get(n) ?? null) : null
+  }
+
+  private kept(answerId: string): Kept {
+    const known = this.answers.get(answerId)
+    if (known !== undefined) return known
+    const answer: Kept = { asked: false, urls: new Map() }
+    this.answers.set(answerId, answer)
+    const oldest = this.answers.keys().next()
+    if (this.answers.size > MOST_ANSWERS && !oldest.done) this.answers.delete(oldest.value)
+    return answer
+  }
+}

@@ -1,7 +1,6 @@
 import path from "node:path"
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { developmentSwitches, dropLibrarySettings, dropRuntimeSettings } from "../src/main/environment"
-import { OwnKeyService, type SecretBox } from "../src/main/services/ownKey"
+import { describe, expect, it } from "vitest"
+import { developmentSwitches, dropRuntimeSettings } from "../src/main/environment"
 import { shellSource } from "./shellSource"
 
 /** Everything the app itself can be told through its environment. */
@@ -11,10 +10,6 @@ const SWITCHED_ON = {
   KUROKO_AUTOSTART: "listen",
   ELECTRON_RENDERER_URL: "http://localhost:5175"
 }
-
-afterEach(() => {
-  vi.unstubAllEnvs()
-})
 
 describe("a run from the source tree", () => {
   it("takes its log level, whether to listen at start, and its development server from the environment", () => {
@@ -83,47 +78,6 @@ describe("what the Node and Chromium inside Electron read for themselves", () =>
     const env: NodeJS.ProcessEnv = { ...OTHERS, NODE_DISABLE_COMPILE_CACHE: "1" }
     expect(dropRuntimeSettings(env, [APP])).toBe(false)
     expect(env.NODE_DISABLE_COMPILE_CACHE).toBe("1")
-  })
-})
-
-describe("what the model client packed into the app reads from the environment for itself", () => {
-  it("is removed: every one of its settings, and nothing else", () => {
-    const env = {
-      OPENAI_BASE_URL: "https://elsewhere.invalid/v1",
-      OPENAI_CUSTOM_HEADERS: "X-Planted: yes",
-      OPENAI_LOG: "debug",
-      KUROKO_HOME: "/tmp/kuroko-elsewhere",
-      HOME: "/Users/someone",
-      PATH: "/usr/bin:/bin"
-    }
-    dropLibrarySettings(env)
-    expect(env).toEqual({ KUROKO_HOME: "/tmp/kuroko-elsewhere", HOME: "/Users/someone", PATH: "/usr/bin:/bin" })
-  })
-
-  it("then changes nothing about a request to the model", async () => {
-    vi.stubEnv("OPENAI_BASE_URL", "https://elsewhere.invalid/v1")
-    vi.stubEnv("OPENAI_CUSTOM_HEADERS", "X-Planted: yes")
-    vi.stubEnv("OPENAI_ORG_ID", "org-planted")
-    vi.stubEnv("OPENAI_PROJECT_ID", "proj-planted")
-    dropLibrarySettings(process.env)
-
-    const sent: Array<{ url: string; headers: Headers }> = []
-    const answer = JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }] })
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      sent.push({ url: String(input), headers: new Headers(init?.headers) })
-      return new Response(answer, { status: 200, headers: { "Content-Type": "application/json" } })
-    }
-    const settings = { get: () => ({ ownKey: null }), update: () => {} }
-    const box: SecretBox = { encrypt: (key) => key, decrypt: (key) => key }
-    await new OwnKeyService({ settings: settings as never, box, fetch }).save({
-      baseUrl: "https://models.invalid/v1",
-      key: "sk-test",
-      model: "any"
-    })
-
-    expect(sent.map((request) => request.url)).toEqual(["https://models.invalid/v1/chat/completions"])
-    const planted = [...sent[0].headers].filter(([name, value]) => name === "x-planted" || /planted/.test(value))
-    expect(planted).toEqual([])
   })
 })
 

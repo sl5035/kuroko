@@ -21,7 +21,7 @@ function files(d) {
   })
 }
 
-/** t("..."), t('...') and t(`...`) without interpolation; labels in src/shared/types.ts that are shown via t(label). */
+/** t("..."), t('...') and t(`...`) without interpolation; labels in src/shared/types.ts that are shown via t(LABELS[k]). */
 export function extract() {
   const out = new Set()
   for (const file of files(path.join(root, "src"))) {
@@ -30,9 +30,8 @@ export function extract() {
     for (const m of src.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)) out.add(m[1].replace(/\\'/g, "'"))
     for (const m of src.matchAll(/\bt\(\s*`([^`$]*)`/g)) out.add(m[1])
   }
-  // Labels rendered with t(x.label) / t(LABELS[k]) live as data in src/shared/types.ts.
+  // Labels rendered with t(LABELS[k]) live as data in src/shared/types.ts.
   const types = fs.readFileSync(path.join(shared, "types.ts"), "utf8")
-  for (const m of types.matchAll(/\blabel:\s*"((?:[^"\\]|\\.)*)"/g)) out.add(JSON.parse(`"${m[1]}"`))
   for (const block of types.matchAll(/export const \w+_LABELS[^=]*=\s*\{([\s\S]*?)\n\}/g)) {
     for (const m of block[1].matchAll(/:\s*"((?:[^"\\]|\\.)*)"/g)) out.add(JSON.parse(`"${m[1]}"`))
   }

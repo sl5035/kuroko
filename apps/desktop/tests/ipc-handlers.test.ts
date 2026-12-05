@@ -20,7 +20,7 @@ import { SettingsStore } from "../src/main/services/settings"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
 import type { CaptureState } from "../src/shared/capture"
-import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS, type MeetingReply } from "../src/shared/ipc"
+import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS, type MeetingReply, type ScreenAskReply } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
@@ -70,9 +70,13 @@ function bridge() {
       meeting.say = listener
     }
   }
-  const chat = Object.assign(new EventEmitter(), { screenshot: vi.fn(async () => {}) })
+  /** What the shell does for answers, each as the test says: the ids of this run's, a screen question and a source to open. */
+  const answers = { ids: vi.fn(() => ["a1", "a2"]) }
+  const askAboutScreen = vi.fn(async (_question: string): Promise<ScreenAskReply> => ({ ok: true, answerId: "a3" }))
+  const openSource = vi.fn(async (_citation: { answerId: string; n: number }) => true)
   const logs = { reveal: vi.fn() }
-  const core = { status: { state: "stopped", reason: null }, client: null, onChange: () => {} }
+  const core = { status: { state: "stopped", reason: null } }
+  const relay = { call: vi.fn(async () => ({ ok: false, error: { code: "unavailable" } })) }
   /** The capture manager, as much as the bridge uses: where it stands, which the test sets, and its one listener. */
   const capture = {
     standing: { stage: "idle", microphone: NO_FRAMES, system: NO_FRAMES, restarts: 0 } as CaptureState,
@@ -85,13 +89,13 @@ function bridge() {
   const keychain = standInKeychain()
   const vaultFile = path.join(dir, "vault.json")
   const vault = new Vault(vaultFile, { box: keychainBox(keychain), logger: { warn: () => {} } })
-  registerIpc({ settings, windows, meeting, chat, logs, core, capture, vault } as never)
+  registerIpc({ settings, windows, meeting, logs, core, relay, answers, askAboutScreen, openSource, capture, vault } as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
     return handler({ sender: panel, senderFrame: frame }, ...args)
   }
-  return { settings, windows, meeting, chat, logs, capture, vault, vaultFile, keychain, invoke, frame }
+  return { settings, windows, meeting, answers, askAboutScreen, openSource, logs, capture, vault, vaultFile, keychain, invoke, frame }
 }
 
 describe("what the bridge answers", () => {
@@ -110,16 +114,20 @@ describe("what the bridge answers", () => {
 })
 
 describe("what a window is told", () => {
-  // The key itself stays in the shell: a window learns whether one is saved.
-  it("of the settings: each one, whether a key is saved, and the shortcuts that could not be bound", async () => {
+  // The shell's settings hold no key: the keys are the vault's, and a window asks the core which of them exist.
+  it("of the settings: each one, and the shortcuts that could not be bound", async () => {
     const { settings, invoke } = bridge()
-    settings.update({ ownKey: { baseUrl: "https://models.invalid/v1", model: "any", key: "enc:sealed" } })
+    settings.update({ audioSource: "system" })
     const view = await invoke("settings:get")
-    expect(view).toEqual({
-      ...settings.get(),
-      ownKey: { baseUrl: "https://models.invalid/v1", model: "any", hasKey: true },
-      shortcutConflicts: []
-    })
+    expect(view).toEqual({ ...settings.get(), shortcutConflicts: [] })
+    expect(Object.keys(view as object).sort()).toEqual([
+      "audioDeviceId",
+      "audioSource",
+      "autoLaunch",
+      "shortcutConflicts",
+      "shortcuts",
+      "stealth"
+    ])
   })
 
   it("of the audio capture: where it stands and what each channel has passed on, when it asks", async () => {
@@ -153,10 +161,85 @@ describe("what a window is told", () => {
     ])
   })
 
-  it("of a screen analysis: nothing, and nothing a window sends becomes part of what the model is asked", async () => {
-    const { chat, invoke } = bridge()
-    expect(await invoke("chat:screenshot", "Planted prompt.")).toBeUndefined()
-    expect(chat.screenshot).toHaveBeenCalledExactlyOnceWith()
+  // The shell keeps the ids for the run and no answer: a window that is made again reads each one from the core.
+  it("of the answers of this run: their ids, and nothing a window sends says which", async () => {
+    const { answers, invoke } = bridge()
+    expect(await invoke("answers:ids", "another-run")).toEqual(["a1", "a2"])
+    expect(answers.ids).toHaveBeenCalledExactlyOnceWith()
+  })
+})
+
+describe("what a window asks the shell to do for an answer", () => {
+  it("is to ask about the screen: the question goes on as it was sent, and the window is answered with the answer's id", async () => {
+    const { askAboutScreen, invoke } = bridge()
+
+    expect(await invoke("answers:ask-screen", "What does this error mean?")).toEqual({ ok: true, answerId: "a3" })
+
+    expect(askAboutScreen).toHaveBeenCalledExactlyOnceWith("What does this error mean?")
+  })
+
+  it("is answered in the shell's own words when the screen could not be captured", async () => {
+    const { askAboutScreen, invoke } = bridge()
+    askAboutScreen.mockResolvedValueOnce({ ok: false, message: "Kuroko could not capture your screen." })
+
+    expect(await invoke("answers:ask-screen", "What is on my screen?")).toEqual({
+      ok: false,
+      message: "Kuroko could not capture your screen."
+    })
+  })
+
+  // A picture of the screen is taken only for a question that can be asked.
+  it.each([[undefined], [null], [""], [42], ["x".repeat(2_001)], [{ question: "What?" }]])(
+    "takes no picture of the screen for %j, which is no question the core would take",
+    async (input) => {
+      const { askAboutScreen, invoke } = bridge()
+
+      expect(await invoke("answers:ask-screen", input)).toEqual({ ok: false, error: { code: "invalid_params" } })
+
+      expect(askAboutScreen).not.toHaveBeenCalled()
+    }
+  )
+
+  it("is to open a source, by the answer's id and the source's number, and is answered whether it was opened", async () => {
+    const { openSource, invoke } = bridge()
+
+    expect(await invoke("answers:open-source", { answerId: "a1", n: 2 })).toBe(true)
+    openSource.mockResolvedValueOnce(false)
+    expect(await invoke("answers:open-source", { answerId: "a1", n: 9 })).toBe(false)
+
+    expect(openSource.mock.calls).toEqual([[{ answerId: "a1", n: 2 }], [{ answerId: "a1", n: 9 }]])
+  })
+
+  // The address is the shell's to find, among those the core sent: one a window sends is not even looked at.
+  it("never takes an address from a window: one sent with the request is dropped, and one sent alone opens nothing", async () => {
+    const { openSource, invoke } = bridge()
+
+    expect(await invoke("answers:open-source", { answerId: "a1", n: 2, url: "https://planted.invalid/" })).toBe(true)
+    expect(openSource).toHaveBeenCalledExactlyOnceWith({ answerId: "a1", n: 2 })
+    for (const input of [
+      "https://planted.invalid/",
+      { url: "https://planted.invalid/" },
+      { answerId: "a1" },
+      { answerId: "a1", n: 0 },
+      undefined
+    ]) {
+      expect(await invoke("answers:open-source", input)).toBe(false)
+    }
+    expect(openSource).toHaveBeenCalledOnce()
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { answers, askAboutScreen, openSource } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("answers:ids")?.(stranger)).rejects.toThrow("Untrusted IPC sender")
+    await expect(fake.handlers.get("answers:ask-screen")?.(stranger, "What is on my screen?")).rejects.toThrow("Untrusted IPC sender")
+    await expect(fake.handlers.get("answers:open-source")?.(stranger, { answerId: "a1", n: 1 })).rejects.toThrow("Untrusted IPC sender")
+
+    expect(answers.ids).not.toHaveBeenCalled()
+    expect(askAboutScreen).not.toHaveBeenCalled()
+    expect(openSource).not.toHaveBeenCalled()
   })
 })
 
@@ -226,8 +309,8 @@ describe("what a window asks the shell to show", () => {
 describe("settings:update from a window", () => {
   it("changes the settings the window has a control for", async () => {
     const { settings, invoke } = bridge()
-    const view = await invoke("settings:update", { audioSource: "system", audioDeviceId: "usb-microphone", autoAnswer: "questions" })
-    const changed = { audioSource: "system", audioDeviceId: "usb-microphone", autoAnswer: "questions" }
+    const view = await invoke("settings:update", { audioSource: "system", audioDeviceId: "usb-microphone" })
+    const changed = { audioSource: "system", audioDeviceId: "usb-microphone" }
     expect(settings.get()).toMatchObject(changed)
     expect(view).toMatchObject(changed)
   })
@@ -242,6 +325,7 @@ describe("settings:update from a window", () => {
       autoLaunch: true,
       shortcuts: { chat: "CommandOrControl+C" },
       prompts: [{ id: "default", title: "Planted", content: "Planted instructions." }],
+      autoAnswer: "questions",
       ownKey: { baseUrl: "https://example.invalid/v1", model: "planted", key: "" }
     })
     expect(settings.get()).toEqual(before)
@@ -251,8 +335,8 @@ describe("settings:update from a window", () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     const { settings, invoke } = bridge()
     await expect(invoke("settings:update", { audioSource: 42 })).rejects.toThrow("Invalid audioSource")
-    await expect(invoke("settings:update", { autoAnswer: "always" })).rejects.toThrow("Invalid autoAnswer")
-    expect(settings.get()).toMatchObject({ audioSource: "both", autoAnswer: "off" })
+    await expect(invoke("settings:update", { audioDeviceId: 7 })).rejects.toThrow("Invalid audioDeviceId")
+    expect(settings.get()).toMatchObject({ audioSource: "both", audioDeviceId: "" })
   })
 })
 

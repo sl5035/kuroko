@@ -14,18 +14,7 @@ import type {
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
-import type {
-  ChatChunk,
-  ChatMessage,
-  CoreStatus,
-  OwnKeyInput,
-  SettingsView,
-  WindowKind,
-  WindowSettings,
-  WindowsState,
-  PanelTab,
-  DragStep
-} from "./types"
+import type { CoreStatus, SettingsView, WindowKind, WindowSettings, WindowsState, PanelTab, DragStep } from "./types"
 
 /** The methods of the core's that a window may call: the ones the protocol marks for windows. */
 export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
@@ -50,6 +39,13 @@ export type MeetingReply = { ok: true } | { ok: false; error: CoreFailure }
 
 /** The answer to a key being saved or removed: done, or what went wrong, in words for the user. It never holds a key. */
 export type VaultReply = { ok: true } | { ok: false; message: string }
+
+/**
+ * The answer to a question about the screen: the id its answer has at the core, whose events a window then follows.
+ * A screen that could not be captured is said in words for the user, and nothing was asked then. A question the core
+ * did not take is answered with the core's code.
+ */
+export type ScreenAskReply = { ok: true; answerId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
 
 /** One of the core's events, as the shell passes it on to the windows. */
 export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
@@ -89,22 +85,18 @@ export interface InvokeMap {
   /** Ends the meeting and erases it. */
   "meeting:discard": () => MeetingReply
 
-  "chat:history": () => ChatMessage[]
-  /** Streams the reply through chat:chunk / chat:message events. */
-  "chat:send": (text: string) => void
-  /** Answer the words the user picked in the transcript (a long row is quoted from its end); false while a reply runs. */
-  "chat:answer": (heard: string) => boolean
-  "chat:clear": () => void
-  /** Captures the screen and asks the model about it. The reply arrives as a chat:message event. */
-  "chat:screenshot": () => void
-
-  /** The models an OpenAI-compatible endpoint offers (empty key: the saved one, or none). */
-  "ownkey:models": (input: OwnKeyInput) => string[]
-  /** Check the endpoint, key and model with one tiny request, then use them for every AI request. */
-  "ownkey:save": (input: OwnKeyInput) => SettingsView
-  "ownkey:clear": () => SettingsView
-  /** True once after the tray asked for the own-key form (the panel takes it when it loads). */
-  "ownkey:pending": () => boolean
+  /**
+   * The ids of the answers the app asked for in this run, oldest first, the last hundred at the most. A window that
+   * is made again reads each of them from the core (`answer.get`): the shell keeps the ids in memory and no answer.
+   */
+  "answers:ids": () => string[]
+  /** Captures the screen and asks the core the question about it, with the picture as the question's image. */
+  "answers:ask-screen": (question: string) => ScreenAskReply
+  /**
+   * Opens the source an answer cites in the system browser, and answers whether it did. A window names the answer
+   * and the source's number, never an address: the shell opens only one the core sent, and only over http or https.
+   */
+  "answers:open-source": (citation: { answerId: string; n: number }) => boolean
 
   /**
    * Calls a method of the core's. The shell passes on only a method the protocol marks for windows, and only with
@@ -139,12 +131,8 @@ export interface EventMap {
   "windows:state": WindowsState
   "panel:tab": PanelTab
   "settings:changed": SettingsView
-  "chat:message": ChatMessage
-  "chat:chunk": ChatChunk
-  "chat:busy": boolean
-  "chat:cleared": undefined
-  /** The tray asked for the own-key form. */
-  "ownkey:open": undefined
+  /** What came of a question about the screen that the shell asked by itself, for a shortcut. The panel alone is told. */
+  "answers:screen": ScreenAskReply
   /** The user asked to type: put the cursor in the answer box. */
   "panel:focus-input": undefined
   /** An event of the core's that the protocol marks for windows. */
@@ -178,15 +166,9 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "meeting:resume",
   "meeting:finish",
   "meeting:discard",
-  "chat:history",
-  "chat:send",
-  "chat:answer",
-  "chat:clear",
-  "chat:screenshot",
-  "ownkey:models",
-  "ownkey:save",
-  "ownkey:clear",
-  "ownkey:pending",
+  "answers:ids",
+  "answers:ask-screen",
+  "answers:open-source",
   "core:call",
   "core:state",
   "capture:state",
@@ -201,11 +183,7 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "windows:state",
   "panel:tab",
   "settings:changed",
-  "chat:message",
-  "chat:chunk",
-  "chat:busy",
-  "chat:cleared",
-  "ownkey:open",
+  "answers:screen",
   "panel:focus-input",
   "core:event",
   "core:state",

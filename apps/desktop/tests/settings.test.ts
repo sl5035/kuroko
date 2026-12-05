@@ -80,8 +80,40 @@ describe("SettingsStore", () => {
 
   it("takes the default for a saved value its setting cannot hold", () => {
     const file = tmpFile()
-    fs.writeFileSync(file, JSON.stringify({ audioSource: 42, audioDeviceId: { id: "usb" }, autoAnswer: "always" }))
+    fs.writeFileSync(file, JSON.stringify({ audioSource: 42, audioDeviceId: { id: "usb" } }))
     expect(new SettingsStore(file).get()).toEqual(DEFAULT_SETTINGS)
+  })
+
+  // An earlier build kept the key of its own answers in this file, sealed. Nothing reads it any more, so it goes.
+  it("erases at once what an earlier build saved and this one does not keep, the key it sealed there among it", () => {
+    const file = tmpFile()
+    const saved = {
+      audioSource: "system",
+      autoAnswer: "questions",
+      ownKey: { baseUrl: "https://models.invalid/v1", model: "any", key: "enc:c2VhbGVkLW1hZGUtdXAta2V5" },
+      __v: 4
+    }
+    fs.writeFileSync(file, JSON.stringify(saved))
+
+    const store = new SettingsStore(file)
+
+    expect(store.get()).toEqual({ ...DEFAULT_SETTINGS, audioSource: "system" })
+    const written = fs.readFileSync(file, "utf8")
+    expect(written).not.toMatch(/ownKey|autoAnswer|models\.invalid|c2VhbGVk/)
+    expect(JSON.parse(written)).toMatchObject({ audioSource: "system" })
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+  })
+
+  it("leaves a file alone that holds only what it keeps, until a setting changes", () => {
+    const file = tmpFile()
+    const store = new SettingsStore(file)
+    store.update({ audioSource: "system" })
+    const written = fs.readFileSync(file, "utf8")
+    fs.writeFileSync(file, `${written}\n`)
+
+    expect(new SettingsStore(file).get().audioSource).toBe("system")
+
+    expect(fs.readFileSync(file, "utf8")).toBe(`${written}\n`)
   })
 
   it("survives a corrupt file", () => {
@@ -174,20 +206,5 @@ describe("logger", () => {
     logger.info("app", "after the rotation")
     await written(() => holds(file, "after the rotation"))
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
-  })
-})
-
-describe("auto-answer", () => {
-  it("is off for a new install", () => {
-    expect(new SettingsStore(tmpFile()).get().autoAnswer).toBe("off")
-  })
-
-  it("is available only with the user's own key", async () => {
-    const { autoAnswerAllowed } = await import("../src/shared/types")
-    expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", key: "" } })).toBe(true)
-    expect(autoAnswerAllowed({ ownKey: { baseUrl: "http://localhost:11434/v1", model: "llama3.2", hasKey: false } })).toBe(true)
-    expect(autoAnswerAllowed({ ownKey: null })).toBe(false)
-    // A window asks before its settings have loaded.
-    expect(autoAnswerAllowed(null)).toBe(false)
   })
 })

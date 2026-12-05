@@ -1,51 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { plainError } from "../src/renderer/lib/errors"
-import { answerRow, insertByTime, toExchanges } from "../src/renderer/lib/panel"
-
-describe("exchanges", () => {
-  const user = (id: string) => ({ id, role: "user" as const })
-  const reply = (id: string) => ({ id, role: "assistant" as const })
-
-  it("pair each question with its answer, oldest first", () => {
-    expect(toExchanges([user("1"), reply("2"), user("3"), reply("4")])).toEqual([
-      { question: user("1"), replies: [reply("2")] },
-      { question: user("3"), replies: [reply("4")] }
-    ])
-  })
-
-  it("keep an answer with no question on its own", () => {
-    expect(toExchanges([reply("1")])).toEqual([{ question: null, replies: [reply("1")] }])
-  })
-
-  it("start a new exchange for a second answer to an answered question", () => {
-    expect(toExchanges([user("1"), reply("2"), reply("3")])).toEqual([
-      { question: user("1"), replies: [reply("2")] },
-      { question: null, replies: [reply("3")] }
-    ])
-  })
-
-  it("leave a question waiting for its answer open", () => {
-    expect(toExchanges([user("1"), user("2")])).toEqual([
-      { question: user("1"), replies: [] },
-      { question: user("2"), replies: [] }
-    ])
-  })
-})
-
-describe("the transcript's Answer button", () => {
-  const turn = (side: "you" | "them" | "other") => ({ side, label: "", texts: ["…"] })
-
-  it("sits on the last thing the other side said, while listening", () => {
-    expect(answerRow([turn("them"), turn("you"), turn("them")], true)).toBe(2)
-    expect(answerRow([turn("you"), turn("other")], true)).toBe(1)
-  })
-
-  it("is not offered for your own words, an empty transcript, or after listening stops", () => {
-    expect(answerRow([turn("them"), turn("you")], true)).toBe(-1)
-    expect(answerRow([], true)).toBe(-1)
-    expect(answerRow([turn("them")], false)).toBe(-1)
-  })
-})
+import { insertByTime } from "../src/renderer/lib/panel"
 
 describe("transcript lines on screen", () => {
   const line = (text: string, at: number) => ({ text, at })
@@ -62,9 +17,7 @@ describe("transcript lines on screen", () => {
 
 describe("plain error text", () => {
   it("drops Electron's remote-method wrapper", () => {
-    expect(plainError(new Error("Error invoking remote method 'chat:send': Error: Add your own API key first."))).toBe(
-      "Add your own API key first."
-    )
+    expect(plainError(new Error("Error invoking remote method 'answers:ids': Error: Untrusted IPC sender"))).toBe("Untrusted IPC sender")
     expect(plainError(new Error("Error invoking remote method 'meeting:start': Microphone is busy"))).toBe("Microphone is busy")
   })
 

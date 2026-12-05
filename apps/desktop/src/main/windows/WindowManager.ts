@@ -92,7 +92,7 @@ export class WindowManager extends EventEmitter {
     return { chat: this.isVisible("chat"), panelTab: this.panelTab }
   }
 
-  /** Show the panel on a tab (background and focusInput: see show()). */
+  /** Show the panel on a tab (focusInput: see show()). */
   showPanel(tab: PanelTab, opts: ShowOptions = {}): void {
     this.panelTab = tab
     this.send("chat", "panel:tab", tab)
@@ -182,20 +182,12 @@ export class WindowManager extends EventEmitter {
   }
 
   /**
-   * Show a window. While everything is hidden (toggleAll), a background request
-   * (auto-answer posting to chat) must not pop a lone window back onto the screen:
-   * it is queued for when the user unhides. An explicit request brings the whole
-   * set back first, so there is never an orphan window without its toolbar.
+   * Show a window. While everything is hidden (toggleAll), the whole set is brought back
+   * first, so there is never an orphan window without its toolbar.
    */
   show(kind: WindowKind, opts: ShowOptions = {}): void {
-    if (this.restoreSet && kind !== "main") {
-      if (opts.background) {
-        if (!this.restoreSet.includes(kind)) this.restoreSet.push(kind)
-        return
-      }
-      this.showAll()
-    }
-    const focusInput = Boolean(opts.focusInput) && !opts.background
+    if (this.restoreSet && kind !== "main") this.showAll()
+    const focusInput = Boolean(opts.focusInput)
     let win = this.get(kind)
     if (!win) {
       win = this.create(kind, this.positionFor(kind))
@@ -502,8 +494,6 @@ export class WindowManager extends EventEmitter {
 }
 
 interface ShowOptions {
-  /** Shown by the app on its own (an auto-answer): never un-hides the set. */
-  background?: boolean
   /** The user asked to type: focus the window and its answer box. */
   focusInput?: boolean
 }

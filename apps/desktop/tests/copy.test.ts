@@ -1,24 +1,5 @@
 import { describe, expect, it } from "vitest"
 import { contextMenuTemplate, isCopyChord } from "../src/main/copy-menu"
-import { markdownToPlain } from "../src/renderer/lib/plain-text"
-
-describe("copying an answer", () => {
-  it("drops markdown markers and keeps the content", () => {
-    const answer =
-      "**Kafka is a distributed event-streaming platform.**\n- Producers write to `topics`\n* Consumers *read* at their own pace\n## Notes\nSee [docs](https://kafka.apache.org)"
-    expect(markdownToPlain(answer)).toBe(
-      "Kafka is a distributed event-streaming platform.\n- Producers write to topics\n- Consumers read at their own pace\nNotes\nSee docs (https://kafka.apache.org)"
-    )
-  })
-
-  it("keeps code blocks as they are, without the fences", () => {
-    expect(markdownToPlain("**Use a map.**\n```js\nconst a = { b: 2 * 3 }\n```")).toBe("Use a map.\nconst a = { b: 2 * 3 }")
-  })
-
-  it("leaves multiplication and snake_case alone", () => {
-    expect(markdownToPlain("2 * 3 * 4 and user_id_field")).toBe("2 * 3 * 4 and user_id_field")
-  })
-})
 
 describe("Ctrl+C as a shortcut", () => {
   it("is recognised however it is written", () => {

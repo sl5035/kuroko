@@ -655,21 +655,22 @@ describe("panel heights", () => {
 })
 
 describe("focus", () => {
-  it("is never taken when an auto-answer reveals the panel", () => {
-    const { windows } = setup()
-    const panel = openPanel(windows)
-    panel.hide()
-    panel.calls.length = 0
-    windows.showPanel("answers", { background: true })
-    expect(panel.calls).toContain("showInactive")
-    expect(panel.calls).not.toContain("focus")
-    expect(panel.calls).not.toContain("show")
-  })
-
   it("is not taken when a toolbar button opens the panel", () => {
     const { windows } = setup()
     const panel = openPanel(windows)
     expect(panel.calls).not.toContain("focus")
+  })
+
+  // A shortcut that asks about the screen shows the panel again, and the app the user is in keeps the keyboard.
+  it("is not taken when the panel is shown again without a wish to type", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    panel.hide()
+    panel.calls.length = 0
+    windows.showPanel("answers")
+    expect(panel.calls).toContain("showInactive")
+    expect(panel.calls).not.toContain("focus")
+    expect(panel.calls).not.toContain("show")
   })
 
   it("moves to the answer box only when the user asks to type", () => {

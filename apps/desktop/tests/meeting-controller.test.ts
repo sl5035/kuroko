@@ -28,6 +28,8 @@ import { ownTempHome, ownTestCore } from "./ownTestCore"
 type Said = EventParams<"session.state">
 
 const DONE: MeetingReply = { ok: true }
+/** No answer is asked for in these tests, so the relay has nothing to note of one. */
+const NO_ANSWERS = { asked: (): void => {}, cited: (): void => {} }
 const FRAME_SAMPLES = 320
 
 function refusedWith(code: string, messageKey?: string): MeetingReply {
@@ -1320,7 +1322,7 @@ function shell(first: "controller" | "relay") {
     },
     relay(): void {
       const meeting = { interruptedBy: (said: Said): boolean => made.controller?.interruptedBy(said) ?? false }
-      made.relay = relayCore({ core: supervisor, meeting, windows, setTimer: timers.setTimer, logger: quiet })
+      made.relay = relayCore({ core: supervisor, meeting, answers: NO_ANSWERS, windows, setTimer: timers.setTimer, logger: quiet })
     }
   }
   parts[first]()
@@ -1619,7 +1621,7 @@ describe("a meeting in a real core", () => {
     const made: { relay?: CoreRelay } = {}
     const { sent, windows } = askingWindows(() => made.relay)
     controller.onNotice((notice) => windows.broadcast("meeting:notice", notice))
-    made.relay = relayCore({ core: supervisor, meeting: controller, windows, setTimer, logger })
+    made.relay = relayCore({ core: supervisor, meeting: controller, answers: NO_ANSWERS, windows, setTimer, logger })
     supervisor.becomes("ready", connection)
     return { connection, supervisor, capture, controller, notices, window: (): WindowStanding => windowAfter(sent) }
   }

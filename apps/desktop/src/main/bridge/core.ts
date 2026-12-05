@@ -11,6 +11,7 @@ import {
   type MethodParams
 } from "@kuroko/protocol"
 import type { CoreCallReply, CoreEvent, CoreFailure, WindowMethod } from "../../shared/ipc"
+import type { RunAnswers } from "../answers/runAnswers"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
@@ -21,6 +22,8 @@ export interface CoreRelayDeps {
   core: Pick<Supervisor, "onChange"> & { readonly client: Client | null }
   /** The shell's meeting. Of what a core that stops under it leaves of it, the windows hear from the shell. */
   meeting: Pick<MeetingController, "interruptedBy">
+  /** The answers of this run: told of each one the app asks for, and of the sources the core says an answer cites. */
+  answers: Pick<RunAnswers, "asked" | "cited">
   windows: Pick<WindowManager, "broadcast">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
@@ -30,6 +33,8 @@ export interface CoreRelayDeps {
 export interface CoreRelay {
   /** Answers a window's call with the core's result, or with the code of what went wrong. It never rejects. */
   call(method: unknown, params: unknown): Promise<CoreCallReply>
+  /** Puts a question to the core for the shell itself, as a window's call would: checked, and given up after as long. */
+  ask(params: MethodParams<"answer.ask">): Promise<CoreCallReply<"answer.ask">>
 }
 
 type Failed = Extract<CoreCallReply, { ok: false }>
@@ -56,7 +61,7 @@ function nameOf(err: unknown): string {
  * Stands between the windows and the core. A window's call goes to the core only for a method the protocol marks
  * for windows, and the core's events and its state go to every window, the events only if marked likewise.
  */
-export function relayCore({ core, meeting, windows, setTimer, logger }: CoreRelayDeps): CoreRelay {
+export function relayCore({ core, meeting, answers, windows, setTimer, logger }: CoreRelayDeps): CoreRelay {
   /** Ends a call here. `method` is given only when it is a name from the protocol's table, never a window's text. */
   function refuse(code: ErrorCode, method?: MethodName): Failed {
     logger.warn(SCOPE, "call refused", { code, method })
@@ -87,6 +92,13 @@ export function relayCore({ core, meeting, windows, setTimer, logger }: CoreRela
     }
   }
 
+  /** Asks a question. Every answer the app asks for is noted, a window's and the shell's own, by the id the core gives it. */
+  async function ask(params: unknown): Promise<CoreCallReply<"answer.ask">> {
+    const reply = await forward("answer.ask", params)
+    if (reply.ok) answers.asked(reply.result.answerId)
+    return reply
+  }
+
   /**
    * Whether an event is kept from the windows: that a core which stops ended its session, said of the meeting the
    * shell holds. A window would take it for the end of a meeting that waits for the next core.
@@ -98,6 +110,8 @@ export function relayCore({ core, meeting, windows, setTimer, logger }: CoreRela
   function pass<E extends EventName>(client: Client, event: E): void {
     client.on(event, (params) => {
       const said = { event, params } as CoreEvent
+      // Kept before any window hears of a source, so the one a window then asks to have opened is known here.
+      if (said.event === "answer.citations") answers.cited(said.params.answerId, said.params.citations)
       if (!withheld(said)) windows.broadcast("core:event", said)
     })
   }
@@ -125,7 +139,8 @@ export function relayCore({ core, meeting, windows, setTimer, logger }: CoreRela
       if (typeof method !== "string") return refuse("invalid_request")
       // A method the protocol keeps from windows is refused as one it does not have.
       if (!isWindowMethod(method)) return refuse("method_not_found", isMethodName(method) ? method : undefined)
-      return forward(method, params)
-    }
+      return method === "answer.ask" ? ask(params) : forward(method, params)
+    },
+    ask
   }
 }

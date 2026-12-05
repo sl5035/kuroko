@@ -15,9 +15,7 @@
     "test": "vitest run",
     "e2e": "electron-vite build && playwright test"
   },
-  "dependencies": {
-    "openai": "^7.34.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "@kuroko/core": "workspace:*",

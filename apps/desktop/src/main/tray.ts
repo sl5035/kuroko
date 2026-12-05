@@ -9,8 +9,6 @@ let tray: Tray | null = null
 
 interface TrayActions {
   openLogs: () => void
-  /** The panel with the "use your own API key" form. */
-  ownKey: () => void
 }
 
 export function createTray(windows: WindowManager, core: Pick<Supervisor, "state" | "onChange">, actions: TrayActions): Tray {
@@ -36,7 +34,6 @@ function menuItems(windows: WindowManager, actions: TrayActions, coreState: Core
     { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
     { type: "separator" },
     { label: t("Settings…"), click: () => windows.showSettings() },
-    { label: t("Use your own API key…"), click: () => actions.ownKey() },
     { label: t("Open the log folder"), click: () => actions.openLogs() },
     { type: "separator" },
     { label: coreStateText(coreState), enabled: false },

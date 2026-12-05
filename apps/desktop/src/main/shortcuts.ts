@@ -1,7 +1,8 @@
 import { globalShortcut } from "electron"
+import { screenQuestion } from "../shared/answers"
+import type { ScreenAskReply } from "../shared/ipc"
 import type { ShortcutAction } from "../shared/types"
 import type { MeetingController } from "./meeting/controller"
-import type { ChatService } from "./services/chat"
 import type { SettingsStore } from "./services/settings"
 import type { WindowManager } from "./windows/WindowManager"
 import { copyFocusedSelection } from "./copy"
@@ -11,7 +12,8 @@ interface Deps {
   settings: SettingsStore
   windows: WindowManager
   meeting: Pick<MeetingController, "standing" | "start" | "pause" | "resume">
-  chat: ChatService
+  /** Captures the screen and asks the core a question about it. */
+  askAboutScreen(question: string): Promise<ScreenAskReply>
 }
 
 /**
@@ -22,15 +24,16 @@ export class ShortcutManager {
   private readonly actions: Record<ShortcutAction, () => void>
 
   constructor(private readonly deps: Deps) {
-    const { windows, meeting, chat } = deps
+    const { windows, meeting, askAboutScreen } = deps
     this.actions = {
       showToolbar: () => windows.centerMain(),
       toggleAll: () => windows.toggleAll(),
       // The one shortcut that means "I want to type": it focuses the answer box.
       chat: () => windows.togglePanel("answers", { focusInput: true }),
+      // No window asked, so the panel is told what came of it: the answer to follow, or why there is none.
       screenshot: () => {
         windows.showPanel("answers")
-        void chat.screenshot().catch(() => {})
+        void askAboutScreen(screenQuestion()).then((reply) => windows.send("chat", "answers:screen", reply))
       },
       // A control that is refused answers with why, which a shortcut has nowhere to show: the toolbar's own controls do.
       listen: () => {

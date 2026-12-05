@@ -9,7 +9,7 @@ function storage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
     ...overrides
   }
 }
-describe("own-key storage boundary", () => {
+describe("the box that seals a key with the Keychain", () => {
   it("round-trips the existing enc format", () => {
     const box = keychainBox(storage())
     const encrypted = box.encrypt("fixture-key")
@@ -29,13 +29,13 @@ describe("own-key storage boundary", () => {
         }
       })
     )
-    expect(() => box.decrypt("enc:YQ==")).toThrow(/Re-enter/)
+    expect(() => box.decrypt("enc:YQ==")).toThrow(/no longer opens/)
   })
   // A key is saved only sealed, so text without the seal's mark was put in the file some other way.
   it("refuses a saved value it did not seal, rather than use it as the key", () => {
     const decryptString = vi.fn()
     const box = keychainBox(storage({ decryptString }))
-    expect(() => box.decrypt("sk-typed-into-the-file")).toThrow(/Re-enter/)
+    expect(() => box.decrypt("sk-typed-into-the-file")).toThrow(/not one this Keychain sealed/)
     expect(decryptString).not.toHaveBeenCalled()
   })
 })

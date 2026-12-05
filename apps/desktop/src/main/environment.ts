@@ -36,13 +36,3 @@ export function dropRuntimeSettings(env: NodeJS.ProcessEnv, argv: readonly strin
   for (const name of names) delete env[name]
   return names.length > 0 || argv.length > 1
 }
-
-/**
- * Removes what the model client packed into the app reads for itself each time one is made: its OPENAI_
- * settings. An installed app does this before it makes one.
- */
-export function dropLibrarySettings(env: NodeJS.ProcessEnv): void {
-  for (const name of Object.keys(env)) {
-    if (name.startsWith("OPENAI_")) delete env[name]
-  }
-}

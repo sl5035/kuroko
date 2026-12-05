@@ -1,20 +1,20 @@
 import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
 import path from "node:path"
-import { openOwnKeyForm, registerIpc } from "./bridge"
+import { RunAnswers } from "./answers/runAnswers"
+import { screenQuestions } from "./answers/screen"
+import { sourceOpener } from "./answers/sources"
+import { registerIpc } from "./bridge"
+import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
 import { captureChannel, captureWindow } from "./capture/window"
-import { developmentSwitches, dropLibrarySettings, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
 import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
-import { ChatService, describeTiming, type AnswerTiming } from "./services/chat"
-import { Llm } from "./services/llm"
 import { SettingsStore } from "./services/settings"
-import { autoAnswerAllowed } from "../shared/types"
 import { t } from "../shared/i18n"
-import { OwnKeyService } from "./services/ownKey"
 import { handOverKeys } from "./vault/handOver"
 import { keychainBox } from "./vault/secretBox"
 import { Vault } from "./vault/vault"
@@ -30,15 +30,12 @@ import { WindowManager } from "./windows/WindowManager"
 start()
 
 function start(): void {
-  if (app.isPackaged) {
-    // Node has acted on its variables and Chromium is about to act on its switches, so the app starts again
-    // with neither. Nothing else has run: no debugger listens yet and the data folder is not open.
-    if (dropRuntimeSettings(process.env, process.argv)) {
-      app.relaunch({ execPath: process.execPath, args: [] })
-      app.exit(0)
-      return
-    }
-    dropLibrarySettings(process.env)
+  // Node has acted on its variables and Chromium is about to act on its switches, so the app starts again
+  // with neither. Nothing else has run: no debugger listens yet and the data folder is not open.
+  if (app.isPackaged && dropRuntimeSettings(process.env, process.argv)) {
+    app.relaunch({ execPath: process.execPath, args: [] })
+    app.exit(0)
+    return
   }
   // An installed app takes one thing from its environment: where its data folder is.
   const paths = dataPaths({ appData: app.getPath("appData"), packaged: app.isPackaged, env: process.env })
@@ -79,9 +76,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
   const settings = new SettingsStore(paths.settings)
-  const box = keychainBox(safeStorage)
-  const vault = new Vault(paths.vault, { box, logger })
-  const llm = new Llm(settings, box)
+  const vault = new Vault(paths.vault, { box: keychainBox(safeStorage), logger })
   // The log folder in the file manager, with the shell's own log selected.
   const openLogs = (): void => shell.showItemInFolder(logger.file)
   const pages = {
@@ -118,15 +113,18 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     setTimer,
     logger
   })
-  const chat = new ChatService({
-    settings,
-    llm,
+  // The shell asks no model and holds no answer: of the answers of this run it keeps the ids, and where their sources are.
+  const answers = new RunAnswers()
+  const relay = relayCore({ core, meeting, answers, windows, setTimer, logger })
+  const askAboutScreen = screenQuestions({
     capture: captureScreen,
     hideForCapture: () => windows.hideForCapture(),
-    canAutoAnswer: () => autoAnswerAllowed(settings.get())
+    ask: (params) => relay.ask(params),
+    logger
   })
-  const shortcuts = new ShortcutManager({ settings, windows, meeting, chat })
-  const ownKey = new OwnKeyService({ settings, box })
+  // Only an address the core sent as a citation's gets this far, and the system browser is all that opens it.
+  const openSource = sourceOpener({ answers, openExternal: (url) => shell.openExternal(url), logger })
+  const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen })
 
   let lastShortcuts = JSON.stringify(settings.get().shortcuts)
   const applySettings = () => {
@@ -151,14 +149,27 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window }),
       granted: ({ permission, window }) => logger.info("permissions", "request granted", { permission, window })
     })
-    registerIpc({ settings, windows, meeting, chat, logger, ownKey, logs: { reveal: openLogs }, core, capture, vault, setTimer })
-    instrument({ logger, settings, chat, windows })
+    registerIpc({
+      settings,
+      windows,
+      meeting,
+      logger,
+      logs: { reveal: openLogs },
+      core,
+      relay,
+      answers,
+      askAboutScreen,
+      openSource,
+      capture,
+      vault
+    })
+    instrument({ logger, settings, windows })
     applySettings()
     settings.onChange(applySettings)
     // What to listen to, or the microphone, may be what changed: a capture that runs is started again on it.
     settings.onChange(() => meeting.sourceChanged())
     windows.createMain()
-    createTray(windows, core, { openLogs, ownKey: () => openOwnKeyForm(windows) })
+    createTray(windows, core, { openLogs })
     shortcuts.register()
 
     // For testing by hand: the user stops it from the toolbar.
@@ -213,20 +224,15 @@ function captureConsole(logger: Logger): void {
 interface InstrumentDeps {
   logger: Logger
   settings: SettingsStore
-  chat: ChatService
   windows: WindowManager
 }
 
 /** Log the lifecycle events that matter when diagnosing a meeting afterwards. */
-function instrument({ logger, settings, chat, windows }: InstrumentDeps): void {
-  chat.on("message", (m) => logger.info("chat", `${m.role}/${m.kind}`, { chars: m.text.length }))
-  chat.on("busy", (busy) => logger.debug("chat", `busy ${busy}`))
-  chat.on("timing", (timing: AnswerTiming) => logger.info("timing", describeTiming(timing)))
+function instrument({ logger, settings, windows }: InstrumentDeps): void {
   settings.onChange((s) =>
     logger.info("settings", "changed", {
       source: s.audioSource,
       device: s.audioDeviceId || "default",
-      autoAnswer: s.autoAnswer,
       stealth: s.stealth
     })
   )

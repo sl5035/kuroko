@@ -5,7 +5,6 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_SHORTCUTS,
   isAudioSource,
-  isAutoAnswerMode,
   type Settings,
   type SettingsView,
   type ShortcutAction
@@ -20,7 +19,10 @@ export class SettingsStore extends EventEmitter {
 
   constructor(private readonly file: string) {
     super()
-    this.data = this.load()
+    const { settings, stale } = this.load()
+    this.data = settings
+    // What an earlier build saved and this one does not keep goes from the file at once: one of them sealed a key there.
+    if (stale) this.persist()
   }
 
   get(): Settings {
@@ -47,21 +49,14 @@ export class SettingsStore extends EventEmitter {
   }
 
   view(): SettingsView {
-    const settings = this.get()
-    return {
-      ...settings,
-      // The API key never leaves the main process.
-      ownKey: settings.ownKey
-        ? { baseUrl: settings.ownKey.baseUrl, model: settings.ownKey.model, hasKey: Boolean(settings.ownKey.key) }
-        : null,
-      shortcutConflicts: [...this.shortcutConflicts]
-    }
+    return { ...this.get(), shortcutConflicts: [...this.shortcutConflicts] }
   }
 
-  private load(): Settings {
+  /** The settings the file holds, and whether it holds anything else besides: `stale` is a file to be written again. */
+  private load(): { settings: Settings; stale: boolean } {
     try {
       if (fs.existsSync(this.file)) {
-        // Tighten permissions on load: nothing is written until a setting changes.
+        // Tighten permissions on load: a file that holds only settings is not written until one changes.
         try {
           fs.chmodSync(this.file, 0o600)
           fs.chmodSync(path.dirname(this.file), 0o700)
@@ -69,12 +64,13 @@ export class SettingsStore extends EventEmitter {
           console.warn("[settings] could not tighten existing settings permissions")
         }
         const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Settings>
-        return normalize({ ...DEFAULT_SETTINGS, ...raw })
+        const stale = typeof raw === "object" && raw !== null && Object.keys(raw).some((key) => !SAVED_KEYS.has(key))
+        return { settings: normalize({ ...DEFAULT_SETTINGS, ...raw }), stale }
       }
     } catch (err) {
       console.error("[settings] failed to read settings, using defaults:", err)
     }
-    return normalize({ ...DEFAULT_SETTINGS })
+    return { settings: normalize({ ...DEFAULT_SETTINGS }), stale: false }
   }
 
   private persist(): void {
@@ -91,7 +87,9 @@ export class SettingsStore extends EventEmitter {
 }
 
 /** Saved in the file as __v, so that a later change to what is saved can tell which files it has to upgrade. */
-const SETTINGS_VERSION = 4
+const SETTINGS_VERSION = 5
+/** Every key a file of this version holds. */
+const SAVED_KEYS = new Set([...Object.keys(DEFAULT_SETTINGS), "__v"])
 
 /** Settings in which every value is one its setting can hold: a saved value that is not becomes the default. */
 export function normalize(s: Settings): Settings {
@@ -100,20 +98,11 @@ export function normalize(s: Settings): Settings {
     const v = s.shortcuts?.[key]
     if (typeof v === "string") shortcuts[key] = v.trim()
   }
-  // Named key by key: whatever else an earlier build saved (its account, its device id) is dropped.
+  // Named key by key: whatever else an earlier build saved (its account, its device id, its own key) is dropped.
   return {
     audioSource: isAudioSource(s.audioSource) ? s.audioSource : DEFAULT_SETTINGS.audioSource,
     audioDeviceId: typeof s.audioDeviceId === "string" ? s.audioDeviceId : DEFAULT_SETTINGS.audioDeviceId,
-    autoAnswer: isAutoAnswerMode(s.autoAnswer) ? s.autoAnswer : DEFAULT_SETTINGS.autoAnswer,
     shortcuts,
-    ownKey:
-      s.ownKey &&
-      typeof s.ownKey.baseUrl === "string" &&
-      /^https?:\/\//i.test(s.ownKey.baseUrl) &&
-      typeof s.ownKey.model === "string" &&
-      s.ownKey.model
-        ? { baseUrl: s.ownKey.baseUrl, model: s.ownKey.model, key: typeof s.ownKey.key === "string" ? s.ownKey.key : "" }
-        : null,
     autoLaunch: s.autoLaunch === true,
     stealth: s.stealth !== false
   }

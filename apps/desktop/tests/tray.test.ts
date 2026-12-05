@@ -58,10 +58,7 @@ function core(state: CoreState = "ready") {
 }
 
 function openTray(supervisor = core().supervisor, openLogs: () => void = () => {}, showSettings: () => void = () => {}): void {
-  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {}, showSettings } as never, supervisor, {
-    openLogs,
-    ownKey: () => {}
-  })
+  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {}, showSettings } as never, supervisor, { openLogs })
 }
 
 const labels = (): Array<string | undefined> => (fake.menus.at(-1) ?? []).map((item) => item.label)

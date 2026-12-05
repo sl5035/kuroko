@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { dragStep, heardText, panelLayout, rendererSettingsPatch, trustedFrame } from "../src/main/bridge/guard"
+import { dragStep, panelLayout, questionAsked, rendererSettingsPatch, sourceRef, trustedFrame } from "../src/main/bridge/guard"
 
 describe("IPC boundaries", () => {
   it("refuses subframes, missing frames and unowned renderers", () => {
@@ -25,24 +25,17 @@ describe("IPC boundaries", () => {
         ownKey: { baseUrl: "https://example.invalid" },
         unexpected: true
       })
-    ).toEqual({ audioSource: "system", audioDeviceId: "usb-microphone", autoAnswer: "questions" })
+    ).toEqual({ audioSource: "system", audioDeviceId: "usb-microphone" })
     expect(rendererSettingsPatch({ stealth: false })).toEqual({})
   })
   it("rejects malformed patch containers", () => {
     for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input)).toThrow()
   })
   it("refuses a value its setting cannot hold, before it can be saved", () => {
-    for (const patch of [
-      { audioSource: "everything" },
-      { audioSource: 42 },
-      { audioDeviceId: 7 },
-      { audioDeviceId: "x".repeat(257) },
-      { autoAnswer: "always" },
-      { autoAnswer: true }
-    ]) {
+    for (const patch of [{ audioSource: "everything" }, { audioSource: 42 }, { audioDeviceId: 7 }, { audioDeviceId: "x".repeat(257) }]) {
       expect(() => rendererSettingsPatch(patch)).toThrow(`Invalid ${Object.keys(patch)[0]}: expected `)
     }
-    expect(rendererSettingsPatch({ audioDeviceId: "", autoAnswer: "off" })).toEqual({ audioDeviceId: "", autoAnswer: "off" })
+    expect(rendererSettingsPatch({ audioDeviceId: "" })).toEqual({ audioDeviceId: "" })
   })
   it("accepts only well-formed drag steps", () => {
     expect(dragStep({ phase: "start" })).toEqual({ phase: "start" })
@@ -60,10 +53,34 @@ describe("IPC boundaries", () => {
       expect(dragStep(input)).toBeNull()
     }
   })
-  it("accepts heard words to answer as any non-empty text, however long the row", () => {
-    expect(heardText("  How would you scale it?  ")).toBe("How would you scale it?")
-    expect(heardText("x".repeat(20_000))).toHaveLength(20_000)
-    for (const input of [null, 42, "", "   "]) expect(heardText(input)).toBeNull()
+  // The protocol's own limits, which the core holds a question to as well: 2,000 characters, and not none.
+  it("accepts a question about the screen as the text the core would take, and nothing else", () => {
+    expect(questionAsked("What does this error mean?")).toBe("What does this error mean?")
+    expect(questionAsked("x".repeat(2_000))).toHaveLength(2_000)
+    for (const input of [null, undefined, 42, "", "x".repeat(2_001), ["What?"], { question: "What?" }]) {
+      expect(questionAsked(input)).toBeNull()
+    }
+  })
+  // A window names a source by the answer and the number it is cited under. An address is never part of it.
+  it("accepts a source to open as an answer's id and a whole number from 1, and keeps nothing else a window sends", () => {
+    expect(sourceRef({ answerId: "a1", n: 2 })).toEqual({ answerId: "a1", n: 2 })
+    expect(sourceRef({ answerId: "a1", n: 2, url: "https://planted.invalid/" })).toEqual({ answerId: "a1", n: 2 })
+    for (const input of [
+      null,
+      undefined,
+      "a1",
+      "https://planted.invalid/",
+      { answerId: "a1" },
+      { n: 1 },
+      { answerId: 7, n: 1 },
+      { answerId: "a1", n: "1" },
+      { answerId: "a1", n: 0 },
+      { answerId: "a1", n: -1 },
+      { answerId: "a1", n: 1.5 },
+      { answerId: "a1", n: Number.NaN }
+    ]) {
+      expect(sourceRef(input)).toBeNull()
+    }
   })
   it("accepts only a sane panel layout", () => {
     expect(panelLayout({ expanded: true, readyHeight: 108.4 })).toEqual({ expanded: true, readyHeight: 109 })

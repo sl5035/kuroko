@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events"
 import type { CoreConnection } from "@kuroko/core/client"
 import {
   createClient,
@@ -25,6 +24,9 @@ vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => fake.handlers.set(channel, handler), on: () => {} }
 }))
 
+import { RunAnswers } from "../src/main/answers/runAnswers"
+import { screenQuestions } from "../src/main/answers/screen"
+import { sourceOpener } from "../src/main/answers/sources"
 import { registerIpc } from "../src/main/bridge"
 import { relayCore } from "../src/main/bridge/core"
 import { Supervisor } from "../src/main/supervisor/supervisor"
@@ -159,14 +161,23 @@ function bridge(core = supervised(), interruptedBy: (said: unknown) => boolean =
     void logged.push(`${level} [${scope}] ${message} ${JSON.stringify(data)}`)
   /** The deadlines of the calls that are with the core. */
   const deadlines = heldTimers()
+  /** What the relay notes of answers, each call as it was made: these tests say whatever they like in an event. */
+  const answers = { asked: vi.fn((_answerId: string) => {}), cited: vi.fn((_answerId: string, _citations: unknown) => {}) }
+  const windows = { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast, on: () => {} }
+  const relay = relayCore({
+    core: core.supervisor,
+    meeting: { interruptedBy },
+    answers,
+    windows,
+    setTimer: deadlines.setTimer,
+    logger: { warn: log("warn"), error: log("error") }
+  })
   registerIpc({
     core: core.supervisor,
-    windows: { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast, on: () => {} },
-    setTimer: deadlines.setTimer,
-    logger: { warn: log("warn"), error: log("error") },
+    relay,
+    windows,
     settings: { onChange: () => {}, on: () => {} },
-    meeting: { onNotice: () => {}, interruptedBy },
-    chat: new EventEmitter(),
+    meeting: { onNotice: () => {} },
     capture: { onStatus: () => {} }
   } as never)
 
@@ -180,7 +191,7 @@ function bridge(core = supervised(), interruptedBy: (said: unknown) => boolean =
   /** What every window was sent on a channel, oldest first. */
   const sent = (channel: string): unknown[] => broadcast.mock.calls.filter(([to]) => to === channel).map(([, payload]) => payload)
 
-  return { core, invoke, call, sent, logged, deadlines: deadlines.waiting }
+  return { core, relay, answers, invoke, call, sent, logged, deadlines: deadlines.waiting }
 }
 
 /** A bridge whose core is ready, with the connection the supervisor has to it. */
@@ -347,6 +358,7 @@ describe("a window's call that the core does not answer", () => {
     const relay = relayCore({
       core: { client, onChange: () => {} },
       meeting: NO_MEETING,
+      answers: new RunAnswers(),
       windows: { broadcast: () => {} },
       setTimer: deadlines.setTimer,
       logger
@@ -554,6 +566,112 @@ describe("the core's events, for the windows", () => {
   })
 })
 
+// The shell holds no answer. Of the ones the app asks for it keeps the ids, and the addresses of their sources, which
+// is all a window needs of it to read an answer back from the core and to have a source opened.
+describe("what the relay notes of the answers the app asks for", () => {
+  const QUESTION = { question: "Who owns the billing migration?" }
+  /** The first bytes of a JPEG, as base64: what the protocol takes as a picture of that kind. */
+  const PICTURE = { mediaType: "image/jpeg", base64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64") } as const
+  const CITED = {
+    answerId: "a1",
+    citations: [
+      {
+        n: 1,
+        chunkId: "c1",
+        source: "linear",
+        title: "ENG-101",
+        url: "https://linear.example/issue/ENG-101",
+        ts: "2026-11-03T10:00:00.000Z"
+      },
+      { n: 2, chunkId: "c2", source: "meeting", title: "Cutover check-in", url: null, ts: "2026-11-04T10:00:00.000Z" }
+    ]
+  }
+  /** A core that takes every question, and gives its answer this id. */
+  const taking = (answerId: string) => async (method: string) => (method === "answer.ask" ? { answerId } : {})
+
+  it("is the id the core gives the answer to a window's question", async () => {
+    const { call, answers } = await readyBridge(taking("a1"))
+
+    expect(await call("answer.ask", QUESTION)).toStrictEqual({ ok: true, result: { answerId: "a1" } })
+
+    expect(answers.asked).toHaveBeenCalledExactlyOnceWith("a1")
+  })
+
+  it("is the id of an answer the shell asks for itself, which is asked as a window's is: checked, and with a deadline", async () => {
+    const { relay, answers, client, deadlines } = await readyBridge(taking("a2"))
+    const asked = relay.ask({ ...QUESTION, image: PICTURE })
+    expect(deadlines.map(({ ms }) => ms)).toEqual([15_000])
+
+    expect(await asked).toStrictEqual({ ok: true, result: { answerId: "a2" } })
+
+    expect(client.call).toHaveBeenCalledExactlyOnceWith("answer.ask", { ...QUESTION, image: PICTURE }, { signal: expect.any(AbortSignal) })
+    expect(answers.asked).toHaveBeenCalledExactlyOnceWith("a2")
+  })
+
+  it("is nothing for a question the core did not take, or that never reached it", async () => {
+    // The bridge made last is the one the handlers answer for, so the one a window calls through is made last.
+    const away = bridge()
+    const refusing = await readyBridge(() => Promise.reject(new RpcError("unavailable", "the core is stopping")))
+
+    expect(await refusing.call("answer.ask", QUESTION)).toStrictEqual({ ok: false, error: { code: "unavailable" } })
+    expect(await refusing.relay.ask({ question: "" })).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+    expect(await away.relay.ask(QUESTION)).toStrictEqual(UNAVAILABLE)
+
+    expect(refusing.answers.asked).not.toHaveBeenCalled()
+    expect(away.answers.asked).not.toHaveBeenCalled()
+  })
+
+  it("is nothing for any other call, whatever its answer holds", async () => {
+    const { call, answers } = await readyBridge(async () => ({ answerId: "a9" }))
+
+    await call("answer.cancel", { answerId: "a9" })
+    await call("answer.get", { answerId: "a9" })
+
+    expect(answers.asked).not.toHaveBeenCalled()
+  })
+
+  // A window asks for a source to be opened once it has been told of it, so the shell has to know of it first.
+  it("is the sources the core says an answer cites, noted before any window is told of them", async () => {
+    const { client, answers, sent } = await readyBridge()
+    const toldBefore: number[] = []
+    answers.cited.mockImplementation(() => void toldBefore.push(sent("core:event").length))
+
+    client.emit("answer.citations", CITED)
+
+    expect(answers.cited).toHaveBeenCalledExactlyOnceWith("a1", CITED.citations)
+    expect(toldBefore).toEqual([0])
+    expect(sent("core:event")).toEqual([{ event: "answer.citations", params: CITED }])
+  })
+
+  it("is what opens a cited source: the address the core sent, for an answer the app asked for, and no other", async () => {
+    const core = supervised()
+    const answers = new RunAnswers()
+    const relay = relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers,
+      windows: { broadcast: () => {} },
+      setTimer: heldTimers().setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    core.supervisor.start()
+    const client = await core.ready(fakeClient(taking("a1")))
+    const opened: string[] = []
+    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
+
+    client.emit("answer.citations", CITED)
+    // The core told of the answer's sources, and the app has not asked for that answer as far as the shell knows.
+    expect(await open({ answerId: "a1", n: 1 })).toBe(false)
+    await relay.call("answer.ask", QUESTION)
+
+    expect(await open({ answerId: "a1", n: 1 })).toBe(true)
+    expect(await open({ answerId: "a1", n: 2 })).toBe(false)
+    expect(await open({ answerId: "a1", n: 3 })).toBe(false)
+    expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
+    expect(answers.ids()).toEqual(["a1"])
+  })
+})
+
 // The bridge names no method and no event of its own. These read the protocol's tables on both sides, so marking
 // a method or an event for windows there is all it takes, and a bridge that carried more or less would fail here.
 describe("what the bridge carries, against what the protocol marks for windows", () => {
@@ -602,14 +720,16 @@ describe("the relay on a real connection to a core", () => {
     const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
     const logger = { warn: vi.fn(), error: vi.fn() }
     const { setTimer } = heldTimers()
+    const answers = new RunAnswers()
     const relay = relayCore({
       core: { client: core.client, onChange: () => {} },
       meeting: NO_MEETING,
+      answers,
       windows: { broadcast } as never,
       setTimer,
       logger
     })
-    return { core, relay, broadcast, logger }
+    return { core, relay, answers, broadcast, logger }
   }
 
   it("answers a window's call with the core's own answer, and leaves a core alone that a window asks to shut down", async () => {
@@ -656,6 +776,33 @@ describe("the relay on a real connection to a core", () => {
     expect(unknown).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
     expect(broadcast.mock.calls).toEqual([["core:event", { event: "settings.changed", params: { keys: ["answer.notes"] } }]])
     expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/okapi|cheerful|mood/)
+  })
+
+  // No stand-in for the core either: the ids are the core's own, and it has each answer stored under its id at once.
+  it("asks the core a window's question and the shell's own about the screen, and notes each answer by the core's id for it", async () => {
+    const { relay, answers, logger } = await relayed()
+    const picture = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64")
+    const askAboutScreen = screenQuestions({
+      capture: async () => ({ base64: picture }),
+      hideForCapture: () => () => {},
+      ask: relay.ask,
+      logger
+    })
+
+    const typed = await relay.call("answer.ask", { question: "Who owns the billing migration?" })
+    const screen = await askAboutScreen("What is on my screen?")
+
+    if (!typed.ok || !screen.ok) throw new Error("the core did not take both questions")
+    const { answerId } = typed.result as MethodResult<"answer.ask">
+    expect(answers.ids()).toEqual([answerId, screen.answerId])
+    expect(await relay.call("answer.get", { answerId })).toMatchObject({
+      ok: true,
+      result: { question: "Who owns the billing migration?" }
+    })
+    expect(await relay.call("answer.get", { answerId: screen.answerId })).toMatchObject({
+      ok: true,
+      result: { question: "What is on my screen?" }
+    })
   })
 
   it("has the core send its events, and passes on what a core that stops says of itself", async () => {

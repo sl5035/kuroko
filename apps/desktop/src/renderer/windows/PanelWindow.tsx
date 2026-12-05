@@ -1,30 +1,20 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { Check, ChevronDown, Copy, KeyRound, Mic, Monitor, SquarePen } from "lucide-react"
+import { Check, ChevronDown, Copy, Mic, Monitor } from "lucide-react"
 import type { SessionState } from "@kuroko/protocol"
-import {
-  AUDIO_SOURCE_LABELS,
-  autoAnswerAllowed,
-  OWN_KEY_PRESETS,
-  type AudioSource,
-  type ChatChunk,
-  type ChatMessage,
-  type OwnKeyView,
-  type PanelTab
-} from "@shared/types"
+import { screenQuestion } from "@shared/answers"
+import { AUDIO_SOURCE_LABELS, type AudioSource, type PanelTab } from "@shared/types"
 import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
+import { useAnswers } from "@/lib/answers"
+import { MOST_QUESTION_CHARACTERS, type AnswerView } from "@/lib/answerState"
+import { endInWords, lineMarks, sourceInWords, standingInWords, unconfirmedInWords } from "@/lib/answerText"
 import { useWindowDrag } from "@/lib/drag"
-import { plainError } from "@/lib/errors"
 import { useLiveTranscript, useMeeting } from "@/lib/meeting"
-import { answerRow, toExchanges, type Exchange } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
 import { toTurns, type Interim, type TranscriptLine, type Turn } from "@/lib/transcript"
 import { useEvent, useSettings } from "@/lib/hooks"
 import { cn, copyText } from "@/lib/utils"
-import { markdownToPlain } from "@/lib/plain-text"
 import { Button } from "@/components/ui/button"
-import { Toggle } from "@/components/ui/fields"
-import { Markdown } from "@/components/Markdown"
 
 /** The panel under the toolbar: only the composer until there is something to show, then answers or the transcript. */
 export function PanelWindow() {
@@ -50,9 +40,6 @@ export function PanelWindow() {
     setTab(next)
     void api.invoke("panel:set-tab", next)
   }
-  // Hands-free answering needs answers to work at all: the user's own key.
-  const autoAllowed = autoAnswerAllowed(settings)
-  const handsFree = autoAllowed && settings ? settings.autoAnswer !== "off" : false
   const expanded = tab === "transcript" || hasAnswers
   const surface = usePanelLayout<HTMLDivElement>(expanded)
   const drag = useWindowDrag()
@@ -70,37 +57,6 @@ export function PanelWindow() {
               {t("Transcript")}
               {meeting.state === "live" && <span className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" />}
             </TabButton>
-            <div className="ml-auto flex items-center gap-2">
-              {tab === "answers" && hasAnswers && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="h-7 w-7 text-fg-3"
-                  onClick={() => void api.invoke("chat:clear")}
-                  title={t("New chat")}
-                >
-                  <SquarePen className="h-3.5 w-3.5" />
-                </Button>
-              )}
-              <label
-                className={cn("flex items-center gap-2 text-ui", autoAllowed ? "cursor-pointer text-fg-3" : "text-fg-4")}
-                title={
-                  !autoAllowed
-                    ? t("Add your API key first.")
-                    : handsFree
-                      ? t("Questions heard in the meeting are answered automatically. Click to turn off.")
-                      : t("Click to answer questions from the meeting automatically.")
-                }
-              >
-                {t("Auto-answer")}
-                <Toggle
-                  checked={handsFree}
-                  disabled={!autoAllowed}
-                  onChange={(on) => void update({ autoAnswer: on ? "questions" : "off" })}
-                  label={t("Auto-answer")}
-                />
-              </label>
-            </div>
           </header>
         )}
         {settings && settings.shortcutConflicts.length > 0 && (
@@ -112,9 +68,9 @@ export function PanelWindow() {
             </span>
           </div>
         )}
-        {/* Both tabs stay mounted: a reply keeps streaming and scroll positions survive tab switches. */}
+        {/* Both tabs stay mounted: an answer keeps arriving and scroll positions survive tab switches. */}
         <div className={cn("min-h-0 flex-1 flex-col", tab === "answers" ? "flex" : "hidden")}>
-          <Answers ownKey={settings?.ownKey ?? null} onContent={setHasAnswers} />
+          <Answers onContent={setHasAnswers} />
         </div>
         <div className={cn("min-h-0 flex-1 flex-col", tab === "transcript" ? "flex" : "hidden")}>
           <Transcript
@@ -123,11 +79,6 @@ export function PanelWindow() {
             notice={meeting.notice}
             lines={transcript.lines}
             interim={transcript.interim}
-            onAnswer={(heard) => {
-              // The answer lands in the Answers tab, so show it there.
-              choose("answers")
-              void api.invoke("chat:answer", heard)
-            }}
             onSource={(s) => void update({ audioSource: s })}
             deviceId={settings?.audioDeviceId ?? ""}
             onDevice={(id) => void update({ audioDeviceId: id })}
@@ -177,48 +128,34 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   )
 }
 
-function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: (has: boolean) => void }) {
-  const [history, setHistory] = useState<ChatMessage[]>([])
-  const [stream, setStream] = useState<ChatChunk | null>(null)
-  const [busy, setBusy] = useState(false)
+/** The questions put to the core and what it answered: plain for now, each line as the text the core sent and nothing more. */
+function Answers({ onContent }: { onContent: (has: boolean) => void }) {
+  const { answers, asking, refusal, ask, askAboutScreen, openSource } = useAnswers()
   const [input, setInput] = useState("")
   const [scrolled, setScrolled] = useState(false)
-  const list = useStickToBottom<HTMLDivElement>([history.length, stream?.text.length])
+  const lineCount = answers.reduce((count, answer) => count + answer.lines.length, 0)
+  const list = useStickToBottom<HTMLDivElement>([answers.length, lineCount, answers.at(-1)?.state])
   const inputRef = useRef<HTMLInputElement>(null)
   const drag = useWindowDrag()
-  const hasContent = history.length > 0 || stream !== null || busy
+  const hasContent = answers.length > 0
 
   useEffect(() => onContent(hasContent), [hasContent])
   useEffect(() => {
-    void api.invoke("chat:history").then(setHistory)
     // Only when the user opened the panel to type (it has focus); otherwise the meeting app keeps the keyboard.
     if (document.hasFocus()) inputRef.current?.focus()
   }, [])
   // After the tab switch has rendered, so the box is visible when it takes the cursor.
   useEvent("panel:focus-input", () => requestAnimationFrame(() => inputRef.current?.focus()))
-  useEvent("chat:message", (m) => {
-    setHistory((h) => [...h, m])
-    setStream(null)
-  })
-  useEvent("chat:chunk", (c) => setStream((s) => (s && s.id === c.id ? { id: c.id, text: s.text + c.text } : c)))
-  useEvent("chat:busy", setBusy)
-  useEvent("chat:cleared", () => {
-    setHistory([])
-    setStream(null)
-  })
-  const send = (text: string) => {
-    if (!text.trim() || busy) return
+  /** Puts what is in the box to the core: with a picture of the screen, the question may be left to Kuroko. */
+  const send = (withScreen: boolean) => {
+    const question = input.trim()
+    if (asking || (!question && !withScreen)) return
     list.pin()
     setInput("")
-    void api.invoke("chat:send", text)
+    if (withScreen) askAboutScreen(question || screenQuestion())
+    else ask(question)
     inputRef.current?.focus()
   }
-
-  const exchanges = toExchanges(history)
-  const last = exchanges[exchanges.length - 1]
-  // A streaming reply belongs to the question waiting for it; otherwise it starts its own exchange.
-  const streamJoinsLast = Boolean(stream && last?.question && last.replies.length === 0)
-  const streaming = stream && <StreamingReply text={stream.text} />
 
   return (
     <>
@@ -231,27 +168,27 @@ function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: 
           }}
           className={cn("scroll min-h-0 flex-1 px-4 pb-1", scrolled && "fade-top")}
         >
-          {exchanges.map((x, i) => (
-            <ExchangeView
-              key={(x.question ?? x.replies[0]).id}
-              exchange={x}
-              dim={i < exchanges.length - 1 || (stream !== null && !streamJoinsLast)}
-              stream={i === exchanges.length - 1 && streamJoinsLast ? streaming : null}
-            />
+          {answers.map((answer, i) => (
+            <AnswerCard key={answer.answerId} answer={answer} dim={i < answers.length - 1} onOpen={openSource} />
           ))}
-          {stream && !streamJoinsLast && <div className="py-3">{streaming}</div>}
-          {busy && !stream && <p className="py-3 text-body text-fg-3 motion-safe:animate-pulse">{t("Thinking…")}</p>}
         </div>
       )}
 
-      <KeyArea ownKey={ownKey} />
+      {refusal && (
+        <p
+          role="status"
+          className="selectable mx-3 mt-3 rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20"
+        >
+          {refusal}
+        </p>
+      )}
 
       <div {...drag} className="shrink-0 px-3 pb-3 pt-3">
         <form
           className="flex h-10 items-center gap-1 rounded-xl bg-white/[0.06] px-1.5 ring-1 ring-inset ring-white/[0.08] transition-shadow focus-within:ring-accent/70"
           onSubmit={(e) => {
             e.preventDefault()
-            send(input)
+            send(false)
           }}
         >
           <Button
@@ -259,9 +196,9 @@ function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: 
             variant="ghost"
             size="icon-sm"
             className="text-fg-3"
-            title={t("Analyze my screen")}
-            disabled={busy}
-            onClick={() => void api.invoke("chat:screenshot").catch(() => {})}
+            title={t("Ask about my screen")}
+            disabled={asking}
+            onClick={() => send(true)}
           >
             <Monitor className="h-4 w-4" />
           </Button>
@@ -269,14 +206,15 @@ function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: 
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            disabled={busy}
-            placeholder={busy ? t("Waiting for reply…") : hasContent ? t("Ask a follow-up") : t("Ask about the call or your screen")}
+            maxLength={MOST_QUESTION_CHARACTERS}
+            aria-label={t("Question")}
+            placeholder={t("Ask about your sources or your screen")}
             className="h-full min-w-0 flex-1 bg-transparent px-1 text-content text-white placeholder:text-fg-4 focus:outline-none"
           />
           <button
             type="submit"
             title={t("Send (Enter)")}
-            disabled={busy || !input.trim()}
+            disabled={asking || !input.trim()}
             className="mr-0.5 rounded-[5px] px-1.5 text-meta text-fg-3 ring-1 ring-inset ring-white/15 transition-colors enabled:hover:text-white disabled:opacity-60"
           >
             ↵
@@ -287,247 +225,60 @@ function Answers({ ownKey, onContent }: { ownKey: OwnKeyView | null; onContent: 
   )
 }
 
-/** A question and what answered it. Older exchanges fade back so the newest answer is the brightest thing on screen. */
-const ExchangeView = memo(function ExchangeView({
-  exchange,
+/**
+ * A question and the answer the core gave it. A line is the text the core sent, drawn as text: nothing in it becomes
+ * a link, a picture or markup. A source is opened by the shell, which is named the answer and the source's number.
+ */
+const AnswerCard = memo(function AnswerCard({
+  answer,
   dim,
-  stream
+  onOpen
 }: {
-  exchange: Exchange<ChatMessage>
+  answer: AnswerView
   dim: boolean
-  stream: React.ReactNode
+  onOpen: (answerId: string, n: number) => void
 }) {
+  const { answerId, question, lines, sources, state } = answer
+  const end = endInWords(answer)
+  const unconfirmed = unconfirmedInWords(lines)
   return (
-    <div className={cn("py-3 transition-opacity duration-150 ease-out", dim && "opacity-50 hover:opacity-100")}>
-      {exchange.question && (
-        <p className="selectable mb-2 border-l-2 border-white/[0.14] pl-2.5 text-body text-fg-3">
-          <span className="mr-1.5 text-meta font-medium text-fg-4">{exchange.question.kind === "auto" ? t("Heard") : t("You")}</span>
-          {exchange.question.text}
+    <article className={cn("selectable py-3 transition-opacity duration-150 ease-out", dim && "opacity-50 hover:opacity-100")}>
+      <p className="mb-2 border-l-2 border-white/[0.14] pl-2.5 text-body text-fg-3">
+        <span className="mr-1.5 text-meta font-medium text-fg-4">{t("You")}</span>
+        {question}
+      </p>
+      {lines.map((line, i) => (
+        <p key={i} className={cn("text-content", line.kind === "headline" ? "font-semibold text-white" : "pl-3 text-fg-2")}>
+          {line.text} <span className="text-meta text-fg-4">{lineMarks(line)}</span>
         </p>
-      )}
-      {exchange.replies.map((m) => (
-        <Reply key={m.id} message={m} />
       ))}
-      {stream}
-    </div>
+      {sources.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-ui text-fg-3">
+          {sources.map((source) => (
+            <li key={source.n} className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate">{sourceInWords(source)}</span>
+              {source.linked !== false && (
+                <button
+                  type="button"
+                  title={t("Open this source in your browser")}
+                  className="shrink-0 font-medium text-accent hover:text-white"
+                  onClick={() => onOpen(answerId, source.n)}
+                >
+                  {t("Open")}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {unconfirmed && <p className="mt-2 text-meta text-fg-4">{unconfirmed}</p>}
+      <p className="mt-2 text-ui text-fg-3">
+        <span className="font-medium text-fg-2">{standingInWords(state)}</span>
+        {end && ` · ${end}`}
+      </p>
+    </article>
   )
 })
-
-function Reply({ message }: { message: ChatMessage }) {
-  const [copied, setCopied] = useState(false)
-  if (message.kind === "error") {
-    return <p className="selectable border-l-2 border-amber-400/60 pl-2.5 text-body text-amber-200">{message.text}</p>
-  }
-  const copy = async () => {
-    if (await copyText(markdownToPlain(message.text))) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1200)
-    }
-  }
-  return (
-    <div className="group relative">
-      {message.kind === "screenshot" && (
-        <div className="mb-1 flex items-center gap-1 text-meta text-fg-4">
-          <Monitor className="h-3 w-3" /> {t("Screen")}
-        </div>
-      )}
-      <Markdown text={message.text} className="md-answer" />
-      <button
-        type="button"
-        onClick={() => void copy()}
-        title={t("Copy")}
-        className="absolute -right-1 top-0 rounded-md p-1 text-fg-4 opacity-0 transition-opacity hover:bg-white/10 hover:text-white group-hover:opacity-100"
-      >
-        {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-      </button>
-    </div>
-  )
-}
-
-function StreamingReply({ text }: { text: string }) {
-  return <Markdown text={text} className="md-answer md-streaming" />
-}
-
-/**
- * Answers need the user's own key. Without one, a single line says so and opens the form; the tray's
- * "Use your own API key…" opens the same form (the pending flag covers a panel that wasn't loaded yet).
- */
-function KeyArea({ ownKey }: { ownKey: OwnKeyView | null }) {
-  const [form, setForm] = useState(false)
-  useEffect(() => {
-    void api.invoke("ownkey:pending").then((pending) => pending && setForm(true))
-  }, [])
-  useEvent("ownkey:open", () => {
-    setForm(true)
-    void api.invoke("ownkey:pending")
-  })
-  if (form) return <OwnKeyForm current={ownKey} onClose={() => setForm(false)} />
-  if (ownKey) return null
-  return (
-    <div className="mx-3 mt-3 flex items-center gap-2 rounded-lg bg-white/[0.04] px-3 py-2 text-body text-fg-2">
-      <KeyRound className="h-3.5 w-3.5 shrink-0 text-fg-3" />
-      <span className="min-w-0 flex-1">{t("Add your API key to get answers.")}</span>
-      <button type="button" className="shrink-0 font-medium text-accent hover:text-white" onClick={() => setForm(true)}>
-        {t("Add key")}
-      </button>
-    </div>
-  )
-}
-
-/**
- * Answers from your own OpenAI-compatible endpoint.
- * The model list loads from the endpoint when it offers one; Save checks everything with one tiny request.
- */
-function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose: () => void }) {
-  const [baseUrl, setBaseUrl] = useState<string>(current?.baseUrl ?? OWN_KEY_PRESETS[0].baseUrl)
-  const [key, setKey] = useState("")
-  const [model, setModel] = useState(current?.model ?? "")
-  const [models, setModels] = useState<string[]>([])
-  const [modelsNote, setModelsNote] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const keepsSavedKey = Boolean(current?.hasKey && current.baseUrl === baseUrl.trim().replace(/\/+$/, ""))
-
-  const loadModels = async (url = baseUrl, apiKey = key) => {
-    if (!/^https?:\/\/\S+/i.test(url.trim())) return
-    setModelsNote(null)
-    try {
-      const list = await api.invoke("ownkey:models", { baseUrl: url, key: apiKey })
-      setModels(list)
-      setModelsNote(list.length ? null : t("This endpoint lists no models: type the model name."))
-    } catch {
-      setModels([])
-      setModelsNote(t("Couldn't load the model list: type the model name."))
-    }
-  }
-  useEffect(() => {
-    if (current) void loadModels()
-  }, [])
-
-  const save = async () => {
-    setSaving(true)
-    setError(null)
-    try {
-      await api.invoke("ownkey:save", { baseUrl, key, model })
-      onClose()
-    } catch (err) {
-      setError(plainError(err))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const field =
-    "h-6 min-w-0 rounded border border-white/[0.12] bg-white/5 px-2 text-ui text-white placeholder:text-fg-4 focus:border-accent/70 focus:outline-none"
-  return (
-    <form
-      className="mx-3 mt-3 rounded-lg bg-white/[0.04] px-3 py-2.5 text-ui text-fg-2"
-      onSubmit={(e) => {
-        e.preventDefault()
-        void save()
-      }}
-    >
-      <div className="mb-1.5 flex items-center gap-1.5">
-        <KeyRound className="h-3 w-3 text-fg-3" />
-        <span className="font-medium text-fg">{t("Use your own API key")}</span>
-        <span className="ml-auto flex gap-1">
-          {OWN_KEY_PRESETS.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              className={cn(
-                "rounded px-1.5 py-0.5 text-meta",
-                baseUrl === p.baseUrl ? "bg-white/15 text-white" : "text-fg-3 hover:bg-white/10 hover:text-white"
-              )}
-              onClick={() => {
-                setBaseUrl(p.baseUrl)
-                setModels([])
-                void loadModels(p.baseUrl)
-              }}
-            >
-              {t(p.label)}
-            </button>
-          ))}
-        </span>
-      </div>
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-        <label htmlFor="own-url" className="text-fg-3">
-          {t("API address")}
-        </label>
-        <input
-          id="own-url"
-          className={field}
-          value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
-          onBlur={() => void loadModels()}
-          spellCheck={false}
-        />
-        <label htmlFor="own-key" className="text-fg-3">
-          {t("API key")}
-        </label>
-        <input
-          id="own-key"
-          type="password"
-          className={field}
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          onBlur={() => void loadModels()}
-          placeholder={keepsSavedKey ? t("Saved. Leave empty to keep it.") : t("Not needed for Ollama")}
-          autoComplete="off"
-        />
-        <label htmlFor="own-model" className="text-fg-3">
-          {t("Model")}
-        </label>
-        <input
-          id="own-model"
-          className={field}
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          list="own-models"
-          placeholder={t("Pick or type a model")}
-          spellCheck={false}
-        />
-        <datalist id="own-models">
-          {models.map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
-      </div>
-      {modelsNote && <p className="mt-1 text-meta text-fg-3">{modelsNote}</p>}
-      {error && <p className="selectable mt-1 text-ui text-amber-300">{error}</p>}
-      <div className="mt-1.5 flex items-center gap-1">
-        <span className="min-w-0 flex-1 text-meta leading-snug text-fg-4">
-          {t("Answers go straight to this provider. The key stays on this computer.")}
-        </span>
-        {current && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-ui"
-            onClick={() => {
-              void api.invoke("ownkey:clear").catch(() => {})
-              onClose()
-            }}
-          >
-            {t("Stop using")}
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-ui" onClick={onClose}>
-          {t("Cancel")}
-        </Button>
-        <Button
-          type="submit"
-          variant="primary"
-          size="sm"
-          className="h-6 px-2.5 text-ui"
-          disabled={saving || !model.trim() || !baseUrl.trim()}
-        >
-          {saving ? t("Checking…") : t("Save")}
-        </Button>
-      </div>
-    </form>
-  )
-}
 
 /** The channel is the speaker: the microphone is you, system audio is them. */
 function speakerName(side: Turn["side"]): string {
@@ -540,21 +291,16 @@ function Transcript(props: {
   notice: string | null
   lines: TranscriptLine[]
   interim: Interim
-  /** Answer exactly the words shown on the row the button sits on. */
-  onAnswer: (heard: string) => void
   onSource: (s: AudioSource) => void
   deviceId: string
   onDevice: (id: string) => void
 }) {
-  const { status, lines, interim, notice, onAnswer } = props
+  const { status, lines, interim, notice } = props
   const [copied, setCopied] = useState(false)
-  const [busy, setBusy] = useState(false)
-  useEvent("chat:busy", setBusy)
   const live = [interim.them?.text, interim.you?.text].filter(Boolean).join(" ")
   const list = useStickToBottom<HTMLDivElement>([lines.length, live])
 
   const turns = toTurns(lines)
-  const answerAt = answerRow(turns, status !== "idle")
   const text = turns.map((turn) => `${speakerName(turn.side)}: ${turn.texts.join(" ")}`).join("\n")
   const copy = async () => {
     if (await copyText(text)) {
@@ -582,11 +328,7 @@ function Transcript(props: {
           {/* One grid for every row, so the names line up however long the longest is. */}
           <div className="grid grid-cols-[auto_1fr] gap-x-3">
             {turns.map((turn, i) => (
-              <TurnRow
-                key={i}
-                turn={turn}
-                answer={i === answerAt ? <AnswerChip busy={busy} onAnswer={() => onAnswer(turn.texts.join(" "))} /> : null}
-              />
+              <TurnRow key={i} turn={turn} />
             ))}
             {(["them", "you"] as const).map((side) => {
               const words = interim[side]?.text
@@ -614,7 +356,7 @@ function Transcript(props: {
 }
 
 /** A speaker's name and what they said; the other side's words read brightest, yours a step back. */
-function TurnRow({ turn, live, answer }: { turn: Turn; live?: boolean; answer?: React.ReactNode }) {
+function TurnRow({ turn, live }: { turn: Turn; live?: boolean }) {
   const mine = turn.side === "you"
   return (
     <>
@@ -625,23 +367,8 @@ function TurnRow({ turn, live, answer }: { turn: Turn; live?: boolean; answer?: 
             <p key={i}>{line}</p>
           ))}
         </div>
-        {answer}
       </div>
     </>
-  )
-}
-
-function AnswerChip({ busy, onAnswer }: { busy: boolean; onAnswer: () => void }) {
-  return (
-    <button
-      type="button"
-      disabled={busy}
-      onClick={onAnswer}
-      title={t("Answer the last thing heard")}
-      className="mt-px flex h-6 shrink-0 items-center rounded-full bg-white/10 px-2.5 text-ui font-medium text-fg transition-[color,background-color,transform] duration-150 ease-out hover:bg-white/15 hover:text-white motion-safe:active:scale-[0.97] disabled:opacity-40"
-    >
-      {t("Answer")}
-    </button>
   )
 }
 

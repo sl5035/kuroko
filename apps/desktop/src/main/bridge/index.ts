@@ -1,31 +1,35 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
-import type { InvokeChannel, InvokeMap, SendChannel, SendMap } from "../../shared/ipc"
+import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { RunAnswers } from "../answers/runAnswers"
+import type { SourceRef } from "../answers/sources"
 import type { CaptureManager } from "../capture/manager"
 import type { MeetingController } from "../meeting/controller"
-import type { ChatService } from "../services/chat"
-import type { OwnKeyService } from "../services/ownKey"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { Vault } from "../vault/vault"
 import type { WindowManager } from "../windows/WindowManager"
-import { relayCore } from "./core"
-import { dragStep, heardText, meetingOptions, panelLayout, rendererSettingsPatch, trustedFrame } from "./guard"
+import type { CoreRelay } from "./core"
+import { dragStep, meetingOptions, panelLayout, questionAsked, rendererSettingsPatch, sourceRef, trustedFrame } from "./guard"
 import { vaultRequests } from "./vault"
 
 export interface IpcDeps {
   settings: SettingsStore
   windows: WindowManager
-  meeting: Pick<MeetingController, "start" | "pause" | "resume" | "finish" | "discard" | "onNotice" | "interruptedBy">
-  chat: ChatService
+  meeting: Pick<MeetingController, "start" | "pause" | "resume" | "finish" | "discard" | "onNotice">
   logger: Logger
-  ownKey: OwnKeyService
   logs: { reveal: () => void }
-  core: Pick<Supervisor, "status" | "client" | "onChange">
+  core: Pick<Supervisor, "status">
+  /** What carries a window's call to the core. It also sends the core's events and each change of its state to every window. */
+  relay: Pick<CoreRelay, "call">
+  /** The answers of this run of the app. */
+  answers: Pick<RunAnswers, "ids">
+  /** Captures the screen and asks the core a question about it. */
+  askAboutScreen(question: string): Promise<ScreenAskReply>
+  /** Opens the source an answer cites in the system browser, and answers whether it did. */
+  openSource(citation: SourceRef): Promise<boolean>
   capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
   vault: Pick<Vault, "set" | "remove">
-  /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
-  setTimer(fn: () => void, ms: number): () => void
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -62,17 +66,8 @@ function registerListener<K extends SendChannel>(channel: K, fn: Listener<K>, wi
   })
 }
 
-let ownKeyFormPending = false
-
-/** The tray's "Use your own API key…": the panel on Answers with the own-key form open. */
-export function openOwnKeyForm(windows: WindowManager): void {
-  ownKeyFormPending = true
-  windows.showPanel("answers")
-  windows.send("chat", "ownkey:open", undefined)
-}
-
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, meeting, chat, logger, ownKey, logs, core, capture, vault, setTimer } = deps
+  const { settings, windows, meeting, logger, logs, core, relay, answers, askAboutScreen, openSource, capture, vault } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -120,37 +115,20 @@ export function registerIpc(deps: IpcDeps): void {
   handle("meeting:discard", () => meeting.discard())
   meeting.onNotice((notice) => windows.broadcast("meeting:notice", notice))
 
-  // Chat
-  handle("chat:history", () => chat.getHistory())
-  handle("chat:send", (_e, text) => {
-    // Fire and forget: the reply streams back through events.
-    void chat.send(text)
+  // Answers. A window asks the core and follows an answer through core:call and core:event: here is what only the
+  // shell can do for one. It names an answer by its id and a source by its number, and never an address.
+  handle("answers:ids", () => answers.ids())
+  handle("answers:ask-screen", (_e, input) => {
+    const question = questionAsked(input)
+    // Refused before the screen is captured: a picture is taken only for a question that can be asked.
+    return question === null ? { ok: false, error: { code: "invalid_params" } } : askAboutScreen(question)
   })
-  handle("chat:answer", (_e, input) => {
-    const heard = heardText(input)
-    return heard ? chat.answer(heard) : false
-  })
-  handle("chat:clear", () => chat.clear())
-  handle("chat:screenshot", () => chat.screenshot())
-
-  // Your own API key
-  handle("ownkey:models", (_e, input) => ownKey.models(input))
-  handle("ownkey:save", async (_e, input) => {
-    await ownKey.save(input)
-    return settings.view()
-  })
-  handle("ownkey:pending", () => {
-    const pending = ownKeyFormPending
-    ownKeyFormPending = false
-    return pending
-  })
-  handle("ownkey:clear", () => {
-    ownKey.clear()
-    return settings.view()
+  handle("answers:open-source", (_e, input) => {
+    const citation = sourceRef(input)
+    return citation === null ? false : openSource(citation)
   })
 
-  // The core. The relay also sends the core's events and each change of its state to every window.
-  const relay = relayCore({ core, meeting, windows, setTimer, logger })
+  // The core.
   handle("core:call", (_e, method, params) => relay.call(method, params))
   handle("core:state", () => core.status)
 
@@ -164,13 +142,6 @@ export function registerIpc(deps: IpcDeps): void {
   handle("vault:remove", (_e, input) => keys.remove(input))
 
   // Push events from services to every window.
-  chat.on("message", (message) => windows.broadcast("chat:message", message))
-  // A hands-free answer is useless if the chat window is hidden.
-  // Background: never un-hides the app on its own; the answer waits in chat until the user shows it.
-  chat.on("auto-answer", () => windows.showPanel("answers", { background: true }))
-  chat.on("chunk", (chunk) => windows.send("chat", "chat:chunk", chunk))
-  chat.on("busy", (busy) => windows.broadcast("chat:busy", busy))
-  chat.on("cleared", () => windows.broadcast("chat:cleared", undefined))
   windows.on("state", (state) => windows.broadcast("windows:state", state))
   settings.onChange(() => windows.broadcast("settings:changed", settings.view()))
   settings.on("conflicts", () => windows.broadcast("settings:changed", settings.view()))

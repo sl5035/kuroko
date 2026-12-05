@@ -1,5 +1,4 @@
 import { desktopCapturer, screen } from "electron"
-import { t } from "../../shared/i18n"
 
 export interface Capture {
   /** A JPEG. */
@@ -26,7 +25,8 @@ export async function captureScreen(): Promise<Capture> {
     }
   })
   const primary = sources.find((s) => s.display_id === String(display.id)) ?? sources[0]
-  if (!primary || primary.thumbnail.isEmpty()) throw new Error(t("Screen capture returned an empty image"))
+  // Whoever asked for the picture has the words for the user: macOS gives an empty one where it has not allowed any.
+  if (!primary || primary.thumbnail.isEmpty()) throw new Error("the screen capture returned no image")
 
   const size = primary.thumbnail.getSize()
   const ratio = Math.min(1, MAX_WIDTH / size.width, MAX_HEIGHT / size.height)

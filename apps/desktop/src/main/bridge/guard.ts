@@ -1,4 +1,6 @@
-import { isAudioSource, isAutoAnswerMode, type DragStep, type WindowSettings } from "../../shared/types"
+import { METHODS } from "@kuroko/protocol"
+import { isAudioSource, type DragStep, type WindowSettings } from "../../shared/types"
+import type { SourceRef } from "../answers/sources"
 
 /** Only an owned top-level renderer may invoke privileged main-process handlers. */
 export function trustedFrame(owned: boolean, senderFrame: unknown, mainFrame: unknown): boolean {
@@ -14,8 +16,7 @@ const EDITABLE: Record<keyof WindowSettings, { valid: (value: unknown) => boolea
   audioDeviceId: {
     valid: (value) => typeof value === "string" && value.length <= DEVICE_ID_MAX,
     expected: `a device id of at most ${DEVICE_ID_MAX} characters`
-  },
-  autoAnswer: { valid: isAutoAnswerMode, expected: "off or questions" }
+  }
 }
 
 /** What a window asks to change, reduced to those settings. Any other key is dropped; a value that fails its check is an error. */
@@ -35,11 +36,20 @@ export function meetingOptions(input: unknown): { keep: boolean } | null {
   return { keep: input.keep }
 }
 
-/** Words from the transcript to answer, or null when not text. Any length: the chat service quotes only the end. */
-export function heardText(input: unknown): string | null {
-  if (typeof input !== "string") return null
-  const text = input.trim()
-  return text || null
+// The protocol's own schema of a question: what a window sends is held to what the core would take.
+const QUESTION_SCHEMA = METHODS["answer.ask"].params.shape.question
+
+/** A question a window sends to be asked about the screen, or null when the core would not take it as one. */
+export function questionAsked(input: unknown): string | null {
+  const question = QUESTION_SCHEMA.safeParse(input)
+  return question.success ? question.data : null
+}
+
+/** The citation a window asks to have opened, or null when it is not one: an answer's id, and a source's number. */
+export function sourceRef(input: unknown): SourceRef | null {
+  if (!input || typeof input !== "object") return null
+  const { answerId, n } = input as Record<string, unknown>
+  return typeof answerId === "string" && typeof n === "number" && Number.isInteger(n) && n > 0 ? { answerId, n } : null
 }
 
 /** The panel's layout report, or null when malformed. The composer's height is rounded up and kept within reason. */
