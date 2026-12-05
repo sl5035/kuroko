@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import * as z from "zod"
 import packageJson from "../../package.json"
@@ -143,7 +144,9 @@ describe("a started core", () => {
     const client = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
 
     expect(await client.call("health", {})).toEqual({ ...HEALTHY, status: "degraded", coreVersion: "9.8.7", vectorSearch: false })
-    expect(await client.call("hello", { client: "zebra-client", protocolVersion: 1 })).toMatchObject({ coreVersion: "9.8.7" })
+    expect(await client.call("hello", { client: "zebra-client", protocolVersion: PROTOCOL_VERSION })).toMatchObject({
+      coreVersion: "9.8.7"
+    })
   })
 
   test("answers hello with the id of the process it runs in, which here is the test's own", async () => {
@@ -152,7 +155,12 @@ describe("a started core", () => {
     const connection = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
     onTestFinished(() => connection.close())
 
-    expect(connection.hello).toEqual({ protocolVersion: 1, coreVersion: packageJson.version, capabilities: [], pid: process.pid })
+    expect(connection.hello).toEqual({
+      protocolVersion: PROTOCOL_VERSION,
+      coreVersion: packageJson.version,
+      capabilities: [],
+      pid: process.pid
+    })
   })
 
   test("answers a keyword query on its database", async () => {

@@ -1,4 +1,12 @@
-import { AUDIO_CHANNEL_SYSTEM, type AudioFrame, encodeAudioFrame, type EventParams, type MethodResult, RpcError } from "@kuroko/protocol"
+import {
+  AUDIO_CHANNEL_SYSTEM,
+  type AudioFrame,
+  encodeAudioFrame,
+  type EventParams,
+  type MethodResult,
+  PROTOCOL_VERSION,
+  RpcError
+} from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
 import { seededRandom } from "../../src/platform/random"
@@ -131,11 +139,11 @@ describe("hello", () => {
   test("once it has succeeded the connection may call the other methods, and may say hello again", async () => {
     const { socketPath } = await serveRpc()
     const peer = await connectPeer(socketPath)
-    const greeting = { protocolVersion: 1, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }
+    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }
 
-    expect(await peer.request(1, "hello", { client: "zebra-client", protocolVersion: 1 })).toEqual(successOf(1, greeting))
+    expect(await peer.request(1, "hello", { client: "zebra-client", protocolVersion: PROTOCOL_VERSION })).toEqual(successOf(1, greeting))
     expect(await peer.request(2, "health", {})).toEqual(successOf(2, HEALTH))
-    expect(await peer.request(3, "hello", { client: "zebra-client", protocolVersion: 1 })).toEqual(successOf(3, greeting))
+    expect(await peer.request(3, "hello", { client: "zebra-client", protocolVersion: PROTOCOL_VERSION })).toEqual(successOf(3, greeting))
     expect(await peer.request(4, "health", {})).toEqual(successOf(4, HEALTH))
   })
 

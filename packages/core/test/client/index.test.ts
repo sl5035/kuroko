@@ -1,4 +1,4 @@
-import { buildErrorResponse, buildSuccessResponse, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
+import { buildErrorResponse, buildSuccessResponse, METHODS, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import packageJson from "../../package.json"
 import * as clientEntry from "../../src/client/index"
@@ -54,7 +54,27 @@ describe("connectCore", () => {
     expect(client.hello).toEqual({ ...GREETING, protocolVersion: PROTOCOL_VERSION })
   })
 
-  // As a core of a build from before hello said so does: whoever answers there cannot be told from any other core.
+  // The build before a core named its process spoke version 1. Its core takes a client of that version and answers
+  // without `pid`, and refuses a client of any other version: that refusal is what tells the two builds apart.
+  test("is refused with version_mismatch by a core that speaks version 1, and not over the answer such a core gives", async () => {
+    const standIn = await standInCore((request, connection) => {
+      const asked = METHODS.hello.params.parse(request.params).protocolVersion
+      const refusal = new RpcError("version_mismatch", `the client speaks protocol version ${asked}, the core 1`, {
+        details: { coreProtocolVersion: 1, clientProtocolVersion: asked }
+      })
+      const greeting = { protocolVersion: 1, coreVersion: "0.1.0", capabilities: [] }
+      connection.send(JSON.stringify(asked === 1 ? buildSuccessResponse(request.id, greeting) : buildErrorResponse(request.id, refusal)))
+    })
+
+    await expect(connectCore({ socketPath: standIn.socketPath, client: "zebra-client" })).rejects.toMatchObject({
+      name: "RpcError",
+      code: "version_mismatch",
+      details: { coreProtocolVersion: 1, clientProtocolVersion: PROTOCOL_VERSION }
+    })
+    await expect(standIn.connectionClosed).resolves.toBeUndefined()
+  })
+
+  // A core that speaks this version says which process it is: without that, it cannot be told from any other core.
   test("rejects with internal when a core's hello does not say which process it is, and closes the connection", async () => {
     const { pid: _pid, ...unnamed } = GREETING
     const standIn = await standInCore((request, connection) => {
