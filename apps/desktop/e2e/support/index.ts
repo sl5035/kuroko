@@ -138,6 +138,28 @@ export async function showSection(settings: Page, name: string): Promise<void> {
   await expect(settings.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
 }
 
+/** The title of the settings window's frame, by which the shell's own list of windows tells it from the others. */
+export const SETTINGS_TITLE = "Kuroko Settings"
+
+/** Closes the settings window as its close button does, and waits until its page has gone. */
+export async function closeSettings(app: ElectronApplication, settings: Page): Promise<void> {
+  await Promise.all([
+    settings.waitForEvent("close"),
+    app.evaluate(
+      ({ BrowserWindow }, title) =>
+        BrowserWindow.getAllWindows()
+          .find((window) => window.getTitle() === title)
+          ?.close(),
+      SETTINGS_TITLE
+    )
+  ])
+}
+
+/** The title of the window of the app's that has the focus, or undefined while none of them has it. */
+export function focusedWindow(app: ElectronApplication): Promise<string | undefined> {
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.getTitle())
+}
+
 /**
  * The app on Chromium's stand-in microphone, set to listen to the microphone alone, with its settings window open on
  * Diagnostics. `asksTheShell` leaves Chromium's stand-in for asking the user out, so that a request is put to the shell.
@@ -207,6 +229,21 @@ export async function hearingCore(home: string, stt: ScriptedSttServer): Promise
   const client = await connectWhenServed(homePaths(home).socket)
   await client.call("secrets.set", { name: "deepgram.apiKey", value: SCRIPTED_KEY })
   await client.call("settings.set", { changes: { "stt.provider": "deepgram", "stt.endpoints": { deepgram: stt.url } } })
+  return client
+}
+
+/**
+ * Sets the app's core up to answer from the sample workspace, as a client of its own: the scripted provider's address in
+ * place of OpenAI's, the key that provider takes, which the vault never held, and a vector for every chunk of the sample.
+ */
+export async function answeringCore(home: string, models: ScriptedModelServer): Promise<CoreConnection> {
+  const client = await connectWhenServed(homePaths(home).socket)
+  await client.call("settings.set", { changes: { "models.endpoints": { openai: models.url } } })
+  await client.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
+  const loaded = await client.call("dev.seed", { path: SAMPLE_WORKSPACE })
+  await expect
+    .poll(async () => (await client.call("health", {})).vectors, { timeout: CORE_READY_MS })
+    .toEqual({ embedded: loaded.chunks, waiting: 0 })
   return client
 }
 

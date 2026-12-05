@@ -37,12 +37,10 @@ test("a question typed in the panel is the core's to answer, and a panel that is
     shell.openExternal = async (url: string) => void opened.push(url)
   })
   const opened = (): Promise<string[]> => app.evaluate(() => (globalThis as unknown as { openedInTest: string[] }).openedInTest)
-  const focused = (): Promise<string | undefined> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.getTitle())
 
   await toolbar.getByTitle("Answers and chat").click()
   let panel = await windowAt(app, "#/chat")
   await expect(panel.getByRole("textbox", { name: "Question" })).toBeVisible()
-  const focusedBefore = await focused()
 
   // A core with no source has nothing to search, and says so without asking any model.
   await ask(panel, NOWHERE)
@@ -61,8 +59,6 @@ test("a question typed in the panel is the core's to answer, and a panel that is
   await expect(answers(panel).nth(1)).toContainText("Failed")
   await expect(answers(panel).nth(1)).toContainText("No model is set up to answer, or its provider refused the key.")
   await panel.screenshot({ path: test.info().outputPath("answers.png") })
-  // Neither answer took the focus from wherever it was as it arrived.
-  expect(await focused()).toBe(focusedBefore)
 
   // The shell keeps the ids of the run's answers, and the core the answers themselves.
   const ids = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)

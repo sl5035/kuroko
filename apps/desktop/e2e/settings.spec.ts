@@ -1,18 +1,20 @@
-import { expect, type ElectronApplication, type Page } from "@playwright/test"
+import { expect, type ElectronApplication } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
 import {
+  closeSettings,
   connectWhenServed,
   CORE_READY_MS,
   coreProcessId,
   filesHolding,
+  focusedWindow,
   loggedOf,
   quitApp,
   SAMPLE_WORKSPACE,
+  SETTINGS_TITLE,
   showSection,
   test
 } from "./support"
 
-const SETTINGS_TITLE = "Kuroko Settings"
 /** Nobody's key: no provider is ever sent it. */
 const MADE_UP_KEY = "made-up-anthropic-key-for-the-settings-0123456789"
 /** Notes whose longer words no log has of its own, so one that is found there came from the notes. */
@@ -58,20 +60,6 @@ async function coreKilledTwice(app: ElectronApplication, home: string): Promise<
   process.kill(second, "SIGKILL")
 }
 
-/** Closes the settings window as its close button does, and waits until its page has gone. */
-async function closeSettings(app: ElectronApplication, settings: Page): Promise<void> {
-  await Promise.all([
-    settings.waitForEvent("close"),
-    app.evaluate(
-      ({ BrowserWindow }, title) =>
-        BrowserWindow.getAllWindows()
-          .find((window) => window.getTitle() === title)
-          ?.close(),
-      SETTINGS_TITLE
-    )
-  ])
-}
-
 test("the settings window shows what the core is doing, follows it through a restart, and closes without quitting the app", async ({
   home,
   launchApp
@@ -104,8 +92,6 @@ test("the settings window shows what the core is doing, follows it through a res
     return window && { hiddenFromCapture: window.isContentProtected(), floating: window.isAlwaysOnTop(), resizable: window.isResizable() }
   }, SETTINGS_TITLE)
   expect(made).toEqual({ hiddenFromCapture: true, floating: false, resizable: true })
-  // The user asked for it, so it takes the focus, a moment after it is shown.
-  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.getTitle())).toBe(SETTINGS_TITLE)
 
   // There is only ever one: asked for again, no second window is made.
   await toolbar.evaluate(`window.api.invoke("windows:show-settings")`)
@@ -136,6 +122,17 @@ test("the settings window shows what the core is doing, follows it through a res
   const [reopened] = await Promise.all([app.waitForEvent("window"), gear.click()])
   await showSection(reopened, "Diagnostics")
   await expect(reopened.getByRole("status")).toHaveText("Running")
+})
+
+// Behind a locked screen no window of any app takes the focus, so this fails there, whatever the code does. It is a
+// test of its own for that reason: nothing else that is checked of the settings window waits behind it.
+test("the settings window takes the focus when the user opens it", async ({ launchApp }) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+
+  // It is shown a moment after it is made, and has the focus from then on.
+  await expect.poll(() => focusedWindow(app)).toBe(SETTINGS_TITLE)
 })
 
 test("the Keys, Models and Notes sections show what the core holds, and what is saved in them is what the core then holds", async ({

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process"
+import { registryOf, screenLocked } from "./screen"
 import type { Sound } from "./sttServer"
 
 /** The tone the stand-in microphone plays: its pitch, and its loudest sample of 16 bits. */
@@ -70,8 +70,6 @@ app.commandLine.appendSwitch("disable-features", [disabled, "AudioServiceSandbox
  * for that without end, so a capture then never gets as far as its first frame.
  */
 export function audioInputHeldBack(): boolean {
-  const registry = (...args: string[]): string => execFileSync("/usr/sbin/ioreg", args, { encoding: "utf8" })
-  const locked = registry("-r", "-d", "1", "-n", "Root", "-k", "IOConsoleLocked").includes('"IOConsoleLocked" = Yes')
-  const lidClosed = registry("-r", "-d", "4", "-k", "AppleClamshellState").includes('"AppleClamshellState" = Yes')
-  return locked || lidClosed
+  const lidClosed = registryOf("-r", "-d", "4", "-k", "AppleClamshellState").includes('"AppleClamshellState" = Yes')
+  return screenLocked() || lidClosed
 }

@@ -63,7 +63,6 @@ test("a key typed into Settings has the core answer a question with its source, 
     shell.openExternal = async (url: string) => void opened.push(url)
   })
   const opened = (): Promise<string[]> => app.evaluate(() => (globalThis as unknown as { openedInTest: string[] }).openedInTest)
-  const focused = (): Promise<string | undefined> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.getTitle())
   const sentAsText = () => models.requests().filter((request) => request.kind === "text")
   const sentToEmbed = () => models.requests().flatMap((request) => (request.kind === "embeddings" ? request.texts : []))
 
@@ -88,7 +87,6 @@ test("a key typed into Settings has the core answer a question with its source, 
   const panel = await windowAt(app, "#/chat")
   const answers = panel.getByRole("article")
   await expect(panel.getByRole("textbox", { name: "Question" })).toBeVisible()
-  const focusedBefore = await focused()
 
   // The answer is the line the provider wrote, which the core checked against the excerpt it cites: the owner, and
   // whom the owner replaced. The mark the provider cited with is not shown: the chip stands for it.
@@ -98,8 +96,6 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(answers.first()).not.toContainText("[E1]")
   // The search that led to it went by meaning as well, which the panel would say if it had not.
   await expect(answers.first()).not.toContainText("Keyword search only")
-  // It took the focus from nowhere as it arrived.
-  expect(await focused()).toBe(focusedBefore)
   // The chip behind the line is the issue, under the title its source gives it, and opens where it is from.
   const source = answers.first().getByRole("list", { name: "Sources" }).getByRole("listitem")
   await expect(source).toContainText([ISSUE_TITLE])

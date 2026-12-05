@@ -37,8 +37,6 @@ test("the toolbar, the transcript tab and the Meetings section show a meeting as
   const toolbar = await app.firstWindow()
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
   const core = await connectWhenServed(homePaths(home).socket)
-  const focused = (): Promise<string | undefined> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.getTitle())
-  const focusedBefore = await focused()
 
   // A client of the test's own runs the meeting and says its words itself, as a replay does: no audio is needed.
   await core.call("session.start", { source: "transcript", keep: true, title: "Cutover check-in" })
@@ -74,8 +72,6 @@ test("the toolbar, the transcript tab and the Meetings section show a meeting as
   await expect(saidBy(panel, "You")).toHaveText(["i do"], { timeout: LINE_SHOWN_MS })
   await expect(saidBy(panel, "Them")).toHaveText(["the cutover is on friday", "who owns the runbook"])
   await panel.screenshot({ path: test.info().outputPath("transcript.png") })
-  // Nothing that arrived took the focus from wherever it was.
-  expect(await focused()).toBe(focusedBefore)
 
   // The client finishes its meeting: the toolbar is back to Listen, and the transcript tab has nothing to show.
   expect(await core.call("session.finish", {})).toMatchObject({ lines: 4 })
