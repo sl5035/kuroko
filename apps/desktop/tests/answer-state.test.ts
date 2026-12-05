@@ -35,15 +35,21 @@ const MEETING_KEPT = { n: 2, chunkId: "c2", source: "meeting", title: "Cutover c
 const TICKET_STORED = { n: 1, chunkId: "c1", source: "linear", title: null, ts: null, linked: null }
 const MEETING_STORED = { n: 2, chunkId: "c2", source: "meeting", title: null, ts: null, linked: null }
 
-const asked = (answerId: string, question: string | null = QUESTION, aboutScreen = false): AnswerAction => ({
+const asked = (answerId: string, question: string | null = QUESTION, aboutScreen = false, heard = false): AnswerAction => ({
   type: "asked",
   answerId,
   question,
-  aboutScreen
+  aboutScreen,
+  heard
 })
+/** The core was left to take the question from a meeting: the window that asked has no words for it. */
+const askedForWhatWasHeard = (answerId: string): AnswerAction => asked(answerId, null, false, true)
 const said = (said: AnswerEvent): AnswerAction => ({ type: "said", said })
 const state = (answerId: string, to: "retrieving" | "generating"): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: to } })
+/** The first thing the core says of an answer: that its search runs, and the question it is for. */
+const began = (answerId: string, question: string): AnswerAction =>
+  said({ event: "answer.state", params: { answerId, state: "retrieving", question } })
 const line = (answerId: string, sent: AnswerLine): AnswerAction => said({ event: "answer.line", params: { answerId, line: sent } })
 const cited = (answerId: string, citations: EventParams<"answer.citations">["citations"]): AnswerAction =>
   said({ event: "answer.citations", params: { answerId, citations } })
@@ -89,6 +95,7 @@ describe("an answer a window asked for", () => {
         shown: true,
         question: QUESTION,
         aboutScreen: false,
+        heard: false,
         state: "retrieving",
         reason: null,
         error: null,
@@ -204,6 +211,66 @@ describe("an answer a window asked for", () => {
   })
 })
 
+describe("an answer to what was heard in a meeting, whose question the core took", () => {
+  const HEARD = "who owns the billing migration now"
+
+  it("is not shown until the core has said which question it took, and then shows that question as heard", () => {
+    expect(shown(askedForWhatWasHeard("a1"))).toEqual([])
+
+    expect(shown(askedForWhatWasHeard("a1"), began("a1", HEARD))).toMatchObject([
+      { answerId: "a1", question: HEARD, heard: true, state: "retrieving" }
+    ])
+  })
+
+  // The core's first event can reach a window before the answer to the call that asked.
+  it("shows the question the core took when the core said it before the window was told the answer's id", () => {
+    expect(shown(began("a1", HEARD), askedForWhatWasHeard("a1"))).toMatchObject([{ question: HEARD, heard: true }])
+    expect(shown(began("a1", HEARD), line("a1", HEADLINE), done("a1"), askedForWhatWasHeard("a1"))).toMatchObject([
+      { question: HEARD, heard: true, state: "cited", lines: [HEADLINE] }
+    ])
+  })
+
+  it("keeps its question and that it was heard through everything the core says of it afterwards, and once it is read back", () => {
+    const run = [askedForWhatWasHeard("a1"), began("a1", HEARD), state("a1", "generating"), line("a1", HEADLINE), done("a1")]
+
+    expect(shown(...run)).toMatchObject([{ question: HEARD, heard: true, state: "cited", lines: [HEADLINE] }])
+    expect(shown(...run, stored("a1", { question: HEARD }))).toMatchObject([{ question: HEARD, heard: true, stored: true }])
+  })
+
+  // A window that missed the core's first event has the question from what the core stored, as for a question the shell put.
+  it("takes its question from what the core has stored, where the window was not told it as the answer began", () => {
+    expect(shown(askedForWhatWasHeard("a1"), stored("a1", { question: HEARD }))).toMatchObject([{ question: HEARD, heard: true }])
+  })
+
+  it("is not marked as heard when its question was typed, whatever the core says of it", () => {
+    expect(shown(asked("a1"), began("a1", QUESTION))).toMatchObject([{ question: QUESTION, heard: false }])
+    expect(shown(began("a1", QUESTION), asked("a1"))).toMatchObject([{ question: QUESTION, heard: false }])
+  })
+
+  it("is marked as heard again when its question is put once more in words, as asking again does", () => {
+    expect(shown(asked("a2", HEARD, false, true))).toMatchObject([{ question: HEARD, heard: true }])
+  })
+
+  it("takes no question from a state that comes after its end, which was overtaken", () => {
+    const ended = [askedForWhatWasHeard("a1"), began("a1", HEARD), done("a1"), stored("a1", { question: HEARD })]
+
+    expect(shown(...ended, began("a1", "another question"))).toMatchObject([{ question: HEARD, state: "cited" }])
+  })
+
+  it("leaves nothing of what was heard once the meeting it was asked in is erased: not the question, nor that it was heard", () => {
+    const erased: AnswerAction = { type: "gone", answerId: "a1" }
+
+    expect(shown(askedForWhatWasHeard("a1"), began("a1", HEARD), line("a1", HEADLINE), erased)).toMatchObject([
+      { answerId: "a1", question: null, heard: false, lines: [], gone: true }
+    ])
+  })
+
+  it("is held with its question for an answer the app did not ask for, and never shown", () => {
+    expect(shown(began("b1", HEARD))).toEqual([])
+    expect(after(began("b1", HEARD))).toMatchObject([{ answerId: "b1", shown: false, question: HEARD, heard: false }])
+  })
+})
+
 describe("an answer the app did not ask for", () => {
   it("is never shown, though the core tells every window of it", () => {
     expect(shown(state("elsewhere", "generating"), line("elsewhere", HEADLINE), done("elsewhere"))).toEqual([])
@@ -268,6 +335,7 @@ describe("the answers of this run, for a window that is made again", () => {
       shown: true,
       question: QUESTION,
       aboutScreen: false,
+      heard: false,
       state: "cited",
       reason: null,
       error: null,
@@ -376,6 +444,7 @@ describe("an answer the core says has changed, read again", () => {
         shown: true,
         question: null,
         aboutScreen: false,
+        heard: false,
         state: "cancelled",
         reason: null,
         error: null,

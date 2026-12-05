@@ -1,6 +1,20 @@
+import type { NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
 import type { CoreStatus } from "@shared/types"
+
+/** The keys the protocol exports for what the core refused. A test fails for one it exports that has no words here. */
+type MessageKey = typeof NO_QUESTION_HEARD
+
+/** What is said under each key: what happened and what to do next, which the key tells and the error's code does not. */
+const KEYED_WORDS: Record<MessageKey, () => string> = {
+  "answer.noQuestionHeard": () =>
+    t("Kuroko heard nothing from the other side in the last two minutes, so there is no question to answer. Type your question instead.")
+}
+
+function hasWords(key: string | undefined): key is MessageKey {
+  return key !== undefined && Object.hasOwn(KEYED_WORDS, key)
+}
 
 /**
  * What a section says of what it asked the core for and does not have, or no longer has for sure: that it is being
@@ -11,8 +25,12 @@ export interface Unread {
   words: string
 }
 
-/** What went wrong with a call to the core, in words for the user: by the error's code, never by a developer's message. */
+/**
+ * What went wrong with a call to the core, in words for the user: under the key the core gave, where the app has
+ * words for it, and by the error's code otherwise. Never a developer's message, and never a key as it is.
+ */
 export function failureInWords(error: CoreFailure): string {
+  if (hasWords(error.messageKey)) return KEYED_WORDS[error.messageKey]()
   switch (error.code) {
     case "unavailable":
       return t("Kuroko's core is not running right now. Try again in a moment.")

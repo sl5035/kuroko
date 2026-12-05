@@ -306,8 +306,8 @@ test("an answer asked in a meeting leaves the panel when the meeting is erased, 
   // A meeting of the test's own client that is not kept, in which the other side asks who owns the migration.
   const { meetingId } = await core.call("session.start", { source: "transcript", keep: false })
   await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: OWNER, startMs: 0, endMs: 4_000 })
-  // The app asks in that meeting for what the other side said. No window has a control for that yet, so a page of the
-  // app's asks over the bridge, as a window's own code would: the shell notes the answer as one the app asked for.
+  // The app asks in that meeting for what the other side said, before its panel is there: a page of the app's asks
+  // over the bridge, as the panel's Answer button does, and the shell notes the answer as one the app asked for.
   const asked = await toolbar.evaluate<{ ok: boolean; result?: { answerId: string } }>(
     `window.api.core.call("answer.ask", { meetingId: ${JSON.stringify(meetingId)} })`
   )
@@ -320,7 +320,12 @@ test("an answer asked in a meeting leaves the panel when the meeting is erased, 
   await expect(standing(panel, 0)).toHaveText("Cited")
   await expect(answers.first()).toContainText(OWNER)
   await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
-  // A question typed outside the meeting, whose answer has nothing to do with it.
+  // A question typed outside the meeting, whose answer has nothing to do with it. The box asks in a meeting only while
+  // one is live, so the meeting is paused first, and the panel has heard so once it offers to answer what was heard no more.
+  const answerHeard = panel.getByRole("button", { name: "Answer", exact: true })
+  await expect(answerHeard).toBeVisible()
+  await core.call("session.pause", {})
+  await expect(answerHeard).toHaveCount(0)
   await ask(panel, BUDGET)
   await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
   const [inMeeting, outside] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)

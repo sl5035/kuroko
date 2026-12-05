@@ -1,4 +1,5 @@
-import { ERROR_CODES, type ErrorCode } from "@kuroko/protocol"
+import * as protocol from "@kuroko/protocol"
+import { ERROR_CODES, NO_QUESTION_HEARD, type ErrorCode } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
 import type { CoreState } from "../src/shared/types"
@@ -22,10 +23,40 @@ describe("what went wrong with a call to the core, in words", () => {
   })
 
   // The message a developer wrote stays in the shell. What does reach a window besides the code is never shown as it is.
-  it("is by the code alone, whatever else the failure carries", () => {
+  it("is by the code alone for a key the app has no words for, whatever else the failure carries", () => {
     expect(failureInWords({ code: "internal", messageKey: "errors.madeUp" })).toBe(
       "Kuroko couldn't do that (internal). Try again in a moment."
     )
+    // A name every object has is no key either.
+    expect(failureInWords({ code: "internal", messageKey: "toString" })).toBe("Kuroko couldn't do that (internal). Try again in a moment.")
+  })
+})
+
+describe("what the core refused under a message key, in words", () => {
+  /**
+   * The message keys the protocol exports. It has no list of them: each is a text it exports under a name of its own,
+   * and the one such text that is no key is the version of JSON-RPC it speaks.
+   */
+  const exportedKeys = Object.entries(protocol).flatMap(([name, value]) =>
+    typeof value === "string" && name !== "JSON_RPC_VERSION" ? [value] : []
+  )
+
+  it("says that nothing was heard to answer, and to type the question, when the core found no question in the meeting", () => {
+    expect(failureInWords({ code: "invalid_params", messageKey: NO_QUESTION_HEARD })).toBe(
+      "Kuroko heard nothing from the other side in the last two minutes, so there is no question to answer. Type your question instead."
+    )
+  })
+
+  it("is found among what the protocol exports: the key of a question that was not heard is one of them", () => {
+    expect(exportedKeys).toContain(NO_QUESTION_HEARD)
+  })
+
+  // A key the protocol gains and the app has no words for is said by its code, which says less: that fails here.
+  it.each(exportedKeys)("has words of its own for the protocol's key %s, whatever the code beside it", (messageKey) => {
+    const byCode = ERROR_CODES.map((code) => failureInWords({ code }))
+
+    for (const code of ERROR_CODES) expect(byCode).not.toContain(failureInWords({ code, messageKey }))
+    expect(new Set(ERROR_CODES.map((code) => failureInWords({ code, messageKey }))).size).toBe(1)
   })
 })
 

@@ -10,9 +10,12 @@ interface SentExcerpt {
   text: string
 }
 
-/** A request the provider served, as a test asks after it: what a core sent, and what a text request was told. */
+/**
+ * A request the provider served, as a test asks after it: what a core sent, and what a text request was told. `said` is
+ * the conversation so far that came with a question asked in a meeting, a line for each thing said, behind who said it.
+ */
 type ServedRequest =
-  | { kind: "text"; model: string; question: string; excerpts: SentExcerpt[]; reply: string }
+  | { kind: "text"; model: string; question: string; excerpts: SentExcerpt[]; said: string[]; reply: string }
   | { kind: "embeddings"; model: string; dimensions: number; texts: string[] }
 
 export interface ScriptedModelServer {
@@ -54,6 +57,9 @@ const SCRIPTS: ReadonlyArray<{ asks: RegExp; line: string; holds: readonly strin
 const OPENING = "<evidence>\n"
 const CLOSING = "\n</evidence>"
 const QUESTION = "\nQuestion: "
+// How it writes the meeting a question was asked in: the meeting's last lines inside a wrapper of their own, after the evidence.
+const SAID_OPENING = "\n<conversation>\n"
+const SAID_CLOSING = "\n</conversation>"
 const LABEL_LINE = /^\[E(\d+)\] (.*)$/
 const WORD = /[\p{L}\p{N}]+/gu
 const JSON_TYPE = { "content-type": "application/json" }
@@ -69,8 +75,15 @@ function wordsOf(text: string): string[] {
   return text.toLowerCase().match(WORD) ?? []
 }
 
-/** Reads a message of the answer engine's apart: the excerpts of its evidence, and the question after them. */
-function evidenceOf(message: string): { question: string; excerpts: SentExcerpt[] } {
+/** The lines of the conversation so far that a message holds after `from`; none when it brought no conversation. */
+function saidIn(message: string, from: number): string[] {
+  const opening = message.indexOf(SAID_OPENING, from)
+  const closing = opening === -1 ? -1 : message.indexOf(SAID_CLOSING, opening)
+  return closing === -1 ? [] : message.slice(opening + SAID_OPENING.length, closing).split("\n")
+}
+
+/** Reads a message of the answer engine's apart: the excerpts of its evidence, the conversation so far, and the question after them. */
+function evidenceOf(message: string): { question: string; excerpts: SentExcerpt[]; said: string[] } {
   const opening = message.indexOf(OPENING)
   const closing = message.lastIndexOf(CLOSING)
   const block = opening === -1 || closing === -1 ? "" : message.slice(opening + OPENING.length, closing)
@@ -85,7 +98,8 @@ function evidenceOf(message: string): { question: string; excerpts: SentExcerpt[
   return {
     question: asked === -1 ? "" : message.slice(asked + QUESTION.length),
     // The blank line between two excerpts belongs to neither.
-    excerpts: excerpts.map((excerpt) => ({ ...excerpt, text: excerpt.text.trimEnd() }))
+    excerpts: excerpts.map((excerpt) => ({ ...excerpt, text: excerpt.text.trimEnd() })),
+    said: saidIn(message, Math.max(closing, 0))
   }
 }
 
@@ -205,9 +219,9 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
   async function reply(body: unknown, response: ServerResponse): Promise<void> {
     const asked = textRequest(body)
     if (asked === undefined) return refuse(response, 400, "invalid_request", "This is no request for a streamed reply.")
-    const { question, excerpts } = evidenceOf(asked.message)
+    const { question, excerpts, said } = evidenceOf(asked.message)
     const text = replyTo(question, excerpts)
-    served.push({ kind: "text", model: asked.model, question, excerpts, reply: text })
+    served.push({ kind: "text", model: asked.model, question, excerpts, said, reply: text })
     arrived()
     await released
     // A core that went while its reply was kept back has nobody left to read it.

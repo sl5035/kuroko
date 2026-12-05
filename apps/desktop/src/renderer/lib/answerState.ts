@@ -34,10 +34,15 @@ export interface AnswerView {
   answerId: string
   /** Whether the app asked for it. The core tells of every answer it works out, another client's too. */
   shown: boolean
-  /** What was asked, or null until the core has been asked: the shell put the question, or an earlier window did. */
+  /**
+   * What was asked, or null until the core has said: the shell put the question, an earlier window did, or the core
+   * took it from a meeting.
+   */
   question: string | null
   /** Whether a picture of the screen went with the question, as far as this window knows: asked again, one goes again. */
   aboutScreen: boolean
+  /** Whether the core took the question from what the other side said in a meeting, as far as this window knows. */
+  heard: boolean
   /** Where it stands: the search runs, the model is awaited, or how it ended. */
   state: "retrieving" | "generating" | AnswerEnd["outcome"]
   /** Why nothing is recorded, for an answer that ended so. */
@@ -60,8 +65,11 @@ export interface AnswerView {
 export type AnswerAction =
   /** The answers the shell says the app asked for in this run, oldest first. */
   | { type: "listed"; ids: string[] }
-  /** The core took a question: this window's, with its words, or the shell's own, whose words the core is asked for. */
-  | { type: "asked"; answerId: string; question: string | null; aboutScreen: boolean }
+  /**
+   * The core took a question: this window's, with its words, the shell's own, whose words the core is asked for, or
+   * the one the core was left to take from a meeting (`heard`), which it names as it begins the answer.
+   */
+  | { type: "asked"; answerId: string; question: string | null; aboutScreen: boolean; heard: boolean }
   | { type: "said"; said: AnswerEvent }
   /** An answer as the core has it stored. */
   | { type: "read"; answer: StoredAnswer }
@@ -108,6 +116,7 @@ function unknown(answerId: string): AnswerView {
     shown: false,
     question: null,
     aboutScreen: false,
+    heard: false,
     state: "retrieving",
     reason: null,
     error: null,
@@ -143,7 +152,8 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
   switch (event) {
     // Nothing more is said of an answer that has ended, so what comes after its end is a message that was overtaken.
     case "answer.state":
-      return running(answer) ? { ...answer, state: params.state } : answer
+      // The first thing said of an answer names its question: one the core took from a meeting is known from there.
+      return running(answer) ? { ...answer, state: params.state, question: params.question ?? answer.question } : answer
     case "answer.line":
       // A line is the model's, so the search is over: a window that was made since was not told that it is.
       return running(answer) ? { ...answer, state: "generating", lines: [...answer.lines, params.line] } : answer
@@ -194,8 +204,15 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
       return [...listed, ...all.filter((answer) => !listed.includes(answer))]
     }
     case "asked": {
-      const { answerId, question, aboutScreen } = action
-      return changed(answers, answerId, (answer) => ({ ...answer, shown: true, question: question ?? answer.question, aboutScreen }))
+      const { answerId, question, aboutScreen, heard } = action
+      const taken = (answer: AnswerView): AnswerView => ({
+        ...answer,
+        shown: true,
+        question: question ?? answer.question,
+        aboutScreen,
+        heard
+      })
+      return changed(answers, answerId, taken)
     }
     case "said":
       return changed(answers, action.said.params.answerId, (answer) => said(answer, action.said))

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { meetingReducer, NO_MEETING, type MeetingAction, type MeetingStanding } from "../src/renderer/lib/meetingState"
+import { liveMeetingId, meetingReducer, NO_MEETING, type MeetingAction, type MeetingStanding } from "../src/renderer/lib/meetingState"
 
 /** Where a window stands once it has heard all of `actions`, oldest first. */
 function after(...actions: MeetingAction[]): MeetingStanding {
@@ -136,5 +136,47 @@ describe("what a window knows once it has asked a core that is ready again", () 
     const carriedOn = [said("live", 1_000), waiting, asked, said("live", 5_000, "m2"), said("idle", 60_000, "m2")]
     const later = after(...carriedOn, said("live", 70_000, "m3"), asked, read("idle", 90_000))
     expect(later).toMatchObject({ state: "idle", meetingId: null })
+  })
+})
+
+describe("the meeting a question is asked in, which is also when answering what was heard is offered", () => {
+  it("is none until a meeting is live", () => {
+    expect(liveMeetingId(NO_MEETING)).toBeNull()
+    expect(liveMeetingId(after({ type: "read", state: "idle", meetingId: null, at: 1_000 }))).toBeNull()
+    expect(liveMeetingId(after(said("starting", 1_000)))).toBeNull()
+  })
+
+  it("is the meeting in session while the core says it is live, and none while it is paused or being finished", () => {
+    const seen = [said("starting", 1_000), said("live", 1_010), said("paused", 60_000), said("live", 90_000), said("finishing", 120_000)]
+
+    expect(seen.map((_, index) => liveMeetingId(after(...seen.slice(0, index + 1))))).toEqual([null, "m1", null, "m1", null])
+    expect(liveMeetingId(after(...seen, said("idle", 120_500)))).toBeNull()
+  })
+
+  it("is the meeting already live for a window that is made in the middle of it, whoever started it", () => {
+    expect(liveMeetingId(after({ type: "read", state: "live", meetingId: "m7", at: 5_000 }))).toBe("m7")
+    expect(liveMeetingId(after({ type: "read", state: "paused", meetingId: "m7", at: 5_000 }))).toBeNull()
+  })
+
+  it("is the next meeting once another one is live, and never the one before it", () => {
+    expect(liveMeetingId(after(said("live", 1_000, "m1"), said("idle", 2_000, "m1"), said("live", 3_000, "m2")))).toBe("m2")
+  })
+
+  it("is none once the meeting ended in the shell, or no core is started any more", () => {
+    expect(liveMeetingId(after(said("live", 1_000), { type: "ended" }))).toBeNull()
+  })
+
+  // The shell carries the meeting on in the next core, which has it under the id it had when it was kept.
+  it("is still the meeting the shell carries on while its core is away, until a core says where it stands", () => {
+    const waiting = after(
+      said("live", 1_000),
+      { type: "waiting" },
+      { type: "asked" },
+      { type: "read", state: "idle", meetingId: null, at: 2_000 }
+    )
+
+    expect(liveMeetingId(waiting)).toBe("m1")
+    expect(liveMeetingId(meetingReducer(waiting, said("live", 3_000, "m2")))).toBe("m2")
+    expect(liveMeetingId(meetingReducer(waiting, said("paused", 3_000, "m1")))).toBeNull()
   })
 })

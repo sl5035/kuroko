@@ -5,11 +5,12 @@ import { screenQuestion } from "@shared/answers"
 import { AUDIO_SOURCE_LABELS, type AudioSource, type PanelTab } from "@shared/types"
 import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
-import { useAnswers } from "@/lib/answers"
+import { useAnswers, type AnswersView } from "@/lib/answers"
 import { MOST_QUESTION_CHARACTERS } from "@/lib/answerState"
 import { goneInWords } from "@/lib/answerText"
 import { useWindowDrag } from "@/lib/drag"
 import { useLiveTranscript, useMeeting } from "@/lib/meeting"
+import { liveMeetingId } from "@/lib/meetingState"
 import { boxAfterAsk } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
 import { toTurns, type Interim, type TranscriptLine, type Turn } from "@/lib/transcript"
@@ -21,9 +22,12 @@ import { PanelAnswer } from "./PanelAnswer"
 /** The panel under the toolbar: only the composer until there is something to show, then answers or the transcript. */
 export function PanelWindow() {
   const meeting = useMeeting()
+  // A question is asked in the meeting that is live, and what was heard in it is answered only when the user asks.
+  const answers = useAnswers(liveMeetingId(meeting))
+  const lineCount = answers.answers.reduce((count, answer) => count + answer.lines.length, 0)
+  const answerList = useStickToBottom<HTMLDivElement>([answers.answers.length, lineCount, answers.answers.at(-1)?.state])
   const [settings, update] = useSettings()
   const [tab, setTab] = useState<PanelTab>("answers")
-  const [hasAnswers, setHasAnswers] = useState(false)
   const transcript = useLiveTranscript(meeting.meetingId)
 
   useEffect(() => {
@@ -42,9 +46,19 @@ export function PanelWindow() {
     setTab(next)
     void api.invoke("panel:set-tab", next)
   }
-  const expanded = tab === "transcript" || hasAnswers
+  const expanded = tab === "transcript" || answers.answers.length > 0
   const surface = usePanelLayout<HTMLDivElement>(expanded)
   const drag = useWindowDrag()
+  const { answerHeard } = answers
+  /** An answer shows on the Answers tab: the panel goes there once the core has taken a question, and stays for a refusal. */
+  const answerFromTranscript =
+    answerHeard &&
+    (() => {
+      answerList.pin()
+      void answerHeard().then((taken) => {
+        if (taken) choose("answers")
+      })
+    })
 
   return (
     <div className="flex h-screen w-full flex-col p-[4px]">
@@ -72,13 +86,16 @@ export function PanelWindow() {
         )}
         {/* Both tabs stay mounted: an answer keeps arriving and scroll positions survive tab switches. */}
         <div className={cn("min-h-0 flex-1 flex-col", tab === "answers" ? "flex" : "hidden")}>
-          <Answers onContent={setHasAnswers} />
+          <Answers view={answers} list={answerList} />
         </div>
         <div className={cn("min-h-0 flex-1 flex-col", tab === "transcript" ? "flex" : "hidden")}>
           <Transcript
             status={meeting.state}
             source={settings?.audioSource ?? "both"}
             notice={meeting.notice}
+            refusal={answers.refusal}
+            asking={answers.asking}
+            onAnswer={answerFromTranscript}
             lines={transcript.lines}
             interim={transcript.interim}
             onSource={(s) => void update({ audioSource: s })}
@@ -130,18 +147,18 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   )
 }
 
+/** What keeps the list of answers on its end. The panel holds it: a press on either tab brings the list to its end. */
+type StuckList = ReturnType<typeof useStickToBottom<HTMLDivElement>>
+
 /** The questions put to the core in this run and what it answered, the newest last, over the box the next one is typed in. */
-function Answers({ onContent }: { onContent: (has: boolean) => void }) {
-  const { answers, asking, refusal, ask, askAboutScreen, askAgain, openSource, describeSource, stop, judge } = useAnswers()
+function Answers({ view, list }: { view: AnswersView; list: StuckList }) {
+  const { answers, asking, refusal, ask, answerHeard, askAboutScreen, askAgain, openSource, describeSource, stop, judge } = view
   const [input, setInput] = useState("")
   const [scrolled, setScrolled] = useState(false)
-  const lineCount = answers.reduce((count, answer) => count + answer.lines.length, 0)
-  const list = useStickToBottom<HTMLDivElement>([answers.length, lineCount, answers.at(-1)?.state])
   const inputRef = useRef<HTMLInputElement>(null)
   const drag = useWindowDrag()
   const hasContent = answers.length > 0
 
-  useEffect(() => onContent(hasContent), [hasContent])
   useEffect(() => {
     // Only when the user opened the panel to type (it has focus); otherwise the meeting app keeps the keyboard.
     if (document.hasFocus()) inputRef.current?.focus()
@@ -211,14 +228,7 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
         </div>
       )}
 
-      {refusal && (
-        <p
-          role="status"
-          className="selectable mx-3 mt-3 rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20"
-        >
-          {refusal}
-        </p>
-      )}
+      {refusal && <Refusal words={refusal} />}
 
       <div {...drag} className="shrink-0 px-3 pb-3 pt-3">
         <form
@@ -248,6 +258,15 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
             placeholder={t("Ask about your sources or your screen")}
             className="h-full min-w-0 flex-1 bg-transparent px-1 text-content text-white placeholder:text-fg-4 focus:outline-none"
           />
+          {answerHeard && (
+            <AnswerHeard
+              disabled={asking}
+              onAnswer={() => {
+                pin()
+                void answerHeard()
+              }}
+            />
+          )}
           <button
             type="submit"
             title={t("Send (Enter)")}
@@ -262,6 +281,37 @@ function Answers({ onContent }: { onContent: (has: boolean) => void }) {
   )
 }
 
+/** What kept the last request from being done, in words, on whichever tab the user is on. */
+function Refusal({ words }: { words: string }) {
+  return (
+    <p
+      role="status"
+      className="selectable mx-3 mt-3 rounded-lg bg-amber-500/10 px-3 py-1.5 text-ui text-amber-200 ring-1 ring-inset ring-amber-400/20"
+    >
+      {words}
+    </p>
+  )
+}
+
+/**
+ * Has the core answer the last thing the other side said. It is drawn only while a meeting is live, and is the one way
+ * what was heard is answered: nothing is answered unasked.
+ */
+function AnswerHeard({ disabled, onAnswer }: { disabled: boolean; onAnswer: () => void }) {
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      className="shrink-0"
+      title={t("Answer the last thing the other side said")}
+      disabled={disabled}
+      onClick={onAnswer}
+    >
+      {t("Answer")}
+    </Button>
+  )
+}
+
 /** The channel is the speaker: the microphone is you, system audio is them. */
 function speakerName(side: Turn["side"]): string {
   return side === "you" ? t("You") : t("Them")
@@ -271,13 +321,19 @@ function Transcript(props: {
   status: SessionState
   source: AudioSource
   notice: string | null
+  /** What kept the last request from being done, in words: a press on Answer that came to nothing is said here. */
+  refusal: string | null
+  /** Whether a question is on its way to the core, so that no other is put meanwhile. */
+  asking: boolean
+  /** Has the core answer the last thing the other side said, or null while no meeting is live. */
+  onAnswer: (() => void) | null
   lines: TranscriptLine[]
   interim: Interim
   onSource: (s: AudioSource) => void
   deviceId: string
   onDevice: (id: string) => void
 }) {
-  const { status, lines, interim, notice } = props
+  const { status, lines, interim, notice, refusal, asking, onAnswer } = props
   const [copied, setCopied] = useState(false)
   const live = [interim.them?.text, interim.you?.text].filter(Boolean).join(" ")
   const list = useStickToBottom<HTMLDivElement>([lines.length, live])
@@ -298,6 +354,7 @@ function Transcript(props: {
           {notice}
         </div>
       )}
+      {refusal && <Refusal words={refusal} />}
       {status === "idle" ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
           {/* Only the toolbar starts a meeting: it is where the choice not to keep one is made. */}
@@ -322,16 +379,19 @@ function Transcript(props: {
       )}
       <footer className="flex h-10 shrink-0 items-center gap-3 border-t border-white/[0.06] pl-2 pr-1.5">
         <SourceMenu {...props} />
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="ml-auto text-fg-3"
-          onClick={() => void copy()}
-          disabled={!text}
-          title={t("Copy transcript")}
-        >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-        </Button>
+        <span className="ml-auto flex items-center gap-2">
+          {onAnswer && <AnswerHeard disabled={asking} onAnswer={onAnswer} />}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-fg-3"
+            onClick={() => void copy()}
+            disabled={!text}
+            title={t("Copy transcript")}
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+          </Button>
+        </span>
       </footer>
     </>
   )

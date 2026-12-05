@@ -31,6 +31,14 @@ export function standingInWords({ state, error }: Pick<AnswerView, "state" | "er
   }
 }
 
+/**
+ * Whose words an answer's question is, as the mark before it: the user's, or what Kuroko heard the other side say,
+ * which can be heard wrongly, so the user is shown what was understood.
+ */
+export function askerInWords({ heard }: Pick<AnswerView, "heard">): string {
+  return heard ? t("Heard") : t("You")
+}
+
 function reasonInWords(reason: NonNullable<AnswerView["reason"]>): string {
   switch (reason) {
     case "nothing_found":

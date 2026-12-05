@@ -1,6 +1,41 @@
+import { METHODS } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { plainError } from "../src/renderer/lib/errors"
-import { boxAfterAsk, insertByTime } from "../src/renderer/lib/panel"
+import { liveMeetingId, meetingReducer, NO_MEETING, type MeetingAction } from "../src/renderer/lib/meetingState"
+import { boxAfterAsk, boxQuestion, insertByTime } from "../src/renderer/lib/panel"
+
+describe("what the question box asks the core", () => {
+  const QUESTION = "what did we decide about the cutover"
+  const said = (state: "starting" | "live" | "paused" | "finishing" | "idle", meetingId = "m1"): MeetingAction => {
+    return { type: "said", state, meetingId, at: 1_000 }
+  }
+  /** What the box sends once a window has heard all of `heard` of the meeting, oldest first. */
+  const sentAfter = (...heard: MeetingAction[]): unknown => boxQuestion(QUESTION, liveMeetingId(heard.reduce(meetingReducer, NO_MEETING)))
+
+  it("is the question alone while no meeting is live", () => {
+    expect(sentAfter()).toEqual({ question: QUESTION })
+    expect(sentAfter(said("starting"))).toEqual({ question: QUESTION })
+    expect(sentAfter(said("live"), said("paused"))).toEqual({ question: QUESTION })
+    expect(sentAfter(said("live"), said("finishing"))).toEqual({ question: QUESTION })
+    expect(sentAfter(said("live"), said("idle"))).toEqual({ question: QUESTION })
+    expect(sentAfter(said("live"), { type: "ended" })).toEqual({ question: QUESTION })
+  })
+
+  it("is the question with the id of the meeting that is live, and of no meeting before it", () => {
+    expect(sentAfter(said("live"))).toEqual({ question: QUESTION, meetingId: "m1" })
+    expect(sentAfter(said("live"), said("paused"), said("live"))).toEqual({ question: QUESTION, meetingId: "m1" })
+    expect(sentAfter(said("live"), said("idle"), said("live", "m2"))).toEqual({ question: QUESTION, meetingId: "m2" })
+  })
+
+  it("is a call the protocol takes either way, and never one that leaves the question to the core", () => {
+    const params = METHODS["answer.ask"].params
+
+    for (const sent of [sentAfter(), sentAfter(said("live"))]) {
+      expect(params.safeParse(sent).success).toBe(true)
+      expect(sent).toHaveProperty("question", QUESTION)
+    }
+  })
+})
 
 describe("the box a question is typed in, once the core has answered for the question sent from it", () => {
   const QUESTION = "what did we decide about the cutover"

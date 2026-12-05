@@ -1,3 +1,13 @@
+import type { MethodParams } from "@kuroko/protocol"
+
+/**
+ * What the question box asks the core: the question, in the meeting that is live while one is. The core then sends
+ * its model the meeting's last lines as what the question is about, and lets the answer go with the meeting.
+ */
+export function boxQuestion(question: string, meetingId: string | null): MethodParams<"answer.ask"> {
+  return meetingId === null ? { question } : { question, meetingId }
+}
+
 /**
  * What the question box holds once the core has answered for the question sent from it: nothing when the core took the
  * question, and the question still when it did not. What was typed since the question was sent stays either way.

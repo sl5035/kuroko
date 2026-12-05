@@ -5,6 +5,7 @@ import { ABSTAIN_REASON_SCHEMA, ANSWER_ERROR_SCHEMA, ANSWER_OUTCOMES, LEG_STATUS
 import { describe, expect, it } from "vitest"
 import type { AnswerLine, AnswerView } from "../src/renderer/lib/answerState"
 import {
+  askerInWords,
   endInWords,
   goneInWords,
   needsKey,
@@ -140,6 +141,13 @@ describe("how an answer ended, beyond the words for it", () => {
   })
 })
 
+describe("whose words an answer's question is", () => {
+  it("is the user's for a question that was typed, and what was heard for one the core took from a meeting", () => {
+    expect(askerInWords({ heard: false })).toBe("You")
+    expect(askerInWords({ heard: true })).toBe("Heard")
+  })
+})
+
 describe("how an answer's search went", () => {
   it("is said when it went by keyword alone, with why search by meaning took no part, for each way that leg can end", () => {
     expect(Object.keys(BY_KEYWORD_ALONE).sort()).toEqual([...LEG_STATUSES].sort())
@@ -205,6 +213,8 @@ describe("every one of those texts", () => {
       endInWords(ended({ state: "cited", lines: [] })),
       screenOnlyInWords(),
       unconfirmedInWords([{ confirmed: false }]),
+      askerInWords({ heard: false }),
+      askerInWords({ heard: true }),
       screenQuestion()
     ]
     for (const text of told) expect(listed).toContain(text)

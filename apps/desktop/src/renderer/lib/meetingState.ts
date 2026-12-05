@@ -55,6 +55,14 @@ function standing(before: MeetingStanding, state: SessionState, meetingId: strin
   return { ...before, state, meetingId, since, keep: same ? before.keep : null, refusal: null }
 }
 
+/**
+ * The meeting a question is asked in: the one in session while the core hears it. A meeting that is paused, starting
+ * or ending is none, and neither is one the core no longer says is live.
+ */
+export function liveMeetingId({ state, meetingId }: Pick<MeetingStanding, "state" | "meetingId">): string | null {
+  return state === "live" ? meetingId : null
+}
+
 /** Where the meeting stands after something was heard of it. The core's session decides; nothing here starts or ends one. */
 export function meetingReducer(before: MeetingStanding, action: MeetingAction): MeetingStanding {
   switch (action.type) {

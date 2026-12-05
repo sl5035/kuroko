@@ -4,6 +4,7 @@ import { t } from "@shared/i18n"
 import { api, log } from "@/lib/api"
 import type { AnswerSource, AnswerVerdict, AnswerView } from "@/lib/answerState"
 import {
+  askerInWords,
   endInWords,
   needsKey,
   screenOnlyInWords,
@@ -77,7 +78,7 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
   return (
     <article className={cn("selectable py-3 transition-opacity duration-150 ease-out", dim && "opacity-50 hover:opacity-100")}>
       <p className="mb-2 border-l-2 border-white/[0.14] pl-2.5 text-body text-fg-3">
-        <span className="mr-1.5 text-meta font-medium text-fg-4">{t("You")}</span>
+        <span className="mr-1.5 text-meta font-medium text-fg-4">{askerInWords(answer)}</span>
         {question}
       </p>
       {lines.map((line, i) => (

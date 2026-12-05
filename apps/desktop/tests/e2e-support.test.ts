@@ -266,9 +266,11 @@ describe("the scripted model provider", () => {
   ]
 
   /** A request for a reply as the core's adapter for OpenAI sends one: the instructions, then the answer engine's one message. */
-  function asking(question: string, excerpts: string[][]): Record<string, unknown> {
+  function asking(question: string, excerpts: string[][], said: string[] = []): Record<string, unknown> {
     const evidence = excerpts.map(([label, text], index) => `[E${index + 1}] ${label}\n${text}`).join("\n\n")
-    const message = `Today's date: 2026-12-05\n\nWhat follows is quoted material.\n<evidence>\n${evidence}\n</evidence>\n\nQuestion: ${question}`
+    // A question asked in a meeting brings the meeting's last lines, wrapped, between the evidence and the question.
+    const conversation = said.length === 0 ? "" : `The conversation so far.\n<conversation>\n${said.join("\n")}\n</conversation>\n\n`
+    const message = `Today's date: 2026-12-05\n\nWhat follows is quoted material.\n<evidence>\n${evidence}\n</evidence>\n\n${conversation}Question: ${question}`
     return {
       model: "gpt-made-up",
       input: [
@@ -316,8 +318,24 @@ describe("the scripted model provider", () => {
         model: "gpt-made-up",
         question: OWNER,
         excerpts: EXCERPTS.map(([label, text], index) => ({ n: index + 1, label, text })),
+        said: [],
         reply
       }
+    ])
+  })
+
+  it("reads the conversation so far out of a request that brings one, a line for each thing said, and the question after it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = ["Them: the cutover is on friday", "You: I will check", `Them: ${OWNER}`]
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS, said)))
+    await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS, ["Them: one line"])))
+
+    // What was said is no excerpt: the reply cites what it cited without it.
+    expect(reply).toBe("Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E2]")
+    expect(models.requests()).toMatchObject([
+      { kind: "text", question: OWNER, said, excerpts: [{ n: 1 }, { n: 2 }, { n: 3 }] },
+      { kind: "text", question: OWNER, said: ["Them: one line"] }
     ])
   })
 

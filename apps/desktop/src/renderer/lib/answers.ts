@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import type { MethodParams } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { ScreenAskReply } from "@shared/ipc"
 import { api, log } from "./api"
@@ -6,6 +7,7 @@ import { answersReducer, askedFor, NO_ANSWERS, shownAnswers, unsettled, type Ans
 import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
+import { boxQuestion } from "./panel"
 import { failureInWords } from "./unread"
 
 /** What is said of a request the bridge could not carry at all. */
@@ -19,11 +21,22 @@ export interface AnswersView {
   asking: boolean
   /** What kept the last request from being done, in words, or null. */
   refusal: string | null
-  /** Asks the core a question, and says whether the core took it. Its answer comes as the core's events, a checked line at a time. */
+  /**
+   * Asks the core a question, in the meeting that is live while one is, and says whether the core took it. Its answer
+   * comes as the core's events, a checked line at a time.
+   */
   ask(question: string): Promise<boolean>
+  /**
+   * Has the core answer the last thing the other side said in the meeting that is live, and says whether the core found
+   * one to answer. Null while no meeting is live: nothing is heard then.
+   */
+  answerHeard: (() => Promise<boolean>) | null
   /** Has the shell capture the screen and ask the core the question about it, and says whether the core took the question. */
   askAboutScreen(question: string): Promise<boolean>
-  /** Puts the question of an answer to the core once more, about the screen again where it first went with a picture of it. */
+  /**
+   * Puts the question of an answer to the core once more, as the box would now: about the screen again where it first
+   * went with a picture of it, and as what was heard where the core had taken it from a meeting.
+   */
   askAgain(answerId: string): void
   /** Has the shell open a source an answer cites, by the answer's id and the source's number. */
   openSource(answerId: string, n: number): void
@@ -37,9 +50,9 @@ export interface AnswersView {
 
 /**
  * Follows the answers the app asks for. The shell keeps their ids for the run, and the core each answer: a window
- * that is made again reads them there, and hears the rest as the core's events.
+ * that is made again reads them there, and hears the rest as the core's events. `meetingId` is the meeting that is live.
  */
-export function useAnswers(): AnswersView {
+export function useAnswers(meetingId: string | null): AnswersView {
   const [answers, dispatch] = useReducer(answersReducer, NO_ANSWERS)
   const [asking, setAsking] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
@@ -94,7 +107,7 @@ export function useAnswers(): AnswersView {
   const asked = useCallback(
     (reply: ScreenAskReply, question: string | null): boolean => {
       if (reply.ok) {
-        dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true })
+        dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true, heard: false })
         if (question === null) read(reply.answerId)
       } else setRefusal("message" in reply ? reply.message : failureInWords(reply.error))
       return reply.ok
@@ -112,16 +125,21 @@ export function useAnswers(): AnswersView {
   useEffect(takeScreenReplies, [takeScreenReplies])
   useEvent("answers:screen", takeScreenReplies)
 
-  const ask = useCallback((question: string) => {
+  /** Puts a question to the core, or leaves the core to take one from a meeting, which `heard` then says of the answer. */
+  const put = useCallback((request: MethodParams<"answer.ask">, heard: boolean) => {
     setRefusal(null)
     setAsking(true)
-    return core.call("answer.ask", { question }).then((reply) => {
+    return core.call("answer.ask", request).then((reply) => {
       setAsking(false)
-      if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false })
+      const question = request.question ?? null
+      if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false, heard })
       else setRefusal(failureInWords(reply.error))
       return reply.ok
     })
   }, [])
+  const ask = useCallback((question: string) => put(boxQuestion(question, meetingId), false), [put, meetingId])
+  // Nothing is answered unasked: the core takes what it heard as a question only when the user has it do so.
+  const answerHeard = useMemo(() => (meetingId === null ? null : () => put({ meetingId }, true)), [put, meetingId])
   const askAboutScreen = useCallback(
     (question: string) => {
       setRefusal(null)
@@ -141,11 +159,11 @@ export function useAnswers(): AnswersView {
   )
   const askAgain = useCallback(
     (answerId: string) => {
-      const { question = null, aboutScreen = false } = held.current.find((known) => known.answerId === answerId) ?? {}
+      const { question = null, aboutScreen = false, heard = false } = held.current.find((known) => known.answerId === answerId) ?? {}
       if (question === null) return
-      void (aboutScreen ? askAboutScreen(question) : ask(question))
+      void (aboutScreen ? askAboutScreen(question) : put(boxQuestion(question, meetingId), heard))
     },
-    [ask, askAboutScreen]
+    [put, askAboutScreen, meetingId]
   )
   const openSource = useCallback((answerId: string, n: number) => {
     setRefusal(null)
@@ -183,5 +201,17 @@ export function useAnswers(): AnswersView {
     })
   }, [])
 
-  return { answers: shownAnswers(answers), asking, refusal, ask, askAboutScreen, askAgain, openSource, describeSource, stop, judge }
+  return {
+    answers: shownAnswers(answers),
+    asking,
+    refusal,
+    ask,
+    answerHeard,
+    askAboutScreen,
+    askAgain,
+    openSource,
+    describeSource,
+    stop,
+    judge
+  }
 }
