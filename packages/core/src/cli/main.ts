@@ -1,17 +1,20 @@
 import path from "node:path"
-import { type Client, RpcError } from "@kuroko/protocol"
+import { type Client, isSettingKey, RpcError, SETTING_CHANGES_SCHEMA, SETTING_KEYS, type SettingChanges } from "@kuroko/protocol"
 import { describeFailure, type EntryHost, runCore } from "../entry"
 import { withCore } from "../main"
 import { KurokoError } from "../platform/errors"
 import type { Platform } from "../platform/index"
 import { defaultHome } from "../platform/paths"
-import { homeFlag, parseFlags, parseFlagsAndArgument, UsageError } from "./flags"
+import { memorySecrets, secretsFromEnv } from "../platform/secrets"
+import { homeFlag, parseFlags, parseFlagsAndArgument, parseFlagsAndArguments, UNEXPECTED_ARGUMENT, UsageError } from "./flags"
 import {
   describeNotDerived,
   describeRebuild,
   describeRejected,
   describeSearch,
+  describeSecrets,
   describeSeed,
+  describeSettings,
   describeSources,
   describeStatus,
   printable
@@ -25,7 +28,8 @@ export interface CliIo extends EntryHost {
 }
 
 export type Command =
-  | { name: "status" | "sources"; home: string; json: boolean }
+  | { name: "status" | "sources" | "secrets"; home: string; json: boolean }
+  | { name: "settings"; home: string; json: boolean; changes?: SettingChanges }
   | { name: "serve"; home: string; dev: boolean }
   | { name: "seed"; home: string; folder: string }
   | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
@@ -54,6 +58,12 @@ const USAGE = `usage: kuroko <command> [options]
       list the connected sources
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
+  settings [--home <dir>] [--json]
+      print every setting the core keeps
+  settings set <key> <value> [--home <dir>] [--json]
+      change one setting, then print them all; the value is JSON, and text that is not JSON is taken as a string
+  secrets [--home <dir>] [--json]
+      print which keys the core holds, never a key; a core takes its keys from the environment of whatever starts it
 
 --home defaults to KUROKO_HOME, or else to the development data folder.`
 const CLIENT_NAME = "kuroko-cli"
@@ -64,6 +74,8 @@ const TEXT = { type: "string" } as const
 const SWITCH = { type: "boolean" } as const
 const MOST_HITS = 50
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
+const SET_WHAT = "settings set needs a key and a value"
+const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 
 /**
  * Runs one `kuroko` command and resolves to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood.
@@ -73,8 +85,10 @@ export async function run(argv: string[], io: CliIo, platform?: Partial<Platform
   try {
     const command = parseCommand(argv, io)
     if (command.name === "serve") return await runCore({ home: command.home, devMethods: command.dev }, io, platform)
-    // A core this command starts serves the development methods, which is how `seed` loads a folder.
-    const core = { home: command.home, platform, devMethods: true, client: CLIENT_NAME }
+    // A core this command starts serves the development methods, which is how `seed` loads a folder, and like the one
+    // `serve` runs it takes its keys from the environment.
+    const seams = { ...platform, secrets: memorySecrets(secretsFromEnv(io.env)) }
+    const core = { home: command.home, platform: seams, devMethods: true, client: CLIENT_NAME }
     const { text, problem } = await withCore(core, (client) => answer(command, client))
     io.stdout.write(text)
     if (problem === undefined) return EXIT_OK
@@ -98,9 +112,15 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
     flag === undefined ? defaultHome({ env: io.env, homedir: io.homedir, development: true }) : homeFlag(flag)
   switch (name) {
     case "status":
-    case "sources": {
+    case "sources":
+    case "secrets": {
       const flags = parseFlags(rest, { home: TEXT, json: SWITCH })
       return { name, home: homeOf(flags.home), json: flags.json ?? false }
+    }
+    case "settings": {
+      const { flags, positionals } = parseFlagsAndArguments(rest, { home: TEXT, json: SWITCH })
+      const settings = { name, home: homeOf(flags.home), json: flags.json ?? false }
+      return positionals.length === 0 ? settings : { ...settings, changes: settingChange(positionals) }
     }
     case "serve": {
       const flags = parseFlags(rest, { home: TEXT, dev: SWITCH })
@@ -140,6 +160,26 @@ function sourceFlags(values: string[] | undefined): { sources?: string[] } {
   return { sources: values }
 }
 
+/** The change `set <key> <value>` asks for, or throws UsageError. The value is JSON, and text that is not JSON is the string it is. */
+function settingChange([verb, key, text, ...surplus]: string[]): SettingChanges {
+  if (verb !== "set" || surplus.length > 0) throw new UsageError(UNEXPECTED_ARGUMENT)
+  if (key === undefined || text === undefined) throw new UsageError(SET_WHAT)
+  if (!isSettingKey(key)) throw new UsageError(SET_WHICH)
+  const change = SETTING_CHANGES_SCHEMA.safeParse({ [key]: jsonOrText(text) })
+  if (change.success) return change.data
+  // The kinds of fault alone: the value is the user's own, and may be long.
+  throw new UsageError(`the value does not fit ${key}: ${change.error.issues.map((issue) => issue.code).join(", ")}`)
+}
+
+function jsonOrText(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // Not JSON, so the text is the value: a note is typed without the quotes and escapes JSON would ask of it.
+    return text
+  }
+}
+
 /** Asks a core what the command wants to know, and returns what the command prints. */
 async function answer(command: Question, client: Client): Promise<Answer> {
   switch (command.name) {
@@ -158,6 +198,15 @@ async function answer(command: Question, client: Client): Promise<Answer> {
       const { query, limit, sources } = command
       const found = await client.call("search.query", { query, limit, sources })
       return { text: command.json ? json(found) : describeSearch(found) }
+    }
+    case "settings": {
+      const { changes } = command
+      const answered = changes === undefined ? await client.call("settings.get", {}) : await client.call("settings.set", { changes })
+      return { text: command.json ? json(answered) : describeSettings(answered.settings) }
+    }
+    case "secrets": {
+      const status = await client.call("secrets.status", {})
+      return { text: command.json ? json(status) : describeSecrets(status.secrets) }
     }
     case "rebuild": {
       const rebuilt = await client.call("index.rebuild", {})

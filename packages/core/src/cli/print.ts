@@ -5,6 +5,8 @@ type Account = MethodResult<"sources.list">["accounts"][number]
 type Search = MethodResult<"search.query">
 type Seeded = MethodResult<"dev.seed">
 type Rebuilt = MethodResult<"index.rebuild">
+type Settings = MethodResult<"settings.get">["settings"]
+type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
 
 // What a terminal acts on instead of showing: the control characters of ASCII, line breaks among them, and those above them.
 const CONTROL_CHARACTER = /\p{Cc}/gu
@@ -77,6 +79,16 @@ export function describeNotDerived(failed: number): string {
   return failed === 1
     ? "1 unit could not be derived and keeps the chunks it had: the core's log names its error"
     : `${failed} units could not be derived and keep the chunks they had: the core's log names their errors`
+}
+
+/** Each setting on a line of its own. Its value is written as JSON, so a text shows its quotes, and its line breaks as their codes. */
+export function describeSettings(settings: Settings): string {
+  return lines(Object.entries(settings).map(([key, value]) => `${key}: ${printable(JSON.stringify(value))}`))
+}
+
+/** Each name a key can have on a line of its own, with whether a key is set under it. No key is printed: the core answers with none. */
+export function describeSecrets(secrets: SecretStatus[]): string {
+  return lines(secrets.map(({ name, set }) => `${name}: ${set ? "set" : "not set"}`))
 }
 
 /** "1 event", "2 events". */

@@ -7,7 +7,8 @@ import {
   type MethodResult,
   METHODS,
   PROTOCOL_VERSION,
-  RpcError
+  RpcError,
+  SECRET_NAMES
 } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
@@ -17,6 +18,7 @@ import { parseCommand, run } from "../../src/cli/main"
 import { connectCore } from "../../src/client/index"
 import { MIGRATIONS } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
+import { memorySecrets } from "../../src/platform/secrets"
 import { createTestPlatform, FakeClock, fakeLoopDelay, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
@@ -37,6 +39,12 @@ const USAGE = `usage: kuroko <command> [options]
       list the connected sources
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
+  settings [--home <dir>] [--json]
+      print every setting the core keeps
+  settings set <key> <value> [--home <dir>] [--json]
+      change one setting, then print them all; the value is JSON, and text that is not JSON is taken as a string
+  secrets [--home <dir>] [--json]
+      print which keys the core holds, never a key; a core takes its keys from the environment of whatever starts it
 
 --home defaults to KUROKO_HOME, or else to the development data folder.
 `
@@ -57,6 +65,9 @@ const DEV_METHODS_OFF =
   "stop it, or run it with `kuroko serve --dev`\n"
 const KEYWORD_ONLY = "keyword search only: vector search is off\n"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
+const SET_WHAT = "settings set needs a key and a value"
+const SET_WHICH = "settings set needs the key of a setting: answer\\.notes"
+const NO_KEY_SET = SECRET_NAMES.map((name) => `${name}: not set\n`).join("")
 const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
 const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
   (stream) => `  ${stream}: last read at 2026-11-07T00:00:00.000Z`
@@ -161,6 +172,41 @@ describe("parseCommand", () => {
     expect(parseCommand(["rebuild", "--home=/data/kuroko", "index"], io)).toEqual({ name: "rebuild", home: "/data/kuroko" })
   })
 
+  test("reads secrets as it reads status", () => {
+    expect(parseCommand(["secrets", "--home", "/data/kuroko"], io)).toEqual({ name: "secrets", home: "/data/kuroko", json: false })
+    expect(parseCommand(["secrets", "--json", "--home=/data/kuroko"], io)).toEqual({ name: "secrets", home: "/data/kuroko", json: true })
+  })
+
+  test("reads settings alone as the wish to see them, as it reads status", () => {
+    expect(parseCommand(["settings", "--home", "/data/kuroko"], io)).toEqual({ name: "settings", home: "/data/kuroko", json: false })
+    expect(parseCommand(["settings", "--json", "--home=/data/kuroko"], io)).toEqual({ name: "settings", home: "/data/kuroko", json: true })
+  })
+
+  test("reads settings set with the setting and its new value, wherever among the options they stand", () => {
+    const set = { name: "settings", home: "/data/kuroko", json: false, changes: { "answer.notes": "I lead the wombat team." } }
+
+    expect(parseCommand(["settings", "set", "answer.notes", "I lead the wombat team.", "--home", "/data/kuroko"], io)).toEqual(set)
+    expect(parseCommand(["settings", "--home", "/data/kuroko", "set", "answer.notes", "I lead the wombat team."], io)).toEqual(set)
+    expect(parseCommand(["settings", "set", "--json", "answer.notes", "I lead the wombat team.", "--home=/data/kuroko"], io)).toEqual({
+      ...set,
+      json: true
+    })
+  })
+
+  test.each([
+    ["a JSON string, for the string it writes", '"Two lines:\\nthe second."', "Two lines:\nthe second."],
+    ["a JSON string that holds what JSON would read otherwise", '"12"', "12"],
+    ["text that is not JSON, for the text it is", "wombat team, since March", "wombat team, since March"],
+    ["text that only begins like JSON, for the text it is", '{"lead": wombat', '{"lead": wombat'],
+    ["nothing at all, for the empty string", "", ""]
+  ])("reads the value of settings set as JSON: %s", (_label, typed, value) => {
+    expect(parseCommand(["settings", "set", "answer.notes", typed], io)).toMatchObject({ changes: { "answer.notes": value } })
+  })
+
+  test("reads what follows -- as the value of settings set even when it begins with a dash", () => {
+    expect(parseCommand(["settings", "set", "answer.notes", "--", "-wombat"], io)).toMatchObject({ changes: { "answer.notes": "-wombat" } })
+  })
+
   test("reads search with its query alone, leaving the limit and the sources to the core", () => {
     expect(parseCommand(["search", "who owns the rollout", "--home", "/data/kuroko"], io)).toEqual({
       name: "search",
@@ -198,6 +244,9 @@ describe("parseCommand", () => {
     expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
     expect(parseCommand(["rebuild", "index"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["settings"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["settings", "set", "answer.notes", "made-up notes"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["secrets"], io)).toMatchObject({ home: development })
   })
 
   test("a command without --home gets KUROKO_HOME when it is set", () => {
@@ -250,7 +299,26 @@ describe("parseCommand", () => {
     [["rebuild", "Index"], REBUILD_WHAT],
     [["rebuild", "index", "wombat-value"], "unexpected argument"],
     [["rebuild", "index", "--json"], "unknown option"],
-    [["rebuild", "index", "--home="], "--home needs a folder"]
+    [["rebuild", "index", "--home="], "--home needs a folder"],
+    [["secrets", "wombat-value"], "unexpected argument"],
+    [["secrets", "set", "openai.apiKey", "wombat-value"], "unexpected argument"],
+    [["secrets", "--dev"], "unknown option"],
+    [["settings", "wombat-value"], "unexpected argument"],
+    [["settings", "get", "answer.notes"], "unexpected argument"],
+    [["settings", "--dev"], "unknown option"],
+    [["settings", "--home="], "--home needs a folder"],
+    [["settings", "set"], SET_WHAT],
+    [["settings", "set", "answer.notes"], SET_WHAT],
+    [["settings", "set", "--home", "/data/kuroko"], SET_WHAT],
+    [["settings", "set", "answer.notes", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["settings", "set", "wombat-key", "numbat-value"], SET_WHICH],
+    [["settings", "set", "Answer.Notes", "numbat-value"], SET_WHICH],
+    [["settings", "set", "__proto__", "numbat-value"], SET_WHICH],
+    [["settings", "set", "answer.notes", "7"], "the value does not fit answer\\.notes: invalid_type"],
+    [["settings", "set", "answer.notes", "null"], "the value does not fit answer\\.notes: invalid_type"],
+    [["settings", "set", "answer.notes", '["wombat-value"]'], "the value does not fit answer\\.notes: invalid_type"],
+    [["settings", "set", "answer.notes", "w".repeat(4_001)], "the value does not fit answer\\.notes: too_big"],
+    [["settings", "set", "answer.notes", "-wombat-value"], "unknown option"]
   ])("%j is a usage error that says what is wrong without repeating what was typed", (argv, reason) => {
     expect(() => parseCommand(argv, io)).toThrow(UsageError)
     expect(() => parseCommand(argv, io)).toThrow(new RegExp(`^${reason}$`))
@@ -837,6 +905,153 @@ describe("kuroko rebuild index", () => {
   })
 })
 
+describe("kuroko settings", () => {
+  const NOTES = "I lead the okapi team.\nAsk me about the ledger."
+  const NOTES_PRINTED = 'answer.notes: "I lead the okapi team.\\nAsk me about the ledger."\n'
+
+  test("prints every setting of a core that was told nothing: each at its default, a line apiece with its value as JSON", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["settings", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe('answer.notes: ""\n')
+    expect(host.stderr()).toBe("")
+  })
+
+  test("set changes one setting through a core of its own and prints the settings as they then stand, and the next command finds them so", async () => {
+    const { home, paths } = ownTempHome()
+    const [setting, reading] = [ownHost(), ownHost()]
+    const platform = createTestPlatform()
+
+    expect(await runCommand(["settings", "set", "answer.notes", NOTES, ...homeFlag(home)], setting, platform)).toBe(0)
+    expect(await runCommand(["settings", ...homeFlag(home)], reading)).toBe(0)
+
+    expect(setting.stdout()).toBe(NOTES_PRINTED)
+    expect(reading.stdout()).toBe(NOTES_PRINTED)
+    expect(setting.stderr() + reading.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+    platform.logger.assertNoContent(["okapi", "ledger"])
+  })
+
+  test("set changes the setting in the core that is running on the data folder, whose other clients hear of it", async () => {
+    const { home, client } = await ownTestCore()
+    const heard: string[][] = []
+    client.on("settings.changed", ({ keys }) => heard.push(keys))
+    await client.subscribe(["settings.changed"])
+    const host = ownHost()
+
+    expect(await runCommand(["settings", "set", "answer.notes", NOTES, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(NOTES_PRINTED)
+    expect(await client.call("settings.get", {})).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(heard).toEqual([["answer.notes"]])
+  })
+
+  test("--json prints the settings as one line of JSON that fits the method's schema, after a change as without one", async () => {
+    const { home } = ownTempHome()
+    const [setting, reading] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["settings", "set", "answer.notes", NOTES, "--json", ...homeFlag(home)], setting)).toBe(0)
+    expect(await runCommand(["settings", "--json", ...homeFlag(home)], reading)).toBe(0)
+
+    expect(setting.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["settings.set"].result.parse(JSON.parse(setting.stdout()))).toEqual({ settings: { "answer.notes": NOTES } })
+    expect(METHODS["settings.get"].result.parse(JSON.parse(reading.stdout()))).toEqual({ settings: { "answer.notes": NOTES } })
+  })
+
+  test("asks for the settings with no parameters, and changes one through settings.set with the value it read", async () => {
+    const settings = { "answer.notes": "as the stand-in has them" }
+    const standIn = await answeringCore({ "settings.get": { settings }, "settings.set": { settings } })
+
+    await runCommand(["settings", ...homeFlag(standIn.home)], ownHost())
+    await runCommand(["settings", "set", "answer.notes", "plain words", ...homeFlag(standIn.home)], ownHost())
+    await runCommand(["settings", "set", "answer.notes", '"quoted \\"words\\""', ...homeFlag(standIn.home)], ownHost())
+
+    expect(standIn.calls()).toEqual([
+      { method: "settings.get", params: {} },
+      { method: "settings.set", params: { changes: { "answer.notes": "plain words" } } },
+      { method: "settings.set", params: { changes: { "answer.notes": 'quoted "words"' } } }
+    ])
+  })
+
+  test("prints what is wrong and the usage, exits with 2 and asks no core anything when the value does not fit the setting", async () => {
+    const standIn = await answeringCore({})
+    const host = ownHost()
+
+    expect(await runCommand(["settings", "set", "answer.notes", "w".repeat(4_001), ...homeFlag(standIn.home)], host)).toBe(2)
+
+    expect(host.stderr()).toBe(`kuroko: the value does not fit answer.notes: too_big\n${USAGE}`)
+    expect(host.stdout()).toBe("")
+    expect(standIn.calls()).toEqual([])
+  })
+})
+
+describe("kuroko secrets", () => {
+  test("prints of every key a core can hold whether it is set: none, in a core of its own that found none in the environment", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["secrets", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(NO_KEY_SET)
+    expect(host.stderr()).toBe("")
+  })
+
+  test("a core of its own takes its keys from the command's environment, whatever secrets it was handed, and prints none of them", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost({ ANTHROPIC_API_KEY: "made-up-quoll-key", DEEPGRAM_API_KEY: "made-up-numbat-key", GEMINI_API_KEY: "not read" })
+    const platform = createTestPlatform({ secrets: memorySecrets({ "openai.apiKey": "made-up-key-handed-in" }) })
+
+    expect(await runCommand(["secrets", ...homeFlag(home)], host, platform)).toBe(0)
+
+    expect(host.stdout()).toBe("openai.apiKey: not set\nanthropic.apiKey: set\nassemblyai.apiKey: not set\ndeepgram.apiKey: set\n")
+    expect(host.stdout() + host.stderr()).not.toMatch(/quoll|numbat|made-up/)
+    platform.logger.assertNoContent(["quoll", "numbat", "made-up"])
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test("prints the keys of the core that is running on the data folder, not those of its own environment", async () => {
+    const { home } = await ownTestCore({ secrets: memorySecrets({ "assemblyai.apiKey": "made-up-quoll-key" }) })
+    const host = ownHost({ OPENAI_API_KEY: "made-up-numbat-key" })
+
+    expect(await runCommand(["secrets", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("openai.apiKey: not set\nanthropic.apiKey: not set\nassemblyai.apiKey: set\ndeepgram.apiKey: not set\n")
+  })
+
+  test("--json prints which keys are set as one line of JSON that fits the method's schema", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost({ OPENAI_API_KEY: "made-up-quoll-key" })
+
+    expect(await runCommand(["secrets", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["secrets.status"].result.parse(JSON.parse(host.stdout()))).toEqual({
+      secrets: SECRET_NAMES.map((name) => ({ name, set: name === "openai.apiKey" }))
+    })
+    expect(host.stdout()).not.toContain("quoll")
+  })
+
+  test("has no way to hand a core a key: every command that tries is not understood, and no core is asked anything", async () => {
+    const standIn = await answeringCore({})
+    const tries = [
+      ["secrets", "set", "openai.apiKey", "made-up-quoll-key"],
+      ["secrets", "openai.apiKey=made-up-quoll-key"],
+      ["secrets", "--set", "openai.apiKey"],
+      ["secrets", "--openai", "made-up-quoll-key"]
+    ]
+
+    for (const argv of tries) {
+      const host = ownHost()
+      expect(await runCommand([...argv, ...homeFlag(standIn.home)], host)).toBe(2)
+      expect(host.stdout() + host.stderr()).not.toContain("quoll")
+    }
+
+    expect(standIn.calls()).toEqual([])
+  })
+})
+
 describe("a command that meets a core in the middle of starting or stopping", () => {
   /** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
   async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
@@ -1015,6 +1230,17 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(host.stdout()).toBe(`rebuilt the index of fixture-${SHOWN}\\u007f\\u009b31m: 1 unit, 1 chunk\n`)
   })
 
+  test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {
+    const settings = { "answer.notes": `Notes ${ESCAPE} ${FORGED} ${UPPER}` }
+    const standIn = await answeringCore({ "settings.get": { settings } })
+    const host = ownHost()
+
+    expect(await runCommand(["settings", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`answer.notes: "Notes ${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m"\n`)
+    expect(controls(host.stdout())).toEqual(["\n"])
+  })
+
   test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {
     const refusal = new RpcError("conflict", `account fixture-${ESCAPE}${UPPER} already holds another folder of that name`)
     const standIn = await standInCore((request, connection) => {
@@ -1106,6 +1332,10 @@ describe("a command line that is not understood", () => {
     [["sources", "wombat-value"], "unexpected argument"],
     [["rebuild"], REBUILD_WHAT],
     [["rebuild", "wombat-value"], REBUILD_WHAT],
+    [["settings", "wombat-value"], "unexpected argument"],
+    [["settings", "set", "answer.notes"], SET_WHAT],
+    [["settings", "set", "wombat-key", "numbat-value"], "settings set needs the key of a setting: answer.notes"],
+    [["secrets", "set", "openai.apiKey", "wombat-value"], "unexpected argument"],
     [["--help"], "unknown command"]
   ])("%j prints what is wrong and the usage to stderr, and exits with 2", async (argv, reason) => {
     const host = ownHost()
