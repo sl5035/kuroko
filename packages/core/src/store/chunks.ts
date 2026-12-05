@@ -71,6 +71,21 @@ export function unitChunkHashes(db: Db, { accountId, source, unitKey }: UnitRef)
   )
 }
 
+/**
+ * The units of an account that hold chunks, each once, in the order of source and key: at most `limit` of them, those
+ * that follow `after` when it is given.
+ */
+export function chunkedUnits(db: Db, page: { accountId: string; after?: Pick<UnitRef, "source" | "unitKey">; limit: number }): UnitRef[] {
+  return db.all<UnitRef>(
+    `SELECT DISTINCT account_id AS accountId, source, unit_key AS unitKey FROM chunk
+     WHERE account_id = ? AND (source, unit_key) > (?, ?) ORDER BY source, unit_key LIMIT ?`,
+    page.accountId,
+    page.after?.source ?? "",
+    page.after?.unitKey ?? "",
+    page.limit
+  )
+}
+
 /** Stores a chunk in its unit's place for that ordinal. A chunk already there keeps its row, so what points at the row still does. */
 export function writeChunk(db: Db, chunk: ChunkRow): void {
   db.run(
@@ -78,7 +93,7 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
        url, ts, visibility, derivation_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
-       unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
+       id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
        text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
        visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
     chunk.id,

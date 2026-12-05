@@ -59,6 +59,11 @@ export interface Placement {
   seq: number | null
 }
 
+/** A live object's source with where the object sits: what names its unit among all the units of an account. */
+export interface LivePlacement extends Placement {
+  source: string
+}
+
 /** A live object with its content: the newest version of something that still exists at its source. */
 export interface LiveMember extends Placement {
   eventId: string
@@ -191,6 +196,27 @@ export function writeHead(db: Db, head: ObjectHead): void {
 export function readPlacement(db: Db, { accountId, source, objectId }: ObjectRef): Placement | undefined {
   const row = db.get<Flagged<Placement>>(`SELECT ${PLACEMENT_COLUMNS} ${LIVE} AND h.object_id = ?`, accountId, source, objectId)
   return row === undefined ? undefined : unflag(row)
+}
+
+/**
+ * Where an account's live objects sit, each with its source, in the order of source and id: at most `limit` of them,
+ * those that follow `after` when it is given. No source has an empty name, so a page after nothing begins with the first.
+ */
+export function livePlacements(
+  db: Db,
+  page: { accountId: string; after?: Pick<ObjectRef, "source" | "objectId">; limit: number }
+): LivePlacement[] {
+  return db
+    .all<Flagged<LivePlacement>>(
+      `SELECT h.source, ${PLACEMENT_COLUMNS} FROM object_head h JOIN source_event e ON e.seq = h.latest_seq
+       WHERE h.account_id = ? AND h.op = 'upsert' AND (h.source, h.object_id) > (?, ?)
+       ORDER BY h.source, h.object_id LIMIT ?`,
+      page.accountId,
+      page.after?.source ?? "",
+      page.after?.objectId ?? "",
+      page.limit
+    )
+    .map(unflag)
 }
 
 /** What an object is called, or undefined when it is not live. */

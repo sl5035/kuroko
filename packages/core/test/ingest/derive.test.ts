@@ -214,6 +214,27 @@ describe("deriveUnit", () => {
     )
   })
 
+  test("asked to rewrite, writes every chunk again in the row it has, also one whose hashes say it is what it was", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), document("doc-1", { text: THREE_SECTIONS })])
+    await deriveQueued(bench)
+    const before = rows(bench.db, "chunk")
+    // The row now says something else than its hashes do, which a derivation that goes by the hashes cannot see.
+    bench.db.run("UPDATE chunk SET title = 'Okapi notes', text = 'Nothing of the plan.' WHERE unit_key = 'doc:doc-1' AND ordinal = 1")
+
+    const trusting = deriveUnit(bench, DOCUMENT_UNIT)
+    const stillFound = search(bench.db, "okapi")
+    const rewriting = deriveUnit(bench, DOCUMENT_UNIT, { rewrite: true })
+
+    expect([trusting, stillFound]).toEqual([{ written: 0, deleted: 0, unchanged: 3 }, ["Nothing of the plan."]])
+    expect(rewriting).toEqual({ written: 3, deleted: 0, unchanged: 0 })
+    expect(before).toHaveLength(4)
+    expect(rows(bench.db, "chunk")).toEqual(before)
+    expect([search(bench.db, "okapi"), search(bench.db, "everyone")]).toEqual([[], [texts(bench, "doc:doc-1")[1]]])
+    expect(texts(bench, "doc:doc-1")[1]).toContain("Rotate the keys, then tell everyone.")
+    assertIndexInStep(bench.db)
+  })
+
   test("a newer version that says the same renews which version its chunk was cut from, and nothing else of the chunk", async () => {
     const bench = openBench()
     append(bench, [message("m1"), message("m2", { createdAt: at(5), text: "Is staging ready?" })])

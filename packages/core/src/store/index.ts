@@ -32,6 +32,7 @@ export {
 } from "./accounts"
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
 export {
+  chunkedUnits,
   deleteAccountChunks,
   deleteChunksFrom,
   readChunk,
@@ -53,6 +54,7 @@ export {
   liveMessagesCreated,
   liveName,
   liveObject,
+  livePlacements,
   liveThread,
   liveTranscriptLines,
   readHead,
@@ -61,6 +63,7 @@ export {
   writeHead,
   type EventOp,
   type LiveMember,
+  type LivePlacement,
   type NewEvent,
   type ObjectHead,
   type ObjectName,

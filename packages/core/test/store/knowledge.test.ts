@@ -9,6 +9,7 @@ import {
   liveMessagesCreated,
   liveName,
   liveObject,
+  livePlacements,
   liveThread,
   liveTranscriptLines,
   readPlacement,
@@ -107,6 +108,8 @@ describe("the live set", () => {
     parentId?: string | null
     containerId?: string | null
     payload?: unknown
+    source?: string
+    accountId?: string
   }
 
   function knowledgeDatabase(): Db {
@@ -124,15 +127,13 @@ describe("the live set", () => {
   }
 
   /** Stores one version of an object and makes it the object's head. */
-  function put(
-    db: Db,
-    { objectId, kind, op = "upsert", createdAt = minute(0), parentId = null, containerId = null, payload = {} }: Stored
-  ): void {
+  function put(db: Db, stored: Stored): void {
+    const { objectId, kind, op = "upsert", createdAt = minute(0), parentId = null, containerId = null, payload = {} } = stored
     const events = (db.get<{ stored: number }>("SELECT count(*) AS stored FROM source_event")?.stored ?? 0) + 1
-    const ref = { accountId: ACCOUNT, source: SOURCE, objectId }
+    const ref = { accountId: stored.accountId ?? ACCOUNT, source: stored.source ?? SOURCE, objectId }
     const version = { kind, op, occurredAt: createdAt, sourceVersion: `v${events}` }
     const payloadJson = op === "upsert" ? JSON.stringify(payload) : null
-    const stored = {
+    const event = {
       ...ref,
       ...version,
       eventId: `event-${events}`,
@@ -141,7 +142,7 @@ describe("the live set", () => {
       actorRef: null,
       contentHash: "none"
     }
-    const latestSeq = insertEvent(db, { ...stored, visibility: "public", payloadJson })
+    const latestSeq = insertEvent(db, { ...event, visibility: "public", payloadJson })
     if (latestSeq === undefined) throw new Error("the log already held the event")
     writeHead(db, { ...ref, ...version, latestSeq, createdAt, parentId, containerId, key: null })
   }
@@ -255,6 +256,42 @@ describe("the live set", () => {
       ["line-9", 9]
     ])
     expect(readPlacement(db, { accountId: ACCOUNT, source: SOURCE, objectId: "a-message" })).toMatchObject({ seq: null })
+  })
+
+  test("livePlacements gives an account's live objects with their sources, a page at a time in the order of source and id", () => {
+    const db = knowledgeDatabase()
+    put(db, { objectId: "m2", kind: "message", containerId: "C-launch", createdAt: minute(2) })
+    put(db, { objectId: "m1", kind: "message", containerId: "C-launch" })
+    put(db, { objectId: "m3", kind: "message", parentId: "m1", containerId: "C-launch" })
+    put(db, { objectId: "gone", kind: "message", op: "tombstone", containerId: "C-launch" })
+    put(db, { objectId: "lost", kind: "message", op: "absent", containerId: "C-launch" })
+    put(db, { objectId: "line", kind: "transcript_segment", containerId: "meeting-1", payload: { seq: 9 } })
+    // An id this account has under another source too is another object; the same id in another account is not this account's.
+    put(db, { objectId: "m2", kind: "issue", source: "linear" })
+    insertAccount(db, { id: "acct-side", source: "fixture", label: "Another one", config: {}, status: "connected", createdAt: minute(0) })
+    put(db, { objectId: "m0", kind: "message", containerId: "C-launch", accountId: "acct-side" })
+    const page = (after?: { source: string; objectId: string }, limit = 2) => livePlacements(db, { accountId: ACCOUNT, after, limit })
+    const names = (rows: { source: string; objectId: string }[]): string[] => rows.map(({ source, objectId }) => `${source} ${objectId}`)
+
+    const first = page()
+    const second = page(first.at(-1))
+    const third = page(second.at(-1))
+
+    expect([names(first), names(second), names(third)]).toEqual([["linear m2", "slack line"], ["slack m1", "slack m2"], ["slack m3"]])
+    expect(page(third.at(-1))).toEqual([])
+    expect(page(undefined, 50)).toEqual([...first, ...second, ...third])
+    expect(second[0]).toEqual({
+      source: "slack",
+      kind: "message",
+      objectId: "m1",
+      parentId: null,
+      containerId: "C-launch",
+      createdAt: minute(0),
+      hasReplies: true,
+      seq: null
+    })
+    expect(first[1]).toMatchObject({ kind: "transcript_segment", containerId: "meeting-1", seq: 9 })
+    expect(livePlacements(db, { accountId: "acct-nobody", limit: 50 })).toEqual([])
   })
 
   test("liveComments and liveName tell a commented object's comments and what their titles call it", () => {

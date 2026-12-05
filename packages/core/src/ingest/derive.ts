@@ -3,7 +3,7 @@ import { PAYLOAD_SCHEMAS } from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
-import { deleteChunksFrom, unitChunkHashes, writeChunk, writeChunkSpans, type UnitRef } from "../store/chunks"
+import { deleteChunksFrom, unitChunkHashes, writeChunk, writeChunkSpans, type ChunkHashes, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
   liveMessagesCreated,
@@ -21,6 +21,11 @@ import { buildUnit, isMessageUnitKey, parseUnitKey, unitKeyOf, type Member, type
 
 /** The kind of the jobs that derive a unit. */
 export const DERIVE_JOB = "derive"
+
+export interface DeriveOptions {
+  /** Writes every chunk, also one whose hashes say it is what it was: for a rebuild, which takes no stored chunk at its word. */
+  rewrite?: boolean
+}
 
 export interface DeriveResult {
   /** Chunks stored because they are new or say something else than before. */
@@ -66,22 +71,24 @@ export function derivationHandlers(seams: { db: Db; clock: Clock }): JobHandlers
 }
 
 /**
- * Makes a unit's chunks say what its live members say now, and name the versions they say it in: a chunk is written only
- * when its text or its metadata changed, and a unit with no live member loses its chunks. Running it again changes nothing.
+ * Makes a unit's chunks say what its live members say now, and name the versions they say it in. Unless told to rewrite, it
+ * writes a chunk only when its text or metadata changed, so running it again changes nothing. A unit with no live member loses its chunks.
  */
-export function deriveUnit({ db }: { db: Db; clock: Clock }, ref: UnitRef): DeriveResult {
+export function deriveUnit({ db }: { db: Db; clock: Clock }, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
   return db.transaction(() => {
     const members = liveMembers(db, ref)
     const parent = commentedOn(db, ref, members)
     const unit = buildUnit({ key: ref.unitKey, source: ref.source, members, parent })
     if (unit === undefined) return { written: 0, deleted: deleteChunksFrom(db, ref, 0), unchanged: 0 }
     const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
-    return storeChunks(db, ref, unit, sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()])))
+    const derivationId = sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()]))
+    return storeChunks(db, ref, unit, derivationId, rewrite ? [] : unitChunkHashes(db, ref))
   })
 }
 
-function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string): DeriveResult {
-  const stored = new Map(unitChunkHashes(db, ref).map((hashes) => [hashes.ordinal, hashes]))
+/** Stores a unit's chunks, leaving as it is each one whose hashes among `known` say it already holds what it would be given. */
+function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string, known: ChunkHashes[]): DeriveResult {
+  const stored = new Map(known.map((hashes) => [hashes.ordinal, hashes]))
   const chunks = chunkUnit(unit)
   const { kind: unitKind, url, visibility } = unit
   let written = 0
