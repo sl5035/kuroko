@@ -1,6 +1,7 @@
 import { expect, type ElectronApplication } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
 import {
+  answeringCore,
   closeSettings,
   connectWhenServed,
   CORE_READY_MS,
@@ -20,8 +21,46 @@ const MADE_UP_KEY = "made-up-anthropic-key-for-the-settings-0123456789"
 /** Notes whose longer words no log has of its own, so one that is found there came from the notes. */
 const NOTES = "my wombat squad owns the quokka rollout"
 const LATER_NOTES = "the numbat crew minds the bilby burrow"
+/** A question the scripted model provider answers from the sample workspace, with a line that cites its source. */
+const USAGE_QUESTION = "Who owns ENG-101, the billing migration?"
 /** The page asks a running core again every five seconds: long enough for that to have happened twice over. */
 const ASKED_AGAIN_MS = 15_000
+
+/** The roles a row of Usage can be of, in the order the section lists them, each under its name there. */
+const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
+  { role: "answer.fast", label: "Fast answers" },
+  { role: "answer.deep", label: "Deep answers" },
+  { role: "classify", label: "Classifying" },
+  { role: "extract", label: "Extracting" },
+  { role: "embed", label: "Embedding" }
+]
+
+/** What a core counts of the calls for one role on one day, as much of it as Usage shows. */
+interface Used {
+  calls: number
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  costUsd: number | null
+}
+
+/** Two days of one role as one. A cost the core does not know adds nothing, and the sum is unknown only when both are. */
+function added(one: Used, other: Used): Used {
+  return {
+    calls: one.calls + other.calls,
+    inputTokens: one.inputTokens + other.inputTokens,
+    cachedTokens: one.cachedTokens + other.cachedTokens,
+    outputTokens: one.outputTokens + other.outputTokens,
+    costUsd: one.costUsd === null ? other.costUsd : one.costUsd + (other.costUsd ?? 0)
+  }
+}
+
+/** The cells of a row of Usage after its name, as the section has to write them: the counts, then the cost to a hundredth of a cent. */
+function cellsOf({ calls, inputTokens, cachedTokens, outputTokens, costUsd }: Used): string[] {
+  const counts = [calls, inputTokens, cachedTokens, outputTokens].map((count) => count.toLocaleString("en-US"))
+  if (costUsd === null) return [...counts, "Unknown"]
+  return [...counts, costUsd > 0 && costUsd < 0.0001 ? "< $0.0001" : `$${costUsd.toFixed(4)}`]
+}
 
 /** The titles of the app's windows as the shell has them, which is what their frames show. */
 function windowTitles(app: ElectronApplication): Promise<string[]> {
@@ -330,6 +369,47 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   await settings.screenshot({ path: test.info().outputPath("sources-core-away.png") })
   await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
   await expect(source.getByRole("status")).toHaveText("Connected")
+})
+
+test("the Usage section lists what the model calls used under each column, by role, for today and for the last seven days", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  // The calls are made for a client of the test's own, on the scripted provider and none other: a vector for every
+  // chunk of the sample workspace, and one question answered from it.
+  const client = await answeringCore(home, models)
+  const { answerId } = await client.call("answer.ask", { question: USAGE_QUESTION })
+  await expect.poll(async () => (await client.call("answer.get", { answerId })).state, { timeout: CORE_READY_MS }).toBe("cited")
+
+  // A core counts by the day and the role. Every call it counted is today's, so both periods have to show them all.
+  const { usage } = await client.call("usage.summary", {})
+  const rows = USAGE_ROLES.flatMap(({ role, label }) => {
+    const days: Used[] = usage.filter((day) => day.role === role)
+    return days.length === 0 ? [] : [{ label, cells: cellsOf(days.reduce(added)) }]
+  })
+  expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Embedding"])
+  // What the answer's model used differs from column to column, so a number under another column's name is found.
+  expect(new Set(rows[0].cells).size).toBe(rows[0].cells.length)
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Usage")
+  await expect(settings.getByRole("columnheader")).toHaveText(["Role", "Calls", "Tokens in", "Cached", "Tokens out", "Cost"])
+  for (const period of ["Today", "Last seven days"]) {
+    // A period is its name over a row for each role that was called, and a row is the role's name before its numbers.
+    const shown = settings.getByRole("rowgroup").filter({ has: settings.getByRole("rowheader", { name: period, exact: true }) })
+    await expect(shown.getByRole("rowheader")).toHaveText([period, ...rows.map(({ label }) => label)])
+    for (const { label, cells } of rows) {
+      const row = shown.getByRole("row").filter({ has: settings.getByRole("rowheader", { name: label, exact: true }) })
+      await expect(row.getByRole("cell")).toHaveText(cells)
+    }
+  }
+  await expect(settings.getByText("No model was called in the last seven days.")).toHaveCount(0)
+  await settings.screenshot({ path: test.info().outputPath("usage-by-role.png") })
+  client.close()
 })
 
 test("notes that were typed are saved when the settings window is closed, and when Kuroko quits, with the caret still in the field", async ({
