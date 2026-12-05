@@ -97,6 +97,12 @@ function nameOf(err: unknown): string {
   return err instanceof Error ? err.name : typeof err
 }
 
+/** Rejects once the signal aborts, and never settles otherwise. */
+function aborted(signal: AbortSignal): Promise<never> {
+  const giveUp = (reject: (err: RpcError) => void): void => reject(new RpcError("cancelled", "the wait for an answer was given up"))
+  return new Promise((_, reject) => signal.addEventListener("abort", () => giveUp(reject), { once: true }))
+}
+
 /** Whether the core says that its session ended because the core itself is stopping. */
 function isCoreStop({ state, reason }: EventParams<"session.state">): boolean {
   return state === "idle" && reason === "stop"
@@ -155,7 +161,9 @@ export class MeetingController {
     this.current = "starting"
     // Without its events the core could pause or end the session unheard, and the capture would run on.
     const subscribed = await followed.subscribed
-    const answer = subscribed.ok ? await this.ask(client, "session.start", { keep, source: "audio" }) : subscribed
+    // The user is told that a start which was given up did not happen, so a session it leads to after all is erased.
+    const begunLate = (began: MethodResult<"session.start">): void => void this.endLate(client, began.meetingId, "session.discard")
+    const answer = subscribed.ok ? await this.ask(client, "session.start", { keep, source: "audio" }, begunLate) : subscribed
     if (!answer.ok) {
       this.current = "idle"
       this.deps.logger.warn(SCOPE, "start refused", { code: answer.error.code })
@@ -246,19 +254,36 @@ export class MeetingController {
   private abandon(control: MeetingControl, client: MeetingConnection): void {
     this.leave("core_silent")
     // A core that wakes does what it was asked, and a session it then pauses would be nobody's to resume or to end.
-    if (control === "pause") void this.ask(client, "session.finish", {})
+    if (control === "pause") void this.endUnheld(client, "session.finish")
   }
 
-  /** Asks the core, and answers with its result or with the code of what went wrong. It never rejects. */
-  private async ask<M extends MethodName>(client: MeetingConnection, method: M, params: MethodParams<M>): Promise<Asked<M>> {
-    // Giving the call up is what ends it here: the connection stops waiting for an answer.
+  /** Has the core end a session that no meeting here holds, which no control would end. A refusal can only be logged. */
+  private async endUnheld(client: MeetingConnection, method: "session.finish" | "session.discard"): Promise<void> {
+    const ended = await this.ask(client, method, {})
+    if (!ended.ok) this.deps.logger.warn(SCOPE, "session not ended", { method, code: ended.error.code })
+  }
+
+  /**
+   * Asks the core, and answers with its result or with the code of what went wrong. It never rejects. A call that is
+   * given up stays with the core, which may serve it yet: `late` hears the result it then comes to.
+   */
+  private async ask<M extends MethodName>(
+    client: MeetingConnection,
+    method: M,
+    params: MethodParams<M>,
+    late?: (result: MethodResult<M>) => void
+  ): Promise<Asked<M>> {
+    // Giving the call up is what ends it here. The connection stops waiting for an answer too, unless one is still to be heard.
     const overdue = new AbortController()
     const cancelDeadline = this.deps.setTimer(() => overdue.abort(), ANSWER_DEADLINE_MS)
+    const answer = client.call(method, params, late === undefined ? { signal: overdue.signal } : {})
     try {
-      return { ok: true, result: await client.call(method, params, { signal: overdue.signal }) }
+      return { ok: true, result: await Promise.race([answer, aborted(overdue.signal)]) }
     } catch (err) {
       if (overdue.signal.aborted) {
         this.deps.logger.warn(SCOPE, "call not answered", { method, waitedMs: ANSWER_DEADLINE_MS })
+        // Only a result is of interest late: a refusal changed nothing in the core, and neither does a connection that closes.
+        if (late !== undefined) void answer.then(late, () => {})
         return UNANSWERED
       }
       // The error's message is a developer's, and stays in the shell.
@@ -287,7 +312,11 @@ export class MeetingController {
   /** Subscriptions are a connection's own, so each new connection is asked for what the core says of its session. */
   private follow(client: MeetingConnection): void {
     client.on("session.state", (said) => this.coreSaid(client, said))
-    this.followed = { client, subscribed: this.ask(client, "events.subscribe", { topics: ["session.state"] }) }
+    // A core that answers only after it was given up does send its events: a start is then taken on this connection.
+    const subscribedLate = (result: MethodResult<"events.subscribe">): void => {
+      if (this.followed?.client === client) this.followed.subscribed = Promise.resolve({ ok: true, result })
+    }
+    this.followed = { client, subscribed: this.ask(client, "events.subscribe", { topics: ["session.state"] }, subscribedLate) }
   }
 
   private coreSaid(client: MeetingConnection, said: EventParams<"session.state">): void {
@@ -374,11 +403,13 @@ export class MeetingController {
     const params = meeting.keep
       ? { keep: true, source: "audio" as const, continues: meeting.id }
       : { keep: false, source: "audio" as const }
-    const answer = subscribed.ok ? await this.ask(client, "session.start", params) : subscribed
+    // A meeting that is carried on only after that was given up has ended here. Its lines are stored, so it is finished.
+    const begunLate = (began: MethodResult<"session.start">): void => void this.endLate(client, began.meetingId, "session.finish")
+    const answer = subscribed.ok ? await this.ask(client, "session.start", params, begunLate) : subscribed
     if (this.carrying === client) this.carrying = null
     if (this.meeting !== meeting || this.current !== "waiting") {
       // The meeting was ended here while the core was asked, so the session the core began for it is ended as well.
-      if (answer.ok) void this.ask(client, "session.finish", {})
+      if (answer.ok) void this.endUnheld(client, "session.finish")
       return
     }
     // The core went again before it answered: the next one that is ready is asked.
@@ -400,6 +431,15 @@ export class MeetingController {
     this.current = "paused"
     const paused = await this.ask(client, "session.pause", {})
     if (!paused.ok) this.deps.logger.warn(SCOPE, "not paused again", { meetingId: meeting.id, code: paused.error.code })
+  }
+
+  /** Ends a session the core began only after its start was given up here, for a meeting the shell no longer has. */
+  private async endLate(client: MeetingConnection, meetingId: string, method: "session.finish" | "session.discard"): Promise<void> {
+    // The core has said since that this session is over: one it has now is another, and not this call's to end.
+    const said = this.saidOf(client, meetingId)
+    if (said === null || said.state === "idle") return
+    this.deps.logger.warn(SCOPE, "started late", { meetingId, endedWith: method })
+    await this.endUnheld(client, method)
   }
 
   /** Ends the meeting in the shell, without the core, and tells the windows so and why: they hear nothing of it from the core. */

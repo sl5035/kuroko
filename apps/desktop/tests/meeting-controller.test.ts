@@ -492,6 +492,73 @@ describe("starting a meeting", () => {
     expect(timers.pending()).toBe(0)
   })
 
+  // The call is given up here and stays with the core, which serves it once it runs on: for no meeting the shell has.
+  it("has the core erase the session it begins after all for a start that was given up, and can then be asked for again", async () => {
+    const { core, controller, capture, timers, logged } = setup()
+    await settle()
+    core.hold("session.start")
+    const starting = controller.start({ keep: true })
+    await settle()
+    timers.advance(15_000)
+    expect(await starting).toEqual(refusedWith("unavailable"))
+
+    core.release()
+    await settle()
+
+    // The user was told that nothing started, so nothing of it is left: no meeting without a line among the kept ones.
+    expect(core.methods().slice(-2)).toEqual(["session.start", "session.discard"])
+    expect(controller.standing).toBe("idle")
+    expect(capture.starts).toEqual([])
+    expect(logged).toContain('warn [meeting] started late {"meetingId":"meeting-1","endedWith":"session.discard"}')
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+    expect(capture.starts).toHaveLength(1)
+  })
+
+  it("asks nothing more of a core that refuses a start only after it was given up, or whose late session is over already", async () => {
+    /** A start that was given up, with the core still to answer it. */
+    async function givenUp() {
+      const made = setup()
+      await settle()
+      made.core.hold("session.start")
+      const starting = made.controller.start({ keep: true })
+      await settle()
+      made.timers.advance(15_000)
+      expect(await starting).toEqual(refusedWith("unavailable"))
+      return made
+    }
+
+    const refusing = await givenUp()
+    refusing.core.refuse("session.start", new RpcError("not_configured", "no key is set for speech-to-text"))
+    refusing.core.release()
+    await settle()
+    expect(refusing.core.methods()).toEqual(["events.subscribe", "session.start"])
+    expect(refusing.controller.standing).toBe("idle")
+
+    // Another client ended the session before the shell got to it: a session the core has by now is not this start's.
+    const ended = await givenUp()
+    ended.core.release()
+    ended.core.say("idle", "finish")
+    await settle()
+    expect(ended.core.methods()).toEqual(["events.subscribe", "session.start"])
+  })
+
+  // Given up, the question stays with the core: one that answers it after all does send what it says of its session.
+  it("is taken again on a connection whose core said only late that it sends what it says of its session", async () => {
+    const { core, supervisor, controller, timers } = setup({ ready: false })
+    core.hold("events.subscribe")
+    supervisor.becomes("ready", core.client)
+    await settle()
+    timers.advance(15_000)
+    await settle()
+    expect(await controller.start({ keep: true })).toEqual(refusedWith("unavailable"))
+
+    core.release()
+    await settle()
+
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+    expect(controller.standing).toBe("live")
+  })
+
   // Unheard, the core could pause or end the session and the capture would run on.
   it("is refused when the core would not send what it says of its session", async () => {
     const core = scriptedCore()
@@ -776,6 +843,22 @@ describe("a core that answers nothing in a meeting", () => {
     expect((await unanswered("discard")).core.methods().at(-1)).toBe("session.discard")
   })
 
+  // Nothing in the shell holds that session any more, so the log is the one place its refusal can be read.
+  it("logs the code of a refusal to finish the session it was asked to end after that pause", async () => {
+    const { core, controller, timers, logged } = setup()
+    await controller.start({ keep: true })
+    core.hold("session.pause")
+    core.refuse("session.finish", new RpcError("internal", "the status of the meeting could not be written"))
+
+    const paused = controller.pause()
+    await settle()
+    timers.advance(15_000)
+    expect(await paused).toEqual(refusedWith("unavailable"))
+    await settle()
+
+    expect(logged).toContain('warn [meeting] session not ended {"method":"session.finish","code":"internal"}')
+  })
+
   it("leaves a paused meeting as it is when a resume is not answered: nothing of it is captured", async () => {
     const { core, controller, capture, timers, notices } = setup()
     await controller.start({ keep: true })
@@ -1012,6 +1095,28 @@ describe("a core that goes away in a meeting", () => {
     expect(capture.running).toBeNull()
     expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true, reason: "not_carried_on" }])
     expect(logged).toContain('error [meeting] not carried on {"meetingId":"meeting-1","code":"not_configured"}')
+  })
+
+  // Erased, a meeting that is carried on would lose the lines it had before its core went.
+  it("has the core finish the session it begins after all for a meeting it was given up on carrying on", async () => {
+    const { supervisor, controller, capture, timers, notices, coreGoes } = setup()
+    await controller.start({ keep: true })
+    coreGoes()
+    const next = scriptedCore()
+    next.hold("session.start")
+    supervisor.becomes("ready", next.client)
+    await settle()
+    timers.advance(15_000)
+    await settle()
+    expect(controller.standing).toBe("idle")
+    expect(notices.at(-1)).toEqual({ code: "meeting_ended", kept: true, reason: "not_carried_on" })
+
+    next.release()
+    await settle()
+
+    expect(next.methods()).toEqual(["events.subscribe", "session.start", "session.finish"])
+    expect(controller.standing).toBe("idle")
+    expect(capture.running).toBeNull()
   })
 
   it("has the session ended that the core began for a meeting the user ended here meanwhile", async () => {
