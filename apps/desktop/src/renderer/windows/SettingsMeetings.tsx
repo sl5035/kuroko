@@ -4,7 +4,7 @@ import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
 import { core, useCoreCall } from "@/lib/core"
 import { useEvent } from "@/lib/hooks"
-import { byDay, dayInWords, lengthInWords, linesInWords, pastMeetings, timeOfDay, type Meeting } from "@/lib/meetings"
+import { byDay, dayInWords, deletionInWords, lengthInWords, linesInWords, pastMeetings, timeOfDay, type Meeting } from "@/lib/meetings"
 import { storedLines, toTurns, type Turn } from "@/lib/transcript"
 import { Button } from "@/components/ui/button"
 
@@ -161,7 +161,7 @@ function deleteError(error: CoreFailure): string {
   return t("Kuroko couldn't delete the meeting ({code}). Try again in a moment.", { code: error.code })
 }
 
-/** Deleting asks first: the meeting's lines are erased for good, in the search as well. */
+/** Deleting asks first, and says where the meeting's lines are erased and where a copy of them is not. */
 function DeleteMeeting({ meetingId, onDeleted }: { meetingId: string; onDeleted: () => void }) {
   const [asking, setAsking] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
@@ -178,9 +178,7 @@ function DeleteMeeting({ meetingId, onDeleted }: { meetingId: string; onDeleted:
       {failure && <p className="text-body text-amber-200">{failure}</p>}
       {asking ? (
         <div className="space-y-3">
-          <p className="max-w-prose text-body text-fg-2">
-            {t("Delete this meeting? Its lines are erased for good, and deleting it removes it from search too.")}
-          </p>
+          <p className="max-w-prose text-body text-fg-2">{deletionInWords()}</p>
           <div className="flex gap-2">
             <Button variant="secondary" size="md" onClick={() => setAsking(false)}>
               {t("Cancel")}

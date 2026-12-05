@@ -30,6 +30,16 @@ export function linesInWords(count: number): string {
   return count === 1 ? t("1 line") : t("{count} lines", { count })
 }
 
+/**
+ * What is asked before a meeting is deleted. The core erases it from the database it has open, so the words say that
+ * a copy of the database made before an update can still hold its lines, and how to erase them there.
+ */
+export function deletionInWords(): string {
+  return t(
+    "Delete this meeting? Its lines are erased from Kuroko's database and from search. A backup of the database that Kuroko made before an update can still hold them until newer backups replace it. To erase them there too, delete the files in the backups folder of Kuroko's data folder."
+  )
+}
+
 function startOfDay(moment: Date): number {
   return new Date(moment.getFullYear(), moment.getMonth(), moment.getDate()).getTime()
 }

@@ -46,7 +46,7 @@
  "Database schema",
  "Default microphone",
  "Delete meeting",
- "Delete this meeting? Its lines are erased for good, and deleting it removes it from search too.",
+ "Delete this meeting? Its lines are erased from Kuroko's database and from search. A backup of the database that Kuroko made before an update can still hold them until newer backups replace it. To erase them there too, delete the files in the backups folder of Kuroko's data folder.",
  "Delete this meeting…",
  "Diagnostics",
  "Discard",

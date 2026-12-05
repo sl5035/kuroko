@@ -93,10 +93,13 @@ test("the toolbar, the transcript tab and the Meetings section show a meeting as
   await expect(saidBy(settings, "You")).toHaveText(["i do"])
   await settings.screenshot({ path: test.info().outputPath("meeting.png") })
 
-  // Deleting asks first, and says that the search loses the meeting too. Then the core has it no more.
+  // Deleting asks first, and says that the search loses the meeting too and that a backup made earlier does not. Then
+  // the core has it no more.
   await settings.getByRole("button", { name: "Delete this meeting…" }).click()
   await expect(
-    settings.getByText("Delete this meeting? Its lines are erased for good, and deleting it removes it from search too.")
+    settings.getByText(
+      "Delete this meeting? Its lines are erased from Kuroko's database and from search. A backup of the database that Kuroko made before an update can still hold them until newer backups replace it. To erase them there too, delete the files in the backups folder of Kuroko's data folder."
+    )
   ).toBeVisible()
   expect((await core.call("meetings.list", {})).meetings).toHaveLength(1)
   await settings.getByRole("button", { name: "Delete meeting" }).click()

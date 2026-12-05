@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest"
-import { byDay, dayInWords, lengthInWords, linesInWords, pastMeetings, timeOfDay, type Meeting } from "../src/renderer/lib/meetings"
+import {
+  byDay,
+  dayInWords,
+  deletionInWords,
+  lengthInWords,
+  linesInWords,
+  pastMeetings,
+  timeOfDay,
+  type Meeting
+} from "../src/renderer/lib/meetings"
 
 /** A moment by this machine's clock, as the core writes one: the helpers read the day and the hour by that clock. */
 function at(year: number, month: number, day: number, hour = 9, minute = 0): string {
@@ -92,5 +101,16 @@ describe("the meetings the list shows", () => {
       meeting("done", at(2026, 12, 5, 9), { status: "finished", endedAt: at(2026, 12, 5, 10) })
     ]
     expect(pastMeetings(listed).map(({ meetingId }) => meetingId)).toEqual(["cutOff", "done"])
+  })
+})
+
+describe("what a window says before it deletes a meeting", () => {
+  // The core erases the lines from the database it has open. A copy of the database made before an update still holds them.
+  it("is where the lines are erased, where a backup can still hold them, and how to erase them there", () => {
+    const said = deletionInWords()
+    expect(said).toBe(
+      "Delete this meeting? Its lines are erased from Kuroko's database and from search. A backup of the database that Kuroko made before an update can still hold them until newer backups replace it. To erase them there too, delete the files in the backups folder of Kuroko's data folder."
+    )
+    expect(said).not.toMatch(/for good/)
   })
 })
