@@ -61,6 +61,8 @@ test("the app starts its core, lets a window reach it, starts it again when it i
 
   const firstPid = await coreProcessId(app)
   expect(parentOf(firstPid)).toBe(app.process().pid)
+  // The core says which process it is, which is how the shell knows the core it reached for the one it started.
+  expect(first.hello.pid).toBe(firstPid)
   const started = ["starting start_requested", "ready connected"]
   await expect.poll(() => loggedStates(shellLog), { timeout: CORE_READY_MS }).toEqual(started)
 
@@ -88,6 +90,7 @@ test("the app starts its core, lets a window reach it, starts it again when it i
   second.close()
   const secondPid = await coreProcessId(app, firstPid)
   expect(parentOf(secondPid)).toBe(app.process().pid)
+  expect(second.hello.pid).toBe(secondPid)
   const restarted = ["restarting process_exited", "starting restart_due", "ready connected"]
   await expect.poll(() => withKillSaidOnce(loggedStates(shellLog)), { timeout: CORE_READY_MS }).toEqual([...started, ...restarted])
   await expect.poll(() => keysFoundByCore(paths.coreLog)).toEqual([0, 0])

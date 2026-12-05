@@ -146,6 +146,15 @@ describe("a started core", () => {
     expect(await client.call("hello", { client: "zebra-client", protocolVersion: 1 })).toMatchObject({ coreVersion: "9.8.7" })
   })
 
+  test("answers hello with the id of the process it runs in, which here is the test's own", async () => {
+    const { core } = await ownTestCore()
+
+    const connection = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
+    onTestFinished(() => connection.close())
+
+    expect(connection.hello).toEqual({ protocolVersion: 1, coreVersion: packageJson.version, capabilities: [], pid: process.pid })
+  })
+
   test("answers a keyword query on its database", async () => {
     const { core, platform } = await ownTestCore()
     const db = openCoreDatabase(core, platform)

@@ -116,6 +116,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     resourcesPath: process.resourcesPath,
     appPath: app.getAppPath(),
     env: process.env,
+    kill: (pid, signal) => void process.kill(pid, signal),
     logger
   })
 

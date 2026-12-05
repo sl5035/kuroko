@@ -22,7 +22,7 @@ No bot joins the call: Kuroko sits beside it on your screen. The name comes from
 
 ## The app and its core
 
-The app starts the core when it starts and stops it when it quits. The two talk over a socket inside Kuroko's data folder, which only your user can reach. There is no network port.
+The app starts the core when it starts and stops it when it quits. The two talk over a socket inside Kuroko's data folder, which only your user can reach. There is no network port. The app uses no core but the one it started: a core says which process it runs in, and the app checks that against the process it started.
 
 - **The data folder** is `~/Library/Application Support/Kuroko` for the installed app, and `Kuroko-dev` beside it for a run from the source tree.
 - **Each keeps a log there:** `logs/shell.log` is the app's and `logs/core.log` is the core's.

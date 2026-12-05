@@ -109,5 +109,10 @@ export function startCoreProcess(options: CoreProcessOptions, deps: CoreProcessD
       if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
     }
   }
-  return { stop: () => signal("SIGTERM"), kill: () => signal("SIGKILL"), onExit: (listener) => void child.once("exit", listener) }
+  return {
+    pid: () => child.pid,
+    stop: () => signal("SIGTERM"),
+    kill: () => signal("SIGKILL"),
+    onExit: (listener) => void child.once("exit", listener)
+  }
 }

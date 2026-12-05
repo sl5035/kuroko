@@ -20,12 +20,14 @@ export interface CoreSupervisorOptions {
   resourcesPath: string
   appPath: string
   env: NodeJS.ProcessEnv
+  /** Sends a signal to a process, as Node's process.kill does: how the core's process is asked to end, and ended. */
+  kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void
   logger: Logger
 }
 
 /** The supervisor of the app's own core: a utility process of Electron's, reached over the data folder's socket. */
 export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
-  const { home, env, logger } = options
+  const { home, env, kill, logger } = options
   const file = path.join(options.mainFolder, CORE_PROCESS_FILE)
   const vecExtension = vecExtensionPath(options)
   const socketPath = homePaths(home).socket
@@ -40,7 +42,7 @@ export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
           fork: (...args) => utilityProcess.fork(...args),
           readFile: (asked) => fs.readFileSync(asked),
           system: os,
-          kill: (pid, signal) => void process.kill(pid, signal),
+          kill,
           stderr: process.stderr,
           logger
         }

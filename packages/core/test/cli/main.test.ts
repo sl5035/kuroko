@@ -122,7 +122,7 @@ async function loadedCore() {
  * `calls` are the calls it got besides hello, oldest first.
  */
 async function answeringCore(results: Record<string, unknown>) {
-  const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
+  const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
   const standIn = await standInCore((request, connection) => {
     connection.send(JSON.stringify(buildSuccessResponse(request.id, request.method === "hello" ? greeting : results[request.method])))
   })
@@ -851,7 +851,7 @@ describe("a command that meets a core in the middle of starting or stopping", ()
 
   /** A stand-in for a core that hangs up on a call a number of times, as a core that stops then does, and answers after that. */
   async function hangingUp(method: string, times: number) {
-    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
+    const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
     const results: Record<string, unknown> = { hello: greeting, health: HEALTHY, "sources.list": { accounts: [] } }
     const asked: string[] = []
     const standIn = await standInCore((request, connection) => {
@@ -1018,7 +1018,7 @@ describe("what the commands print of text that came from elsewhere", () => {
   test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {
     const refusal = new RpcError("conflict", `account fixture-${ESCAPE}${UPPER} already holds another folder of that name`)
     const standIn = await standInCore((request, connection) => {
-      const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] }
+      const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
       const answer = request.method === "hello" ? buildSuccessResponse(request.id, greeting) : buildErrorResponse(request.id, refusal)
       connection.send(JSON.stringify(answer))
     })

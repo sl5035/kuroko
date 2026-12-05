@@ -71,7 +71,7 @@ export const SEEDED: MethodResult<"dev.seed"> = {
 
 /** Handlers that answer at once with fixed values; a test replaces the ones it is about. */
 export const STAND_IN_HANDLERS: ServiceHandlers = {
-  hello: () => ({ protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [] }),
+  hello: () => ({ protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }),
   health: () => HEALTH,
   shutdown: () => ({}),
   "secrets.set": () => ({}),

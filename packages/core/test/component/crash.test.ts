@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Client } from "@kuroko/protocol"
 import { expect, onTestFinished, test } from "vitest"
-import { connectCore } from "../../src/client/index"
+import { connectCore, type CoreConnection } from "../../src/client/index"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { errorCode } from "../../src/platform/errors"
 import type { HomePaths } from "../../src/platform/paths"
@@ -128,7 +128,7 @@ function ended(child: CoreProcess): Promise<number | null> {
 }
 
 /** Connects once the core's process serves its socket: accepting a connection is how a core says that it is ready. */
-async function connectWhenServing(paths: HomePaths, child: CoreProcess): Promise<Client> {
+async function connectWhenServing(paths: HomePaths, child: CoreProcess): Promise<CoreConnection> {
   for (;;) {
     try {
       const client = await connectCore({ socketPath: paths.socket, client: "zebra-client" })
@@ -238,3 +238,16 @@ test(
     await expect(client.closed).resolves.toBeUndefined()
   }
 )
+
+// Starting a process takes a moment, and on a busy machine longer than a test usually gets.
+test("a core run as a process of its own answers hello with the id of that process", { timeout: 60_000 }, async () => {
+  const { home, paths } = ownTempHome()
+  const core = startCoreProcess(home)
+  const client = await connectWhenServing(paths, core)
+
+  await client.call("shutdown", {})
+
+  expect(client.hello.pid).toBe(core.pid)
+  expect(client.hello.pid).not.toBe(process.pid)
+  expect(await ended(core)).toBe(0)
+})

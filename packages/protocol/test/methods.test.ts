@@ -10,7 +10,7 @@ const LATER = "2026-03-09T09:00:00.000Z"
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
   hello: {
     params: { client: "cli", protocolVersion: 1 },
-    result: { protocolVersion: 1, coreVersion: "0.1.0", capabilities: ["events"] }
+    result: { protocolVersion: 1, coreVersion: "0.1.0", capabilities: ["events"], pid: 4242 }
   },
   health: {
     params: {},
@@ -207,7 +207,12 @@ describe("the method table", () => {
     ["a fractional protocol version", { ...SAMPLES.hello.result, protocolVersion: 1.5 }],
     ["a core version that is not a string", { ...SAMPLES.hello.result, coreVersion: 1 }],
     ["capabilities that are not a list", { ...SAMPLES.hello.result, capabilities: "events" }],
-    ["a capability that is not a string", { ...SAMPLES.hello.result, capabilities: ["events", 7] }]
+    ["a capability that is not a string", { ...SAMPLES.hello.result, capabilities: ["events", 7] }],
+    ["no process id", { ...SAMPLES.hello.result, pid: undefined }],
+    ["a process id that no process has: none at all", { ...SAMPLES.hello.result, pid: 0 }],
+    ["a negative process id", { ...SAMPLES.hello.result, pid: -4242 }],
+    ["a fractional process id", { ...SAMPLES.hello.result, pid: 4242.5 }],
+    ["a process id written as a string", { ...SAMPLES.hello.result, pid: "4242" }]
   ])("hello's result rejects %s", (_label, result) => {
     expect(METHODS.hello.result.safeParse(result).success).toBe(false)
   })
@@ -548,7 +553,12 @@ describe("the method table", () => {
       | "dev.seed"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
-    expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{ protocolVersion: number; coreVersion: string; capabilities: string[] }>()
+    expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
+      protocolVersion: number
+      coreVersion: string
+      capabilities: string[]
+      pid: number
+    }>()
     expectTypeOf<MethodParams<"health">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"health">>().toEqualTypeOf<{
       status: "ok" | "degraded"

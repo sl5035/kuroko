@@ -67,7 +67,13 @@ const ACCOUNT_SCHEMA = z.strictObject({
 export const METHODS = {
   hello: {
     params: z.strictObject({ client: z.string().min(1), protocolVersion: z.int() }),
-    result: z.strictObject({ protocolVersion: z.int(), coreVersion: z.string(), capabilities: z.array(z.string()) }),
+    result: z.strictObject({
+      protocolVersion: z.int(),
+      coreVersion: z.string(),
+      capabilities: z.array(z.string()),
+      // The id of the core's process, which tells a client which core it has reached.
+      pid: z.int().positive()
+    }),
     window: false,
     dev: false
   },

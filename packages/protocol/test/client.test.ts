@@ -9,7 +9,7 @@ import { nextUncaughtException } from "./support/uncaught"
 
 type Data = string | Uint8Array
 
-const HELLO_RESULT: MethodResult<"hello"> = { protocolVersion: 1, coreVersion: "0.1.0", capabilities: ["events"] }
+const HELLO_RESULT: MethodResult<"hello"> = { protocolVersion: 1, coreVersion: "0.1.0", capabilities: ["events"], pid: 4242 }
 const HEALTH_RESULT: MethodResult<"health"> = {
   status: "ok",
   coreVersion: "0.1.0",

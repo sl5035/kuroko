@@ -12,6 +12,8 @@ import { sourcesHandlers } from "./sources"
 
 export interface HandlerDependencies extends DevDependencies {
   coreVersion: string
+  /** The id of the process the core runs in. */
+  pid: number
   schemaVersion: number
   vectorSearch: boolean
   loopDelay: LoopDelay
@@ -26,7 +28,7 @@ const CAPABILITIES: readonly string[] = []
 
 /** A handler for every method a caller supplies: those that report on the core itself and stop it, and each family's own. */
 export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
-  const { coreVersion, schemaVersion, vectorSearch, db, clock, loopDelay, startedAt, stop } = dependencies
+  const { coreVersion, pid, schemaVersion, vectorSearch, db, clock, loopDelay, startedAt, stop } = dependencies
   return {
     hello({ protocolVersion }) {
       if (protocolVersion !== PROTOCOL_VERSION) {
@@ -34,7 +36,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
           details: { coreProtocolVersion: PROTOCOL_VERSION, clientProtocolVersion: protocolVersion }
         })
       }
-      return { protocolVersion: PROTOCOL_VERSION, coreVersion, capabilities: [...CAPABILITIES] }
+      return { protocolVersion: PROTOCOL_VERSION, coreVersion, capabilities: [...CAPABILITIES], pid }
     },
     health() {
       return {

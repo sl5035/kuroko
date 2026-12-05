@@ -1,3 +1,4 @@
+import type { CoreConnection } from "@kuroko/core/client"
 import type { Client } from "@kuroko/protocol"
 import type { CoreState, CoreStateReason, CoreStatus } from "../../shared/types"
 import type { Logger } from "../services/logger"
@@ -5,6 +6,8 @@ import { restartPolicy } from "./restartPolicy"
 
 /** The core's process, as much of it as the supervisor uses. */
 export interface CoreProcess {
+  /** The id of the process: undefined until it has spawned, and again once it has ended. */
+  pid(): number | undefined
   /** Asks the process to end, as SIGTERM does: a core that serves its socket closes what it holds first. */
   stop(): void
   /** Ends the process at once. Its exit is then reported like any other. */
@@ -17,7 +20,7 @@ export interface SupervisorDeps {
   /** Starts the core's process. */
   fork(): CoreProcess
   /** Connects to the core's socket and says hello; rejects while no core answers there. */
-  connect(): Promise<Client>
+  connect(): Promise<CoreConnection>
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
   /** Milliseconds that never go backwards. */
@@ -43,6 +46,8 @@ const SCOPE = "core"
 const CONNECT_RETRY_MS = 50
 const READY_DEADLINE_MS = 15_000
 const STOP_GRACE_MS = 5_000
+/** What is noted of a try that reached a core in another process than the one the shell started. */
+const NOT_OWN_CORE = "not_own_core"
 const LOG_LEVELS = { starting: "info", ready: "info", restarting: "warn", failed: "error", stopped: "info" } as const
 
 const nothing = (): void => {}
@@ -150,19 +155,28 @@ export class Supervisor {
   private connect(run: Run): void {
     this.deps.connect().then(
       (client) => this.connected(run, client),
-      (err: unknown) => {
-        if (this.run !== run || run.stage !== "connecting") return
-        run.refusals += 1
-        run.lastRefusal = label(err)
-        run.cancelRetry = this.deps.setTimer(() => this.connect(run), CONNECT_RETRY_MS)
-      }
+      (err: unknown) => this.refused(run, label(err))
     )
   }
 
-  private connected(run: Run, client: Client): void {
+  /** Counts a try that reached no core the shell may use, and makes the next one a moment later. */
+  private refused(run: Run, why: string): void {
+    if (this.run !== run || run.stage !== "connecting") return
+    run.refusals += 1
+    run.lastRefusal = why
+    run.cancelRetry = this.deps.setTimer(() => this.connect(run), CONNECT_RETRY_MS)
+  }
+
+  private connected(run: Run, client: CoreConnection): void {
     // An answer that comes after the process went, or after the supervisor set about ending it, is of no use.
     if (this.run !== run || run.stage !== "connecting") {
       client.close()
+      return
+    }
+    // A core in another process answered: it holds the folder, is not the shell's to use, and counts as no answer.
+    if (client.hello.pid !== run.process.pid()) {
+      client.close()
+      this.refused(run, NOT_OWN_CORE)
       return
     }
     run.cancelDeadline()
@@ -224,7 +238,7 @@ export class Supervisor {
   }
 
   private askToStop(run: Run): void {
-    // Never over the connection: nothing a core says there tells whether it is the process the shell started.
+    // By signal, never over the connection: a signal reaches the shell's own process at every stage of its start.
     run.process.stop()
     run.cancelKill = this.deps.setTimer(() => run.process.kill(), STOP_GRACE_MS)
   }

@@ -131,7 +131,7 @@ describe("hello", () => {
   test("once it has succeeded the connection may call the other methods, and may say hello again", async () => {
     const { socketPath } = await serveRpc()
     const peer = await connectPeer(socketPath)
-    const greeting = { protocolVersion: 1, coreVersion: HEALTH.coreVersion, capabilities: [] }
+    const greeting = { protocolVersion: 1, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }
 
     expect(await peer.request(1, "hello", { client: "zebra-client", protocolVersion: 1 })).toEqual(successOf(1, greeting))
     expect(await peer.request(2, "health", {})).toEqual(successOf(2, HEALTH))

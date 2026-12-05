@@ -1,10 +1,14 @@
-import type { Client } from "@kuroko/protocol"
+import type { CoreConnection } from "@kuroko/core/client"
 import { describe, expect, it, vi } from "vitest"
 import { Supervisor, type CoreProcess } from "../src/main/supervisor/supervisor"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 
 const SECOND = 1_000
 const MINUTE = 60 * SECOND
+/** The id of the first process a supervisor starts here; each one after it has the next id. */
+const FIRST_PID = 4001
+/** The id of a process the supervisor never started. */
+const ANOTHER_PID = 7007
 
 /** A process that ends when the test says so, and counts how often it was asked to end and how often killed. */
 class FakeProcess implements CoreProcess {
@@ -12,6 +16,12 @@ class FakeProcess implements CoreProcess {
   kills = 0
   private listener: (code: number) => void = () => {}
 
+  /** `id` is the process's id, which a test takes away to have a process that has not spawned yet. */
+  constructor(public id: number | undefined) {}
+
+  pid(): number | undefined {
+    return this.id
+  }
   stop(): void {
     this.stops += 1
   }
@@ -26,13 +36,16 @@ class FakeProcess implements CoreProcess {
   }
 }
 
-/** A connection to the core, as much of one as the supervisor touches, and a record of anything asked over it. */
-function fakeClient() {
+/**
+ * A connection to a core that said in its hello that it runs in the process `pid`: as much of one as the supervisor
+ * touches, and a record of anything asked over it.
+ */
+function fakeClient(pid: number) {
   let close = (): void => {}
   const closed = new Promise<void>((resolve) => {
     close = resolve
   })
-  return { call: vi.fn(async (_method: string, _params: object) => ({})), close: vi.fn(() => close()), closed }
+  return { hello: { pid }, call: vi.fn(async (_method: string, _params: object) => ({})), close: vi.fn(() => close()), closed }
 }
 
 type FakeClient = ReturnType<typeof fakeClient>
@@ -49,11 +62,14 @@ function setup(options: { forkFails?: () => boolean } = {}) {
   const processes: FakeProcess[] = []
   /** How often a process was asked for, whether or not one could be started. */
   const starts = { asked: 0 }
-  const attempts: Array<{ answer(client: Client): void; refuse(err: Error): void }> = []
+  const attempts: Array<{ answer(client: CoreConnection): void; refuse(err: Error): void }> = []
   const logged: string[] = []
   const heard: Array<`${CoreState} ${CoreStateReason}`> = []
-  /** While `silent`, every connection attempt is refused as it is made; `asked` counts them all. */
-  const socket = { silent: false, asked: 0 }
+  /**
+   * While `silent`, every connection attempt is refused as it is made. While `servedBy` is a process id, each is answered
+   * as it is made by a core in that process, whose connections `served` keeps. `asked` counts every attempt.
+   */
+  const socket = { silent: false, servedBy: null as number | null, served: [] as FakeClient[], asked: 0 }
   const log = (level: string) => (scope: string, message: string, data?: unknown) =>
     void logged.push(`${level} [${scope}] ${message} ${JSON.stringify(data)}`)
 
@@ -61,14 +77,19 @@ function setup(options: { forkFails?: () => boolean } = {}) {
     fork: () => {
       starts.asked += 1
       if (options.forkFails?.()) throw Object.assign(new Error("too many processes"), { code: "EAGAIN" })
-      const forked = new FakeProcess()
+      const forked = new FakeProcess(FIRST_PID + processes.length)
       processes.push(forked)
       return forked
     },
     connect: () => {
       socket.asked += 1
       if (socket.silent) return Promise.reject(Object.assign(new Error("nothing listens"), { code: "ECONNREFUSED" }))
-      return new Promise<Client>((answer, refuse) => attempts.push({ answer, refuse }))
+      if (socket.servedBy !== null) {
+        const client = fakeClient(socket.servedBy)
+        socket.served.push(client)
+        return Promise.resolve(client as unknown as CoreConnection)
+      }
+      return new Promise<CoreConnection>((answer, refuse) => attempts.push({ answer, refuse }))
     },
     setTimer: (fn, ms) => {
       const timer = { due: now + ms, fn }
@@ -97,9 +118,9 @@ function setup(options: { forkFails?: () => boolean } = {}) {
     now = end
   }
 
-  /** A core answers the connection attempt that is waiting. */
-  async function answer(client: FakeClient = fakeClient()): Promise<FakeClient> {
-    attempts.at(-1)?.answer(client as unknown as Client)
+  /** A core answers the connection attempt that is waiting: the one in the newest process, unless the test brings another. */
+  async function answer(client: FakeClient = fakeClient(FIRST_PID + processes.length - 1)): Promise<FakeClient> {
+    attempts.at(-1)?.answer(client as unknown as CoreConnection)
     await settle()
     return client
   }
@@ -212,6 +233,117 @@ describe("a core that never becomes ready", () => {
     expect(supervisor.client).toBeNull()
     await exit(9)
     expect(heard).toEqual(["starting start_requested", "restarting start_timed_out"])
+  })
+})
+
+// A core says in its hello which process it runs in. One that holds the data folder from another process than the
+// shell's own answers on the same socket, and is neither the shell's to use nor the shell's to stop.
+describe("a core that answers from another process than the one the shell started", () => {
+  it("is not used: its connection is closed with nothing asked over it, and the core stays unready", async () => {
+    const { supervisor, heard, answer } = setup()
+    supervisor.start()
+
+    const other = await answer(fakeClient(ANOTHER_PID))
+
+    expect(other.close).toHaveBeenCalledOnce()
+    expect(other.call).not.toHaveBeenCalled()
+    expect(supervisor.state).toBe("starting")
+    expect(supervisor.client).toBeNull()
+    expect(heard).toEqual(["starting start_requested"])
+  })
+
+  it("is tried past like a refused connection: the socket is asked again a twentieth of a second later, and the shell's own core is taken", async () => {
+    const { supervisor, attempts, heard, logged, pass, answer } = setup()
+    supervisor.start()
+    await answer(fakeClient(ANOTHER_PID))
+
+    await pass(49)
+    expect(attempts).toHaveLength(1)
+    await pass(1)
+    expect(attempts).toHaveLength(2)
+    const own = await answer()
+
+    expect(supervisor.state).toBe("ready")
+    expect(supervisor.client).toBe(own)
+    expect(own.close).not.toHaveBeenCalled()
+    expect(heard).toEqual(["starting start_requested", "ready connected"])
+    expect(logged.at(-1)).toBe('info [core] state ready {"reason":"connected","refusals":1}')
+  })
+
+  it("does not hold the deadline off: when no other core ever answers, the shell's own process is killed in time, and the log says what answered", async () => {
+    const { supervisor, processes, heard, logged, socket, pass, exit } = setup()
+    socket.servedBy = ANOTHER_PID
+    supervisor.start()
+
+    await pass(15 * SECOND - 1)
+    expect(processes[0].kills).toBe(0)
+    await pass(1)
+
+    expect(processes[0]).toMatchObject({ stops: 0, kills: 1 })
+    expect(socket.served).toHaveLength(300)
+    for (const client of socket.served) expect(client.close).toHaveBeenCalledOnce()
+    expect(supervisor.client).toBeNull()
+    expect(logged).toContain('warn [core] not ready in time {"waitedMs":15000,"refusals":300,"last":"not_own_core"}')
+    await exit(9)
+    expect(heard).toEqual(["starting start_requested", "restarting start_timed_out"])
+  })
+
+  it("is not the core of a process that has not spawned: a process without an id has no core to answer for it", async () => {
+    const { supervisor, processes, answer } = setup()
+    supervisor.start()
+    processes[0].id = undefined
+
+    const early = await answer(fakeClient(FIRST_PID))
+
+    expect(early.close).toHaveBeenCalledOnce()
+    expect(supervisor.state).toBe("starting")
+  })
+
+  it("is told from the shell's own at every connection: one that answers after the shell's own lost its connection is not used", async () => {
+    const { supervisor, heard, pass, answer } = setup()
+    supervisor.start()
+    const own = await answer()
+    own.close()
+    await settle()
+
+    const other = await answer(fakeClient(ANOTHER_PID))
+    expect(other.close).toHaveBeenCalledOnce()
+    expect(supervisor.client).toBeNull()
+    await pass(50)
+    const ownAgain = await answer()
+
+    expect(supervisor.client).toBe(ownAgain)
+    expect(heard).toEqual(["starting start_requested", "ready connected", "starting connection_lost", "ready connected"])
+  })
+
+  it("is told by the process the shell started last: the id of the one before it is another process's now", async () => {
+    const { supervisor, processes, pass, answer, exit } = setup()
+    supervisor.start()
+    await answer()
+    await exit()
+    await pass(1 * SECOND)
+    expect(processes).toHaveLength(2)
+
+    const stale = await answer(fakeClient(FIRST_PID))
+    expect(stale.close).toHaveBeenCalledOnce()
+    expect(supervisor.state).toBe("starting")
+    await pass(50)
+    const own = await answer(fakeClient(FIRST_PID + 1))
+
+    expect(supervisor.client).toBe(own)
+  })
+
+  it("is left alone when the shell stops: the signals go to the shell's own process, and nothing was asked over the connection", async () => {
+    const { supervisor, processes, answer, exit, finished } = setup()
+    supervisor.start()
+    const other = await answer(fakeClient(ANOTHER_PID))
+
+    const stopping = supervisor.stop()
+    await exit(0)
+
+    expect(await finished(stopping)).toBe(true)
+    expect(processes[0]).toMatchObject({ stops: 1, kills: 0 })
+    expect(other.call).not.toHaveBeenCalled()
   })
 })
 
@@ -431,7 +563,7 @@ describe("stopping the core", () => {
     expect(heard).toEqual(["starting start_requested", "ready connected", "stopped stop_requested"])
   })
 
-  // The core that answers on the socket may be another's, which took the folder as the shell's own process started.
+  // A signal reaches the shell's own process whether or not its core still answers, and a call would wait for an answer.
   it("asks nothing over the connection: a signal reaches the process the shell started, and no other core", async () => {
     const { supervisor, pass, answer, exit } = setup()
     supervisor.start()

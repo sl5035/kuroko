@@ -19,6 +19,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}) {
   const stops: string[] = []
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
+    pid: 4242,
     schemaVersion: 3,
     vectorSearch: true,
     ...bench,
@@ -34,12 +35,12 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}) {
 }
 
 describe("hello", () => {
-  test("answers with the protocol version, the core's version and its capabilities", async () => {
+  test("answers with the protocol version, the core's version, its capabilities and the id of its process", async () => {
     const { socketPath } = await serveHandlers()
     const peer = await connectPeer(socketPath)
 
     expect(await peer.request(1, "hello", { client: "zebra-client", protocolVersion: PROTOCOL_VERSION })).toEqual(
-      successOf(1, { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [] })
+      successOf(1, { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 })
     )
   })
 

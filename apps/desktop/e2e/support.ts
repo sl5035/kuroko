@@ -2,8 +2,7 @@ import { _electron as electron, expect, test as base, type ElectronApplication }
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { connectCore } from "@kuroko/core/client"
-import type { Client } from "@kuroko/protocol"
+import { connectCore, type CoreConnection } from "@kuroko/core/client"
 
 const APP_FOLDER = path.resolve(__dirname, "..")
 const CORE_SERVICE_NAME = "Kuroko Core"
@@ -63,9 +62,9 @@ export async function quitApp(app: ElectronApplication): Promise<void> {
   if (killed) throw new Error(`the app had not quit ${QUIT_MS} ms after it was asked to, and was killed`)
 }
 
-/** Connects as a client of its own, as soon as a core serves the socket. */
-export async function connectWhenServed(socketPath: string): Promise<Client> {
-  let client: Client | undefined
+/** Connects as a client of its own, as soon as a core serves the socket; the connection has what that core said in its hello. */
+export async function connectWhenServed(socketPath: string): Promise<CoreConnection> {
+  let client: CoreConnection | undefined
   await expect(async () => {
     client = await connectCore({ socketPath, client: "kuroko-e2e" })
   }).toPass({ timeout: CORE_READY_MS, intervals: [50] })

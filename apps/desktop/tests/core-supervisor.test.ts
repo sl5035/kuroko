@@ -8,13 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 // Electron's utilityProcess, reduced to a record of what was started. The core itself is a real one that the
 // test starts on a temporary folder, so the supervisor has a socket to find and a protocol to speak.
 const fake = vi.hoisted(() => ({
-  forks: [] as Array<{ file: string; args: string[]; options: Record<string, unknown>; child: EventEmitter }>
+  forks: [] as Array<{ file: string; args: string[]; options: Record<string, unknown>; child: EventEmitter }>,
+  /** The id the next process to be started goes by. */
+  pid: 0
 }))
 vi.mock("electron", () => ({
   utilityProcess: {
     fork: (file: string, args: string[], options: Record<string, unknown>) => {
-      // No process id: the supervisor signals a process by its id, and no process of this Mac is the test's to signal.
-      const child = Object.assign(new EventEmitter(), { pid: undefined, stderr: null })
+      const child = Object.assign(new EventEmitter(), { pid: fake.pid, stderr: null })
       fake.forks.push({ file, args, options, child })
       return child
     }
@@ -45,10 +46,19 @@ function builtFolder(withCoreFile: boolean): string {
   return folder
 }
 
-/** The supervisor as the app makes it, on a data folder of the test's, with every change of state it reports. */
-function supervise(home: string, { withCoreFile = true } = {}) {
+/** The id of a process that is not the one these tests run in, where every core they start runs. */
+const ANOTHER_PID = process.pid + 1
+
+/**
+ * The supervisor as the app makes it, on a data folder of the test's, with every change of state it reports. The
+ * process it starts goes by `pid`: the test's own unless told otherwise, since a core the test starts runs there.
+ * No signal is sent: `signals` keeps each one the supervisor asked for.
+ */
+function supervise(home: string, { withCoreFile = true, pid = process.pid } = {}) {
   fake.forks.length = 0
+  fake.pid = pid
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  const signals: string[] = []
   const mainFolder = builtFolder(withCoreFile)
   const supervisor = coreSupervisor({
     home,
@@ -57,11 +67,12 @@ function supervise(home: string, { withCoreFile = true } = {}) {
     resourcesPath: "/app/Resources",
     appPath: "/app",
     env: { HOME: "/Users/someone", TMPDIR: "/var/folders/xy/T/", OPENAI_API_KEY: "sk-made-up-openai-key" },
+    kill: (to, signal) => void signals.push(`${signal} ${to}`),
     logger: logger as never
   })
   const heard: CoreState[] = []
   supervisor.onChange((state) => heard.push(state))
-  return { supervisor, logger, heard, coreFile: path.join(mainFolder, "core.js") }
+  return { supervisor, logger, heard, signals, coreFile: path.join(mainFolder, "core.js") }
 }
 
 /** Lets the supervisor try the socket at once and at the tries that follow: ample for a connection to be opened and greeted. */
@@ -77,10 +88,15 @@ function connections(core: TestCore): number {
   return core.platform.logger.records.filter((record) => record.event === "connection_opened").length
 }
 
+/** How many of a core's connections have been closed again. */
+function closedConnections(core: TestCore): number {
+  return core.platform.logger.records.filter((record) => record.event === "connection_closed").length
+}
+
 describe("the supervisor of the app's own core", () => {
   it("starts the core's file on the data folder, reaches the core over that folder's socket, and stops it for good", async () => {
     const temp = tempHome()
-    const { supervisor, logger, heard, coreFile } = supervise(temp.home)
+    const { supervisor, logger, heard, signals, coreFile } = supervise(temp.home)
 
     supervisor.start()
     // What the process just started would do: serve the folder's socket.
@@ -112,6 +128,7 @@ describe("the supervisor of the app's own core", () => {
     fake.forks[0].child.emit("exit", 0)
     await stopping
 
+    expect(signals).toEqual([`SIGTERM ${process.pid}`])
     expect(supervisor.state).toBe("stopped")
     expect(logger.warn).not.toHaveBeenCalled()
     expect(logger.error).not.toHaveBeenCalled()
@@ -131,7 +148,7 @@ describe("the supervisor of the app's own core", () => {
   })
 
   // The process the shell starts then ends by itself, since the folder is taken, and the shell must neither use
-  // nor shut down a core that is not its own.
+  // nor shut down a core that is not its own. It does not so much as connect: the socket was there before its process.
   it("does not take a core that already served the data folder for its own", async () => {
     const other = await startTestCore()
     onTestFinished(() => other.stop())
@@ -183,25 +200,32 @@ describe("the supervisor of the app's own core", () => {
     expect(await other.client.call("health", {})).toMatchObject({ status: "ok" })
   })
 
-  // Nothing a core says tells which process answers. One that takes the folder as the shell's own process starts
-  // passes for the shell's own until that process ends, so the shell must have no way of stopping what it reached.
-  it("does not stop a core that took the data folder just after its own process was started", async () => {
+  // A core that takes the folder as the shell's own process starts serves a socket that was not there before, so the
+  // shell reaches it. Its hello names another process than the one the shell started, and that tells it apart.
+  it("neither uses nor stops a core that took the data folder just after its own process was started", async () => {
     const temp = tempHome()
-    const { supervisor } = supervise(temp.home)
+    const { supervisor, heard, signals } = supervise(temp.home, { pid: ANOTHER_PID })
     supervisor.start()
     const other = await startTestCore({}, temp)
     onTestFinished(() => other.stop())
-    while (supervisor.state !== "ready") {
+    // The shell reaches that core, hears which process it runs in, and closes the connection: until it has done so once.
+    while (closedConnections(other) === 0) {
       await vi.advanceTimersByTimeAsync(50)
       await turn()
     }
+    await tries()
+
+    expect(supervisor.state).toBe("starting")
+    expect(supervisor.client).toBeNull()
 
     const stopping = supervisor.stop()
     // Each answer takes a turn of the core's own, in which it would have acted on a request to shut down.
     for (let asked = 0; asked < 3; asked++) expect(await other.client.call("health", {})).toMatchObject({ status: "ok" })
     expect(other.platform.logger.records.map((record) => record.event)).not.toContain("stopped")
+    expect(signals).toEqual([`SIGTERM ${ANOTHER_PID}`])
 
     fake.forks[0].child.emit("exit", 1)
     await stopping
+    expect(heard).toEqual(["starting", "stopped"])
   })
 })

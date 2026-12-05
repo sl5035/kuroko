@@ -180,6 +180,7 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   resumeRemovals({ db, clock, random })
   const handlers = createHandlers({
     ...state,
+    pid: process.pid,
     db,
     clock,
     random,

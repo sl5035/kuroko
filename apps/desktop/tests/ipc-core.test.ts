@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events"
+import type { CoreConnection } from "@kuroko/core/client"
 import { startTestCore } from "@kuroko/core/testing"
 import {
   createClient,
@@ -44,6 +45,8 @@ const HEALTH = {
 /** The methods the protocol has and keeps from windows, which is most of them. */
 const KEPT_FROM_WINDOWS = METHOD_NAMES.filter((name) => !WINDOW_METHODS.includes(name))
 const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
+/** The id of the process the stand-in for the supervisor's core runs in, which that core gives in its hello. */
+const CORE_PID = 4001
 
 /** Lets everything that promises already settled have set off run. */
 function settle(): Promise<void> {
@@ -74,6 +77,7 @@ function fakeClient(answer: (method: string, params: unknown, options?: { signal
     close = resolve
   })
   return {
+    hello: { pid: CORE_PID },
     call: vi.fn(answer),
     on: vi.fn((event: string, listener: (params: unknown) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener])
@@ -96,10 +100,10 @@ type FakeClient = ReturnType<typeof fakeClient>
 function supervised() {
   const timers: Array<() => void> = []
   const exits: Array<(code: number) => void> = []
-  const attempts: Array<(client: Client) => void> = []
+  const attempts: Array<(client: CoreConnection) => void> = []
   const supervisor = new Supervisor({
-    fork: () => ({ stop: () => {}, kill: () => {}, onExit: (listener) => void exits.push(listener) }),
-    connect: () => new Promise<Client>((answer) => attempts.push(answer)),
+    fork: () => ({ pid: () => CORE_PID, stop: () => {}, kill: () => {}, onExit: (listener) => void exits.push(listener) }),
+    connect: () => new Promise<CoreConnection>((answer) => attempts.push(answer)),
     setTimer: (fn) => {
       timers.push(fn)
       return () => {
@@ -112,7 +116,7 @@ function supervised() {
 
   /** The core answers on its socket, so the supervisor has `client` for its connection and the core is ready. */
   async function ready(client: FakeClient = fakeClient()): Promise<FakeClient> {
-    attempts.at(-1)?.(client as unknown as Client)
+    attempts.at(-1)?.(client as unknown as CoreConnection)
     await settle()
     return client
   }

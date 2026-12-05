@@ -211,6 +211,18 @@ describe("starting the core's process", () => {
     expect(fork).not.toHaveBeenCalled()
   })
 
+  // The shell tells its own core from any other by this id, which the core gives in its hello.
+  it("goes by the id Electron gives the process: none until it has spawned, and none once Electron has taken it away again", () => {
+    const { core, child, spawn } = start()
+    const before = core.pid()
+
+    spawn(4242)
+    const running = core.pid()
+    child.pid = undefined
+
+    expect([before, running, core.pid()]).toEqual([undefined, 4242, undefined])
+  })
+
   it("reports the exit status once the process has ended", () => {
     const { core, child } = start()
     const ended: number[] = []
