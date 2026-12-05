@@ -9,6 +9,8 @@ import { standInMicrophone, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "./microph
 import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
+export { filesHolding } from "./scan"
+
 const APP_FOLDER = path.resolve(__dirname, "../..")
 /** The sample workspace, which a core loads only through a development method. */
 export const SAMPLE_WORKSPACE = path.resolve(APP_FOLDER, "../../fixtures/workspaces/small")
@@ -43,8 +45,8 @@ export const SCRIPTED_LINE = "the quokka ships on friday"
 /** The key a core is handed for the scripted provider, which is nobody's key. */
 export const SCRIPTED_KEY = "made-up-key-for-the-scripted-provider"
 
-/** The key the scripted model provider takes, which is nobody's key either. */
-export const MODEL_KEY = "sk-made-up-key-for-the-scripted-model-provider"
+/** The key the scripted model provider takes, which is nobody's key either. It has no shape a logger cuts short, as `sk-` is. */
+export const MODEL_KEY = "made-up-key-for-the-scripted-model-provider"
 
 /** The shortest word of a line that is looked for in the logs by itself: a log has "the" and "is" in lines of its own. */
 const SHORTEST_TELLING_WORD = 5
@@ -185,15 +187,6 @@ export function openedWithStandInKey(sealed: Buffer): string {
   const key = crypto.pbkdf2Sync("mock_password", "saltysalt", 1003, 16, "sha1")
   const opening = crypto.createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
   return Buffer.concat([opening.update(sealed.subarray("v10".length)), opening.final()]).toString()
-}
-
-/** The files under a folder that hold a text anywhere in them, whatever kind of file they are. */
-export function filesHolding(folder: string, text: string): string[] {
-  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry): string[] => {
-    const file = path.join(folder, entry.name)
-    if (entry.isDirectory()) return filesHolding(file, text)
-    return entry.isFile() && fs.readFileSync(file).includes(text) ? [file] : []
-  })
 }
 
 /** Connects as a client of its own, as soon as a core serves the socket; the connection has what that core said in its hello. */

@@ -13,8 +13,8 @@ import {
   test
 } from "./support"
 
-/** Nobody's key: no provider is ever sent it. */
-const MADE_UP_KEY = "sk-made-up-openai-key-for-the-vault-0123456789"
+/** Nobody's key: no provider is ever sent it. It has no shape a logger cuts short, as `sk-` is, so a log that held it is found. */
+const MADE_UP_KEY = "made-up-key-for-the-vault-0123456789"
 
 /** The names the core says it holds a key under, asked by a client of the test's own. */
 async function heldBy(client: CoreConnection): Promise<string[]> {
@@ -101,6 +101,9 @@ test("the settings window saves a key that is typed into it, says that it is sav
   await expect(deepgram.getByRole("status")).toHaveText("Saved")
   await settings.screenshot({ path: test.info().outputPath("keys.png") })
   expect(await heldBy(client)).toEqual(["deepgram.apiKey"])
+  // What the shell sealed, and so what the core was handed, is the key alone, without the blanks typed around it.
+  const sealed = JSON.parse(fs.readFileSync(path.join(home, "vault.json"), "utf8")) as Record<string, string>
+  expect(openedWithStandInKey(Buffer.from(sealed["deepgram.apiKey"].slice("enc:".length), "base64"))).toBe(MADE_UP_KEY)
   // The key went one way: the field is empty again, and nothing the page holds has it.
   await expect(field).toHaveValue("")
   expect(await settings.content()).not.toContain(MADE_UP_KEY)
@@ -110,6 +113,10 @@ test("the settings window saves a key that is typed into it, says that it is sav
   await expect(deepgram.getByRole("status")).toHaveText("Not set")
   expect(await heldBy(client)).toEqual([])
   client.close()
+
+  // Typed into the window, sealed and removed, the key is in no file the app leaves: no log has it, and no file of Chromium's.
+  await quitApp(app)
+  expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
 })
 
 test("the core of a run from the source tree serves the development methods, which is how a test gives it something to answer from", async ({

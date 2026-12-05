@@ -1,13 +1,18 @@
 import { once } from "node:events"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import vm from "node:vm"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
 import { launches } from "../e2e/support/launches"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
 import { scriptedModelServer } from "../e2e/support/modelServer"
+import { filesHolding } from "../e2e/support/scan"
 import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
 import { Framer } from "../src/capture/framer"
 import { OUTPUT_RATE_HZ, Resampler } from "../src/capture/resampler"
+import { Logger } from "../src/main/services/logger"
 import { stoppedAfterTest } from "./stoppedAfterTest"
 
 // The tests of the whole app cannot hear behind a locked screen, so what they would check of the sound is checked
@@ -204,6 +209,40 @@ describe("the scripted provider", () => {
 
     expect(Math.round(stt.streams()[0].lastSecond.hertz)).toBe(220)
   })
+})
+
+// A test of the whole app looks for the key it handed over in every file the app leaves, the shell's log among them.
+describe("the search of a data folder for a key", () => {
+  const KEY = "made-up-key-for-this-search-0123456789"
+
+  /** A data folder whose shell log was handed a line that holds `key`, by the shell's own logger, and has written it. */
+  async function folderWhoseLogWasHanded(key: string): Promise<string> {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-scan-"))
+    onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }))
+    const log = path.join(folder, "logs", "shell.log")
+    new Logger(log, "info", false).info("vault", "key removed", { name: "deepgram.apiKey", value: key })
+    while (!fs.existsSync(log) || !fs.readFileSync(log, "utf8").includes("key removed"))
+      await new Promise((resolve) => setImmediate(resolve))
+    return folder
+  }
+
+  it("finds the shell's log once a line of it holds the key, and no file that does not", async () => {
+    const folder = await folderWhoseLogWasHanded(KEY)
+    fs.writeFileSync(path.join(folder, "vault.json"), "{}")
+
+    expect(filesHolding(folder, KEY)).toEqual([path.join(folder, "logs", "shell.log")])
+  })
+
+  // The shell's logger cuts a key of such a shape short, so its log would not be found to hold a key it was handed whole.
+  it.each(["sk-made-up-openai-key-for-the-vault-0123456789", "sk-made-up-key-for-the-scripted-model-provider"])(
+    "refuses to look for %s, which the shell's log could have been handed and not be found to hold",
+    async (key) => {
+      const folder = await folderWhoseLogWasHanded(key)
+
+      expect(fs.readFileSync(path.join(folder, "logs", "shell.log"), "utf8")).not.toContain(key)
+      expect(() => filesHolding(folder, key)).toThrow(`the shell's logger cuts ${key} short`)
+    }
+  )
 })
 
 // The provider a test of the whole app has its core ask in OpenAI's place, reached here on this Mac as a core reaches it.
