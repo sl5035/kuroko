@@ -25,6 +25,10 @@ const OWNER_LINE = "Theo Brandt owns the billing migration (since 2026-10-10; wa
 const ISSUE_TITLE = "ENG-101 Migrate billing to the new ledger service"
 /** A question none of whose words is in the sample workspace, so the core finds nothing to put before a model. */
 const BUDGET = "What is the budget?"
+/** What is said in a meeting of the test's own, which by itself answers who owns the migration. */
+const HAND_OVER = "Theo Brandt owns the billing migration since 2026-10-10, before that it was Maya Okafor"
+const HAND_OVER_QUESTION = "Who owns the billing migration?"
+const HAND_OVER_TITLE = "Billing hand-over"
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -174,4 +178,46 @@ test("a key typed into Settings has the core answer a question with its source, 
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor", "ENG-101", "billing", "budget"])).toEqual([])
   // The key was sealed in the vault and is removed from it: no file of the data folder has it, the logs least of all.
   expect(filesHolding(home, MODEL_KEY)).toEqual([])
+})
+
+test("an answer loses its lines, and what it showed of its sources, once a meeting its model was sent is deleted", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  // A client of the test's own names the scripted provider, hands the core its key, and holds a meeting that is kept.
+  const core = await connectWhenServed(homePaths(home).socket)
+  await core.call("settings.set", { changes: { "models.endpoints": { openai: models.url } } })
+  await core.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
+  const { meetingId } = await core.call("session.start", { source: "transcript", keep: true, title: HAND_OVER_TITLE })
+  await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: HAND_OVER, startMs: 0, endMs: 4_000 })
+  await core.call("session.finish", {})
+  // The meeting is a source like any other once its line is cut into a piece a search finds.
+  const found = async (): Promise<number> => (await core.call("search.query", { query: HAND_OVER_QUESTION })).hits.length
+  await expect.poll(found, { timeout: CORE_READY_MS }).toBe(1)
+
+  // The answer is written from the meeting, and names it among its sources.
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  await ask(panel, HAND_OVER_QUESTION)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answer.getByText(OWNER_LINE)).toBeVisible()
+  await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([HAND_OVER_TITLE])
+
+  // The meeting is deleted, and the core erases what the answer said with it. The panel was told of the meeting alone,
+  // and shows the answer as the core then has it: that it was given, with no line and nothing of the meeting.
+  await core.call("meetings.delete", { meetingId })
+  await expect(standing(panel, 0)).toHaveText("Cited · Its lines are no longer kept: a source it was written from has been deleted.")
+  await expect(answer).not.toContainText(OWNER_LINE)
+  await expect(answer).not.toContainText(HAND_OVER_TITLE)
+  await expect(answer).toContainText(HAND_OVER_QUESTION)
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
+  core.close()
+  // What was said in the meeting and what was answered from it are content: no log has a word of them.
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })

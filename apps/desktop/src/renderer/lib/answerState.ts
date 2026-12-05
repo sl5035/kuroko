@@ -157,9 +157,11 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
 function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
   const { question, state, reason, error, lines, citations, verdict } = stored
   if (state === "running") return { ...answer, question }
+  // Lines that are gone went with a source that was deleted, which can be any of these: what was told of them goes too.
+  const known = lines.length === 0 ? [] : answer.sources
   const sources = citations.map(({ n, chunkId, source }): AnswerSource => {
     // What the core told of the same piece as the answer ran is kept: its store names the piece and its kind alone.
-    const told = answer.sources.find((known) => known.n === n && known.chunkId === chunkId)
+    const told = known.find((kept) => kept.n === n && kept.chunkId === chunkId)
     return told ?? { n, chunkId, source, title: null, ts: null, linked: null }
   })
   return { ...answer, question, state, reason, error, lines, sources, verdict, stored: true }
@@ -212,4 +214,13 @@ export function shownAnswers(answers: AnswerView[]): AnswerView[] {
  */
 export function unsettled(answers: AnswerView[]): string[] {
   return answers.filter((answer) => answer.shown && !answer.stored).map(({ answerId }) => answerId)
+}
+
+/**
+ * The ids of the answers the app asked for that are held as stored and show what a source said: a line, or what a source
+ * is. The core takes that from an answer when the source is deleted, and names no answer as it does: each is asked for.
+ */
+export function erasable(answers: AnswerView[]): string[] {
+  const ofASource = ({ lines, sources }: AnswerView): boolean => lines.length > 0 || sources.some(({ title }) => title !== null)
+  return answers.filter((answer) => answer.shown && answer.stored && ofASource(answer)).map(({ answerId }) => answerId)
 }

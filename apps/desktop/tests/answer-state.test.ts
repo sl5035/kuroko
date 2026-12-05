@@ -2,6 +2,7 @@ import { METHODS, type EventParams, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   answersReducer,
+  erasable,
   MOST_QUESTION_CHARACTERS,
   NO_ANSWERS,
   shownAnswers,
@@ -326,6 +327,16 @@ describe("an answer read back from the core", () => {
     expect(answer).toMatchObject({ state: "cited", lines: [], sources: [], stored: true })
   })
 
+  // The core goes on naming the pieces an erased answer cited, the deleted one among them, and a window cannot tell which it is.
+  it("keeps nothing it was told of a source once its lines are gone, though the core still names the pieces it cited", () => {
+    const whole = [asked("a1"), cited("a1", [TICKET, MEETING]), line("a1", BULLET), done("a1"), stored("a1")]
+    expect(shown(...whole)[0].sources).toEqual([TICKET_KEPT, MEETING_KEPT])
+
+    const [answer] = shown(...whole, stored("a1", { lines: [] }))
+
+    expect(answer).toMatchObject({ state: "cited", lines: [], sources: [TICKET_STORED, MEETING_STORED], stored: true })
+  })
+
   it("stays ended when it is read back as still running, and is asked for again: its end could not be stored, or was heard first", () => {
     const held = after(asked("a1"), line("a1", HEADLINE), done("a1"), storedRunning("a1"))
 
@@ -337,6 +348,34 @@ describe("an answer read back from the core", () => {
     const [answer] = shown(asked("a1"), line("a1", HEADLINE), storedInterrupted("a1"))
 
     expect(answer).toMatchObject({ state: "failed", error: "interrupted", lines: [] })
+  })
+})
+
+// The core erases an answer's lines when a source its model was sent is deleted, and names no answer when it does.
+describe("the answers a deleted source takes something from", () => {
+  const nothingFound: Partial<MethodResult<"answer.get">> = { state: "not_recorded", reason: "nothing_found", lines: [], citations: [] }
+
+  it("are the ones the app asked for that are held as the core stored them and still have a line", () => {
+    const held = after(
+      ...[asked("stored"), line("stored", HEADLINE), done("stored"), stored("stored")],
+      // One that was heard to its end and not read back yet is asked for anyway, and so is one that still runs.
+      ...[asked("ended"), line("ended", HEADLINE), done("ended")],
+      ...[asked("running"), line("running", HEADLINE)],
+      ...[asked("empty"), done("empty", { outcome: "not_recorded", reason: "nothing_found" }), stored("empty", nothingFound)],
+      // Another client's answer is never shown, whatever it holds.
+      ...[line("elsewhere", HEADLINE), done("elsewhere"), stored("elsewhere")]
+    )
+
+    expect(erasable(held)).toEqual(["stored"])
+  })
+
+  it("are also the ones whose lines are gone, once the core has said again what one of their sources is", () => {
+    const erased = [asked("a1"), line("a1", HEADLINE), done("a1"), stored("a1", { lines: [] })]
+    expect(erasable(after(...erased))).toEqual([])
+
+    const facts = { title: "Cutover check-in", ts: MEETING.ts, linked: false }
+
+    expect(erasable(after(...erased, { type: "described", answerId: "a1", chunkId: "c2", facts }))).toEqual(["a1"])
   })
 })
 

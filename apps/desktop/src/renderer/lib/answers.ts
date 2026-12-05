@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { t } from "@shared/i18n"
 import type { ScreenAskReply } from "@shared/ipc"
 import { api, log } from "./api"
-import { answersReducer, NO_ANSWERS, shownAnswers, unsettled, type AnswerVerdict, type AnswerView } from "./answerState"
+import { answersReducer, erasable, NO_ANSWERS, shownAnswers, unsettled, type AnswerVerdict, type AnswerView } from "./answerState"
 import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
@@ -61,6 +61,11 @@ export function useAnswers(): AnswersView {
     )
   }, [read])
   useEvent("core:event", (said) => {
+    // A meeting that changed can be one that was erased, and with it the lines of every answer whose model was sent it.
+    if (said.event === "meetings.changed") {
+      erasable(held.current).forEach(read)
+      return
+    }
     if (
       said.event !== "answer.state" &&
       said.event !== "answer.line" &&
@@ -75,8 +80,8 @@ export function useAnswers(): AnswersView {
   })
   useEvent("core:state", ({ state }) => {
     dispatch({ type: "coreIs", state })
-    // A core that is ready again says nothing of what the one before it was working out: it is asked.
-    if (state === "ready") unsettled(held.current).forEach(read)
+    // A core that is ready again says nothing of what the one before it was working out, or of what was erased since: it is asked.
+    if (state === "ready") [...unsettled(held.current), ...erasable(held.current)].forEach(read)
   })
 
   const asked = useCallback(
