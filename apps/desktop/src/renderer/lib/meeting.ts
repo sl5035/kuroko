@@ -1,48 +1,51 @@
-import { useCallback, useEffect, useState } from "react"
-import type { SessionState } from "@kuroko/protocol"
+import { useCallback, useEffect, useReducer, useState } from "react"
 import { SourceNotices } from "../../capture/notices"
 import { api } from "./api"
+import { core } from "./core"
 import { useEvent } from "./hooks"
+import { meetingReducer, NO_MEETING, type MeetingStanding } from "./meetingState"
 import { meetingNoticeText, sessionNoticeText, sourceNoticeText } from "./meetingText"
+import { NO_TRANSCRIPT, transcriptReducer, type Transcript } from "./transcript"
 
-/** Where the meeting stands for a window: what the core says of its session, and what there is to say of it in words. */
-export interface MeetingView {
-  state: SessionState
-  /** The meeting in session; null while there is none. */
-  meetingId: string | null
-  /** When this window first saw the meeting in session (Date.now()), for the toolbar's clock; null while there is none. */
-  since: number | null
+/** The meeting as a window shows it: where the core says it stands, what there is to say of it in words, and how to ask for one. */
+export interface MeetingView extends MeetingStanding {
   notice: string | null
+  /** Asks the shell for a meeting. A refusal is kept as `refusal`, for the window to say why. */
+  start(options: { keep: boolean }): Promise<void>
+  dismissRefusal(): void
 }
 
-const NO_MEETING = { state: "idle" as SessionState, meetingId: null as string | null, since: null as number | null }
-
-/** Follows the meeting: where the core says its session stands, and the shell's notices of it, as one line to show. */
+/** Follows the meeting: where the core says its session stands, and the notices of it, as one line to show. */
 export function useMeeting(): MeetingView {
-  const [standing, setStanding] = useState(NO_MEETING)
+  const [standing, dispatch] = useReducer(meetingReducer, NO_MEETING)
   const [notice, setNotice] = useState<string | null>(null)
   const [sourceNotice, setSourceNotice] = useState<string | null>(null)
   const [sources] = useState(() => new SourceNotices(setSourceNotice))
   // A channel's stream is one side of the meeting, as a source is: what is said of one never hides the other's.
   const [streamNotice, setStreamNotice] = useState<string | null>(null)
   const [streams] = useState(() => new SourceNotices(setStreamNotice))
+  const { state, meetingId } = standing
 
-  const stand = useCallback(
-    (state: SessionState, meetingId: string | null) => {
-      setStanding((before) => (state === "idle" ? NO_MEETING : { state, meetingId, since: before.since ?? Date.now() }))
-      if (state !== "idle") return
-      for (const side of ["microphone", "system"] as const) {
-        sources.set(side, null)
-        streams.set(side, null)
-      }
-    },
-    [sources, streams]
-  )
+  // A window that is made in the middle of a meeting has heard none of the events that led there.
   useEffect(() => {
-    void api.core.call("session.get", {}).then((reply) => {
-      if (reply.ok) stand(reply.result.state, reply.result.meetingId)
+    void core.call("session.get", {}).then((reply) => {
+      if (reply.ok) dispatch({ type: "read", ...reply.result, at: Date.now() })
     })
-  }, [stand])
+  }, [])
+  // Whether a meeting is kept is the core's to say: this window may not be the one that started it.
+  useEffect(() => {
+    if (meetingId === null) return
+    void core.call("meetings.get", { meetingId }).then((reply) => {
+      if (reply.ok) dispatch({ type: "kept", meetingId, keep: reply.result.meeting.keep })
+    })
+  }, [meetingId])
+  useEffect(() => {
+    if (state !== "idle") return
+    for (const side of ["microphone", "system"] as const) {
+      sources.set(side, null)
+      streams.set(side, null)
+    }
+  }, [state, sources, streams])
   useEvent("core:event", (said) => {
     if (said.event === "session.notice") {
       const { code, channel } = said.params
@@ -52,15 +55,41 @@ export function useMeeting(): MeetingView {
       else if (code !== "audio_gap") setNotice(sessionNoticeText(code))
     }
     if (said.event !== "session.state") return
-    stand(said.params.state, said.params.meetingId)
+    dispatch({ type: "said", state: said.params.state, meetingId: said.params.meetingId, at: Date.now() })
     // What was said of a meeting that waited for its core, or whose capture had ended, is over once it is live again.
     if (said.params.state === "live") setNotice(null)
   })
   useEvent("meeting:notice", (said) => {
     // A meeting that ended in the shell is one the core says nothing more of.
-    if (said.code === "meeting_ended") stand("idle", null)
+    if (said.code === "meeting_ended") dispatch({ type: "ended" })
     if ("source" in said) sources.set(said.source, sourceNoticeText(said))
     else setNotice(meetingNoticeText(said))
   })
-  return { ...standing, notice: notice ?? streamNotice ?? sourceNotice }
+
+  const start = useCallback(async (options: { keep: boolean }): Promise<void> => {
+    dispatch({ type: "startAsked" })
+    const reply = await api.invoke("meeting:start", options)
+    if (!reply.ok) dispatch({ type: "startRefused", error: reply.error })
+  }, [])
+  const dismissRefusal = useCallback(() => dispatch({ type: "refusalDismissed" }), [])
+  return { ...standing, notice: notice ?? streamNotice ?? sourceNotice, start, dismissRefusal }
+}
+
+/**
+ * The transcript of the meeting in session. The lines are the core's: what was said before this window listened is
+ * asked for, and the rest comes as events, each line once.
+ */
+export function useLiveTranscript(meetingId: string | null): Transcript {
+  const [transcript, dispatch] = useReducer(transcriptReducer, NO_TRANSCRIPT)
+  useEffect(() => {
+    dispatch({ type: "opened", meetingId })
+    if (meetingId === null) return
+    void core.call("meetings.get", { meetingId }).then((reply) => {
+      if (reply.ok) dispatch({ type: "loaded", meetingId, lines: reply.result.lines })
+    })
+  }, [meetingId])
+  useEvent("core:event", (said) => {
+    if (said.event === "session.transcript") dispatch({ type: "said", line: said.params })
+  })
+  return transcript
 }

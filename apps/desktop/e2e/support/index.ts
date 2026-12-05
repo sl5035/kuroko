@@ -1,13 +1,12 @@
-import { _electron as electron, expect, test as base, type ElectronApplication } from "@playwright/test"
-import { once } from "node:events"
+import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test"
 import fs from "node:fs"
-import type { AddressInfo } from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { connectCore, homePaths, type CoreConnection } from "@kuroko/core/client"
-import { WebSocketServer } from "ws"
+import { standInMicrophone, toneWav } from "./microphone"
+import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
-const APP_FOLDER = path.resolve(__dirname, "..")
+const APP_FOLDER = path.resolve(__dirname, "../..")
 const CORE_SERVICE_NAME = "Kuroko Core"
 /** Long enough for the second that passes before a first restart, and for a core to start after it. */
 export const CORE_READY_MS = 15_000
@@ -26,61 +25,8 @@ interface AppFixtures {
   stt: ScriptedSttServer
 }
 
-/** What the scripted provider says of the audio it hears, once it has heard a second of it: one finished line. */
+/** A line for the scripted provider to say. No log may hold a word of it. */
 export const SCRIPTED_LINE = "the quokka ships on friday"
-/** A second of 16-bit mono audio at 16 kHz, in bytes. */
-const SECOND_OF_AUDIO_BYTES = 32_000
-
-export interface ScriptedSttServer {
-  /** The address a core is given in place of the provider's own. */
-  url: string
-  /** How many streams were opened, and how much audio they were sent in all. */
-  heard(): { streams: number; audioBytes: number }
-}
-
-/** The one line as Deepgram says a finished one, with each word timed inside the first second of the stream. */
-function scriptedResults(): unknown {
-  const words = SCRIPTED_LINE.split(" ").map((word, index) => ({ word, start: 0.1 + index * 0.15, end: 0.2 + index * 0.15 }))
-  return { type: "Results", is_final: true, speech_final: true, channel: { alternatives: [{ transcript: SCRIPTED_LINE, words }] } }
-}
-
-/**
- * Plays Deepgram's part on a socket of this Mac: it takes a stream's audio, says its one line once it has heard a
- * second of it, and ends a stream that asks to be ended. No test reaches a real provider or uses a real key.
- */
-async function scriptedSttServer(): Promise<{ stt: ScriptedSttServer; close(): Promise<void> }> {
-  const server = new WebSocketServer({ host: "localhost", port: 0 })
-  await once(server, "listening")
-  const heard = { streams: 0, audioBytes: 0 }
-  server.on("connection", (socket) => {
-    heard.streams += 1
-    let streamBytes = 0
-    socket.on("message", (data, isBinary) => {
-      if (!isBinary) {
-        // The one message of the client's that needs an answer: it asks for the stream to end.
-        if (data.toString().includes('"CloseStream"')) {
-          socket.send(JSON.stringify({ type: "Metadata" }))
-          socket.close(1000)
-        }
-        return
-      }
-      const bytes = Buffer.isBuffer(data) ? data.length : 0
-      const saidBefore = streamBytes >= SECOND_OF_AUDIO_BYTES
-      streamBytes += bytes
-      heard.audioBytes += bytes
-      if (!saidBefore && streamBytes >= SECOND_OF_AUDIO_BYTES) socket.send(JSON.stringify(scriptedResults()))
-    })
-  })
-  const { port } = server.address() as AddressInfo
-  return {
-    stt: { url: `ws://localhost:${port}`, heard: () => ({ ...heard }) },
-    close: () =>
-      new Promise((resolve) => {
-        for (const socket of server.clients) socket.terminate()
-        server.close(() => resolve())
-      })
-  }
-}
 
 /** A test that gets its data folder and its app from here, so that neither outlives it. */
 export const test = base.extend<AppFixtures>({
@@ -133,6 +79,47 @@ export async function quitApp(app: ElectronApplication): Promise<void> {
     clearTimeout(overdue)
   }
   if (killed) throw new Error(`the app had not quit ${QUIT_MS} ms after it was asked to, and was killed`)
+}
+
+type LaunchApp = AppFixtures["launchApp"]
+
+/**
+ * The app on Chromium's stand-in microphone, set to listen to the microphone alone, with its settings window open.
+ * `asksTheShell` leaves Chromium's stand-in for asking the user out, so that a request is put to the shell.
+ */
+export async function startedOnStandInMicrophone(
+  launchApp: LaunchApp,
+  { asksTheShell = false } = {}
+): Promise<{ app: ElectronApplication; toolbar: Page; settings: Page }> {
+  const tone = base.info().outputPath("tone.wav")
+  fs.writeFileSync(tone, toneWav())
+  const app = await launchApp(process.env, standInMicrophone(tone, asksTheShell))
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  await toolbar.evaluate(`window.api.invoke("settings:update", { audioSource: "microphone" })`)
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await expect(settings.getByRole("heading", { name: "Diagnostics" })).toBeVisible()
+  return { app, toolbar, settings }
+}
+
+/**
+ * Waits until the toolbar's window holds all its page draws. The page asks the shell for a window of its size each time
+ * that changes, so what it has just come to show can lie outside the window for a moment, where nobody sees it.
+ */
+export async function toolbarFitted(toolbar: Page): Promise<void> {
+  const fits = `(() => {
+    const drawn = document.getElementById("root")?.firstElementChild?.getBoundingClientRect()
+    return drawn !== undefined && Math.ceil(drawn.width) <= window.innerWidth && Math.ceil(drawn.height) <= window.innerHeight
+  })()`
+  await expect.poll(() => toolbar.evaluate<boolean>(fits)).toBe(true)
+}
+
+/** The window of the app's that shows the page whose address ends so, once the shell has made it. */
+export async function windowAt(app: ElectronApplication, ending: string): Promise<Page> {
+  let found: Page | undefined
+  await expect.poll(() => (found = app.windows().find((page) => page.url().endsWith(ending))) !== undefined).toBe(true)
+  if (found === undefined) throw new Error(`the app has no window at an address that ends ${ending}`)
+  return found
 }
 
 /** Connects as a client of its own, as soon as a core serves the socket; the connection has what that core said in its hello. */

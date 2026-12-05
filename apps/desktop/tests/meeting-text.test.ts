@@ -10,9 +10,9 @@ const FAILURES: CaptureFailure[] = ["denied", "not_found", "unreadable", "no_aud
 describe("what the user is told when a source of the capture cannot be opened", () => {
   const microphone = (failure: CaptureFailure): string | null => sourceNoticeText({ code: "source_failed", source: "microphone", failure })
 
-  // The app has no settings screen for it: a microphone is picked in the source menu of the transcript tab.
-  it("a picked microphone that is gone: pick another in the source menu", () => {
-    expect(microphone("not_found")).toBe("The selected microphone was not found. Pick another one in the source menu.")
+  // No window lists the microphones any more, so there is none to pick instead: the source menu offers the default one.
+  it("a microphone picked earlier that is gone: go back to the default one in the source menu", () => {
+    expect(microphone("not_found")).toBe("The microphone picked earlier was not found. Choose the default one in the source menu.")
   })
 
   it("a microphone macOS will not let Kuroko use: where to allow it", () => {
@@ -21,14 +21,16 @@ describe("what the user is told when a source of the capture cannot be opened", 
 
   it("any other failure of the microphone: that it could not be opened, and what to do", () => {
     for (const failure of ["unreadable", "no_audio", "failed"] as const) {
-      expect(microphone(failure)).toBe("The microphone could not be opened. Pick another one in the source menu.")
+      expect(microphone(failure)).toBe(
+        "The microphone could not be opened. Check that it is connected, then pause and resume to try again."
+      )
     }
   })
 
-  it("system audio, whatever went wrong: the permission it needs, and the way round it", () => {
+  it("system audio, whatever went wrong: the permission it needs, and no way round it that needs a microphone to be picked", () => {
     for (const failure of FAILURES) {
-      expect(sourceNoticeText({ code: "source_failed", source: "system", failure })).toMatch(
-        /^System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko/
+      expect(sourceNoticeText({ code: "source_failed", source: "system", failure })).toBe(
+        "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security)."
       )
     }
   })
@@ -42,7 +44,9 @@ describe("what the user is told of a source that runs", () => {
   })
 
   it("that it sends no sound, with what to check, for either source", () => {
-    expect(sourceNoticeText({ code: "source_silent", source: "microphone" })).toMatch(/^The microphone isn't sending any sound\./)
+    expect(sourceNoticeText({ code: "source_silent", source: "microphone" })).toBe(
+      "The microphone isn't sending any sound. Check that it isn't muted."
+    )
     expect(sourceNoticeText({ code: "source_silent", source: "system" })).toMatch(/^No sound is coming from this Mac's audio\./)
   })
 
@@ -91,8 +95,8 @@ describe("what the user is told of the core's speech-to-text streams", () => {
 })
 
 describe("what the user is told of a control the shell refused", () => {
-  it("that speech-to-text is not set up, that the core is not running, or the code of anything else", () => {
-    expect(meetingError({ code: "not_configured" })).toBe("Speech-to-text is not set up yet, so listening can't start.")
+  it("that speech-to-text has no key, that the core is not running, or the code of anything else", () => {
+    expect(meetingError({ code: "not_configured" })).toBe("Listening needs a speech-to-text key, and none is set up yet.")
     expect(meetingError({ code: "unavailable" })).toBe("Kuroko's core is not running right now. Try again in a moment.")
     expect(meetingError({ code: "conflict" })).toBe("Kuroko couldn't do that (conflict). Try again in a moment.")
   })

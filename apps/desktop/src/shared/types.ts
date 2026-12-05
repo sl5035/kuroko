@@ -199,14 +199,3 @@ export interface CoreStatus {
 
 /** One step of dragging the toolbar (and the panel with it): offsets are from where the pointer went down. */
 export type DragStep = { phase: "start" } | { phase: "move"; dx: number; dy: number } | { phase: "end" }
-
-export function speakerLabel(speaker: number | null): string {
-  return speaker === null ? "" : `Speaker ${speaker + 1}`
-}
-
-export const CHANNEL_LABELS: Record<Channel, string> = { you: "You", them: "Them" }
-
-/** Label for a transcript line: You / Them when the channel is known, else the diarized speaker. */
-export function segmentLabel(s: { speaker: number | null; channel?: Channel | null }): string {
-  return s.channel ? CHANNEL_LABELS[s.channel] : speakerLabel(s.speaker)
-}

@@ -1,11 +1,15 @@
 import { useState } from "react"
-import { Activity } from "lucide-react"
+import { Activity, Captions } from "lucide-react"
 import { t } from "@shared/i18n"
 import { SettingsDiagnostics } from "./SettingsDiagnostics"
+import { SettingsMeetings } from "./SettingsMeetings"
 import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar"
 
 /** The window's sections, in the sidebar's order. Another section is another line here. */
-const SECTIONS: SettingsSection[] = [{ id: "diagnostics", label: t("Diagnostics"), icon: Activity, view: SettingsDiagnostics }]
+const SECTIONS: SettingsSection[] = [
+  { id: "diagnostics", label: t("Diagnostics"), icon: Activity, view: SettingsDiagnostics },
+  { id: "meetings", label: t("Meetings"), icon: Captions, view: SettingsMeetings }
+]
 
 /** The settings window: what is not part of a live call. The sidebar chooses the section shown beside it. */
 export function SettingsWindow() {

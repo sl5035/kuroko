@@ -1,60 +1,16 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test"
-import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
 import type { CaptureState } from "../src/shared/capture"
 import type { MeetingReply } from "../src/shared/ipc"
-import { CORE_READY_MS, hearingCore, SCRIPTED_LINE, test } from "./support"
+import { CORE_READY_MS, hearingCore, SCRIPTED_LINE, startedOnStandInMicrophone as started, test, toolbarFitted } from "./support"
+import { audioInputHeldBack } from "./support/microphone"
 
 /** A frame is 20 ms of audio at 16 kHz: 320 samples, fifty times a second. */
 const FRAME_SAMPLES = 320
 /** Long enough for a window to be made, its page loaded and a microphone opened in it, on a busy machine. */
 const CAPTURE_READY_MS = 20_000
-
-/** One second of a 440 Hz tone as a WAV file: 16-bit mono at 48 kHz, which Chromium's stand-in microphone plays round and round. */
-function toneWav(): Buffer {
-  const rate = 48_000
-  const samples = Buffer.alloc(rate * 2)
-  for (let index = 0; index < rate; index++)
-    samples.writeInt16LE(Math.round(8_000 * Math.sin((2 * Math.PI * 440 * index) / rate)), index * 2)
-  const header = Buffer.alloc(44)
-  header.write("RIFF", 0, "ascii")
-  header.writeUInt32LE(36 + samples.length, 4)
-  header.write("WAVEfmt ", 8, "ascii")
-  header.writeUInt32LE(16, 16)
-  // PCM, one channel, the rate, bytes a second, bytes a sample frame, bits a sample.
-  header.writeUInt16LE(1, 20)
-  header.writeUInt16LE(1, 22)
-  header.writeUInt32LE(rate, 24)
-  header.writeUInt32LE(rate * 2, 28)
-  header.writeUInt16LE(2, 32)
-  header.writeUInt16LE(16, 34)
-  header.write("data", 36, "ascii")
-  header.writeUInt32LE(samples.length, 40)
-  return Buffer.concat([header, samples])
-}
-
-/**
- * Chromium's stand-in for the microphone, fed from a file, so that no real device is opened. With it goes Chromium's
- * stand-in for asking the user, which grants every request itself, unless the request is to be put to the shell.
- */
-function standInMicrophone(tone: string, asksTheShell: boolean): string[] {
-  const microphone = ["--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${tone}`]
-  return asksTheShell ? microphone : [...microphone, "--use-fake-ui-for-media-stream"]
-}
-
-/**
- * Whether macOS starts no audio input just now, which it does not behind a locked screen or under a closed lid.
- * Chromium's audio service sets up the Mac's own input before it opens even its stand-in microphone, and waits
- * for that without end, so a capture then never gets as far as its first frame.
- */
-function audioInputHeldBack(): boolean {
-  const registry = (...args: string[]): string => execFileSync("/usr/sbin/ioreg", args, { encoding: "utf8" })
-  const locked = registry("-r", "-d", "1", "-n", "Root", "-k", "IOConsoleLocked").includes('"IOConsoleLocked" = Yes')
-  const lidClosed = registry("-r", "-d", "4", "-k", "AppleClamshellState").includes('"AppleClamshellState" = Yes')
-  return locked || lidClosed
-}
 
 /** Asks for a control of the meeting over the bridge, as the toolbar's buttons do. A capture runs only in a meeting. */
 function meeting(window: Page, control: "start" | "finish" | "discard", options?: { keep: boolean }): Promise<MeetingReply> {
@@ -93,24 +49,6 @@ function captureState(window: Page): Promise<CaptureState> {
 /** What a page is told when it asks whether it may use the microphone, which the shell's permission check answers. */
 function microphonePermission(window: Page): Promise<string> {
   return window.evaluate<string>(`navigator.permissions.query({ name: "microphone" }).then((status) => status.state)`)
-}
-
-type LaunchApp = (env?: NodeJS.ProcessEnv, switches?: string[]) => Promise<ElectronApplication>
-
-/**
- * The app on Chromium's stand-in microphone, set to listen to the microphone alone, with its settings window open.
- * `asksTheShell` leaves Chromium's stand-in for asking the user out, so that a request is put to the shell.
- */
-async function started(launchApp: LaunchApp, { asksTheShell = false } = {}) {
-  const tone = test.info().outputPath("tone.wav")
-  fs.writeFileSync(tone, toneWav())
-  const app = await launchApp(process.env, standInMicrophone(tone, asksTheShell))
-  const toolbar = await app.firstWindow()
-  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
-  await toolbar.evaluate(`window.api.invoke("settings:update", { audioSource: "microphone" })`)
-  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
-  await expect(settings.getByRole("heading", { name: "Diagnostics" })).toBeVisible()
-  return { app, toolbar, settings }
 }
 
 /** Kills the process of the capture window's page, and gives the page of the window the shell makes in its place. */
@@ -164,7 +102,13 @@ test("a meeting's capture has a window of its own that is never shown, is made a
   // and nothing is left running. The click also opens the panel, which is the window made here.
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
   await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Listen" }).click()])
-  await expect(toolbar.getByText("Speech-to-text is not set up yet, so listening can't start.")).toBeVisible()
+  await expect(toolbar.getByText("Listening needs a speech-to-text key, and none is set up yet.")).toBeVisible()
+  // The key is to be set in the settings window, so the toolbar offers the way there: to the one window there is.
+  await toolbarFitted(toolbar)
+  await toolbar.screenshot({ path: test.info().outputPath("toolbar-refused.png") })
+  await toolbar.getByRole("button", { name: "Open Settings" }).click()
+  await expect(toolbar.getByText("Listening needs a speech-to-text key, and none is set up yet.")).toHaveCount(0)
+  expect(app.windows().filter((page) => page.url().endsWith("#/settings"))).toHaveLength(1)
   expect(await captureWindows(app)).toEqual([])
   expect((await captureState(settings)).stage).toBe("idle")
 
@@ -243,6 +187,7 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
   // The frames went on to the core over the shell's connection, and from there to the one provider the core was
   // given, as one stream: only the microphone is captured, and the channel is the speaker.
   await expect.poll(() => stt.heard().audioBytes, { timeout: CAPTURE_READY_MS }).toBeGreaterThan(32_000)
+  stt.say(SCRIPTED_LINE, "final")
   await expect.poll(() => said, { timeout: CAPTURE_READY_MS }).toEqual([`microphone: ${SCRIPTED_LINE}`])
   expect(stt.heard().streams).toBe(1)
 

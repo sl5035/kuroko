@@ -7,7 +7,7 @@ type SourceNotice = Extract<MeetingNotice, { source: CaptureSource }>
 
 /** Why a control of the meeting was refused, in words for the user. */
 export function meetingError(error: CoreFailure): string {
-  if (error.code === "not_configured") return t("Speech-to-text is not set up yet, so listening can't start.")
+  if (error.code === "not_configured") return t("Listening needs a speech-to-text key, and none is set up yet.")
   if (error.code === "unavailable") return t("Kuroko's core is not running right now. Try again in a moment.")
   return t("Kuroko couldn't do that ({code}). Try again in a moment.", { code: error.code })
 }
@@ -15,13 +15,14 @@ export function meetingError(error: CoreFailure): string {
 function failureText(source: CaptureSource, failure: CaptureFailure): string {
   if (source === "system") {
     return t(
-      "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security). On older macOS, install BlackHole and pick it as the microphone."
+      "System audio needs macOS 13 or newer and Screen & System Audio Recording permission for Kuroko (System Settings → Privacy & Security)."
     )
   }
   if (failure === "denied") return t("Microphone access was denied. Allow Kuroko in System Settings → Privacy & Security → Microphone.")
-  // The id asked for names no device: a microphone picked earlier is unplugged.
-  if (failure === "not_found") return t("The selected microphone was not found. Pick another one in the source menu.")
-  return t("The microphone could not be opened. Pick another one in the source menu.")
+  // The id asked for names no device: a microphone picked earlier is unplugged. The source menu goes back to the default one.
+  if (failure === "not_found") return t("The microphone picked earlier was not found. Choose the default one in the source menu.")
+  // A capture that is started again opens its sources again, which pausing and resuming does.
+  return t("The microphone could not be opened. Check that it is connected, then pause and resume to try again.")
 }
 
 /** What to show of a source of the capture, or null for what clears it: a source that opened or is heard again. */
@@ -33,7 +34,7 @@ export function sourceNoticeText(said: SourceNotice): string | null {
       return said.fellBack ? t("The microphone you picked is gone, so Kuroko is using the default one.") : null
     case "source_silent":
       return said.source === "microphone"
-        ? t("The microphone isn't sending any sound. Check that it isn't muted, or pick another one in the source menu.")
+        ? t("The microphone isn't sending any sound. Check that it isn't muted.")
         : t("No sound is coming from this Mac's audio. If the call is playing, check where its sound goes.")
     case "source_opened":
     case "source_heard":

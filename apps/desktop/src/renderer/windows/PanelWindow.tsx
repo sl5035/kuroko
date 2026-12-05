@@ -5,7 +5,6 @@ import {
   AUDIO_SOURCE_LABELS,
   autoAnswerAllowed,
   OWN_KEY_PRESETS,
-  segmentLabel,
   type AudioSource,
   type ChatChunk,
   type ChatMessage,
@@ -14,15 +13,13 @@ import {
 } from "@shared/types"
 import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
-import { useLiveTranscript, type Interim, type TranscriptLine } from "@/lib/capture"
 import { useWindowDrag } from "@/lib/drag"
 import { plainError } from "@/lib/errors"
-import { useMeeting } from "@/lib/meeting"
-import { meetingError } from "@/lib/meetingText"
+import { useLiveTranscript, useMeeting } from "@/lib/meeting"
 import { answerRow, toExchanges, type Exchange } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
+import { toTurns, type Interim, type TranscriptLine, type Turn } from "@/lib/transcript"
 import { useEvent, useSettings } from "@/lib/hooks"
-import { listAudioInputs, type AudioInputDevice } from "@/lib/audio"
 import { cn, copyText } from "@/lib/utils"
 import { markdownToPlain } from "@/lib/plain-text"
 import { Button } from "@/components/ui/button"
@@ -532,29 +529,9 @@ function OwnKeyForm({ current, onClose }: { current: OwnKeyView | null; onClose:
   )
 }
 
-interface Turn {
-  side: "you" | "them" | "other"
-  label: string
-  texts: string[]
-}
-
-/** Speaker labels stay English as data (the model and saved meetings read them); translate them on screen. */
-function speakerText(label: string): string {
-  const numbered = label.match(/^Speaker (\d+)$/)
-  return numbered ? t("Speaker {n}", { n: numbered[1] }) : t(label)
-}
-
-/** Consecutive lines from the same side become one turn. */
-function toTurns(lines: TranscriptLine[]): Turn[] {
-  const turns: Turn[] = []
-  for (const l of lines) {
-    const side = l.channel ?? "other"
-    const label = segmentLabel(l) || ""
-    const last = turns[turns.length - 1]
-    if (last && last.side === side && last.label === label) last.texts.push(l.text)
-    else turns.push({ side, label, texts: [l.text] })
-  }
-  return turns
+/** The channel is the speaker: the microphone is you, system audio is them. */
+function speakerName(side: Turn["side"]): string {
+  return side === "you" ? t("You") : t("Them")
 }
 
 function Transcript(props: {
@@ -569,21 +546,16 @@ function Transcript(props: {
   deviceId: string
   onDevice: (id: string) => void
 }) {
-  const { status, lines, interim, onAnswer } = props
+  const { status, lines, interim, notice, onAnswer } = props
   const [copied, setCopied] = useState(false)
-  // Why the start asked for here was refused, until one is accepted: the toolbar shows its own.
-  const [refusal, setRefusal] = useState<string | null>(null)
-  const notice = refusal ?? props.notice
-  const start = () =>
-    void api.invoke("meeting:start", { keep: true }).then((reply) => setRefusal(reply.ok ? null : meetingError(reply.error)))
   const [busy, setBusy] = useState(false)
   useEvent("chat:busy", setBusy)
-  const live = [interim.them, interim.you, interim.other].filter(Boolean).join(" ")
+  const live = [interim.them?.text, interim.you?.text].filter(Boolean).join(" ")
   const list = useStickToBottom<HTMLDivElement>([lines.length, live])
 
   const turns = toTurns(lines)
   const answerAt = answerRow(turns, status !== "idle")
-  const text = turns.map((turn) => (turn.label ? `${speakerText(turn.label)}: ${turn.texts.join(" ")}` : turn.texts.join(" "))).join("\n")
+  const text = turns.map((turn) => `${speakerName(turn.side)}: ${turn.texts.join(" ")}`).join("\n")
   const copy = async () => {
     if (await copyText(text)) {
       setCopied(true)
@@ -600,10 +572,10 @@ function Transcript(props: {
       )}
       {status === "idle" ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
-          <p className="text-body text-fg-3">{t("The live transcript shows here while listening.")}</p>
-          <Button variant="primary" size="sm" className="rounded-full px-3" onClick={start}>
-            <Mic className="h-3.5 w-3.5" /> {t("Start listening")}
-          </Button>
+          {/* Only the toolbar starts a meeting: it is where the choice not to keep one is made. */}
+          <p className="text-body text-fg-3">
+            {t("The live transcript shows here while listening. Press Listen on the toolbar to start.")}
+          </p>
         </div>
       ) : (
         <div ref={list.ref} onScroll={list.onScroll} className="scroll selectable min-h-0 flex-1 px-4 py-2">
@@ -616,9 +588,9 @@ function Transcript(props: {
                 answer={i === answerAt ? <AnswerChip busy={busy} onAnswer={() => onAnswer(turn.texts.join(" "))} /> : null}
               />
             ))}
-            {(["them", "other", "you"] as const).map((side) => {
-              const words = interim[side]
-              return words ? <TurnRow key={`live-${side}`} turn={{ side, label: "", texts: [words] }} live /> : null
+            {(["them", "you"] as const).map((side) => {
+              const words = interim[side]?.text
+              return words ? <TurnRow key={`live-${side}`} turn={{ side, echo: false, texts: [words] }} live /> : null
             })}
           </div>
           {!text && !live && <p className="py-1 text-body text-fg-3">{status === "starting" ? t("Starting…") : t("Listening…")}</p>}
@@ -644,10 +616,9 @@ function Transcript(props: {
 /** A speaker's name and what they said; the other side's words read brightest, yours a step back. */
 function TurnRow({ turn, live, answer }: { turn: Turn; live?: boolean; answer?: React.ReactNode }) {
   const mine = turn.side === "you"
-  const name = turn.label ? speakerText(turn.label) : mine ? t("You") : t("Them")
   return (
     <>
-      <span className={cn("py-1 text-ui font-medium leading-[22px]", mine ? "text-fg-2" : "text-fg-3")}>{name}</span>
+      <span className={cn("py-1 text-ui font-medium leading-[22px]", mine ? "text-fg-2" : "text-fg-3")}>{speakerName(turn.side)}</span>
       <div className={cn("flex items-start gap-3 py-1 text-content", live ? "text-fg-3" : mine ? "text-fg-2" : "text-fg")}>
         <div className="min-w-0 flex-1 space-y-1">
           {turn.texts.map((line, i) => (
@@ -678,7 +649,7 @@ const MENU_MAX_HEIGHT = 288
 /** The gap under the menu (above its button) plus the panel's margin and padding above it. */
 const MENU_CLEARANCE = 20
 
-/** What to listen to and which microphone: one button, one small menu. */
+/** What to listen to, and the way back to the default microphone from one picked earlier: one button, one small menu. */
 function SourceMenu({
   source,
   onSource,
@@ -691,7 +662,6 @@ function SourceMenu({
   onDevice: (id: string) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [devices, setDevices] = useState<AudioInputDevice[]>([])
   const [maxHeight, setMaxHeight] = useState(MENU_MAX_HEIGHT)
   const ref = useRef<HTMLDivElement>(null)
   const toggle = () => {
@@ -702,10 +672,6 @@ function SourceMenu({
   }
   useEffect(() => {
     if (!open) return
-    // Read the microphones again each time, so new devices show up.
-    void listAudioInputs()
-      .then(setDevices)
-      .catch(() => setDevices([]))
     const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false)
     }
@@ -751,25 +717,17 @@ function SourceMenu({
               {s === source && <Check className="h-3.5 w-3.5 text-fg" />}
             </button>
           ))}
-          {source !== "system" && (
+          {/* No window on screen may use a device, so none can list the microphones by name: there is the default to go back to. */}
+          {source !== "system" && deviceId !== "" && (
             <>
               <p className="px-2 pb-1 pt-2.5 text-meta font-medium text-fg-4">{t("Microphone")}</p>
-              {[{ id: "", label: t("Default microphone"), isMonitor: false }, ...devices].map((d) => (
-                <button
-                  key={d.id || "default"}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={d.id === deviceId}
-                  className={item}
-                  onClick={() => onDevice(d.id)}
-                >
-                  <span className="min-w-0 flex-1 truncate">{d.isMonitor ? t("{label} (system audio)", { label: d.label }) : d.label}</span>
-                  {d.id === deviceId && <Check className="h-3.5 w-3.5 shrink-0 text-fg" />}
-                </button>
-              ))}
-              {deviceId && !devices.some((d) => d.id === deviceId) && (
-                <p className="px-2 py-1.5 text-body text-fg-4">{t("Previously selected device (unplugged)")}</p>
-              )}
+              <button type="button" role="menuitemradio" aria-checked className={item}>
+                <span className="flex-1">{t("The microphone picked earlier")}</span>
+                <Check className="h-3.5 w-3.5 shrink-0 text-fg" />
+              </button>
+              <button type="button" role="menuitemradio" aria-checked={false} className={item} onClick={() => onDevice("")}>
+                <span className="flex-1">{t("Default microphone")}</span>
+              </button>
             </>
           )}
         </div>
