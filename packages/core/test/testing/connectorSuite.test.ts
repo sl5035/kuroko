@@ -14,11 +14,12 @@ import { at, issue, message, removal } from "../ingest/support"
 const ALWAYS = [
   "stores all the recorded source holds, and adds no event when it syncs again, whether from its cursors or from the start",
   "loses nothing and repeats nothing when a sync stops after any batch and another follows",
+  "resumes from its cursors, if it says it can: a second sync reads no stream of several batches whole again",
   "stops at the window's end: a sync inside the recording stores nothing that happened later, and the next brings the rest",
   "yields events that fit the event schema, with the versions of each object in order",
   "sends no request to a host it has not declared"
 ]
-const [TWICE, STOPPED, WINDOW, SCHEMA, HOSTS] = ALWAYS
+const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS] = ALWAYS
 const EDIT = "turns an edit into a second version of its object, and the version edited last is the one that is live"
 const DELETION = "turns a deletion into a tombstone"
 const ABSENCE = "turns an item that went out of sight into an absence"
@@ -60,6 +61,10 @@ interface Quirks {
   beforePage?(platform: TestPlatform): Promise<void>
   /** Reads on whatever the window says. */
   ignoresWindow?: boolean
+  /** Reads every stream from its first page, whatever cursor it is handed. */
+  ignoresCursor?: boolean
+  /** What it says of itself: that it resumes from a cursor, unless this is false. */
+  incremental?: boolean
 }
 
 /**
@@ -72,11 +77,11 @@ function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): Con
     const read = ++built
     return {
       source: "made-up",
-      capabilities: { incremental: true, fidelity: "upsert", push: false },
+      capabilities: { incremental: quirks.incremental ?? true, fidelity: "upsert", push: false },
       streams: () => Promise.resolve(Object.keys(pages)),
       async *sync(stream, cursor, window) {
         const streamPages = pages[stream] ?? []
-        const from = typeof cursor === "number" ? cursor : 0
+        const from = typeof cursor === "number" && quirks.ignoresCursor !== true ? cursor : 0
         const cursorAt = (pagesRead: number): number => quirks.cursorAfter?.(pagesRead, pagesRead - from) ?? pagesRead
         for (let page = from; page < streamPages.length; page++) {
           await quirks.beforePage?.(platform)
@@ -121,7 +126,7 @@ function allPassed(...names: (string | undefined)[]): Record<string, string> {
 }
 
 describe("connectorSuite", () => {
-  test("registers its five tests for every connector, and one more for each kind of change the recorded source declares", () => {
+  test("registers its six tests for every connector, and one more for each kind of change the recorded source declares", () => {
     const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
       const registered: string[] = []
       const { at: after, during, holds } = CONTENTS
@@ -265,6 +270,25 @@ describe("connectorSuite", () => {
     const overlapping = paged(PAGES, { cursorAfter: (pagesRead) => Math.max(0, pagesRead - 1) })
 
     expect(await outcomes(subject(overlapping))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("fails a connector that says it resumes from a cursor and reads every stream whole again all the same", async () => {
+    const rereading = paged(PAGES, { ignoresCursor: true })
+
+    const ended = await outcomes(subject(rereading))
+
+    expect(ended[RESUMES ?? ""]).toBe(
+      'a second sync read all 6 events of stream "chat" again from its stored cursor: ' +
+        "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+    )
+    // Nothing is lost or repeated by it: the log forgives what it already holds, so no other test can tell.
+    expect({ ...ended, [RESUMES ?? ""]: PASSED }).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
+  test("passes a connector that reads every stream whole again on each sync, when it does not say it resumes from a cursor", async () => {
+    const mirroring = paged(PAGES, { ignoresCursor: true, incremental: false })
+
+    expect(await outcomes(subject(mirroring))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
   })
 
   test("fails a connector that reads on past the end of its window", async () => {

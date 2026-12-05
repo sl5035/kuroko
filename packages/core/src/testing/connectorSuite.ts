@@ -72,6 +72,10 @@ interface Bench {
 interface Outcome {
   inserted: number
   platform: TestPlatform
+  /** Whether the connector says it resumes from a cursor. */
+  incremental: boolean
+  /** Each stream with how many batches and events the sync read of it, the events the log already held among them. */
+  read: { stream: string; batches: number; events: number }[]
 }
 
 /** What a sync leaves behind: the events the log holds, and where each stream's cursor stands. */
@@ -130,6 +134,22 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       }
     }
   })
+
+  test("resumes from its cursors, if it says it can: a second sync reads no stream of several batches whole again", () =>
+    onBench(at, async (bench) => {
+      const first = await syncAll(bench, subject)
+      bench.clock.advance(BETWEEN_SYNCS_MS)
+      const second = await syncAll(bench, subject)
+      if (!second.incremental) return
+      for (const { stream, batches, events } of first.read) {
+        const again = second.read.find((read) => read.stream === stream)?.events ?? 0
+        check(
+          batches < 2 || again < events,
+          `a second sync read all ${events} events of stream ${JSON.stringify(stream)} again from its stored cursor: ` +
+            "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+        )
+      }
+    }))
 
   test("stops at the window's end: a sync inside the recording stores nothing that happened later, and the next brings the rest", () =>
     onBench(during, async (bench) => {
@@ -223,11 +243,13 @@ function fresh(subject: ConnectorSubject, shared: { clock: FakeClock; random?: R
 async function syncAll({ db, accountId, clock, random }: Bench, subject: ConnectorSubject): Promise<Outcome> {
   const { platform, connector } = fresh(subject, { clock, random })
   let inserted = 0
+  const read: Outcome["read"] = []
   for (const stream of await connector.streams()) {
     const result = await syncStream({ db, clock, random, logger: platform.logger }, { account: { id: accountId }, connector, stream })
     inserted += result.inserted
+    read.push({ stream, batches: result.batches, events: result.inserted + result.duplicates })
   }
-  return { inserted, platform }
+  return { inserted, platform, incremental: connector.capabilities.incremental, read }
 }
 
 /** Stores the first batches of one stream and then abandons the connector's iterator, as a process that dies there would. */
