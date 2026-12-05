@@ -1,6 +1,6 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test"
 import { answeringCore, closeSettings, CORE_READY_MS, focusedWindow, SETTINGS_TITLE, test, windowAt } from "./support"
-import { screenLocked } from "./support/screen"
+import { focusHeldBack } from "./support/screen"
 
 /** A question the scripted provider answers from the sample workspace, with a line that cites its source. */
 const OWNER = "Who owns ENG-101, the billing migration?"
@@ -37,7 +37,7 @@ test("nothing that arrives takes the focus or opens a window: not the lines of a
   launchApp,
   models
 }) => {
-  test.skip(screenLocked(), "the Mac's screen is locked, and behind it no window takes the focus: one that took it could not be told")
+  test.skip(focusHeldBack(), "the Mac's screen is locked or its screen saver is up, and no window takes the focus then")
   const app = await launchApp()
   const toolbar = await app.firstWindow()
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")

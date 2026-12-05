@@ -15,6 +15,7 @@ import {
   showSection,
   test
 } from "./support"
+import { focusHeldBack } from "./support/screen"
 
 /** Nobody's key: no provider is ever sent it. */
 const MADE_UP_KEY = "made-up-anthropic-key-for-the-settings-0123456789"
@@ -163,9 +164,10 @@ test("the settings window shows what the core is doing, follows it through a res
   await expect(reopened.getByRole("status")).toHaveText("Running")
 })
 
-// Behind a locked screen no window of any app takes the focus, so this fails there, whatever the code does. It is a
-// test of its own for that reason: nothing else that is checked of the settings window waits behind it.
+// Behind a locked screen or a screen saver no window of any app takes the focus, whatever the code does. So this is a
+// test of its own, skipped there: nothing else that is checked of the settings window waits behind it.
 test("the settings window takes the focus when the user opens it", async ({ launchApp }) => {
+  test.skip(focusHeldBack(), "the Mac's screen is locked or its screen saver is up, and no window takes the focus then")
   const app = await launchApp()
   const toolbar = await app.firstWindow()
   await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
