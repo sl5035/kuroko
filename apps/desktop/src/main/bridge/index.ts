@@ -14,7 +14,7 @@ import { dragStep, heardText, meetingOptions, panelLayout, rendererSettingsPatch
 export interface IpcDeps {
   settings: SettingsStore
   windows: WindowManager
-  meeting: Pick<MeetingController, "start" | "pause" | "resume" | "finish" | "discard" | "onNotice">
+  meeting: Pick<MeetingController, "start" | "pause" | "resume" | "finish" | "discard" | "onNotice" | "interruptedBy">
   chat: ChatService
   logger: Logger
   ownKey: OwnKeyService
@@ -147,7 +147,7 @@ export function registerIpc(deps: IpcDeps): void {
   })
 
   // The core. The relay also sends the core's events and each change of its state to every window.
-  const relay = relayCore({ core, windows, setTimer, logger })
+  const relay = relayCore({ core, meeting, windows, setTimer, logger })
   handle("core:call", (_e, method, params) => relay.call(method, params))
   handle("core:state", () => core.status)
 

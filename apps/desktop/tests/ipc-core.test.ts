@@ -144,8 +144,11 @@ function supervised() {
   return { supervisor, ready, exit, startAgain }
 }
 
+/** A shell that holds no meeting: everything the core says of its session is for the windows. */
+const NO_MEETING = { interruptedBy: (): boolean => false }
+
 /** The bridge's handlers over that supervisor, with `invoke` calling one as the panel's own top-level frame does. */
-function bridge(core = supervised()) {
+function bridge(core = supervised(), interruptedBy: (said: unknown) => boolean = NO_MEETING.interruptedBy) {
   const frame = {}
   const panel = { mainFrame: frame }
   const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
@@ -160,7 +163,7 @@ function bridge(core = supervised()) {
     setTimer: deadlines.setTimer,
     logger: { warn: log("warn"), error: log("error") },
     settings: { onChange: () => {}, on: () => {} },
-    meeting: { onNotice: () => {} },
+    meeting: { onNotice: () => {}, interruptedBy },
     chat: new EventEmitter(),
     capture: { onStatus: () => {} }
   } as never)
@@ -179,8 +182,8 @@ function bridge(core = supervised()) {
 }
 
 /** A bridge whose core is ready, with the connection the supervisor has to it. */
-async function readyBridge(answer?: Parameters<typeof fakeClient>[0]) {
-  const made = bridge()
+async function readyBridge(answer?: Parameters<typeof fakeClient>[0], interruptedBy?: (said: unknown) => boolean) {
+  const made = bridge(supervised(), interruptedBy)
   made.core.supervisor.start()
   const client = await made.core.ready(fakeClient(answer))
   return { ...made, client }
@@ -341,6 +344,7 @@ describe("a window's call that the core does not answer", () => {
     const logger = { warn: vi.fn(), error: vi.fn() }
     const relay = relayCore({
       core: { client, onChange: () => {} },
+      meeting: NO_MEETING,
       windows: { broadcast: () => {} },
       setTimer: deadlines.setTimer,
       logger
@@ -459,6 +463,28 @@ describe("the core's events, for the windows", () => {
     expect(sent("core:event")).toEqual([{ event, params: said }])
   })
 
+  // A window takes an idle session for the end of the meeting, and of its own meeting the shell says what became of it.
+  it("keep from the windows that a session ended when that only interrupts the shell's meeting, and nothing else", async () => {
+    const stopped = { state: "idle", meetingId: "m1", reason: "stop" }
+    const asked: unknown[] = []
+    const { client, sent } = await readyBridge(undefined, (said) => {
+      asked.push(said)
+      return said === stopped
+    })
+    const finished = { state: "idle", meetingId: "m1", reason: "finish" }
+
+    client.emit("session.state", stopped)
+    client.emit("session.state", finished)
+    client.emit("meetings.changed", { meetingId: "m1" })
+
+    expect(sent("core:event")).toEqual([
+      { event: "session.state", params: finished },
+      { event: "meetings.changed", params: { meetingId: "m1" } }
+    ])
+    // Only what is said of the session is the meeting's to judge.
+    expect(asked).toEqual([stopped, finished])
+  })
+
   // Another part of the shell may have this connection send it an event that no window may hear.
   it("pass on no other event, though the connection tells of one", async () => {
     const { client, sent } = await readyBridge()
@@ -575,7 +601,13 @@ describe("the relay on a real connection to a core", () => {
     const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
     const logger = { warn: vi.fn(), error: vi.fn() }
     const { setTimer } = heldTimers()
-    const relay = relayCore({ core: { client: core.client, onChange: () => {} }, windows: { broadcast } as never, setTimer, logger })
+    const relay = relayCore({
+      core: { client: core.client, onChange: () => {} },
+      meeting: NO_MEETING,
+      windows: { broadcast } as never,
+      setTimer,
+      logger
+    })
     return { core, relay, broadcast, logger }
   }
 

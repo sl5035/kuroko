@@ -97,6 +97,11 @@ function nameOf(err: unknown): string {
   return err instanceof Error ? err.name : typeof err
 }
 
+/** Whether the core says that its session ended because the core itself is stopping. */
+function isCoreStop({ state, reason }: EventParams<"session.state">): boolean {
+  return state === "idle" && reason === "stop"
+}
+
 /**
  * Runs a meeting through the core: the core's session is the meeting, and the capture runs while that session is live,
  * each frame going to the core on the shell's own connection. A meeting whose core goes away is carried on once it is back.
@@ -133,6 +138,14 @@ export class MeetingController {
     this.listeners.push(listener)
   }
 
+  /**
+   * Whether the core says here that it stops under the meeting the shell holds: that interrupts the meeting, and the
+   * shell says what becomes of it. Asked before or after the controller has heard the same words itself.
+   */
+  interruptedBy(said: EventParams<"session.state">): boolean {
+    return isCoreStop(said) && this.meeting !== null && (this.current === "waiting" || this.meeting.id === said.meetingId)
+  }
+
   /** Starts a meeting in the core and, once the core has accepted it, the capture. A refusal leaves nothing running. */
   async start({ keep }: { keep: boolean }): Promise<MeetingReply> {
     if (DECISIONS[this.current].start !== "begin") return refused("conflict")
@@ -148,8 +161,9 @@ export class MeetingController {
       this.deps.logger.warn(SCOPE, "start refused", { code: answer.error.code })
       return answer
     }
-    // The core went the moment it had answered: what it began is cut off there, with no line in it.
-    if (this.deps.core.client !== client) {
+    // The core went the moment it had answered, or said that it was going: what it began is cut off there, with no line in it.
+    const said = this.saidOf(client, answer.result.meetingId)
+    if (this.deps.core.client !== client || (said !== null && isCoreStop(said))) {
       this.current = "idle"
       return refused("unavailable")
     }
@@ -282,18 +296,24 @@ export class MeetingController {
   }
 
   /** Takes what the core says of the meeting's session: it also pauses one itself, and any client may end one. */
-  private obey({ state, reason }: EventParams<"session.state">): void {
+  private obey(said: EventParams<"session.state">): void {
+    const { state } = said
     if (state === "live" || state === "paused" || state === "finishing") this.stand(state)
     // A core that stops leaves the meeting to be carried on, by the core that is started in its place.
-    else if (state === "idle" && reason === "stop") this.lose()
+    else if (isCoreStop(said)) this.lose()
     else if (state === "idle") this.end()
+  }
+
+  /** What the core last said on this connection, if it was of this meeting's session. */
+  private saidOf(client: MeetingConnection, meetingId: string): EventParams<"session.state"> | null {
+    const heard = this.heard
+    return heard !== null && heard.client === client && heard.said.meetingId === meetingId ? heard.said : null
   }
 
   /** A meeting that has just been begun stands as the core last said, which by now may be other than live. */
   private catchUp(client: MeetingConnection, meetingId: string): void {
-    const heard = this.heard
-    if (heard !== null && heard.client === client && heard.said.meetingId === meetingId && heard.said.state !== "starting")
-      this.obey(heard.said)
+    const said = this.saidOf(client, meetingId)
+    if (said !== null && said.state !== "starting") this.obey(said)
     else this.stand("live")
   }
 

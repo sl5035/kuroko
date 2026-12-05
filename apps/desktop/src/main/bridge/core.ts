@@ -11,6 +11,7 @@ import {
   type MethodParams
 } from "@kuroko/protocol"
 import type { CoreCallReply, CoreEvent, CoreFailure, WindowMethod } from "../../shared/ipc"
+import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { WindowManager } from "../windows/WindowManager"
@@ -18,6 +19,8 @@ import type { WindowManager } from "../windows/WindowManager"
 export interface CoreRelayDeps {
   /** The core's supervisor: its connection to the core while the core is ready, and each change of the core's state. */
   core: Pick<Supervisor, "onChange"> & { readonly client: Client | null }
+  /** The shell's meeting. Of what a core that stops under it leaves of it, the windows hear from the shell. */
+  meeting: Pick<MeetingController, "interruptedBy">
   windows: Pick<WindowManager, "broadcast">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
@@ -53,7 +56,7 @@ function nameOf(err: unknown): string {
  * Stands between the windows and the core. A window's call goes to the core only for a method the protocol marks
  * for windows, and the core's events and its state go to every window, the events only if marked likewise.
  */
-export function relayCore({ core, windows, setTimer, logger }: CoreRelayDeps): CoreRelay {
+export function relayCore({ core, meeting, windows, setTimer, logger }: CoreRelayDeps): CoreRelay {
   /** Ends a call here. `method` is given only when it is a name from the protocol's table, never a window's text. */
   function refuse(code: ErrorCode, method?: MethodName): Failed {
     logger.warn(SCOPE, "call refused", { code, method })
@@ -84,8 +87,19 @@ export function relayCore({ core, windows, setTimer, logger }: CoreRelayDeps): C
     }
   }
 
+  /**
+   * Whether an event is kept from the windows: that a core which stops ended its session, said of the meeting the
+   * shell holds. A window would take it for the end of a meeting that waits for the next core.
+   */
+  function withheld(said: CoreEvent): boolean {
+    return said.event === "session.state" && meeting.interruptedBy(said.params)
+  }
+
   function pass<E extends EventName>(client: Client, event: E): void {
-    client.on(event, (params) => windows.broadcast("core:event", { event, params } as CoreEvent))
+    client.on(event, (params) => {
+      const said = { event, params } as CoreEvent
+      if (!withheld(said)) windows.broadcast("core:event", said)
+    })
   }
 
   /** Subscriptions are a connection's own, so each new connection is asked for the events windows may hear. */
