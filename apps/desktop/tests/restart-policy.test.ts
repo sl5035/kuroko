@@ -44,3 +44,34 @@ describe("an exit that is two minutes old", () => {
     expect(restartPolicy(spread, 200 * SECOND)).toEqual({ exits: [100 * SECOND, 150 * SECOND, 200 * SECOND], delayMs: 5 * SECOND })
   })
 })
+
+// A start that is ended at its deadline lasts as long as an exit is remembered: counted, every such start would be the only one.
+describe("the time a process was waited for without ever being ready", () => {
+  it("does not count toward forgetting the exits before it", () => {
+    expect(restartPolicy([0], 2 * MINUTE + 1 * SECOND).exits).toEqual([2 * MINUTE + 1 * SECOND])
+    expect(restartPolicy([0], 2 * MINUTE + 1 * SECOND, 2 * MINUTE)).toEqual({
+      exits: [2 * MINUTE, 2 * MINUTE + 1 * SECOND],
+      delayMs: 2 * SECOND
+    })
+  })
+
+  it("lets five starts that each ended at the deadline add up to giving up, with the waits between them growing as for any exit", () => {
+    let exits: number[] = []
+    let now = 0
+    const waits: Array<number | null> = []
+    for (let start = 1; start <= 5; start++) {
+      now += 2 * MINUTE
+      const decision = restartPolicy(exits, now, 2 * MINUTE)
+      exits = decision.exits
+      waits.push(decision.delayMs)
+      now += decision.delayMs ?? 0
+    }
+
+    expect(waits).toEqual([1 * SECOND, 2 * SECOND, 5 * SECOND, 10 * SECOND, null])
+  })
+
+  it("still lets an exit go that is two minutes old without it", () => {
+    expect(restartPolicy([0], 4 * MINUTE, 2 * MINUTE).exits).toEqual([4 * MINUTE])
+    expect(restartPolicy([0], 4 * MINUTE - 1, 2 * MINUTE).exits).toEqual([2 * MINUTE, 4 * MINUTE - 1])
+  })
+})

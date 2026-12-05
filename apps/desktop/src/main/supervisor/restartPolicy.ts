@@ -21,10 +21,11 @@ export function restartDelayMs(exitCount: number): number {
 }
 
 /**
- * What follows the core's process going at `now`, given the earlier exits that were still remembered. An exit is
- * forgotten two minutes later, and five remembered at once mean the core is not started again.
+ * What follows the core's process going at `now`, given the earlier exits still remembered: with five at once it is not started again.
+ * An exit is forgotten two minutes later, not counting `waitedInVainMs`, the time this process was waited for without ever being ready.
  */
-export function restartPolicy(earlierExits: readonly number[], now: number): RestartDecision {
-  const exits = [...earlierExits, now].filter((at) => now - at < EXIT_MEMORY_MS)
+export function restartPolicy(earlierExits: readonly number[], now: number, waitedInVainMs = 0): RestartDecision {
+  // A wait that came to nothing has aged no exit: starts that are each waited for as long as an exit is remembered still add up.
+  const exits = [...earlierExits.map((at) => at + waitedInVainMs), now].filter((at) => now - at < EXIT_MEMORY_MS)
   return { exits, delayMs: exits.length >= EXITS_TO_GIVE_UP ? null : restartDelayMs(exits.length) }
 }

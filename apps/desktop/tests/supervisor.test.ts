@@ -240,22 +240,70 @@ describe("a core that never becomes ready", () => {
     expect(logged.filter((line) => line.includes("not ready in time"))).toEqual([])
   })
 
-  // An exit is remembered for two minutes, and each of these starts lasts that long: no five of them are remembered at once.
-  it("is started again a second after each kill for as long as it hangs, and never given up on as a core that keeps exiting is", async () => {
-    const { supervisor, processes, heard, socket, pass, exit } = setup()
-    socket.silent = true
+  // An exit is remembered for two minutes, and each of these starts is waited for that long: the wait itself must not count.
+  it("is given up on at the fifth start in a row that was not ready in time, after waits of 1, 2, 5 and 10 seconds", async () => {
+    const { supervisor, processes, heard, logged, pass, exit } = setup()
     supervisor.start()
 
-    for (let kills = 1; kills <= 6; kills++) {
+    for (const [index, seconds] of [1, 2, 5, 10].entries()) {
       await pass(120 * SECOND)
       await exit(9)
       expect(supervisor.state).toBe("restarting")
-      await pass(1 * SECOND)
-      expect(processes).toHaveLength(kills + 1)
+      await pass(seconds * SECOND - 1)
+      expect(processes).toHaveLength(index + 1)
+      await pass(1)
+      expect(processes).toHaveLength(index + 2)
+    }
+    await pass(120 * SECOND)
+    await exit(9)
+
+    expect(supervisor.state).toBe("failed")
+    expect(heard.filter((change) => change === "restarting start_timed_out")).toHaveLength(4)
+    expect(heard.at(-1)).toBe("failed too_many_exits")
+    expect(logged.at(-1)).toBe('error [core] state failed {"reason":"too_many_exits","code":9,"exits":5}')
+    await pass(10 * MINUTE)
+    expect(processes).toHaveLength(5)
+    expect(supervisor.state).toBe("failed")
+  })
+
+  it("counts with the exits before it: four within seconds and one start that was never ready are five", async () => {
+    const { supervisor, processes, heard, pass, exit } = setup()
+    supervisor.start()
+    for (const seconds of [1, 2, 5, 10]) {
+      await exit()
+      await pass(seconds * SECOND)
     }
 
-    expect(supervisor.state).toBe("starting")
-    expect(heard).not.toContain("failed too_many_exits")
+    await pass(120 * SECOND)
+    await exit(9)
+
+    expect(processes).toHaveLength(5)
+    expect(processes[4].kills).toBe(1)
+    expect(heard.at(-1)).toBe("failed too_many_exits")
+  })
+
+  it("is not given up on when the core was ready for two minutes since the starts that were not: the count starts again", async () => {
+    const { supervisor, processes, pass, answer, exit } = setup()
+    supervisor.start()
+    for (const seconds of [1, 2, 5, 10]) {
+      await pass(120 * SECOND)
+      await exit(9)
+      await pass(seconds * SECOND)
+    }
+    await answer()
+    expect(supervisor.state).toBe("ready")
+    await pass(2 * MINUTE)
+
+    await exit(1)
+    await pass(1 * SECOND)
+    await pass(120 * SECOND)
+    await exit(9)
+
+    expect(supervisor.state).toBe("restarting")
+    await pass(2 * SECOND - 1)
+    expect(processes).toHaveLength(6)
+    await pass(1)
+    expect(processes).toHaveLength(7)
   })
 
   it("is not ready when a connection is accepted after it was killed: that connection is closed", async () => {

@@ -213,7 +213,8 @@ export class Supervisor {
 
   /** Counts a process that went without being asked to, then waits to start the next one, or gives up. */
   private restartOrGiveUp(reason: "process_exited" | "start_timed_out" | "spawn_failed", fields: Record<string, number> = {}): void {
-    const { exits, delayMs } = restartPolicy(this.exits, this.deps.now())
+    const waitedInVainMs = reason === "start_timed_out" ? READY_DEADLINE_MS : 0
+    const { exits, delayMs } = restartPolicy(this.exits, this.deps.now(), waitedInVainMs)
     this.exits = exits
     if (delayMs === null) {
       this.change("failed", "too_many_exits", { ...fields, exits: exits.length })

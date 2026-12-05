@@ -28,7 +28,7 @@ The app starts the core when it starts and stops it when it quits. The two talk 
 - **Each keeps a log there:** `logs/shell.log` is the app's and `logs/core.log` is the core's.
 - **The core's settings are in its database there.** A key the core is handed stays in its memory: the core writes none to disk, and tells a window whether a key is set, never the key.
 - **If the core stops by itself, the app starts it again:** after 1 second, then 2, then 5, then 10. If it stops five times within two minutes, the app leaves it stopped. Kuroko's menu in the menu bar then says so and offers to open the logs. Quit Kuroko and start it again to have another try.
-- **A core has 120 seconds to become ready.** That is time enough for it to copy and migrate a large database after an update. One that is still not ready by then is stopped and started again.
+- **A core has 120 seconds to become ready.** That is time enough for it to copy and migrate a large database after an update. One that is still not ready by then is stopped and started again, and counts as one that stopped by itself. The time it was waited for does not count toward the two minutes, so a core that is not ready in time at five starts in a row is left stopped as well.
 - **Settings shows what the core is doing.** Open Settings from Kuroko's menu in the menu bar, or with the gear on the toolbar. Its Diagnostics section says whether the core is running, why it is being started again when it is, and what to do once it has been left stopped. While the core runs, it also shows the core's version and uptime, the version of the database's schema, whether search by meaning is available, and how late the core's event loop is running. A button there opens the log folder.
 
 ## The research question
