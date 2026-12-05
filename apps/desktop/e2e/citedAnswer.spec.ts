@@ -1,6 +1,7 @@
-import { expect, type Locator, type Page } from "@playwright/test"
+import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
 import {
+  answeringCore,
   connectWhenServed,
   CORE_READY_MS,
   coreProcessId,
@@ -35,6 +36,19 @@ function coreState(window: Page): Promise<string> {
   return window.evaluate<string>(`window.api.invoke("core:state").then((status) => status.state)`)
 }
 
+/**
+ * Has the shell note what it would have the system open, in place of opening it: no test starts a browser. Hands back
+ * the way to read what was noted so far.
+ */
+async function noBrowser(app: ElectronApplication): Promise<() => Promise<string[]>> {
+  await app.evaluate(({ shell }) => {
+    const opened: string[] = []
+    Object.assign(globalThis, { openedInTest: opened })
+    shell.openExternal = async (url: string) => void opened.push(url)
+  })
+  return () => app.evaluate(() => (globalThis as unknown as { openedInTest: string[] }).openedInTest)
+}
+
 /** Types a question into the panel's box and sends it, as a user does. */
 async function ask(panel: Page, question: string): Promise<void> {
   await panel.getByRole("textbox", { name: "Question" }).fill(question)
@@ -56,13 +70,7 @@ test("a key typed into Settings has the core answer a question with its source, 
   const toolbar = await app.firstWindow()
   // The shell hands a key over at once only to a core it has reached itself.
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
-  // No test starts a browser: whatever the shell would have the system open is noted here instead.
-  await app.evaluate(({ shell }) => {
-    const opened: string[] = []
-    Object.assign(globalThis, { openedInTest: opened })
-    shell.openExternal = async (url: string) => void opened.push(url)
-  })
-  const opened = (): Promise<string[]> => app.evaluate(() => (globalThis as unknown as { openedInTest: string[] }).openedInTest)
+  const opened = await noBrowser(app)
   const sentAsText = () => models.requests().filter((request) => request.kind === "text")
   const sentToEmbed = () => models.requests().flatMap((request) => (request.kind === "embeddings" ? request.texts : []))
 
@@ -137,11 +145,15 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 2)).toHaveText("Interrupted · Kuroko's core stopped before the answer had ended. Ask again.")
   held.release()
 
-  // The core started in its place holds no key of its own: the shell hands it the vault's again, and it answers.
+  // The core started in its place holds no key of its own: the shell hands it the vault's again, and it answers. The
+  // question is put to it with the button of the answer that went with the first core, and nothing is typed.
   await expect.poll(() => coreState(panel), { timeout: CORE_READY_MS }).toBe("ready")
   const second = await connectWhenServed(paths.socket)
   expect(second.hello.pid).toBe(await coreProcessId(app, firstPid))
-  await ask(panel, OWNER)
+  await expect(panel.getByRole("textbox", { name: "Question" })).toHaveValue("")
+  await answers.nth(2).getByRole("button", { name: "Ask again" }).click()
+  await expect(answers).toHaveCount(4)
+  await expect(answers.nth(3)).toContainText(OWNER)
   await expect(standing(panel, 3)).toHaveText("Cited")
   await expect(answers.nth(3).getByText(OWNER_LINE)).toBeVisible()
   await expect(answers.nth(3).getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
@@ -216,4 +228,84 @@ test("an answer loses its lines, and what it showed of its sources, once a meeti
   core.close()
   // What was said in the meeting and what was answered from it are content: no log has a word of them.
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("an answer is judged and stopped with its buttons, and a panel made again asks the core what a source is and opens it", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const opened = await noBrowser(app)
+  const core = await answeringCore(home, models)
+  await toolbar.getByTitle("Answers and chat").click()
+  let panel = await windowAt(app, "#/chat")
+  const stored = async (place: number) => {
+    const ids = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+    return core.call("answer.get", { answerId: ids[place] })
+  }
+  const verdict = (name: "right" | "wrong"): Locator =>
+    panel
+      .getByRole("article")
+      .first()
+      .getByRole("button", { name: `This answer is ${name}` })
+
+  // What the user makes of an answer is the core's to keep: a verdict shows as pressed once the core has it, and a
+  // later one takes its place.
+  await ask(panel, OWNER)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(verdict("right")).toHaveAttribute("aria-pressed", "false")
+  await expect(verdict("wrong")).toHaveAttribute("aria-pressed", "false")
+  await verdict("right").click()
+  await expect(verdict("right")).toHaveAttribute("aria-pressed", "true")
+  expect((await stored(0)).verdict).toBe("right")
+  await verdict("wrong").click()
+  await expect(verdict("wrong")).toHaveAttribute("aria-pressed", "true")
+  await expect(verdict("right")).toHaveAttribute("aria-pressed", "false")
+  expect((await stored(0)).verdict).toBe("wrong")
+
+  // An answer that is still worked out has Stop, which has the core give that answer up and no other: it ends as
+  // stopped, with nothing left to press, and the answer before it stays as it was.
+  const held = models.holdReplies()
+  await ask(panel, OWNER)
+  await held.arrived
+  const running = panel.getByRole("article").nth(1)
+  await expect(standing(panel, 1)).toHaveText("Writing…")
+  await running.getByRole("button", { name: "Stop", exact: true }).click()
+  await expect(standing(panel, 1)).toHaveText("Stopped")
+  await expect(running.getByRole("button")).toHaveCount(0)
+  expect(await stored(1)).toMatchObject({ question: OWNER, state: "cancelled", lines: [] })
+  expect(await stored(0)).toMatchObject({ state: "cited", lines: [{ text: OWNER_LINE }] })
+  held.release()
+
+  // The panel's window is gone and another is made, which reads both answers back from the core, the verdict with them.
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) if (window.webContents.getURL().endsWith("#/chat")) window.destroy()
+  })
+  await expect.poll(() => app.windows().some((page) => page.url().endsWith("#/chat"))).toBe(false)
+  await toolbar.getByTitle("Answers and chat").click()
+  panel = await windowAt(app, "#/chat")
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(standing(panel, 1)).toHaveText("Stopped")
+  await expect(verdict("wrong")).toHaveAttribute("aria-pressed", "true")
+  await expect(verdict("right")).toHaveAttribute("aria-pressed", "false")
+
+  // The core's store names a cited piece and its kind alone, so the source is listed by its kind. Opened, the core is
+  // asked what it is, and Open hands the system the address the shell kept of it from when the answer was given.
+  const source = panel.getByRole("article").first().getByRole("list", { name: "Sources" }).getByRole("listitem")
+  await expect(source.getByText("linear", { exact: true })).toBeVisible()
+  await expect(source).not.toContainText(ISSUE_TITLE)
+  await source.getByRole("button").click()
+  await expect(source).toContainText([ISSUE_TITLE])
+  await expect(source).toContainText(["linear ·"])
+  await panel.screenshot({ path: test.info().outputPath("answer-read-back.png"), animations: "disabled" })
+  const issue = await core.call("search.open", { chunkId: (await stored(0)).citations[0].chunkId })
+  expect(issue).toMatchObject({ title: ISSUE_TITLE, url: expect.stringMatching(/^https:/) })
+  await source.getByRole("button", { name: "Open", exact: true }).click()
+  await expect.poll(opened).toEqual([issue.url])
+  core.close()
+  // What was asked and answered, and what the source is called, are content: no log has a word of them.
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor", "ENG-101", "billing"])).toEqual([])
 })
