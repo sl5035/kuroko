@@ -1,6 +1,13 @@
 import type { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM } from "@kuroko/protocol"
-import type { CaptureCommand, CaptureFailure, CaptureMessage, CaptureSource, CaptureStatus } from "@shared/capture"
-import { isAudioSource, type AudioSource } from "@shared/types"
+import {
+  CAPTURE_SOURCES,
+  type CaptureCommand,
+  type CaptureFailure,
+  type CaptureMessage,
+  type CaptureSource,
+  type CaptureStatus
+} from "@shared/capture"
+import { isAudioSource } from "@shared/types"
 import { labelsHidden, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "./devices"
 import { Framer } from "./framer"
 import { OUTPUT_RATE_HZ, Resampler } from "./resampler"
@@ -68,9 +75,10 @@ const RAW = { channelCount: 1, echoCancellation: false, noiseSuppression: false,
 
 /** The channel is the speaker: the numbers are the protocol's, which the compiler holds them to. */
 const CHANNELS: { microphone: typeof AUDIO_CHANNEL_MICROPHONE; system: typeof AUDIO_CHANNEL_SYSTEM } = { microphone: 0, system: 1 }
-const SOURCES: Record<AudioSource, CaptureSource[]> = { microphone: ["microphone"], system: ["system"], both: ["microphone", "system"] }
 /** Bluetooth arrives in steps: how long to wait after the last device change before checking the microphone. */
 const DEVICE_SETTLE_MS = 1000
+/** How long a source may take to open before it is said to be waited for: macOS may be asking the user, or have no input to give. */
+const OPEN_WAIT_MS = 5000
 
 /** System audio was asked for and the answer held no sound. */
 class NoAudioError extends Error {
@@ -113,41 +121,38 @@ function commandOf(data: unknown): CaptureCommand {
   throw new Error(`a capture command is { type: "stop" } or { type: "start", source, deviceId }, and this message is neither`)
 }
 
-/** Opens what the command asks for and starts on whatever opened; null when nothing did, with each failure said. */
+/** Starts a capture of what the command asks for; null when it cannot run, with the failure of each source said. */
 async function startCapture<Stream extends CaptureStream>(
   command: Extract<CaptureCommand, { type: "start" }>,
   port: CapturePort,
   deps: CaptureDeps<Stream>
 ): Promise<Capture<Stream> | null> {
-  const opened = new Map<CaptureSource, Stream>()
-  for (const source of SOURCES[command.source]) {
-    try {
-      opened.set(source, await open(deps.devices, source, command.deviceId))
-      port.postMessage({ status: "opened", source })
-    } catch (err) {
-      port.postMessage({ status: "failed", source, code: failureOf(err) })
-    }
-  }
-  if (opened.size === 0) return null
-  let audio: CaptureAudio<Stream>
-  try {
-    audio = await deps.openAudio()
-  } catch {
-    // Without the audio thread no source can be heard, so each one that opened has failed after all.
-    for (const [source, stream] of opened) {
-      stopTracks(stream)
-      port.postMessage({ status: "failed", source, code: "failed" })
-    }
-    return null
-  }
-  const capture = new Capture(command.deviceId, audio, port, deps)
-  for (const [source, stream] of opened) capture.attach(source, stream)
-  return capture
+  const capture = new Capture(command.deviceId, port, deps)
+  if (await capture.start(CAPTURE_SOURCES[command.source])) return capture
+  await capture.stop()
+  return null
 }
 
-/** A capture that runs: each source it has goes through the audio thread, the resampler and the framer to the port. */
+/** Whether any of them comes to true: known with the first that does, or once all have come to false. */
+function anyOf(outcomes: Array<Promise<boolean>>): Promise<boolean> {
+  return new Promise((resolve) => {
+    let left = outcomes.length
+    for (const outcome of outcomes) {
+      void outcome.then((value) => {
+        left -= 1
+        if (value || left === 0) resolve(value)
+      })
+    }
+  })
+}
+
+/** A capture: each source it has goes through the audio thread, the resampler and the framer to the port. */
 class Capture<Stream extends CaptureStream> {
   private readonly lanes = new Map<CaptureSource, Lane<Stream>>()
+  /** The sources that opened before the audio thread did. */
+  private readonly early = new Map<CaptureSource, Stream>()
+  /** The audio thread, which is opened once a source has: null until then, and when it did not open. */
+  private audio: CaptureAudio<Stream> | null = null
   private readonly gates: Record<CaptureSource, SwapGate> = { microphone: new SwapGate(), system: new SwapGate() }
   private readonly microphoneWatch = new MicWatchdog({
     reopen: () => void this.replace("microphone"),
@@ -163,27 +168,28 @@ class Capture<Stream extends CaptureStream> {
 
   constructor(
     private readonly deviceId: string,
-    private readonly audio: CaptureAudio<Stream>,
     private readonly port: CapturePort,
     private readonly deps: CaptureDeps<Stream>
   ) {
     deps.devices.addEventListener("devicechange", this.onDeviceChange)
   }
 
-  /** Gives a source a stream: its first, or one in the place of the stream it had, which is let go. */
-  attach(source: CaptureSource, stream: Stream): void {
-    const lane = this.lanes.get(source)
-    if (lane) {
-      stopTracks(lane.stream)
-      lane.stream = stream
-      lane.tap.connect(stream)
-    } else {
-      const tap = this.audio.tap((block) => this.hear(source, block))
-      tap.connect(stream)
-      this.lanes.set(source, { stream, tap, resampler: new Resampler(this.audio.sampleRate), framer: new Framer() })
+  /**
+   * Opens each source by itself, so that one that is slow to open, or never does, holds back no other. Resolves once
+   * the capture runs on a source, which the others join as they open, or with false once it cannot run.
+   */
+  async start(sources: readonly CaptureSource[]): Promise<boolean> {
+    if (!(await anyOf(sources.map((source) => this.join(source))))) return false
+    try {
+      this.audio = await this.deps.openAudio()
+    } catch {
+      // Without the audio thread no source can be heard, so each one that opened has failed after all.
+      for (const source of this.early.keys()) this.post({ status: "failed", source, code: "failed" })
+      return false
     }
-    // Stopping a track never ends it in this sense; only a lost device or a withdrawn permission does.
-    stream.getAudioTracks()[0]?.addEventListener("ended", () => void this.replace(source))
+    for (const [source, stream] of this.early) this.attach(source, stream, this.audio)
+    this.early.clear()
+    return true
   }
 
   /** Lets go of every device and of the audio thread. */
@@ -191,24 +197,72 @@ class Capture<Stream extends CaptureStream> {
     this.stopped = true
     this.cancelSettle?.()
     this.deps.devices.removeEventListener("devicechange", this.onDeviceChange)
+    for (const stream of this.early.values()) stopTracks(stream)
     for (const lane of this.lanes.values()) stopTracks(lane.stream)
-    await this.audio.close()
+    await this.audio?.close()
   }
 
+  /** Opens a source for the first time, and says what became of that. Resolves with whether it opened. */
+  private async join(source: CaptureSource): Promise<boolean> {
+    let stream: Stream
+    try {
+      stream = await this.awaited(source, open(this.deps.devices, source, this.deviceId))
+    } catch (err) {
+      this.post({ status: "failed", source, code: failureOf(err) })
+      return false
+    }
+    if (this.stopped) {
+      stopTracks(stream)
+      return false
+    }
+    this.post({ status: "opened", source })
+    if (this.audio) this.attach(source, stream, this.audio)
+    else this.early.set(source, stream)
+    return true
+  }
+
+  /** Waits for a source to open, and says that it is waited for once that has lasted OPEN_WAIT_MS. */
+  private async awaited<Opened>(source: CaptureSource, opening: Promise<Opened>): Promise<Opened> {
+    const cancel = this.deps.setTimer(() => this.post({ status: "waiting", source }), OPEN_WAIT_MS)
+    try {
+      return await opening
+    } finally {
+      cancel()
+    }
+  }
+
+  /** Gives a source a stream: its first, or one in the place of the stream it had, which is let go. */
+  private attach(source: CaptureSource, stream: Stream, audio: CaptureAudio<Stream>): void {
+    const lane = this.lanes.get(source)
+    if (lane) {
+      stopTracks(lane.stream)
+      lane.stream = stream
+      lane.tap.connect(stream)
+    } else {
+      const tap = audio.tap((block) => this.hear(source, block))
+      tap.connect(stream)
+      this.lanes.set(source, { stream, tap, resampler: new Resampler(audio.sampleRate), framer: new Framer() })
+    }
+    // Stopping a track never ends it in this sense; only a lost device or a withdrawn permission does.
+    stream.getAudioTracks()[0]?.addEventListener("ended", () => void this.replace(source))
+  }
+
+  /** Says nothing more once the capture has stopped: what was still on its way then is no longer this capture's to say. */
   private post(status: CaptureStatus): void {
-    this.port.postMessage(status)
+    if (!this.stopped) this.port.postMessage(status)
   }
 
   private hear(source: CaptureSource, block: TapBlock): void {
     const lane = this.lanes.get(source)
-    if (this.stopped || !lane) return
+    const audio = this.audio
+    if (this.stopped || !lane || !audio) return
     const samples = block.subarray(TAP_SAMPLES_FROM)
-    const ms = (samples.length / this.audio.sampleRate) * 1000
+    const ms = (samples.length / audio.sampleRate) * 1000
     if (source === "system") this.systemWatch.feed(samples, ms)
     // While another microphone is being opened, what this one sends says nothing about the one to come.
     else if (!this.gates.microphone.swapping) this.microphoneWatch.feed(samples, ms)
     // Both channels are placed by the one clock of the audio thread, so they stay in step and a break shows.
-    const at = (block[0] * OUTPUT_RATE_HZ) / this.audio.sampleRate
+    const at = (block[0] * OUTPUT_RATE_HZ) / audio.sampleRate
     // A frame is copied into its message, not handed over with its buffer: the shell reads a message that comes
     // with a transferred buffer as null, and a frame is 640 bytes.
     for (const frame of lane.framer.push(lane.resampler.push(samples), at)) this.port.postMessage({ channel: CHANNELS[source], ...frame })
@@ -246,16 +300,16 @@ class Capture<Stream extends CaptureStream> {
   private async swap(source: CaptureSource): Promise<void> {
     let reopened: { stream: Stream; fellBack: boolean }
     try {
-      reopened = await reopen(this.deps.devices, source, this.deviceId)
+      reopened = await this.awaited(source, reopen(this.deps.devices, source, this.deviceId))
     } catch (err) {
       this.post({ status: "failed", source, code: failureOf(err) })
       return
     }
-    if (this.stopped) {
+    if (this.stopped || !this.audio) {
       stopTracks(reopened.stream)
       return
     }
-    this.attach(source, reopened.stream)
+    this.attach(source, reopened.stream, this.audio)
     this.post({ status: "swapped", source, fellBack: reopened.fellBack })
   }
 }

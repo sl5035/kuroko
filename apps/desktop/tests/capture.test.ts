@@ -79,6 +79,10 @@ class FakeStream implements CaptureStream {
   }
 }
 
+/**
+ * The stand-in devices. System audio is answered at once and a microphone only after the devices were listed, so of
+ * two sources that are opened side by side system audio is the first to say what became of it.
+ */
 class FakeDevices implements CaptureDevices<FakeStream> {
   list: AudioDevice[] = [defaultOf(builtIn), builtIn]
   /** What the next opens of each kind are answered with, in turn, in place of a stream: a refusal, or a wait. */
@@ -269,13 +273,13 @@ describe("starting a capture", () => {
     const { port, devices, start } = page()
     const audio = await start("both")
     expect(port.statuses).toEqual([
-      { status: "opened", source: "microphone" },
       { status: "opened", source: "system" },
+      { status: "opened", source: "microphone" },
       { status: "started" }
     ])
     audio.run(1000)
     // The channel is the speaker: 0 is the microphone, the user, and 1 is system audio, everyone else.
-    expect(audio.taps.map((tap) => tap.stream)).toEqual([devices.microphones[0], devices.systems[0]])
+    expect(audio.taps.map((tap) => tap.stream)).toEqual([devices.systems[0], devices.microphones[0]])
     expect(firstSamples(port.frames(0))).toEqual(inStep(0, 50))
     expect(firstSamples(port.frames(1))).toEqual(inStep(0, 50))
     expect(port.messages).toHaveLength(3 + 100)
@@ -330,8 +334,8 @@ describe("starting a capture", () => {
     const audio = await start("both")
     audio.run(1000)
     expect(port.statuses).toEqual([
-      { status: "opened", source: "microphone" },
       { status: "failed", source: "system", code: "denied" },
+      { status: "opened", source: "microphone" },
       { status: "started" }
     ])
     expect(port.frames(0)).toHaveLength(50)
@@ -344,8 +348,8 @@ describe("starting a capture", () => {
     const audio = await start("both", "unplugged")
     audio.run(1000)
     expect(port.statuses).toEqual([
-      { status: "failed", source: "microphone", code: "not_found" },
       { status: "opened", source: "system" },
+      { status: "failed", source: "microphone", code: "not_found" },
       { status: "started" }
     ])
     expect(port.frames(0)).toEqual([])
@@ -358,8 +362,8 @@ describe("starting a capture", () => {
     devices.systemAnswers = [refusal("NotAllowedError")]
     await start("both")
     expect(port.statuses).toEqual([
-      { status: "failed", source: "microphone", code: "denied" },
       { status: "failed", source: "system", code: "denied" },
+      { status: "failed", source: "microphone", code: "denied" },
       { status: "stopped" }
     ])
     expect(audios).toEqual([])
@@ -400,10 +404,10 @@ describe("starting a capture", () => {
     failAudio()
     await start("both")
     expect(port.statuses).toEqual([
-      { status: "opened", source: "microphone" },
       { status: "opened", source: "system" },
-      { status: "failed", source: "microphone", code: "failed" },
+      { status: "opened", source: "microphone" },
       { status: "failed", source: "system", code: "failed" },
+      { status: "failed", source: "microphone", code: "failed" },
       { status: "stopped" }
     ])
     expect([...devices.microphones, ...devices.systems].flatMap((stream) => stream.getTracks()).map((track) => track.readyState)).toEqual([
@@ -411,6 +415,109 @@ describe("starting a capture", () => {
       "ended",
       "ended"
     ])
+  })
+})
+
+// macOS may be asking the user, or have no input to give: behind a locked screen an open is never answered.
+describe("a source that is slow to open", () => {
+  it("holds back no other: the capture starts on the one that opened, and the slow one joins it on the same clock", async () => {
+    const { port, devices, audios, start } = page()
+    let open = (): void => {}
+    devices.microphoneAnswers = [new Promise<void>((resolve) => (open = resolve))]
+
+    const audio = await start("both")
+    expect(port.statuses).toEqual([{ status: "opened", source: "system" }, { status: "started" }])
+    audio.run(1000)
+    expect(port.frames(0)).toEqual([])
+    expect(firstSamples(port.frames(1))).toEqual(inStep(0, 50))
+
+    open()
+    await settled()
+    expect(port.statuses.at(-1)).toEqual({ status: "opened", source: "microphone" })
+    audio.run(1000)
+    expect(firstSamples(port.frames(0))).toEqual(inStep(16_000, 50))
+    expect(firstSamples(port.frames(1))).toEqual(inStep(0, 100))
+    expect(audios).toHaveLength(1)
+  })
+
+  it("is said to be waited for when it has not opened within 5 seconds, and to have opened when it then does", async () => {
+    const { port, devices, timers, send } = page()
+    let open = (): void => {}
+    devices.microphoneAnswers = [new Promise<void>((resolve) => (open = resolve))]
+    send({ type: "start", source: "microphone", deviceId: "" })
+    await settled()
+
+    timers.advance(4_999)
+    expect(port.statuses).toEqual([])
+    timers.advance(1)
+    expect(port.statuses).toEqual([{ status: "waiting", source: "microphone" }])
+
+    open()
+    await settled()
+    expect(port.statuses).toEqual([
+      { status: "waiting", source: "microphone" },
+      { status: "opened", source: "microphone" },
+      { status: "started" }
+    ])
+  })
+
+  it("is not said to be waited for once it has opened, or has failed", async () => {
+    const { port, devices, timers, start } = page()
+    devices.systemAnswers = [refusal("NotAllowedError")]
+    await start("both")
+    const said = port.statuses.length
+
+    timers.advance(60_000)
+
+    expect(port.statuses).toHaveLength(said)
+  })
+
+  it("is said to have failed when it does, after the capture began to run on the other, which goes on", async () => {
+    const { port, devices, start } = page()
+    let refuse = (): void => {}
+    devices.microphoneAnswers = [new Promise<void>((_, reject) => (refuse = () => reject(refusal("NotAllowedError"))))]
+    const audio = await start("both")
+
+    refuse()
+    await settled()
+
+    expect(port.statuses).toEqual([
+      { status: "opened", source: "system" },
+      { status: "started" },
+      { status: "failed", source: "microphone", code: "denied" }
+    ])
+    audio.run(1000)
+    expect(port.frames(1)).toHaveLength(50)
+  })
+
+  // The dead-microphone watchdog hears nothing of a microphone while another is opened in its place.
+  it("is said to be waited for as well when it is being opened again", async () => {
+    const { port, devices, timers, start } = page()
+    await start("microphone")
+    devices.microphoneAnswers = [new Promise<void>(() => {})]
+    devices.microphones[0].audio.end()
+    await settled()
+
+    timers.advance(4_999)
+    expect(port.statuses.at(-1)).toEqual({ status: "started" })
+    timers.advance(1)
+
+    expect(port.statuses.at(-1)).toEqual({ status: "waiting", source: "microphone" })
+  })
+
+  it("does not keep the capture from ending when the audio thread does not open", async () => {
+    const { port, devices, failAudio, start } = page()
+    devices.microphoneAnswers = [new Promise<void>(() => {})]
+    failAudio()
+
+    await start("both")
+
+    expect(port.statuses).toEqual([
+      { status: "opened", source: "system" },
+      { status: "failed", source: "system", code: "failed" },
+      { status: "stopped" }
+    ])
+    expect(devices.systems[0].getTracks().every((track) => track.readyState === "ended")).toBe(true)
   })
 })
 
@@ -660,6 +767,24 @@ describe("stopping a capture", () => {
     reopen()
     await settled()
     expect(devices.microphones.map((stream) => stream.audio.readyState)).toEqual(["ended", "ended"])
+  })
+
+  it("lets go of a source that opens only after the stop, and says nothing of it", async () => {
+    const { devices, port, timers, send, start } = page()
+    let open = (): void => {}
+    devices.microphoneAnswers = [new Promise<void>((resolve) => (open = resolve))]
+    await start("both")
+    send({ type: "stop" })
+    await settled()
+    expect(port.statuses.at(-1)).toEqual({ status: "stopped" })
+    const said = port.statuses.length
+
+    timers.advance(5_000)
+    open()
+    await settled()
+
+    expect(port.statuses).toHaveLength(said)
+    expect(devices.microphones[0].audio.readyState).toBe("ended")
   })
 
   it("answers a stop with stopped when nothing runs", async () => {

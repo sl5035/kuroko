@@ -546,8 +546,8 @@ describe("a capture window that stops answering", () => {
     expect(windows).toHaveLength(1)
   })
 
-  // Opening a source can wait on the user, who is asked by macOS the first time: a page that has not started is not timed.
-  it("is not timed before its page has said that the capture runs", () => {
+  // Opening a source can wait on the user, who is asked by macOS the first time: a page that has not started is waited for.
+  it("is not made again before its page has said that the capture runs, however long that takes", () => {
     const { manager, windows, pass } = setup()
     manager.start({ source: "microphone", deviceId: "" })
 
@@ -555,6 +555,79 @@ describe("a capture window that stops answering", () => {
 
     expect(windows).toHaveLength(1)
     expect(manager.state().stage).toBe("starting")
+  })
+
+  // Nothing tells such a page from one that waits on the user, so it is left as it is, and said to be waited for.
+  it("is said to be waited for, each source it was asked for, when it does not run 10 seconds after it was asked to start", () => {
+    const { manager, windows, said, pass } = setup()
+    manager.start({ source: "both", deviceId: "" })
+
+    pass(9_999)
+    expect(said).toEqual([{ status: "starting" }])
+    pass(1)
+
+    expect(said).toEqual([{ status: "starting" }, { status: "waiting", source: "microphone" }, { status: "waiting", source: "system" }])
+    expect(windows).toHaveLength(1)
+    expect(windows[0].destroyed).toBe(false)
+    expect(manager.state().stage).toBe("starting")
+    pass(10 * 60_000)
+    expect(said).toHaveLength(3)
+  })
+
+  it("is said to be waited for only for what it was asked for, and in the window that takes its place as well", () => {
+    const { running, latest, said, pass } = setup()
+    running().window.die()
+    pass(9_999)
+    expect(said.at(-1)).toEqual({ status: "restarting", reason: "renderer_gone" })
+    pass(1)
+
+    expect(said.slice(-2)).toEqual([
+      { status: "restarting", reason: "renderer_gone" },
+      { status: "waiting", source: "microphone" }
+    ])
+    // Once it runs it is timed as any capture that runs, and from that moment.
+    latest().page.start()
+    pass(4_999)
+    expect(said.at(-1)).toEqual({ status: "started" })
+  })
+
+  // Of a source it still waits for a page says so itself, and why one failed.
+  it("is not spoken for where it has said itself that a source failed or is waited for", () => {
+    const { manager, latest, said, pass } = setup()
+    manager.start({ source: "both", deviceId: "" })
+    latest().page.say({ status: "waiting", source: "microphone" })
+    latest().page.say({ status: "failed", source: "system", code: "denied" })
+    const before = said.length
+
+    pass(10 * 60_000)
+
+    expect(said).toHaveLength(before)
+  })
+
+  // A page whose audio thread never opens has opened its sources and hears nothing of them.
+  it("is spoken for where a source it opened does not come to run", () => {
+    const { manager, latest, said, pass } = setup()
+    manager.start({ source: "both", deviceId: "" })
+    latest().page.say({ status: "waiting", source: "microphone" })
+    latest().page.say({ status: "opened", source: "system" })
+
+    pass(10_000)
+
+    expect(said.at(-1)).toEqual({ status: "waiting", source: "system" })
+    expect(said.filter(({ status }) => status === "waiting")).toHaveLength(2)
+  })
+
+  it("is not spoken for once its capture runs", () => {
+    const { running, statuses, pass } = setup()
+    const { page } = running()
+    pass(4_999)
+    page.frame(MICROPHONE, 0)
+    pass(5_000)
+    page.frame(MICROPHONE, FRAME)
+
+    pass(1)
+
+    expect(statuses()).toEqual(["starting", "opened", "started"])
   })
 
   it("is looked at no more once the capture is stopped", () => {

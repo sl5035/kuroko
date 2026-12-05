@@ -39,6 +39,15 @@ export function sourceNoticeText(said: SourceNotice): string | null {
       return said.source === "microphone"
         ? t("The microphone isn't sending any sound. Check that it isn't muted.")
         : t("No sound is coming from this Mac's audio. If the call is playing, check where its sound goes.")
+    case "source_waiting":
+      // A capture that is started again asks for its sources again, which pausing and resuming does.
+      return said.source === "microphone"
+        ? t(
+            "The microphone has not started yet, so nothing you say is heard. If macOS is asking for access, allow it. Otherwise pause and resume to try again."
+          )
+        : t(
+            "System audio has not started yet, so nothing the others say is heard. If macOS is asking for access, allow it. Otherwise pause and resume to try again."
+          )
     case "source_opened":
     case "source_heard":
       return null

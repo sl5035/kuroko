@@ -1,5 +1,13 @@
 import { AUDIO_CHANNEL_MICROPHONE, type AudioFrame } from "@kuroko/protocol"
-import type { CaptureChannelCounts, CaptureCommand, CaptureSource, CaptureStage, CaptureState, CaptureStatus } from "../../shared/capture"
+import {
+  CAPTURE_SOURCES,
+  type CaptureChannelCounts,
+  type CaptureCommand,
+  type CaptureSource,
+  type CaptureStage,
+  type CaptureState,
+  type CaptureStatus
+} from "../../shared/capture"
 import type { AudioSource } from "../../shared/types"
 import type { Logger } from "../services/logger"
 import { captureMessage } from "./messages"
@@ -18,7 +26,8 @@ export type CaptureStopReason = "asked" | "no_source" | "window_failed"
 
 /**
  * What the manager says of a capture, in the order it happens: `starting`, what the page says of each source,
- * `started` once one runs, `restarting` when the window is made again, and `stopped` at the end.
+ * `started` once one runs, `restarting` when the window is made again, and `stopped` at the end. Of a capture that
+ * does not come to run it says itself that a source is waited for, where the page has not said what became of it.
  */
 export type CaptureManagerStatus =
   | { status: "starting" }
@@ -63,6 +72,8 @@ interface Run<PagePort> {
   started: boolean
   /** Whether the page has said anything since the last look. */
   heard: boolean
+  /** The sources the page has itself said failed or are waited for: of those there is nothing left to say for it. */
+  spokenOf: Set<CaptureSource>
   cancelLook(): void
 }
 
@@ -72,6 +83,11 @@ const SCOPE = "capture"
  * far apart, has stopped answering.
  */
 const UNANSWERED_MS = 5_000
+/**
+ * A capture that does not run this long after its page was asked for it is said to be waited for. That is more than
+ * the time after which a page says so itself of a source that is slow to open.
+ */
+const START_UNANSWERED_MS = 10_000
 /** How long after the last restart of the window the earlier ones are forgotten. */
 const RESTART_MEMORY_MS = 60_000
 /** The window is not made again when that would be this many restarts remembered at once: the capture ends. */
@@ -140,13 +156,20 @@ export class CaptureManager<PagePort> {
   private launch(options: CaptureOptions): void {
     const window = this.deps.makeWindow()
     const { shell: port, page } = this.deps.makeChannel()
-    const run: Run<PagePort> = { window, port, started: false, heard: false, cancelLook: nothing }
+    const run: Run<PagePort> = { window, port, started: false, heard: false, spokenOf: new Set(), cancelLook: nothing }
     this.run = run
     port.onMessage((data) => this.hear(run, data))
     window.onGone((reason) => this.restart(run, reason))
     window.deliver(page)
     // The command waits in the channel until the page has taken its end.
     port.postMessage({ type: "start", ...options })
+    // A page that has not started may wait on the user, so its window is left as it is. What it has not said itself
+    // is said for it: that each source is waited for, whether the page answers nothing or opened it and runs nothing.
+    run.cancelLook = this.deps.setTimer(() => {
+      for (const source of CAPTURE_SOURCES[options.source]) {
+        if (!run.spokenOf.has(source)) this.tell(this.stage, { status: "waiting", source })
+      }
+    }, START_UNANSWERED_MS)
   }
 
   private hear(run: Run<PagePort>, data: unknown): void {
@@ -186,6 +209,7 @@ export class CaptureManager<PagePort> {
       this.watch(run)
       this.tell("running", status)
     } else {
+      if (status.status === "failed" || status.status === "waiting") run.spokenOf.add(status.source)
       this.tell(this.stage, status)
     }
   }

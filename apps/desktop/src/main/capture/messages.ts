@@ -29,7 +29,7 @@ function statusOf(data: object & { status: unknown }): CaptureStatus | null {
   if (status === "started" || status === "stopped") return { status }
   const source = "source" in data ? data.source : undefined
   if (!isSource(source)) return null
-  if (status === "opened" || status === "silent" || status === "heard") return { status, source }
+  if (status === "opened" || status === "waiting" || status === "silent" || status === "heard") return { status, source }
   if (status === "failed") return "code" in data && isFailure(data.code) ? { status, source, code: data.code } : null
   if (status === "swapped")
     return "fellBack" in data && typeof data.fellBack === "boolean" ? { status, source, fellBack: data.fellBack } : null

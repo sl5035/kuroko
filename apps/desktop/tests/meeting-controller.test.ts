@@ -668,6 +668,7 @@ describe("the capture of a meeting", () => {
     capture.say({ status: "failed", source: "microphone", code: "denied" })
     capture.say({ status: "started" })
     capture.say({ status: "swapped", source: "microphone", fellBack: true })
+    capture.say({ status: "waiting", source: "microphone" })
     capture.say({ status: "silent", source: "system" })
     capture.say({ status: "heard", source: "system" })
     capture.say({ status: "restarting", reason: "renderer_gone" })
@@ -681,6 +682,7 @@ describe("the capture of a meeting", () => {
       { code: "source_failed", source: "microphone", failure: "denied" },
       { code: "capture_running" },
       { code: "source_swapped", source: "microphone", fellBack: true },
+      { code: "source_waiting", source: "microphone" },
       { code: "source_silent", source: "system" },
       { code: "source_heard", source: "system" },
       { code: "capture_restarting" },

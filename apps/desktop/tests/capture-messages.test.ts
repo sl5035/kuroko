@@ -23,6 +23,8 @@ describe("what a capture page posted", () => {
     { status: "started" },
     { status: "swapped", source: "microphone", fellBack: false },
     { status: "swapped", source: "microphone", fellBack: true },
+    { status: "waiting", source: "microphone" },
+    { status: "waiting", source: "system" },
     { status: "silent", source: "system" },
     { status: "heard", source: "microphone" },
     { status: "stopped" }

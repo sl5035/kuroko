@@ -20,8 +20,10 @@ const restarting = shell({ code: "capture_restarting" })
 
 const MICROPHONE_DENIED = /^Microphone access was denied\./
 const MICROPHONE_SILENT = /^The microphone isn't sending any sound\./
+const MICROPHONE_WAITING = /^The microphone has not started yet,/
 const SYSTEM_FAILED = /^System audio needs macOS 13 or newer/
 const SYSTEM_SILENT = /^No sound is coming from this Mac's audio\./
+const SYSTEM_WAITING = /^System audio has not started yet,/
 const NO_SOURCE = /^No audio source could be opened, so the meeting is paused\./
 const RESTARTING = /^The audio capture stopped by itself\./
 const RECONNECTING = /^The connection to speech-to-text was lost\./
@@ -50,9 +52,10 @@ describe("what the sources of the capture say", () => {
   })
 
   // Without system audio nothing the other side says is heard.
-  it("puts system audio that failed before anything of the microphone", () => {
+  it("puts system audio that failed, or is still waited for, before anything of the microphone", () => {
     expect(lineAfter(microphoneDenied, systemFailed)).toMatch(SYSTEM_FAILED)
     expect(lineAfter(systemFailed, microphoneDenied)).toMatch(SYSTEM_FAILED)
+    expect(lineAfter(microphoneSilent, shell({ code: "source_waiting", source: "system" }))).toMatch(SYSTEM_WAITING)
   })
 
   // System audio is silent whenever nothing plays: that line must not hide a microphone that hears nothing of the user.
@@ -60,6 +63,7 @@ describe("what the sources of the capture say", () => {
     expect(lineAfter(systemSilent)).toMatch(SYSTEM_SILENT)
     expect(lineAfter(systemSilent, microphoneDenied)).toMatch(MICROPHONE_DENIED)
     expect(lineAfter(microphoneSilent, systemSilent)).toMatch(MICROPHONE_SILENT)
+    expect(lineAfter(systemSilent, shell({ code: "source_waiting", source: "microphone" }))).toMatch(MICROPHONE_WAITING)
     expect(lineAfter(systemSilent, shell({ code: "source_swapped", source: "microphone", fellBack: true }))).toMatch(
       /^The microphone you picked is gone,/
     )

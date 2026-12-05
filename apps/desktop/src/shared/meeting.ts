@@ -11,6 +11,8 @@ export type MeetingNotice =
   | { code: "source_swapped"; source: CaptureSource; fellBack: boolean }
   | { code: "source_silent"; source: CaptureSource }
   | { code: "source_heard"; source: CaptureSource }
+  /** The source is still being opened, and has been for a while: nothing of it is heard until it has opened. */
+  | { code: "source_waiting"; source: CaptureSource }
   /** A capture is being started: it says afresh of each source it has, and nothing of one it was started without. */
   | { code: "capture_starting" }
   /** The capture runs, in the window it was started in or in the one made in its place. */
