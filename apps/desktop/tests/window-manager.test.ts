@@ -116,6 +116,10 @@ const fake = vi.hoisted(() => {
     destroy(): void {
       this.destroyed = true
     }
+    /** Asks the window to close, as its close button does. The test says when it has: it emits `closed`. */
+    close(): void {
+      this.calls.push("close")
+    }
     setMinimumSize(): void {}
     setResizable(on: boolean): void {
       this.resizable = on
@@ -523,6 +527,33 @@ describe("the settings window", () => {
     const second = openSettings(windows)
     expect(second).not.toBe(first)
     expect(fake.state.windows.filter((w) => !w.destroyed)).toHaveLength(3)
+  })
+
+  // Its page sends what was typed in it and is not saved as it goes, which a window that is destroyed gives it no chance to.
+  it("is closed for a quit as its close button closes it, which is over once the window has gone", async () => {
+    const { windows, toolbar } = setup()
+    const settings = openSettings(windows)
+    let over = false
+
+    const closing = windows.closeSettings().then(() => (over = true))
+    await Promise.resolve()
+    expect(settings.calls.at(-1)).toBe("close")
+    expect([settings.destroyed, over]).toEqual([false, false])
+
+    settings.destroyed = true
+    settings.emit("closed")
+    await closing
+    expect(over).toBe(true)
+    expect(toolbar.calls).not.toContain("close")
+  })
+
+  it("is closed at once for a quit when there is none", async () => {
+    const { windows, toolbar } = setup()
+
+    await windows.closeSettings()
+
+    expect(toolbar.calls).not.toContain("close")
+    expect(fake.state.windows).toHaveLength(1)
   })
 
   it("has every window's web preferences, but is throttled out of sight, where the overlay's windows are not", () => {

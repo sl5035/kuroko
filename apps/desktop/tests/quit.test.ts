@@ -41,15 +41,31 @@ async function settled(): Promise<void> {
  * An app with the quit hook over stand-ins that note, in `done`, the order things were asked of them in. The meeting
  * is finished when the test says so, unless it is to answer at once, and the core has gone when the test says so.
  */
-function quitting({ meeting = "at once", core = "at once" }: { meeting?: "at once" | "when told"; core?: "at once" | "when told" } = {}) {
+type When = "at once" | "when told"
+
+function quitting({ meeting = "at once", core = "at once", settings = "at once" }: { meeting?: When; core?: When; settings?: When } = {}) {
   const app = electronApp()
   const timers = manualTimers()
   const done: string[] = []
   let finished = (_reply: MeetingReply): void => {}
   let failed = (_err: Error): void => {}
   let gone = (): void => {}
+  let closed = (): void => {}
+  let answered = (): void => {}
   const logged: unknown[][] = []
   finishBeforeQuit(app as never, {
+    windows: {
+      closeSettings() {
+        done.push("settings close asked")
+        return settings === "at once" ? Promise.resolve() : new Promise<void>((resolve) => (closed = resolve))
+      }
+    },
+    relay: {
+      settled() {
+        done.push("windows' calls awaited")
+        return settings === "at once" ? Promise.resolve() : new Promise<void>((resolve) => (answered = resolve))
+      }
+    },
     meeting: {
       finish() {
         done.push("meeting finish asked")
@@ -78,11 +94,13 @@ function quitting({ meeting = "at once", core = "at once" }: { meeting?: "at onc
     logged,
     finish: (reply: MeetingReply = { ok: true }) => finished(reply),
     fail: (err: Error) => failed(err),
-    coreGone: () => gone()
+    coreGone: () => gone(),
+    settingsClosed: () => closed(),
+    callsAnswered: () => answered()
   }
 }
 
-const IN_ORDER = ["meeting finish asked", "capture stopped", "core stop asked"]
+const IN_ORDER = ["meeting finish asked", "settings close asked", "windows' calls awaited", "capture stopped", "core stop asked"]
 
 describe("quitting", () => {
   it("with no meeting stops the capture and then the core, and exits", async () => {
@@ -155,6 +173,52 @@ describe("quitting", () => {
   })
 })
 
+// The page of the settings window sends what was typed in it and is not saved as it goes, and only a core that
+// still runs can take that.
+describe("the settings window on quitting", () => {
+  it("is closed, and what its page sent as it went is answered, before the capture and the core are stopped", async () => {
+    const { app, done, settingsClosed, callsAnswered } = quitting({ settings: "when told" })
+
+    app.quit()
+    await settled()
+    expect(done).toEqual(["meeting finish asked", "settings close asked"])
+
+    settingsClosed()
+    await settled()
+    expect(done).toEqual(["meeting finish asked", "settings close asked", "windows' calls awaited"])
+    expect(app.exited).toBe(false)
+
+    callsAnswered()
+    await settled()
+    expect(done).toEqual(IN_ORDER)
+    expect(app.exited).toBe(true)
+  })
+
+  // A page that hangs never closes, and a core that is stuck answers nothing.
+  it.each([
+    ["the window to close", (_made: ReturnType<typeof quitting>): void => {}],
+    ["the core to answer", (made: ReturnType<typeof quitting>): void => made.settingsClosed()]
+  ])("is waited for two seconds at the most: for %s", async (_what, getAsFarAs) => {
+    const made = quitting({ settings: "when told" })
+    const { app, timers, done } = made
+
+    app.quit()
+    await settled()
+    getAsFarAs(made)
+    await settled()
+    timers.advance(1_999)
+    await settled()
+    expect(done).not.toContain("core stop asked")
+    expect(app.exited).toBe(false)
+
+    timers.advance(1)
+    await settled()
+    expect(done.slice(-2)).toEqual(["capture stopped", "core stop asked"])
+    expect(app.exited).toBe(true)
+    expect(timers.pending()).toBe(0)
+  })
+})
+
 describe("the core on quitting", () => {
   it("is waited for: the app exits once the core has gone, and not before", async () => {
     const { app, done, coreGone } = quitting({ core: "when told" })
@@ -192,6 +256,8 @@ describe("the core on quitting", () => {
     const done: string[] = []
     const logged: unknown[][] = []
     finishBeforeQuit(app as never, {
+      windows: { closeSettings: async () => {} },
+      relay: { settled: async () => {} },
       meeting: { finish: async () => ({ ok: true }) },
       capture: {
         stop() {

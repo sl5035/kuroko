@@ -186,6 +186,19 @@ export class WindowManager extends EventEmitter {
   }
 
   /**
+   * Closes the settings window as its close button does, and resolves once it has gone, at once when there is none.
+   * Its page sends what was typed in it and is not saved as it goes, which a window that is destroyed gives it no chance to.
+   */
+  closeSettings(): Promise<void> {
+    const open = this.get("settings")
+    if (!open) return Promise.resolve()
+    return new Promise((resolve) => {
+      open.once("closed", () => resolve())
+      open.close()
+    })
+  }
+
+  /**
    * Show a window. While everything is hidden (toggleAll), the whole set is brought back
    * first, so there is never an orphan window without its toolbar.
    */

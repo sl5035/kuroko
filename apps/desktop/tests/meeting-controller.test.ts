@@ -1547,6 +1547,9 @@ describe("quitting during a meeting", () => {
       }
     }
     finishBeforeQuit(app as never, {
+      // No settings window is open, and no window has a call with the core.
+      windows: { closeSettings: async () => {} },
+      relay: { settled: async () => {} },
       meeting: made.controller,
       capture: { stop: () => void done.push(`capture stopped, running ${made.capture.running !== null}`) },
       core: { stop: async () => void done.push(`core stopped after ${made.core.methods().at(-1)}`) },

@@ -1,4 +1,4 @@
-import { expect, type ElectronApplication } from "@playwright/test"
+import { expect, type ElectronApplication, type Page } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
 import {
   connectWhenServed,
@@ -41,6 +41,36 @@ const KEEP_STATES_SHOWN = `void (() => {
   }
   new MutationObserver(keep).observe(document.body, { subtree: true, childList: true, characterData: true })
 })()`
+
+/** What a section says over what it holds while the core that went is started again. */
+const CORE_STARTED_AGAIN = "Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs."
+
+/**
+ * Kills the app's core, and the one started in its place once that one serves: the second exit is followed by two
+ * seconds in which no core runs, which is long enough for a test to type something into a section.
+ */
+async function coreKilledTwice(app: ElectronApplication, home: string): Promise<void> {
+  const first = await coreProcessId(app)
+  process.kill(first, "SIGKILL")
+  const second = await coreProcessId(app, first)
+  const served = await connectWhenServed(homePaths(home).socket)
+  served.close()
+  process.kill(second, "SIGKILL")
+}
+
+/** Closes the settings window as its close button does, and waits until its page has gone. */
+async function closeSettings(app: ElectronApplication, settings: Page): Promise<void> {
+  await Promise.all([
+    settings.waitForEvent("close"),
+    app.evaluate(
+      ({ BrowserWindow }, title) =>
+        BrowserWindow.getAllWindows()
+          .find((window) => window.getTitle() === title)
+          ?.close(),
+      SETTINGS_TITLE
+    )
+  ])
+}
 
 test("the settings window shows what the core is doing, follows it through a restart, and closes without quitting the app", async ({
   home,
@@ -100,16 +130,7 @@ test("the settings window shows what the core is doing, follows it through a res
   expect(await settings.evaluate(`performance.timeOrigin`)).toBe(loadedAt)
 
   // Closing the window closes that window: the toolbar stays, and the gear opens the settings again.
-  await Promise.all([
-    settings.waitForEvent("close"),
-    app.evaluate(
-      ({ BrowserWindow }, title) =>
-        BrowserWindow.getAllWindows()
-          .find((window) => window.getTitle() === title)
-          ?.close(),
-      SETTINGS_TITLE
-    )
-  ])
+  await closeSettings(app, settings)
   expect(await windowTitles(app)).not.toContain(SETTINGS_TITLE)
   await expect(toolbar.getByRole("button", { name: "Ask" })).toBeVisible()
   const [reopened] = await Promise.all([app.waitForEvent("window"), gear.click()])
@@ -310,4 +331,73 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   await settings.screenshot({ path: test.info().outputPath("sources-core-away.png") })
   await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
   await expect(source.getByRole("status")).toHaveText("Connected")
+})
+
+test("notes that were typed are saved when the settings window is closed, and when Kuroko quits, with the caret still in the field", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const gear = toolbar.getByRole("button", { name: "Settings" })
+  const [settings] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  // What became of the notes is asked of the core by a client of the test's own.
+  const client = await connectWhenServed(homePaths(home).socket)
+  const notesHeld = async (): Promise<string> => (await client.call("settings.get", {})).settings["answer.notes"]
+
+  // The field is never left, and Save never pressed: closing the window is all that happens to what was typed.
+  await showSection(settings, "Notes")
+  await expect(settings.getByLabel("Background notes")).toHaveValue("")
+  await settings.getByLabel("Background notes").fill(NOTES)
+  await expect(settings.getByRole("status")).toHaveText("Not saved yet")
+  expect(await notesHeld()).toBe("")
+  await closeSettings(app, settings)
+  await expect.poll(notesHeld).toBe(NOTES)
+  client.close()
+
+  // The window that is opened next shows them, and what is typed over them goes to the core as Kuroko quits.
+  const [reopened] = await Promise.all([app.waitForEvent("window"), gear.click()])
+  await showSection(reopened, "Notes")
+  await expect(reopened.getByLabel("Background notes")).toHaveValue(NOTES)
+  await reopened.getByLabel("Background notes").fill(LATER_NOTES)
+  await expect(reopened.getByRole("status")).toHaveText("Not saved yet")
+  await quitApp(app)
+
+  // The core of the next run opens the database the first one closed.
+  await launchApp()
+  const next = await connectWhenServed(homePaths(home).socket)
+  expect((await next.call("settings.get", {})).settings["answer.notes"]).toBe(LATER_NOTES)
+  next.close()
+  expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
+})
+
+test("notes typed while no core runs stay as typed when their section is left, and are saved once a core runs", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Notes")
+  const notes = settings.getByLabel("Background notes")
+  await expect(notes).toHaveValue("")
+
+  await coreKilledTwice(app, home)
+  await expect(settings.getByText(CORE_STARTED_AGAIN)).toBeVisible()
+  await notes.fill(NOTES)
+  // Leaving the section leaves the field, and the save that makes is answered at once: no core runs.
+  await showSection(settings, "Models")
+  await showSection(settings, "Notes")
+
+  // The section has the notes of the core to show once one runs, and over them what was typed, with why it is not saved.
+  await expect(settings.getByText(CORE_STARTED_AGAIN)).toHaveCount(0, { timeout: CORE_READY_MS })
+  await expect(notes).toHaveValue(NOTES)
+  await expect(settings.getByRole("status")).toHaveText("Not saved yet")
+  await expect(settings.getByRole("alert")).toHaveText("Kuroko's core is not running right now. Try again in a moment.")
+  await settings.getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByRole("status")).toHaveText("Saved")
+  await expect(settings.getByRole("alert")).toHaveCount(0)
+  const client = await connectWhenServed(homePaths(home).socket)
+  expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(NOTES)
+  client.close()
 })

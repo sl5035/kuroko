@@ -534,6 +534,46 @@ describe("a window's call that the core does not answer", () => {
   })
 })
 
+// A quit waits for these before it stops the core: the page of a window that closes sends what it had still to save.
+describe("the calls of windows that the core has still to answer", () => {
+  it("are none while no window has asked, and none again once each has its answer", async () => {
+    let answer = (_result: unknown): void => {}
+    const { relay, call } = await readyBridge(() => new Promise((resolve) => (answer = resolve)))
+    let settled = 0
+    const count = (): void => void (settled += 1)
+
+    void relay.settled().then(count)
+    await settle()
+    expect(settled).toBe(1)
+
+    const reply = call("settings.update", { changes: { "answer.notes": "I lead QA" } })
+    void relay.settled().then(count)
+    await settle()
+    expect(settled).toBe(1)
+
+    answer({ settings: SETTINGS_AS_NEW })
+    expect(await reply).toStrictEqual({ ok: true, result: { settings: SETTINGS_AS_NEW } })
+    await settle()
+    expect(settled).toBe(2)
+  })
+
+  it("are answered for it too when they are given up, refused or failed", async () => {
+    const { relay, call, deadlines } = await readyBridge(() => new Promise(() => {}))
+    let settled = false
+
+    void call("health", {})
+    void call("session.start", { keep: true })
+    void call("health", { made: "up" })
+    void relay.settled().then(() => (settled = true))
+    await settle()
+    expect(settled).toBe(false)
+
+    deadlines[0].fn()
+    await settle()
+    expect(settled).toBe(true)
+  })
+})
+
 describe("the core's state, for a window", () => {
   it("is what the supervisor says when the window asks: the state, and the reason for it", async () => {
     const { core, invoke } = bridge()

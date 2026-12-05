@@ -1,9 +1,15 @@
 import type { App } from "electron"
+import type { CoreRelay } from "./bridge/core"
 import type { MeetingController } from "./meeting/controller"
 import type { Logger } from "./services/logger"
 import type { Supervisor } from "./supervisor/supervisor"
+import type { WindowManager } from "./windows/WindowManager"
 
 export interface QuitDeps {
+  /** The settings window, whose page sends what was typed in it and is not saved as the window closes. */
+  windows: Pick<WindowManager, "closeSettings">
+  /** The bridge to the core, for the calls of windows that the core has still to answer. */
+  relay: Pick<CoreRelay, "settled">
   meeting: Pick<MeetingController, "finish">
   capture: { stop(): void }
   core: Pick<Supervisor, "stop">
@@ -15,9 +21,12 @@ export interface QuitDeps {
 /** How long a quit waits for the meeting to be finished. The core itself gives the last words two and a half seconds. */
 const FINISH_WAIT_MS = 5_000
 
+/** How long a quit waits for the settings window to close, and for the core to answer what its page sent as it went. */
+const LAST_SAVE_WAIT_MS = 2_000
+
 /**
- * Quitting finishes a meeting first, as Stop does, then stops the capture, then the core, and exits once the core has
- * gone. All of it is done before Electron closes a window: the capture's going would be taken for a window that died.
+ * Quitting finishes a meeting first, as Stop does, closes the settings window, whose page saves as it goes, stops the capture,
+ * then the core, and exits once that has gone. All before Electron closes a window: the capture's would be taken for one that died.
  */
 export function finishBeforeQuit(app: Pick<App, "on" | "quit">, deps: QuitDeps): void {
   let state: "waiting" | "finishing" | "finished" = "waiting"
@@ -36,9 +45,15 @@ export function finishBeforeQuit(app: Pick<App, "on" | "quit">, deps: QuitDeps):
   })
 }
 
-async function shutDown({ meeting, capture, core, setTimer }: QuitDeps): Promise<void> {
+async function shutDown({ windows, relay, meeting, capture, core, setTimer }: QuitDeps): Promise<void> {
   try {
     await settledWithin(meeting.finish(), FINISH_WAIT_MS, setTimer)
+    // Only a core that still runs can take what the settings page sends as it goes.
+    await settledWithin(
+      windows.closeSettings().then(() => relay.settled()),
+      LAST_SAVE_WAIT_MS,
+      setTimer
+    )
     capture.stop()
   } finally {
     // Whatever went wrong before it, the core is asked to stop: left alone it would not close what it holds.

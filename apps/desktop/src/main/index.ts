@@ -201,7 +201,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     logger.info("app", "quitting")
     shortcuts.unregister()
   })
-  finishBeforeQuit(app, { meeting, capture, core, setTimer, logger })
+  finishBeforeQuit(app, { windows, relay, meeting, capture, core, setTimer, logger })
 }
 
 /** Everything already written with console.* lands in the log file too. */

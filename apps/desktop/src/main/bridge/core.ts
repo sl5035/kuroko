@@ -36,6 +36,8 @@ export interface CoreRelay {
   call(method: unknown, params: unknown): Promise<CoreCallReply>
   /** Puts a question to the core for the shell itself, as a window's call would: checked, and given up after as long. */
   ask(params: MethodParams<"answer.ask">): Promise<CoreCallReply<"answer.ask">>
+  /** Resolves once every call a window has made so far is answered: by the core, or here when it was refused or given up. */
+  settled(): Promise<void>
 }
 
 type Failed = Extract<CoreCallReply, { ok: false }>
@@ -175,13 +177,26 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     followConnection()
   })
 
+  async function carry(method: unknown, params: unknown): Promise<CoreCallReply> {
+    if (typeof method !== "string") return refuse("invalid_request")
+    // A method the protocol keeps from windows is refused as one it does not have.
+    if (!isWindowMethod(method)) return refuse("method_not_found", isMethodName(method) ? method : undefined)
+    return method === "answer.ask" ? ask(params) : forward(method, params)
+  }
+
+  /** The calls of windows that are still to be answered. A quit waits for them before it stops the core. */
+  const awaited = new Set<Promise<CoreCallReply>>()
+
   return {
-    async call(method, params) {
-      if (typeof method !== "string") return refuse("invalid_request")
-      // A method the protocol keeps from windows is refused as one it does not have.
-      if (!isWindowMethod(method)) return refuse("method_not_found", isMethodName(method) ? method : undefined)
-      return method === "answer.ask" ? ask(params) : forward(method, params)
+    call(method, params) {
+      const reply = carry(method, params)
+      awaited.add(reply)
+      void reply.finally(() => awaited.delete(reply))
+      return reply
     },
-    ask
+    ask,
+    async settled() {
+      await Promise.all(awaited)
+    }
   }
 }

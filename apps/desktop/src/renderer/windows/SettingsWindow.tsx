@@ -9,7 +9,7 @@ import { SettingsDiagnostics } from "./SettingsDiagnostics"
 import { SettingsKeys } from "./SettingsKeys"
 import { SettingsMeetings } from "./SettingsMeetings"
 import { SettingsModels } from "./SettingsModels"
-import { SettingsNotes } from "./SettingsNotes"
+import { SettingsNotes, TypedNotes, useTypedNotes } from "./SettingsNotes"
 import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar"
 import { SettingsSources } from "./SettingsSources"
 import { SettingsUsage } from "./SettingsUsage"
@@ -43,6 +43,8 @@ export function SettingsWindow() {
   const current = chosen ?? madeFor ?? SECTIONS[0].id
   const section = SECTIONS.find(({ id }) => id === current) ?? SECTIONS[0]
   const View = section.view
+  // Held here, above the sections: a section is taken away when another is shown, with everything it holds itself.
+  const typedNotes = useTypedNotes()
 
   return (
     <div className="flex h-screen bg-surface text-fg">
@@ -51,7 +53,9 @@ export function SettingsWindow() {
         {/* A section keeps a width that reads well however wide the window is made. */}
         <div className="max-w-2xl">
           <h1 className="mb-5 text-base font-semibold text-white">{section.label}</h1>
-          <View />
+          <TypedNotes value={typedNotes}>
+            <View />
+          </TypedNotes>
         </div>
       </main>
     </div>
