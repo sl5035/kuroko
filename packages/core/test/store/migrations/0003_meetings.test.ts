@@ -13,6 +13,7 @@ import {
   rowsOf,
   strictTableNames,
   tableNames,
+  takes,
   TIME
 } from "./support"
 
@@ -39,6 +40,15 @@ describe("the meetings migration", () => {
     expect(Object.values(before.rows).map((rows) => rows.length)).toEqual(KNOWLEDGE_TABLES.map(() => 1))
     expect(schemaVersion(db)).toBe(3)
     expect(rowsOf(db, KNOWLEDGE_TABLES)).toEqual(before.rows)
+  })
+
+  test("leaves the full-text index holding what the chunks hold", () => {
+    const db = knowledgeDatabase()
+
+    migrateTo(db, 3)
+
+    expect(db.all("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH 'rollout'")).toEqual([{ rowid: 1 }])
+    expect(() => db.exec("INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('integrity-check', 1)")).not.toThrow()
   })
 
   test("adds the tables for meetings and their lines, both strict and empty", () => {
@@ -69,6 +79,20 @@ describe("the meetings migration", () => {
       created_at: TIME
     }
     expect(() => insert(db, "meeting_segment", line)).toThrow(/FOREIGN KEY constraint failed/)
+  })
+
+  test.each([
+    ["meeting", "status", ["live", "paused", "finished", "interrupted"], "ended"],
+    ["meeting", "keep", [0, 1], 2],
+    ["meeting_segment", "channel", ["microphone", "system"], "room"],
+    ["meeting_segment", "is_echo", [0, 1], 2]
+  ])("%s.%s takes each of the values it has a meaning for, and no other", (table, column, values, other) => {
+    const db = knowledgeDatabase()
+    migrateTo(db, 3)
+    fillMeeting(db)
+
+    expect(values.map((value) => takes(db, table, column, value))).toEqual(values.map(() => true))
+    expect(takes(db, table, column, other)).toBe(false)
   })
 
   test("takes a meeting with its lines, and the lines go when the meeting does", () => {

@@ -204,6 +204,17 @@ export function insert(db: Db, table: string, row: Row): void {
   db.run(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, ...Object.values(row))
 }
 
+/** Whether a column takes a value, tried on every row the table has: false when the column's check refuses it. */
+export function takes(db: Db, table: string, column: string, value: SqlValue): boolean {
+  try {
+    db.run(`UPDATE ${table} SET ${column} = ?`, value)
+    return true
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("CHECK constraint failed")) return false
+    throw err
+  }
+}
+
 /** Every row of each of the tables, to compare what a migration found with what it left. */
 export function rowsOf(db: Db, tables: string[]): Record<string, unknown[]> {
   return Object.fromEntries(tables.map((table) => [table, db.all(`SELECT * FROM ${table} ORDER BY rowid`)]))

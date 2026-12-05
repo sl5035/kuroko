@@ -15,6 +15,7 @@ import {
   rowsOf,
   strictTableNames,
   tableNames,
+  takes,
   TIME
 } from "./support"
 
@@ -81,6 +82,23 @@ describe("the models and answers migration", () => {
     )
   })
 
+  test("refuses what is kept for a chunk under a vector index that is not there, and takes it under one that is", () => {
+    const db = meetingsDatabase()
+    migrateTo(db, 4)
+    insert(db, "vector_index", { name: "chunk_vec_1", model: "made-up-embedding", dimensions: 512, created_at: TIME })
+    const embedded = { chunk_rowid: 1, text_hash: "text-hash", embedded_at: TIME }
+    const queued = { chunk_rowid: 1, text_hash: "text-hash", next_at: TIME }
+
+    expect(() => insert(db, "chunk_embedding", { ...embedded, index_name: "no-index" })).toThrow(/FOREIGN KEY constraint failed/)
+    expect(() => insert(db, "embed_queue", { ...queued, index_name: "no-index" })).toThrow(/FOREIGN KEY constraint failed/)
+    insert(db, "chunk_embedding", { ...embedded, index_name: "chunk_vec_1" })
+    insert(db, "embed_queue", { ...queued, index_name: "chunk_vec_1" })
+    expect(rowsOf(db, ["chunk_embedding", "embed_queue"])).toMatchObject({
+      chunk_embedding: [{ index_name: "chunk_vec_1" }],
+      embed_queue: [{ index_name: "chunk_vec_1", attempts: 0 }]
+    })
+  })
+
   test("takes a row in each of its tables, and what is kept for a chunk or an answer goes when that chunk or answer does", () => {
     const db = meetingsDatabase()
     migrateTo(db, 4)
@@ -99,6 +117,48 @@ describe("the models and answers migration", () => {
       "chunk_embedding",
       "embed_queue"
     ])
+  })
+
+  test("what is kept under a vector index goes when that index does, and nothing else goes", () => {
+    const db = meetingsDatabase()
+    migrateTo(db, 4)
+    fillModelsAndAnswers(db)
+
+    db.run("DELETE FROM vector_index WHERE name = ?", "chunk_vec_1")
+
+    const left = rowsOf(db, MODEL_AND_ANSWER_TABLES)
+    expect(Object.keys(left).filter((table) => left[table]?.length === 0)).toEqual(["chunk_embedding", "embed_queue", "vector_index"])
+    expect(rowsOf(db, ["chunk"]).chunk).toHaveLength(1)
+  })
+
+  test("refuses a second vector index for a model and its dimensions, and takes one that differs in either", () => {
+    const db = meetingsDatabase()
+    migrateTo(db, 4)
+    fillModelsAndAnswers(db)
+    const second = { name: "chunk_vec_2", model: "made-up-embedding", dimensions: 512, created_at: TIME }
+
+    expect(() => insert(db, "vector_index", second)).toThrow(/UNIQUE constraint failed/)
+    insert(db, "vector_index", { ...second, dimensions: 1024 })
+    insert(db, "vector_index", { ...second, name: "chunk_vec_3", model: "another-made-up-embedding" })
+    expect(db.all("SELECT name FROM vector_index ORDER BY name")).toEqual([
+      { name: "chunk_vec_1" },
+      { name: "chunk_vec_2" },
+      { name: "chunk_vec_3" }
+    ])
+  })
+
+  test.each([
+    ["model_call", "outcome", ["ok", "error", "cancelled", "timeout", "stalled"], "unknown"],
+    ["answer", "trigger", ["typed", "manual", "auto"], "spoken"],
+    ["answer", "state", ["running", "cited", "partial", "conflicting", "not_recorded", "failed", "cancelled"], "done"],
+    ["answer_feedback", "verdict", ["right", "wrong"], "unsure"]
+  ])("%s.%s takes each of the values it has a meaning for, and no other", (table, column, values, other) => {
+    const db = meetingsDatabase()
+    migrateTo(db, 4)
+    fillModelsAndAnswers(db)
+
+    expect(values.map((value) => takes(db, table, column, value))).toEqual(values.map(() => true))
+    expect(takes(db, table, column, other)).toBe(false)
   })
 })
 
