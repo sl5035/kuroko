@@ -7,7 +7,7 @@ import { answersReducer, askedFor, NO_ANSWERS, shownAnswers, unsettled, type Ans
 import { core } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
-import { boxQuestion } from "./panel"
+import { boxQuestion, questionAgain } from "./panel"
 import { failureInWords } from "./unread"
 
 /** What is said of a request the bridge could not carry at all. */
@@ -34,8 +34,8 @@ export interface AnswersView {
   /** Has the shell capture the screen and ask the core the question about it, and says whether the core took the question. */
   askAboutScreen(question: string): Promise<boolean>
   /**
-   * Puts the question of an answer to the core once more, as the box would now: about the screen again where it first
-   * went with a picture of it, and as what was heard where the core had taken it from a meeting.
+   * Puts an answer's question to the core once more, in the meeting it was asked in: about the screen again where it
+   * first went with a picture of it, and as what was heard where the core had taken it from a meeting.
    */
   askAgain(answerId: string): void
   /** Has the shell open a source an answer cites, by the answer's id and the source's number. */
@@ -107,7 +107,8 @@ export function useAnswers(meetingId: string | null): AnswersView {
   const asked = useCallback(
     (reply: ScreenAskReply, question: string | null): boolean => {
       if (reply.ok) {
-        dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true, heard: false })
+        // The shell puts a question about the screen, and is told of no meeting.
+        dispatch({ type: "asked", answerId: reply.answerId, question, aboutScreen: true, heard: false, meetingId: null })
         if (question === null) read(reply.answerId)
       } else setRefusal("message" in reply ? reply.message : failureInWords(reply.error))
       return reply.ok
@@ -131,8 +132,8 @@ export function useAnswers(meetingId: string | null): AnswersView {
     setAsking(true)
     return core.call("answer.ask", request).then((reply) => {
       setAsking(false)
-      const question = request.question ?? null
-      if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false, heard })
+      const { question = null, meetingId: askedIn = null } = request
+      if (reply.ok) dispatch({ type: "asked", answerId: reply.result.answerId, question, aboutScreen: false, heard, meetingId: askedIn })
       else setRefusal(failureInWords(reply.error))
       return reply.ok
     })
@@ -159,9 +160,10 @@ export function useAnswers(meetingId: string | null): AnswersView {
   )
   const askAgain = useCallback(
     (answerId: string) => {
-      const { question = null, aboutScreen = false, heard = false } = held.current.find((known) => known.answerId === answerId) ?? {}
-      if (question === null) return
-      void (aboutScreen ? askAboutScreen(question) : put(boxQuestion(question, meetingId), heard))
+      const first = held.current.find((known) => known.answerId === answerId)
+      if (first === undefined || first.question === null) return
+      const { question, aboutScreen, heard } = first
+      void (aboutScreen ? askAboutScreen(question) : put(questionAgain({ question, meetingId: first.meetingId }, meetingId), heard))
     },
     [put, askAboutScreen, meetingId]
   )

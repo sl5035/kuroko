@@ -4,6 +4,7 @@ import {
   CORE_READY_MS,
   hearingCore,
   loggedOf,
+  MODEL_KEY,
   SCRIPTED_LINE,
   showSection,
   startedOnStandInMicrophone,
@@ -163,6 +164,59 @@ test("Answer has the core answer the last thing the other side said, shown as he
   core.close()
   // What was said in the meeting and what was answered are content: no log has a word of them.
   expect(loggedOf(home, [BEFORE, MINE, "Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("a question that was heard is asked again in its meeting, also while that meeting is paused, and both answers go when it is erased", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answers = panel.getByRole("article")
+
+  // A meeting of the test's own client that is not kept, in which the other side asks who owns the migration. The core
+  // has no key for its model then, so the answer to what was heard fails, and offers to be asked again.
+  await core.call("session.start", { source: "transcript", keep: false })
+  await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: OWNER, startMs: 0, endMs: 3_000 })
+  await core.call("secrets.set", { name: "openai.apiKey", value: null })
+  await answerButton(panel).click()
+  const again = answers.first().getByRole("button", { name: "Ask again" })
+  await expect(again).toBeVisible()
+  await expect(answers.first().getByText("Heard", { exact: true })).toBeVisible()
+  await expect(answers.first()).toContainText(OWNER)
+  expect(sentAsText()).toEqual([])
+
+  // The meeting is paused, so the box would ask outside it now, and the key is back. The question is the meeting's
+  // line still: asked again, it is put in that meeting, with what was said there, and is marked as heard.
+  await core.call("session.pause", {})
+  await expect(answerButton(panel)).toHaveCount(0)
+  await core.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
+  await again.click()
+  await expect(standing(panel, 1)).toHaveText("Cited")
+  await expect(answers.nth(1).getByText("Heard", { exact: true })).toBeVisible()
+  await expect(answers.nth(1).getByText(OWNER_LINE)).toBeVisible()
+  expect(sentAsText()).toMatchObject([{ question: OWNER, said: [`Them: ${OWNER}`] }])
+  const asked = await askedByTheApp(panel)
+  expect(asked).toHaveLength(2)
+
+  // The meeting is discarded, and nothing the other side said in it stays: both answers leave the panel, the shell
+  // lists neither, and the core has neither.
+  await core.call("session.discard", {})
+  await expect(panel.getByText(ANSWER_GONE)).toHaveCount(2)
+  await expect(answers).toHaveCount(0)
+  await expect(panel.locator("body")).not.toContainText(OWNER)
+  await expect(panel.locator("body")).not.toContainText(OWNER_LINE)
+  expect(await askedByTheApp(panel)).toEqual([])
+  for (const answerId of asked) await expect(core.call("answer.get", { answerId })).rejects.toMatchObject({ code: "not_found" })
+  core.close()
+  // What was asked in the meeting and what was answered are content: no log has a word of them.
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })
 
 test("in a meeting started with Listen the user's own speech is never taken as the question, and a typed question is asked in the meeting and goes with it", async ({

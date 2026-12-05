@@ -9,6 +9,17 @@ export function boxQuestion(question: string, meetingId: string | null): MethodP
 }
 
 /**
+ * What Ask again asks the core: an answer's question once more, in words, in the meeting the answer was asked in. What
+ * the core took from a meeting is a line of it, and is put nowhere else. With no meeting known, the box's rule holds.
+ */
+export function questionAgain(
+  asked: { question: string; meetingId: string | null },
+  liveMeetingId: string | null
+): MethodParams<"answer.ask"> {
+  return boxQuestion(asked.question, asked.meetingId ?? liveMeetingId)
+}
+
+/**
  * What the question box holds once the core has answered for the question sent from it: nothing when the core took the
  * question, and the question still when it did not. What was typed since the question was sent stays either way.
  */
