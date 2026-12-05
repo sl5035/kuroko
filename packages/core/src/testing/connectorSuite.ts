@@ -4,7 +4,7 @@ import { isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
 import { createAllowList } from "../platform/http"
 import { type Random, seededRandom } from "../platform/random"
-import { insertAccount, openStore, readHead, type Db, type EventOp } from "../store/index"
+import { insertAccount, openStore, readHead, sortsAfter, type Db, type EventOp } from "../store/index"
 import { FakeClock } from "./fakeClock"
 import { MemoryLogger } from "./memoryLogger"
 import type { RecordedExchange } from "./recordedHttp"
@@ -156,7 +156,7 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
     }
     for (const [earlier, later] of versionPairs(events)) {
       check(
-        earlier.sourceVersion < later.sourceVersion,
+        sortsAfter(later.sourceVersion, earlier.sourceVersion),
         `${later.source} object ${later.objectId}: version ${later.sourceVersion} of ${later.occurredAt} does not sort after ` +
           `version ${earlier.sourceVersion} of ${earlier.occurredAt}`
       )

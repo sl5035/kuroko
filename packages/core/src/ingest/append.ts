@@ -13,6 +13,7 @@ import {
   liveName,
   readHead,
   readPlacement,
+  sortsAfter,
   writeHead,
   type ObjectHead,
   type ObjectRef
@@ -194,9 +195,10 @@ function placementOf(payload: NonNullable<SourceEvent["payload"]>): Pick<ObjectH
   }
 }
 
-/** The head is the version with the greatest time, and among versions of one time the greatest version name. */
+/** The head is the version with the greatest time, and among versions of one time the one whose name the log sorts last. */
 function isNewer(event: SourceEvent, head: ObjectHead): boolean {
-  return event.occurredAt > head.occurredAt || (event.occurredAt === head.occurredAt && event.sourceVersion > head.sourceVersion)
+  if (event.occurredAt !== head.occurredAt) return event.occurredAt > head.occurredAt
+  return sortsAfter(event.sourceVersion, head.sourceVersion)
 }
 
 /** The unit keys of those of the objects that are live. */

@@ -57,6 +57,7 @@ export {
   liveTranscriptLines,
   readHead,
   readPlacement,
+  sortsAfter,
   writeHead,
   type EventOp,
   type LiveMember,

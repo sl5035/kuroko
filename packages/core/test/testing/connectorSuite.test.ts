@@ -340,6 +340,24 @@ describe("connectorSuite", () => {
     expect(ended[TWICE ?? ""]).toBe(PASSED)
   })
 
+  test.each([
+    ["at the moment of what it replaced", FIRST.occurredAt],
+    ["after what it replaced", EDITED.occurredAt]
+  ])("passes a connector whose edit, dated %s, is named last as the log sorts names: code point by code point", async (_when, editedAt) => {
+    // Compared as UTF-16 units, the edit's name would sort before the name of what it replaced.
+    const versions = new Map([
+      [FIRST, { ...FIRST, sourceVersion: "edit-\uFF5E" }],
+      [EDITED, { ...EDITED, sourceVersion: "edit-\u{1D49C}", occurredAt: editedAt }]
+    ])
+    const named = paged(PAGES, { alter: (event) => versions.get(event) ?? event })
+    const holds = Object.values(PAGES)
+      .flat(2)
+      .map((event) => versionOf(versions.get(event) ?? event))
+    const edited = [{ source: "slack", objectId: "m1", sourceVersion: "edit-\u{1D49C}" }]
+
+    expect(await outcomes(subject(named, { holds, edited }))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
   test("fails a connector that reports a deletion or a loss as something else, and one that never reports it", async () => {
     const swapped = paged(PAGES, {
       alter: (event) => (event.op === "upsert" ? event : { ...event, op: event.op === "absent" ? "tombstone" : "absent" })

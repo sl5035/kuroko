@@ -264,6 +264,27 @@ describe("appendBatch", () => {
     expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 3, sourceVersion: "edit-0003" })
   })
 
+  test("names that hold a character beyond the basic plane sort as the log sorts them: the head and the erasure agree", () => {
+    // Code point by code point the deletion's name is the later one; compared as UTF-16 units it would be the earlier.
+    const said = message("m1", { text: "What m1 said." }, { sourceVersion: "edit-\uFF5E" })
+    const gone: SourceEvent = { ...removal("tombstone", message("m1"), at(0)), sourceVersion: "edit-\u{1D49C}" }
+
+    const outcomes = [
+      [said, gone],
+      [gone, said]
+    ].map((arrivals) => {
+      const bench = openBench()
+      for (const event of arrivals) append(bench, [event])
+      const versions = storedEvents(bench.db).filter((event) => event.op === "upsert")
+      return { head: head(bench, "slack", "m1")?.op, content: versions.map((event) => event.payload) }
+    })
+
+    expect(outcomes).toEqual([
+      { head: "tombstone", content: [null] },
+      { head: "tombstone", content: [null] }
+    ])
+  })
+
   test("the head takes what places an object from its content: when it was made, its parent, its container and its key", () => {
     const bench = openBench()
     append(bench, [

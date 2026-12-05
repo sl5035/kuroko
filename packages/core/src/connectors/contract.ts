@@ -83,7 +83,7 @@ const envelope = {
   source: z.string().min(1),
   /** Unique within its source and account, and stable for the object's life. */
   objectId: z.string().min(1),
-  /** The source's own name for this version. Later versions of an object must sort after earlier ones. */
+  /** The source's own name for this version. Later versions of an object must sort after earlier ones, code point by code point. */
   sourceVersion: z.string().min(1),
   via: z.enum(["push", "poll", "backfill", "reconcile"]),
   /** When this version happened at the source: never the laptop's clock. */

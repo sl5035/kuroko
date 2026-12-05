@@ -134,6 +134,14 @@ export function erasePayloadsBefore(db: Db, { accountId, source, objectId }: Obj
   )
 }
 
+/**
+ * Whether a text sorts after another as the queries here sort version names: code point by code point. `>` compares
+ * UTF-16 units instead, and the two orders part once a name holds a character beyond the basic plane.
+ */
+export function sortsAfter(text: string, other: string): boolean {
+  return Buffer.compare(Buffer.from(text), Buffer.from(other)) > 0
+}
+
 /** Whether the log holds a version of an object that is newer than the given one and is the given kind of change. */
 export function hasLaterVersion(db: Db, { accountId, source, objectId }: ObjectRef, version: VersionRef, op: EventOp): boolean {
   const later = db.get(
