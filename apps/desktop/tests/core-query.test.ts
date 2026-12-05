@@ -1,6 +1,7 @@
 import type { MethodResult } from "@kuroko/protocol"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
+import { refreshWhileVisible } from "../src/renderer/lib/refresh"
 import type { CoreCallReply, WindowMethod } from "../src/shared/ipc"
 
 type Reply = CoreCallReply<WindowMethod>
@@ -117,15 +118,60 @@ describe("a call to the core, as a window holds it", () => {
     expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
   })
 
+  // A core that is suspended or stuck answers late or not at all, and each call made meanwhile would wait behind the first.
+  it("is not made again while its answer is awaited: the answer that comes is taken, however often it was asked for again", async () => {
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+
+    for (let asked = 0; asked < 5; asked++) made.reload()
+    expect(ask).toHaveBeenCalledOnce()
+    expect(made.answer()).toEqual(WAITING)
+
+    await answer({ ok: true, result: FIRST })
+    expect(made.answer()).toEqual({ data: FIRST, error: null, loading: false })
+    made.reload()
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  it("is made again after an answer that was a failure, as after any other", async () => {
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+    await answer(UNAVAILABLE)
+
+    made.reload()
+    made.reload()
+
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
   it("takes the answer to the latest call only, whichever arrives last", async () => {
     const { query: made, ask, answer } = query()
     made.coreIs("ready")
-    made.reload()
+    // The core goes with the first call unanswered, and the one started in its place is asked in its turn.
+    made.coreIs("restarting")
+    made.coreIs("ready")
     expect(ask).toHaveBeenCalledTimes(2)
 
     await answer({ ok: true, result: SECOND }, 1)
     await answer({ ok: true, result: FIRST }, 0)
 
+    expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
+  })
+
+  // The page hands `reload` alone to the timer that asks again while its window is in sight.
+  it("is made again by a timer that was handed its reload and nothing else of it", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    onTestFinished(() => void vi.useRealTimers())
+    const { query: made, ask, answer } = query()
+    made.coreIs("ready")
+    await answer({ ok: true, result: FIRST })
+    const page = { visibilityState: "visible", addEventListener: () => {}, removeEventListener: () => {} }
+
+    onTestFinished(refreshWhileVisible(page, made.reload, 5_000))
+    vi.advanceTimersByTime(5_000)
+
+    expect(ask).toHaveBeenCalledTimes(2)
+    await answer({ ok: true, result: SECOND })
     expect(made.answer()).toEqual({ data: SECOND, error: null, loading: false })
   })
 })

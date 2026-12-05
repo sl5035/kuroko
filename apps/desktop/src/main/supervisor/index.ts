@@ -4,6 +4,7 @@ import path from "node:path"
 import { utilityProcess } from "electron"
 import { connectCore, homePaths } from "@kuroko/core/client"
 import type { Logger } from "../services/logger"
+import { setTimer } from "../timer"
 import { CORE_PROCESS_FILE, SocketFromBeforeError, socketFromBefore, startCoreProcess, vecExtensionPath } from "./coreProcess"
 import { Supervisor } from "./supervisor"
 
@@ -49,10 +50,7 @@ export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
       if (isFromBefore()) throw new SocketFromBeforeError(`the socket ${socketPath} was there before the core's process started`)
       return connectCore({ socketPath, client: CLIENT_NAME })
     },
-    setTimer: (fn, ms) => {
-      const timer = setTimeout(fn, ms)
-      return () => clearTimeout(timer)
-    },
+    setTimer,
     now: () => performance.now(),
     logger
   })

@@ -20,6 +20,8 @@ export interface IpcDeps {
   transcripts: { reveal: () => void }
   logs: { reveal: () => void }
   core: Pick<Supervisor, "status" | "client" | "onChange">
+  /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
+  setTimer(fn: () => void, ms: number): () => void
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -66,7 +68,7 @@ export function openOwnKeyForm(windows: WindowManager): void {
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, session, chat, logger, ownKey, transcripts, logs, core } = deps
+  const { settings, windows, session, chat, logger, ownKey, transcripts, logs, core, setTimer } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -145,7 +147,7 @@ export function registerIpc(deps: IpcDeps): void {
   })
 
   // The core. The relay also sends the core's events and each change of its state to every window.
-  const relay = relayCore({ core, windows, logger })
+  const relay = relayCore({ core, windows, setTimer, logger })
   handle("core:call", (_e, method, params) => relay.call(method, params))
   handle("core:state", () => core.status)
 

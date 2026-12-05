@@ -1,6 +1,16 @@
 import { EventEmitter } from "node:events"
 import { startTestCore } from "@kuroko/core/testing"
-import { EVENT_NAMES, EVENTS, METHOD_NAMES, METHODS, RpcError, WINDOW_EVENTS, WINDOW_METHODS, type Client } from "@kuroko/protocol"
+import {
+  createClient,
+  EVENT_NAMES,
+  EVENTS,
+  METHOD_NAMES,
+  METHODS,
+  RpcError,
+  WINDOW_EVENTS,
+  WINDOW_METHODS,
+  type Client
+} from "@kuroko/protocol"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -38,11 +48,24 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
+/** Timers that run when the test runs them: each is kept, with its wait, until it is cancelled. */
+function heldTimers() {
+  const waiting: Array<{ fn: () => void; ms: number }> = []
+  const setTimer = (fn: () => void, ms: number): (() => void) => {
+    const timer = { fn, ms }
+    waiting.push(timer)
+    return () => {
+      if (waiting.includes(timer)) waiting.splice(waiting.indexOf(timer), 1)
+    }
+  }
+  return { waiting, setTimer }
+}
+
 /**
  * A connection to the core, as much of one as the shell touches. `answer` is what the core makes of a call, and
  * `emit` what the connection does when the core sends an event: it tells whoever listens for that event.
  */
-function fakeClient(answer: (method: string, params: unknown) => Promise<unknown> = async () => ({})) {
+function fakeClient(answer: (method: string, params: unknown, options?: { signal?: AbortSignal }) => Promise<unknown> = async () => ({})) {
   const listeners = new Map<string, Array<(params: unknown) => void>>()
   let close = (): void => {}
   const closed = new Promise<void>((resolve) => {
@@ -115,9 +138,12 @@ function bridge(core = supervised()) {
   const logged: string[] = []
   const log = (level: string) => (scope: string, message: string, data?: unknown) =>
     void logged.push(`${level} [${scope}] ${message} ${JSON.stringify(data)}`)
+  /** The deadlines of the calls that are with the core. */
+  const deadlines = heldTimers()
   registerIpc({
     core: core.supervisor,
     windows: { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast, on: () => {} },
+    setTimer: deadlines.setTimer,
     logger: { warn: log("warn"), error: log("error") },
     settings: { onChange: () => {}, on: () => {} },
     session: new EventEmitter(),
@@ -134,11 +160,11 @@ function bridge(core = supervised()) {
   /** What every window was sent on a channel, oldest first. */
   const sent = (channel: string): unknown[] => broadcast.mock.calls.filter(([to]) => to === channel).map(([, payload]) => payload)
 
-  return { core, invoke, call, sent, logged }
+  return { core, invoke, call, sent, logged, deadlines: deadlines.waiting }
 }
 
 /** A bridge whose core is ready, with the connection the supervisor has to it. */
-async function readyBridge(answer?: (method: string, params: unknown) => Promise<unknown>) {
+async function readyBridge(answer?: Parameters<typeof fakeClient>[0]) {
   const made = bridge()
   made.core.supervisor.start()
   const client = await made.core.ready(fakeClient(answer))
@@ -152,7 +178,7 @@ describe("a window's call to the core", () => {
 
     expect(await call("health", sentByWindow)).toStrictEqual({ ok: true, result: HEALTH })
 
-    expect(client.call).toHaveBeenCalledExactlyOnceWith("health", {})
+    expect(client.call).toHaveBeenCalledExactlyOnceWith("health", {}, { signal: expect.any(AbortSignal) })
     // The schema's own object goes on, never the one the window sent.
     expect(client.call.mock.calls[0][1]).not.toBe(sentByWindow)
     expect(logged).toEqual([])
@@ -270,6 +296,108 @@ describe("what a window is told when the core refuses or fails", () => {
     expect(client.call).toHaveBeenCalledOnce()
     // The window did nothing wrong, so none of this is logged as a refusal.
     expect(logged).toEqual([])
+  })
+})
+
+// A core that is suspended or stuck answers nothing, and its connection stays open: only a deadline ends such a call.
+describe("a window's call that the core does not answer", () => {
+  /** The protocol's own client on a connection whose other end says nothing, unless the test speaks for it. */
+  function silentCore() {
+    const sent: string[] = []
+    let receive = (_data: string): void => {}
+    const client = createClient({
+      send: (data) => void sent.push(String(data)),
+      close: () => {},
+      onMessage: (fn) => void (receive = fn),
+      onClose: () => {}
+    })
+    const faults: RpcError[] = []
+    client.onProtocolError((err) => faults.push(err))
+    /** Answers the client's latest request for a method, as the core would. */
+    const answer = (method: string, result: object): void => {
+      const requests = sent.map((text) => JSON.parse(text) as { id: number; method: string })
+      receive(JSON.stringify({ jsonrpc: "2.0", id: requests.findLast((request) => request.method === method)?.id, result }))
+    }
+    return { client, faults, answer }
+  }
+
+  function relayTo(client: Client) {
+    const deadlines = heldTimers()
+    const logger = { warn: vi.fn(), error: vi.fn() }
+    const relay = relayCore({
+      core: { client, onChange: () => {} },
+      windows: { broadcast: () => {} },
+      setTimer: deadlines.setTimer,
+      logger
+    })
+    return { relay, logger, deadlines: deadlines.waiting }
+  }
+
+  it("is answered unavailable after 15 seconds and not sooner, and the answer that comes later is dropped", async () => {
+    const core = silentCore()
+    const { relay, logger, deadlines } = relayTo(core.client)
+    let reply: CoreCallReply | undefined
+
+    void relay.call("health", {}).then((given) => (reply = given))
+    await settle()
+    expect(reply).toBeUndefined()
+    expect(deadlines.map(({ ms }) => ms)).toEqual([15_000])
+
+    deadlines[0].fn()
+    await settle()
+
+    expect(reply).toStrictEqual(UNAVAILABLE)
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("bridge", "call not answered", { method: "health", waitedMs: 15_000 })
+    expect(logger.error).not.toHaveBeenCalled()
+    // The connection no longer waits for it: an answer that comes after all is for a call given up, and goes nowhere.
+    core.answer("health", HEALTH)
+    expect(core.faults).toEqual([])
+  })
+
+  it("is given up on the connection too, which a call left waiting there would fill for as long as the core said nothing", async () => {
+    // As the protocol's client does: a call that is given up rejects, and is waited for no longer.
+    const hung = (_method: string, _params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> =>
+      new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(new RpcError("cancelled", "health call 2 was cancelled")))
+      })
+    const { call, client, deadlines, logged } = await readyBridge(hung)
+
+    const reply = call("health", {})
+    await settle()
+    expect(client.call.mock.calls[0][2]?.signal?.aborted).toBe(false)
+    deadlines[0].fn()
+
+    expect(await reply).toStrictEqual(UNAVAILABLE)
+    expect(client.call.mock.calls[0][2]?.signal?.aborted).toBe(true)
+    expect(logged).toEqual(['warn [bridge] call not answered {"method":"health","waitedMs":15000}'])
+  })
+
+  it("leaves the connection to carry the calls made after it", async () => {
+    const core = silentCore()
+    const { relay, deadlines } = relayTo(core.client)
+    void relay.call("health", {})
+    await settle()
+    deadlines[0].fn()
+    await settle()
+
+    const second = relay.call("health", {})
+    await settle()
+    core.answer("health", HEALTH)
+
+    expect(await second).toStrictEqual({ ok: true, result: HEALTH })
+    expect(deadlines).toEqual([])
+  })
+
+  it("has no deadline left once the core has answered, whatever the answer", async () => {
+    const { call, deadlines } = await readyBridge(async () => HEALTH)
+    await call("health", {})
+    expect(deadlines).toEqual([])
+
+    const failing = await readyBridge(async () => {
+      throw new RpcError("rate_limited", "the provider answered 429 to request 12")
+    })
+    await failing.call("health", {})
+    expect(failing.deadlines).toEqual([])
   })
 })
 
@@ -426,7 +554,8 @@ describe("the relay on a real connection to a core", () => {
     onTestFinished(() => core.stop())
     const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
     const logger = { warn: vi.fn(), error: vi.fn() }
-    const relay = relayCore({ core: { client: core.client, onChange: () => {} }, windows: { broadcast } as never, logger })
+    const { setTimer } = heldTimers()
+    const relay = relayCore({ core: { client: core.client, onChange: () => {} }, windows: { broadcast } as never, setTimer, logger })
     return { core, relay, broadcast, logger }
   }
 

@@ -19,6 +19,7 @@ import { keychainBox } from "./services/secretBox"
 import { ShortcutManager } from "./shortcuts"
 import { finishBeforeQuit } from "./quit"
 import { coreSupervisor } from "./supervisor"
+import { setTimer } from "./timer"
 import { createTray } from "./tray"
 import { appPage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
@@ -140,7 +141,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       refused: ({ permission, window }) => logger.warn("permissions", "request refused", { permission, window })
     })
     installSystemAudioHandler()
-    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, logs: { reveal: openLogs }, core })
+    registerIpc({ settings, windows, session, chat, logger, ownKey, transcripts, logs: { reveal: openLogs }, core, setTimer })
     instrument({ logger, settings, session, chat, windows })
     applySettings()
     settings.onChange(applySettings)

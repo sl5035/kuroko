@@ -19,6 +19,8 @@ export interface CoreRelayDeps {
   /** The core's supervisor: its connection to the core while the core is ready, and each change of the core's state. */
   core: Pick<Supervisor, "client" | "onChange">
   windows: Pick<WindowManager, "broadcast">
+  /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
+  setTimer(fn: () => void, ms: number): () => void
   logger: Pick<Logger, "warn" | "error">
 }
 
@@ -30,6 +32,8 @@ export interface CoreRelay {
 type Failed = Extract<CoreCallReply, { ok: false }>
 
 const SCOPE = "bridge"
+/** How long the core has to answer a window's call. A core that is suspended or stuck answers nothing, so the shell does. */
+const ANSWER_DEADLINE_MS = 15_000
 
 function isWindowMethod(method: string): method is WindowMethod {
   return isMethodName(method) && WINDOW_METHODS.includes(method)
@@ -49,7 +53,7 @@ function nameOf(err: unknown): string {
  * Stands between the windows and the core. A window's call goes to the core only for a method the protocol marks
  * for windows, and the core's events and its state go to every window, the events only if marked likewise.
  */
-export function relayCore({ core, windows, logger }: CoreRelayDeps): CoreRelay {
+export function relayCore({ core, windows, setTimer, logger }: CoreRelayDeps): CoreRelay {
   /** Ends a call here. `method` is given only when it is a name from the protocol's table, never a window's text. */
   function refuse(code: ErrorCode, method?: MethodName): Failed {
     logger.warn(SCOPE, "call refused", { code, method })
@@ -61,13 +65,22 @@ export function relayCore({ core, windows, logger }: CoreRelayDeps): CoreRelay {
     if (!parsed.success) return refuse("invalid_params", method)
     const client = core.client
     if (client === null) return { ok: false, error: { code: "unavailable" } }
+    // Giving the call up is what ends it here: the window gets its answer, and the connection stops waiting for one.
+    const overdue = new AbortController()
+    const cancelDeadline = setTimer(() => overdue.abort(), ANSWER_DEADLINE_MS)
     try {
       // What a schema returns is what it takes: the client and the core each parse it again.
-      return { ok: true, result: await client.call(method, parsed.data as MethodParams<M>) }
+      return { ok: true, result: await client.call(method, parsed.data as MethodParams<M>, { signal: overdue.signal }) }
     } catch (err) {
+      if (overdue.signal.aborted) {
+        logger.warn(SCOPE, "call not answered", { method, waitedMs: ANSWER_DEADLINE_MS })
+        return { ok: false, error: { code: "unavailable" } }
+      }
       if (err instanceof RpcError) return { ok: false, error: failure(err) }
       logger.error(SCOPE, "call failed", { method, error: nameOf(err) })
       return { ok: false, error: { code: "internal" } }
+    } finally {
+      cancelDeadline()
     }
   }
 

@@ -23,6 +23,8 @@ export class CoreQuery<M extends WindowMethod> {
   private coreState: CoreState | null = null
   /** Counts the calls made, so that an answer to any but the latest is dropped. */
   private calls = 0
+  /** Whether the latest call is still to be answered. */
+  private asking = false
   private readonly listeners = new Set<() => void>()
 
   /** `ask` makes the call, and resolves to a failure rather than reject. */
@@ -44,22 +46,28 @@ export class CoreQuery<M extends WindowMethod> {
     if (onItsWay(state)) {
       // An answer still awaited was asked of a core that has gone: the next one is what counts.
       this.calls += 1
+      this.asking = false
       this.awaitAnswer()
     } else {
       this.load()
     }
   }
 
-  /** Asks again. A core that is on its way is not asked: it is when it is ready. */
+  /**
+   * Asks again, unless the answer to the last call is still awaited: that answer is taken when it comes, and one
+   * more call would only wait behind it. A core that is on its way is not asked: it is when it is ready.
+   */
   readonly reload = (): void => {
-    if (!onItsWay(this.coreState)) this.load()
+    if (!onItsWay(this.coreState) && !this.asking) this.load()
   }
 
   private load(): void {
     const call = ++this.calls
+    this.asking = true
     this.awaitAnswer()
     void this.ask().then((reply) => {
       if (call !== this.calls) return
+      this.asking = false
       // What was known before a failure is kept beside it.
       this.set(reply.ok ? { data: reply.result, error: null, loading: false } : { ...this.current, error: reply.error, loading: false })
     })
