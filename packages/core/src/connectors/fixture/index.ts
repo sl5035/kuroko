@@ -9,7 +9,7 @@ import { type Batch, type Connector, type Cursor, type ItemFailure, sourceEventS
 export interface FixtureConnectorOptions {
   /** Confined to the workspace folder: each `<stream>.jsonl` file in it is a stream, and each line of one an event. */
   files: Files
-  /** The most events a batch holds; 50 when omitted. */
+  /** The most lines a batch takes in, events and lines that are not events alike; 50 when omitted. */
   batchSize?: number
 }
 
@@ -68,7 +68,8 @@ export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE }
         if (parsed.success) batch.events.push(parsed.data)
         else batch.failures.push(invalidEvent(value, index + 1))
         batch.cursor = { line: index + 1, hash: read.copy().digest("hex") }
-        if (batch.events.length === batchSize) {
+        // A line that is not an event fills a batch as an event does: a long run of them must not be stored in one go.
+        if (batch.events.length + batch.failures.length === batchSize) {
           yield batch
           batch = { events: [], cursor: batch.cursor, failures: [] }
         }

@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { devHandlers } from "../../src/server/dev"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
-import { createTestPlatform } from "../../src/testing/index"
+import { createTestPlatform, FakeClock } from "../../src/testing/index"
 import {
   ACCOUNT,
   at,
@@ -15,6 +15,7 @@ import {
   openBench,
   queuedUnits,
   rows,
+  START,
   storedChunks,
   storedEvents,
   type Bench
@@ -52,6 +53,16 @@ async function seeding(bench: Bench = openBench()) {
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   return { bench, wakes, rpcLogger: logger, seed: (folder: string) => peer.request(1, "dev.seed", { path: folder }) }
+}
+
+/** A clock that counts the turns of the event loop asked of it. */
+class TurnCountingClock extends FakeClock {
+  turns = 0
+
+  override turn(): Promise<void> {
+    this.turns += 1
+    return super.turn()
+  }
 }
 
 /** A cursor of the fixture connector that stands after so many lines, whatever those lines are. */
@@ -156,6 +167,19 @@ describe("dev.seed", () => {
     const { seed } = await seeding()
 
     expect(await seed(folder)).toMatchObject({ result: { events: 1, heldBack: 3 } })
+  })
+
+  test("gives way after every batch it reads to count what it held back, so that a long file keeps no other call waiting", async () => {
+    const turnsOf = async (name: string, heldBack: number): Promise<number> => {
+      const later = Array.from({ length: heldBack }, (_, n) => message(`m-later-${n}`, { createdAt: at(30, n) }))
+      const clock = new TurnCountingClock(START)
+      const { seed } = await seeding(openBench(clock))
+      expect(await seed(workspace(name, { chat: [KICKOFF, ...later] }))).toMatchObject({ result: { events: 1, heldBack } })
+      return clock.turns
+    }
+
+    // Fifty events are a batch: the longer file holds nine batches more, and each of them is one turn more.
+    expect((await turnsOf("long", 500)) - (await turnsOf("short", 50))).toBe(9)
   })
 
   test("says how many of the items it read are not events, each time it reads some, and loads the rest", async () => {

@@ -48,7 +48,7 @@ export function devHandlers({ db, clock, random, logger, files, wake }: DevDepen
         wake()
       }
       const { events, chunks } = countAccountRows(db, account.id)
-      const heldBack = await countHeldBack(db, connector, account.id, streams)
+      const heldBack = await countHeldBack(seams, connector, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
     }
   }
@@ -72,11 +72,20 @@ async function workspaceStreams(connector: Connector): Promise<string[]> {
 }
 
 /** How many events the streams hold beyond where a load that ends now left their cursors: from the first one dated after now. */
-async function countHeldBack(db: Db, connector: Connector, accountId: string, streams: string[]): Promise<number> {
+async function countHeldBack(
+  { db, clock }: { db: Db; clock: Clock },
+  connector: Connector,
+  accountId: string,
+  streams: string[]
+): Promise<number> {
   let heldBack = 0
   for (const stream of streams) {
     const cursor = cursorSchema.parse(readStream(db, { accountId, stream })?.cursor ?? null)
-    for await (const batch of connector.sync(stream, cursor, { end: END_OF_TIME })) heldBack += batch.events.length
+    for await (const batch of connector.sync(stream, cursor, { end: END_OF_TIME })) {
+      heldBack += batch.events.length
+      // A batch that is only counted is read like one that is stored, so the event loop gets its turn after it too.
+      await clock.turn()
+    }
   }
   return heldBack
 }

@@ -184,6 +184,21 @@ describe("createFixtureConnector", () => {
     expect(byLine(batches).map((batch) => batch.cursor)).toEqual([{ line: 50 }, { line: 100 }, { line: 120 }])
   })
 
+  test("takes no more lines into a batch than its size, whether they are events or not: a long run of bad lines is not one batch", async () => {
+    const bad = Array.from({ length: 120 }, (_, n) => `not an event ${n}`)
+    const mixed = lines(message("a", 0), "not an event", message("b", 1), message("c", 2))
+
+    const allBad = await collect(connectorOn(workspace({ "chat.jsonl": lines(...bad) })).sync("chat", null, OPEN))
+    const some = await collect(connectorOn(workspace({ "chat.jsonl": mixed }), 2).sync("chat", null, OPEN))
+
+    expect(allBad.map((batch) => batch.failures.length)).toEqual([50, 50, 20])
+    expect(byLine(allBad).map((batch) => batch.cursor)).toEqual([{ line: 50 }, { line: 100 }, { line: 120 }])
+    expect(byLine(some).map((batch) => [batch.events.length, batch.failures.length, batch.cursor.line])).toEqual([
+      [1, 1, 2],
+      [2, 0, 4]
+    ])
+  })
+
   test("reads each stream from its own file", async () => {
     const chat = [message("m0", 0), message("m1", 5)]
     const tracker = [issue("LAB-1", 2), issue("LAB-2", 3), issue("LAB-1", 4)]
@@ -202,7 +217,7 @@ describe("createFixtureConnector", () => {
     const whole = await collect(connector.sync("chat", null, OPEN))
 
     expect(whole.flatMap((batch) => batch.events)).toEqual(events)
-    expect(whole.map((batch) => batch.cursor)).toEqual([2, 6, 9, 11].map((count) => cursorAfter(text, count)))
+    expect(whole.map((batch) => batch.cursor)).toEqual([2, 5, 7, 10, 11].map((count) => cursorAfter(text, count)))
     for (const [index, batch] of whole.entries()) {
       const rest = await collect(connector.sync("chat", batch.cursor, OPEN))
       expect(rest, `resumed from the cursor of batch ${index}`).toEqual(whole.slice(index + 1))
@@ -329,11 +344,15 @@ describe("createFixtureConnector", () => {
 
     expect(byLine(batches)).toEqual([
       { events: [first], cursor: { line: 1 }, failures: [] },
-      { events: [second], cursor: { line: 3 }, failures: [unnamed(2)] },
-      { events: [], cursor: { line: 5 }, failures: [unnamed(4), unnamed(5)] }
+      { events: [], cursor: { line: 2 }, failures: [unnamed(2)] },
+      { events: [second], cursor: { line: 3 }, failures: [] },
+      { events: [], cursor: { line: 4 }, failures: [unnamed(4)] },
+      { events: [], cursor: { line: 5 }, failures: [unnamed(5)] }
     ])
-    expect(await collect(connector.sync("chat", batches[1]?.cursor ?? null, OPEN))).toEqual(batches.slice(2))
-    expect(await collect(connector.sync("chat", batches[2]?.cursor ?? null, OPEN))).toEqual([])
+    for (const [index, batch] of batches.entries()) {
+      const rest = await collect(connector.sync("chat", batch.cursor, OPEN))
+      expect(rest, `resumed from the cursor of batch ${index}`).toEqual(batches.slice(index + 1))
+    }
   })
 
   test("holds back the events later than the window's end: the cursor stops before the first, and a later run reads them", async () => {
