@@ -2,13 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import {
-  microphoneError,
-  microphoneFor,
-  recheckAfterPermission,
-  shouldReplaceMicrophone,
-  type AudioDevice
-} from "../src/renderer/lib/devices"
+import { microphoneError, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/capture/devices"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
 const builtIn: AudioDevice = { kind: "audioinput", deviceId: "mac", groupId: "g-mac", label: "MacBook Pro Microphone (Built-in)" }

@@ -10,12 +10,12 @@ const eslint = new ESLint({ cwd: REPO_ROOT })
 vi.setConfig({ testTimeout: 30_000 })
 const BOUNDARY_RULES = ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/ban-ts-comment"]
 
-/** The lines the lint refuses, by one of the rules above, when `lines` is the content of a file of the app. */
-async function refused(file: string, lines: string[]): Promise<string[]> {
+/** The lines the lint refuses, by one of the rules given, when `lines` is the content of a file of the app. */
+async function refused(file: string, lines: string[], rules = BOUNDARY_RULES): Promise<string[]> {
   const [result] = await eslint.lintText(`${lines.join("\n")}\n`, { filePath: path.join(REPO_ROOT, "apps/desktop", file) })
   const unreadable = result.messages.find((message) => message.fatal)
   if (unreadable) throw new Error(`The lint could not read the planted code: ${unreadable.message}`)
-  const found = result.messages.filter((message) => BOUNDARY_RULES.includes(message.ruleId ?? ""))
+  const found = result.messages.filter((message) => rules.includes(message.ruleId ?? ""))
   return [...new Set(found.map((message) => lines[message.line - 1]))]
 }
 
@@ -50,8 +50,9 @@ const PROTOCOL_CODE = [
 const PROTOCOL_TYPES = [`import type { MethodName } from "@kuroko/protocol"`, `export type { ErrorCode } from "@kuroko/protocol"`]
 
 // The lint is what keeps a window's code from Electron, Node, the shell and the core. A path is refused the same
-// way whether an import statement names it or an import() expression does.
-describe("what the lint refuses the interface to import", () => {
+// way whether an import statement names it or an import() expression does. The interface is two folders: what the
+// windows on screen draw, and what captures audio in a window of its own.
+describe.each(["src/renderer/lib/utils.ts", "src/capture/page.ts"])("what the lint refuses the interface to import (%s)", (file) => {
   const CROSSING = [
     `import { safeStorage } from "electron"`,
     `void import("electron")`,
@@ -69,26 +70,55 @@ describe("what the lint refuses the interface to import", () => {
     `void import("./levels")`,
     `void import("@shared/types")`,
     `void import("electron-store")`,
-    `void import("some-library/packages/part")`
+    `void import("some-library/packages/part")`,
+    // Each of the interface's two folders is the other's to import.
+    `void import("../../capture/devices")`,
+    `void import("../renderer/lib/utils")`
   ]
-
-  it("is Electron, Node, the shell's code and the core, in a statement or in an import()", async () => {
-    expect(await refused("src/renderer/lib/utils.ts", [...OWN, ...CROSSING])).toEqual(CROSSING)
-  })
 
   // The schemas and the client are code, and with them a window's script would carry the whole contract and its library.
   it("is the protocol's code, while the protocol's types are its to import", async () => {
-    expect(await refused("src/renderer/lib/utils.ts", [...PROTOCOL_TYPES, ...PROTOCOL_CODE])).toEqual(PROTOCOL_CODE)
+    expect(await refused(file, [...PROTOCOL_TYPES, ...PROTOCOL_CODE])).toEqual(PROTOCOL_CODE)
   })
 
   it("is any import() whose path is not written out, since it cannot be checked", async () => {
     const lines = ["const name = String(Date.now())", "void import(name)", "void import(`./${name}`)"]
-    expect(await refused("src/renderer/lib/utils.ts", lines)).toEqual(lines.slice(1))
+    expect(await refused(file, lines)).toEqual(lines.slice(1))
   })
 
   // The rule that refuses these import() expressions is also the one that refuses an enum.
   it("and an enum is still refused there", async () => {
-    expect(await refused("src/renderer/lib/utils.ts", ["export enum Planted {", "  One", "}"])).toEqual(["export enum Planted {"])
+    expect(await refused(file, ["export enum Planted {", "  One", "}"])).toEqual(["export enum Planted {"])
+  })
+
+  // The last content a file is given: from src/capture two of these paths reach the core for real, by its folder and
+  // by its package, and TypeScript's service then fails on whatever the same file is given next.
+  it("is Electron, Node, the shell's code and the core, in a statement or in an import()", async () => {
+    expect(await refused(file, [...OWN, ...CROSSING])).toEqual(CROSSING)
+  })
+})
+
+// The worklet is checked against a window's types like the rest of the interface, and runs where no window is:
+// a name it takes from one typechecks, and fails on the audio thread when the capture starts.
+describe("what the lint refuses the audio worklet to name", () => {
+  const OF_A_WINDOW = [`window.postMessage("block")`, "void document.title", "setTimeout(() => {}, 20)", "void navigator.mediaDevices"]
+  const OF_THE_AUDIO_THREAD = ["registerProcessor(String(currentFrame + currentTime * sampleRate), AudioWorkletProcessor)"]
+
+  it("is every global of a window, while the audio thread's own are its to use", async () => {
+    expect(await refused("src/capture/worklet.ts", [...OF_THE_AUDIO_THREAD, ...OF_A_WINDOW], ["no-undef"])).toEqual(OF_A_WINDOW)
+  })
+
+  // Elsewhere TypeScript knows which names exist, and the lint leaves them to it.
+  it.each(["src/capture/capture.ts", "src/renderer/lib/utils.ts"])(
+    "and no other file of the interface is held to that (%s)",
+    async (file) => {
+      expect(await refused(file, [...OF_THE_AUDIO_THREAD, ...OF_A_WINDOW], ["no-undef"])).toEqual([])
+    }
+  )
+
+  it("and it is refused what the rest of the interface is refused to import", async () => {
+    const crossing = [`void import("node:fs")`, `void import("electron")`, `void import("../main/paths")`, `void import("@kuroko/core")`]
+    expect(await refused("src/capture/worklet.ts", [`void import("./tap")`, ...crossing])).toEqual(crossing)
   })
 })
 
@@ -99,9 +129,21 @@ describe("what the lint refuses the shell to import", () => {
     `void import("@/lib/utils")`,
     // The same folder by a way round, and from an alias.
     `void import("../../desktop/src/renderer/lib/utils")`,
-    `void import("@shared/../renderer/lib/utils")`
+    `void import("@shared/../renderer/lib/utils")`,
+    // The interface's other folder, the same ways.
+    `import { serveCapture } from "../capture/capture"`,
+    `void import("../../capture/devices")`,
+    `void import("../../desktop/src/capture/devices")`,
+    `void import("@shared/../capture/devices")`
   ]
-  const OWN = [`void import("./paths")`, `void import("electron")`, `void import("node:fs")`]
+  // The last two are the shell's own file that grabs the screen, which is named as the interface's folder is.
+  const OWN = [
+    `void import("./paths")`,
+    `void import("electron")`,
+    `void import("node:fs")`,
+    `void import("./services/capture")`,
+    `void import("../services/capture")`
+  ]
 
   it.each(["src/main/tray.ts", "src/preload/index.ts"])("is the interface's code, in a statement or in an import() (%s)", async (file) => {
     expect(await refused(file, [...OWN, ...CROSSING])).toEqual(CROSSING)
@@ -134,8 +176,10 @@ describe("what the lint refuses the code both sides share to import", () => {
       `void import("node:fs")`,
       `void import("../main/paths")`,
       `void import("../renderer/lib/utils")`,
+      `void import("../capture/devices")`,
       `void import("../../../desktop/src/main/paths")`,
-      `void import("../../src/renderer/lib/utils")`
+      `void import("../../src/renderer/lib/utils")`,
+      `void import("../../src/capture/devices")`
     ]
     expect(await refused("src/shared/ipc.ts", [`void import("./types")`, ...crossing])).toEqual(crossing)
   })

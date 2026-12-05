@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { MicWatchdog } from "../src/renderer/lib/silence"
+import { MicWatchdog, SilenceWatch } from "../src/capture/silence"
 
 const BUFFER_MS = 256
 const silence = () => new Float32Array(4096)
@@ -53,5 +53,48 @@ describe("dead-mic watchdog", () => {
     feed(quietRoom, 300)
     feed(silence, 2_100)
     expect(calls).toEqual(["reopen", "reopen"])
+  })
+})
+
+describe("a source that goes silent", () => {
+  function listen() {
+    const calls: string[] = []
+    return { calls, watch: new SilenceWatch({ silent: () => calls.push("silent"), heard: () => calls.push("heard") }) }
+  }
+
+  it("is said to be silent once it has sent only digital silence for ten seconds, and is not said so again", () => {
+    const { calls, watch } = listen()
+    watch.feed(silence(), 9_999)
+    expect(calls).toEqual([])
+    watch.feed(silence(), 1)
+    expect(calls).toEqual(["silent"])
+    watch.feed(silence(), 60_000)
+    expect(calls).toEqual(["silent"])
+  })
+
+  it("is said to be heard when sound comes back, and then has its ten seconds again", () => {
+    const { calls, watch } = listen()
+    watch.feed(silence(), 10_000)
+    watch.feed(quietRoom(), BUFFER_MS)
+    expect(calls).toEqual(["silent", "heard"])
+    watch.feed(silence(), 9_999)
+    expect(calls).toEqual(["silent", "heard"])
+    watch.feed(silence(), 1)
+    expect(calls).toEqual(["silent", "heard", "silent"])
+  })
+
+  it("says nothing of a pause that sound ends in time, however many such pauses follow one another", () => {
+    const { calls, watch } = listen()
+    for (let pause = 0; pause < 10; pause++) {
+      watch.feed(silence(), 9_999)
+      watch.feed(quietRoom(), BUFFER_MS)
+    }
+    expect(calls).toEqual([])
+  })
+
+  it("says nothing of a quiet source that still sends sound", () => {
+    const { calls, watch } = listen()
+    watch.feed(quietRoom(), 600_000)
+    expect(calls).toEqual([])
   })
 })

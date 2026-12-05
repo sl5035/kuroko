@@ -6,6 +6,7 @@ import { DEVELOPMENT_POLICY, DEVELOPMENT_POLICY_PLUGIN, withDevelopmentPolicy } 
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const PAGE = fs.readFileSync(path.join(APP_ROOT, "src/renderer/index.html"), "utf8")
+const CAPTURE_PAGE = fs.readFileSync(path.join(APP_ROOT, "src/renderer/capture.html"), "utf8")
 
 /** A policy as its directives: each one's name and the sources it allows. */
 function directives(policy: string): Record<string, string[]> {
@@ -48,6 +49,28 @@ describe("the page's own content security policy", () => {
     const tag = PAGE.indexOf('http-equiv="Content-Security-Policy"')
     expect(tag).toBeGreaterThan(-1)
     expect(PAGE.search(/<(script|link|style|img|iframe)\b/)).toBeGreaterThan(tag)
+  })
+})
+
+// The page that captures audio draws nothing. Its script, and the worklet that script loads, are all it takes.
+describe("the capture page's own content security policy", () => {
+  it("allows the app's own script and nothing else at all", () => {
+    expect(directives(policyTextOf(CAPTURE_PAGE))).toEqual({
+      "default-src": ["'none'"],
+      "script-src": ["'self'"],
+      "base-uri": ["'none'"],
+      "form-action": ["'none'"]
+    })
+  })
+
+  it("comes before everything the page loads", () => {
+    const tag = CAPTURE_PAGE.indexOf('http-equiv="Content-Security-Policy"')
+    expect(tag).toBeGreaterThan(-1)
+    expect(CAPTURE_PAGE.search(/<(script|link|style|img|iframe)\b/)).toBeGreaterThan(tag)
+  })
+
+  it("gives way to the development server's policy as the other page's does", () => {
+    expect(policyTextOf(withDevelopmentPolicy(CAPTURE_PAGE))).toBe(DEVELOPMENT_POLICY)
   })
 })
 

@@ -9,20 +9,24 @@ const CORE_SRC = "packages/core/src"
 const PLATFORM = `${CORE_SRC}/platform/**`
 const PLATFORM_TESTS = "packages/core/test/platform/**"
 
-// The desktop app's parts: the shell is its main process and preload, the interface is what its windows draw.
+// The desktop app's parts: the shell is its main process and preload, the interface is what its windows run, which
+// is what they draw (src/renderer) and what captures audio in a window of its own (src/capture).
 const SHELL = ["apps/desktop/src/main/**", "apps/desktop/src/preload/**"]
-const INTERFACE = ["apps/desktop/src/renderer/**"]
+const INTERFACE = ["apps/desktop/src/renderer/**", "apps/desktop/src/capture/**"]
 const SHARED = ["apps/desktop/src/shared/**"]
+// The one file of the interface that runs on the audio thread instead of in a window.
+const WORKLET = ["apps/desktop/src/capture/worklet.ts"]
 
 // Import paths those parts are refused, as patterns for no-restricted-imports.
 const ELECTRON = { regex: "^electron(/|$)", message: "A window has no Electron: its code reaches the shell through window.api." }
 const NODE_BUILT_INS = { regex: `^(node:|(${builtinModules.join("|")})$)`, message: "A window has no Node." }
 const SEPARATE =
-  "The shell (src/main, src/preload) and the interface (src/renderer) share code only through src/shared, which imports from neither."
+  "The shell (src/main, src/preload) and the interface (src/renderer, src/capture) share code only through src/shared, which imports from neither."
 // A path that climbs into the other side's folder, by whatever way round and from an alias as from a relative
-// path, and for the interface's folder its @/ alias as well.
+// path, and for the interface's folder its @/ alias as well. Of a folder named capture only what is inside it:
+// the shell has a file of that name, which a path ends in.
 const SHELL_CODE = { regex: String.raw`(^|/)\.\./(.*/)?(main|preload)(/|$)`, message: SEPARATE }
-const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(.*/)?renderer(/|$)`, message: SEPARATE }
+const INTERFACE_CODE = { regex: String.raw`^@/|(^|/)\.\./(.*/)?(renderer(/|$)|capture/)`, message: SEPARATE }
 // What the app may take from this workspace's packages: the contract, and for the shell the one file that connects to
 // a core's socket. Each is imported by its name; a path that climbs into a package's folder would reach everything in it.
 const BY_PATH = String.raw`(^|/)\.\.?/(.*/)?(packages|node_modules)/`
@@ -468,10 +472,23 @@ export default tseslint.config(
     languageOptions: { globals: globals.node }
   },
   {
-    // The interface runs in a sandboxed window: a browser's globals, and no Node, Electron, shell or core code to import.
+    // The interface runs in sandboxed windows: no Node, Electron, shell or core code to import.
     files: INTERFACE,
-    languageOptions: { globals: globals.browser },
     rules: refuseImports([ELECTRON, NODE_BUILT_INS, SHELL_CODE, WINDOW_PACKAGES], PROTOCOL_CODE)
+  },
+  {
+    // A browser's globals for all of it but the worklet. A file is given the globals of every block that names it,
+    // so the worklet is left out of this one.
+    files: INTERFACE,
+    ignores: WORKLET,
+    languageOptions: { globals: globals.browser }
+  },
+  {
+    // The audio thread has globals of its own and none of a window's. TypeScript checks the worklet against a
+    // window's all the same, so here the lint is what refuses a name the thread lacks.
+    files: WORKLET,
+    languageOptions: { globals: globals.audioWorklet },
+    rules: { "no-undef": "error" }
   },
   {
     // The shell and the interface both run this, so it is held to the limits of both.

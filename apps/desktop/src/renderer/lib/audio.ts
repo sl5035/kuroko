@@ -1,10 +1,10 @@
 import type { AudioSource } from "@shared/types"
 import { t } from "@shared/i18n"
 import { log } from "./api"
-import { labelsHidden, microphoneError, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone } from "./devices"
-import { SourceNotices } from "./notices"
-import { MicWatchdog } from "./silence"
-import { SwapGate } from "./swap-gate"
+import { labelsHidden, microphoneError, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone } from "../../capture/devices"
+import { SourceNotices } from "../../capture/notices"
+import { MicWatchdog } from "../../capture/silence"
+import { SwapGate } from "../../capture/swap-gate"
 
 export interface AudioLevels {
   /** 0..1 RMS of the microphone input, null when not captured. */

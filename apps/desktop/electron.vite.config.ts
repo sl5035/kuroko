@@ -1,3 +1,4 @@
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "electron-vite"
@@ -14,6 +15,8 @@ export default defineConfig({
   renderer: {
     plugins: [react(), DEVELOPMENT_POLICY_PLUGIN],
     server: { port: 5175, strictPort: true },
-    resolve: { alias: { "@": RENDERER, "@shared": SHARED } }
+    resolve: { alias: { "@": RENDERER, "@shared": SHARED } },
+    // Two pages: the one every window on screen shows, and the one that captures audio in a window never shown.
+    build: { rolldownOptions: { input: { index: path.join(RENDERER, "index.html"), capture: path.join(RENDERER, "capture.html") } } }
   }
 })
