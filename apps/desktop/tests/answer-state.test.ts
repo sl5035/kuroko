@@ -36,17 +36,15 @@ const MEETING_KEPT = { n: 2, chunkId: "c2", source: "meeting", title: "Cutover c
 const TICKET_STORED = { n: 1, chunkId: "c1", source: "linear", title: null, ts: null, linked: null }
 const MEETING_STORED = { n: 2, chunkId: "c2", source: "meeting", title: null, ts: null, linked: null }
 
-/** The meeting a question is asked in, where it is asked in one. */
-const MEETING_ID = "m1"
-const asked = (
-  answerId: string,
-  question: string | null = QUESTION,
-  aboutScreen = false,
-  heard = false,
-  meetingId: string | null = null
-): AnswerAction => ({ type: "asked", answerId, question, aboutScreen, heard, meetingId })
+const asked = (answerId: string, question: string | null = QUESTION, aboutScreen = false, heard = false): AnswerAction => ({
+  type: "asked",
+  answerId,
+  question,
+  aboutScreen,
+  heard
+})
 /** The core was left to take the question from a meeting: the window that asked has no words for it. */
-const askedForWhatWasHeard = (answerId: string): AnswerAction => asked(answerId, null, false, true, MEETING_ID)
+const askedForWhatWasHeard = (answerId: string): AnswerAction => asked(answerId, null, false, true)
 const said = (said: AnswerEvent): AnswerAction => ({ type: "said", said })
 const state = (answerId: string, to: "retrieving" | "generating"): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: to } })
@@ -99,7 +97,6 @@ describe("an answer a window asked for", () => {
         question: QUESTION,
         aboutScreen: false,
         heard: false,
-        meetingId: null,
         state: "retrieving",
         reason: null,
         error: null,
@@ -255,35 +252,6 @@ describe("an answer to what was heard in a meeting, whose question the core took
     expect(shown(asked("a2", HEARD, false, true))).toMatchObject([{ question: HEARD, heard: true }])
   })
 
-  // Asking again asks there: what the other side said is put in no other meeting, and outside none.
-  it("keeps the meeting it was asked in through everything the core says of it, and once it is read back", () => {
-    const run = [
-      askedForWhatWasHeard("a1"),
-      began("a1", HEARD),
-      line("a1", HEADLINE),
-      done("a1", { outcome: "failed", error: "rate_limited" })
-    ]
-
-    expect(shown(askedForWhatWasHeard("a1"), began("a1", HEARD))).toMatchObject([{ question: HEARD, meetingId: MEETING_ID }])
-    expect(shown(began("a1", HEARD), askedForWhatWasHeard("a1"))).toMatchObject([{ question: HEARD, meetingId: MEETING_ID }])
-    expect(shown(...run)).toMatchObject([{ state: "failed", meetingId: MEETING_ID }])
-    expect(shown(...run, stored("a1", { question: HEARD, state: "failed", error: "rate_limited" }))).toMatchObject([
-      { question: HEARD, stored: true, meetingId: MEETING_ID }
-    ])
-    expect(shown(...run, coreIs("restarting"), coreIs("ready"))).toMatchObject([{ meetingId: MEETING_ID }])
-  })
-
-  it("is held with its meeting when its question was typed in one, and with none when it was asked outside any", () => {
-    expect(shown(asked("a1", QUESTION, false, false, MEETING_ID))).toMatchObject([{ heard: false, meetingId: MEETING_ID }])
-    expect(shown(asked("a1"))).toMatchObject([{ meetingId: null }])
-    expect(shown(asked("a1", QUESTION, true))).toMatchObject([{ aboutScreen: true, meetingId: null }])
-  })
-
-  // The core says of a stored answer what was asked, and not where: a window that did not ask knows no meeting of it.
-  it("is held with no meeting by a window that was made since, which reads it back", () => {
-    expect(shown({ type: "listed", ids: ["a1"] }, stored("a1", { question: HEARD }))).toMatchObject([{ question: HEARD, meetingId: null }])
-  })
-
   it("takes no question from a state that comes after its end, which was overtaken", () => {
     const ended = [askedForWhatWasHeard("a1"), began("a1", HEARD), done("a1"), stored("a1", { question: HEARD })]
 
@@ -294,7 +262,7 @@ describe("an answer to what was heard in a meeting, whose question the core took
     const erased: AnswerAction = { type: "gone", answerId: "a1" }
 
     expect(shown(askedForWhatWasHeard("a1"), began("a1", HEARD), line("a1", HEADLINE), erased)).toMatchObject([
-      { answerId: "a1", question: null, heard: false, meetingId: null, lines: [], gone: true }
+      { answerId: "a1", question: null, heard: false, lines: [], gone: true }
     ])
   })
 
@@ -369,7 +337,6 @@ describe("the answers of this run, for a window that is made again", () => {
       question: QUESTION,
       aboutScreen: false,
       heard: false,
-      meetingId: null,
       state: "cited",
       reason: null,
       error: null,
@@ -479,7 +446,6 @@ describe("an answer the core says has changed, read again", () => {
         question: null,
         aboutScreen: false,
         heard: false,
-        meetingId: null,
         state: "cancelled",
         reason: null,
         error: null,

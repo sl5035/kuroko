@@ -242,7 +242,7 @@ export const METHODS = {
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
-  // A call names a question, a meeting or both. An id no meeting has is answered `not_found`.
+  // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {
     params: z
       .strictObject({
@@ -254,9 +254,19 @@ export const METHODS = {
         meetingId: MEETING_ID_SCHEMA.optional(),
         // The user's screen as the question is asked, for a question about what it shows. A line of the answer may then
         // rest on the image in place of an excerpt, which the line says as `screenOnly`.
-        image: IMAGE_SCHEMA.optional()
+        image: IMAGE_SCHEMA.optional(),
+        // An answer whose question is asked once more as it was asked: in its meeting, and as the line the core took
+        // there, where it took one. It comes alone: the core holds that question, whatever its length, and no picture of it.
+        again: ANSWER_ID_SCHEMA.optional()
       })
-      .refine(({ question, meetingId }) => question !== undefined || meetingId !== undefined, { path: ["question"] }),
+      .refine(({ question, meetingId, again }) => question !== undefined || meetingId !== undefined || again !== undefined, {
+        path: ["question"]
+      })
+      .refine(
+        ({ question, meetingId, image, again }) =>
+          again === undefined || (question === undefined && meetingId === undefined && image === undefined),
+        { path: ["again"] }
+      ),
     result: ANSWER_REF_SCHEMA,
     window: true,
     dev: false

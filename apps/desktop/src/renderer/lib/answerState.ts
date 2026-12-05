@@ -43,8 +43,6 @@ export interface AnswerView {
   aboutScreen: boolean
   /** Whether the core took the question from what the other side said in a meeting, as far as this window knows. */
   heard: boolean
-  /** The meeting it was asked in, as far as this window knows: null for one asked outside any, or asked by another window. */
-  meetingId: string | null
   /** Where it stands: the search runs, the model is awaited, or how it ended. */
   state: "retrieving" | "generating" | AnswerEnd["outcome"]
   /** Why nothing is recorded, for an answer that ended so. */
@@ -69,10 +67,9 @@ export type AnswerAction =
   | { type: "listed"; ids: string[] }
   /**
    * The core took a question: this window's, with its words, the shell's own, whose words the core is asked for, or
-   * the one the core was left to take from a meeting (`heard`), which it names as it begins the answer. `meetingId` is
-   * the meeting the question was asked in, or null for one asked outside any.
+   * the one the core was left to take from a meeting (`heard`), which it names as it begins the answer.
    */
-  | { type: "asked"; answerId: string; question: string | null; aboutScreen: boolean; heard: boolean; meetingId: string | null }
+  | { type: "asked"; answerId: string; question: string | null; aboutScreen: boolean; heard: boolean }
   | { type: "said"; said: AnswerEvent }
   /** An answer as the core has it stored. */
   | { type: "read"; answer: StoredAnswer }
@@ -120,7 +117,6 @@ function unknown(answerId: string): AnswerView {
     question: null,
     aboutScreen: false,
     heard: false,
-    meetingId: null,
     state: "retrieving",
     reason: null,
     error: null,
@@ -216,14 +212,13 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
       return [...listed, ...all.filter((answer) => !listed.includes(answer))]
     }
     case "asked": {
-      const { answerId, question, aboutScreen, heard, meetingId } = action
+      const { answerId, question, aboutScreen, heard } = action
       const taken = (answer: AnswerView): AnswerView => ({
         ...answer,
         shown: true,
         question: question ?? answer.question,
         aboutScreen,
-        heard,
-        meetingId
+        heard
       })
       return changed(answers, answerId, taken)
     }

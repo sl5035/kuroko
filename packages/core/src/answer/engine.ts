@@ -13,7 +13,7 @@ import {
 } from "../store/answers"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
-import { readConversation, searchQuery } from "./conversation"
+import { lineBefore, readConversation, searchQuery } from "./conversation"
 import type { EvidencePack } from "./evidence"
 import {
   newProgress,
@@ -36,6 +36,7 @@ export interface AskRequest {
   question?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
+  /** `typed` for words the user typed. Any other with words is a line the core took from the meeting, asked again. */
   trigger: AnswerTrigger
   /** The meeting the question was asked in, if any: its last lines go to the model, and the answer goes when it does. */
   meetingId?: string
@@ -250,7 +251,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
  * What a request asks, read once, as it is asked: the conversation the question was put in is the one it is answered with.
  * Throws the RpcError to refuse the request with.
  */
-function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, image }: AskRequest): Understood {
+function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, image, trigger }: AskRequest): Understood {
   if (meetingId === undefined) {
     if (question === undefined) throw new RpcError("invalid_params", "a request holds neither a question nor a meeting to take one from")
     return { question, image }
@@ -265,8 +266,8 @@ function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, 
       messageKey: NO_QUESTION_HEARD
     })
   }
-  // What the other side said before the question: before its line that was taken, or last of all when the question was typed.
-  const before = theirs.at(question === undefined ? -2 : -1)
+  // A question nobody typed is a line of theirs, also when it comes in words: it is then one that is asked again.
+  const before = lineBefore(theirs, taken, trigger === "typed")
   return { question: taken, query: searchQuery(taken, before), conversation: text, meetingId, image }
 }
 

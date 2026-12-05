@@ -52,6 +52,16 @@ export function searchQuery(question: string, before: string | undefined): strin
   return short && before !== undefined ? `${before} ${question}` : question
 }
 
+/**
+ * What the other side said before a question, among `theirs`: last of all for one that was typed, and before its own
+ * line for one that was taken from them, also when it is asked again later. None once that line is no longer among them.
+ */
+export function lineBefore(theirs: readonly string[], question: string, typed: boolean): string | undefined {
+  if (typed) return theirs.at(-1)
+  const taken = theirs.lastIndexOf(question)
+  return taken > 0 ? theirs[taken - 1] : undefined
+}
+
 // What cannot be seen goes before the blanks are read: one such mark counts as a blank, and would be kept as a space.
 function onOneLine(text: string): string {
   return text.replace(UNSEEN, "").replace(/\s+/g, " ").trim()

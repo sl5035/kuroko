@@ -743,6 +743,16 @@ describe("the method table", () => {
       expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["question"], "custom"]])
     })
 
+    it("takes an answer to ask again in place of a question and a meeting: the core holds what was asked, of whatever length", () => {
+      expect(params.parse({ again: "01JE0ANSWER" })).toStrictEqual({ again: "01JE0ANSWER" })
+    })
+
+    it("says of a call that names an answer to ask again and something beside it where it goes wrong: at that answer", () => {
+      const refused = params.safeParse({ again: "01JE0ANSWER", question })
+
+      expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["again"], "custom"]])
+    })
+
     it("takes a PNG or a JPEG with the question, of up to 6 MB once decoded", () => {
       const jpeg = { question, image: { mediaType: "image/jpeg", base64: JPEG } }
 
@@ -781,7 +791,12 @@ describe("the method table", () => {
       ["a picture without its kind", { question, image: { base64: PNG } }],
       ["a picture with an unknown key", { question, image: { mediaType: "image/png", base64: PNG, name: "screen.png" } }],
       ["the base64 alone in place of the picture", { question, image: PNG }],
-      ["an answer's id, which the core gives and takes from nobody", { question, answerId: "01JE0ANSWER" }]
+      ["an answer's id, which the core gives and takes from nobody", { question, answerId: "01JE0ANSWER" }],
+      ["an answer to ask again with a question beside it", { again: "01JE0ANSWER", question }],
+      ["an answer to ask again with a meeting beside it", { again: "01JE0ANSWER", meetingId: "made-up-meeting" }],
+      ["an answer to ask again with a picture beside it", { again: "01JE0ANSWER", image: { mediaType: "image/png", base64: PNG } }],
+      ["an answer to ask again that is named by nothing", { again: "" }],
+      ["an answer to ask again that is not named by a string", { again: 7 }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
@@ -1376,6 +1391,7 @@ describe("the method table", () => {
       question?: string | undefined
       meetingId?: string | undefined
       image?: { mediaType: "image/png" | "image/jpeg"; base64: string } | undefined
+      again?: string | undefined
     }>()
     expectTypeOf<MethodResult<"answer.ask">>().toEqualTypeOf<{ answerId: string }>()
     expectTypeOf<MethodParams<"answer.cancel">>().toEqualTypeOf<{ answerId: string }>()

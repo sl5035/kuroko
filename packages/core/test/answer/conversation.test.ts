@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import {
   CONVERSATION_WINDOW_MS,
+  lineBefore,
   MAX_CONVERSATION_LINES,
   readConversation,
   searchQuery,
@@ -324,5 +325,37 @@ describe("searchQuery", () => {
 
   test("is the short question alone when the other side said nothing before it", () => {
     expect(searchQuery("Who owns it?", undefined)).toBe("Who owns it?")
+  })
+})
+
+describe("lineBefore", () => {
+  const SLIPPED = "The billing migration slipped again."
+  const WHO = "Who owns it?"
+  const NEXT = "Next up is the heron count."
+
+  test("is the other side's last line for a question that was typed, whatever that line is", () => {
+    expect(lineBefore([SLIPPED, NEXT], WHO, true)).toBe(NEXT)
+    expect(lineBefore([SLIPPED, WHO], WHO, true)).toBe(WHO)
+    expect(lineBefore([], WHO, true)).toBeUndefined()
+  })
+
+  test("is the line before the one that was taken, for a question taken from the other side's lines", () => {
+    expect(lineBefore([SLIPPED, WHO], WHO, false)).toBe(SLIPPED)
+    expect(lineBefore([NEXT, SLIPPED, WHO], WHO, false)).toBe(SLIPPED)
+    expect(lineBefore([WHO], WHO, false)).toBeUndefined()
+  })
+
+  test("is that same line when the question is asked again after the other side has said more: never the question itself, nor what came after it", () => {
+    expect(lineBefore([SLIPPED, WHO, NEXT], WHO, false)).toBe(SLIPPED)
+    expect(lineBefore([WHO, NEXT], WHO, false)).toBeUndefined()
+  })
+
+  test("is the line before the last time the question was said, when the other side said it more than once", () => {
+    expect(lineBefore([SLIPPED, WHO, NEXT, WHO], WHO, false)).toBe(NEXT)
+  })
+
+  test("is none once the line that was taken is among the lines no more: what was said since is about something else", () => {
+    expect(lineBefore([NEXT], WHO, false)).toBeUndefined()
+    expect(lineBefore([], WHO, false)).toBeUndefined()
   })
 })

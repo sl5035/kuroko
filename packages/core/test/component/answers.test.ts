@@ -1207,6 +1207,158 @@ describe("a question asked in a meeting that is in session", () => {
     expect(core.heard).toEqual([])
   })
 
+  describe("whose answer is asked again", () => {
+    const SLIPPED = "The billing migration slipped again."
+    const NEXT = "Next up is the heron count."
+    const AGAIN_SPOKEN = [SLIPPED, NEXT, "slipped again", "heron count"]
+
+    /** Has the core ask an answer's question once more, and follows that answer to its end. */
+    async function askAgain(core: AnsweringCore, answerId: string): Promise<Followed> {
+      const again = await core.client.call("answer.ask", { again: answerId })
+      return followed(core, again.answerId)
+    }
+
+    /** Has the other side say one more line in the meeting in session, which is stored as it is said. */
+    async function saidNext(core: AnsweringCore, text: string, startMs: number): Promise<void> {
+      await core.client.call("session.transcriptEvent", { kind: "final", channel: "system", text, startMs, endMs: startMs + 2_000 })
+    }
+
+    /** Where and how the core has stored each answer as asked, in the order they were asked. */
+    function askedAs(core: AnsweringCore): unknown[] {
+      return ownConnection(core).all("SELECT meeting_id AS meetingId, trigger, question FROM answer ORDER BY asked_at, id")
+    }
+
+    test("is asked as it was heard: in its meeting, as the other side's line, and searched with the line before it, whatever was said since", async () => {
+      const core = await coreInMeeting([
+        ["system", SLIPPED],
+        ["system", WHO]
+      ])
+      onTestFinished(() => core.platform.logger.assertNoContent(AGAIN_SPOKEN))
+      core.llm.replyAlways(["NOT_RECORDED\n", { end: USED }])
+      const first = await askIn(core)
+      await saidNext(core, NEXT, 6_000)
+
+      const again = await askAgain(core, first.answerId)
+
+      expect(searchedBy(core)).toEqual([[`${SLIPPED} ${WHO}`], [`${SLIPPED} ${WHO}`]])
+      expect(firstTold(core, again.answerId)).toEqual({
+        name: "answer.state",
+        params: { answerId: again.answerId, state: "retrieving", question: WHO }
+      })
+      expect([first.done, again.done]).toMatchObject([
+        { outcome: "not_recorded", reason: "model_said_so" },
+        { outcome: "not_recorded", reason: "model_said_so" }
+      ])
+      const [, second] = core.llm.requests
+      if (second === undefined) throw new Error("the model was not asked a second time")
+      expect(afterTheEvidence(second).slice(1)).toEqual([
+        "<conversation>",
+        `Them: ${SLIPPED}`,
+        `Them: ${WHO}`,
+        `Them: ${NEXT}`,
+        "</conversation>",
+        "",
+        `Question: ${WHO}`
+      ])
+      const heard = { meetingId: core.meetingId, trigger: "manual", question: WHO }
+      expect(askedAs(core)).toEqual([heard, heard])
+    })
+
+    test("is searched alone once the line that was taken has left the meeting's last two minutes: what is said by then is about something else", async () => {
+      const core = await coreInMeeting([
+        ["system", SLIPPED],
+        ["system", WHO]
+      ])
+      onTestFinished(() => core.platform.logger.assertNoContent(AGAIN_SPOKEN))
+      core.llm.replyAlways(["NOT_RECORDED\n", { end: USED }])
+      const first = await askIn(core)
+      await saidNext(core, NEXT, 200_000)
+
+      const again = await askAgain(core, first.answerId)
+
+      expect(searchedBy(core)).toEqual([[`${SLIPPED} ${WHO}`], [WHO]])
+      expect(again.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found" })
+    })
+
+    test("goes with its meeting as the answer it repeats does, also when it was asked while the meeting was paused", async () => {
+      const core = await coreInMeeting([
+        ["system", SLIPPED],
+        ["system", WHO]
+      ])
+      onTestFinished(() => core.platform.logger.assertNoContent(AGAIN_SPOKEN))
+      core.llm.replyAlways(["NOT_RECORDED\n", { end: USED }])
+      const first = await askIn(core)
+      await core.client.call("session.pause", {})
+      const again = await askAgain(core, first.answerId)
+
+      await core.client.call("session.discard", {})
+
+      expect(again.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+      expect(askedAs(core)).toEqual([])
+      expect(await refusalOf(core.client.call("answer.get", { answerId: again.answerId }))).toMatchObject({ code: "not_found" })
+    })
+
+    test("is asked whatever the length of the line that was heard: no words come with the call, so a typed question's limit holds none", async () => {
+      const long = `${"We went through the heron count line by line. ".repeat(45)}${STATUS_QUESTION}`
+      const core = await coreInMeeting([["system", long]])
+      onTestFinished(() => core.platform.logger.assertNoContent(AGAIN_SPOKEN))
+      core.llm.replyAlways(statusReply)
+      const first = await askIn(core)
+
+      const again = await askAgain(core, first.answerId)
+
+      expect(long.length).toBeGreaterThan(2_000)
+      expect(again.done).toMatchObject({ outcome: "cited" })
+      expect(await core.client.call("answer.get", { answerId: again.answerId })).toMatchObject({ question: long, state: "cited" })
+    })
+
+    test("is asked as it was typed in its meeting: with the other side's last line by then, as a question typed then is", async () => {
+      const core = await coreInMeeting([["system", SLIPPED]])
+      onTestFinished(() => core.platform.logger.assertNoContent(AGAIN_SPOKEN))
+      core.llm.replyAlways(["NOT_RECORDED\n", { end: USED }])
+      const first = await askIn(core, WHO)
+      await saidNext(core, NEXT, 3_000)
+
+      await askAgain(core, first.answerId)
+
+      expect(searchedBy(core)).toEqual([[`${SLIPPED} ${WHO}`], [`${NEXT} ${WHO}`]])
+      const typed = { meetingId: core.meetingId, trigger: "typed", question: WHO }
+      expect(askedAs(core)).toEqual([typed, typed])
+    })
+
+    test("is asked outside any meeting where it was asked outside any, whatever meeting is in session by then", async () => {
+      const core = await answeringCore()
+      onTestFinished(() => core.platform.logger.assertNoContent(SPOKEN))
+      core.llm.replyAlways(statusReply)
+      const first = await ask(core, STATUS_QUESTION)
+      await meetingIn(core, [["system", ON_TRACK]], false)
+
+      const again = await askAgain(core, first.answerId)
+
+      expect(again.done).toMatchObject({ outcome: "cited" })
+      expect(searchedBy(core)).toEqual([[STATUS_QUESTION], [STATUS_QUESTION]])
+      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false])
+      const outside = { meetingId: null, trigger: "typed", question: STATUS_QUESTION }
+      expect(askedAs(core)).toEqual([outside, outside])
+    })
+
+    test("is refused as not found for an answer that went with its meeting, and for an id no answer has: nothing is stored or searched", async () => {
+      const core = await coreInMeeting([["system", ON_TRACK]])
+      core.llm.replyAlways(["NOT_RECORDED\n", { end: USED }])
+      const first = await askIn(core)
+      await core.client.call("session.discard", {})
+      const searches = searchedBy(core).length
+
+      const gone = await refusalOf(core.client.call("answer.ask", { again: first.answerId }))
+      const never = await refusalOf(core.client.call("answer.ask", { again: "made-up-answer" }))
+      await core.client.call("health", {})
+
+      expect([gone, never]).toMatchObject([{ code: "not_found" }, { code: "not_found" }])
+      expect(askedAs(core)).toEqual([])
+      expect(searchedBy(core)).toHaveLength(searches)
+    })
+  })
+
   describe("tells whoever asked to hear of it which stored answers changed when its meeting is erased", () => {
     const STATUS_ASKED = "Quick one before we go: what is the status of ENG-101?"
 

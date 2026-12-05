@@ -145,7 +145,8 @@ describe("answer.ask, called on a core over its socket in each shape it takes", 
   test.each<[string, (loaded: Loaded) => MethodParams<"answer.ask">]>([
     ["a question alone", () => ({ question: QUESTION })],
     ["a question with the meeting it is asked in", ({ meetingId }) => ({ question: QUESTION, meetingId })],
-    ["a meeting alone, whose last line of the other side is then the question", ({ meetingId }) => ({ meetingId })]
+    ["a meeting alone, whose last line of the other side is then the question", ({ meetingId }) => ({ meetingId })],
+    ["an answer alone, whose question is then asked once more", ({ answerId }) => ({ again: answerId })]
   ])("takes %s, and answers with the id of an answer it holds", async (_shape, params) => {
     const { core, client, platform, loaded } = await loadedCore()
     const peer = await greetedPeer(core.socketPath)
@@ -161,7 +162,9 @@ describe("answer.ask, called on a core over its socket in each shape it takes", 
   test.each<[string, unknown]>([
     ["neither a question nor a meeting", {}],
     ["a meeting named by nothing", { meetingId: "" }],
-    ["an empty question beside a meeting", { question: "", meetingId: "wombat-value" }]
+    ["an empty question beside a meeting", { question: "", meetingId: "wombat-value" }],
+    ["an answer to ask again with a question beside it", { again: "wombat-value", question: QUESTION }],
+    ["an answer to ask again with a meeting beside it", { again: "wombat-value", meetingId: "wombat-value" }]
   ])("refuses %s with invalid_params", async (_shape, params) => {
     const { core, platform } = await ownTestCore({ devMethods: true })
     const peer = await greetedPeer(core.socketPath)

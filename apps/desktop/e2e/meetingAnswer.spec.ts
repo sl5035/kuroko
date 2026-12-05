@@ -35,6 +35,12 @@ const NOTHING_HEARD =
   "Kuroko heard nothing from the other side in the last two minutes, so there is no question to answer. Type your question instead."
 /** What the panel says in the place of an answer that went with the meeting it was asked in. */
 const ANSWER_GONE = "An answer that was here is no longer kept: the meeting it was asked in has been erased."
+/** What the other side says of the migration, its question about that, whose subject only the line before it names, and what it says next. */
+const SLIPPED = "the billing migration slipped again"
+const WHO_OWNS_IT = "who owns it"
+const NEXT = "next up is the heron count"
+/** What the panel says of an answer whose model was sent what the search found, and said that it does not answer. */
+const MODEL_SAID_NOT = "Not recorded · The model read what was found and said that the answer is not recorded there."
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -289,4 +295,108 @@ test("in a meeting started with Listen the user's own speech is never taken as t
   core.close()
   // What was said, asked and answered is content: no log has a word of it.
   expect(loggedOf(home, [SCRIPTED_LINE, "Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("a short question that was heard is asked again as it was heard: searched with the line the other side said before it, whatever it has said since", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  /** Every text the provider was asked to turn into a vector: what a search is asked is one of them. */
+  const embedded = () => models.requests().flatMap((request) => (request.kind === "embeddings" ? request.texts : []))
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answers = panel.getByRole("article")
+
+  // A meeting of the test's own client that is not kept. The other side names the migration and then asks about "it":
+  // only the line before the question says what it is about. The core has no key for its model, so the answer fails.
+  await core.call("session.start", { source: "transcript", keep: false })
+  const say = (text: string, startMs: number, endMs: number) =>
+    core.call("session.transcriptEvent", { kind: "final", channel: "system", text, startMs, endMs })
+  await say(SLIPPED, 0, 2_000)
+  await say(WHO_OWNS_IT, 2_500, 4_000)
+  await core.call("secrets.set", { name: "openai.apiKey", value: null })
+  await answerButton(panel).click()
+  const again = answers.first().getByRole("button", { name: "Ask again" })
+  await expect(again).toBeVisible()
+  await expect(answers.first().getByText("Heard", { exact: true })).toBeVisible()
+  await expect(answers.first()).toContainText(WHO_OWNS_IT)
+  expect(sentAsText()).toEqual([])
+
+  // The other side goes on to something else, and the key is back. Asked again, the question is the line it was: the
+  // search is asked it with the line before it, and not with what the other side said last, nor with the question twice.
+  await say(NEXT, 5_000, 7_000)
+  await core.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
+  await again.click()
+  await expect(standing(panel, 1)).toHaveText(MODEL_SAID_NOT)
+  await expect(answers.nth(1).getByText("Heard", { exact: true })).toBeVisible()
+  await expect(answers.nth(1)).toContainText(WHO_OWNS_IT)
+  expect(embedded().filter((text) => text.endsWith(WHO_OWNS_IT))).toEqual([`${SLIPPED} ${WHO_OWNS_IT}`])
+  // So the search found what the sources hold of the migration, and the model was sent it with the meeting's lines.
+  const conversation = [`Them: ${SLIPPED}`, `Them: ${WHO_OWNS_IT}`, `Them: ${NEXT}`]
+  expect(sentAsText()).toMatchObject([{ question: WHO_OWNS_IT, said: conversation }])
+  expect(sentAsText()[0].excerpts.some(({ text }) => text.includes("billing"))).toBe(true)
+  core.close()
+  // What was said in the meeting is content: no log has a word of it.
+  expect(loggedOf(home, ["billing", "slipped", "heron"])).toEqual([])
+})
+
+test("a panel that was made since asks a question that was heard again in its meeting too, and that answer goes with the meeting", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  await toolbar.getByTitle("Answers and chat").click()
+  let panel = await windowAt(app, "#/chat")
+
+  // A meeting of the test's own client that is not kept, in which the answer to what was heard fails for want of a key.
+  await core.call("session.start", { source: "transcript", keep: false })
+  await core.call("session.transcriptEvent", { kind: "final", channel: "system", text: OWNER, startMs: 0, endMs: 3_000 })
+  await core.call("secrets.set", { name: "openai.apiKey", value: null })
+  await answerButton(panel).click()
+  await expect(panel.getByRole("article").first().getByRole("button", { name: "Ask again" })).toBeVisible()
+
+  // The meeting is paused and the key is back. The panel's window is gone and another is made, which reads the answer
+  // back from the core: that says what was asked, and neither where nor how.
+  await core.call("session.pause", {})
+  await core.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) if (window.webContents.getURL().endsWith("#/chat")) window.destroy()
+  })
+  await expect.poll(() => app.windows().some((page) => page.url().endsWith("#/chat"))).toBe(false)
+  await toolbar.getByTitle("Answers and chat").click()
+  panel = await windowAt(app, "#/chat")
+  const answers = panel.getByRole("article")
+  await expect(answers.first()).toContainText(OWNER)
+
+  // Asked again from that window, the question is put in its meeting all the same, with what was said there: the core
+  // knows where it was asked. The question is a line of that meeting, and is stored nowhere else.
+  await answers.first().getByRole("button", { name: "Ask again" }).click()
+  await expect(standing(panel, 1)).toHaveText("Cited")
+  await expect(answers.nth(1).getByText(OWNER_LINE)).toBeVisible()
+  expect(sentAsText()).toMatchObject([{ question: OWNER, said: [`Them: ${OWNER}`] }])
+  const asked = await askedByTheApp(panel)
+  expect(asked).toHaveLength(2)
+
+  // The meeting is discarded, and nothing the other side said in it stays: both answers leave the panel, the shell
+  // lists neither, and the core has neither.
+  await core.call("session.discard", {})
+  await expect(panel.getByText(ANSWER_GONE)).toHaveCount(2)
+  await expect(answers).toHaveCount(0)
+  await expect(panel.locator("body")).not.toContainText(OWNER)
+  expect(await askedByTheApp(panel)).toEqual([])
+  for (const answerId of asked) await expect(core.call("answer.get", { answerId })).rejects.toMatchObject({ code: "not_found" })
+  core.close()
+  // What was asked in the meeting and what was answered are content: no log has a word of them.
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })

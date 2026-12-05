@@ -5,6 +5,7 @@ import {
   type AnswerEngineOptions,
   type AnswerEvent,
   type AnswerLine,
+  type AskRequest,
   createAnswerEngine,
   shownLines
 } from "../answer/engine"
@@ -51,7 +52,8 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
 export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; answers: AnswerEngine }): AnswerHandlers {
   return {
     // A question in words was typed by the user. A call without one is the user asking, by hand, for what the other side said.
-    "answer.ask": ({ question, meetingId, image }) => {
+    "answer.ask": ({ question, meetingId, image, again }) => {
+      if (again !== undefined) return { answerId: answers.ask(askedAgain(db, again)) }
       return { answerId: answers.ask({ question, meetingId, image, trigger: question === undefined ? "manual" : "typed" }) }
     },
     "answer.cancel": ({ answerId }) => ({ cancelled: answers.cancel(answerId) }),
@@ -79,6 +81,18 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
       }
     }
   }
+}
+
+/**
+ * The question of a stored answer, to be asked once more as it was asked: in its meeting, and as typed or as taken from
+ * that meeting. Where and how it was asked are the store's to say, and no client's. Throws for an id no answer has.
+ */
+function askedAgain(db: Db, answerId: string): AskRequest {
+  const first = readAnswer(db, answerId)
+  if (first === undefined) throw noSuchAnswer()
+  const { question, meetingId, trigger } = first
+  // Whoever asks again asks by hand, also for what the core once answered unasked.
+  return { question, meetingId: meetingId ?? undefined, trigger: trigger === "typed" ? "typed" : "manual" }
 }
 
 /**

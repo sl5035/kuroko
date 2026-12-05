@@ -2,7 +2,7 @@ import { METHODS } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { plainError } from "../src/renderer/lib/errors"
 import { liveMeetingId, meetingReducer, NO_MEETING, type MeetingAction } from "../src/renderer/lib/meetingState"
-import { boxAfterAsk, boxQuestion, insertByTime, questionAgain } from "../src/renderer/lib/panel"
+import { boxAfterAsk, boxQuestion, insertByTime } from "../src/renderer/lib/panel"
 
 describe("what the question box asks the core", () => {
   const QUESTION = "what did we decide about the cutover"
@@ -33,48 +33,6 @@ describe("what the question box asks the core", () => {
     for (const sent of [sentAfter(), sentAfter(said("live"))]) {
       expect(params.safeParse(sent).success).toBe(true)
       expect(sent).toHaveProperty("question", QUESTION)
-    }
-  })
-})
-
-describe("what Ask again asks the core", () => {
-  const HEARD = "who owns the billing migration now"
-  const said = (state: "live" | "paused" | "finishing" | "idle", meetingId = "m1"): MeetingAction => {
-    return { type: "said", state, meetingId, at: 1_000 }
-  }
-  /** What is sent for an answer asked in `askedIn`, once a window has heard all of `heard` of the meeting, oldest first. */
-  const sentAfter = (askedIn: string | null, ...heard: MeetingAction[]): unknown => {
-    return questionAgain({ question: HEARD, meetingId: askedIn }, liveMeetingId(heard.reduce(meetingReducer, NO_MEETING)))
-  }
-
-  // A question the core took from a meeting is a line of it: asked outside, it would stay when the meeting is erased.
-  it("is the question in the meeting it was asked in, however that meeting stands by then", () => {
-    const inItsMeeting = { question: HEARD, meetingId: "m1" }
-
-    expect(sentAfter("m1", said("live"))).toEqual(inItsMeeting)
-    expect(sentAfter("m1", said("live"), said("paused"))).toEqual(inItsMeeting)
-    expect(sentAfter("m1", said("live"), said("finishing"))).toEqual(inItsMeeting)
-    expect(sentAfter("m1", said("live"), said("idle"))).toEqual(inItsMeeting)
-    expect(sentAfter("m1", said("live"), { type: "ended" })).toEqual(inItsMeeting)
-    expect(sentAfter("m1")).toEqual(inItsMeeting)
-  })
-
-  it("is asked in that meeting, and not in another that is live by then", () => {
-    expect(sentAfter("m1", said("live"), said("idle"), said("live", "m2"))).toEqual({ question: HEARD, meetingId: "m1" })
-  })
-
-  it("is asked as the box would now, for an answer the window knows no meeting of", () => {
-    expect(sentAfter(null)).toEqual({ question: HEARD })
-    expect(sentAfter(null, said("live"))).toEqual({ question: HEARD, meetingId: "m1" })
-    expect(sentAfter(null, said("live"), said("paused"))).toEqual({ question: HEARD })
-  })
-
-  it("is a call the protocol takes, and never one that leaves the question to the core", () => {
-    const params = METHODS["answer.ask"].params
-
-    for (const sent of [sentAfter("m1"), sentAfter(null), sentAfter(null, said("live"))]) {
-      expect(params.safeParse(sent).success).toBe(true)
-      expect(sent).toHaveProperty("question", HEARD)
     }
   })
 })
