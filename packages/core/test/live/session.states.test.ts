@@ -25,17 +25,17 @@ import {
   type Bench
 } from "./support"
 
-type ClientInput = Exclude<LiveInput, "streamWords" | "streamFailed">
+type ClientInput = Exclude<LiveInput, "streamWords" | "streamFailed" | "keyChanged">
 
 const CLIENT_INPUTS: readonly ClientInput[] = ["start", "pause", "resume", "finish", "discard", "audio", "transcriptEvent", "stop"]
 
 /** What each input does in each state, a row to a state and a column to an input, in the order of LIVE_INPUTS. */
 const DECISIONS: Record<LiveState, string> = {
-  idle: "     begin  refuse refuse refuse refuse  drop refuse ignore    drop ignore",
-  starting: " refuse refuse refuse refuse refuse  drop refuse interrupt drop ignore",
-  live: "     refuse pause  ignore finish discard send take   interrupt take retry",
-  paused: "   refuse ignore resume finish discard drop refuse interrupt take ignore",
-  finishing: "refuse refuse refuse join   discard drop refuse interrupt take ignore"
+  idle: "     begin  refuse refuse refuse refuse  drop refuse ignore    drop ignore ignore",
+  starting: " refuse refuse refuse refuse refuse  drop refuse interrupt drop ignore ignore",
+  live: "     refuse pause  ignore finish discard send take   interrupt take retry  pause",
+  paused: "   refuse ignore resume finish discard drop refuse interrupt take ignore ignore",
+  finishing: "refuse refuse refuse join   discard drop refuse interrupt take ignore ignore"
 }
 
 /**

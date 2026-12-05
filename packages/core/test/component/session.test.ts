@@ -509,6 +509,71 @@ describe("a session that takes audio", () => {
     expect(stt.streams).toHaveLength(1)
   })
 
+  test("is paused, with the notice for a key that changed, once the key its provider was built with is forgotten: no stream stays open, and none is opened", async () => {
+    const stt = new ScriptedStt()
+    const testCore = await meetingCore({ stt, secrets: memorySecrets({ "assemblyai.apiKey": STT_KEYS["assemblyai.apiKey"] }) })
+    const { client, platform } = testCore
+    const heard = await listening(testCore)
+    const { meetingId } = await client.call("session.start", { source: "audio" })
+    for (const frame of [...frames(0, 0, 100, 0), ...frames(1, 0, 100, 0)]) client.sendAudio(frame)
+    await client.call("session.get", {})
+
+    await client.call("secrets.set", { name: "assemblyai.apiKey", value: null })
+    platform.clock.advance(reconnectDelayMs(1))
+
+    expect(await client.call("session.get", {})).toEqual({ state: "paused", meetingId })
+    expect(heard.map(shown).slice(3)).toEqual([
+      "notice stt_key_changed:microphone",
+      "notice stt_key_changed:system",
+      "state paused:stt_key_changed",
+      "meetings changed"
+    ])
+    expect(stt.streams.map((stream) => stream.state)).toEqual(["finished", "finished"])
+    expect((await client.call("meetings.get", { meetingId })).meeting.status).toBe("paused")
+    // Nothing takes the place of the key that is gone: the meeting waits, paused, for one to be set.
+    await expect(client.call("session.resume", {})).rejects.toMatchObject({ code: "not_configured" })
+    expect(await client.call("health", {})).toMatchObject({ sttProvider: null, session: "paused" })
+  })
+
+  test("is paused the same way once that key is replaced by another, and builds its provider again when it is resumed", async () => {
+    const stt = new ScriptedStt()
+    const testCore = await meetingCore({ stt, secrets: memorySecrets({ "assemblyai.apiKey": STT_KEYS["assemblyai.apiKey"] }) })
+    const { client, platform } = testCore
+    const built = (): number => platform.logger.records.filter((record) => record.event === "stt_provider_built").length
+    const { meetingId } = await client.call("session.start", { source: "audio" })
+    for (const frame of frames(1, 0, 100, 0)) client.sendAudio(frame)
+    await client.call("session.get", {})
+
+    await client.call("secrets.set", { name: "assemblyai.apiKey", value: "made-up-okapi-key-5555555555" })
+    const paused = await client.call("session.get", {})
+    await client.call("session.resume", {})
+    for (const frame of frames(1, 200, 300, 0)) client.sendAudio(frame)
+
+    expect(paused).toEqual({ state: "paused", meetingId })
+    expect(await client.call("session.get", {})).toEqual({ state: "live", meetingId })
+    expect(stt.streams.map((stream) => stream.state)).toEqual(["finished", "open"])
+    expect(built()).toBe(2)
+  })
+
+  // The shell hands a core every key again whenever it has reached it, and a meeting must not stop for that.
+  test("stays live when the key is set to the value it has, and when the key of another provider or of a model changes", async () => {
+    const stt = new ScriptedStt()
+    const testCore = await meetingCore({ stt, secrets: memorySecrets(STT_KEYS) })
+    const { client } = testCore
+    const heard = await listening(testCore)
+    const { meetingId } = await client.call("session.start", { source: "audio" })
+    for (const frame of frames(1, 0, 100, 0)) client.sendAudio(frame)
+    await client.call("session.get", {})
+
+    await client.call("secrets.set", { name: "assemblyai.apiKey", value: STT_KEYS["assemblyai.apiKey"] })
+    await client.call("secrets.set", { name: "deepgram.apiKey", value: null })
+    await client.call("secrets.set", { name: "openai.apiKey", value: "made-up-okapi-key-5555555555" })
+
+    expect(await client.call("session.get", {})).toEqual({ state: "live", meetingId })
+    expect(heard.map(shown).slice(3)).toEqual([])
+    expect(stt.streams.map((stream) => stream.state)).toEqual(["open"])
+  })
+
   test("is refused with not_configured while the core holds no key, and names the keys that would do", async () => {
     const { client } = await meetingCore({ stt: new ScriptedStt() })
 

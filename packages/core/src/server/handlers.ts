@@ -99,7 +99,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       afterResponse(stop)
       return {}
     },
-    ...secretsHandlers(dependencies),
+    ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),
     ...settingsHandlers(dependencies),
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),

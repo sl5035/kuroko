@@ -4,6 +4,7 @@ import type { SttListener } from "../../src/live/stt/types"
 import { writeSettings } from "../../src/store/index"
 import { ScriptedStt } from "../../src/testing/index"
 import { thrownBy } from "../store/support"
+import { sttProviderOf } from "../../src/server/stt"
 import { liveParts, STT_KEYS } from "./support"
 
 const ASSEMBLYAI_KEY = STT_KEYS["assemblyai.apiKey"]
@@ -161,5 +162,16 @@ describe("building the provider", () => {
       { level: "info", scope: "live", event: "stt_provider_built", fields: { provider: "assemblyai", customAddress: true } }
     ])
     bench.logger.assertNoContent([ASSEMBLYAI_KEY, DEEPGRAM_KEY, "quoll", "wombat"])
+  })
+})
+
+describe("the provider a key is for", () => {
+  test("is the speech-to-text provider that is built on the key of that name, and none for the key of a model", () => {
+    expect((["assemblyai.apiKey", "deepgram.apiKey", "openai.apiKey", "anthropic.apiKey"] as const).map(sttProviderOf)).toEqual([
+      "assemblyai",
+      "deepgram",
+      undefined,
+      undefined
+    ])
   })
 })

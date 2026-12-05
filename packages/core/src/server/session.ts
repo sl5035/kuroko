@@ -1,4 +1,4 @@
-import type { EventName, EventParams, MethodResult } from "@kuroko/protocol"
+import type { EventName, EventParams, MethodResult, SecretName } from "@kuroko/protocol"
 import { createLiveSession, type LiveEvent, type LiveSession } from "../live/session"
 import type { SttProvider } from "../live/stt/types"
 import type { Clock } from "../platform/clock"
@@ -7,6 +7,7 @@ import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
+import { sttProviderOf } from "./stt"
 
 /** Where the core's one session stands, and in which meeting: none while it is idle. */
 export type SessionStanding = MethodResult<"session.get">
@@ -17,6 +18,8 @@ export interface SessionService {
   standing(): SessionStanding
   /** Ends the session as a core that stops does: a meeting that is kept is left interrupted. A failure is logged, not thrown. */
   interrupt(): void
+  /** Told of a key that was forgotten or replaced: a session that is live on the provider built with it is paused. */
+  keyChanged(name: SecretName): void
 }
 
 export interface SessionSeams {
@@ -76,6 +79,10 @@ export function createSessionService({ sttProvider, meetingLog, publish, ...seam
         // An isolation boundary: the streams are closed all the same, and the next start finds the meeting as it was left.
         seams.logger.error("live", "stop_failed", errorFields(err))
       }
+    },
+    keyChanged(name) {
+      const provider = sttProviderOf(name)
+      if (provider !== undefined) session.keyChanged(provider)
     }
   }
 }

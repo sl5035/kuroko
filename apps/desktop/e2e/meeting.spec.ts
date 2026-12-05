@@ -225,3 +225,34 @@ test("Listen starts a meeting that the toolbar follows, kept or not, and Stop le
   // The panel and the Meetings section drew what the provider said. Neither log holds a line of it, or a word that is its own.
   expect(loggedOf(home, ["the quokka ships", SCRIPTED_LINE])).toEqual([])
 })
+
+test("a meeting whose speech-to-text key the core is told to forget is paused, says why, and is not resumed while no key is set", async ({
+  home,
+  stt,
+  launchApp
+}) => {
+  const { toolbar } = await startedOnStandInMicrophone(launchApp)
+  const core = await hearingCore(home, stt)
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  await toolbar.getByRole("button", { name: "Listen" }).click()
+  await expect(toolbar.getByRole("button", { name: "Pause" })).toBeVisible()
+
+  // What Remove in Keys has the shell tell the core, of a key the meeting is listening with.
+  await core.call("secrets.set", { name: "deepgram.apiKey", value: null })
+
+  await expect(toolbar.getByRole("button", { name: "Resume" })).toBeVisible()
+  await expect(
+    toolbar.getByText(
+      "The speech-to-text key was removed or replaced, so the meeting is paused. Resume to go on with the key that is saved now."
+    )
+  ).toBeVisible()
+  expect(await core.call("session.get", {})).toMatchObject({ state: "paused" })
+  await toolbarFitted(toolbar)
+  await toolbar.screenshot({ path: test.info().outputPath("toolbar-key-removed.png") })
+
+  // Nothing takes the place of the key that is gone: the meeting stays paused, and the toolbar says that a key is needed.
+  await toolbar.getByRole("button", { name: "Resume" }).click()
+  await expect(toolbar.getByText("Listening needs a speech-to-text key, and none is set up yet.")).toBeVisible()
+  expect(await core.call("session.get", {})).toMatchObject({ state: "paused" })
+  core.close()
+})

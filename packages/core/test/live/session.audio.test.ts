@@ -1459,3 +1459,73 @@ describe("the timing of a line", () => {
     expect(logged(bench, "line_timing")).toMatchObject([{ fields: { seq: 2, sttMs: REPLAY_MS } }])
   })
 })
+
+describe("a session whose provider's key was forgotten or replaced", () => {
+  test("is paused, with a notice for each channel: its streams are finished, and none is opened in place of one that had failed", () => {
+    const bench = started()
+    hear(bench, "system", 0, 1_000)
+    hear(bench, "microphone", 0, 1_000)
+    bench.provider.stream(0).fail("unavailable", 1011)
+
+    bench.session.keyChanged("assemblyai")
+    bench.clock.advance(10 * MINUTE)
+
+    expect(notices(bench)).toEqual(["stt_reconnecting:system", "stt_key_changed:microphone", "stt_key_changed:system"])
+    expect(states(bench).slice(2)).toEqual(["paused:stt_key_changed"])
+    expect(statusOf(bench, bench.meetingId)).toBe("paused")
+    expect(bench.provider.streams.map((stream) => stream.state)).toEqual(["failed", "finished"])
+  })
+
+  test("asks for the provider again when it is resumed, and opens its next stream at that one", () => {
+    const bench = started()
+    hear(bench, "system", 0, 1_000)
+    bench.session.keyChanged("assemblyai")
+    const askedBefore = bench.providerAsked
+
+    bench.session.resume()
+    hear(bench, "system", 5_000, 5_100)
+
+    expect(bench.providerAsked).toBe(askedBefore + 1)
+    expect(framesSent(bench.provider.stream(1))).toEqual([5_000, 5_020, 5_040, 5_060, 5_080])
+    expect(states(bench).slice(2)).toEqual(["paused:stt_key_changed", "live:resume"])
+  })
+
+  test("is left as it is when the key is another provider's", () => {
+    const bench = started()
+    hear(bench, "system", 0, 1_000)
+
+    bench.session.keyChanged("deepgram")
+
+    expect(stateOf(bench)).toBe("live")
+    expect(notices(bench)).toEqual([])
+    expect(bench.provider.stream(0).state).toBe("open")
+  })
+
+  test("is left as it is when it takes the words of a client that did its own listening, which no key has a part in", () => {
+    const bench = started({ source: "transcript" })
+
+    bench.session.keyChanged("assemblyai")
+
+    expect(stateOf(bench)).toBe("live")
+    expect(notices(bench)).toEqual([])
+  })
+
+  test("is told nothing more while it is paused: a resume asks for the provider again, whatever the pause was for", () => {
+    const bench = started()
+    hear(bench, "system", 0, 1_000)
+    bench.session.pause()
+
+    bench.session.keyChanged("assemblyai")
+
+    expect(notices(bench)).toEqual([])
+    expect(states(bench).slice(2)).toEqual(["paused:pause"])
+  })
+
+  test("is nothing to a core that holds no session", () => {
+    const bench = openBench()
+
+    bench.session.keyChanged("assemblyai")
+
+    expect(bench.events).toEqual([])
+  })
+})

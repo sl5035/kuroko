@@ -3,12 +3,12 @@ import type { CaptureSource } from "@shared/capture"
 import type { MeetingNotice } from "@shared/meeting"
 import { meetingNoticeText, sessionNoticeText, sourceNoticeText, type MeetingWideNotice, type SourceNotice } from "./meetingText"
 
-/** What is said of a meeting as a whole: by the shell, or by the core of a stream that failed for good. */
-type WholeNotice = MeetingWideNotice | { code: "stt_failed" } | { code: "stt_auth" }
+/** What is said of a meeting as a whole: by the shell, or by the core of why it paused the meeting. */
+type WholeNotice = MeetingWideNotice | { code: "stt_failed" } | { code: "stt_auth" } | { code: "stt_key_changed" }
 
 /** What there is to say of a meeting in a window, beside where it stands: one line of it is shown. */
 export interface MeetingNotices {
-  /** What was last said of the meeting as a whole: by the shell, or by the core of a stream that failed for good. */
+  /** What was last said of the meeting as a whole: by the shell, or by the core of why it paused the meeting. */
   whole: WholeNotice | null
   /**
    * What each source of the capture last said that is still so, except that one that is not open is not said to be
@@ -36,7 +36,7 @@ export const NO_NOTICES: MeetingNotices = { whole: null, sources: {}, streams: {
 function sessionSaid(before: MeetingNotices, code: EventParams<"session.notice">["code"], channel: CaptureSource): MeetingNotices {
   // A gap in the audio is counted where the capture is shown, and is nothing a user can act on.
   if (code === "audio_gap") return before
-  if (code === "stt_failed" || code === "stt_auth") return { ...before, whole: { code } }
+  if (code === "stt_failed" || code === "stt_auth" || code === "stt_key_changed") return { ...before, whole: { code } }
   const streams = { ...before.streams }
   if (code === "stt_reconnecting") streams[channel] = true
   else delete streams[channel]
@@ -92,8 +92,11 @@ export function noticeLine({ whole, sources, streams }: MeetingNotices): string 
   const source = sourceToShow(sources)
   // Why no source could be opened is what each source said of itself, and only that says what to do about it.
   if (whole?.code === "capture_ended" && whole.reason === "no_source" && source !== null) return sourceNoticeText(source)
-  if (whole !== null)
-    return whole.code === "stt_failed" || whole.code === "stt_auth" ? sessionNoticeText(whole.code) : meetingNoticeText(whole)
+  if (whole !== null) {
+    return whole.code === "stt_failed" || whole.code === "stt_auth" || whole.code === "stt_key_changed"
+      ? sessionNoticeText(whole.code)
+      : meetingNoticeText(whole)
+  }
   if (streams.microphone || streams.system) return sessionNoticeText("stt_reconnecting")
   return source === null ? null : sourceNoticeText(source)
 }

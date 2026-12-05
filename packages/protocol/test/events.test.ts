@@ -122,7 +122,7 @@ describe("the event table", () => {
     expect(EVENTS["session.state"].params.parse({ ...STATE, state })).toStrictEqual({ ...STATE, state })
   })
 
-  it.each(["start", "pause", "resume", "finish", "discard", "stop", "stt_failed", "stt_auth", "failed"] as const)(
+  it.each(["start", "pause", "resume", "finish", "discard", "stop", "stt_failed", "stt_auth", "stt_key_changed", "failed"] as const)(
     "session.state gives %s as the reason for a change",
     (reason) => {
       expect(EVENTS["session.state"].params.parse({ ...STATE, reason })).toStrictEqual({ ...STATE, reason })
@@ -164,7 +164,7 @@ describe("the event table", () => {
     expect(EVENTS["session.transcript"].params.safeParse(params).success).toBe(false)
   })
 
-  it.each(["stt_reconnecting", "stt_recovered", "stt_failed", "stt_auth", "audio_gap"] as const)(
+  it.each(["stt_reconnecting", "stt_recovered", "stt_failed", "stt_auth", "stt_key_changed", "audio_gap"] as const)(
     "session.notice takes the code %s, on either channel",
     (code) => {
       for (const channel of ["microphone", "system"] as const) {
@@ -336,7 +336,7 @@ describe("the event table", () => {
     expectTypeOf<EventParams<"session.state">>().toEqualTypeOf<{
       state: SessionState
       meetingId: string
-      reason: "start" | "pause" | "resume" | "finish" | "discard" | "stop" | "stt_failed" | "stt_auth" | "failed"
+      reason: "start" | "pause" | "resume" | "finish" | "discard" | "stop" | "stt_failed" | "stt_auth" | "stt_key_changed" | "failed"
     }>()
     expectTypeOf<EventParams<"session.transcript">>().toEqualTypeOf<{
       meetingId: string
@@ -349,7 +349,7 @@ describe("the event table", () => {
       echo: boolean
     }>()
     expectTypeOf<EventParams<"session.notice">>().toEqualTypeOf<{
-      code: "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "audio_gap"
+      code: "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "stt_key_changed" | "audio_gap"
       channel: MeetingChannel
     }>()
     expectTypeOf<EventParams<"meetings.changed">>().toEqualTypeOf<{ meetingId: string }>()

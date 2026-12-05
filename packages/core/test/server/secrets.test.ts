@@ -11,19 +11,24 @@ const NONE_SET = SECRET_NAMES.map((name) => ({ name, set: false }))
 
 /**
  * The secrets methods on a socket, over a store of keys the test can look into; `logs` are the handlers' and the server's.
- * `told` holds the keys the store held each time the wiring was told that the models may have changed.
+ * `told` holds the keys the store held each time the wiring was told that the models may have changed, and `changed`
+ * each key it was told is now another than it was.
  */
 async function keeping(initial: Record<string, string> = {}) {
   const secrets = memorySecrets(initial)
   const logger = new MemoryLogger()
   const told: string[][] = []
+  const changed: string[] = []
   const modelsMayHaveChanged = (): void => void told.push(secrets.names())
-  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger, modelsMayHaveChanged }))
+  // Noted with whether the store holds the key by then: whoever is told asks the store what the key is now.
+  const keyChanged = (name: string): void => void changed.push(`${name} ${secrets.has(name) ? "held" : "gone"}`)
+  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger, modelsMayHaveChanged, keyChanged }))
   const peer = await greetedPeer(socketPath)
   return {
     secrets,
     logger,
     told,
+    changed,
     logs: [logger, rpcLogger],
     set: (name: string, value: unknown) => peer.request(1, "secrets.set", { name, value }),
     status: () => peer.request(2, "secrets.status", {})
@@ -154,4 +159,27 @@ describe("secrets.set", () => {
       for (const log of logs) log.assertNoContent([KEY, OTHER_KEY, "quoll", "numbat"])
     }
   )
+})
+
+describe("a key that secrets.set leaves another than it was", () => {
+  test("is told to the wiring once the store holds the change: one that is set where none was, replaced, or forgotten", async () => {
+    const { set, changed } = await keeping({ "openai.apiKey": KEY })
+
+    await set("deepgram.apiKey", KEY)
+    await set("deepgram.apiKey", OTHER_KEY)
+    await set("openai.apiKey", null)
+
+    expect(changed).toEqual(["deepgram.apiKey held", "deepgram.apiKey held", "openai.apiKey gone"])
+  })
+
+  // The shell hands a core every key again each time it has reached it, and whatever was built with a key still holds that key.
+  test("is not one that is set to the value it has, nor one that is forgotten and was not held", async () => {
+    const { set, changed, told } = await keeping({ "deepgram.apiKey": KEY })
+
+    await set("deepgram.apiKey", KEY)
+    await set("assemblyai.apiKey", null)
+
+    expect(changed).toEqual([])
+    expect(told).toHaveLength(2)
+  })
 })

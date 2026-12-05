@@ -3,8 +3,10 @@ import { NO_NOTICES, noticeLine, noticesReducer, type NoticeAction } from "../sr
 import type { MeetingNotice } from "../src/shared/meeting"
 
 const shell = (notice: MeetingNotice): NoticeAction => ({ type: "shell", notice })
-const stream = (code: "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "audio_gap", channel: "microphone" | "system") =>
-  ({ type: "session", code, channel }) satisfies NoticeAction
+const stream = (
+  code: "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "stt_key_changed" | "audio_gap",
+  channel: "microphone" | "system"
+) => ({ type: "session", code, channel }) satisfies NoticeAction
 
 /** The line a window shows once it has heard all of this, in this order. */
 function lineAfter(...heard: NoticeAction[]): string | null {
@@ -180,6 +182,15 @@ describe("what the core says of a channel's stream", () => {
   it("is said of the meeting as a whole when the stream failed for good, or its key was refused", () => {
     expect(lineAfter(stream("stt_failed", "system"))).toMatch(/^Speech-to-text kept failing,/)
     expect(lineAfter(stream("stt_auth", "microphone"))).toMatch(/^The speech-to-text provider refused the key,/)
+  })
+
+  // The core says it of each channel, then that the session is paused.
+  it("is said of the meeting as a whole when its key was removed or replaced, until the meeting is live again", () => {
+    const keyChanged = [stream("stt_key_changed", "microphone"), stream("stt_key_changed", "system"), { type: "paused" }] as const
+
+    expect(lineAfter(...keyChanged)).toMatch(/^The speech-to-text key was removed or replaced,/)
+    expect(lineAfter(...keyChanged, { type: "live" })).toBeNull()
+    expect(lineAfter(...keyChanged, { type: "idle" })).toBeNull()
   })
 
   // A gap is counted where the capture is shown, and is nothing a user can act on.

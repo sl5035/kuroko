@@ -59,10 +59,13 @@ export function sourceNoticeText(said: SourceNotice): string | null {
   }
 }
 
-/** What to show of a notice of the core's about a channel's speech-to-text stream; a stream that failed for good paused the meeting. */
-export function sessionNoticeText(code: "stt_reconnecting" | "stt_failed" | "stt_auth"): string {
+/** What to show of a notice of the core's about a channel's speech-to-text stream; all but the first say why it paused the meeting. */
+export function sessionNoticeText(code: "stt_reconnecting" | "stt_failed" | "stt_auth" | "stt_key_changed"): string {
   if (code === "stt_reconnecting") return t("The connection to speech-to-text was lost. Kuroko is connecting again.")
   if (code === "stt_auth") return t("The speech-to-text provider refused the key, so the meeting is paused. Check the key, then resume.")
+  if (code === "stt_key_changed") {
+    return t("The speech-to-text key was removed or replaced, so the meeting is paused. Resume to go on with the key that is saved now.")
+  }
   return t("Speech-to-text kept failing, so the meeting is paused. Resume to try again.")
 }
 

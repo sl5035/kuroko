@@ -16,12 +16,15 @@ import {
   type MeetingLine
 } from "../store/meetings"
 import { ECHO_HOLD_MS, EchoFilter, type EchoLine } from "./echo"
-import { SttError, type SttListener, type SttProvider, type SttSegment, type SttStream } from "./stt/types"
+import { SttError, type SttListener, type SttProvider, type SttProviderName, type SttSegment, type SttStream } from "./stt/types"
 
 export const LIVE_STATES = ["idle", "starting", "live", "paused", "finishing"] as const
 export type LiveState = (typeof LIVE_STATES)[number]
 
-/** Everything that can happen to a session: what a client asks of it, and what a speech-to-text stream says or does. */
+/**
+ * Everything that can happen to a session: what a client asks of it, what a speech-to-text stream says or does, and
+ * the key its provider was built with being forgotten or replaced.
+ */
 export const LIVE_INPUTS = [
   "start",
   "pause",
@@ -32,7 +35,8 @@ export const LIVE_INPUTS = [
   "transcriptEvent",
   "stop",
   "streamWords",
-  "streamFailed"
+  "streamFailed",
+  "keyChanged"
 ] as const
 export type LiveInput = (typeof LIVE_INPUTS)[number]
 
@@ -51,7 +55,8 @@ const DECISIONS: Readonly<Record<LiveState, Readonly<Record<LiveInput, LiveDecis
     transcriptEvent: "refuse",
     stop: "ignore",
     streamWords: "drop",
-    streamFailed: "ignore"
+    streamFailed: "ignore",
+    keyChanged: "ignore"
   },
   starting: {
     start: "refuse",
@@ -63,7 +68,8 @@ const DECISIONS: Readonly<Record<LiveState, Readonly<Record<LiveInput, LiveDecis
     transcriptEvent: "refuse",
     stop: "interrupt",
     streamWords: "drop",
-    streamFailed: "ignore"
+    streamFailed: "ignore",
+    keyChanged: "ignore"
   },
   live: {
     start: "refuse",
@@ -75,7 +81,8 @@ const DECISIONS: Readonly<Record<LiveState, Readonly<Record<LiveInput, LiveDecis
     transcriptEvent: "take",
     stop: "interrupt",
     streamWords: "take",
-    streamFailed: "retry"
+    streamFailed: "retry",
+    keyChanged: "pause"
   },
   // The streams a pause or a finish closes still say their last words, so those are taken; their failures no longer matter.
   paused: {
@@ -88,7 +95,9 @@ const DECISIONS: Readonly<Record<LiveState, Readonly<Record<LiveInput, LiveDecis
     transcriptEvent: "refuse",
     stop: "interrupt",
     streamWords: "take",
-    streamFailed: "ignore"
+    streamFailed: "ignore",
+    // A resume asks for the provider again, whatever the pause was for.
+    keyChanged: "ignore"
   },
   finishing: {
     start: "refuse",
@@ -100,7 +109,9 @@ const DECISIONS: Readonly<Record<LiveState, Readonly<Record<LiveInput, LiveDecis
     transcriptEvent: "refuse",
     stop: "interrupt",
     streamWords: "take",
-    streamFailed: "ignore"
+    streamFailed: "ignore",
+    // Its streams are closing already, and none is opened in their place.
+    keyChanged: "ignore"
   }
 }
 
@@ -110,9 +121,10 @@ export function decide(state: LiveState, input: LiveInput): LiveDecision {
 }
 
 /** Why a session changed state: the input that asked for it, or what went wrong. */
-export type LiveReason = "start" | "pause" | "resume" | "finish" | "discard" | "stop" | "stt_failed" | "stt_auth" | "failed"
+export type LiveReason =
+  "start" | "pause" | "resume" | "finish" | "discard" | "stop" | "stt_failed" | "stt_auth" | "stt_key_changed" | "failed"
 
-export type LiveNoticeCode = "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "audio_gap"
+export type LiveNoticeCode = "stt_reconnecting" | "stt_recovered" | "stt_failed" | "stt_auth" | "stt_key_changed" | "audio_gap"
 
 /** What clients are told. A line's `seq` is null while its words are still in progress; times are milliseconds into the meeting. */
 export type LiveEvent =
@@ -184,6 +196,11 @@ export interface LiveSession {
   discard(): void
   audio(connectionId: string, frame: AudioFrame): void
   transcriptEvent(connectionId: string, event: TranscriptInput): void
+  /**
+   * For a provider whose key was forgotten or replaced: a session that is live on it is paused, with a notice for each
+   * channel, so that no stream stays open on that key and none is opened with it. A resume builds the provider again.
+   */
+  keyChanged(provider: SttProviderName): void
   /** For a core that is stopping: the meeting is left interrupted, so that it can be continued. */
   stop(): void
   /** For a start: interrupts every meeting a process that died left live or paused, and erases those that were not to be kept. */
@@ -833,6 +850,13 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
         },
         live.channels[event.channel].stretch
       )
+    },
+
+    keyChanged(provider) {
+      const live = session
+      if (decide(state, "keyChanged") !== "pause" || live === null || live.provider?.name !== provider) return
+      for (const channel of channelsOf(live)) tell({ type: "notice", code: "stt_key_changed", channel: channel.name })
+      pauseSession(live, "stt_key_changed")
     },
 
     stop() {

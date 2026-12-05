@@ -144,6 +144,13 @@ describe("what the user is told of the core's speech-to-text streams", () => {
       "The speech-to-text provider refused the key, so the meeting is paused. Check the key, then resume."
     )
   })
+
+  // The core pauses the session for that too: its streams were opened with the key that is gone.
+  it("that the key was removed or replaced, and that a resume goes on with the one saved now", () => {
+    expect(sessionNoticeText("stt_key_changed")).toBe(
+      "The speech-to-text key was removed or replaced, so the meeting is paused. Resume to go on with the key that is saved now."
+    )
+  })
 })
 
 describe("what the user is told of a control the shell refused", () => {
@@ -178,7 +185,8 @@ describe("every one of those texts", () => {
       meetingError({ code: "unavailable" }),
       sessionNoticeText("stt_reconnecting"),
       sessionNoticeText("stt_failed"),
-      sessionNoticeText("stt_auth")
+      sessionNoticeText("stt_auth"),
+      sessionNoticeText("stt_key_changed")
     ]
     for (const text of told) expect(listed).toContain(text)
     expect(listed).toContain("Kuroko couldn't do that ({code}). Try again in a moment.")

@@ -241,6 +241,7 @@
  "The next meeting is used live and then erased. Nothing of it can be searched later.",
  "The question needs a deeper search, which Kuroko does not have yet.",
  "The sources changed while Kuroko was answering, so it did not answer from them. Ask again in a moment.",
+ "The speech-to-text key was removed or replaced, so the meeting is paused. Resume to go on with the key that is saved now.",
  "The speech-to-text provider refused the key, so the meeting is paused. Check the key, then resume.",
  "Them",
  "These notes are 1 character too long to save. Shorten them.",

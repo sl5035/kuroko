@@ -37,6 +37,11 @@ export interface SttSeams {
 
 const SECRET_OF: Readonly<Record<SttProviderName, SecretName>> = { assemblyai: "assemblyai.apiKey", deepgram: "deepgram.apiKey" }
 
+/** The speech-to-text provider that is built on the key of that name, or undefined when the key is for something else. */
+export function sttProviderOf(secret: SecretName): SttProviderName | undefined {
+  return STT_PROVIDER_NAMES.find((name) => SECRET_OF[name] === secret)
+}
+
 /** Reads the choice of a provider from the settings and the keys afresh each time it is asked, so a change of either counts at once. */
 export function chooseStt({ db, clock, logger, secrets, allowList, sockets, providers }: SttSeams): SttChoice {
   // The provider the settings name and no other, so that audio never goes to one the user did not choose; else any that has a key.

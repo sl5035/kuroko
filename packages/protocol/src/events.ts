@@ -35,8 +35,8 @@ export const EVENTS = {
       state: SESSION_STATE_SCHEMA,
       // The meeting the session is in, or was in when it went idle.
       meetingId: z.string(),
-      // What brought the change about: the call that asked for it, a core that stops, or what went wrong.
-      reason: z.enum(["start", "pause", "resume", "finish", "discard", "stop", "stt_failed", "stt_auth", "failed"])
+      // What brought the change about: the call that asked for it, a core that stops, a key that changed, or what went wrong.
+      reason: z.enum(["start", "pause", "resume", "finish", "discard", "stop", "stt_failed", "stt_auth", "stt_key_changed", "failed"])
     }),
     window: true
   },
@@ -59,7 +59,7 @@ export const EVENTS = {
   },
   "session.notice": {
     params: z.strictObject({
-      code: z.enum(["stt_reconnecting", "stt_recovered", "stt_failed", "stt_auth", "audio_gap"]),
+      code: z.enum(["stt_reconnecting", "stt_recovered", "stt_failed", "stt_auth", "stt_key_changed", "audio_gap"]),
       channel: MEETING_CHANNEL_SCHEMA
     }),
     window: true
