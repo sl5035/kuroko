@@ -6,8 +6,12 @@ export interface CitedSource {
   url: string | null
 }
 
-/** How many answers are kept: one more takes the place of the one heard of longest ago. */
-const MOST_ANSWERS = 100
+/**
+ * How many answers the app asked for are kept, and how many it only heard of. One more of a kind takes the place of
+ * the one of that kind heard of longest ago, so the answers of the core's other clients never push out the app's own.
+ */
+const MOST_ASKED = 100
+const MOST_HEARD = 20
 
 interface Kept {
   /** Whether this app asked for it: the core tells of the answers its other clients ask for as well. */
@@ -18,7 +22,7 @@ interface Kept {
 
 /**
  * The answers of this run of the app: which ones it asked for, and the address of each source the core said one
- * cites. The last hundred are kept, in memory and nowhere else, so a window that is made again can ask for them.
+ * cites. The last hundred it asked for are kept, in memory and nowhere else, so a window that is made again can ask for them.
  */
 export class RunAnswers {
   /** By the answer's id. A Map lists its keys in the order they were added, so the first was heard of longest ago. */
@@ -27,12 +31,14 @@ export class RunAnswers {
   /** Notes an answer this app asked for, under the id the core gave it. */
   asked(answerId: string): void {
     this.kept(answerId).asked = true
+    this.dropOldest(true, MOST_ASKED)
   }
 
   /** Keeps the addresses of the sources the core says an answer cites. */
   cited(answerId: string, citations: readonly CitedSource[]): void {
     const { urls } = this.kept(answerId)
     for (const { n, url } of citations) if (url !== null) urls.set(n, url)
+    this.dropOldest(false, MOST_HEARD)
   }
 
   /** The ids of the answers this app asked for, the oldest first. */
@@ -51,8 +57,12 @@ export class RunAnswers {
     if (known !== undefined) return known
     const answer: Kept = { asked: false, urls: new Map() }
     this.answers.set(answerId, answer)
-    const oldest = this.answers.keys().next()
-    if (this.answers.size > MOST_ANSWERS && !oldest.done) this.answers.delete(oldest.value)
     return answer
+  }
+
+  /** Lets go of the answers of one kind, asked for or only heard of, that were heard of before the last `most` of that kind. */
+  private dropOldest(asked: boolean, most: number): void {
+    const ofKind = [...this.answers].filter(([, answer]) => answer.asked === asked).map(([answerId]) => answerId)
+    for (const answerId of ofKind.slice(0, Math.max(0, ofKind.length - most))) this.answers.delete(answerId)
   }
 }

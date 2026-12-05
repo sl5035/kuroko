@@ -85,4 +85,31 @@ describe("the answers of this run", () => {
     expect(answers.sourceOf("a1", 1)).toBeNull()
     expect(answers.sourceOf("a2", 1)).toBe(TICKET)
   })
+
+  // The command line asks the same core, and the shell hears of each of its answers: they take no place of the app's own.
+  it("keep the answers the app asked for, sources and all, however many answers of other clients are heard of since", () => {
+    const answers = new RunAnswers()
+    answers.asked("mine")
+    answers.cited("mine", [{ n: 1, url: TICKET }])
+
+    for (let heard = 1; heard <= 100; heard++) answers.cited(`elsewhere-${heard}`, [{ n: 1, url: THREAD }])
+
+    expect(answers.ids()).toEqual(["mine"])
+    expect(answers.sourceOf("mine", 1)).toBe(TICKET)
+  })
+
+  // An answer is heard of before it is known as the app's own for a moment only, so few of those are kept.
+  it("keep twenty answers the app has not asked for: the twenty-first takes the place of the one heard of first", () => {
+    /** The address kept of an answer that was told of before `others` more were, once the app turns out to have asked for it. */
+    const keptOfTheFirst = (others: number): string | null => {
+      const answers = new RunAnswers()
+      answers.cited("first", [{ n: 1, url: TICKET }])
+      for (let heard = 1; heard <= others; heard++) answers.cited(`elsewhere-${heard}`, [{ n: 1, url: THREAD }])
+      answers.asked("first")
+      return answers.sourceOf("first", 1)
+    }
+
+    expect(keptOfTheFirst(19)).toBe(TICKET)
+    expect(keptOfTheFirst(20)).toBeNull()
+  })
 })
