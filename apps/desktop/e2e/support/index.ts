@@ -28,6 +28,9 @@ interface AppFixtures {
 /** A line for the scripted provider to say. No log may hold a word of it. */
 export const SCRIPTED_LINE = "the quokka ships on friday"
 
+/** The key a core is handed for the scripted provider, which is nobody's key. */
+export const SCRIPTED_KEY = "made-up-key-for-the-scripted-provider"
+
 /** The shortest word of a line that is looked for in the logs by itself: a log has "the" and "is" in lines of its own. */
 const SHORTEST_TELLING_WORD = 5
 
@@ -158,7 +161,7 @@ export async function connectWhenServed(socketPath: string): Promise<CoreConnect
  */
 export async function hearingCore(home: string, stt: ScriptedSttServer): Promise<CoreConnection> {
   const client = await connectWhenServed(homePaths(home).socket)
-  await client.call("secrets.set", { name: "deepgram.apiKey", value: "made-up-key-for-the-scripted-provider" })
+  await client.call("secrets.set", { name: "deepgram.apiKey", value: SCRIPTED_KEY })
   await client.call("settings.set", { changes: { "stt.provider": "deepgram", "stt.endpoints": { deepgram: stt.url } } })
   return client
 }

@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process"
+import type { Sound } from "./sttServer"
 
-/** One second of a 440 Hz tone as a WAV file: 16-bit mono at 48 kHz, which Chromium's stand-in microphone plays round and round. */
+/** The tone the stand-in microphone plays: its pitch, and its loudest sample of 16 bits. */
+const TONE_HZ = 440
+const TONE_PEAK = 8_000
+/** How far a second of the tone may measure from its pitch: a rate told wrongly on the way moves it by 8% or more. */
+const PITCH_TOLERANCE = 0.03
+/** How many times louder or quieter than the file it may be: a sample scaled wrongly, or one that is no sample, is further off. */
+const LOUDNESS_FACTOR = 2.5
+
+/** One second of that tone as a WAV file: 16-bit mono at 48 kHz, which Chromium's stand-in microphone plays round and round. */
 export function toneWav(): Buffer {
   const rate = 48_000
   const samples = Buffer.alloc(rate * 2)
   for (let index = 0; index < rate; index++)
-    samples.writeInt16LE(Math.round(8_000 * Math.sin((2 * Math.PI * 440 * index) / rate)), index * 2)
+    samples.writeInt16LE(Math.round(TONE_PEAK * Math.sin((2 * Math.PI * TONE_HZ * index) / rate)), index * 2)
   const header = Buffer.alloc(44)
   header.write("RIFF", 0, "ascii")
   header.writeUInt32LE(36 + samples.length, 4)
@@ -21,6 +30,16 @@ export function toneWav(): Buffer {
   header.write("data", 36, "ascii")
   header.writeUInt32LE(samples.length, 40)
   return Buffer.concat([header, samples])
+}
+
+/**
+ * What a provider was sent, in words: the stand-in microphone's tone, or its peak and its pitch where it is not that.
+ * The tone keeps its pitch only where every rate on the way was told truly, and its peak where no sample was scaled wrongly.
+ */
+export function heardAs(sound: Sound): string {
+  const pitched = Math.abs(sound.hertz - TONE_HZ) <= TONE_HZ * PITCH_TOLERANCE
+  const asLoud = sound.peak >= TONE_PEAK / LOUDNESS_FACTOR && sound.peak <= TONE_PEAK * LOUDNESS_FACTOR
+  return pitched && asLoud ? "the tone" : `peak ${sound.peak}, ${Math.round(sound.hertz)} Hz`
 }
 
 /**

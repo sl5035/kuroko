@@ -4,8 +4,17 @@ import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
 import type { CaptureState } from "../src/shared/capture"
 import type { MeetingReply } from "../src/shared/ipc"
-import { CORE_READY_MS, hearingCore, loggedOf, SCRIPTED_LINE, startedOnStandInMicrophone as started, test, toolbarFitted } from "./support"
-import { audioInputHeldBack } from "./support/microphone"
+import {
+  CORE_READY_MS,
+  hearingCore,
+  loggedOf,
+  SCRIPTED_KEY,
+  SCRIPTED_LINE,
+  startedOnStandInMicrophone as started,
+  test,
+  toolbarFitted
+} from "./support"
+import { audioInputHeldBack, heardAs } from "./support/microphone"
 
 /** A frame is 20 ms of audio at 16 kHz: 320 samples, fifty times a second. */
 const FRAME_SAMPLES = 320
@@ -59,15 +68,16 @@ async function killed(app: ElectronApplication, pid: number): Promise<Page> {
 }
 
 /**
- * Follows the microphone's channel for `frames` more frames and says how fast they came. Every one of them began where
- * the one before it ended, or this fails: the last sample moved on by exactly a frame for each frame counted.
+ * Follows the microphone's channel in the window `since` was a look at, for `frames` frames that came after that look,
+ * and says how fast they came. Each began where the one before it ended, or this fails: the last sample moved a frame for each.
  */
-async function followed(window: Page, frames: number): Promise<{ framesPerSecond: number; state: CaptureState }> {
-  // The count begins at a frame: a channel's first one lies wherever the page's clock had got to.
-  let first = await captureState(window)
+async function followed(window: Page, frames: number, since: CaptureState): Promise<{ framesPerSecond: number; state: CaptureState }> {
+  // The count begins at a frame of that window, so after one that came since that look: a window's first frame lies
+  // wherever its page's clock had got to, which is a gap after the frames of a window before it.
+  let first = since
   await expect
-    .poll(async () => (first = await captureState(window)).microphone.lastSample, { timeout: CAPTURE_READY_MS, intervals: [50] })
-    .not.toBeNull()
+    .poll(async () => (first = await captureState(window)).microphone.frames, { timeout: CAPTURE_READY_MS, intervals: [50] })
+    .toBeGreaterThan(since.microphone.frames)
   const startedAt = Date.now()
   let last = first
   await expect
@@ -174,7 +184,7 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
   const [made] = await captureWindows(app)
 
   // About fifty frames a second, each beginning where the one before it ended, and nothing of the other channel.
-  const steady = await followed(settings, 150)
+  const steady = await followed(settings, 150, await captureState(settings))
   expect(steady.framesPerSecond).toBeGreaterThan(40)
   expect(steady.framesPerSecond).toBeLessThan(60)
   expect(steady.state).toMatchObject({ stage: "running", restarts: 0, system: { frames: 0, lastSample: null, gaps: 0 } })
@@ -187,18 +197,24 @@ test("a meeting sends the microphone's frames fifty times a second, one after th
   // The frames went on to the core over the shell's connection, and from there to the one provider the core was
   // given, as one stream: only the microphone is captured, and the channel is the speaker.
   await expect.poll(() => stt.heard().audioBytes, { timeout: CAPTURE_READY_MS }).toBeGreaterThan(32_000)
+  // The stream came with the key the core was handed, and says how its audio is to be read. Read so, what it was
+  // last sent is the tone the stand-in microphone plays, at its pitch: sound and not silence, every rate told truly.
+  expect(stt.streams()).toMatchObject([
+    { authorization: `Token ${SCRIPTED_KEY}`, parameters: { encoding: "linear16", sample_rate: "16000" } }
+  ])
+  await expect.poll(() => stt.streams().map((stream) => heardAs(stream.lastSecond)), { timeout: CAPTURE_READY_MS }).toEqual(["the tone"])
   stt.say(SCRIPTED_LINE, "final")
   await expect.poll(() => said, { timeout: CAPTURE_READY_MS }).toEqual([`microphone: ${SCRIPTED_LINE}`])
   expect(stt.heard().streams).toBe(1)
 
-  // The window's process is killed. The frames come again from the window made in its place, further on the same clock.
+  // The window's process is killed. Once the shell has made the window again it counts nothing more of the killed
+  // one, so the frames counted from then on come from the new window, further on the same clock.
   await killed(app, made.pid)
-  await expect
-    .poll(async () => (await captureState(settings)).microphone.frames, { timeout: CAPTURE_READY_MS })
-    .toBeGreaterThan(steady.state.microphone.frames)
-  const resumed = await followed(settings, 50)
+  let remade = await captureState(settings)
+  await expect.poll(async () => (remade = await captureState(settings)).restarts, { timeout: CAPTURE_READY_MS }).toBe(1)
+  const resumed = await followed(settings, 50, remade)
   expect(resumed.state).toMatchObject({ stage: "running", restarts: 1 })
-  expect(resumed.state.microphone.lastSample).toBeGreaterThan(steady.state.microphone.lastSample ?? 0)
+  expect(resumed.state.microphone.lastSample).toBeGreaterThan(remade.microphone.lastSample ?? 0)
 
   expect(await meeting(toolbar, "finish")).toEqual({ ok: true })
   await expect.poll(() => captureWindows(app)).toEqual([])
@@ -222,26 +238,29 @@ test("the shell refuses the microphone to a window on screen that asks for it, a
     window.evaluate<string>(
       `navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => { stream.getTracks().forEach((track) => track.stop()); return "granted" }, (err) => err.name)`
     )
-  const refusals = (): string[] =>
-    fs.readFileSync(path.join(homePaths(home).logsDir, "shell.log"), "utf8").match(/\[permissions\] request refused .*/g) ?? []
+  /** What the shell's log says each request was answered with, in the order the shell answered them. */
+  const answers = (): string[] =>
+    fs.readFileSync(path.join(homePaths(home).logsDir, "shell.log"), "utf8").match(/\[permissions\] request (refused|granted) .*/g) ?? []
+  const refusals = [
+    '[permissions] request refused {"permission":"media","window":"main"}',
+    '[permissions] request refused {"permission":"media","window":"settings"}'
+  ]
+  const granted = '[permissions] request granted {"permission":"media","window":"capture"}'
 
   expect(await asked(toolbar)).toBe("NotAllowedError")
   expect(await asked(settings)).toBe("NotAllowedError")
-  expect(refusals()).toEqual([
-    '[permissions] request refused {"permission":"media","window":"main"}',
-    '[permissions] request refused {"permission":"media","window":"settings"}'
-  ])
+  await expect.poll(answers).toEqual(refusals)
 
-  // The capture page asks as soon as it is told to start. A refusal would end the capture at once, with no source.
+  // The capture page asks as soon as it is told to start, and the next request the shell answers is that one,
+  // which it grants. Its log is where that shows behind a locked screen, where no input then comes to run on.
   await hearingCore(home, stt)
   await meetingStarted(app, toolbar, false)
-  if (audioInputHeldBack()) {
-    await settings.waitForTimeout(2_000)
-    expect((await captureState(settings)).stage).toBe("starting")
-  } else {
-    await expect.poll(async () => (await captureState(settings)).stage, { timeout: CAPTURE_READY_MS }).toBe("running")
-  }
-  expect(refusals()).toHaveLength(2)
+  await expect.poll(() => answers()[refusals.length], { timeout: CAPTURE_READY_MS }).toBe(granted)
+  // A refusal would have ended the capture at once, with no source. Granted, it runs wherever macOS starts an input.
+  if (audioInputHeldBack()) expect((await captureState(settings)).stage).not.toBe("idle")
+  else await expect.poll(async () => (await captureState(settings)).stage, { timeout: CAPTURE_READY_MS }).toBe("running")
+  // Nothing but the capture window was granted anything, and nothing more was refused.
+  expect(answers().filter((answer) => answer !== granted)).toEqual(refusals)
   expect(await meeting(toolbar, "discard")).toEqual({ ok: true })
   await expect.poll(() => captureWindows(app)).toEqual([])
 })
