@@ -46,7 +46,9 @@ const HEALTH: MethodResult<"health"> = {
   eventLoopDelayMs: { p50: 1, p99: 2 },
   jobs: { pending: 0, running: 0, failed: 0 },
   sttProvider: null,
-  session: "idle"
+  session: "idle",
+  models: { answer: true, embedding: true },
+  vectors: { embedded: 0, waiting: 0 }
 }
 /** Every setting as a new core has it, read from the protocol's table: the app keeps no list of the settings. */
 const SETTINGS_AS_NEW = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))

@@ -7,7 +7,9 @@ import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconne
 import { drain } from "../../src/ingest/jobs"
 import { devHandlers } from "../../src/server/dev"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
+import type { ProviderName } from "../../src/models/types"
 import { createTestPlatform } from "../../src/testing/index"
+import { openVectorBench } from "../index/support"
 import {
   ACCOUNT,
   at,
@@ -24,7 +26,7 @@ import {
   type Bench
 } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { errorOf, greetedPeer, serveRpc, successOf } from "./support"
+import { errorOf, greetedPeer, modelsOver, serveRpc, successOf } from "./support"
 
 const NO_FOLDER = "dev.seed was given a path that is no folder"
 const NO_STREAM = "the folder holds no stream to load: a stream is a file named <stream>.jsonl"
@@ -51,9 +53,10 @@ function lines(events: SourceEvent[]): string {
 }
 
 /** The development methods on a socket that serves them, over a bench's store; `wakes` counts the calls to the background work. */
-async function seeding(bench: Bench = openBench()) {
+async function seeding(bench: Bench = openBench(), keys: ProviderName[] = []) {
   const wakes: string[] = []
-  const handlers = devHandlers({ ...bench, files: createTestPlatform().files, wake: () => void wakes.push("wake") })
+  const { models } = modelsOver(bench, keys)
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => void wakes.push("wake") })
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   return { bench, wakes, rpcLogger: logger, seed: (folder: string) => peer.request(1, "dev.seed", { path: folder }) }
@@ -452,6 +455,18 @@ describe("dev.seed", () => {
 
     expect(seededAccounts(bench).sort()).toEqual(["fixture-demo", "fixture-other"])
     expect(storedEvents(bench.db)).toHaveLength(3)
+  })
+
+  test("queues the chunks it cut for the embedding model in use, and for none while the core has no such model", async () => {
+    const queued = (bench: Bench): number => bench.db.get<{ chunks: number }>("SELECT count(*) AS chunks FROM embed_queue")?.chunks ?? -1
+    const withModel = await seeding(openVectorBench(), ["openai"])
+    const withoutModel = await seeding(openVectorBench())
+
+    await withModel.seed(workspace("demo", { chat: CHAT, tracker: [TICKET] }))
+    await withoutModel.seed(workspace("demo", { chat: CHAT, tracker: [TICKET] }))
+
+    expect(storedChunks(withModel.bench.db)).toHaveLength(3)
+    expect([queued(withModel.bench), queued(withoutModel.bench)]).toEqual([3, 0])
   })
 
   test("wakes the background work once it is done", async () => {

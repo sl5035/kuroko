@@ -3,7 +3,9 @@ import {
   countAccountRows,
   deleteAccount,
   deleteAccountRows,
+  finishAnswer,
   insertAccount,
+  insertAnswer,
   isBeingRemoved,
   listAccounts,
   listFailures,
@@ -12,6 +14,7 @@ import {
   markStreamError,
   markStreamOk,
   readAccount,
+  readAnswer,
   saveCursor,
   saveFailure,
   setAccountStatus,
@@ -191,6 +194,33 @@ describe("deleteAccountRows", () => {
       "source_event is append-only: rows are removed only with a disconnected account"
     )
     expect(held(bench, OTHER_ACCOUNT)).toEqual([6, 6, 6, 2, 1])
+  })
+
+  test("takes the notes of which objects answers were cut from, and with each what its answer said: another account's answer keeps it", async () => {
+    const bench = await twoAccounts()
+    const text = "Note 0 is on herons [E1]"
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    setAccountStatus(bench.db, ACCOUNT, "connected")
+    for (const [id, accountId] of [
+      ["answer-1", ACCOUNT],
+      ["answer-2", ACCOUNT],
+      ["answer-3", OTHER_ACCOUNT]
+    ] as const) {
+      insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
+      const objects = [{ accountId, source: "gdrive", objectId: "note-0" }]
+      finishAnswer(bench.db, id, { state: "cited", reason: null, text, timings, citations: [], objects })
+    }
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+
+    const taken = [
+      deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 1 }),
+      deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 }),
+      deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 })
+    ]
+
+    expect(taken).toEqual([1, 1, 0])
+    expect(["answer-1", "answer-2", "answer-3"].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, null, text])
+    expect(bench.db.all("SELECT answer_id AS answerId FROM answer_object")).toEqual([{ answerId: "answer-3" }])
   })
 })
 

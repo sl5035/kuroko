@@ -298,6 +298,9 @@ export function queuedUnits(db: Db): QueuedJob[] {
 }
 
 /** Every row of a table, for comparing what a call left behind. */
-export function rows(db: Db, table: "source_event" | "object_head" | "chunk" | "job" | "sync_stream" | "sync_failure" | "source_account") {
+export function rows(
+  db: Db,
+  table: "source_event" | "object_head" | "chunk" | "job" | "sync_stream" | "sync_failure" | "source_account" | "answer_object"
+) {
   return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
 }

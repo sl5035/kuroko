@@ -1,0 +1,213 @@
+import path from "node:path"
+import { describe, expect, test } from "vitest"
+import { openDatabase, type Db } from "../../src/store/database"
+import { migrate } from "../../src/store/migrate"
+import { MIGRATIONS } from "../../src/store/migrations"
+import { insertModelCall, usageSummary, type ModelCall } from "../../src/store/modelCalls"
+import { MemoryLogger } from "../../src/testing/index"
+import { closing, tempDir } from "./support"
+
+function openMigrated(): Db {
+  const db = closing(openDatabase({ file: path.join(tempDir(), "kuroko.db"), vecExtensionPath: null, logger: new MemoryLogger() }))
+  migrate(db, MIGRATIONS, { logger: new MemoryLogger() })
+  return db
+}
+
+/** A call that went well, to a made-up model; `fields` says what is otherwise. */
+function call(fields: Partial<ModelCall> = {}): ModelCall {
+  return {
+    id: "call-a",
+    role: "answer.fast",
+    provider: "openai",
+    model: "made-up-wombat-2",
+    inputTokens: 1_000,
+    cachedTokens: 400,
+    outputTokens: 50,
+    costUsd: 0.003,
+    firstTokenMs: 900,
+    totalMs: 2_400,
+    outcome: "ok",
+    errorCode: null,
+    at: "2026-12-04T09:00:00.000Z",
+    purposeRef: "answer-1",
+    ...fields
+  }
+}
+
+/** Keeps one call for each set of fields, each under an id of its own. */
+function keep(db: Db, ...calls: Partial<ModelCall>[]): void {
+  calls.forEach((fields, index) => insertModelCall(db, call({ id: `call-${index + 1}`, ...fields })))
+}
+
+describe("insertModelCall", () => {
+  test("keeps a call as one row, each member in its own column", () => {
+    const db = openMigrated()
+
+    insertModelCall(db, call())
+
+    expect(db.all("SELECT * FROM model_call")).toEqual([
+      {
+        id: "call-a",
+        role: "answer.fast",
+        provider: "openai",
+        model: "made-up-wombat-2",
+        input_tokens: 1_000,
+        cached_tokens: 400,
+        output_tokens: 50,
+        cost_usd: 0.003,
+        first_token_ms: 900,
+        total_ms: 2_400,
+        outcome: "ok",
+        error_code: null,
+        at: "2026-12-04T09:00:00.000Z",
+        purpose_ref: "answer-1"
+      }
+    ])
+  })
+
+  test("keeps a call that brought no text, has no known price and was made for nothing that has a name", () => {
+    const db = openMigrated()
+
+    insertModelCall(db, call({ costUsd: null, firstTokenMs: null, outcome: "timeout", errorCode: "first_token", purposeRef: null }))
+
+    expect(db.all("SELECT cost_usd, first_token_ms, outcome, error_code, purpose_ref FROM model_call")).toEqual([
+      { cost_usd: null, first_token_ms: null, outcome: "timeout", error_code: "first_token", purpose_ref: null }
+    ])
+  })
+
+  test.each(["ok", "error", "cancelled", "timeout", "stalled"] as const)("keeps a call that ended as %s", (outcome) => {
+    const db = openMigrated()
+
+    insertModelCall(db, call({ outcome }))
+
+    expect(db.all("SELECT outcome FROM model_call")).toEqual([{ outcome }])
+  })
+
+  test("refuses a second call under an id that is taken, and keeps the first", () => {
+    const db = openMigrated()
+    insertModelCall(db, call({ model: "made-up-wombat-2" }))
+
+    expect(() => insertModelCall(db, call({ model: "made-up-quoll-mini" }))).toThrow(/UNIQUE constraint failed/)
+
+    expect(db.all("SELECT id, model FROM model_call")).toEqual([{ id: "call-a", model: "made-up-wombat-2" }])
+  })
+
+  test("refuses a duration that is not a whole number of milliseconds, which the table cannot hold", () => {
+    const db = openMigrated()
+
+    expect(() => insertModelCall(db, call({ totalMs: 2_400.5 }))).toThrow(/cannot store REAL value in INTEGER column/)
+
+    expect(db.all("SELECT id FROM model_call")).toEqual([])
+  })
+})
+
+describe("usageSummary", () => {
+  const SINCE = "2026-12-01T00:00:00.000Z"
+
+  test("is empty while no call has been kept", () => {
+    expect(usageSummary(openMigrated(), { since: SINCE })).toEqual([])
+  })
+
+  test("totals the calls, the tokens and the cost of each role on each day", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { inputTokens: 1_000, cachedTokens: 400, outputTokens: 50, costUsd: 0.003 },
+      { inputTokens: 2_000, cachedTokens: 0, outputTokens: 150, costUsd: 0.0055, at: "2026-12-04T17:30:00.000Z" },
+      { role: "classify", inputTokens: 300, cachedTokens: 0, outputTokens: 4, costUsd: 0.00003 }
+    )
+
+    expect(usageSummary(db, { since: SINCE })).toEqual([
+      { day: "2026-12-04", role: "answer.fast", calls: 2, inputTokens: 3_000, cachedTokens: 400, outputTokens: 200, costUsd: 0.0085 },
+      { day: "2026-12-04", role: "classify", calls: 1, inputTokens: 300, cachedTokens: 0, outputTokens: 4, costUsd: 0.00003 }
+    ])
+  })
+
+  test("lists the days in order, and the roles of a day by name", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { at: "2026-12-05T08:00:00.000Z", role: "extract" },
+      { at: "2026-12-03T08:00:00.000Z", role: "embed" },
+      { at: "2026-12-05T09:00:00.000Z", role: "answer.fast" },
+      { at: "2026-12-04T08:00:00.000Z", role: "classify" },
+      { at: "2026-12-03T10:00:00.000Z", role: "answer.deep" }
+    )
+
+    expect(usageSummary(db, { since: SINCE }).map(({ day, role }) => [day, role])).toEqual([
+      ["2026-12-03", "answer.deep"],
+      ["2026-12-03", "embed"],
+      ["2026-12-04", "classify"],
+      ["2026-12-05", "answer.fast"],
+      ["2026-12-05", "extract"]
+    ])
+  })
+
+  test("takes a day to be a day in UTC: a call a millisecond before midnight and one at midnight are a day apart", () => {
+    const db = openMigrated()
+    keep(db, { at: "2026-12-04T23:59:59.999Z" }, { at: "2026-12-05T00:00:00.000Z" })
+
+    expect(usageSummary(db, { since: SINCE }).map(({ day, calls }) => [day, calls])).toEqual([
+      ["2026-12-04", 1],
+      ["2026-12-05", 1]
+    ])
+  })
+
+  test("leaves out every call made before `since`, and takes the one made at that very moment", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { at: "2026-12-03T23:59:59.999Z", inputTokens: 7 },
+      { at: "2026-12-04T00:00:00.000Z", inputTokens: 11 },
+      { at: "2026-12-04T00:00:00.001Z", inputTokens: 13 }
+    )
+
+    expect(usageSummary(db, { since: "2026-12-04T00:00:00.000Z" })).toMatchObject([{ day: "2026-12-04", calls: 2, inputTokens: 24 }])
+    expect(usageSummary(db, { since: "2026-12-04T00:00:00.001Z" })).toMatchObject([{ day: "2026-12-04", calls: 1, inputTokens: 13 }])
+    expect(usageSummary(db, { since: "2026-12-04T00:00:00.002Z" })).toEqual([])
+  })
+
+  test("counts a call however it ended", () => {
+    const db = openMigrated()
+    const unfinished = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 }
+    keep(
+      db,
+      { outcome: "ok", inputTokens: 1_000 },
+      { outcome: "error", ...unfinished },
+      { outcome: "cancelled", ...unfinished },
+      { outcome: "timeout", ...unfinished },
+      { outcome: "stalled", ...unfinished }
+    )
+
+    expect(usageSummary(db, { since: SINCE })).toMatchObject([{ calls: 5, inputTokens: 1_000 }])
+  })
+
+  test("leaves out a call that an open breaker turned away, which was sent to no provider, and a role of which no other call is kept", () => {
+    const db = openMigrated()
+    const nothingUsed = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 }
+    const turnedAway = { ...nothingUsed, outcome: "error", errorCode: "breaker_open" } as const
+    const failed = { ...nothingUsed, outcome: "error", errorCode: "unavailable" } as const
+    keep(db, { inputTokens: 1_000 }, failed, turnedAway, turnedAway, { ...turnedAway, role: "classify" })
+
+    expect(usageSummary(db, { since: SINCE })).toMatchObject([{ role: "answer.fast", calls: 2, inputTokens: 1_000 }])
+    expect(usageSummary(db, { since: SINCE })).toHaveLength(1)
+  })
+
+  test("gives the cost of the calls whose price is known, and no cost at all where none is", () => {
+    const db = openMigrated()
+    keep(db, { costUsd: 0.25 }, { costUsd: null }, { costUsd: 0.5 }, { role: "extract", costUsd: null }, { role: "extract", costUsd: null })
+
+    expect(usageSummary(db, { since: SINCE }).map(({ role, calls, costUsd }) => [role, calls, costUsd])).toEqual([
+      ["answer.fast", 3, 0.75],
+      ["extract", 2, null]
+    ])
+  })
+
+  test("finds the calls since a moment through the index on their time, without reading every call there is", () => {
+    const db = openMigrated()
+
+    const plan = db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT role FROM model_call WHERE at >= ?", SINCE)
+
+    expect(plan.map((step) => step.detail)).toEqual([expect.stringMatching(/^SEARCH model_call USING INDEX model_call_at /)])
+  })
+})

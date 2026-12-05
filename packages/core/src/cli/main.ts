@@ -1,6 +1,7 @@
 import path from "node:path"
 import {
   type Client,
+  type EventParams,
   isSettingKey,
   type MethodResult,
   RpcError,
@@ -10,14 +11,19 @@ import {
 } from "@kuroko/protocol"
 import { describeFailure, type EntryHost, runCore } from "../entry"
 import { withCore } from "../main"
+import { keyNameOf } from "../models/config"
+import { PROVIDER_NAMES } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { type Files, nodeFiles } from "../platform/files"
 import type { Platform } from "../platform/index"
 import { defaultHome } from "../platform/paths"
-import { memorySecrets, secretsFromEnv } from "../platform/secrets"
+import { memorySecrets, SECRET_VARIABLES, secretsFromEnv } from "../platform/secrets"
 import { homeFlag, parseFlags, parseFlagsAndArgument, parseFlagsAndArguments, UNEXPECTED_ARGUMENT, UsageError } from "./flags"
 import {
+  describeAnswerEnd,
+  describeAnswerFailure,
+  describeAnswerLine,
   describeMeeting,
   describeMeetings,
   describeNotDerived,
@@ -30,6 +36,7 @@ import {
   describeSettings,
   describeSources,
   describeStatus,
+  describeUsage,
   printable
 } from "./print"
 import { replay } from "./replay"
@@ -42,11 +49,12 @@ export interface CliIo extends EntryHost {
 }
 
 export type Command =
-  | { name: "status" | "sources" | "secrets"; home: string; json: boolean }
+  | { name: "status" | "sources" | "secrets" | "usage"; home: string; json: boolean }
   | { name: "settings"; home: string; json: boolean; changes?: SettingChanges }
   | { name: "serve"; home: string; dev: boolean }
   | { name: "seed"; home: string; folder: string }
   | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
+  | { name: "ask"; home: string; json: boolean; question: string }
   | { name: "rebuild"; home: string }
   | { name: "replay"; home: string; file: string; fast: boolean; keep: boolean }
   | { name: "meetings"; home: string; json: boolean; action?: { verb: "show" | "delete"; meetingId: string } }
@@ -65,11 +73,13 @@ interface Means {
   signal: AbortSignal
 }
 
-/** What a command prints, and what went wrong with what it was asked to do, when something did. */
+/** What a command prints once it is done, and what went wrong with what it was asked to do, when something did. */
 interface Answer {
   text: string
   problem?: string
 }
+
+type AnswerLine = EventParams<"answer.line">["line"]
 
 const USAGE = `usage: kuroko <command> [options]
 
@@ -81,6 +91,10 @@ const USAGE = `usage: kuroko <command> [options]
       load a folder of made-up events, such as fixtures/workspaces/small, as a source
   search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
       search what the sources hold; --source may be given more than once
+  ask "<question>" [--home <dir>] [--json]
+      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded
+  usage [--home <dir>] [--json]
+      print what the model calls used, by day and by role: their number, their tokens and their cost
   sources [--home <dir>] [--json]
       list the connected sources
   rebuild index [--home <dir>]
@@ -116,6 +130,7 @@ const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 const MEETINGS_A_PAGE = 200
+const ANSWER_EVENTS = ["answer.line", "answer.citations", "answer.done"] as const
 
 /**
  * Runs one `kuroko` command to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood, 130 or 143 on a signal.
@@ -166,9 +181,14 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
   switch (name) {
     case "status":
     case "sources":
-    case "secrets": {
+    case "secrets":
+    case "usage": {
       const flags = parseFlags(rest, { home: TEXT, json: SWITCH })
       return { name, home: homeOf(flags.home), json: flags.json ?? false }
+    }
+    case "ask": {
+      const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT, json: SWITCH }, "ask needs a question")
+      return { name, home: homeOf(flags.home), json: flags.json ?? false, question: argument }
     }
     case "settings": {
       const { flags, positionals } = parseFlagsAndArguments(rest, { home: TEXT, json: SWITCH })
@@ -249,7 +269,7 @@ function jsonOrText(text: string): unknown {
   }
 }
 
-/** Asks a core what the command wants to know, and returns what the command prints. */
+/** Asks a core what the command wants to know, and returns what the command prints; `means.stdout` takes what is printed meanwhile. */
 async function answer(command: Question, client: Client, means: Means): Promise<Answer> {
   switch (command.name) {
     case "status": {
@@ -267,6 +287,12 @@ async function answer(command: Question, client: Client, means: Means): Promise<
       const { query, limit, sources } = command
       const found = await client.call("search.query", { query, limit, sources })
       return { text: command.json ? json(found) : describeSearch(found) }
+    }
+    case "ask":
+      return ask(command, client, means.stdout)
+    case "usage": {
+      const used = await client.call("usage.summary", {})
+      return { text: command.json ? json(used) : describeUsage(used.usage) }
     }
     case "settings": {
       const { changes } = command
@@ -332,6 +358,68 @@ async function seed(folder: string, client: Client): Promise<Answer> {
       "the core running on this data folder does not serve the development methods: stop it, or run it with `kuroko serve --dev`"
     )
   }
+}
+
+/**
+ * Asks a question and follows its answer to its end. Each line is printed as it arrives, unless JSON was asked for; what
+ * is returned comes after them: the sources, how the answer ended, and how long it took.
+ */
+async function ask(
+  { question, json: asJson }: Extract<Question, { name: "ask" }>,
+  client: Client,
+  stdout: CliIo["stdout"]
+): Promise<Answer> {
+  const lines: AnswerLine[] = []
+  let citations: EventParams<"answer.citations">["citations"] = []
+  // Known only once the core has taken the question; events that arrive before that are kept in `early`.
+  const asked: { answerId: string | undefined } = { answerId: undefined }
+  const early: (() => void)[] = []
+  // The connection carries the events of every answer its core works out: this one's are known by the id the core gives it.
+  const ofThisAnswer = <P extends { answerId: string }>(take: (params: P) => void) => {
+    return function hear(params: P): void {
+      if (asked.answerId === undefined) early.push(() => hear(params))
+      else if (params.answerId === asked.answerId) take(params)
+    }
+  }
+  const ended = new Promise<EventParams<"answer.done">>((resolve) => {
+    client.on(
+      "answer.line",
+      ofThisAnswer(({ line }) => {
+        lines.push(line)
+        if (!asJson) stdout.write(describeAnswerLine(line))
+      })
+    )
+    client.on(
+      "answer.citations",
+      ofThisAnswer((told) => {
+        citations = told.citations
+      })
+    )
+    client.on(
+      "answer.done",
+      ofThisAnswer((end: EventParams<"answer.done">) => resolve(end))
+    )
+  })
+  await client.subscribe([...ANSWER_EVENTS])
+  asked.answerId = (await client.call("answer.ask", { question })).answerId
+  for (const hear of early.splice(0)) hear()
+  // A core that stops takes the connection with it: without this, an answer whose end never came would be waited for without end.
+  const cutOff = client.closed.then((): never => {
+    throw new RpcError("unavailable", "the connection to the core closed before the answer had ended")
+  })
+  const end = await Promise.race([ended, cutOff])
+  const text = asJson ? json({ ...end, lines, citations }) : describeAnswerEnd(end, citations, lines)
+  if (end.error === undefined) return { text }
+  // Which key is missing is the first thing to know of a model that is not set up.
+  const keysNotSet = end.error === "not_configured" ? await modelKeysNotSet(client) : []
+  return { text, problem: describeAnswerFailure(end.error, keysNotSet) }
+}
+
+/** The keys a model provider's calls are made with that the core does not hold, each with the variable a core reads it from. */
+async function modelKeysNotSet(client: Client): Promise<string[]> {
+  const { secrets } = await client.call("secrets.status", {})
+  const modelKeys = new Set<string>(PROVIDER_NAMES.map(keyNameOf))
+  return secrets.filter(({ name, set }) => modelKeys.has(name) && !set).map(({ name }) => `${name} (${SECRET_VARIABLES[name]})`)
 }
 
 /** A value as one line of JSON, with nothing in it that a terminal would act on. */

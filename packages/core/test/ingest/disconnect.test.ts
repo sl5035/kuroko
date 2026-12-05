@@ -2,9 +2,12 @@ import { describe, expect, test } from "vitest"
 import { AccountBeingRemovedError } from "../../src/ingest/append"
 import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { DISCONNECT_JOB, disconnectAccount, disconnectHandlers, REMOVAL_STEPS, resumeRemovals } from "../../src/ingest/disconnect"
+import { embedBatch, vectorIndexInUse } from "../../src/ingest/embed"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { searchKeyword } from "../../src/index/keyword"
-import { listAccounts, readAccount } from "../../src/store"
+import { finishAnswer, insertAnswer, listAccounts, readAccount, removeOrphanVectors } from "../../src/store"
+import { embeddings, fullVectorRows, openVectorBench, storedVectors } from "../index/support"
+import { modelsOver } from "../server/support"
 import {
   ACCOUNT,
   append,
@@ -31,8 +34,8 @@ const EVERY_TABLE = [...ACCOUNT_TABLES, "source_account"] as const
 const CHUNKS_A_STEP = REMOVAL_STEPS.find((step) => step.table === "chunk")?.rows ?? 0
 
 /** How many rows each table holds for an account. */
-function held(bench: Bench, accountId: string): number[] {
-  return ACCOUNT_TABLES.map(
+function held(bench: Bench, accountId: string, tables: readonly string[] = ACCOUNT_TABLES): number[] {
+  return tables.map(
     (table) => bench.db.get<{ total: number }>(`SELECT count(*) AS total FROM ${table} WHERE account_id = ?`, accountId)?.total ?? -1
   )
 }
@@ -185,6 +188,30 @@ describe("the removal of an account, run to its end by the background work", () 
     expect([before.length, between.length, search(bench.db, "signing").length]).toEqual([2, 1, 0])
   })
 
+  test("takes the vectors of the account's chunks with the chunks, and leaves those of every other account", async () => {
+    const bench = openVectorBench()
+    const { models } = modelsOver(bench, ["openai"])
+    connect(bench.db, OTHER_ACCOUNT)
+    for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) append(bench, [issue("issue-1"), document("doc-1")], { accountId })
+    await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
+    while ((await embedBatch({ ...bench, models })).more);
+    const index = vectorIndexInUse({ ...bench, models })
+    if (index === undefined) throw new Error("the bench has no index for its embedding model")
+    const rowsOf = (accountId: string): number[] =>
+      bench.db.all<{ rowid: number }>("SELECT rowid FROM chunk WHERE account_id = ? ORDER BY rowid", accountId).map((chunk) => chunk.rowid)
+    const before = { own: rowsOf(ACCOUNT), kept: rowsOf(OTHER_ACCOUNT), vectors: storedVectors(bench.db, index).length }
+
+    disconnectAccount(bench, ACCOUNT)
+    await removing(bench)
+
+    expect(before).toMatchObject({ own: [expect.any(Number), expect.any(Number)], vectors: 4 })
+    expect(storedVectors(bench.db, index).map((row) => row.rowid)).toEqual(before.kept)
+    expect(fullVectorRows(bench.db, index)).toEqual(before.kept)
+    expect(embeddings(bench.db).map((row) => row.chunkRowid)).toEqual(before.kept)
+    // No vector is left without its chunk for a later start to clear away.
+    expect(removeOrphanVectors(bench.db)).toBe(0)
+  })
+
   test("derivations still queued for the account find nothing to do once it is gone", async () => {
     const bench = openBench()
     append(bench, [message("m1"), issue("issue-1")])
@@ -286,22 +313,42 @@ describe("the steps of a removal", () => {
   test("each run takes rows of one table and no more than a step may, the tables in turn, and the last run the account and its request", async () => {
     const bench = await withNotes()
     const handlers = disconnectHandlers(bench)
+    // An answer that was cut from one of the notes: the note of that is a row of the account too.
+    const everyTable = [...ACCOUNT_TABLES, "answer_object"]
+    insertAnswer(bench.db, {
+      id: "answer-1",
+      meetingId: null,
+      askedAt: at(0),
+      trigger: "typed",
+      question: "How many herons?",
+      promptVersion: "p"
+    })
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const objects = [{ accountId: ACCOUNT, source: "gdrive", objectId: "note-0" }]
+    finishAnswer(bench.db, "answer-1", {
+      state: "cited",
+      reason: null,
+      text: "The heron count stood at 0 [E1]",
+      timings,
+      citations: [],
+      objects
+    })
     disconnectAccount(bench, ACCOUNT)
-    const left = [held(bench, ACCOUNT)]
+    const left = [held(bench, ACCOUNT, everyTable)]
     const waiting: unknown[] = []
 
     while ((await runDue(bench, handlers, { limit: 1 })).done === 1) {
-      left.push(held(bench, ACCOUNT))
+      left.push(held(bench, ACCOUNT, everyTable))
       waiting.push(...requests(bench))
     }
 
     // What each run took: the table, and how many of its rows.
     const taken = left.slice(1).map((after, run) => {
-      const tables = ACCOUNT_TABLES.map((table, column) => ({ table, rows: (left[run]?.[column] ?? 0) - (after[column] ?? 0) }))
+      const tables = everyTable.map((table, column) => ({ table, rows: (left[run]?.[column] ?? 0) - (after[column] ?? 0) }))
       return tables.filter((table) => table.rows !== 0)
     })
     const most = new Map(REMOVAL_STEPS.map((step) => [step.table as string, step.rows]))
-    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1])
+    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1])
     expect(taken.filter((tables) => tables.length > 1)).toEqual([])
     expect(taken.flat().filter(({ table, rows: count }) => count < 1 || count > (most.get(table) ?? 0))).toEqual([])
     expect([...new Set(taken.flat().map(({ table }) => table))]).toEqual(REMOVAL_STEPS.map((step) => step.table))

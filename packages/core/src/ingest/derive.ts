@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { PAYLOAD_SCHEMAS } from "../connectors/contract"
+import type { ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
@@ -15,8 +16,10 @@ import {
   type LiveMember,
   type ObjectName
 } from "../store/events"
+import { queueUnit } from "../store/vectors"
 import { CHUNKER_VERSION, chunkUnit } from "./chunker"
-import { sha256 } from "./encoding"
+import { embeddingText, vectorIndexInUse } from "./embed"
+import { isoTime, sha256 } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
 import { buildUnit, isMessageUnitKey, parseUnitKey, unitKeyOf, type Member, type Unit, type UnitSelector } from "./units"
 
@@ -26,6 +29,13 @@ export const DERIVE_JOB = "derive"
 export interface DeriveOptions {
   /** Writes every chunk, also one whose hashes say it is what it was: for a rebuild, which takes no stored chunk at its word. */
   rewrite?: boolean
+}
+
+/** What derivation is handed. With `models`, a chunk whose title or text changed is queued for the embedding model in use. */
+export interface DeriveSeams {
+  db: Db
+  clock: Clock
+  models?: Pick<ModelRunner, "embedding">
 }
 
 export interface DeriveResult {
@@ -63,7 +73,7 @@ export function enqueueDerivation(
 }
 
 /** What a job runner needs to derive the units that were queued. */
-export function derivationHandlers(seams: { db: Db; clock: Clock }): JobHandlers {
+export function derivationHandlers(seams: DeriveSeams): JobHandlers {
   return {
     [DERIVE_JOB]: (payload) => {
       deriveUnit(seams, UNIT_REF_SCHEMA.parse(payload))
@@ -75,7 +85,7 @@ export function derivationHandlers(seams: { db: Db; clock: Clock }): JobHandlers
  * Makes a unit's chunks say what its live members say now, and name the versions they say it in. Unless told to rewrite, it
  * writes a chunk only when its text or metadata changed, so running it again changes nothing. A unit with no live member loses its chunks.
  */
-export function deriveUnit({ db }: { db: Db; clock: Clock }, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
+export function deriveUnit({ db, clock, models }: DeriveSeams, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
   return db.transaction(() => {
     // An account on its way out is cut no more: the chunks it still has go with it, and one written now would have to go too.
     if (isBeingRemoved(db, ref.accountId)) return { written: 0, deleted: 0, unchanged: 0 }
@@ -85,7 +95,11 @@ export function deriveUnit({ db }: { db: Db; clock: Clock }, ref: UnitRef, { rew
     if (unit === undefined) return { written: 0, deleted: deleteChunksFrom(db, ref, 0), unchanged: 0 }
     const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
     const derivationId = sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()]))
-    return storeChunks(db, ref, unit, derivationId, rewrite ? [] : unitChunkHashes(db, ref))
+    const result = storeChunks(db, ref, unit, derivationId, rewrite ? [] : unitChunkHashes(db, ref))
+    // A chunk written with another title or text has lost its vector: it is queued for one of what it says now.
+    const index = result.written === 0 || models === undefined ? undefined : vectorIndexInUse({ db, clock, models })
+    if (index !== undefined) queueUnit(db, index, ref, isoTime(clock.now()))
+    return result
   })
 }
 
@@ -96,7 +110,8 @@ function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string, kno
   const { kind: unitKind, url, visibility } = unit
   let written = 0
   for (const chunk of chunks) {
-    const textHash = sha256(chunk.text)
+    // Of what the chunk is embedded as, and not of its text alone: a vector made under another title is not the chunk's.
+    const textHash = sha256(embeddingText(chunk))
     const metaHash = sha256(JSON.stringify([chunk.title, url, chunk.ts, visibility]))
     const before = stored.get(chunk.ordinal)
     if (before?.textHash === textHash && before.metaHash === metaHash) {

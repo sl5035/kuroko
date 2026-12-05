@@ -4,7 +4,8 @@ import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain } from "../../src/ingest/jobs"
-import { backupDatabase, openDatabase } from "../../src/store"
+import { backupDatabase, openDatabase, readAnswer } from "../../src/store"
+import { ended, engineOver, said } from "../answer/support"
 import { closing } from "../store/support"
 import {
   ACCOUNT,
@@ -193,5 +194,115 @@ describe("what a deletion leaves on disk", () => {
     expect(tracesInIndex(bench)).toEqual([])
     expect(tracesOnDisk(bench)).toEqual([])
     expect(search(bench.db, "heron")).toHaveLength(4)
+  })
+})
+
+describe("what an answer copied from a text that is deleted", () => {
+  const ANSWER = "Wren Okonkwo holds the periwinklemongoose token [E1]"
+
+  // A line that cites a note of herons and says what only the secret says: none of its words is a name or a number to be held to the note.
+  const BORROWED = "The spare badge code is plumbobwidgetquokka [E2]"
+
+  function titleHolding(bench: Bench, words: string): string {
+    return bench.db.get<{ title: string }>("SELECT title FROM chunk WHERE text LIKE ?", `%${words}%`)?.title ?? ""
+  }
+
+  /**
+   * Asks a question that is answered with this reply from the chunk that holds the secret, then from the chunks that hold
+   * these words, and returns the answer's id once it has ended.
+   */
+  async function answeredFromTheSecret(bench: Bench, reply = ANSWER, alsoSent: string[] = []): Promise<string> {
+    const titles = ["periwinklemongoose", ...alsoSent].map((words) => titleHolding(bench, words))
+    const { engine, runner, told } = engineOver(bench, titles)
+    runner.reply(said(`${reply}\n`), ended())
+    const id = engine.ask({ question: "Who holds the token?", trigger: "typed" })
+    await told.end(id)
+    return id
+  }
+
+  test("goes with the text: the answer stays as a record that it was asked, with nothing of what it said in the store or its file", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+    const before = { text: readAnswer(bench.db, id)?.text, onDisk: tracesOnDisk(bench) }
+
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    const beforeItsChunkWent = readAnswer(bench.db, id)?.text
+    await deriveQueued(bench)
+
+    expect(before).toEqual({ text: ANSWER, onDisk: TRACES })
+    expect(beforeItsChunkWent).toBeNull()
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", question: "Who holds the token?", text: null })
+    expect(readAnswer(bench.db, id)?.citations).toHaveLength(1)
+    expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("goes with a reply in a thread too, though the answer's citation names the thread by the message it begins with", async () => {
+    const bench = openBench()
+    const reply = message("m-secret", { text: SECRET, createdAt: at(31), parentId: "m-root" })
+    append(bench, [...others(), message("m-root", { text: "Who can open the server room?", createdAt: at(30) }), reply])
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+    const before = readAnswer(bench.db, id)
+
+    append(bench, [removal("tombstone", reply, at(32))])
+    await deriveQueued(bench)
+
+    expect(before).toMatchObject({ text: ANSWER, citations: [{ n: 1, objectId: "m-root" }] })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("goes with the account the text was read through", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, others())
+    append(bench, [DOOMED], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench)
+    const before = readAnswer(bench.db, id)?.text
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const taken = await drain(bench, disconnectHandlers(bench))
+
+    expect(before).toBe(ANSWER)
+    expect(taken).toMatchObject({ failed: 0 })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(bench.db.all("SELECT * FROM answer_object")).toEqual([])
+    expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("goes with the text though the line that copied it cites another excerpt: the model was sent both", async () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench, BORROWED, ["heron count stood at 0 "])
+    const before = readAnswer(bench.db, id)
+
+    append(bench, [removal("tombstone", DOOMED, at(31))])
+    await deriveQueued(bench)
+
+    expect(before).toMatchObject({ state: "cited", text: BORROWED, citations: [{ n: 2, objectId: "m-other-0" }] })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("goes with the account the text was read through though the line that copied it cites another account's excerpt", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, others())
+    append(bench, [DOOMED], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+    const id = await answeredFromTheSecret(bench, BORROWED, ["heron count stood at 0 "])
+    const before = readAnswer(bench.db, id)?.text
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const taken = await drain(bench, disconnectHandlers(bench))
+
+    expect(before).toBe(BORROWED)
+    expect(taken).toMatchObject({ failed: 0 })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(tracesOnDisk(bench)).toEqual([])
   })
 })

@@ -1,18 +1,45 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
-import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
 import type { EventName } from "../src/events"
+import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
 import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
-import { SETTING_KEYS, type SettingKey, SETTINGS, type Settings, WINDOW_SETTING_KEYS } from "../src/settings"
+import {
+  SETTING_KEYS,
+  type SettingChanges,
+  type SettingKey,
+  SETTINGS,
+  type Settings,
+  SETTINGS_SCHEMA,
+  WINDOW_SETTING_KEYS,
+  type WindowSettingKey
+} from "../src/settings"
+
+type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
 
 const TIME = "2026-03-02T09:00:00.000Z"
 const LATER = "2026-03-09T09:00:00.000Z"
-// Every setting as a core that was told nothing has it, and as one whose user changed each of them.
-const AS_NEW: Settings = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
+// The bytes every PNG and every JPEG opens with, each followed by bytes that are no picture at all.
+const PNG_OPENING = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const JPEG_OPENING = [0xff, 0xd8, 0xff, 0xe0]
+const PNG = Buffer.from([...PNG_OPENING, 1, 2, 3, 4]).toString("base64")
+const JPEG = Buffer.from([...JPEG_OPENING, 1, 2]).toString("base64")
+const MOST_IMAGE_BYTES = 6 * 1024 * 1024
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+/** Every setting as a core that was told nothing has it. */
+const SETTINGS_AS_NEW = SETTINGS_SCHEMA.parse(Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default])))
+// Every setting as a core has it once its user has changed each of them.
 const CHANGED: Settings = {
   "answer.notes": "I lead the billing team.\nI joined in March.",
   "stt.provider": "deepgram",
-  "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" }
+  "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" },
+  "models.roles": {
+    "answer.fast": { provider: "openai", model: "made-up-wombat-2", effort: "low" },
+    "answer.deep": null,
+    classify: null,
+    extract: { provider: "anthropic", model: "made-up-quoll-1", effort: "none" }
+  },
+  "models.embedding": { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
+  "models.endpoints": { anthropic: "http://localhost:8787" }
 }
 const MEETING = {
   meetingId: "made-up-meeting",
@@ -41,7 +68,9 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       eventLoopDelayMs: { p50: 0.4, p99: 7.9 },
       jobs: { pending: 12, running: 1, failed: 0 },
       sttProvider: "assemblyai",
-      session: "live"
+      session: "live",
+      models: { answer: true, embedding: false },
+      vectors: { embedded: 31, waiting: 2 }
     }
   },
   shutdown: { params: {}, result: {} },
@@ -62,11 +91,11 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "settings.get": { params: {}, result: { settings: CHANGED } },
   "settings.update": {
     params: { changes: { "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } },
-    result: { settings: { ...AS_NEW, "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } }
+    result: { settings: { ...SETTINGS_AS_NEW, "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } }
   },
   "settings.set": { params: { changes: { "answer.notes": "", "stt.endpoints": CHANGED["stt.endpoints"] } }, result: { settings: CHANGED } },
   "search.query": {
-    params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER },
+    params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER, legs: ["keyword"] },
     result: {
       hits: [
         {
@@ -79,10 +108,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
           ts: TIME,
           visibility: "private",
           score: 3.25,
-          legs: ["keyword"]
+          legs: ["keyword", "vector"]
         }
       ],
-      vectorSearch: "off"
+      legs: { exact: "ok", keyword: "ok", vector: "timed_out" }
     }
   },
   "search.open": {
@@ -114,6 +143,42 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
           chunks: 33,
           failures: 1
         }
+      ]
+    }
+  },
+  "answer.ask": {
+    params: { question: "When does the rollout start?", image: { mediaType: "image/png", base64: PNG } },
+    result: { answerId: "01JE0ANSWER" }
+  },
+  "answer.cancel": { params: { answerId: "01JE0ANSWER" }, result: { cancelled: true } },
+  "answer.feedback": { params: { answerId: "01JE0ANSWER", verdict: "right" }, result: {} },
+  "answer.get": {
+    params: { answerId: "01JE0ANSWER" },
+    result: {
+      answerId: "01JE0ANSWER",
+      askedAt: TIME,
+      question: "When does the rollout start?",
+      state: "cited",
+      reason: null,
+      error: null,
+      lines: [
+        { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false },
+        { kind: "bullet", text: "The deploy follows on Tuesday.", citations: [1, 2], screenOnly: false, confirmed: false }
+      ],
+      citations: [
+        { n: 1, chunkId: "c0ffee", source: "slack" },
+        { n: 2, chunkId: "decaf", source: "gdrive" }
+      ],
+      timings: TIMINGS,
+      verdict: "right"
+    }
+  },
+  "usage.summary": {
+    params: { since: TIME },
+    result: {
+      usage: [
+        { day: "2026-03-02", role: "answer.fast", calls: 3, inputTokens: 2_700, cachedTokens: 900, outputTokens: 120, costUsd: 0.0049 },
+        { day: "2026-03-02", role: "embed", calls: 2, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: null }
       ]
     }
   },
@@ -169,6 +234,9 @@ const SAID = SAMPLES["session.transcriptEvent"].params
 const LINE = SAMPLES["meetings.get"].result.lines[0]
 const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
 const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as const
+const ALL_LEGS_OK = { exact: "ok", keyword: "ok", vector: "ok" }
+const STORED_ANSWER = SAMPLES["answer.get"].result
+const USED = SAMPLES["usage.summary"].result.usage[0]
 
 const NOT_OBJECTS = [
   ["nothing", undefined],
@@ -194,6 +262,11 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "answer.ask",
+      "answer.cancel",
+      "answer.feedback",
+      "answer.get",
+      "usage.summary",
       "index.rebuild",
       ...SESSION_METHODS,
       "session.transcriptEvent",
@@ -202,7 +275,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, run the session and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, run the session and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -211,6 +284,11 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "answer.ask",
+      "answer.cancel",
+      "answer.feedback",
+      "answer.get",
+      "usage.summary",
       ...SESSION_METHODS,
       ...MEETINGS_METHODS
     ]
@@ -308,7 +386,18 @@ describe("the method table", () => {
     ["a flag in place of the provider's name", { ...SAMPLES.health.result, sttProvider: true }],
     ["no word on the session", { ...SAMPLES.health.result, session: undefined }],
     ["a state the session never has", { ...SAMPLES.health.result, session: "recording" }],
-    ["a flag in place of the session's state", { ...SAMPLES.health.result, session: true }]
+    ["a flag in place of the session's state", { ...SAMPLES.health.result, session: true }],
+    ["no word on which models are set up", { ...SAMPLES.health.result, models: undefined }],
+    ["no word on whether an embedding model is set up", { ...SAMPLES.health.result, models: { answer: true } }],
+    [
+      "a model's name in place of whether one is set up",
+      { ...SAMPLES.health.result, models: { answer: "made-up-model", embedding: false } }
+    ],
+    ["an unknown key among the models", { ...SAMPLES.health.result, models: { answer: true, embedding: false, speech: true } }],
+    ["no count of vectors", { ...SAMPLES.health.result, vectors: undefined }],
+    ["vectors without the count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31 } }],
+    ["a negative count of vectors", { ...SAMPLES.health.result, vectors: { embedded: -1, waiting: 2 } }],
+    ["a fractional count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31, waiting: 0.5 } }]
   ])("health's result rejects %s", (_label, result) => {
     expect(METHODS.health.result.safeParse(result).success).toBe(false)
   })
@@ -345,7 +434,7 @@ describe("the method table", () => {
       expect(params.parse({ name: named, value: null })).toStrictEqual({ name: named, value: null })
     })
 
-    it("takes a key of 1 to 500 characters, with whatever of it a request header carries, white space among it too", () => {
+    it("takes a key of 1 to 500 characters that a request's header can hold, spaces and tabs among them too", () => {
       expect(params.parse({ name, value: "k" })).toStrictEqual({ name, value: "k" })
       expect(params.parse({ name, value: "k".repeat(500) })).toStrictEqual({ name, value: "k".repeat(500) })
       expect(params.parse({ name, value: "made up\tkey: +/=._~-" })).toStrictEqual({ name, value: "made up\tkey: +/=._~-" })
@@ -372,6 +461,12 @@ describe("the method table", () => {
       ["a key with an ellipsis in it, which no request header carries", { name, value: `made-up${String.fromCharCode(0x2026)}key` }],
       ["a key that ends in a zero-width space", { name, value: `made-up-key${String.fromCharCode(0x200b)}` }],
       ["a key with an escape character in it", { name, value: `made-up${String.fromCharCode(0x1b)}key` }],
+      ["a key with a zero-width space in it", { name, value: `made-up${String.fromCharCode(0x200b)}key` }],
+      ["a key with the ellipsis of a masked key in it", { name, value: `made-up-${String.fromCharCode(0x2026)}x9Qf` }],
+      ["a key with a no-break space in it", { name, value: `made-up${String.fromCharCode(0xa0)}key` }],
+      ["a key with a letter that is not of ASCII", { name, value: `made-up-cl${String.fromCharCode(0xe9)}` }],
+      ["a key with a NUL in it", { name, value: `made-up${String.fromCharCode(0)}key` }],
+      ["a key with a delete character in it", { name, value: `made-up${String.fromCharCode(0x7f)}key` }],
       ["a key that is a number", { name, value: 7 }],
       ["a list of keys", { name, value: ["made-up-key"] }],
       ["a flag in place of the key", { name, value: false }]
@@ -406,12 +501,12 @@ describe("the method table", () => {
     const settings = SAMPLES["settings.get"].result.settings
 
     it("answers with every setting, those of a core that was told nothing too", () => {
-      expect(result.parse({ settings: AS_NEW })).toStrictEqual({ settings: AS_NEW })
+      expect(result.parse({ settings: SETTINGS_AS_NEW })).toStrictEqual({ settings: SETTINGS_AS_NEW })
     })
 
     it.each([
       ["a result that leaves every setting out", { settings: {} }],
-      ["a result that leaves one setting out", { settings: { "answer.notes": "", "stt.provider": null } }],
+      ["a result that leaves one setting out", { settings: Object.fromEntries(Object.entries(SETTINGS_AS_NEW).slice(1)) }],
       ["a setting no table has", { settings: { ...settings, "answer.mood": "cheerful" } }],
       ["a value that does not fit its setting", { settings: { ...settings, "answer.notes": 7 } }],
       ["the settings without the member that holds them", settings]
@@ -486,6 +581,13 @@ describe("the method table", () => {
       expect(params.parse({ query: "rollout", sources: [] })).toStrictEqual({ query: "rollout", limit: 10, sources: [] })
     })
 
+    it("takes the legs to search by, any of the three and each alone", () => {
+      const every = { query: "rollout", limit: 10, legs: ["exact", "keyword", "vector"] }
+
+      expect(params.parse(every)).toStrictEqual(every)
+      for (const leg of ["exact", "keyword", "vector"]) expect(params.safeParse({ query: "rollout", legs: [leg] }).success).toBe(true)
+    })
+
     it.each([
       ["no query", {}],
       ["an empty query", { query: "" }],
@@ -500,25 +602,42 @@ describe("the method table", () => {
       ["a time without its milliseconds", { query: "rollout", since: "2026-03-02T09:00:00Z" }],
       ["a time in another zone", { query: "rollout", until: "2026-03-02T09:00:00.000+01:00" }],
       ["a date alone", { query: "rollout", since: "2026-03-02" }],
-      ["a time that is a number", { query: "rollout", until: 1_772_442_000_000 }]
+      ["a time that is a number", { query: "rollout", until: 1_772_442_000_000 }],
+      ["no leg at all to search by", { query: "rollout", legs: [] }],
+      ["a leg no search has", { query: "rollout", legs: ["keyword", "graph"] }],
+      ["one leg in place of the list", { query: "rollout", legs: "vector" }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
 
-    it("accepts a result with no hits", () => {
-      expect(result.parse({ hits: [], vectorSearch: "off" })).toStrictEqual({ hits: [], vectorSearch: "off" })
+    it("accepts a result with no hits, and one whose legs ended in any of the five ways", () => {
+      const legs = { exact: "off", keyword: "ok", vector: "failed" }
+
+      expect(result.parse({ hits: [], legs: ALL_LEGS_OK })).toStrictEqual({ hits: [], legs: ALL_LEGS_OK })
+      expect(result.parse({ hits: [], legs })).toStrictEqual({ hits: [], legs })
+      expect(result.safeParse({ hits: [], legs: { ...legs, vector: "timed_out" } }).success).toBe(true)
+      expect(result.safeParse({ hits: [], legs: { ...legs, vector: "partial" } }).success).toBe(true)
+    })
+
+    it("accepts a hit found by any of the legs", () => {
+      const hits = [{ ...HIT, legs: ["exact", "keyword", "vector"] }]
+
+      expect(result.parse({ hits, legs: ALL_LEGS_OK })).toStrictEqual({ hits, legs: ALL_LEGS_OK })
     })
 
     it.each([
-      ["a result that claims vector search ran", { hits: [], vectorSearch: "on" }],
-      ["a result that does not say whether vector search ran", { hits: [] }],
-      ["a hit with an unknown key", { hits: [{ ...HIT, text: "The rollout starts on Monday." }], vectorSearch: "off" }],
-      ["a hit without its snippet", { hits: [{ ...HIT, snippet: undefined }], vectorSearch: "off" }],
-      ["a hit without its link, which is null when there is none", { hits: [{ ...HIT, url: undefined }], vectorSearch: "off" }],
-      ["a hit whose visibility is none of the three", { hits: [{ ...HIT, visibility: "secret" }], vectorSearch: "off" }],
-      ["a hit whose time is not in the fixed form", { hits: [{ ...HIT, ts: "2026-03-02 09:00" }], vectorSearch: "off" }],
-      ["a hit whose score is not a number", { hits: [{ ...HIT, score: "3.25" }], vectorSearch: "off" }],
-      ["a hit found by a kind of search that does not exist yet", { hits: [{ ...HIT, legs: ["keyword", "vector"] }], vectorSearch: "off" }]
+      ["a result that does not say how the legs ended", { hits: [] }],
+      ["a result that says only whether vector search ran, as the protocol once did", { hits: [], vectorSearch: "off" }],
+      ["a result that leaves a leg out", { hits: [], legs: { exact: "ok", keyword: "ok" } }],
+      ["a leg that ended in a way no leg can", { hits: [], legs: { ...ALL_LEGS_OK, vector: "skipped" } }],
+      ["a leg no search has", { hits: [], legs: { ...ALL_LEGS_OK, graph: "ok" } }],
+      ["a hit with an unknown key", { hits: [{ ...HIT, text: "The rollout starts on Monday." }], legs: ALL_LEGS_OK }],
+      ["a hit without its snippet", { hits: [{ ...HIT, snippet: undefined }], legs: ALL_LEGS_OK }],
+      ["a hit without its link, which is null when there is none", { hits: [{ ...HIT, url: undefined }], legs: ALL_LEGS_OK }],
+      ["a hit whose visibility is none of the three", { hits: [{ ...HIT, visibility: "secret" }], legs: ALL_LEGS_OK }],
+      ["a hit whose time is not in the fixed form", { hits: [{ ...HIT, ts: "2026-03-02 09:00" }], legs: ALL_LEGS_OK }],
+      ["a hit whose score is not a number", { hits: [{ ...HIT, score: "3.25" }], legs: ALL_LEGS_OK }],
+      ["a hit found by a leg no search has", { hits: [{ ...HIT, legs: ["keyword", "graph"] }], legs: ALL_LEGS_OK }]
     ])("rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -580,6 +699,204 @@ describe("the method table", () => {
         "a stream whose last good run is not a time",
         { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: "now", lastError: null }] }] }
       ]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.ask", () => {
+    const { params, result } = METHODS["answer.ask"]
+    const question = "When does the rollout start?"
+    const picture = (mediaType: string, bytes: number[], length = bytes.length) => ({
+      mediaType,
+      base64: Buffer.concat([Buffer.from(bytes), Buffer.alloc(length - bytes.length)]).toString("base64")
+    })
+
+    it("takes a question alone, of 1 to 2,000 characters", () => {
+      expect(params.parse({ question })).toStrictEqual({ question })
+      expect(params.parse({ question: "?" })).toStrictEqual({ question: "?" })
+      expect(params.safeParse({ question: "q".repeat(2_000) }).success).toBe(true)
+    })
+
+    it("takes a PNG or a JPEG with the question, of up to 6 MB once decoded", () => {
+      const jpeg = { question, image: { mediaType: "image/jpeg", base64: JPEG } }
+
+      expect(params.parse(jpeg)).toStrictEqual(jpeg)
+      expect(params.safeParse({ question, image: picture("image/png", PNG_OPENING, MOST_IMAGE_BYTES) }).success).toBe(true)
+      expect(params.safeParse({ question, image: picture("image/jpeg", JPEG_OPENING, MOST_IMAGE_BYTES) }).success).toBe(true)
+    })
+
+    it.each([
+      ["no question", {}],
+      ["an empty question", { question: "" }],
+      ["a question of 2,001 characters", { question: "q".repeat(2_001) }],
+      ["a question that is not a string", { question: [question] }],
+      ["a PNG one byte over 6 MB", { question, image: picture("image/png", PNG_OPENING, MOST_IMAGE_BYTES + 1) }],
+      ["a JPEG that is said to be a PNG", { question, image: { mediaType: "image/png", base64: JPEG } }],
+      ["a PNG that is said to be a JPEG", { question, image: { mediaType: "image/jpeg", base64: PNG } }],
+      ["bytes that open as no picture does", { question, image: picture("image/png", [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) }],
+      ["a picture of a kind no model is sent", { question, image: { mediaType: "image/gif", base64: PNG } }],
+      ["a picture with no bytes", { question, image: { mediaType: "image/png", base64: "" } }],
+      ["a picture that is not base64", { question, image: { mediaType: "image/png", base64: `${PNG.slice(0, 11)}!?` } }],
+      ["base64 that stops in the middle of a group", { question, image: { mediaType: "image/png", base64: PNG.slice(0, 13) } }],
+      ["base64 with a line break in it", { question, image: { mediaType: "image/png", base64: `${PNG.slice(0, 12)}\n${PNG.slice(12)}` } }],
+      ["a data URL in place of the base64", { question, image: { mediaType: "image/png", base64: `data:image/png;base64,${PNG}` } }],
+      ["a picture without its kind", { question, image: { base64: PNG } }],
+      ["a picture with an unknown key", { question, image: { mediaType: "image/png", base64: PNG, name: "screen.png" } }],
+      ["the base64 alone in place of the picture", { question, image: PNG }],
+      ["an answer's id, which the core gives and takes from nobody", { question, answerId: "01JE0ANSWER" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no id", {}],
+      ["an empty id", { answerId: "" }],
+      ["an id that is not a string", { answerId: 7 }],
+      ["the answer beside its id: an answer arrives as events", { answerId: "01JE0ANSWER", lines: [] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["answer.cancel", "answer.get"] as const)("%s", (method) => {
+    it.each([
+      ["no id", {}],
+      ["an empty id", { answerId: "" }],
+      ["an id that is not a string", { answerId: 7 }],
+      ["a list of ids", { answerId: ["01JE0ANSWER"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.cancel", () => {
+    const { result } = METHODS["answer.cancel"]
+
+    it("says whether an answer was stopped, also when none was", () => {
+      expect(result.parse({ cancelled: false })).toStrictEqual({ cancelled: false })
+    })
+
+    it.each([
+      ["nothing on whether an answer was stopped", {}],
+      ["a word in place of the flag", { cancelled: "yes" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.feedback", () => {
+    const { params } = METHODS["answer.feedback"]
+
+    it("takes either verdict", () => {
+      for (const verdict of ["right", "wrong"]) {
+        expect(params.parse({ answerId: "01JE0ANSWER", verdict })).toStrictEqual({ answerId: "01JE0ANSWER", verdict })
+      }
+    })
+
+    it.each([
+      ["no id", { verdict: "right" }],
+      ["an empty id", { answerId: "", verdict: "right" }],
+      ["no verdict", { answerId: "01JE0ANSWER" }],
+      ["a verdict that is neither of the two", { answerId: "01JE0ANSWER", verdict: "unsure" }],
+      ["a flag in place of the verdict", { answerId: "01JE0ANSWER", verdict: true }],
+      ["a note beside the verdict", { answerId: "01JE0ANSWER", verdict: "wrong", note: "It was Tuesday." }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("answer.get", () => {
+    const { result } = METHODS["answer.get"]
+    const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null }
+
+    it("accepts an answer in every state it can be stored in", () => {
+      const ended = [
+        { ...running, state: "not_recorded", reason: "nothing_found", timings: { ...TIMINGS, firstTextMs: null, firstLineMs: null } },
+        { ...running, state: "failed", error: "not_configured", timings: TIMINGS },
+        { ...running, state: "failed", error: "interrupted" },
+        { ...STORED_ANSWER, state: "cancelled" },
+        { ...STORED_ANSWER, state: "partial", verdict: "wrong" },
+        { ...STORED_ANSWER, state: "conflicting", verdict: null }
+      ]
+
+      expect(result.parse(running)).toStrictEqual(running)
+      for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
+    })
+
+    it("accepts a line that rests on the screen alone, and so cites no excerpt", () => {
+      const lines = [{ kind: "headline", text: "The dashboard shows two failed jobs.", citations: [], screenOnly: true, confirmed: false }]
+
+      expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it("accepts a line whose claim was confirmed, beside one whose claim was not", () => {
+      const lines = [{ ...STORED_ANSWER.lines[0], confirmed: true }, STORED_ANSWER.lines[1]]
+
+      expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it.each([
+      ["an answer without its question", { ...STORED_ANSWER, question: undefined }],
+      ["a state no answer has", { ...STORED_ANSWER, state: "following_up" }],
+      ["a reason no abstention gives", { ...STORED_ANSWER, state: "not_recorded", reason: "outranked" }],
+      ["an error no answer fails with", { ...STORED_ANSWER, state: "failed", error: "timeout" }],
+      ["a reason left out, which is null when there is none", { ...STORED_ANSWER, reason: undefined }],
+      ["a time of asking that is not in the fixed form", { ...STORED_ANSWER, askedAt: "2026-03-02 09:00" }],
+      ["a line of a kind no answer has", { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], kind: "side" }] }],
+      [
+        "a line that still carries its citation marks as a member",
+        { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], marks: "[E1]" }] }
+      ],
+      ["a line that cites excerpt 0", { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], citations: [0] }] }],
+      [
+        "a line that does not say whether it rests on the screen",
+        { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], screenOnly: undefined }] }
+      ],
+      [
+        "a line that does not say whether what it claims was confirmed",
+        { ...STORED_ANSWER, lines: [{ ...STORED_ANSWER.lines[0], confirmed: undefined }] }
+      ],
+      ["a citation without its chunk", { ...STORED_ANSWER, citations: [{ n: 1, source: "slack" }] }],
+      ["a citation that carries the excerpt's text", { ...STORED_ANSWER, citations: [{ ...STORED_ANSWER.citations[0], text: "Monday." }] }],
+      ["timings without the total", { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+      ["a verdict that is neither of the two", { ...STORED_ANSWER, verdict: "unsure" }],
+      ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("usage.summary", () => {
+    const { params, result } = METHODS["usage.summary"]
+
+    it("takes no time at all, which asks for every call", () => {
+      expect(params.parse({})).toStrictEqual({})
+    })
+
+    it.each([
+      ["a date alone", { since: "2026-03-02" }],
+      ["a time in another zone", { since: "2026-03-02T09:00:00.000+01:00" }],
+      ["a time that is a number", { since: 1_772_442_000_000 }],
+      ["an end beside the start", { since: TIME, until: LATER }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("accepts a result for a core that has called no model", () => {
+      expect(result.parse({ usage: [] })).toStrictEqual({ usage: [] })
+    })
+
+    it.each([
+      ["a list in place of the object that holds the rows", [USED]],
+      ["a day with its time", { usage: [{ ...USED, day: TIME }] }],
+      ["a row without its role", { usage: [{ ...USED, role: undefined }] }],
+      ["a negative count of calls", { usage: [{ ...USED, calls: -1 }] }],
+      ["a fractional count of tokens", { usage: [{ ...USED, inputTokens: 2_700.5 }] }],
+      ["a negative cost", { usage: [{ ...USED, costUsd: -0.01 }] }],
+      ["a cost left out, which is null when it is not known", { usage: [{ ...USED, costUsd: undefined }] }],
+      ["a cost written as text", { usage: [{ ...USED, costUsd: "$0.0049" }] }],
+      ["a row with the model's name: a row is a day and a role", { usage: [{ ...USED, model: "made-up-model" }] }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -877,6 +1194,11 @@ describe("the method table", () => {
       | "search.query"
       | "search.open"
       | "sources.list"
+      | "answer.ask"
+      | "answer.cancel"
+      | "answer.feedback"
+      | "answer.get"
+      | "usage.summary"
       | "index.rebuild"
       | (typeof SESSION_METHODS)[number]
       | "session.transcriptEvent"
@@ -901,6 +1223,8 @@ describe("the method table", () => {
       jobs: { pending: number; running: number; failed: number }
       sttProvider: "assemblyai" | "deepgram" | null
       session: SessionState
+      models: { answer: boolean; embedding: boolean }
+      vectors: { embedded: number; waiting: number }
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
@@ -916,18 +1240,11 @@ describe("the method table", () => {
   })
 
   it("gives the settings methods their own parameter and result types", () => {
-    type Provider = "assemblyai" | "deepgram" | null
-    type Endpoints = { assemblyai?: string | undefined; deepgram?: string | undefined }
-
     expectTypeOf<MethodParams<"settings.get">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"settings.get">>().toEqualTypeOf<{ settings: Settings }>()
-    expectTypeOf<MethodParams<"settings.update">>().toEqualTypeOf<{
-      changes: { "answer.notes"?: string | undefined; "stt.provider"?: Provider | undefined }
-    }>()
+    expectTypeOf<MethodParams<"settings.update">>().toEqualTypeOf<{ changes: Pick<SettingChanges, WindowSettingKey> }>()
     expectTypeOf<MethodResult<"settings.update">>().toEqualTypeOf<{ settings: Settings }>()
-    expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{
-      changes: { "answer.notes"?: string | undefined; "stt.provider"?: Provider | undefined; "stt.endpoints"?: Endpoints | undefined }
-    }>()
+    expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{ changes: SettingChanges }>()
     expectTypeOf<MethodResult<"settings.set">>().toEqualTypeOf<{ settings: Settings }>()
   })
 
@@ -979,6 +1296,7 @@ describe("the method table", () => {
       sources?: string[] | undefined
       since?: string | undefined
       until?: string | undefined
+      legs?: ("exact" | "keyword" | "vector")[] | undefined
     }>()
     expectTypeOf<MethodResult<"search.query">>().toEqualTypeOf<{
       hits: {
@@ -991,9 +1309,9 @@ describe("the method table", () => {
         ts: string
         visibility: "public" | "private" | "dm"
         score: number
-        legs: "keyword"[]
+        legs: ("exact" | "keyword" | "vector")[]
       }[]
-      vectorSearch: "off"
+      legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus }
     }>()
     expectTypeOf<MethodParams<"search.open">>().toEqualTypeOf<{ chunkId: string }>()
     expectTypeOf<MethodResult<"search.open">["spans"]>().toEqualTypeOf<
@@ -1013,6 +1331,41 @@ describe("the method table", () => {
       chunks: number
       rejected: number
       heldBack: number
+    }>()
+  })
+
+  it("gives the answer and usage methods their own parameter and result types", () => {
+    expectTypeOf<MethodParams<"answer.ask">>().toEqualTypeOf<{
+      question: string
+      image?: { mediaType: "image/png" | "image/jpeg"; base64: string } | undefined
+    }>()
+    expectTypeOf<MethodResult<"answer.ask">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodParams<"answer.cancel">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodResult<"answer.cancel">>().toEqualTypeOf<{ cancelled: boolean }>()
+    expectTypeOf<MethodParams<"answer.feedback">>().toEqualTypeOf<{ answerId: string; verdict: "right" | "wrong" }>()
+    expectTypeOf<MethodResult<"answer.feedback">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"answer.get">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodResult<"answer.get">>().toEqualTypeOf<{
+      answerId: string
+      askedAt: string
+      question: string
+      state: "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
+      reason: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | null
+      error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
+      lines: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }[]
+      citations: { n: number; chunkId: string; source: string }[]
+      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number } | null
+      verdict: "right" | "wrong" | null
+    }>()
+    expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()
+    expectTypeOf<MethodResult<"usage.summary">["usage"][number]>().toEqualTypeOf<{
+      day: string
+      role: string
+      calls: number
+      inputTokens: number
+      cachedTokens: number
+      outputTokens: number
+      costUsd: number | null
     }>()
   })
 })

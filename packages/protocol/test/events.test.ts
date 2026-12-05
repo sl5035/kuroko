@@ -3,6 +3,19 @@ import { EVENT_NAME_SCHEMA, EVENT_NAMES, type EventName, type EventParams, EVENT
 import type { MeetingChannel, SessionState } from "../src/session"
 import { SETTING_KEYS, type SettingKey } from "../src/settings"
 
+type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
+
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+const LEGS = { exact: "ok", keyword: "ok", vector: "ok" } as const
+const CITATION = {
+  n: 1,
+  chunkId: "c0ffee",
+  source: "slack",
+  title: "#launch: The rollout starts on Monday.",
+  url: "https://chat.example.test/launch/m1",
+  ts: "2026-03-02T09:00:00.000Z"
+}
+
 // One valid payload of every event; its type makes the compiler ask for a sample whenever an event is added.
 const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "core.status": { status: "stopping" },
@@ -19,12 +32,30 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
     echo: false
   },
   "session.notice": { code: "stt_reconnecting", channel: "microphone" },
-  "meetings.changed": { meetingId: "made-up-meeting" }
+  "meetings.changed": { meetingId: "made-up-meeting" },
+  "answer.state": { answerId: "01JE0ANSWER", state: "retrieving" },
+  "answer.line": {
+    answerId: "01JE0ANSWER",
+    line: { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false }
+  },
+  "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
+  "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS }
 }
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_LINE = SAMPLES["answer.line"].line
+const DONE = SAMPLES["answer.done"]
 
 const STATE = SAMPLES["session.state"]
 const LINE = SAMPLES["session.transcript"]
-const ALL_EVENTS = ["core.status", "settings.changed", "session.state", "session.transcript", "session.notice", "meetings.changed"]
+const ALL_EVENTS = [
+  "core.status",
+  "settings.changed",
+  "session.state",
+  "session.transcript",
+  "session.notice",
+  "meetings.changed",
+  ...ANSWER_EVENTS
+]
 
 describe("the event table", () => {
   it("lists every event the core emits", () => {
@@ -160,6 +191,104 @@ describe("the event table", () => {
     expect(EVENTS["meetings.changed"].params.safeParse(params).success).toBe(false)
   })
 
+  it.each(ANSWER_EVENTS)("%s rejects an answer that is not named, and one named by nothing", (event) => {
+    expect(EVENTS[event].params.safeParse({ ...SAMPLES[event], answerId: undefined }).success).toBe(false)
+    expect(EVENTS[event].params.safeParse({ ...SAMPLES[event], answerId: "" }).success).toBe(false)
+  })
+
+  it("answer.state tells of the two stages before an answer's first line, and of no other", () => {
+    const { params } = EVENTS["answer.state"]
+
+    expect(params.parse({ answerId: "01JE0ANSWER", state: "generating" })).toStrictEqual({ answerId: "01JE0ANSWER", state: "generating" })
+    for (const state of ["running", "done", "cited", ""]) expect(params.safeParse({ answerId: "01JE0ANSWER", state }).success).toBe(false)
+  })
+
+  it("answer.line carries a headline or a bullet, with the excerpts it cites or the word that it rests on the screen alone", () => {
+    const { params } = EVENTS["answer.line"]
+    const lines = [
+      { ...ANSWER_LINE, kind: "bullet", citations: [2, 5] },
+      { ...ANSWER_LINE, citations: [], screenOnly: true }
+    ]
+
+    for (const line of lines) expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
+  })
+
+  it("answer.line says of a line whether what it claims was confirmed, as no line is until something checks that", () => {
+    const { params } = EVENTS["answer.line"]
+
+    for (const line of [ANSWER_LINE, { ...ANSWER_LINE, confirmed: true }]) {
+      expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
+    }
+  })
+
+  it.each([
+    ["a line of a kind no answer is shown with", { ...ANSWER_LINE, kind: "side" }],
+    ["a line without its text", { ...ANSWER_LINE, text: undefined }],
+    ["a line that cites excerpt 0", { ...ANSWER_LINE, citations: [0] }],
+    ["a line that cites an excerpt by its mark", { ...ANSWER_LINE, citations: ["E1"] }],
+    ["a line that does not say whether it rests on the screen", { ...ANSWER_LINE, screenOnly: undefined }],
+    ["a line that does not say whether what it claims was confirmed", { ...ANSWER_LINE, confirmed: undefined }],
+    ["a line with a link beside its text", { ...ANSWER_LINE, url: "https://made-up.example.test" }],
+    ["the text alone in place of the line", ANSWER_LINE.text]
+  ])("answer.line rejects %s", (_label, line) => {
+    expect(EVENTS["answer.line"].params.safeParse({ answerId: "01JE0ANSWER", line }).success).toBe(false)
+  })
+
+  it("answer.citations carries an excerpt with no link, which is null then", () => {
+    const params = { answerId: "01JE0ANSWER", citations: [CITATION, { ...CITATION, n: 2, url: null }] }
+
+    expect(EVENTS["answer.citations"].params.parse(params)).toStrictEqual(params)
+  })
+
+  it.each([
+    ["no excerpt: the event is sent when there is one to tell of", []],
+    ["an excerpt numbered 0", [{ ...CITATION, n: 0 }]],
+    ["an excerpt without its chunk", [{ ...CITATION, chunkId: undefined }]],
+    ["an excerpt without its title", [{ ...CITATION, title: undefined }]],
+    ["an excerpt whose link is left out", [{ ...CITATION, url: undefined }]],
+    ["an excerpt whose time is not in the fixed form", [{ ...CITATION, ts: "2026-03-02" }]],
+    ["an excerpt that carries its text", [{ ...CITATION, text: "The rollout starts on Monday." }]]
+  ])("answer.citations rejects %s", (_label, citations) => {
+    expect(EVENTS["answer.citations"].params.safeParse({ answerId: "01JE0ANSWER", citations }).success).toBe(false)
+  })
+
+  it("answer.done carries every way an answer can end: a reason with an abstention, an error with a failure, and neither otherwise", () => {
+    const { params } = EVENTS["answer.done"]
+    const unreached = { retrievalMs: null, firstTextMs: null, firstLineMs: null, totalMs: 3 }
+    const ends = [
+      { ...DONE, outcome: "partial" },
+      { ...DONE, outcome: "conflicting", legs: { ...LEGS, vector: "timed_out" } },
+      { ...DONE, outcome: "cited", legs: { ...LEGS, vector: "partial" } },
+      { ...DONE, outcome: "cancelled", timings: unreached, legs: null },
+      { ...DONE, outcome: "not_recorded", reason: "nothing_found", legs: { ...LEGS, vector: "off" } },
+      { ...DONE, outcome: "not_recorded", reason: "unsupported" },
+      { ...DONE, outcome: "failed", error: "not_configured" },
+      { ...DONE, outcome: "failed", error: "internal", timings: unreached, legs: null }
+    ]
+
+    for (const end of ends) expect(params.parse(end)).toStrictEqual(end)
+  })
+
+  it.each([
+    ["an outcome no answer has", { ...DONE, outcome: "running" }],
+    ["an abstention without its reason", { ...DONE, outcome: "not_recorded" }],
+    ["a failure without its error", { ...DONE, outcome: "failed" }],
+    ["a reason beside an outcome that is no abstention", { ...DONE, reason: "nothing_found" }],
+    ["an error beside an outcome that is no failure", { ...DONE, outcome: "cancelled", error: "internal" }],
+    ["an abstention that carries an error in place of its reason", { ...DONE, outcome: "not_recorded", error: "internal" }],
+    ["a reason no abstention gives", { ...DONE, outcome: "not_recorded", reason: "outranked" }],
+    ["an error no answer fails with", { ...DONE, outcome: "failed", error: "timeout" }],
+    ["an answer that says nothing of its search, which is null when it had none", { ...DONE, legs: undefined }],
+    ["a search with a leg left out", { ...DONE, legs: { exact: "ok", keyword: "ok" } }],
+    ["a leg that ended in a way no leg can", { ...DONE, legs: { ...LEGS, vector: "skipped" } }],
+    ["no timings", { ...DONE, timings: undefined }],
+    ["timings without the total", { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+    ["a timing that is text", { ...DONE, timings: { ...TIMINGS, totalMs: "1460" } }],
+    ["the answer's lines: they came as they passed", { ...DONE, lines: [ANSWER_LINE] }]
+  ])("answer.done rejects %s", (_label, params) => {
+    expect(EVENTS["answer.done"].params.safeParse(params).success).toBe(false)
+  })
+
   it.each(EVENT_NAMES)("isEventName and the name schema know %s", (name) => {
     expect(isEventName(name)).toBe(true)
     expect(EVENT_NAME_SCHEMA.parse(name)).toBe(name)
@@ -175,7 +304,16 @@ describe("the event table", () => {
 
   it("gives every event its own parameter type", () => {
     expectTypeOf<EventName>().toEqualTypeOf<
-      "core.status" | "settings.changed" | "session.state" | "session.transcript" | "session.notice" | "meetings.changed"
+      | "core.status"
+      | "settings.changed"
+      | "session.state"
+      | "session.transcript"
+      | "session.notice"
+      | "meetings.changed"
+      | "answer.state"
+      | "answer.line"
+      | "answer.citations"
+      | "answer.done"
     >()
     expectTypeOf<EventParams<"core.status">>().toEqualTypeOf<{ status: "stopping" }>()
     expectTypeOf<EventParams<"settings.changed">>().toEqualTypeOf<{ keys: SettingKey[] }>()
@@ -199,5 +337,26 @@ describe("the event table", () => {
       channel: MeetingChannel
     }>()
     expectTypeOf<EventParams<"meetings.changed">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{ answerId: string; state: "retrieving" | "generating" }>()
+    expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
+      answerId: string
+      line: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }
+    }>()
+    expectTypeOf<EventParams<"answer.citations">["citations"][number]>().toEqualTypeOf<{
+      n: number
+      chunkId: string
+      source: string
+      title: string
+      url: string | null
+      ts: string
+    }>()
+    expectTypeOf<EventParams<"answer.done">>().toEqualTypeOf<{
+      answerId: string
+      outcome: "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
+      reason?: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | undefined
+      error?: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | undefined
+      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number }
+      legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus } | null
+    }>()
   })
 })

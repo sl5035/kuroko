@@ -1,17 +1,25 @@
 import type { MethodResult } from "@kuroko/protocol"
-import { rebuildChunks } from "../ingest/rebuild"
-import type { Clock } from "../platform/clock"
-import type { Logger } from "../platform/logger"
+import { rebuildChunks, type RebuildSeams } from "../ingest/rebuild"
 import { listAccounts } from "../store/accounts"
-import type { Db } from "../store/database"
 import type { ServiceHandlers } from "./rpc"
 
+export interface IndexDependencies extends RebuildSeams {
+  /** Tells the background work that chunks were cut, and that jobs may have been queued. */
+  wake(): void
+}
+
 /** The methods that keep up what is derived from the event log. */
-export function indexHandlers(seams: { db: Db; clock: Clock; logger: Logger }): Pick<ServiceHandlers, "index.rebuild"> {
+export function indexHandlers({ db, clock, logger, models, wake }: IndexDependencies): Pick<ServiceHandlers, "index.rebuild"> {
+  const seams = { db, clock, logger, models }
   return {
     async "index.rebuild"() {
       const accounts: MethodResult<"index.rebuild">["accounts"] = []
-      for (const { id } of listAccounts(seams.db)) accounts.push({ accountId: id, ...(await rebuildChunks(seams, id)) })
+      try {
+        for (const { id } of listAccounts(db)) accounts.push({ accountId: id, ...(await rebuildChunks(seams, id)) })
+      } finally {
+        // A chunk that was written with another title or text has lost its vector, and waits for one of what it says now.
+        wake()
+      }
       return { accounts }
     }
   }

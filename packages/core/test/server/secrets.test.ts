@@ -9,15 +9,21 @@ const KEY = "made-up-quoll-key-0123456789"
 const OTHER_KEY = "made-up-numbat-key-9876543210"
 const NONE_SET = SECRET_NAMES.map((name) => ({ name, set: false }))
 
-/** The secrets methods on a socket, over a store of keys the test can look into; `logs` are the handlers' and the server's. */
+/**
+ * The secrets methods on a socket, over a store of keys the test can look into; `logs` are the handlers' and the server's.
+ * `told` holds the keys the store held each time the wiring was told that the models may have changed.
+ */
 async function keeping(initial: Record<string, string> = {}) {
   const secrets = memorySecrets(initial)
   const logger = new MemoryLogger()
-  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger }))
+  const told: string[][] = []
+  const modelsMayHaveChanged = (): void => void told.push(secrets.names())
+  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger, modelsMayHaveChanged }))
   const peer = await greetedPeer(socketPath)
   return {
     secrets,
     logger,
+    told,
     logs: [logger, rpcLogger],
     set: (name: string, value: unknown) => peer.request(1, "secrets.set", { name, value }),
     status: () => peer.request(2, "secrets.status", {})
@@ -67,6 +73,17 @@ describe("secrets.set", () => {
     expect(await status()).toMatchObject({ result: { secrets: [{ set: false }, { set: true }, { set: false }, { set: false }] } })
   })
 
+  test("tells the wiring that the models may be others once a key is set or forgotten, and not for a key it refuses", async () => {
+    const { set, told } = await keeping({ "deepgram.apiKey": OTHER_KEY })
+
+    await set("openai.apiKey", KEY)
+    await set("openai.apiKey", "")
+    await set("deepgram.apiKey", null)
+
+    // Each time with the keys as they then stand: the change is made before it is told.
+    expect(told).toEqual([["deepgram.apiKey", "openai.apiKey"], ["openai.apiKey"]])
+  })
+
   test("replaces the key a name had", async () => {
     const { secrets, set } = await keeping({ "openai.apiKey": OTHER_KEY })
 
@@ -110,6 +127,14 @@ describe("secrets.set", () => {
       "invalid_format"
     ],
     ["that ends in a zero-width space", "assemblyai.apiKey", `${KEY}${String.fromCharCode(0x200b)}`, "value", "invalid_format"],
+    ["with a zero-width space in it", "openai.apiKey", `made-up-quoll${String.fromCharCode(0x200b)}key`, "value", "invalid_format"],
+    [
+      "with the ellipsis of a masked key in it",
+      "openai.apiKey",
+      `made-up-quoll-${String.fromCharCode(0x2026)}x9Qf`,
+      "value",
+      "invalid_format"
+    ],
     ["of 501 characters", "openai.apiKey", `${KEY}${"k".repeat(501 - KEY.length)}`, "value", "too_big"],
     ["with nothing in it", "openai.apiKey", "", "value", "too_small"],
     ["that is white space alone", "openai.apiKey", "          ", "value", "invalid_format"]

@@ -1,7 +1,13 @@
 import { METHODS, type MethodParams, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { createRetriever } from "../../src/index/retrieval"
+import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { embedBatch } from "../../src/ingest/embed"
+import { drain } from "../../src/ingest/jobs"
+import { ProviderError } from "../../src/models/types"
 import { searchHandlers } from "../../src/server/search"
+import { openVectorBench } from "../index/support"
 import {
   ACCOUNT,
   append,
@@ -17,7 +23,7 @@ import {
   storedChunks,
   type Bench
 } from "../ingest/support"
-import { errorOf, greetedPeer, type Peer, serveRpc } from "./support"
+import { errorOf, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, serveRpc } from "./support"
 
 const NO_SUCH_CHUNK = "no chunk has that id: what it was cut from has changed or gone since the search that found it"
 
@@ -34,13 +40,32 @@ const REPLY = message("m-reply", {
 })
 const TICKET = issue("issue-1", { key: "ENG-142", title: "Rotate the signing keys", text: "They expire soon.", createdAt: at(3) })
 
-/** The search methods on a socket, over a store that holds the chunks of these events. */
+const ALL_LEGS_OK = { exact: "ok", keyword: "ok", vector: "ok" }
+const ROLLOUT_NOTE = document("doc-rollout", {
+  title: "Launch plan",
+  text: "The rollout starts on Monday, and the deploy follows on Tuesday."
+})
+const LUNCH_NOTE = document("doc-lunch", { title: "Team lunch", text: "Pizza on Friday." })
+
+/** The search methods on a socket, over a store that holds the chunks of these events. It holds no key, so nothing has a vector. */
 async function searching(events: Parameters<typeof append>[1]) {
   const bench = openBench()
   append(bench, events)
   await deriveQueued(bench)
-  const { socketPath, logger } = await serveRpc(searchHandlers(bench))
+  const { models } = modelsOver(bench)
+  const { socketPath, logger } = await serveRpc(searchHandlers({ db: bench.db, retrieve: createRetriever({ ...bench, models }) }))
   return { bench, logger, peer: await greetedPeer(socketPath) }
+}
+
+/** The same over a store with the vector extension and an embedding model, in which every chunk of these events has its vector. */
+async function searchingByMeaning(events: Parameters<typeof append>[1]) {
+  const bench = openVectorBench()
+  const { models, providers } = modelsOver(bench, ["openai"])
+  append(bench, events)
+  await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
+  while ((await embedBatch({ ...bench, models })).more);
+  const { socketPath, logger } = await serveRpc(searchHandlers({ db: bench.db, retrieve: createRetriever({ ...bench, models }) }))
+  return { bench, logs: [logger, bench.logger], embedder: providers.openai, peer: await greetedPeer(socketPath) }
 }
 
 async function query(peer: Peer, params: MethodParams<"search.query">): Promise<MethodResult<"search.query">> {
@@ -88,16 +113,96 @@ describe("search.query", () => {
           legs: ["keyword"]
         }
       ],
-      vectorSearch: "off"
+      legs: KEYWORD_LEGS
     })
     expect(result.hits[0]?.score).toBeGreaterThan(0)
   })
 
-  test("says that vector search is off, also when it finds nothing", async () => {
+  test("says that search by meaning took no part while nothing has a vector, also when it finds nothing", async () => {
     const { peer } = await searching([KICKOFF])
 
-    expect(await query(peer, { query: "zebra" })).toEqual({ hits: [], vectorSearch: "off" })
-    expect(await query(peer, { query: "what is the" })).toEqual({ hits: [], vectorSearch: "off" })
+    expect(await query(peer, { query: "zebra" })).toEqual({ hits: [], legs: KEYWORD_LEGS })
+    expect(await query(peer, { query: "what is the" })).toEqual({ hits: [], legs: KEYWORD_LEGS })
+  })
+
+  test("names the legs that found each hit, and says that search by meaning took part, once the chunks have their vectors", async () => {
+    const { peer } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE, TICKET])
+
+    const result = await query(peer, { query: "does the rollout wait for ENG-142, on Monday?" })
+
+    expect(result.legs).toEqual(ALL_LEGS_OK)
+    expect(result.hits.map((hit) => [hit.title, ...hit.legs])).toEqual([
+      ["ENG-142 Rotate the signing keys", "exact", "keyword", "vector"],
+      ["Launch plan", "keyword", "vector"],
+      // No word that keyword search looks for is in the lunch note: the stand-in's vectors are made of every word, and it says "on".
+      ["Team lunch", "vector"]
+    ])
+    expect(result.hits.map((hit) => hit.score)).toEqual(result.hits.map((hit) => hit.score).sort((a, b) => b - a))
+  })
+
+  test("says that search by meaning could not reach every chunk while one still waits for its vector, and finds by meaning those that have theirs", async () => {
+    const { bench, peer } = await searchingByMeaning([LUNCH_NOTE])
+    append(bench, [ROLLOUT_NOTE])
+    await drain(bench, derivationHandlers({ ...bench, models: modelsOver(bench, ["openai"]).models }), { ignoreDelays: true })
+
+    // Both notes say "on", which is no word keyword search looks for: only the lunch note has its vector.
+    const result = await query(peer, { query: "is it on" })
+
+    expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "partial" })
+    expect(result.hits.map((hit) => [hit.title, ...hit.legs])).toEqual([["Team lunch", "vector"]])
+  })
+
+  test("gives a hit that holds no word of the query the start of its text for a snippet, on one line and marked where it is cut", async () => {
+    const long = document("doc-long", { title: "Minutes", text: `It is on.\n\n${"Nothing else was said. ".repeat(20)}` })
+    const { peer } = await searchingByMeaning([LUNCH_NOTE, long])
+
+    const { hits } = await query(peer, { query: "is it on" })
+
+    expect(Object.fromEntries(hits.map((hit) => [hit.title, hit.snippet]))).toEqual({
+      "Team lunch": "Pizza on Friday.",
+      Minutes: `It is on. ${"Nothing else was said. ".repeat(7)}Nothing…`
+    })
+    expect(hits.map((hit) => hit.legs)).toEqual([["vector"], ["vector"]])
+  })
+
+  test("searches by the legs it is asked for alone, and says of the others that they took no part", async () => {
+    const { peer } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE, TICKET])
+    const found = async (legs: MethodParams<"search.query">["legs"]) => {
+      const result = await query(peer, { query: "rollout ENG-142 on Monday", legs })
+      return { legs: result.legs, hits: result.hits.map((hit) => [hit.title, ...hit.legs]).sort() }
+    }
+
+    expect(await found(["vector"])).toEqual({
+      legs: { exact: "off", keyword: "off", vector: "ok" },
+      hits: [
+        ["ENG-142 Rotate the signing keys", "vector"],
+        ["Launch plan", "vector"],
+        ["Team lunch", "vector"]
+      ]
+    })
+    expect(await found(["keyword"])).toEqual({
+      legs: { exact: "off", keyword: "ok", vector: "off" },
+      hits: [
+        ["ENG-142 Rotate the signing keys", "keyword"],
+        ["Launch plan", "keyword"]
+      ]
+    })
+    expect(await found(["exact"])).toEqual({
+      legs: { exact: "ok", keyword: "off", vector: "off" },
+      hits: [["ENG-142 Rotate the signing keys", "exact"]]
+    })
+    expect((await found(["exact", "keyword", "vector"])).legs).toEqual(ALL_LEGS_OK)
+  })
+
+  test("still answers by key and by word when the embedding model's provider fails, and says that search by meaning failed", async () => {
+    const { peer, embedder, logs } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE])
+    embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+
+    const result = await query(peer, { query: "rollout okapi-word on Monday" })
+
+    expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "failed" })
+    expect(result.hits.map((hit) => [hit.title, ...hit.legs])).toEqual([["Launch plan", "keyword"]])
+    for (const log of logs) log.assertNoContent(["rollout", "okapi-word", "Monday", "Launch"])
   })
 
   test("returns ten hits unless it is asked for another number, best first", async () => {
@@ -131,8 +236,10 @@ describe("search.query", () => {
 
     const { hits } = await query(peer, { query: "rollout eng-142" })
 
-    expect(hits.map((hit) => hit.title)).toEqual(["ENG-142 Rotate the signing keys", "Rollout"])
-    expect(hits[0]?.score).toBeLessThan(hits[1]?.score ?? 0)
+    expect(hits.map((hit) => [hit.title, ...hit.legs])).toEqual([
+      ["ENG-142 Rotate the signing keys", "exact", "keyword"],
+      ["Rollout", "keyword"]
+    ])
   })
 
   test("gives each hit the snippet of its own chunk", async () => {

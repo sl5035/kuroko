@@ -4,6 +4,7 @@ import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
 import { clearFailure, isBeingRemoved, listFailures, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
+import { eraseAnswersFrom } from "../store/answers"
 import type { UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
@@ -172,7 +173,11 @@ function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: 
   if (seq === undefined) return undefined
   const stale = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
-  if (event.op === "tombstone") erasePayloadsBefore(db, ref, event)
+  if (event.op === "tombstone") {
+    erasePayloadsBefore(db, ref, event)
+    // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
+    eraseAnswersFrom(db, ref)
+  }
   return stale
 }
 

@@ -1,0 +1,407 @@
+import { describe, expect, test } from "vitest"
+import {
+  eraseAnswersFrom,
+  failRunningAnswers,
+  finishAnswer,
+  insertAnswer,
+  readAnswer,
+  recordReads,
+  saveAnswerVerdict,
+  type AnswerCitation,
+  type AnswerEnd,
+  type AnswerOutcome,
+  type AnswerTrigger,
+  type Db,
+  type NewAnswer,
+  type StoredAnswer
+} from "../../src/store/index"
+import { disconnectAccount } from "../../src/ingest/disconnect"
+import { ACCOUNT, append, at, message, openBench, removal } from "../ingest/support"
+
+const ASKED: NewAnswer = {
+  id: "answer-1",
+  meetingId: null,
+  askedAt: at(0),
+  trigger: "typed",
+  question: "Who owns the billing migration now?",
+  promptVersion: "made-up-prompt-1"
+}
+const RUNNING: StoredAnswer = { ...ASKED, state: "running", reason: null, text: null, timings: null, citations: [], verdict: null }
+const OWNER_CITATION: AnswerCitation = { n: 1, chunkId: "chunk-owner", source: "linear", objectId: "issue-101", eventSeq: 7 }
+const KICKOFF_CITATION: AnswerCitation = { n: 3, chunkId: "chunk-kickoff", source: "slack", objectId: "m-kickoff", eventSeq: 2 }
+const CITED: AnswerEnd = {
+  state: "cited",
+  reason: null,
+  text: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E3]\n- ENG-101 is in review [E1]",
+  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+  citations: [KICKOFF_CITATION, OWNER_CITATION],
+  objects: []
+}
+
+/** A meeting that is live, for an answer to be asked in. */
+function meeting(db: Db, id: string): string {
+  db.run("INSERT INTO meeting (id, title, started_at, status, keep) VALUES (?, ?, ?, 'live', 1)", id, "Billing sync", at(0))
+  return id
+}
+
+function rowsOf(db: Db, table: "answer" | "answer_citation" | "answer_feedback" | "read_audit"): unknown[] {
+  return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
+}
+
+describe("insertAnswer", () => {
+  test("stores a question as a running answer, with nothing of an end yet", () => {
+    const { db } = openBench()
+
+    insertAnswer(db, ASKED)
+
+    expect(readAnswer(db, "answer-1")).toEqual(RUNNING)
+    expect(rowsOf(db, "answer")).toEqual([
+      {
+        id: "answer-1",
+        meeting_id: null,
+        asked_at: at(0),
+        trigger: "typed",
+        question: "Who owns the billing migration now?",
+        state: "running",
+        reason: null,
+        text: null,
+        prompt_version: "made-up-prompt-1",
+        timings_json: null
+      }
+    ])
+  })
+
+  test.each(["typed", "manual", "auto"] as const)("stores what set the question off: %s", (trigger: AnswerTrigger) => {
+    const { db } = openBench()
+
+    insertAnswer(db, { ...ASKED, trigger })
+
+    expect(readAnswer(db, "answer-1")?.trigger).toBe(trigger)
+  })
+
+  test("stores the meeting an answer was asked in, and refuses a meeting that is not there", () => {
+    const { db } = openBench()
+
+    insertAnswer(db, { ...ASKED, meetingId: meeting(db, "meeting-1") })
+
+    expect(readAnswer(db, "answer-1")?.meetingId).toBe("meeting-1")
+    expect(() => insertAnswer(db, { ...ASKED, id: "answer-2", meetingId: "no-meeting" })).toThrow(/FOREIGN KEY constraint failed/)
+    expect(readAnswer(db, "answer-2")).toBeUndefined()
+  })
+
+  test("refuses a second answer under an id that is taken", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    expect(() => insertAnswer(db, { ...ASKED, question: "When is it due?" })).toThrow(/UNIQUE constraint failed/)
+    expect(readAnswer(db, "answer-1")?.question).toBe("Who owns the billing migration now?")
+  })
+})
+
+describe("finishAnswer", () => {
+  test("stores how a running answer ended: its state, the text as it was shown, its timings and what it cites", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", CITED)
+
+    expect(readAnswer(db, "answer-1")).toEqual({
+      ...RUNNING,
+      state: "cited",
+      text: CITED.text,
+      timings: CITED.timings,
+      // In the order of their numbers, whatever order they were given in.
+      citations: [OWNER_CITATION, KICKOFF_CITATION]
+    })
+    expect(rowsOf(db, "answer_citation")).toEqual([
+      { answer_id: "answer-1", n: 3, chunk_id: "chunk-kickoff", source: "slack", object_id: "m-kickoff", event_seq: 2 },
+      { answer_id: "answer-1", n: 1, chunk_id: "chunk-owner", source: "linear", object_id: "issue-101", event_seq: 7 }
+    ])
+  })
+
+  test.each([
+    ["cited", null],
+    ["partial", null],
+    ["conflicting", null],
+    ["not_recorded", "nothing_found"],
+    ["failed", "rate_limited"],
+    ["cancelled", null]
+  ] as const)("stores an answer that ended as %s, with its reason", (state: AnswerOutcome, reason) => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", {
+      state,
+      reason,
+      text: null,
+      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, totalMs: 40 },
+      citations: [],
+      objects: []
+    })
+
+    expect(readAnswer(db, "answer-1")).toEqual({
+      ...RUNNING,
+      state,
+      reason,
+      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, totalMs: 40 }
+    })
+  })
+
+  test("stores a citation that points at no object, as one of a chunk with no span does", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    const citation = { n: 1, chunkId: "chunk-empty", source: "gdrive", objectId: null, eventSeq: null }
+
+    finishAnswer(db, "answer-1", { ...CITED, citations: [citation] })
+
+    expect(readAnswer(db, "answer-1")?.citations).toEqual([citation])
+  })
+
+  test("leaves an answer that has ended as it is: neither its state nor what it cites is written again", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", CITED)
+    const ended = readAnswer(db, "answer-1")
+
+    finishAnswer(db, "answer-1", { ...CITED, state: "cancelled", text: null, citations: [{ ...OWNER_CITATION, n: 5 }] })
+
+    expect(readAnswer(db, "answer-1")).toEqual(ended)
+  })
+
+  test("stores nothing for an answer that is not there, such as one that went with its meeting", () => {
+    const { db } = openBench()
+    insertAnswer(db, { ...ASKED, meetingId: meeting(db, "meeting-1") })
+    db.run("DELETE FROM meeting WHERE id = ?", "meeting-1")
+
+    finishAnswer(db, "answer-1", CITED)
+
+    expect(readAnswer(db, "answer-1")).toBeUndefined()
+    expect(rowsOf(db, "answer_citation")).toEqual([])
+  })
+
+  test("stores the end and the citations together or not at all", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    const twice = [OWNER_CITATION, OWNER_CITATION]
+
+    expect(() => finishAnswer(db, "answer-1", { ...CITED, citations: twice })).toThrow(/UNIQUE constraint failed/)
+
+    expect(readAnswer(db, "answer-1")).toEqual(RUNNING)
+    expect(rowsOf(db, "answer_citation")).toEqual([])
+  })
+})
+
+describe("the objects an answer's excerpts were cut from", () => {
+  const ROOT = { accountId: ACCOUNT, source: "slack", objectId: "m-root" }
+  const REPLY = { accountId: ACCOUNT, source: "slack", objectId: "m-reply" }
+  const ISSUE = { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+
+  /** A store with three answers that have ended: the first cut from a thread's two messages, the second from an issue, the third from nothing. */
+  function threeAnswers() {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    const ends = [{ objects: [ROOT, REPLY, ROOT] }, { objects: [ISSUE] }, { text: null, citations: [] }]
+    ends.forEach((end, index) => {
+      insertAnswer(bench.db, { ...ASKED, id: `answer-${index + 1}` })
+      finishAnswer(bench.db, `answer-${index + 1}`, { ...CITED, ...end })
+    })
+    return bench
+  }
+
+  function objectsOf(db: Db): unknown[] {
+    return db.all("SELECT answer_id AS answerId, account_id AS accountId, source, object_id AS objectId FROM answer_object ORDER BY 1, 4")
+  }
+
+  function texts(db: Db): (string | null)[] {
+    return ["answer-1", "answer-2", "answer-3"].map((id) => readAnswer(db, id)?.text ?? null)
+  }
+
+  test("are stored with its end, each once", () => {
+    const { db } = threeAnswers()
+
+    expect(objectsOf(db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT },
+      { answerId: "answer-2", ...ISSUE }
+    ])
+  })
+
+  test("take what the answer said with them when one is deleted, whichever of a chunk's objects it is: the answer and what it cites stay", () => {
+    const { db } = threeAnswers()
+
+    const erased = eraseAnswersFrom(db, REPLY)
+
+    expect(erased).toBe(1)
+    expect(texts(db)).toEqual([null, CITED.text, null])
+    expect(readAnswer(db, "answer-1")).toMatchObject({
+      state: "cited",
+      question: ASKED.question,
+      citations: [OWNER_CITATION, KICKOFF_CITATION]
+    })
+    expect(eraseAnswersFrom(db, REPLY)).toBe(0)
+  })
+
+  test("are told apart by account and by source: an object of the same id elsewhere takes nothing", () => {
+    const { db } = threeAnswers()
+
+    const erased = [eraseAnswersFrom(db, { ...REPLY, accountId: "acct-other" }), eraseAnswersFrom(db, { ...REPLY, source: "linear" })]
+
+    expect(erased).toEqual([0, 0])
+    expect(texts(db)).toEqual([CITED.text, CITED.text, null])
+  })
+
+  test("keep an answer from storing what it said when one has been deleted by the time it ends", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    insertAnswer(bench.db, ASKED)
+
+    finishAnswer(bench.db, "answer-1", { ...CITED, objects: [ROOT, REPLY] })
+
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, citations: [OWNER_CITATION, KICKOFF_CITATION] })
+    expect(objectsOf(bench.db)).toEqual([])
+  })
+
+  test("keep an answer from storing what it said when the account of one is on its way out", () => {
+    const bench = openBench()
+    append(bench, [message("m-root")])
+    disconnectAccount(bench, ACCOUNT)
+    insertAnswer(bench.db, ASKED)
+
+    finishAnswer(bench.db, "answer-1", { ...CITED, objects: [ROOT] })
+
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null })
+    expect(objectsOf(bench.db)).toEqual([])
+  })
+})
+
+describe("failRunningAnswers", () => {
+  test("ends every answer that is still running as failed, with the reason given, and says how many there were", () => {
+    const { db } = openBench()
+    for (const id of ["answer-1", "answer-2", "answer-3"]) insertAnswer(db, { ...ASKED, id })
+
+    expect(failRunningAnswers(db, "interrupted")).toBe(3)
+
+    expect(["answer-1", "answer-2", "answer-3"].map((id) => readAnswer(db, id))).toEqual(
+      ["answer-1", "answer-2", "answer-3"].map((id) => ({ ...RUNNING, id, state: "failed", reason: "interrupted" }))
+    )
+  })
+
+  test("leaves an answer that has ended as it is, with what it shows and what it cites", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    insertAnswer(db, { ...ASKED, id: "answer-2" })
+    finishAnswer(db, "answer-1", CITED)
+    const ended = readAnswer(db, "answer-1")
+
+    expect(failRunningAnswers(db, "interrupted")).toBe(1)
+
+    expect(readAnswer(db, "answer-1")).toEqual(ended)
+    expect(readAnswer(db, "answer-2")).toMatchObject({ state: "failed", reason: "interrupted", text: null, timings: null })
+  })
+
+  test("finds nothing to end in a store where no answer is running, and a second call nothing the first had left", () => {
+    const { db } = openBench()
+    const before = failRunningAnswers(db, "interrupted")
+    insertAnswer(db, ASKED)
+
+    expect([before, failRunningAnswers(db, "interrupted"), failRunningAnswers(db, "interrupted")]).toEqual([0, 1, 0])
+  })
+})
+
+describe("readAnswer", () => {
+  test("gives undefined for an id no answer has", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    expect(readAnswer(db, "answer-2")).toBeUndefined()
+    expect(readAnswer(db, "")).toBeUndefined()
+  })
+
+  test("gives each answer what is its own, and nothing of another", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    insertAnswer(db, { ...ASKED, id: "answer-2", question: "When is it due?" })
+    finishAnswer(db, "answer-1", CITED)
+    saveAnswerVerdict(db, "answer-1", "right", at(5))
+
+    expect(readAnswer(db, "answer-1")).toMatchObject({ state: "cited", citations: [{ n: 1 }, { n: 3 }], verdict: "right" })
+    expect(readAnswer(db, "answer-2")).toEqual({ ...RUNNING, id: "answer-2", question: "When is it due?" })
+  })
+
+  test("refuses timings that are not what an answer's timings are, instead of handing them on", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", CITED)
+    db.run("UPDATE answer SET timings_json = ? WHERE id = ?", JSON.stringify({ totalMs: "soon" }), "answer-1")
+
+    expect(() => readAnswer(db, "answer-1")).toThrow(/totalMs/)
+  })
+})
+
+describe("saveAnswerVerdict", () => {
+  test("stores whether the user found an answer right or wrong, and a later verdict replaces the one before it", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    saveAnswerVerdict(db, "answer-1", "right", at(5))
+    const first = readAnswer(db, "answer-1")?.verdict
+    saveAnswerVerdict(db, "answer-1", "wrong", at(9))
+
+    expect(first).toBe("right")
+    expect(readAnswer(db, "answer-1")?.verdict).toBe("wrong")
+    expect(rowsOf(db, "answer_feedback")).toEqual([{ answer_id: "answer-1", verdict: "wrong", at: at(9) }])
+  })
+
+  test("refuses a verdict on an answer that is not there", () => {
+    const { db } = openBench()
+
+    expect(() => saveAnswerVerdict(db, "no-answer", "right", at(5))).toThrow(/FOREIGN KEY constraint failed/)
+    expect(rowsOf(db, "answer_feedback")).toEqual([])
+  })
+})
+
+describe("recordReads", () => {
+  test("stores a row for each chunk that was read, in order: when, by what, for what and which chunk", () => {
+    const { db } = openBench()
+
+    recordReads(db, { at: at(1), actor: "answer", purposeRef: "answer-1", chunkIds: ["chunk-owner", "chunk-kickoff", "chunk-design"] })
+    recordReads(db, { at: at(2), actor: "answer", purposeRef: null, chunkIds: ["chunk-owner"] })
+
+    expect(rowsOf(db, "read_audit")).toEqual([
+      { seq: 1, at: at(1), actor: "answer", purpose_ref: "answer-1", chunk_id: "chunk-owner" },
+      { seq: 2, at: at(1), actor: "answer", purpose_ref: "answer-1", chunk_id: "chunk-kickoff" },
+      { seq: 3, at: at(1), actor: "answer", purpose_ref: "answer-1", chunk_id: "chunk-design" },
+      { seq: 4, at: at(2), actor: "answer", purpose_ref: null, chunk_id: "chunk-owner" }
+    ])
+  })
+
+  test("stores nothing when no chunk was read", () => {
+    const { db } = openBench()
+
+    recordReads(db, { at: at(1), actor: "answer", purposeRef: "answer-1", chunkIds: [] })
+
+    expect(rowsOf(db, "read_audit")).toEqual([])
+  })
+})
+
+describe("an answer that is deleted", () => {
+  test("takes what it cites and its verdict with it, and leaves the record of what was read for it", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    insertAnswer(db, { ...ASKED, id: "answer-2" })
+    for (const id of ["answer-1", "answer-2"]) {
+      finishAnswer(db, id, CITED)
+      saveAnswerVerdict(db, id, "right", at(5))
+      recordReads(db, { at: at(1), actor: "answer", purposeRef: id, chunkIds: ["chunk-owner"] })
+    }
+
+    db.run("DELETE FROM answer WHERE id = ?", "answer-1")
+
+    expect(readAnswer(db, "answer-1")).toBeUndefined()
+    expect(readAnswer(db, "answer-2")).toMatchObject({ state: "cited", citations: [{ n: 1 }, { n: 3 }], verdict: "right" })
+    expect(db.all("SELECT DISTINCT answer_id FROM answer_citation")).toEqual([{ answer_id: "answer-2" }])
+    expect(db.all("SELECT answer_id FROM answer_feedback")).toEqual([{ answer_id: "answer-2" }])
+    expect(db.all("SELECT purpose_ref FROM read_audit ORDER BY seq")).toEqual([{ purpose_ref: "answer-1" }, { purpose_ref: "answer-2" }])
+  })
+})

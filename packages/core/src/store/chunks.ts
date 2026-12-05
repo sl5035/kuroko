@@ -1,6 +1,7 @@
 import { z } from "zod"
 import type { Db } from "./database"
 import type { Visibility } from "./events"
+import { removeVectors, syncChunkVectors } from "./vectors"
 
 /** Names one unit: the thing chunks are cut from. */
 export interface UnitRef {
@@ -24,6 +25,7 @@ export interface ChunkRow extends UnitRef {
   title: string
   text: string
   spans: ChunkSpan[]
+  /** The hash of what the chunk is embedded as, its title and its text: it tells whether a vector is still the chunk's. */
   textHash: string
   metaHash: string
   url: string | null
@@ -116,23 +118,25 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
     title,
     text
   )
-  if (kept.changes === 1) return
-  db.run(
-    `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id,
-       account_id, source, unit_key, ordinal, title, text)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
-       id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
-       text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
-       visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
-    ...rest,
-    accountId,
-    source,
-    unitKey,
-    ordinal,
-    title,
-    text
-  )
+  if (kept.changes === 0) {
+    db.run(
+      `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id,
+         account_id, source, unit_key, ordinal, title, text)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
+         id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
+         text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
+         visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
+      ...rest,
+      accountId,
+      source,
+      unitKey,
+      ordinal,
+      title,
+      text
+    )
+  }
+  syncChunkVectors(db, chunk)
 }
 
 /**
@@ -156,13 +160,18 @@ export function writeChunkSpans(
   )
 }
 
-/** Deletes a unit's chunks from `firstOrdinal` on, and returns how many there were. */
+/** Deletes a unit's chunks from `firstOrdinal` on, each with its vectors, and returns how many there were. */
 export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef, firstOrdinal: number): number {
-  return db.run(
-    "DELETE FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal >= ?",
-    accountId,
-    source,
-    unitKey,
-    firstOrdinal
-  ).changes
+  return db.transaction(() => {
+    const deleted = db.all<{ rowid: number }>(
+      "DELETE FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal >= ? RETURNING rowid",
+      accountId,
+      source,
+      unitKey,
+      firstOrdinal
+    )
+    const rowids = deleted.map((chunk) => chunk.rowid)
+    removeVectors(db, rowids)
+    return rowids.length
+  })
 }

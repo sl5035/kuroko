@@ -2,18 +2,22 @@ import { describe, expect, test } from "vitest"
 import { settingsHandlers } from "../../src/server/settings"
 import { readSettings, writeSetting, writeSettings } from "../../src/store/index"
 import { openBench, type Bench } from "../ingest/support"
-import { errorOf, greetedPeer, HEALTH, type Peer, serveRpc, successOf } from "./support"
+import { errorOf, greetedPeer, HEALTH, type Peer, serveRpc, SETTINGS_AS_NEW as AS_NEW, successOf } from "./support"
 
 const NOTES = "The okapi team is mine.\nAsk me about the ledger."
-const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
 const WITH_NOTES = { ...AS_NEW, "answer.notes": NOTES }
 const CHANGED = { jsonrpc: "2.0", method: "settings.changed", params: { keys: ["answer.notes"] } }
 const CHANGING_METHODS = ["settings.update", "settings.set"] as const
 
-/** The settings methods on a socket, over the bench's store; `logs` are the handlers' and the server's. */
+/**
+ * The settings methods on a socket, over the bench's store; `logs` are the handlers' and the server's. `told` holds the
+ * notes as they were stored each time the wiring was told that the models may have changed.
+ */
 async function serving(bench: Bench = openBench()) {
-  const { socketPath, logger: rpcLogger } = await serveRpc(settingsHandlers(bench))
-  return { bench, socketPath, peer: await greetedPeer(socketPath), logs: [bench.logger, rpcLogger] }
+  const told: string[] = []
+  const modelsMayHaveChanged = (): void => void told.push(readSettings(bench.db, bench.logger)["answer.notes"])
+  const { socketPath, logger: rpcLogger } = await serveRpc(settingsHandlers({ ...bench, modelsMayHaveChanged }))
+  return { bench, socketPath, told, peer: await greetedPeer(socketPath), logs: [bench.logger, rpcLogger] }
 }
 
 /** Another connection, which has asked to hear of changed settings. */
@@ -65,6 +69,18 @@ describe.each(CHANGING_METHODS)("%s", (method) => {
     expect(readSettings(bench.db, bench.logger)).toEqual(WITH_NOTES)
     expect(await peer.request(2, "settings.get", {})).toEqual(successOf(2, { settings: WITH_NOTES }))
     for (const log of logs) log.assertNoContent(["okapi", "ledger"])
+  })
+
+  test("tells the wiring that the models may be others once a setting has changed, and not for a change that changes nothing", async () => {
+    const { peer, told } = await serving()
+
+    await peer.request(1, method, { changes: { "answer.notes": NOTES } })
+    await peer.request(2, method, { changes: { "answer.notes": NOTES } })
+    await peer.request(3, method, { changes: {} })
+    await peer.request(4, method, { changes: { "answer.notes": 7 } })
+
+    // Told with the change already stored, so that whoever is told reads the settings as they now stand.
+    expect(told).toEqual([NOTES])
   })
 
   test("answers a change of nothing with the settings as they are", async () => {
@@ -221,6 +237,37 @@ describe("the speech-to-text settings", () => {
     expect(storedRows(bench)).toEqual([])
     for (const log of logs) log.assertNoContent(["wombat", "quoll", "okapi"])
   })
+})
+
+describe("settings.set", () => {
+  // Such an address was stored once, and every call to its provider then failed as if a key were missing.
+  test.each(["http://192.168.1.20:8787/v1", "http://proxy.example.test/v1"])(
+    "refuses the endpoint %s, which the core may not send to: nothing is stored, and the wiring hears of no change",
+    async (address) => {
+      const { bench, peer, told } = await serving()
+
+      const refusal = await peer.request(1, "settings.set", { changes: { "models.endpoints": { openai: address } } })
+
+      expect(refusal).toEqual(
+        errorOf(1, "invalid_params", "settings.set params are invalid: changes.models.endpoints.openai: custom", {
+          details: { issues: [{ path: ["changes", "models.endpoints", "openai"], code: "custom" }] }
+        })
+      )
+      expect(storedRows(bench)).toEqual([])
+      expect(told).toEqual([])
+    }
+  )
+
+  test.each(["https://proxy.example.test/v1", "http://localhost:8787/v1"])(
+    "stores the endpoint %s, which the core may send to",
+    async (address) => {
+      const { bench, peer } = await serving()
+
+      await peer.request(1, "settings.set", { changes: { "models.endpoints": { openai: address } } })
+
+      expect(readSettings(bench.db, bench.logger)["models.endpoints"]).toEqual({ openai: address })
+    }
+  )
 })
 
 describe("the two methods that change settings", () => {

@@ -1,4 +1,5 @@
 import path from "node:path"
+import { SETTING_KEYS, SETTINGS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { KurokoError } from "../../src/platform/errors"
@@ -96,7 +97,8 @@ describe("settings", () => {
 
 describe("the product settings", () => {
   const NOTES = "I lead the wombat team.\nAsk me about the ledger."
-  const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
+  /** Every setting at its default. */
+  const AS_NEW = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
   const stored = (db: Db): unknown[] => db.all("SELECT key, value_json FROM settings ORDER BY key")
 
   test("are every setting at its default in a database that holds none, and reading them stores nothing", () => {
@@ -131,7 +133,7 @@ describe("the product settings", () => {
     const left = writeSettings(db, { "stt.provider": null, "stt.endpoints": {} }, logger)
 
     expect([chosen, same, left]).toEqual([["stt.provider", "stt.endpoints"], [], ["stt.provider", "stt.endpoints"]])
-    expect(read).toEqual({ "answer.notes": "", "stt.provider": "deepgram", "stt.endpoints": local })
+    expect(read).toEqual({ ...AS_NEW, "stt.provider": "deepgram", "stt.endpoints": local })
     expect(readSettings(db, logger)).toEqual(AS_NEW)
     expect(stored(db)).toEqual([
       { key: "stt.endpoints", value_json: "{}" },

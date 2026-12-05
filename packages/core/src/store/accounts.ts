@@ -1,5 +1,6 @@
 import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
+import { removeVectors } from "./vectors"
 
 export type AccountStatus = "connected" | "paused" | "error" | "disconnected"
 
@@ -78,7 +79,14 @@ interface StreamRow extends Omit<StreamState, "cursor"> {
 }
 
 // The tables an account's rows lie in, each with the column that holds content, which is what makes a row of it costly to delete.
-const CONTENT_OF = { chunk: "text", object_head: null, source_event: "payload_json", sync_failure: null, sync_stream: null } as const
+const CONTENT_OF = {
+  chunk: "text",
+  answer_object: null,
+  object_head: null,
+  source_event: "payload_json",
+  sync_failure: null,
+  sync_stream: null
+} as const
 const ACCOUNT_COLUMNS = "id, source, label, config_json AS configJson, status, created_at AS createdAt"
 const STREAM_COLUMNS =
   "cursor_json AS cursorJson, window_end AS windowEnd, last_ok_at AS lastOkAt, last_error AS lastError, updated_at AS updatedAt"
@@ -142,18 +150,34 @@ export function setAccountStatus(db: Db, id: string, status: AccountStatus): voi
  */
 export function deleteAccountRows(db: Db, accountId: string, table: AccountTable, { rows, bytes }: RowLimit): number {
   const content = CONTENT_OF[table]
-  const some = `SELECT rowid FROM ${table} WHERE account_id = ?1 LIMIT ?2`
-  if (content === null || bytes === undefined) return db.run(`DELETE FROM ${table} WHERE rowid IN (${some})`, accountId, rows).changes
-  return db.run(
-    `DELETE FROM ${table} WHERE rowid IN (
-       SELECT rowid FROM (
+  const weighed = content !== null && bytes !== undefined
+  const some = weighed
+    ? `SELECT rowid FROM (
          SELECT rowid, bytes, sum(bytes) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before
          FROM (SELECT rowid, coalesce(octet_length(${content}), 0) AS bytes FROM ${table} WHERE account_id = ?1 LIMIT ?2)
-       ) WHERE before IS NULL OR before + bytes <= ?3)`,
-    accountId,
-    rows,
-    bytes
-  ).changes
+       ) WHERE before IS NULL OR before + bytes <= ?3`
+    : `SELECT rowid FROM ${table} WHERE account_id = ?1 LIMIT ?2`
+  const limits = weighed ? [rows, bytes] : [rows]
+  if (table === "answer_object") {
+    // What an answer copied from the account's objects is the account's content too: it goes as the note of where it came from does.
+    return db.transaction(() => {
+      const cut = db.all<{ answerId: string }>(
+        `DELETE FROM ${table} WHERE rowid IN (${some}) RETURNING answer_id AS answerId`,
+        accountId,
+        ...limits
+      )
+      for (const { answerId } of cut) db.run("UPDATE answer SET text = NULL WHERE id = ?", answerId)
+      return cut.length
+    })
+  }
+  if (table !== "chunk") return db.run(`DELETE FROM ${table} WHERE rowid IN (${some})`, accountId, ...limits).changes
+  // A chunk's vectors lie where no cascade reaches, so they go here, with the chunk or not at all.
+  return db.transaction(() => {
+    const deleted = db.all<{ rowid: number }>(`DELETE FROM chunk WHERE rowid IN (${some}) RETURNING rowid`, accountId, ...limits)
+    const rowids = deleted.map((chunk) => chunk.rowid)
+    removeVectors(db, rowids)
+    return rowids.length
+  })
 }
 
 /** Deletes an account's own row. Everything read through the account must be gone already: the log refers to the account. */

@@ -7,25 +7,36 @@ import {
   JSON_RPC_VERSION,
   type JsonRpcId,
   type MethodResult,
-  PROTOCOL_VERSION
+  PROTOCOL_VERSION,
+  SETTING_KEYS,
+  SETTINGS,
+  SETTINGS_SCHEMA
 } from "@kuroko/protocol"
 import { onTestFinished } from "vitest"
 import { z } from "zod"
 import { isoTimeSchema } from "../../src/connectors/contract"
 import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
+import { CATALOG, costOf } from "../../src/models/catalog"
+import { keyNameOf } from "../../src/models/config"
+import { createProviderRegistry } from "../../src/models/registry"
+import { createModelRunner } from "../../src/models/run"
+import type { LlmRequest, ModelRunner, ProviderName } from "../../src/models/types"
 import { createAllowList } from "../../src/platform/http"
 import { seededRandom } from "../../src/platform/random"
-import { memorySecrets } from "../../src/platform/secrets"
+import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
 import { createSessionService, sessionHandlers } from "../../src/server/session"
 import { chooseStt, type SttProviderTable } from "../../src/server/stt"
+import { readSettings } from "../../src/store/index"
 import {
   FakeClock,
   MemoryLogger,
+  RecordedHttp,
+  ScriptedLlm,
   ScriptedSockets,
   startTestCore,
   type TempHome,
@@ -62,7 +73,26 @@ export const HEALTH: MethodResult<"health"> = {
   eventLoopDelayMs: { p50: 0, p99: 0 },
   jobs: { pending: 0, running: 0, failed: 0 },
   sttProvider: null,
-  session: "idle"
+  session: "idle",
+  models: { answer: false, embedding: false },
+  vectors: { embedded: 0, waiting: 0 }
+}
+
+/** How the legs of a search end in a core that holds no vectors: by key and by word they searched, by meaning there was nothing to. */
+export const KEYWORD_LEGS: MethodResult<"search.query">["legs"] = { exact: "ok", keyword: "ok", vector: "off" }
+
+/** What the stand-in for answer.get answers with, whatever answer is asked for. */
+export const STORED_ANSWER: MethodResult<"answer.get"> = {
+  answerId: "answer-stand-in",
+  askedAt: "2026-03-02T09:00:00.000Z",
+  question: "When does the rollout start?",
+  state: "not_recorded",
+  reason: "nothing_found",
+  error: null,
+  lines: [],
+  citations: [],
+  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, totalMs: 2 },
+  verdict: null
 }
 
 /** What the stand-in for search.open answers with, whatever chunk is asked for. */
@@ -77,11 +107,9 @@ export const OPENED: MethodResult<"search.open"> = {
 }
 
 /** What the stand-ins for the settings methods answer with, whatever they are asked: every setting as a new core has it. */
-export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = {
-  "answer.notes": "",
-  "stt.provider": null,
-  "stt.endpoints": {}
-}
+export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = SETTINGS_SCHEMA.parse(
+  Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
+)
 
 /** The meeting the stand-ins for the session and meetings methods answer with, whatever is asked. */
 export const MEETING: MethodResult<"meetings.get">["meeting"] = {
@@ -114,9 +142,14 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
   "settings.update": () => ({ settings: SETTINGS_AS_NEW }),
   "settings.set": () => ({ settings: SETTINGS_AS_NEW }),
-  "search.query": () => ({ hits: [], vectorSearch: "off" }),
+  "search.query": () => ({ hits: [], legs: KEYWORD_LEGS }),
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),
+  "answer.ask": () => ({ answerId: STORED_ANSWER.answerId }),
+  "answer.cancel": () => ({ cancelled: false }),
+  "answer.feedback": () => ({}),
+  "answer.get": () => STORED_ANSWER,
+  "usage.summary": () => ({ usage: [] }),
   "index.rebuild": () => ({ accounts: [] }),
   "session.start": () => ({ meetingId: MEETING.meetingId }),
   "session.pause": () => ({}),
@@ -129,6 +162,44 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "meetings.get": () => ({ meeting: MEETING, lines: [] }),
   "meetings.delete": () => ({}),
   "dev.seed": () => SEEDED
+}
+
+/** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */
+export function excerptTitled(request: LlmRequest, title: string): number {
+  const label = request.messages[0]?.text.split("\n").find((line) => line.includes(`title: ${title} `))
+  const number = /^\[E(\d+)\]/.exec(label ?? "")?.[1]
+  if (number === undefined) throw new Error(`the evidence holds no excerpt titled ${title}`)
+  return Number(number)
+}
+
+/** A model runner over a bench's store, built as a core builds its own, with a scripted stand-in for each provider. */
+export interface BenchModels {
+  models: ModelRunner
+  secrets: Secrets
+  providers: Readonly<Record<ProviderName, ScriptedLlm>>
+}
+
+/**
+ * Builds the models of a bench; it holds a made-up key for each of the providers named, which is none unless the test names some.
+ * The keys are kept in `secrets` when the test hands one over: the store the rest of what it builds reads its keys from.
+ */
+export function modelsOver(bench: Bench, keys: readonly ProviderName[] = [], secrets: Secrets = memorySecrets()): BenchModels {
+  const { db, clock, logger } = bench
+  for (const name of keys) secrets.set(keyNameOf(name), `made-up-${name}-key`)
+  const allowList = createAllowList()
+  const providers = { openai: new ScriptedLlm({ clock, name: "openai" }), anthropic: new ScriptedLlm({ clock, name: "anthropic" }) }
+  const settings = (): ReturnType<typeof readSettings> => readSettings(db, logger)
+  const registry = createProviderRegistry({
+    adapters: { openai: () => providers.openai, anthropic: () => providers.anthropic },
+    catalog: CATALOG,
+    secrets,
+    settings,
+    http: new RecordedHttp([], { allowList, clock, logger }),
+    allowList,
+    logger
+  })
+  const models = createModelRunner({ ...bench, secrets, settings, catalog: CATALOG, costOf, providers: registry })
+  return { models, secrets, providers }
 }
 
 /** The small made-up workspace kept in the repository, found from this file's own place. */

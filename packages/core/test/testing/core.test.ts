@@ -7,7 +7,16 @@ import { KurokoError } from "../../src/platform/errors"
 import { HomeInUseError, lockHome } from "../../src/platform/homeLock"
 import { homePaths } from "../../src/platform/paths"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
-import { FakeClock, fakeLoopDelay, MemoryLogger, ScriptedStt, startTestCore, tempHome, type TempHome } from "../../src/testing/index"
+import {
+  FakeClock,
+  fakeLoopDelay,
+  MemoryLogger,
+  ScriptedLlm,
+  ScriptedStt,
+  startTestCore,
+  tempHome,
+  type TempHome
+} from "../../src/testing/index"
 import { stoppedAfterTest } from "../platform/support"
 
 const TEMPORARY_ROOT = fs.realpathSync(os.tmpdir())
@@ -52,6 +61,32 @@ describe("startTestCore", () => {
     expect(testCore.platform.clock).toBeInstanceOf(FakeClock)
     expect(testCore.platform.logger).toBe(logger)
     expect(await testCore.client.call("health", {})).toMatchObject({ uptimeMs: 1_500, eventLoopDelayMs: { p50: 2, p99: 31.5 } })
+  })
+
+  test("gives the core a scripted stand-in for each model provider, which the core takes for the provider once it holds its key", async () => {
+    const testCore = await startTestCore({ secrets: memorySecrets({ "anthropic.apiKey": "made-up-anthropic-key" }) })
+    onTestFinished(() => testCore.stop())
+    const { openai, anthropic } = testCore.providers
+
+    expect([openai, anthropic].map((provider) => [provider instanceof ScriptedLlm, provider.name])).toEqual([
+      [true, "openai"],
+      [true, "anthropic"]
+    ])
+    expect(await testCore.client.call("health", {})).toMatchObject({ models: { answer: true, embedding: false } })
+    await testCore.client.call("secrets.set", { name: "openai.apiKey", value: "made-up-openai-key" })
+    expect(await testCore.client.call("health", {})).toMatchObject({ models: { answer: true, embedding: true } })
+    // Whatever key the core holds, nothing of a test core reaches a provider: no request was recorded for it to play back.
+    expect(testCore.platform.http.requests).toEqual([])
+  })
+
+  test("starts the core without the vector extension when the test asks for that", async () => {
+    const plain = await startTestCore()
+    onTestFinished(() => plain.stop())
+    const without = await startTestCore({ vecExtensionPath: null })
+    onTestFinished(() => without.stop())
+
+    expect(await plain.client.call("health", {})).toMatchObject({ status: "ok", vectorSearch: true })
+    expect(await without.client.call("health", {})).toMatchObject({ status: "degraded", vectorSearch: false })
   })
 
   test("serves the development methods only when the test asks for them, as a core does", async () => {

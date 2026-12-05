@@ -84,7 +84,7 @@ describe("secretsFromEnv", () => {
   })
 
   // A file of variables whose lines end as another system ends them leaves a carriage return on every value it sets.
-  test("takes a key without the white space around it, and with whatever white space lies inside it", () => {
+  test("takes a key without the white space around it, and with the spaces and tabs that lie inside it", () => {
     const env = {
       OPENAI_API_KEY: "made-up-quoll-key\r",
       ANTHROPIC_API_KEY: "  made-up-numbat-key\t",
@@ -117,6 +117,10 @@ describe("secretsFromEnv", () => {
     ["an ellipsis inside it", `made-up${String.fromCharCode(0x2026)}key`],
     ["a zero-width space at its end", `made-up-key${String.fromCharCode(0x200b)}`],
     ["an escape character inside it", `made-up${String.fromCharCode(0x1b)}key`],
+    ["a zero-width space inside it", `made-up${String.fromCharCode(0x200b)}key`],
+    ["the ellipsis of a masked key inside it", `made-up-${String.fromCharCode(0x2026)}x9Qf`],
+    ["a no-break space inside it", `made-up${String.fromCharCode(0xa0)}key`],
+    ["a NUL inside it", `made-up${String.fromCharCode(0)}key`],
     ["501 characters", "k".repeat(501)],
     ["614 characters", "k".repeat(614)]
   ])("takes no key from a variable with %s, which is not what a key can be", (_label, value) => {

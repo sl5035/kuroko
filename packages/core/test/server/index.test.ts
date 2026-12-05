@@ -22,11 +22,12 @@ import { eventLoopTurn, greetedPeer, serveRpc, successOf } from "./support"
 
 const NOT_WRITTEN = "Nobody wrote this down."
 
-/** The index methods on a socket, over the bench's store. */
+/** The index methods on a socket, over the bench's store; `wakes` counts the calls to the background work. */
 async function rebuilding(bench: Bench) {
-  const { socketPath, logger } = await serveRpc(indexHandlers(bench))
+  const wakes: string[] = []
+  const { socketPath, logger } = await serveRpc(indexHandlers({ ...bench, wake: () => void wakes.push("wake") }))
   const peer = await greetedPeer(socketPath)
-  return { rpcLogger: logger, rebuild: () => peer.request(1, "index.rebuild", {}) }
+  return { rpcLogger: logger, wakes, rebuild: () => peer.request(1, "index.rebuild", {}) }
 }
 
 /** A bench whose two accounts hold chunks: an issue and a thread in one, a document in the other. */
@@ -105,6 +106,23 @@ describe("index.rebuild", () => {
     })
     expect(search(bench.db, "nobody")).toEqual([NOT_WRITTEN, NOT_WRITTEN])
     expect(bench.db.all("SELECT DISTINCT account_id AS id FROM chunk WHERE text <> ?", NOT_WRITTEN)).toEqual([{ id: OTHER_ACCOUNT }])
+  })
+
+  test("tells the background work once the chunks are cut, also when the rebuild failed on the way", async () => {
+    const done = await rebuilding(await twoAccounts())
+    const broken = openBench()
+    append(broken, [issue("issue-1")])
+    await deriveQueued(broken)
+    // Without the table that says which objects are live, a rebuild cannot so much as list what to cut.
+    broken.db.exec("DROP TABLE object_head")
+    const failed = await rebuilding(broken)
+
+    await done.rebuild()
+    const refusal = await failed.rebuild()
+
+    expect(done.wakes).toEqual(["wake"])
+    expect(refusal).toMatchObject({ error: { data: { code: "internal" } } })
+    expect(failed.wakes).toEqual(["wake"])
   })
 
   test("says how many units of an account could not be derived, and rebuilds the rest", async () => {

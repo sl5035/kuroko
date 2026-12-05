@@ -1,0 +1,277 @@
+import { RpcError } from "@kuroko/protocol"
+import type { Retrieval } from "../index/types"
+import { ProviderError, type LlmImage } from "../models/types"
+import { errorFields, type LogFields } from "../platform/logger"
+import { newId, type Random } from "../platform/random"
+import {
+  finishAnswer,
+  insertAnswer,
+  type AnswerCitation,
+  type AnswerOutcome,
+  type AnswerTimings,
+  type AnswerTrigger
+} from "../store/answers"
+import type { ObjectRef } from "../store/events"
+import type { EvidencePack } from "./evidence"
+import { newProgress, runFastPath, type AbstainReason, type FastPathHooks, type FastPathProgress, type FastPathSeams } from "./fastPath"
+import { lineOf, type LineKind, type ReplyLine } from "./parse"
+import { FAST_PROMPT } from "./prompts/fast"
+
+/** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
+export type FailureCode = "not_configured" | "rate_limited" | "provider_error" | "internal"
+
+export interface AskRequest {
+  question: string
+  /** The user's screen, when the question is about it. */
+  image?: LlmImage
+  trigger: AnswerTrigger
+  /** The meeting the question was asked in, if any: the answer then goes when that meeting does. */
+  meetingId?: string
+}
+
+/** A line of an answer as it is shown. It passed every check. */
+export interface AnswerLine {
+  kind: LineKind
+  /** What the line says, without its citation marks. */
+  text: string
+  /** The numbers of the excerpts it rests on. */
+  cites: number[]
+  /** Whether it rests on the screen alone: code cannot read the image, so its names and numbers went unchecked. */
+  screenOnly: boolean
+  /** Whether a check of what it claims found that its excerpts say it. The checks compare words, so no line is yet. */
+  confirmed: boolean
+}
+
+/** An excerpt an answer cites, with what it takes to show it and to open it. */
+export interface CitedExcerpt extends AnswerCitation {
+  title: string
+  url: string | null
+  /** When the newest version the excerpt was cut from happened. */
+  ts: string
+}
+
+/** The end of an answer: how it ended and why, how long it took, and how each leg of its search ended, or null if the search never did. */
+export interface AnswerEnd {
+  type: "end"
+  answerId: string
+  outcome: AnswerOutcome
+  reason: AbstainReason | FailureCode | null
+  timings: AnswerTimings
+  legs: Retrieval["legs"] | null
+}
+
+/**
+ * What the engine tells of an answer: its stages, each line as it passes, and its end. Before a line that cites an
+ * excerpt no line cited yet, it tells every excerpt cited so far, so a line's numbers can be shown for what they are at once.
+ */
+export type AnswerEvent =
+  | { type: "state"; answerId: string; state: "retrieving" | "generating" }
+  | { type: "line"; answerId: string; line: AnswerLine }
+  | { type: "citations"; answerId: string; citations: CitedExcerpt[] }
+  | AnswerEnd
+
+/** Where the engine tells of its answers; the wiring hands it one that passes each event on to whoever follows the answer. */
+export type AnswerSink = (event: AnswerEvent) => void
+
+export interface AnswerEngine {
+  /** Stores the question as a running answer and returns its id at once. The answer is worked out afterwards, and told to the sink. */
+  ask(request: AskRequest): string
+  /** Stops a running answer, which ends as cancelled before this returns. False when no answer with that id is running. */
+  cancel(answerId: string): boolean
+}
+
+export interface AnswerEngineOptions extends FastPathSeams {
+  random: Random
+  sink: AnswerSink
+}
+
+interface Run {
+  trigger: AnswerTrigger
+  /** `clock.monotonic()` when the question was asked. */
+  startedAt: number
+  controller: AbortController
+  progress: FastPathProgress
+  /** The lines handed on so far. */
+  lines: ReplyLine[]
+  /** How many excerpts the sink has been told of. */
+  citationsTold: number
+  firstLineMs: number | null
+}
+
+interface Ending {
+  state: AnswerOutcome
+  reason: AbstainReason | FailureCode | null
+}
+
+const SCOPE = "answer"
+
+/** Builds the engine of a core. Every answer it starts ends in a stored final state, whatever the search or the model does. */
+export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
+  const { db, clock, random, logger, sink } = options
+  const runs = new Map<string, Run>()
+
+  /** Ends a running answer: stores how it ended, logs how long it took, and tells the sink. One that has ended is left alone. */
+  function settle(answerId: string, run: Run, { state, reason }: Ending): void {
+    if (!runs.delete(answerId)) return
+    const { progress, lines } = run
+    const timings: AnswerTimings = {
+      retrievalMs: progress.retrievalMs,
+      firstTextMs: progress.firstTextMs,
+      firstLineMs: run.firstLineMs,
+      totalMs: Math.round(clock.monotonic() - run.startedAt)
+    }
+    const text = lines.length === 0 ? null : lines.map(written).join("\n")
+    try {
+      const { pack } = progress
+      finishAnswer(db, answerId, {
+        state,
+        reason,
+        text,
+        timings,
+        citations: citedExcerpts(lines, pack),
+        objects: sentObjects(pack)
+      })
+      logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run) })
+    } finally {
+      // Whoever follows the answer hears of its end even when the end could not be stored.
+      sink({ type: "end", answerId, outcome: state, reason, timings, legs: progress.legs })
+    }
+  }
+
+  async function work(answerId: string, request: AskRequest, run: Run): Promise<void> {
+    // The caller has the id before anything is told of the answer, and the search does not run inside the caller's own call.
+    await clock.turn()
+    if (!runs.has(answerId)) return
+    // Nothing is told of an answer once it has ended, also when it is the sink itself that cancels it as it is told something.
+    const hooks: FastPathHooks = {
+      state(state) {
+        if (runs.has(answerId)) sink({ type: "state", answerId, state })
+      },
+      line(line) {
+        if (!runs.has(answerId)) return
+        const citations = citedExcerpts([...run.lines, line], run.progress.pack)
+        if (citations.length > run.citationsTold) {
+          run.citationsTold = citations.length
+          sink({ type: "citations", answerId, citations })
+          if (!runs.has(answerId)) return
+        }
+        run.lines.push(line)
+        run.firstLineMs ??= Math.round(clock.monotonic() - run.startedAt)
+        sink({ type: "line", answerId, line: shown(line) })
+      }
+    }
+    const { question, image } = request
+    let ending: Ending
+    try {
+      ending = await runFastPath(options, { answerId, question, image, signal: run.controller.signal }, run.progress, hooks)
+    } catch (err) {
+      // A cancelled answer has ended already, and what its unwinding throws is the cancellation itself.
+      if (!runs.has(answerId)) return
+      const reason = failureCodeOf(err)
+      logger.warn(SCOPE, "failed", { answerId, reason, ...errorFields(err) })
+      ending = { state: "failed", reason }
+    }
+    settle(answerId, run, ending)
+  }
+
+  return {
+    ask(request) {
+      const startedAt = clock.monotonic()
+      const answerId = newId(clock, random)
+      insertAnswer(db, {
+        id: answerId,
+        meetingId: request.meetingId ?? null,
+        askedAt: new Date(clock.now()).toISOString(),
+        trigger: request.trigger,
+        question: request.question,
+        promptVersion: FAST_PROMPT.version
+      })
+      const run: Run = {
+        trigger: request.trigger,
+        startedAt,
+        controller: new AbortController(),
+        progress: newProgress(),
+        lines: [],
+        citationsTold: 0,
+        firstLineMs: null
+      }
+      runs.set(answerId, run)
+      // The isolation boundary: whatever the end of an answer throws is logged by name, and the core goes on serving.
+      void work(answerId, request, run).catch((err: unknown) => logger.error(SCOPE, "run_failed", { answerId, ...errorFields(err) }))
+      return answerId
+    },
+    cancel(answerId) {
+      const run = runs.get(answerId)
+      if (run === undefined) return false
+      run.controller.abort()
+      settle(answerId, run, { state: "cancelled", reason: null })
+      return true
+    }
+  }
+}
+
+/** The code for what kept an answer from being worked out. Only a failure of the provider is told as one. */
+function failureCodeOf(err: unknown): FailureCode {
+  // What the model runner throws when no key is set for the provider that serves the role.
+  if (err instanceof RpcError && err.code === "not_configured") return "not_configured"
+  if (!(err instanceof ProviderError)) return "internal"
+  // A key the provider refuses is as good as none: the user has to set one that works.
+  if (err.failure === "auth") return "not_configured"
+  return err.failure === "rate_limited" ? "rate_limited" : "provider_error"
+}
+
+/** The excerpts the lines cite, in the order of their numbers. Each points at the object its chunk begins with. */
+function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): CitedExcerpt[] {
+  const cited = new Set(lines.flatMap((line) => line.excerpts))
+  const excerpts = pack?.excerpts.filter((excerpt) => cited.has(excerpt.n)) ?? []
+  return excerpts.map(({ n, chunk }) => {
+    const { id: chunkId, source, title, url, ts } = chunk
+    const [first] = chunk.spans
+    return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts }
+  })
+}
+
+/**
+ * Every object the excerpts the model was sent were cut from, cited or not. A line's names and numbers are held to the
+ * excerpts it cites, and its other words to none: the model can have copied them from any excerpt it read.
+ */
+function sentObjects(pack: EvidencePack | null): ObjectRef[] {
+  const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
+  return chunks.flatMap(({ accountId, source, spans }) => spans.map(({ objectId }) => ({ accountId, source, objectId })))
+}
+
+/** The lines of an answer as they were shown, read back from the text it is stored as. A side of a conflict comes back as a bullet. */
+export function shownLines(text: string | null): AnswerLine[] {
+  if (text === null) return []
+  return text.split("\n").map((line) => shown(lineOf(line, line.startsWith("- ") ? "bullet" : "headline")))
+}
+
+function shown({ kind, text, excerpts, screen }: ReplyLine): AnswerLine {
+  // Nothing checks what a line claims: one that passed can still turn round what its excerpt says, in the excerpt's words.
+  return { kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, confirmed: false }
+}
+
+/** A line as it is stored: in the shape the model was asked for, so that what was shown can be read back with what it cites. */
+function written({ kind, text, excerpts, screen }: ReplyLine): string {
+  const marks = `${excerpts.map((n) => `[E${n}]`).join("")}${screen ? "[S]" : ""}`
+  return `${kind === "headline" ? "" : "- "}${text} ${marks}`
+}
+
+/** What the timing line says of a run beside its timings: counts and the legs' statuses, and nothing of what was asked or said. */
+function counts({ progress, lines }: Run): LogFields {
+  const { legs, hits, stale, pack, dropped, droppedStale } = progress
+  return {
+    exact: legs?.exact ?? null,
+    keyword: legs?.keyword ?? null,
+    vector: legs?.vector ?? null,
+    hits,
+    stale,
+    excerpts: pack?.excerpts.length ?? 0,
+    lines: lines.length,
+    droppedCitation: dropped.citation,
+    droppedNumber: dropped.number,
+    droppedName: dropped.name,
+    droppedLink: dropped.link,
+    droppedStale
+  }
+}

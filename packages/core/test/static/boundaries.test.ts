@@ -93,16 +93,16 @@ describe("packages/core/src", () => {
   )
 
   // Installed for the desktop app or for a tool, so each of these resolves from the core although the core never asked for it.
-  it.each(["got", "openai", "eventsource", "undici", "axios", "@octokit/rest", "typescript", "zod/mini", "ws/lib/websocket.js", "vitest"])(
+  it.each(["got", "eventsource", "undici", "axios", "@octokit/rest", "typescript", "zod/mini", "ws/lib/websocket.js", "vitest"])(
     "may not import %s, which is not one of its libraries, from the platform folder or from anywhere else",
     async (specifier) => {
       const refusal = finding(
         "kuroko/package-imports",
-        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod."
+        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk."
       )
 
       expect(await lint(UNTYPED, "packages/core/src/platform/http.ts", `import "${specifier}"`)).toEqual([refusal])
-      expect(await lint(UNTYPED, "packages/core/src/models/openAi.ts", `import "${specifier}"`)).toContainEqual(refusal)
+      expect(await lint(UNTYPED, "packages/core/src/models/openai.ts", `import "${specifier}"`)).toContainEqual(refusal)
     }
   )
 
@@ -141,9 +141,28 @@ describe("packages/evals", () => {
     expect(findings).toEqual([finding("kuroko/package-imports", "never imports from an app")])
   })
 
-  it("may import the core, its test doubles and the protocol", async () => {
-    const code = 'import "@kuroko/core"\nimport "@kuroko/core/testing"\nimport "@kuroko/protocol"\nimport "./simulator"'
+  it("may import the core, its test doubles, what it hands a benchmark and the protocol", async () => {
+    const names = ["@kuroko/core", "@kuroko/core/testing", "@kuroko/core/bench", "@kuroko/core/clock", "@kuroko/protocol", "./simulator"]
+    const code = names.map((name) => `import "${name}"`).join("\n")
     expect(await lint(UNTYPED, "packages/evals/src/runner.ts", code)).toEqual([])
+  })
+
+  it.each([
+    ["packages/evals/src/bench/search.ts", "../../../core/src/store/index"],
+    ["packages/evals/src/bench/command.ts", "../../../core/src/cli/flags"],
+    ["packages/evals/test/bench/corpus.test.ts", "../../../core/src/platform/random"],
+    ["packages/evals/src/runner.ts", "../../core/package.json"],
+    ["packages/evals/src/runner.ts", "../../protocol/src/index"]
+  ])("%s may not reach into another package by the path %s", async (file, specifier) => {
+    expect(await lint(UNTYPED, file, `import "${specifier}"`)).toEqual([
+      finding("kuroko/package-imports", "imports another package by its name")
+    ])
+    expect(await lint(UNTYPED, file, `await import("${specifier}")`)).toEqual([finding("kuroko/package-imports", "by its name")])
+  })
+
+  it("may import its own files by any path that stays inside the package", async () => {
+    const code = 'import "../cli"\nimport "./corpus"\nimport "../../test/support"'
+    expect(await lint(UNTYPED, "packages/evals/src/bench/search.ts", code)).toEqual([])
   })
 })
 
@@ -160,11 +179,15 @@ const CORE_PARTS = [
   "server",
   "cli",
   "client",
+  "bench",
   "main",
   "entry",
   "bin",
   "testing"
 ]
+
+// The parts that are one file at the root of the core's source, and no folder.
+const ROOT_FILES = ["bench", "main", "entry"]
 
 function allBut(...excluded: string[]): string[] {
   return CORE_PARTS.filter((part) => !excluded.includes(part))
@@ -184,6 +207,7 @@ const LAYERING: [file: string, mayImport: string[]][] = [
   ["server/socket.ts", allBut("testing")],
   ["cli/main.ts", allBut("testing")],
   ["client/index.ts", ["platform"]],
+  ["bench.ts", ["index", "ingest", "models", "store", "platform"]],
   ["main.ts", allBut("testing")],
   ["entry.ts", allBut("testing")],
   ["bin/core.ts", allBut("testing")],
@@ -193,7 +217,7 @@ const LAYERING: [file: string, mayImport: string[]][] = [
 ]
 
 function specifierFrom(file: string, part: string): string {
-  const target = part === "main" || part === "entry" ? part : `${part}/thing`
+  const target = ROOT_FILES.includes(part) ? part : `${part}/thing`
   const relative = path.posix.relative(path.posix.dirname(file), target)
   return relative.startsWith(".") ? relative : `./${relative}`
 }
@@ -446,6 +470,75 @@ describe("time, randomness and the network", () => {
   })
 })
 
+// Each model SDK with its adapter: the one file that may import it, because it hands the SDK the Http seam's fetch.
+const MODEL_SDKS: [library: string, adapter: string][] = [
+  ["openai", "packages/core/src/models/openai.ts"],
+  ["@anthropic-ai/sdk", "packages/core/src/models/anthropic.ts"]
+]
+
+describe("the model SDKs", () => {
+  // Beside an adapter, in the folder of the seams, in the wiring and among the test doubles: none of them is the adapter.
+  const OTHER_SOURCE = [
+    "packages/core/src/models/run.ts",
+    "packages/core/src/platform/http.ts",
+    "packages/core/src/answer/engine.ts",
+    "packages/core/src/main.ts",
+    "packages/core/src/testing/scriptedLlm.ts"
+  ]
+
+  it.each(MODEL_SDKS)("%s may be imported by its adapter, %s", async (library, adapter) => {
+    expect(await lint(UNTYPED, adapter, `import "${library}"`)).toEqual([])
+    expect(await lint(UNTYPED, adapter, `import { Client as _Client, type Reply as _Reply } from "${library}"`)).toEqual([])
+  })
+
+  it.each(MODEL_SDKS)("%s may be imported by no other file of the core, the other SDK's adapter among them", async (library, adapter) => {
+    const refusal = finding(
+      "kuroko/package-imports",
+      `Only ${adapter} may import ${library}: there the SDK is handed the Http seam's fetch.`
+    )
+    const otherAdapters = MODEL_SDKS.map(([, other]) => other).filter((other) => other !== adapter)
+
+    expect(otherAdapters).not.toEqual([])
+    for (const file of [...OTHER_SOURCE, ...otherAdapters]) {
+      expect(await lint(UNTYPED, file, `import "${library}"`), file).toEqual([refusal])
+    }
+  })
+
+  it.each(MODEL_SDKS)("%s is refused outside its adapter however the import is written", async (library, adapter) => {
+    const forms = [
+      `export * from "${library}"`,
+      `export { Client } from "${library}"`,
+      `await import("${library}")`,
+      `await import(\`${library}\`)`,
+      `import type { Client as _Client } from "${library}"`,
+      `import "${library}/resources/replies"`
+    ]
+
+    for (const code of forms) {
+      expect(await lint(UNTYPED, "packages/core/src/models/run.ts", code), code).toEqual([
+        finding("kuroko/package-imports", `Only ${adapter} may import ${library}`)
+      ])
+    }
+  })
+
+  it.each(MODEL_SDKS)(
+    "%s is its adapter's as a whole only: a file inside the SDK is not one of the core's libraries",
+    async (library, adapter) => {
+      expect(await lint(UNTYPED, adapter, `import "${library}/resources/replies"`)).toEqual([
+        finding("kuroko/package-imports", "only its own source files, Node's built-in modules and")
+      ])
+    }
+  )
+
+  it.each(MODEL_SDKS)("%s may not be imported by a test or by the evaluation code either", async (library, adapter) => {
+    const refusal = finding("kuroko/seam-imports", `Only ${adapter} may import ${library}`)
+
+    for (const code of [`import "${library}"`, `await import("${library}")`, `import "${library}/resources/replies"`]) {
+      for (const file of [...EVALS_SOURCE, ...TESTS]) expect(await lint(UNTYPED, file, code), `${file}: ${code}`).toEqual([refusal])
+    }
+  })
+})
+
 describe("loading a module the import rules cannot read", () => {
   const SOURCE = [...CORE_SOURCE, ...EVALS_SOURCE, ...PROTOCOL_SOURCE, "packages/core/src/platform/clock.ts"]
   const plainString = "Load modules with import and a plain string"
@@ -541,6 +634,21 @@ describe("the real seams", () => {
 
     expect(await lint(UNTYPED, "packages/core/src/client/index.ts", connect)).toEqual([])
     expect(await lint(UNTYPED, "packages/core/src/store/settings.ts", connect)).not.toEqual([])
+  })
+
+  it("the evaluation's command line may build the real clock, taken from the core's clock entry, and no other file of the evaluation code may", async () => {
+    const clock = 'import { systemClock } from "@kuroko/core/clock"\nexport const clock = systemClock()'
+
+    expect(await lint(UNTYPED, "packages/evals/src/cli.ts", clock)).toEqual([])
+    for (const file of ["packages/evals/src/bench/command.ts", "packages/evals/src/retrieval/suite.ts", ...EVALS_SOURCE]) {
+      expect(await lint(UNTYPED, file, clock), file).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+  })
+
+  it.each(REAL.filter((name) => name !== "systemClock"))("the evaluation's command line may not build %s", async (name) => {
+    const code = `import { ${name} as _taken } from "@kuroko/core"`
+
+    expect(await lint(UNTYPED, "packages/evals/src/cli.ts", code)).toEqual([finding("no-restricted-syntax", wiring)])
   })
 
   it("every part may still import the types of the seams, and what builds nothing real", async () => {

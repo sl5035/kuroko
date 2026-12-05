@@ -1,0 +1,280 @@
+import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
+import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
+import type { ChunkRow } from "../../src/store/chunks"
+import type { Db } from "../../src/store/database"
+import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { append, at, deriveQueued, document, issue, message, openBench, type Bench } from "../ingest/support"
+
+/** 2026-12-04T15:00:00.000Z: the moment every question here is asked at. */
+export const NOW = Date.UTC(2026, 11, 4, 15)
+
+export const QUESTION = "Who owns the billing migration now?"
+
+export const OWNER_TITLE = "ENG-101 Migrate billing to the new ledger service"
+export const KICKOFF_TITLE = "#billing-migration, 2026-10-10 09:00"
+export const DESIGN_TITLE = "Billing migration design"
+
+/** The issue of a made-up billing migration: Theo Brandt has it since 2026-10-10, when Maya Okafor handed it over. */
+export const OWNER_ISSUE = issue(
+  "issue-101",
+  {
+    key: "ENG-101",
+    title: "Migrate billing to the new ledger service",
+    text: "Move invoice and payment writes onto the ledger service.",
+    fields: { status: "In Review", assignee: "Theo Brandt", dueDate: "2026-11-21" },
+    changes: [{ field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T10:05:00.000Z", actorRef: null }]
+  },
+  { occurredAt: "2026-11-03T16:20:00.000Z" }
+)
+
+export const KICKOFF_MESSAGE = message("m-kickoff", {
+  authorName: "Jonas Reiter",
+  containerId: "C-billing",
+  containerName: "billing-migration",
+  text: "Kicking off the billing migration. Maya Okafor is leading it."
+})
+
+export const DESIGN_DOCUMENT = document("doc-design", {
+  title: "Billing migration design",
+  text: "Dual-write runs for two weeks before the cutover.\nThe cap on webhook retries is 3."
+})
+
+const USAGE = { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 40 }
+/** How the legs of the stand-in's search end unless a test says otherwise. */
+export const ALL_LEGS_OK: Retrieval["legs"] = { exact: "ok", keyword: "ok", vector: "ok" }
+
+/** A bench at the moment the questions are asked, holding the chunks of the three made-up sources above. */
+export async function seededBench(): Promise<Bench> {
+  const bench = openBench(new FakeClock(NOW))
+  append(bench, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
+  await deriveQueued(bench)
+  return bench
+}
+
+/** The id of the stored chunk with this title. */
+export function chunkTitled(db: Db, title: string): string {
+  const chunk = db.get<{ id: string }>("SELECT id FROM chunk WHERE title = ?", title)
+  if (chunk === undefined) throw new Error(`no chunk is titled ${title}`)
+  return chunk.id
+}
+
+/** A made-up chunk that no store holds, for what only reads one. */
+export function chunkRow(change: Partial<ChunkRow> = {}): ChunkRow {
+  const text = "The rollout starts on Monday."
+  return {
+    id: "made-up-chunk",
+    accountId: "acct-work",
+    source: "slack",
+    unitKey: "thread:m1",
+    ordinal: 0,
+    unitKind: "thread",
+    title: "#launch: The rollout starts on Monday.",
+    text,
+    spans: [{ objectId: "m1", eventSeq: 4, start: 0, end: text.length }],
+    textHash: "made-up-text-hash",
+    metaHash: "made-up-meta-hash",
+    url: "https://chat.example.test/launch/m1",
+    ts: at(0),
+    visibility: "public",
+    derivationId: "made-up-derivation",
+    ...change
+  }
+}
+
+export interface SearchOptions {
+  /** How each leg is said to have ended; every one of them well when omitted. */
+  legs?: Retrieval["legs"]
+  /** The legs that found each chunk, in the chunks' order; the keyword leg alone for a chunk the list does not reach. */
+  foundBy?: readonly RetrievalLeg[][]
+  /** How long a search takes on the bench's clock. */
+  searchMs?: number
+  /** Called while a search is under way. */
+  onSearch?: () => void
+}
+
+/** A search that finds nothing by itself: it answers with the chunks the test names, best first, and keeps what it was asked. */
+export function retrieverOf(
+  bench: Bench,
+  chunkIds: readonly string[],
+  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch }: SearchOptions = {}
+): { retrieve: Retrieve; asked: RetrieveInput[] } {
+  const asked: RetrieveInput[] = []
+  const retrieve: Retrieve = (input) => {
+    asked.push(input)
+    bench.clock.advance(searchMs)
+    onSearch?.()
+    const hits = chunkIds.map((chunkId, index) => {
+      const row = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk WHERE id = ?", chunkId)
+      return { chunkId, chunkRowid: row?.rowid ?? -1, score: 1 / (index + 1), legs: foundBy[index] ?? ["keyword" as const] }
+    })
+    return Promise.resolve({ hits, legs })
+  }
+  return { retrieve, asked }
+}
+
+/** A place in a scripted reply where it waits until the test lets it go on. */
+export interface Pause {
+  /** Resolves once the reply has got there: whoever reads it has read all that was scripted before, and waits for more. */
+  reached: Promise<void>
+  /** Lets the reply go on. */
+  resume(): void
+}
+
+/** One step of a scripted reply: a piece of it, its end, a failure in its place, or a pause. */
+export type ReplyStep =
+  | { type: "event"; event: LlmEvent; afterMs: number }
+  | { type: "throw"; error: unknown; afterMs: number }
+  | { type: "pause"; arrive(): void; resumed: Promise<void> }
+
+/** A piece of text in a scripted reply, arriving so many milliseconds after what came before it. */
+export function said(text: string, afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "text", text }, afterMs }
+}
+
+/** The end of a scripted reply. */
+export function ended(stop: Extract<LlmEvent, { type: "end" }>["stop"] = "complete", afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "end", usage: USAGE, stop }, afterMs }
+}
+
+/** A failure in place of the rest of a scripted reply. */
+export function threw(error: unknown, afterMs = 0): ReplyStep {
+  return { type: "throw", error, afterMs }
+}
+
+export function pause(): Pause & { step: ReplyStep } {
+  let arrive = (): void => {}
+  let resume = (): void => {}
+  const reached = new Promise<void>((resolve) => {
+    arrive = resolve
+  })
+  const resumed = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  return { reached, resume: () => resume(), step: { type: "pause", arrive: () => arrive(), resumed } }
+}
+
+interface RunnerCall {
+  role: string
+  request: RoleRequest
+  purposeRef: string | undefined
+}
+
+/**
+ * A model runner whose replies the test scripts piece by piece; it keeps every request it was sent. Like a real runner
+ * it ends a reply with a cancellation when the request's signal aborts, unless it is built to go on regardless.
+ */
+export class ScriptedRunner implements ModelRunner {
+  readonly calls: RunnerCall[] = []
+  private readonly replies: ReplyStep[][] = []
+
+  constructor(
+    private readonly clock: FakeClock,
+    private readonly options: { ignoresAbort?: boolean; onCall?: () => void } = {}
+  ) {}
+
+  /** Scripts the reply to the next call that has none yet. */
+  reply(...steps: ReplyStep[]): void {
+    this.replies.push(steps)
+  }
+
+  stream(role: string, request: RoleRequest, purposeRef?: string): AsyncIterable<LlmEvent> {
+    this.calls.push({ role, request, purposeRef })
+    this.options.onCall?.()
+    const steps = this.replies.shift()
+    if (steps === undefined) throw new Error("the test scripted no reply for this call")
+    return this.play(steps, request.signal)
+  }
+
+  embed(): Promise<Float32Array[]> {
+    return Promise.reject(new Error("the fast path embeds nothing itself"))
+  }
+
+  embedding(): null {
+    return null
+  }
+
+  private async *play(steps: ReplyStep[], signal: AbortSignal | undefined): AsyncGenerator<LlmEvent> {
+    for (const step of steps) {
+      if (step.type === "pause") {
+        step.arrive()
+        await (this.options.ignoresAbort === true ? step.resumed : unlessAborted(step.resumed, signal))
+        continue
+      }
+      this.clock.advance(step.afterMs)
+      if (step.type === "throw") throw step.error
+      yield step.event
+    }
+  }
+}
+
+function unlessAborted(wait: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(new ProviderError("openai", "cancelled")), { once: true })
+    void wait.then(resolve)
+  })
+}
+
+type EndEvent = Extract<AnswerEvent, { type: "end" }>
+
+/** A sink that keeps everything it is told, in order, and lets a test wait for the end of an answer. */
+export class Told {
+  readonly events: AnswerEvent[] = []
+  private readonly waiting = new Map<string, (end: EndEvent) => void>()
+
+  readonly sink: AnswerSink = (event) => {
+    this.events.push(event)
+    if (event.type === "end") this.waiting.get(event.answerId)?.(event)
+  }
+
+  /** The end of an answer, once the engine has told it. */
+  end(answerId: string): Promise<EndEvent> {
+    const told = this.events.find((event): event is EndEvent => event.type === "end" && event.answerId === answerId)
+    return told === undefined ? new Promise((resolve) => this.waiting.set(answerId, resolve)) : Promise.resolve(told)
+  }
+
+  /** What was told of one answer, each event without the answer's id. */
+  of(answerId: string): unknown[] {
+    return this.events.filter((event) => event.answerId === answerId).map(({ answerId: _id, ...rest }) => rest)
+  }
+
+  /** The kinds of event told of one answer, in order. */
+  kinds(answerId: string): string[] {
+    return this.events.filter((event) => event.answerId === answerId).map((event) => event.type)
+  }
+}
+
+export interface Setup {
+  bench: Bench
+  engine: AnswerEngine
+  runner: ScriptedRunner
+  logger: MemoryLogger
+  told: Told
+  /** What the search was asked. */
+  asked: RetrieveInput[]
+}
+
+export interface EngineOptions extends SearchOptions {
+  runner?: ScriptedRunner
+  /** A search to use in place of the one that answers with the chunks. */
+  retrieve?: Retrieve
+  /** A sink to use in place of the one that keeps what it is told. */
+  sink?: AnswerSink
+}
+
+/** An engine over a bench, a scripted runner and a search that answers with the chunks titled so, best first. */
+export function engineOver(bench: Bench, titles: readonly string[], options: EngineOptions = {}): Setup {
+  const runner = options.runner ?? new ScriptedRunner(bench.clock)
+  const logger = new MemoryLogger()
+  const told = new Told()
+  const chunkIds = titles.map((title) => chunkTitled(bench.db, title))
+  const { retrieve, asked } = retrieverOf(bench, chunkIds, options)
+  const engine = createAnswerEngine({
+    ...bench,
+    logger,
+    runner,
+    retrieve: options.retrieve ?? retrieve,
+    sink: options.sink ?? told.sink
+  })
+  return { bench, engine, runner, logger, told, asked }
+}

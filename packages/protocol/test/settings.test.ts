@@ -17,16 +17,26 @@ import {
 
 const DEFAULTS = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
 
+const NO_ROLE_SET = { "answer.fast": null, "answer.deep": null, classify: null, extract: null }
+const WOMBAT = { provider: "openai", model: "made-up-wombat-2", effort: "low" }
+
 describe("the settings table", () => {
   it("lists the product settings the core owns", () => {
-    expect(SETTING_KEYS).toEqual(["answer.notes", "stt.provider", "stt.endpoints"])
+    expect(SETTING_KEYS).toEqual(["answer.notes", "stt.provider", "stt.endpoints", "models.roles", "models.embedding", "models.endpoints"])
   })
 
   // The addresses decide where a meeting's audio is sent, so they are the shell's and the command line's to set.
-  it("lets a window change the notes for answers and the speech-to-text provider, and not where audio is sent", () => {
-    expect(WINDOW_SETTING_KEYS).toEqual(["answer.notes", "stt.provider"])
-    expect(SETTING_KEYS.filter((key) => SETTINGS[key].window)).toEqual(["answer.notes", "stt.provider"])
+  it("lets a window change the notes for answers, the speech-to-text provider and which models are used, and nothing else", () => {
+    expect(WINDOW_SETTING_KEYS).toEqual(["answer.notes", "stt.provider", "models.roles", "models.embedding"])
+    expect(SETTING_KEYS.filter((key) => SETTINGS[key].window)).toEqual(["answer.notes", "stt.provider", "models.roles", "models.embedding"])
     expect(SETTINGS["stt.endpoints"].window).toBe(false)
+  })
+
+  // Where a provider's requests go decides who reads the prompts, so that is not a window's to change.
+  it("keeps the providers' endpoints from every window", () => {
+    expect(SETTINGS["models.endpoints"].window).toBe(false)
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "models.endpoints": {} }).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.safeParse({ "models.endpoints": {} }).success).toBe(true)
   })
 
   it.each(SETTING_KEYS)("gives %s a default that its own schema takes as it is", (key) => {
@@ -126,12 +136,176 @@ describe("the settings table", () => {
     "answer.notes ",
     "stt",
     "stt.endpoints.deepgram",
+    "models",
+    "models.keys",
     "toString",
     "constructor",
     "__proto__"
   ])("isSettingKey and the key schema do not know %j", (key) => {
     expect(isSettingKey(key)).toBe(false)
     expect(SETTING_KEY_SCHEMA.safeParse(key).success).toBe(false)
+  })
+})
+
+describe("the models that serve the roles", () => {
+  const { schema } = SETTINGS["models.roles"]
+
+  it("start as the core's own choice for every role a language model has", () => {
+    expect(SETTINGS["models.roles"].default).toEqual(NO_ROLE_SET)
+    expect(Object.keys(schema.shape)).toEqual(["answer.fast", "answer.deep", "classify", "extract"])
+  })
+
+  it("take a provider, a model and an effort for a role, and null for a role that is left to the core", () => {
+    const roles = { ...NO_ROLE_SET, "answer.fast": WOMBAT, extract: { provider: "anthropic", model: "made-up-quoll-1", effort: "none" } }
+
+    expect(schema.parse(roles)).toStrictEqual(roles)
+  })
+
+  it.each(["openai", "anthropic"])("take the provider %s", (provider) => {
+    expect(schema.safeParse({ ...NO_ROLE_SET, classify: { ...WOMBAT, provider } }).success).toBe(true)
+  })
+
+  it.each(["none", "low", "medium", "high"])("take the effort %s", (effort) => {
+    expect(schema.safeParse({ ...NO_ROLE_SET, classify: { ...WOMBAT, effort } }).success).toBe(true)
+  })
+
+  it.each(["made-up-wombat-2", "made-up.wombat.2.5", "ft:made-up-wombat:acme::a1B2", "accounts/acme/models/wombat_v2", "w"])(
+    "take the model name %s",
+    (model) => {
+      expect(schema.safeParse({ ...NO_ROLE_SET, classify: { ...WOMBAT, model } }).success).toBe(true)
+    }
+  )
+
+  it.each([
+    ["no name", ""],
+    ["a name with a space in it", "made-up wombat"],
+    ["a name that ends in a line break", "made-up-wombat-2\n"],
+    ["a name that starts with a dash", "-made-up-wombat"],
+    ["a name with a sign no provider writes in one", "made-up-wombat@acme"],
+    ["a name of 101 characters", "w".repeat(101)],
+    ["a name that is a number", 2]
+  ])("refuse a model with %s", (_label, model) => {
+    expect(schema.safeParse({ ...NO_ROLE_SET, classify: { ...WOMBAT, model } }).success).toBe(false)
+    expect(schema.safeParse({ ...NO_ROLE_SET, classify: { ...WOMBAT, model: "w".repeat(100) } }).success).toBe(true)
+  })
+
+  it.each([
+    ["a role left out", { "answer.fast": null, "answer.deep": null, classify: null }],
+    ["a role no language model has", { ...NO_ROLE_SET, embed: WOMBAT }],
+    ["a role that is not there to set", { ...NO_ROLE_SET, summarise: null }],
+    ["a provider no core has a key for", { ...NO_ROLE_SET, classify: { ...WOMBAT, provider: "made-up-provider" } }],
+    ["an effort no model is asked for", { ...NO_ROLE_SET, classify: { ...WOMBAT, effort: "maximum" } }],
+    ["a role with no effort", { ...NO_ROLE_SET, classify: { provider: "openai", model: "made-up-wombat-2" } }],
+    ["a role with no provider", { ...NO_ROLE_SET, classify: { model: "made-up-wombat-2", effort: "low" } }],
+    ["a role given as a model's name alone", { ...NO_ROLE_SET, classify: "made-up-wombat-2" }],
+    ["a role with an endpoint of its own", { ...NO_ROLE_SET, classify: { ...WOMBAT, endpoint: "https://models.example.test" } }],
+    ["no roles at all", null]
+  ])("refuse %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe("the embedding model", () => {
+  const { schema } = SETTINGS["models.embedding"]
+  const NUMBAT = { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 }
+
+  it("starts as the core's own choice, and takes a provider, a model and the length of a vector", () => {
+    expect(SETTINGS["models.embedding"].default).toBeNull()
+    expect(schema.parse(NUMBAT)).toStrictEqual(NUMBAT)
+    expect(schema.parse(null)).toBeNull()
+  })
+
+  it("takes a vector of 1 to 4,096 numbers", () => {
+    expect([1, 256, 1_536, 4_096].map((dimensions) => schema.safeParse({ ...NUMBAT, dimensions }).success)).toEqual([
+      true,
+      true,
+      true,
+      true
+    ])
+    expect([0, -512, 4_097, 512.5, "512", null].map((dimensions) => schema.safeParse({ ...NUMBAT, dimensions }).success)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ])
+  })
+
+  it.each([
+    ["a provider no core has a key for", { ...NUMBAT, provider: "made-up-provider" }],
+    ["a model's name with a space in it", { ...NUMBAT, model: "made-up numbat" }],
+    ["no length for a vector", { provider: "openai", model: "made-up-numbat-embedding" }],
+    ["an effort, which no embedding has", { ...NUMBAT, effort: "low" }],
+    ["a model's name alone", "made-up-numbat-embedding"],
+    ["nothing", undefined]
+  ])("refuses %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe("the providers' endpoints", () => {
+  const { schema } = SETTINGS["models.endpoints"]
+
+  it("start with none, so that each provider is reached at its own address", () => {
+    expect(SETTINGS["models.endpoints"].default).toEqual({})
+    expect(Object.keys(schema.shape)).toEqual(["openai", "anthropic"])
+  })
+
+  it("take an address for one provider, for both and for neither", () => {
+    const both = { openai: "https://models.example.test/v1", anthropic: "http://localhost:8787" }
+
+    expect(schema.parse(both)).toStrictEqual(both)
+    expect(schema.parse({ anthropic: both.anthropic })).toStrictEqual({ anthropic: both.anthropic })
+    expect(schema.parse({})).toStrictEqual({})
+  })
+
+  it.each([
+    "https://models.example.test",
+    "https://models.example.test:8443/proxy/v1",
+    "http://localhost:8787/v1",
+    "http://LOCALHOST:8787",
+    "http://127.0.0.1:8787/v1",
+    "http://[::1]:8787"
+  ])("take the address %s", (address) => {
+    expect(schema.safeParse({ openai: address }).success).toBe(true)
+  })
+
+  // A prompt sent over plain http to another machine could be read on the way: the core sends none, so it stores no such address.
+  it.each([
+    "http://models.example.test/v1",
+    "http://192.168.1.20:8787/v1",
+    "http://localhost.example.test:8787",
+    "http://0.0.0.0:8787",
+    "http://[::ffff:127.0.0.1]:8787"
+  ])("refuse the address %s, which is plain http and not this Mac's own", (address) => {
+    expect(schema.safeParse({ openai: address }).success).toBe(false)
+  })
+
+  it.each([
+    ["an address that is not a URL", "models.example.test"],
+    ["an address with no host", "https://"],
+    ["an address of another scheme", "ftp://models.example.test"],
+    ["a socket's address", "wss://models.example.test"],
+    ["a file", "file:///tmp/models"],
+    ["an address of 501 characters", `https://models.example.test/${"p".repeat(473)}`],
+    ["an address that is a number", 8787],
+    ["no address in the place of one", null]
+  ])("refuse %s", (_label, address) => {
+    expect(schema.safeParse({ openai: address }).success).toBe(false)
+  })
+
+  // Every client may read the settings, a window too, so a key must not be storable as part of one.
+  it.each([
+    "https://made-up-user:made-up-key@models.example.test",
+    "https://made-up-key@models.example.test/v1",
+    "http://:made-up-key@localhost:8787"
+  ])("refuse the address %s, which carries a username or a password", (address) => {
+    expect(schema.safeParse({ anthropic: address }).success).toBe(false)
+  })
+
+  it("refuse a provider no core has a key for", () => {
+    expect(schema.safeParse({ "made-up-provider": "https://models.example.test" }).success).toBe(false)
   })
 })
 
@@ -194,18 +368,19 @@ describe("the two schemas of changes", () => {
 })
 
 it("gives the settings, the changes to them and their keys their types", () => {
-  type Endpoints = { assemblyai?: string | undefined; deepgram?: string | undefined }
-
-  expectTypeOf<SettingKey>().toEqualTypeOf<"answer.notes" | "stt.provider" | "stt.endpoints">()
-  expectTypeOf<WindowSettingKey>().toEqualTypeOf<"answer.notes" | "stt.provider">()
-  expectTypeOf<Settings>().toEqualTypeOf<{
+  type Provider = "openai" | "anthropic"
+  type RoleModel = { provider: Provider; model: string; effort: "none" | "low" | "medium" | "high" } | null
+  interface Expected {
     "answer.notes": string
     "stt.provider": "assemblyai" | "deepgram" | null
-    "stt.endpoints": Endpoints
-  }>()
-  expectTypeOf<SettingChanges>().toEqualTypeOf<{
-    "answer.notes"?: string
-    "stt.provider"?: "assemblyai" | "deepgram" | null
-    "stt.endpoints"?: Endpoints
-  }>()
+    "stt.endpoints": { assemblyai?: string | undefined; deepgram?: string | undefined }
+    "models.roles": { "answer.fast": RoleModel; "answer.deep": RoleModel; classify: RoleModel; extract: RoleModel }
+    "models.embedding": { provider: Provider; model: string; dimensions: number } | null
+    "models.endpoints": { openai?: string; anthropic?: string }
+  }
+
+  expectTypeOf<SettingKey>().toEqualTypeOf<keyof Expected>()
+  expectTypeOf<WindowSettingKey>().toEqualTypeOf<"answer.notes" | "stt.provider" | "models.roles" | "models.embedding">()
+  expectTypeOf<Settings>().toEqualTypeOf<Expected>()
+  expectTypeOf<SettingChanges>().toEqualTypeOf<Partial<Expected>>()
 })

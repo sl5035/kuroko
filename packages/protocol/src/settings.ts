@@ -11,6 +11,7 @@ export interface SettingDefinition {
 /** The speech-to-text providers a meeting session can send its audio to. */
 export const STT_PROVIDER_NAME_SCHEMA = z.enum(["assemblyai", "deepgram"])
 
+// The names this Mac has for itself: the only hosts an address may reach over plain ws or plain http.
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"])
 
 /**
@@ -26,6 +27,24 @@ function isSttEndpoint(address: string): boolean {
 
 const STT_ENDPOINT_SCHEMA = z.string().max(500).refine(isSttEndpoint)
 
+const PROVIDER_SCHEMA = z.enum(["openai", "anthropic"])
+// A model's name as its provider writes it. It is logged and kept with every call, so it holds no white space.
+const MODEL_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/)
+// What serves one role, or null for the core's own choice among the providers it holds a key for.
+const ROLE_MODEL_SCHEMA = z
+  .strictObject({ provider: PROVIDER_SCHEMA, model: MODEL_SCHEMA, effort: z.enum(["none", "low", "medium", "high"]) })
+  .nullable()
+const ENDPOINT_SCHEMA = z
+  .url({ protocol: /^https?$/ })
+  .max(500)
+  // Every client may read a setting, so an address that carries a username or password is refused: that would be a key.
+  // So is plain http to another machine: the core sends no prompt that way, and would refuse the address at every call.
+  .refine((address) => {
+    const url = URL.parse(address)
+    if (url === null || url.username !== "" || url.password !== "") return false
+    return url.protocol === "https:" || LOOPBACK_HOSTNAMES.has(url.hostname)
+  })
+
 /** The product settings. The core owns and stores them, so that every client sees the same values. */
 export const SETTINGS = {
   // The user's background notes, which an answer may draw on.
@@ -36,6 +55,30 @@ export const SETTINGS = {
   // so no window may change it.
   "stt.endpoints": {
     schema: z.strictObject({ assemblyai: STT_ENDPOINT_SCHEMA.optional(), deepgram: STT_ENDPOINT_SCHEMA.optional() }),
+    default: {},
+    window: false
+  },
+  // The provider, model and effort that serve each role a language model has.
+  "models.roles": {
+    schema: z.strictObject({
+      "answer.fast": ROLE_MODEL_SCHEMA,
+      "answer.deep": ROLE_MODEL_SCHEMA,
+      classify: ROLE_MODEL_SCHEMA,
+      extract: ROLE_MODEL_SCHEMA
+    }),
+    default: { "answer.fast": null, "answer.deep": null, classify: null, extract: null },
+    window: true
+  },
+  // The model that turns text into vectors and the length of each vector, or null for the core's own choice.
+  "models.embedding": {
+    schema: z.strictObject({ provider: PROVIDER_SCHEMA, model: MODEL_SCHEMA, dimensions: z.int().min(1).max(4_096) }).nullable(),
+    default: null,
+    window: true
+  },
+  // Where a provider's requests go in place of its own address, for a proxy or a test server. It decides where prompts
+  // are sent, so no window may change it.
+  "models.endpoints": {
+    schema: z.strictObject({ openai: ENDPOINT_SCHEMA.optional(), anthropic: ENDPOINT_SCHEMA.optional() }),
     default: {},
     window: false
   }

@@ -2,18 +2,23 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   buildErrorResponse,
+  buildNotification,
   buildSuccessResponse,
+  type EventParams,
   type MethodResult,
   METHODS,
   PROTOCOL_VERSION,
   RpcError,
-  SECRET_NAMES
+  SECRET_NAMES,
+  SETTING_KEYS,
+  SETTINGS
 } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
 import packageJson from "../../package.json"
 import { UsageError } from "../../src/cli/flags"
 import { parseCommand } from "../../src/cli/main"
+import { describeAnswerEnd, describeSearch } from "../../src/cli/print"
 import { connectCore } from "../../src/client/index"
 import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
@@ -21,7 +26,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
-import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
 import { answeringCore, homeFlag, ownHost, runCommand } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
@@ -34,6 +39,10 @@ const USAGE = `usage: kuroko <command> [options]
       load a folder of made-up events, such as fixtures/workspaces/small, as a source
   search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
       search what the sources hold; --source may be given more than once
+  ask "<question>" [--home <dir>] [--json]
+      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded
+  usage [--home <dir>] [--json]
+      print what the model calls used, by day and by role: their number, their tokens and their cost
   sources [--home <dir>] [--json]
       list the connected sources
   rebuild index [--home <dir>]
@@ -66,18 +75,26 @@ const HEALTHY = {
   eventLoopDelayMs: { p50: 0, p99: 0 },
   jobs: { pending: 0, running: 0, failed: 0 },
   sttProvider: null,
-  session: "idle"
+  session: "idle",
+  models: { answer: false, embedding: false },
+  vectors: { embedded: 0, waiting: 0 }
 }
 // What `status --json` prints: the result of each of the two methods the command calls.
 const STATUS_SCHEMA = z.strictObject({ health: METHODS.health.result, sources: METHODS["sources.list"].result.shape.accounts })
 const DEV_METHODS_OFF =
   "kuroko: KurokoError: the core running on this data folder does not serve the development methods: " +
   "stop it, or run it with `kuroko serve --dev`\n"
-const KEYWORD_ONLY = "keyword search only: vector search is off\n"
+const KEYWORD_ONLY = "keyword search only: search by meaning is off\n"
+const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
+// What status prints of the models and the vectors of a core that holds no key.
+const NO_MODELS = ["answer model: not set up", "embedding model: not set up", "vectors: 0 embedded, 0 waiting"]
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
-const SET_WHICH = "settings set needs the key of a setting: answer\\.notes, stt\\.provider, stt\\.endpoints"
-const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
+const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ").replaceAll(".", "\\.")}`
+// What the settings command prints after the notes: every other setting at its default, a line apiece.
+const OTHER_SETTINGS_PRINTED = SETTING_KEYS.filter((key) => key !== "answer.notes")
+  .map((key) => `${key}: ${JSON.stringify(SETTINGS[key].default)}\n`)
+  .join("")
 const NO_KEY_SET = SECRET_NAMES.map((name) => `${name}: not set\n`).join("")
 const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
 const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
@@ -108,6 +125,30 @@ const ACCOUNT = {
 }
 // What the stand-in for a core answers dev.seed with, unless a test says otherwise.
 const SEEDED_ONE = { accountId: "fixture-stand-in", streams: 1, events: 1, chunks: 1, rejected: 0, heldBack: 0 }
+// What a stand-in for a core tells of an answer: its source, the line that cites it and its end. Under them, what the
+// command prints of such an answer.
+const SOURCE_TOLD = { n: 1, chunkId: "c0ffee", source: "gdrive", title: "Quarterly plan", url: null, ts: "2026-11-01T09:00:00.000Z" }
+const LINE_TOLD: EventParams<"answer.line">["line"] = {
+  kind: "headline",
+  text: "The plan is ready.",
+  citations: [1],
+  screenOnly: false,
+  confirmed: false
+}
+const END_TOLD = {
+  outcome: "cited",
+  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, totalMs: 4 },
+  legs: { exact: "ok", keyword: "ok", vector: "ok" }
+} as const
+const UNCONFIRMED = "unconfirmed: nothing checked what a line says of the sources it cites, so read each line with its source"
+const ANSWER_PRINTED = [
+  "The plan is ready. [1]",
+  UNCONFIRMED,
+  "sources:",
+  "  [1] Quarterly plan (gdrive, 2026-11-01)",
+  "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms",
+  ""
+]
 const EVENTS_OF_ONE_STATUS = [
   "random_seeded",
   ...MIGRATIONS.map(() => "migration_applied"),
@@ -122,6 +163,55 @@ async function loadedCore() {
   const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
   await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
   return testCore
+}
+
+/**
+ * A running core like `loadedCore`'s that also holds the key of the provider whose scripted stand-in answers, and in
+ * which every chunk has its vector, unless it runs without the vector extension.
+ */
+async function coreWithModels(options: { vecExtensionPath?: null } = {}) {
+  const secrets = memorySecrets({ "openai.apiKey": "made-up-openai-key-0123456789" })
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets, ...options })
+  const { chunks } = await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  const embedded = async (): Promise<boolean> => (await testCore.client.call("health", {})).vectors.embedded === chunks
+  // The embedding worker takes a batch each time the clock lets the background work go on.
+  for (let turns = 0; options.vecExtensionPath !== null && !(await embedded()); turns++) {
+    if (turns === 500) throw new Error("the chunks did not get their vectors")
+    testCore.platform.clock.advance(0)
+    await eventLoopTurn()
+  }
+  return { ...testCore, llm: testCore.providers.openai }
+}
+
+/** What a stand-in for a core can do with a question it is asked. */
+interface AskedCore {
+  /** Answers the call with the id of the answer that was asked for. */
+  answer(answerId: string): void
+  /** Sends an event of an answer, as a core sends it to every connection that listens for it. */
+  tell<E extends "answer.line" | "answer.citations" | "answer.done">(event: E, params: EventParams<E>): void
+  /** Closes the connection, as a core that dies does. */
+  hangUp(): void
+}
+
+/**
+ * A stand-in for a running core that answers hello, takes any subscription, and leaves each question it is asked to
+ * `onAsk`, with the question's number among them. `questions` says how many it was asked.
+ */
+async function coreAsked(onAsk: (core: AskedCore, question: number) => void) {
+  const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
+  let questions = 0
+  const standIn = await standInCore((request, connection) => {
+    const send = (message: object): void => connection.send(JSON.stringify(message))
+    if (request.method === "hello") send(buildSuccessResponse(request.id, greeting))
+    // A subscription is answered with the topics it named.
+    else if (request.method === "events.subscribe") send(buildSuccessResponse(request.id, request.params))
+    else {
+      questions += 1
+      const answer = (answerId: string): void => send(buildSuccessResponse(request.id, { answerId }))
+      onAsk({ answer, tell: (event, params) => send(buildNotification(event, params)), hangUp: () => connection.close() }, questions)
+    }
+  })
+  return { home: path.dirname(path.dirname(standIn.socketPath)), questions: () => questions }
 }
 
 describe("parseCommand", () => {
@@ -241,6 +331,19 @@ describe("parseCommand", () => {
     })
   })
 
+  test("reads ask with its question, wherever among the options it stands, and whether JSON was asked for", () => {
+    const asked = { name: "ask", home: "/data/kuroko", json: false, question: "Who owns the rollout?" }
+
+    expect(parseCommand(["ask", "Who owns the rollout?", "--home", "/data/kuroko"], io)).toEqual(asked)
+    expect(parseCommand(["ask", "--home", "/data/kuroko", "--json", "Who owns the rollout?"], io)).toEqual({ ...asked, json: true })
+    expect(parseCommand(["ask", "--home", "/data/kuroko", "--", "-who owns it?"], io)).toMatchObject({ question: "-who owns it?" })
+  })
+
+  test("reads usage as it reads status", () => {
+    expect(parseCommand(["usage", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: false })
+    expect(parseCommand(["usage", "--json", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: true })
+  })
+
   test("reads what follows -- as the query even when it begins with a dash", () => {
     expect(parseCommand(["search", "--home", "/data/kuroko", "--", "-rollout"], io)).toMatchObject({ query: "-rollout" })
   })
@@ -305,6 +408,14 @@ describe("parseCommand", () => {
     [["search", "wombat-value", "--source="], "--source needs a name"],
     [["search", "wombat-value", "--source", "slack", "--source", ""], "--source needs a name"],
     [["search", "-wombat-value"], "unknown option"],
+    [["ask"], "ask needs a question"],
+    [["ask", "--json"], "ask needs a question"],
+    [["ask", ""], "ask needs a question"],
+    [["ask", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["ask", "wombat-value", "--limit", "3"], "unknown option"],
+    [["ask", "wombat-value", "--home="], "--home needs a folder"],
+    [["usage", "wombat-value"], "unexpected argument"],
+    [["usage", "--since", "2026-12-01"], "unknown option"],
     [["rebuild"], REBUILD_WHAT],
     [["rebuild", "--home", "/data/kuroko"], REBUILD_WHAT],
     [["rebuild", ""], REBUILD_WHAT],
@@ -331,6 +442,10 @@ describe("parseCommand", () => {
     [["settings", "set", "answer.notes", "null"], "the value does not fit answer\\.notes: invalid_type"],
     [["settings", "set", "answer.notes", '["wombat-value"]'], "the value does not fit answer\\.notes: invalid_type"],
     [["settings", "set", "answer.notes", "w".repeat(4_001)], "the value does not fit answer\\.notes: too_big"],
+    [
+      ["settings", "set", "models.endpoints", '{"openai":"http://192.168.1.20:8787/v1"}'],
+      "the value does not fit models\\.endpoints: custom"
+    ],
     [["settings", "set", "answer.notes", "-wombat-value"], "unknown option"],
     [["settings", "set", "stt.provider", "wombat-value"], "the value does not fit stt\\.provider: invalid_value"],
     [["settings", "set", "stt.endpoints", '{"deepgram":"ws://wombat.example.test"}'], "the value does not fit stt\\.endpoints: custom"],
@@ -373,6 +488,7 @@ describe("kuroko status", () => {
         "uptime: 90061 ms",
         `schema version: ${MIGRATIONS.length}`,
         "vector search: available",
+        ...NO_MODELS,
         "event-loop delay: p50 1.3 ms, p99 37.4 ms",
         "background jobs: 0 waiting, 0 running, 0 failed",
         "speech-to-text: not set up",
@@ -411,7 +527,7 @@ describe("kuroko status", () => {
 
     expect(await runCommand(["status", ...homeFlag(standIn.home)], host)).toBe(0)
 
-    expect(host.stdout().split("\n").slice(6)).toEqual([
+    expect(host.stdout().split("\n").slice(9)).toEqual([
       "background jobs: 7 waiting, 1 running, 2 failed",
       "speech-to-text: not set up",
       "session: idle",
@@ -728,6 +844,52 @@ describe("kuroko seed", () => {
   })
 })
 
+describe("what is printed of a search by meaning", () => {
+  const BY_KEY_AND_WORD = { exact: "ok", keyword: "ok" } as const
+  const NOT_EVERY_CHUNK = "keyword search and search by meaning, which does not reach every chunk yet\n"
+
+  test.each([
+    ["ok", "keyword search and search by meaning\n"],
+    ["partial", NOT_EVERY_CHUNK],
+    ["off", KEYWORD_ONLY],
+    ["timed_out", "keyword search only: search by meaning timed out\n"],
+    ["failed", "keyword search only: search by meaning failed\n"]
+  ] as const)("after a search's hits, of one that ended as %s", (vector, line) => {
+    expect(describeSearch({ hits: [], legs: { ...BY_KEY_AND_WORD, vector } })).toBe(`no hits\n${line}`)
+  })
+
+  test("after an answer, only of one that took no part or could not reach every chunk", () => {
+    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, totalMs: 9 }
+    const end = (vector: "ok" | "partial"): string =>
+      describeAnswerEnd({ answerId: "01JE0ANSWER", outcome: "cited", timings, legs: { ...BY_KEY_AND_WORD, vector } }, [], [])
+
+    expect(end("ok")).toBe("timings: search 4 ms, total 9 ms\n")
+    expect(end("partial")).toBe(`${NOT_EVERY_CHUNK}timings: search 4 ms, total 9 ms\n`)
+  })
+})
+
+describe("what is printed after an answer's lines", () => {
+  const TIMINGS_PRINTED = "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms\n"
+  const end = (lines: EventParams<"answer.line">["line"][]): string =>
+    describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD }, [], lines)
+
+  test("says that nothing checked what a line claims, as long as one line that was shown is not confirmed", () => {
+    expect(end([LINE_TOLD])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
+    expect(
+      end([
+        { ...LINE_TOLD, confirmed: true },
+        { ...LINE_TOLD, kind: "bullet" }
+      ])
+    ).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
+    expect(end([{ ...LINE_TOLD, citations: [], screenOnly: true }])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
+  })
+
+  test("says nothing of it when every line was confirmed, and when no line was shown", () => {
+    expect(end([{ ...LINE_TOLD, confirmed: true }])).toBe(TIMINGS_PRINTED)
+    expect(end([])).toBe(TIMINGS_PRINTED)
+  })
+})
+
 describe("kuroko search", () => {
   test("prints each hit's rank, title, source and date, and under it the stretch of text that matched", async () => {
     const { home } = await loadedCore()
@@ -736,9 +898,9 @@ describe("kuroko search", () => {
     expect(await runCommand(["search", "webhook retries", ...homeFlag(home)], host)).toBe(0)
 
     expect(host.stdout().split("\n")).toEqual([
-      "1. Billing migration design › Webhooks (gdrive, 2026-10-15)",
+      "1. Billing migration design › Webhooks (gdrive, 2026-10-15) [keyword]",
       expect.stringMatching(/^ {3}## Webhooks The payment processor sends a webhook for every payment event\. .*retries/),
-      "2. #billing-migration: Webhook retries: the design doc caps them at 5. With backoff that keeps a failed (slack, 2026-10-28)",
+      "2. #billing-migration: Webhook retries: the design doc caps them at 5. With backoff that keeps a failed (slack, 2026-10-28) [keyword]",
       expect.stringMatching(/^ {3}.*Decision: cap webhook retries at 3\./),
       KEYWORD_ONLY.trimEnd(),
       ""
@@ -759,7 +921,9 @@ describe("kuroko search", () => {
 
     expect(await titles()).toHaveLength(10)
     expect(await titles("--limit", "3")).toEqual((await titles()).slice(0, 3))
-    expect(await titles("--source", "linear")).toEqual(["1. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05)"])
+    expect(await titles("--source", "linear")).toEqual([
+      "1. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05) [keyword]"
+    ])
     expect(
       (await titles("--source", "linear", "--source", "gdrive", "--limit", "50")).map((line) => line.replace(/^.*\((\w+), .*$/, "$1"))
     ).toEqual(expect.arrayContaining(["linear", "gdrive"]))
@@ -794,13 +958,13 @@ describe("kuroko search", () => {
 
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
     expect(METHODS["search.query"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
-      hits: [{ title: "ENG-101 Migrate billing to the new ledger service", source: "linear", legs: ["keyword"] }, {}],
-      vectorSearch: "off"
+      hits: [{ title: "ENG-101 Migrate billing to the new ledger service", source: "linear", legs: ["exact", "keyword"] }, {}],
+      legs: KEYWORD_LEGS
     })
   })
 
   test("sends the query as it was typed, with the limit and the sources only when they were given", async () => {
-    const standIn = await answeringCore({ "search.query": { hits: [], vectorSearch: "off" } })
+    const standIn = await answeringCore({ "search.query": { hits: [], legs: KEYWORD_LEGS } })
 
     await runCommand(["search", "Who owns the rollout?", ...homeFlag(standIn.home)], ownHost())
     await runCommand(["search", "rollout", "--limit", "3", "--source", "slack", "--source", "linear", ...homeFlag(standIn.home)], ownHost())
@@ -819,7 +983,9 @@ describe("kuroko search", () => {
 
     expect(await runCommand(["search", "read-only window", "--limit", "1", ...homeFlag(home)], host, platform())).toBe(0)
 
-    expect(host.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\)\n {3}.*read-only window of about 30 minutes/)
+    expect(host.stdout()).toMatch(
+      /^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\) \[keyword\]\n {3}.*read-only window of about 30 minutes/
+    )
   })
 
   test("prints one line to stderr and exits with 1 when the query is longer than the core takes", async () => {
@@ -830,6 +996,298 @@ describe("kuroko search", () => {
 
     expect(host.stderr()).toBe("kuroko: RpcError: search.query params are invalid: query: too_big\n")
     expect(host.stdout()).toBe("")
+  })
+})
+
+describe("kuroko ask", () => {
+  const STATUS_QUESTION = "What is the status of ENG-101?"
+  const TICKET = "ENG-101 Migrate billing to the new ledger service"
+  const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
+  const TICKET_SOURCE = `  [1] ${TICKET} (linear, 2026-11-05) https://linear.example/issue/ENG-101`
+  const NO_TIME = "timings: search 0 ms, first text 0 ms, first line 0 ms, total 0 ms"
+  const headline = (request: Parameters<typeof excerptTitled>[0]): string => `${HEADLINE} [E${excerptTitled(request, TICKET)}]\n`
+
+  test("prints the answer's lines, then each source by its number with its title, source, date and link, and the timings", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply((request) => [headline(request), "- more on it is in the team's chat [E2]\n"])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `${HEADLINE} [1]`,
+      "- more on it is in the team's chat [2]",
+      UNCONFIRMED,
+      "sources:",
+      TICKET_SOURCE,
+      expect.stringMatching(/^ {2}\[2\] \S.* \(\w+, \d{4}-\d{2}-\d{2}\)( https:\/\/\S+)?$/),
+      NO_TIME,
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(llm.requests).toHaveLength(1)
+  })
+
+  test("says of a partial answer how it fell short, after the lines that passed", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply((request) => {
+      const ticket = excerptTitled(request, TICKET)
+      return [`Zed Quillfeather has ENG-101 now [E${ticket}]\n`, `- ${HEADLINE} [E${ticket}]\n`]
+    })
+    const host = ownHost()
+
+    expect(await runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `- ${HEADLINE} [1]`,
+      "partial: the reply's headline did not pass its checks, or no line that did cites a source",
+      UNCONFIRMED,
+      "sources:",
+      TICKET_SOURCE,
+      NO_TIME,
+      ""
+    ])
+  })
+
+  test("prints each line as it arrives, well before the answer has ended", async () => {
+    const { home, llm, platform } = await coreWithModels()
+    llm.reply((request) => [headline(request), { pauseMs: 5_000 }, "- more on it is in the team's chat [E2]\n"])
+    const host = ownHost()
+
+    const exit = runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)
+    for (let turns = 0; turns < 500 && host.stdout() === ""; turns++) await eventLoopTurn()
+    const meanwhile = host.stdout()
+    platform.clock.advance(5_000)
+
+    expect(await exit).toBe(0)
+    expect(meanwhile).toBe(`${HEADLINE} [1]\n`)
+    expect(host.stdout().split("\n").slice(1, 5)).toEqual([
+      "- more on it is in the team's chat [2]",
+      UNCONFIRMED,
+      "sources:",
+      TICKET_SOURCE
+    ])
+    expect(host.stdout()).toMatch(/\ntimings: search 0 ms, first text 0 ms, first line 0 ms, total 5000 ms\n$/)
+  })
+
+  test("prints why nothing is recorded when the model finds no answer in the sources, and exits with 0", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply(["NOT_RECORDED\n"])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "What is the budget for the billing migration?", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      "not recorded: the sources that were found do not answer the question\ntimings: search 0 ms, first text 0 ms, total 0 ms\n"
+    )
+    expect(host.stderr()).toBe("")
+  })
+
+  test("says that nothing was found, and that the search went by keyword alone, when that is so: no model is asked", async () => {
+    const { home, llm } = await coreWithModels({ vecExtensionPath: null })
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "What is the budget?", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      ["not recorded: nothing in the sources matches the question", KEYWORD_ONLY.trimEnd(), "timings: search 0 ms, total 0 ms", ""].join(
+        "\n"
+      )
+    )
+    expect(llm.requests).toEqual([])
+  })
+
+  test("exits with 0 for an answer that was stopped, and says that it was", async () => {
+    const { home, llm, client } = await coreWithModels()
+    llm.reply((request) => [headline(request), { pauseMs: 5_000 }])
+    const asked: string[] = []
+    client.on("answer.state", ({ answerId }) => void asked.push(answerId))
+    await client.subscribe(["answer.state"])
+    const host = ownHost()
+
+    const exit = runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)
+    for (let turns = 0; turns < 500 && host.stdout() === ""; turns++) await eventLoopTurn()
+    await client.call("answer.cancel", { answerId: asked[0] ?? "" })
+
+    expect(await exit).toBe(0)
+    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, "cancelled", UNCONFIRMED, "sources:", TICKET_SOURCE, NO_TIME, ""])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("keeps to its own answer while its core works out another: it prints none of the other's lines and sources, and waits for its own end", async () => {
+    const { home, llm, platform, client } = await coreWithModels()
+    // The command's reply waits before its last line, which cites the ticket again: its sources are told before the other answer's.
+    llm.reply((request) => [headline(request), { pauseMs: 5_000 }, `- it was In Progress before [E${excerptTitled(request, TICKET)}]\n`])
+    // The reply to the question another client asks meanwhile cites an excerpt that is not the ticket, and ends at once.
+    llm.reply((request) => [`More on it is in the team's chat [E${excerptTitled(request, TICKET) === 1 ? 2 : 1}]\n`])
+    const ended: string[] = []
+    client.on("answer.done", ({ outcome }) => void ended.push(outcome))
+    await client.subscribe(["answer.done"])
+    const host = ownHost()
+
+    const exit = runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)
+    for (let turns = 0; turns < 500 && host.stdout() === ""; turns++) await eventLoopTurn()
+    await client.call("answer.ask", { question: "Who owns ENG-101 now?" })
+    for (let turns = 0; turns < 500 && ended.length === 0; turns++) await eventLoopTurn()
+    const endedMeanwhile = [...ended]
+    platform.clock.advance(5_000)
+
+    expect(await exit).toBe(0)
+    expect(endedMeanwhile).toEqual(["cited"])
+    expect(host.stdout().split("\n")).toEqual([
+      `${HEADLINE} [1]`,
+      "- it was In Progress before [1]",
+      UNCONFIRMED,
+      "sources:",
+      TICKET_SOURCE,
+      "timings: search 0 ms, first text 0 ms, first line 0 ms, total 5000 ms",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("keeps what it hears before its core has said which answer is its own, and prints of that its own answer's alone", async () => {
+    const another = { ...SOURCE_TOLD, title: "Another plan" }
+    const standIn = await coreAsked((core) => {
+      core.tell("answer.citations", { answerId: "its-own", citations: [SOURCE_TOLD] })
+      core.tell("answer.line", { answerId: "its-own", line: LINE_TOLD })
+      core.tell("answer.citations", { answerId: "another", citations: [another] })
+      core.tell("answer.line", { answerId: "another", line: { ...LINE_TOLD, text: "Another plan is late." } })
+      core.tell("answer.done", { ...END_TOLD, answerId: "another", outcome: "failed", error: "provider_error" })
+      // Only now does the command learn which of the two answers it asked for.
+      core.answer("its-own")
+      core.tell("answer.done", { ...END_TOLD, answerId: "its-own" })
+    })
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Is the plan ready?", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual(ANSWER_PRINTED)
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--json prints the answer as one line of JSON: how it ended, its lines, its sources, its timings and what its search rested on", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply((request) => [headline(request)])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", STATUS_QUESTION, "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(JSON.parse(host.stdout())).toEqual({
+      answerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/),
+      outcome: "cited",
+      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 },
+      legs: { exact: "ok", keyword: "ok", vector: "ok" },
+      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }],
+      citations: [
+        {
+          n: 1,
+          chunkId: expect.stringMatching(/^[0-9a-f]{64}$/),
+          source: "linear",
+          title: TICKET,
+          url: "https://linear.example/issue/ENG-101",
+          ts: "2026-11-05T09:10:00.000Z"
+        }
+      ]
+    })
+  })
+
+  test("with no key set, fails cleanly through a core of its own: it says on stderr which keys are not set, and exits with 1", async () => {
+    const { home } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost(), platform())
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Who owns the billing migration now?", ...homeFlag(home)], host, platform())).toBe(1)
+
+    expect(host.stdout()).toBe(`${KEYWORD_ONLY}timings: search 0 ms, total 0 ms\n`)
+    expect(host.stderr()).toBe(
+      "kuroko: the answer failed: no model is set up to answer, or its provider refused the key; " +
+        "not set: openai.apiKey (OPENAI_API_KEY), anthropic.apiKey (ANTHROPIC_API_KEY)\n"
+    )
+  })
+
+  test("names only the model keys that are not set, and with --json still prints the answer's end", async () => {
+    const { home } = await ownTestCore({
+      devMethods: true,
+      clock: clockAfter(SMALL_WORKSPACE),
+      secrets: memorySecrets({ "anthropic.apiKey": "made-up-anthropic-key", "deepgram.apiKey": "made-up-deepgram-key" })
+    })
+    const pinned =
+      '{"answer.fast":{"provider":"openai","model":"made-up-wombat-2","effort":"low"},"answer.deep":null,"classify":null,"extract":null}'
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost())
+    await runCommand(["settings", "set", "models.roles", pinned, ...homeFlag(home)], ownHost())
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Who owns the billing migration now?", "--json", ...homeFlag(home)], host)).toBe(1)
+
+    expect(JSON.parse(host.stdout())).toMatchObject({ outcome: "failed", error: "not_configured", lines: [], citations: [] })
+    expect(host.stderr()).toBe(
+      "kuroko: the answer failed: no model is set up to answer, or its provider refused the key; not set: openai.apiKey (OPENAI_API_KEY)\n"
+    )
+  })
+
+  test("prints one line to stderr and exits with 1 when the question is longer than the core takes", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "wombat ".repeat(300), ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe("")
+    expect(host.stderr()).toBe("kuroko: RpcError: answer.ask params are invalid: question: too_big\n")
+  })
+})
+
+describe("kuroko usage", () => {
+  const USED = [
+    { day: "2026-12-04", role: "answer.fast", calls: 2, inputTokens: 2_700, cachedTokens: 900, outputTokens: 120, costUsd: 0.00492 },
+    { day: "2026-12-04", role: "embed", calls: 1, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: 0.0000082 },
+    { day: "2026-12-05", role: "classify", calls: 3, inputTokens: 90, cachedTokens: 0, outputTokens: 6, costUsd: null }
+  ]
+
+  test("prints what the model calls used, a line for each day and role: their number, their tokens and their cost", async () => {
+    const standIn = await answeringCore({ "usage.summary": { usage: USED } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      [
+        "2026-12-04  answer.fast: 2 calls, 2700 tokens in, 900 of them cached, 120 out, $0.0049",
+        "2026-12-04  embed: 1 call, 410 tokens in, 0 of them cached, 0 out, $0.0000",
+        "2026-12-05  classify: 3 calls, 90 tokens in, 0 of them cached, 6 out, cost unknown",
+        ""
+      ].join("\n")
+    )
+    expect(host.stderr()).toBe("")
+    expect(standIn.calls()).toEqual([{ method: "usage.summary", params: {} }])
+  })
+
+  test("says so when no model was ever called, as in a core of its own that holds no key", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("no model call is recorded\n")
+  })
+
+  test("--json prints the summary as one line of JSON that fits the method's schema, after the calls an answer made", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply(["NOT_RECORDED\n", { end: { inputTokens: 1_000, outputTokens: 50 } }])
+    await runCommand(["ask", "Who owns the billing migration now?", ...homeFlag(home)], ownHost())
+    const host = ownHost()
+
+    expect(await runCommand(["usage", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["usage.summary"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      usage: [
+        { day: "2026-11-07", role: "answer.fast", calls: 1, inputTokens: 1_000, outputTokens: 50, costUsd: 0.0025 },
+        { day: "2026-11-07", role: "embed", calls: 2 }
+      ]
+    })
   })
 })
 
@@ -894,7 +1352,7 @@ describe("kuroko rebuild index", () => {
     expect(await runCommand(["search", "read-only window", "--limit", "1", ...homeFlag(home)], searching, platform())).toBe(0)
 
     expect(rebuilding.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
-    expect(searching.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\)\n/)
+    expect(searching.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\) \[keyword\]\n/)
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
 
@@ -942,9 +1400,8 @@ describe("kuroko rebuild index", () => {
 
 describe("kuroko settings", () => {
   const NOTES = "I lead the okapi team.\nAsk me about the ledger."
-  const STT_AS_NEW = "stt.provider: null\nstt.endpoints: {}\n"
-  const NOTES_PRINTED = `answer.notes: "I lead the okapi team.\\nAsk me about the ledger."\n${STT_AS_NEW}`
-  const WITH_NOTES = { ...AS_NEW, "answer.notes": NOTES }
+  const NOTES_PRINTED = `answer.notes: "I lead the okapi team.\\nAsk me about the ledger."\n${OTHER_SETTINGS_PRINTED}`
+  const WITH_NOTES = { ...SETTINGS_AS_NEW, "answer.notes": NOTES }
 
   test("prints every setting of a core that was told nothing: each at its default, a line apiece with its value as JSON", async () => {
     const { home } = ownTempHome()
@@ -952,7 +1409,7 @@ describe("kuroko settings", () => {
 
     expect(await runCommand(["settings", ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe(`answer.notes: ""\n${STT_AS_NEW}`)
+    expect(host.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED}`)
     expect(host.stderr()).toBe("")
   })
 
@@ -998,7 +1455,7 @@ describe("kuroko settings", () => {
   })
 
   test("asks for the settings with no parameters, and changes one through settings.set with the value it read", async () => {
-    const settings = { ...AS_NEW, "answer.notes": "as the stand-in has them" }
+    const settings = { ...SETTINGS_AS_NEW, "answer.notes": "as the stand-in has them" }
     const standIn = await answeringCore({ "settings.get": { settings }, "settings.set": { settings } })
 
     await runCommand(["settings", ...homeFlag(standIn.home)], ownHost())
@@ -1021,9 +1478,9 @@ describe("kuroko settings", () => {
     expect(await runCommand(["settings", "set", "stt.provider", "null", ...homeFlag(home)], left)).toBe(0)
     expect(await runCommand(["settings", "set", "stt.endpoints", local, ...homeFlag(home)], sent)).toBe(0)
 
-    expect(chosen.stdout()).toBe('answer.notes: ""\nstt.provider: "deepgram"\nstt.endpoints: {}\n')
-    expect(left.stdout()).toBe(`answer.notes: ""\n${STT_AS_NEW}`)
-    expect(sent.stdout()).toBe(`answer.notes: ""\nstt.provider: null\nstt.endpoints: ${local}\n`)
+    expect(chosen.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("stt.provider: null", 'stt.provider: "deepgram"')}`)
+    expect(left.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED}`)
+    expect(sent.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("stt.endpoints: {}", `stt.endpoints: ${local}`)}`)
   })
 
   test("prints what is wrong and the usage, exits with 2 and asks no core anything when the value does not fit the setting", async () => {
@@ -1435,6 +1892,49 @@ describe("a command that meets a core in the middle of starting or stopping", ()
     expect(clock.monotonic()).toBeGreaterThanOrEqual(49 * 100)
   })
 
+  test("a command whose connection is cut off before the answer it asked for has ended asks its whole question again", async () => {
+    const standIn = await coreAsked((core, question) => {
+      const answerId = `answer-${question}`
+      core.answer(answerId)
+      // The core that took the question first dies with the answer under way, and never tells of its end.
+      if (question === 1) return core.hangUp()
+      core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD] })
+      core.tell("answer.line", { answerId, line: LINE_TOLD })
+      core.tell("answer.done", { ...END_TOLD, answerId })
+    })
+    const clock = new FakeClock()
+    const host = ownHost()
+
+    const exit = await settled(
+      clock,
+      runCommand(["ask", "Is the plan ready?", ...homeFlag(standIn.home)], host, createTestPlatform({ clock }))
+    )
+
+    expect(exit).toBe(0)
+    expect(host.stdout().split("\n")).toEqual(ANSWER_PRINTED)
+    expect(host.stderr()).toBe("")
+    expect(standIn.questions()).toBe(2)
+  })
+
+  test("gives up after fifty tries when every core hangs up before the answer has ended, and says in one line what cut it off", async () => {
+    const standIn = await coreAsked((core, question) => {
+      core.answer(`answer-${question}`)
+      core.hangUp()
+    })
+    const clock = new FakeClock()
+    const host = ownHost()
+
+    const exit = await settled(
+      clock,
+      runCommand(["ask", "Is the plan ready?", ...homeFlag(standIn.home)], host, createTestPlatform({ clock }))
+    )
+
+    expect(exit).toBe(1)
+    expect(host.stdout()).toBe("")
+    expect(host.stderr()).toBe("kuroko: RpcError: the connection to the core closed before the answer had ended\n")
+    expect(standIn.questions()).toBe(50)
+  })
+
   test("takes a connection that is reset as it is made for a core that is stopping, and tries again as often", async () => {
     const { home, paths } = ownTempHome()
     const door = await cutOffAtTheDoor(paths.socket)
@@ -1527,13 +2027,13 @@ describe("what the commands print of text that came from elsewhere", () => {
 
   test("search prints a hit's title, source and snippet with every control character written out as its code", async () => {
     const hit = { ...HIT, title: `Quarterly ${ESCAPE} ${FORGED}`, source: `gdrive${UPPER}`, snippet: `The plan ${ESCAPE} is ready.` }
-    const standIn = await answeringCore({ "search.query": { hits: [hit], vectorSearch: "off" } })
+    const standIn = await answeringCore({ "search.query": { hits: [hit], legs: KEYWORD_LEGS } })
     const host = ownHost()
 
     expect(await runCommand(["search", "plan", ...homeFlag(standIn.home)], host)).toBe(0)
 
     expect(host.stdout().split("\n")).toEqual([
-      `1. Quarterly ${SHOWN} plan\\u000astatus: FAKE LINE (gdrive\\u007f\\u009b31m, 2026-11-01)`,
+      `1. Quarterly ${SHOWN} plan\\u000astatus: FAKE LINE (gdrive\\u007f\\u009b31m, 2026-11-01) [keyword]`,
       `   The plan ${SHOWN} is ready.`,
       KEYWORD_ONLY.trimEnd(),
       ""
@@ -1586,14 +2086,15 @@ describe("what the commands print of text that came from elsewhere", () => {
   })
 
   test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {
-    const settings = { ...AS_NEW, "answer.notes": `Notes ${ESCAPE} ${FORGED} ${UPPER}` }
+    const settings = { ...SETTINGS_AS_NEW, "answer.notes": `Notes ${ESCAPE} ${FORGED} ${UPPER}` }
     const standIn = await answeringCore({ "settings.get": { settings } })
     const host = ownHost()
 
     expect(await runCommand(["settings", ...homeFlag(standIn.home)], host)).toBe(0)
 
-    expect(host.stdout().split("\n")[0]).toBe(`answer.notes: "Notes ${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m"`)
-    expect(controls(host.stdout())).toEqual(["\n", "\n", "\n"])
+    expect(host.stdout()).toBe(`answer.notes: "Notes ${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m"\n${OTHER_SETTINGS_PRINTED}`)
+    // The line end of each setting, and no other control character.
+    expect(controls(host.stdout())).toEqual(SETTING_KEYS.map(() => "\n"))
   })
 
   test("meetings prints a meeting's id, its title and what was said in it the same way", async () => {
@@ -1645,7 +2146,7 @@ describe("what the commands print of text that came from elsewhere", () => {
       title: `Quarterly ${ESCAPE} ${FORGED} ${UPPER}`,
       snippet: `A tab\tand a quote " and a backslash \\ stay what they are.`
     }
-    const found = { hits: [hit], vectorSearch: "off" }
+    const found = { hits: [hit], legs: KEYWORD_LEGS }
     const standIn = await answeringCore({ "search.query": found })
     const host = ownHost()
 
@@ -1663,7 +2164,7 @@ describe("kuroko status on a core that holds a source", () => {
 
     expect(await runCommand(["status", ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout().split("\n").slice(6)).toEqual([
+    expect(host.stdout().split("\n").slice(9)).toEqual([
       "background jobs: 0 waiting, 0 running, 0 failed",
       "speech-to-text: not set up",
       "session: idle",
@@ -1720,10 +2221,7 @@ describe("a command line that is not understood", () => {
     [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["settings", "wombat-value"], "unexpected argument"],
     [["settings", "set", "answer.notes"], SET_WHAT],
-    [
-      ["settings", "set", "wombat-key", "numbat-value"],
-      "settings set needs the key of a setting: answer.notes, stt.provider, stt.endpoints"
-    ],
+    [["settings", "set", "wombat-key", "numbat-value"], `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`],
     [["secrets", "set", "openai.apiKey", "wombat-value"], "unexpected argument"],
     [["replay"], "replay needs a file"],
     [["meetings", "show"], "meetings show needs the id of a meeting"],

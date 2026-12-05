@@ -7,7 +7,9 @@
   "type": "module",
   "exports": {
     ".": "./src/main.ts",
+    "./bench": "./src/bench.ts",
     "./client": "./src/client/index.ts",
+    "./clock": "./src/platform/clock.ts",
     "./events": "./src/connectors/contract.ts",
     "./process": "./src/bin/core.ts",
     "./testing": "./src/testing/index.ts"
@@ -16,7 +18,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "catalog:",
     "@kuroko/protocol": "workspace:*",
+    "openai": "catalog:",
     "sqlite-vec": "0.1.9",
     "ws": "catalog:",
     "zod": "catalog:"

@@ -1,0 +1,39 @@
+export interface RetrievalFilters {
+  sources?: string[]
+  /** Inclusive bounds on a chunk's time, as UTC strings. */
+  since?: string
+  until?: string
+}
+
+export type RetrievalLeg = "exact" | "keyword" | "vector"
+
+/** One search result: a chunk, how well it matched after fusion, and the legs that found it. */
+export interface RetrievedChunk {
+  chunkId: string
+  chunkRowid: number
+  score: number
+  legs: RetrievalLeg[]
+}
+
+/**
+ * How a leg of the search ended. Only "ok" and "partial" contributed results: "partial" is a search by meaning that could not reach
+ * every chunk, some of them having no vector yet. "off" means the leg had nothing to search with, or was not asked for.
+ */
+export type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
+
+export interface Retrieval {
+  hits: RetrievedChunk[]
+  legs: Record<RetrievalLeg, LegStatus>
+}
+
+export interface RetrieveInput {
+  query: string
+  limit: number
+  filters?: RetrievalFilters
+  /** Only these legs search; every leg when omitted. What each leg alone finds is what an evaluation compares. */
+  legs?: readonly RetrievalLeg[]
+  signal?: AbortSignal
+}
+
+/** Searches what the sources hold. It never fails because search by meaning could not take part. */
+export type Retrieve = (input: RetrieveInput) => Promise<Retrieval>

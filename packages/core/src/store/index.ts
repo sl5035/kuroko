@@ -37,6 +37,24 @@ export {
   type StreamRef,
   type StreamState
 } from "./accounts"
+export {
+  eraseAnswersFrom,
+  failRunningAnswers,
+  finishAnswer,
+  insertAnswer,
+  readAnswer,
+  recordReads,
+  saveAnswerVerdict,
+  type AnswerCitation,
+  type AnswerEnd,
+  type AnswerOutcome,
+  type AnswerState,
+  type AnswerTimings,
+  type AnswerTrigger,
+  type AnswerVerdict,
+  type NewAnswer,
+  type StoredAnswer
+} from "./answers"
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
 export {
   chunkedUnits,
@@ -112,7 +130,35 @@ export {
 } from "./meetings"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
+export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
+export {
+  correctVectorTimes,
+  countVectors,
+  dueEmbeddings,
+  ensureVectorIndex,
+  findVectorIndex,
+  fullTable,
+  hasVectors,
+  nextEmbeddingAt,
+  otherIndexes,
+  postponeEmbeddings,
+  queueUnembedded,
+  queueUnit,
+  removeIndexPart,
+  removeOrphanVectors,
+  removeVectors,
+  signBits,
+  syncChunkVectors,
+  timeKey,
+  vectorBytes,
+  writeVectors,
+  type DueEmbedding,
+  type EmbeddingModel,
+  type NewVector,
+  type VectorCounts,
+  type VectorIndex
+} from "./vectors"
 
 const BACKUPS_KEPT = 3
 

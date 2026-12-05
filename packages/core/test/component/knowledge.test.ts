@@ -10,7 +10,7 @@ import { leaseJob, openDatabase, openJob, openStore, readStream, type Db } from 
 import { FakeClock, MemoryLogger, type TestCore } from "../../src/testing/index"
 import { ACCOUNT, at, connect, document, issue, message, MINUTE, SECOND, TurnHoldingClock } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { clockAfter, eventLoopTurn, KEYWORD_LEGS, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 const OBJECT_SCHEMA = z.object({ source: z.string(), objectId: z.string() })
 const QUESTION_SCHEMA = z.object({
@@ -153,7 +153,7 @@ describe("a core that has loaded the small workspace", () => {
     async ({ term }) => {
       const { client } = await seededCore()
 
-      expect(await client.call("search.query", { query: term, limit: 50 })).toEqual({ hits: [], vectorSearch: "off" })
+      expect(await client.call("search.query", { query: term, limit: 50 })).toEqual({ hits: [], legs: KEYWORD_LEGS })
     }
   )
 
@@ -370,7 +370,7 @@ describe("a core that runs without the development methods", () => {
     })
 
     expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
-    expect(await client.call("search.query", { query: "billing migration" })).toEqual({ hits: [], vectorSearch: "off" })
+    expect(await client.call("search.query", { query: "billing migration" })).toEqual({ hits: [], legs: KEYWORD_LEGS })
     expect(platform.logger.records.filter((record) => record.scope === "ingest")).toEqual([])
   })
 })

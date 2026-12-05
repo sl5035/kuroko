@@ -26,4 +26,8 @@ describe("the testing entry", () => {
   test("exports the double for a speech-to-text provider", () => {
     expect(Object.keys(testing)).toEqual(expect.arrayContaining(["ScriptedStt", "ScriptedSttStream"]))
   })
+
+  test("exports the doubles for the model providers", () => {
+    expect(Object.keys(testing)).toEqual(expect.arrayContaining(["HashEmbedder", "ScriptedLlm", "UnscriptedCallError", "hashEmbedding"]))
+  })
 })

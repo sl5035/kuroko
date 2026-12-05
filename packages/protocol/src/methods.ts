@@ -3,6 +3,18 @@ import { EVENT_NAME_SCHEMA } from "./events"
 import { SECRET_NAMES, SECRET_VALUE_SCHEMA } from "./secrets"
 import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
 import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
+import {
+  ABSTAIN_REASON_SCHEMA,
+  ANSWER_ERROR_SCHEMA,
+  ANSWER_ID_SCHEMA,
+  ANSWER_LINE_SCHEMA,
+  ANSWER_OUTCOMES,
+  ANSWER_TIMINGS_SCHEMA,
+  ANSWER_VERDICT_SCHEMA,
+  LEG_STATUSES_SCHEMA,
+  SEARCH_LEG_SCHEMA,
+  TIME_SCHEMA
+} from "./shapes"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -16,13 +28,24 @@ export interface MethodDefinition {
 const NOTHING_SCHEMA = z.strictObject({})
 const TOPICS_SCHEMA = z.strictObject({ topics: z.array(EVENT_NAME_SCHEMA) })
 const COUNT_SCHEMA = z.int().nonnegative()
-/** UTC time in the fixed form YYYY-MM-DDTHH:MM:SS.sssZ, which plain string comparison orders. */
-const TIME_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 /** Who can see a piece of text at its source, so the user knows what is safe to read aloud. */
 const VISIBILITY_SCHEMA = z.enum(["public", "private", "dm"])
 const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
 /** Every setting as it stands: the stored value, or the default of a setting that was never changed. */
 const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })
+
+const ANSWER_REF_SCHEMA = z.strictObject({ answerId: ANSWER_ID_SCHEMA })
+// Six megabytes of 1,024 kilobytes each, and the characters they take as base64, which writes three bytes as four characters.
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024
+const MAX_IMAGE_CHARS = (MAX_IMAGE_BYTES / 3) * 4
+// The characters alone: a pattern that counted them off in fours would overflow the stack on megabytes of text.
+const BASE64_CHARACTERS = /^[A-Za-z0-9+/]+={0,2}$/
+// What the base64 of each kind of picture begins with: the bytes every PNG and every JPEG opens with.
+const IMAGE_OPENINGS = { "image/png": "iVBORw0KGgo", "image/jpeg": "/9j/" } as const
+/** A picture as it travels: a PNG or a JPEG of at most 6 MB, as base64. */
+const IMAGE_SCHEMA = z
+  .strictObject({ mediaType: z.enum(["image/png", "image/jpeg"]), base64: z.string().max(MAX_IMAGE_CHARS).regex(BASE64_CHARACTERS) })
+  .refine(({ mediaType, base64 }) => base64.length % 4 === 0 && base64.startsWith(IMAGE_OPENINGS[mediaType]))
 
 const SEARCH_HIT_SCHEMA = z.strictObject({
   chunkId: z.string(),
@@ -35,10 +58,10 @@ const SEARCH_HIT_SCHEMA = z.strictObject({
   url: z.string().nullable(),
   ts: TIME_SCHEMA,
   visibility: VISIBILITY_SCHEMA,
-  // How well the text matches; greater is better. A hit found by a key it names comes first whatever its score.
+  // How well the text matches, once the legs' lists are fused; greater is better. A hit found by a key comes first whatever its score.
   score: z.number(),
-  // The kinds of search that found the hit.
-  legs: z.array(z.enum(["keyword"]))
+  // The legs of the search that found the hit.
+  legs: z.array(SEARCH_LEG_SCHEMA)
 })
 
 const SPAN_SCHEMA = z.strictObject({
@@ -129,7 +152,11 @@ export const METHODS = {
       // The speech-to-text provider a session started now would use; null while none is set up with a key.
       sttProvider: STT_PROVIDER_NAME_SCHEMA.nullable(),
       // Where the meeting session stands; idle while no meeting is running.
-      session: SESSION_STATE_SCHEMA
+      session: SESSION_STATE_SCHEMA,
+      // Whether a model that answers and a model that embeds are set up, each with the key of its provider.
+      models: z.strictObject({ answer: z.boolean(), embedding: z.boolean() }),
+      // The chunks whose vector the embedding model's index holds, and the chunks that wait for one.
+      vectors: z.strictObject({ embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA })
     }),
     window: true,
     dev: false
@@ -178,10 +205,12 @@ export const METHODS = {
       // Only text dated then or later.
       since: TIME_SCHEMA.optional(),
       // Only text dated then or earlier.
-      until: TIME_SCHEMA.optional()
+      until: TIME_SCHEMA.optional(),
+      // Only these legs of the search; every leg when omitted.
+      legs: z.array(SEARCH_LEG_SCHEMA).min(1).optional()
     }),
-    // Until vectors exist every hit comes from keyword search alone, and the result says so.
-    result: z.strictObject({ hits: z.array(SEARCH_HIT_SCHEMA), vectorSearch: z.enum(["off"]) }),
+    // The result says how each leg ended, so that hits from keys and words alone are never taken for all there is to find.
+    result: z.strictObject({ hits: z.array(SEARCH_HIT_SCHEMA), legs: LEG_STATUSES_SCHEMA }),
     window: true,
     dev: false
   },
@@ -201,6 +230,79 @@ export const METHODS = {
     dev: false
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
+  // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
+  "answer.ask": {
+    params: z.strictObject({
+      question: z.string().min(1).max(2_000),
+      // The user's screen as the question is asked, for a question about what it shows. A line of the answer may then
+      // rest on the image in place of an excerpt, which the line says as `screenOnly`.
+      image: IMAGE_SCHEMA.optional()
+    }),
+    result: ANSWER_REF_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Stops an answer that is being worked out, which then ends as cancelled.
+  "answer.cancel": {
+    params: ANSWER_REF_SCHEMA,
+    // False when no such answer was running: it had ended already, or never was.
+    result: z.strictObject({ cancelled: z.boolean() }),
+    window: true,
+    dev: false
+  },
+  // Keeps what the user made of an answer; a later verdict replaces the one before it. Answers `not_found` for an id no answer has.
+  "answer.feedback": {
+    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, verdict: ANSWER_VERDICT_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Answers with an answer as it is stored, or `not_found` for an id no answer has.
+  "answer.get": {
+    params: ANSWER_REF_SCHEMA,
+    result: z.strictObject({
+      answerId: ANSWER_ID_SCHEMA,
+      askedAt: TIME_SCHEMA,
+      question: z.string(),
+      state: z.enum(["running", ...ANSWER_OUTCOMES]),
+      // Why nothing is recorded, for an answer that ended as not_recorded; null for any other.
+      reason: ABSTAIN_REASON_SCHEMA.nullable(),
+      // What failed, for an answer that ended as failed; null for any other.
+      error: ANSWER_ERROR_SCHEMA.nullable(),
+      // The lines that were shown, each of which had passed its checks; none once a source the answer's model was sent has been deleted.
+      lines: z.array(ANSWER_LINE_SCHEMA),
+      // The excerpts those lines cite, in the order of their numbers; search.open opens one while its chunk is still there.
+      citations: z.array(z.strictObject({ n: z.int().positive(), chunkId: z.string(), source: z.string() })),
+      // Null while the answer runs, and for one its core died in the middle of.
+      timings: ANSWER_TIMINGS_SCHEMA.nullable(),
+      // What the user made of the answer; null until they say.
+      verdict: ANSWER_VERDICT_SCHEMA.nullable()
+    }),
+    window: true,
+    dev: false
+  },
+  // What the model calls made at `since` or later used, by day and by role, the earliest day first; every call when omitted.
+  "usage.summary": {
+    params: z.strictObject({ since: TIME_SCHEMA.optional() }),
+    result: z.strictObject({
+      usage: z.array(
+        z.strictObject({
+          // The day in UTC.
+          day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          role: z.string(),
+          calls: COUNT_SCHEMA,
+          // Every token sent, those the provider read from its cache among them.
+          inputTokens: COUNT_SCHEMA,
+          cachedTokens: COUNT_SCHEMA,
+          outputTokens: COUNT_SCHEMA,
+          // In US dollars, of the calls whose price is known; null when none of them has one.
+          costUsd: z.number().nonnegative().nullable()
+        })
+      )
+    }),
+    window: true,
+    dev: false
+  },
   // Cuts every account's chunks again from the event log, in place, and answers once that is done.
   "index.rebuild": {
     params: NOTHING_SCHEMA,

@@ -119,6 +119,8 @@ const CORE_LAYERS = {
   live: { only: ["platform", "store", "models", "answer"] },
   // What other processes import to reach a running core: it goes over the socket, so the core's internals stay out of it.
   client: { only: ["platform"] },
+  // What a benchmark in the evaluation code takes of the core under the package's name: it hands parts on, and wires nothing.
+  bench: { only: ["platform", "store", "models", "index", "ingest"] },
   // The wiring: no row above lists it, and it stays clear of the test doubles, which never ship.
   server: { except: ["testing"] },
   cli: { except: ["testing"] },
@@ -130,14 +132,46 @@ const CORE_LAYERS = {
   testing: { except: ["server", "cli", "main", "entry", "bin"] }
 }
 
-// The libraries the core may import besides Node's own modules. A model SDK added here must also be confined to the
-// one file that hands it the Http seam's fetch: this list cannot see what a library is given once it is imported.
-const CORE_LIBRARIES = ["@kuroko/protocol", "sqlite-vec", "ws", "zod"]
+// Each model SDK with its adapter: the one file that may import it, where it is handed the Http seam's fetch. No list
+// of imports can see what a library is given once it is imported, so every other file is refused the SDK outright.
+const MODEL_SDKS = [
+  { library: "openai", adapter: `${CORE_SRC}/models/openai.ts` },
+  { library: "@anthropic-ai/sdk", adapter: `${CORE_SRC}/models/anthropic.ts` }
+]
+
+// The libraries the core may import besides Node's own modules. A model SDK joins them only through the table above.
+const CORE_LIBRARIES = ["@kuroko/protocol", "sqlite-vec", "ws", "zod", ...MODEL_SDKS.map(({ library }) => library)]
 
 // The built-in modules that leave time, randomness, the network and other processes alone, with their subpaths.
 // Every other one is platform/'s only: a list of the dangerous ones would miss the next one Node adds.
 const INERT_BUILTINS = ["crypto", "fs", "os", "path", "sqlite", "url", "util"]
 const BARE_BUILTINS = builtinModules.filter((name) => !name.startsWith("node:"))
+
+/** The refusal of every model SDK to a file that is not its adapter; `adapter` is the file itself when it is one. */
+function refuseModelSdks(adapter) {
+  return MODEL_SDKS.filter((sdk) => sdk.adapter !== adapter).map((sdk) => ({
+    target: `^${sdk.library}(/.*)?$`,
+    message: `Only ${sdk.adapter} may import ${sdk.library}: there the SDK is handed the Http seam's fetch.`
+  }))
+}
+
+/** What a file of the core's source is refused from outside the core; `adapter` is the file itself when it is a model SDK's. */
+function coreImports(adapter) {
+  return [
+    "error",
+    { target: "^electron(/|$)", message: "The core runs without Electron." },
+    { target: "^apps/", message: "The core never imports from an app." },
+    { target: "^(@kuroko/evals|packages/evals)(/|$)", message: "The core never imports the evaluation code." },
+    // By its own name the core could reach its test doubles from code that ships.
+    { target: "^@kuroko/core(/|$)", message: "Code inside the core imports its own files by relative path." },
+    ...refuseModelSdks(adapter),
+    {
+      // Everything else must be on the list: the core's own source and manifest, a built-in module, or a listed library.
+      target: `^(?!${CORE_SRC}(/|$)|packages/core/package\\.json$|node:|(${[...BARE_BUILTINS, ...CORE_LIBRARIES].join("|")})$)`,
+      message: `The core may import only its own source files, Node's built-in modules and ${CORE_LIBRARIES.join(", ")}.`
+    }
+  ]
+}
 
 const USE_CLOCK = "Only platform/ may read the clock or set a timer: use the Clock seam."
 const USE_RANDOM = "Only platform/ may draw random numbers: use the Random seam."
@@ -262,8 +296,9 @@ const SEAM_MODULES = [
     message: `Only platform/ may import this Node module. Any other file may import ${INERT_BUILTINS.join(", ")}.`
   }
 ]
-// Where no list of libraries applies, the HTTP client that ships with Node has to be named.
-const UNLISTED_CLIENTS = [{ target: "^undici(/.*)?$", message: USE_HTTP }]
+// Where no list of libraries applies, what reaches the network has to be named: the HTTP client that ships with Node,
+// and the model SDKs.
+const UNLISTED_CLIENTS = [{ target: "^undici(/.*)?$", message: USE_HTTP }, ...refuseModelSdks()]
 
 // The module an import names when it is written as a string or as a template with nothing in it, else undefined.
 function specifierOf(source) {
@@ -411,23 +446,10 @@ export default tseslint.config(
   },
   {
     files: [`${CORE_SRC}/**`],
-    rules: {
-      "kuroko/package-imports": [
-        "error",
-        { target: "^electron(/|$)", message: "The core runs without Electron." },
-        { target: "^apps/", message: "The core never imports from an app." },
-        { target: "^(@kuroko/evals|packages/evals)(/|$)", message: "The core never imports the evaluation code." },
-        // By its own name the core could reach its test doubles from code that ships.
-        { target: "^@kuroko/core(/|$)", message: "Code inside the core imports its own files by relative path." },
-        {
-          // Everything else must be on the list: the core's own source and manifest, a built-in module, or a listed library.
-          target: `^(?!${CORE_SRC}(/|$)|packages/core/package\\.json$|node:|(${[...BARE_BUILTINS, ...CORE_LIBRARIES].join("|")})$)`,
-          message: `The core may import only its own source files, Node's built-in modules and ${CORE_LIBRARIES.join(", ")}.`
-        }
-      ],
-      "kuroko/core-layers": ["error", CORE_LAYERS]
-    }
+    rules: { "kuroko/package-imports": coreImports(), "kuroko/core-layers": ["error", CORE_LAYERS] }
   },
+  // An adapter is refused what every file of the core is, but for the SDK that is its own.
+  ...MODEL_SDKS.map(({ adapter }) => ({ files: [adapter], rules: { "kuroko/package-imports": coreImports(adapter) } })),
   {
     // The test harness starts a whole core, so it alone among the test doubles may import main.ts.
     files: [`${CORE_SRC}/testing/core.ts`],
@@ -438,7 +460,15 @@ export default tseslint.config(
   {
     files: ["packages/evals/**"],
     rules: {
-      "kuroko/package-imports": ["error", { target: "^apps/", message: "The evaluation code never imports from an app." }]
+      "kuroko/package-imports": [
+        "error",
+        { target: "^apps/", message: "The evaluation code never imports from an app." },
+        // A path into another package reaches files that package never offered, and breaks when they move.
+        {
+          target: "^packages/(core|protocol)(/|$)",
+          message: "The evaluation code imports another package by its name, for what that package exports, never by a path into it."
+        }
+      ]
     }
   },
   {
@@ -460,6 +490,12 @@ export default tseslint.config(
     // What other processes use to reach a core connects to its socket, and builds nothing else.
     files: [`${CORE_SRC}/client/index.ts`],
     rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "connectUnixSocket") })
+  },
+  {
+    // A benchmark times real work, so the evaluation's command line builds the real clock, which it takes from the
+    // core's `clock` entry, and hands it on; it builds no other seam.
+    files: ["packages/evals/src/cli.ts"],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock") })
   },
   {
     // A process's first file hands the command the streams of its own process.

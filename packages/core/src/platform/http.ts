@@ -11,6 +11,11 @@ export interface AllowList {
   revoke(host: string): void
   has(host: string): boolean
   hosts(): string[]
+  /**
+   * A list of its own for one part of the core, whose hosts this list holds too. What the part revokes is its own
+   * alone: a host that was also allowed on this list, or in another part of it, stays.
+   */
+  part(): AllowList
 }
 
 /** What a host's response headers last said about its rate limit; times are epoch milliseconds. */
@@ -50,6 +55,7 @@ const HTTP_DATE = z
 /** Entries match a URL's host exactly, ignoring case: there are no wildcards, and a non-default port is part of the entry. */
 export function createAllowList(initial: string[] = []): AllowList {
   const entries = new Set(initial.map((host) => host.toLowerCase()))
+  const parts: AllowList[] = []
   return {
     allow(host) {
       entries.add(host.toLowerCase())
@@ -57,8 +63,13 @@ export function createAllowList(initial: string[] = []): AllowList {
     revoke(host) {
       entries.delete(host.toLowerCase())
     },
-    has: (host) => entries.has(host.toLowerCase()),
-    hosts: () => [...entries].sort()
+    has: (host) => entries.has(host.toLowerCase()) || parts.some((part) => part.has(host)),
+    hosts: () => [...new Set([...entries, ...parts.flatMap((part) => part.hosts())])].sort(),
+    part() {
+      const part = createAllowList()
+      parts.push(part)
+      return part
+    }
   }
 }
 

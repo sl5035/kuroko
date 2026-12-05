@@ -71,6 +71,37 @@ describe("createAllowList", () => {
     expect(allowList.has("local.example.com")).toBe(false)
     expect(allowList.has("local.example.com:8443")).toBe(true)
   })
+
+  test("holds the hosts of each of its parts beside its own, and a part holds its own alone", () => {
+    const allowList = createAllowList(["own.example.com"])
+    const models = allowList.part()
+    const speech = allowList.part()
+    models.allow("Shared.example.com")
+    speech.allow("shared.example.com")
+    speech.allow("speech.example.com")
+
+    expect(allowList.hosts()).toEqual(["own.example.com", "shared.example.com", "speech.example.com"])
+    expect(["own.example.com", "SHARED.example.com", "speech.example.com"].map((host) => allowList.has(host))).toEqual([true, true, true])
+    expect(models.hosts()).toEqual(["shared.example.com"])
+    expect(speech.has("own.example.com")).toBe(false)
+  })
+
+  // Two parts of the core can be reached at one host: what one of them has left, the other still talks to.
+  test("keeps a host that a part revokes for as long as it is allowed on the list itself or in another part", () => {
+    const allowList = createAllowList(["own.example.com"])
+    const models = allowList.part()
+    const speech = allowList.part()
+    for (const host of ["own.example.com", "shared.example.com"]) models.allow(host)
+    speech.allow("shared.example.com")
+
+    for (const host of ["own.example.com", "shared.example.com"]) models.revoke(host)
+    const allowedElsewhere = allowList.hosts()
+    speech.revoke("shared.example.com")
+
+    expect(allowedElsewhere).toEqual(["own.example.com", "shared.example.com"])
+    expect(allowList.hosts()).toEqual(["own.example.com"])
+    expect(allowList.has("shared.example.com")).toBe(false)
+  })
 })
 
 describe("createHttp", () => {

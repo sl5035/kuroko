@@ -23,7 +23,9 @@ const HEALTHY = {
   eventLoopDelayMs: { p50: 0, p99: 0 },
   jobs: { pending: 0, running: 0, failed: 0 },
   sttProvider: null,
-  session: "idle"
+  session: "idle",
+  models: { answer: false, embedding: false },
+  vectors: { embedded: 0, waiting: 0 }
 }
 
 function ownHost(env?: Record<string, string | undefined>) {

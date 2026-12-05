@@ -1,0 +1,201 @@
+import { z } from "zod"
+import { readAccount } from "./accounts"
+import type { Db } from "./database"
+import { readHead, type ObjectRef } from "./events"
+
+export type AnswerTrigger = "typed" | "manual" | "auto"
+export type AnswerState = "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
+/** How an answer can end. */
+export type AnswerOutcome = Exclude<AnswerState, "running">
+export type AnswerVerdict = "right" | "wrong"
+
+/** How long the stages of an answer took, in milliseconds; null for a stage it never reached. */
+export interface AnswerTimings {
+  retrievalMs: number | null
+  /** From the request to the model being sent to the first piece of its reply. */
+  firstTextMs: number | null
+  /** From the question to the first line that was shown. */
+  firstLineMs: number | null
+  /** From the question to the end. */
+  totalMs: number
+}
+
+/** An excerpt an answer rests on: its number there, its chunk, and the version of the object the chunk begins with. */
+export interface AnswerCitation {
+  n: number
+  chunkId: string
+  source: string
+  objectId: string | null
+  eventSeq: number | null
+}
+
+export interface NewAnswer {
+  id: string
+  /** The meeting it was asked in, if any: an answer goes when its meeting does. */
+  meetingId: string | null
+  askedAt: string
+  trigger: AnswerTrigger
+  question: string
+  /** The version of the instructions it is answered under. */
+  promptVersion: string
+}
+
+export interface AnswerEnd {
+  state: AnswerOutcome
+  /** Why nothing is recorded, or the code of what failed; null for an answer that needs neither. */
+  reason: string | null
+  /** The lines that passed their checks, as they were shown; null when none was. */
+  text: string | null
+  timings: AnswerTimings
+  citations: readonly AnswerCitation[]
+  /** Every object the excerpts its model was sent were cut from: the lines can hold their words, and go when one of them is deleted. */
+  objects: readonly ObjectRef[]
+}
+
+export interface StoredAnswer {
+  id: string
+  meetingId: string | null
+  askedAt: string
+  trigger: AnswerTrigger
+  question: string
+  state: AnswerState
+  reason: string | null
+  text: string | null
+  promptVersion: string | null
+  /** Null while the answer is running, and for one that the core working it out died in the middle of. */
+  timings: AnswerTimings | null
+  /** In the order of their numbers. */
+  citations: AnswerCitation[]
+  /** What the user made of it; null until they say. */
+  verdict: AnswerVerdict | null
+}
+
+interface AnswerRow extends Omit<StoredAnswer, "timings" | "citations"> {
+  timingsJson: string | null
+}
+
+const TIMINGS_SCHEMA = z.strictObject({
+  retrievalMs: z.number().nullable(),
+  firstTextMs: z.number().nullable(),
+  firstLineMs: z.number().nullable(),
+  totalMs: z.number()
+})
+
+/** Stores a question as a running answer. */
+export function insertAnswer(db: Db, answer: NewAnswer): void {
+  db.run(
+    "INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, prompt_version) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+    answer.id,
+    answer.meetingId,
+    answer.askedAt,
+    answer.trigger,
+    answer.question,
+    answer.promptVersion
+  )
+}
+
+/**
+ * Ends a running answer and stores what it cites, all together or not at all. An answer that is not running is left as
+ * it is: it has ended already, or it went with the meeting it was asked in.
+ */
+export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
+  db.transaction(() => {
+    // A source that was deleted while the answer was worked out is erased already: what was copied from it is not stored after it.
+    const text = end.objects.some((object) => isErased(db, object)) ? null : end.text
+    const ended = db.run(
+      "UPDATE answer SET state = ?, reason = ?, text = ?, timings_json = ? WHERE id = ? AND state = 'running'",
+      end.state,
+      end.reason,
+      text,
+      JSON.stringify(end.timings),
+      id
+    )
+    if (ended.changes === 0) return
+    for (const { accountId, source, objectId } of text === null ? [] : end.objects) {
+      db.run(
+        "INSERT OR IGNORE INTO answer_object (answer_id, account_id, source, object_id) VALUES (?, ?, ?, ?)",
+        id,
+        accountId,
+        source,
+        objectId
+      )
+    }
+    for (const citation of end.citations) {
+      db.run(
+        "INSERT INTO answer_citation (answer_id, n, chunk_id, source, object_id, event_seq) VALUES (?, ?, ?, ?, ?, ?)",
+        id,
+        citation.n,
+        citation.chunkId,
+        citation.source,
+        citation.objectId,
+        citation.eventSeq
+      )
+    }
+  })
+}
+
+/** Whether what an object said is kept no longer: its source deleted it, or its account is removed or on its way out. */
+function isErased(db: Db, object: ObjectRef): boolean {
+  const account = readAccount(db, object.accountId)
+  return account === undefined || account.status === "disconnected" || readHead(db, object)?.op === "tombstone"
+}
+
+/**
+ * Erases what every answer said whose model was sent an excerpt cut from this object, and returns how many there were. The
+ * answers stay, as the log's row of a deleted object does: that a question was asked and how it ended, and nothing of what was said.
+ */
+export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): number {
+  return db.run(
+    `UPDATE answer SET text = NULL WHERE text IS NOT NULL AND id IN
+       (SELECT answer_id FROM answer_object WHERE account_id = ? AND source = ? AND object_id = ?)`,
+    accountId,
+    source,
+    objectId
+  ).changes
+}
+
+/**
+ * Ends every running answer as failed, with `reason`, and returns how many there were. For a start only: the data folder
+ * has one owner, so an answer that runs then was being worked out by a process that died.
+ */
+export function failRunningAnswers(db: Db, reason: string): number {
+  return db.run("UPDATE answer SET state = 'failed', reason = ? WHERE state = 'running'", reason).changes
+}
+
+/** The answer with this id, with what it cites and what the user made of it. */
+export function readAnswer(db: Db, id: string): StoredAnswer | undefined {
+  const row = db.get<AnswerRow>(
+    `SELECT a.id, a.meeting_id AS meetingId, a.asked_at AS askedAt, a.trigger, a.question, a.state, a.reason, a.text,
+       a.prompt_version AS promptVersion, a.timings_json AS timingsJson, f.verdict
+     FROM answer a LEFT JOIN answer_feedback f ON f.answer_id = a.id WHERE a.id = ?`,
+    id
+  )
+  if (row === undefined) return undefined
+  const citations = db.all<AnswerCitation>(
+    `SELECT n, chunk_id AS chunkId, source, object_id AS objectId, event_seq AS eventSeq FROM answer_citation
+     WHERE answer_id = ? ORDER BY n`,
+    id
+  )
+  const { timingsJson, ...answer } = row
+  return { ...answer, timings: timingsJson === null ? null : TIMINGS_SCHEMA.parse(JSON.parse(timingsJson)), citations }
+}
+
+/** Stores whether the user found an answer right or wrong; a later verdict replaces the one before it. */
+export function saveAnswerVerdict(db: Db, answerId: string, verdict: AnswerVerdict, at: string): void {
+  db.run(
+    `INSERT INTO answer_feedback (answer_id, verdict, at) VALUES (?, ?, ?)
+     ON CONFLICT (answer_id) DO UPDATE SET verdict = excluded.verdict, at = excluded.at`,
+    answerId,
+    verdict,
+    at
+  )
+}
+
+/** Records that chunks were read for a purpose, a row for each: what was read is on record whether or not it was then used. */
+export function recordReads(db: Db, read: { at: string; actor: string; purposeRef: string | null; chunkIds: readonly string[] }): void {
+  db.transaction(() => {
+    for (const chunkId of read.chunkIds) {
+      db.run("INSERT INTO read_audit (at, actor, purpose_ref, chunk_id) VALUES (?, ?, ?, ?)", read.at, read.actor, read.purposeRef, chunkId)
+    }
+  })
+}

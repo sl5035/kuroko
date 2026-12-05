@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { keywordSnippet, searchKeyword, type KeywordHit, type KeywordQuery } from "../../src/index/keyword"
+import { keywordSnippet, namedKeys, searchKeys, searchKeyword, type KeywordHit, type KeywordQuery } from "../../src/index/keyword"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { readChunk } from "../../src/store/chunks"
 import {
@@ -154,6 +154,37 @@ describe("searchKeyword", () => {
 
     expect(rows).toEqual([...rows].sort((a, b) => a - b))
     expect(rows).toHaveLength(3)
+  })
+
+  test("finds the same chunks in the same order whether it may keep its best matches alone or has a filter to hold each against", async () => {
+    // Ten notes that match equally well, more than are asked for, among others that match better and worse.
+    const equal = Array.from({ length: 10 }, (_, n) => note(`doc-equal-${n}`, "Notes", "The rollout."))
+    const better = note("doc-better", "Rollout", "The rollout, the whole rollout.")
+    const worse = note("doc-worse", "Minutes", `The rollout came up. ${"Much else was said. ".repeat(20)}`)
+    const bench = await benchWith([...equal.slice(0, 5), better, worse, ...equal.slice(5), LUNCH])
+    const rows = (filters: Filters): number[] =>
+      searchKeyword(bench.db, { query: "rollout", limit: 4, ...filters }).map((hit) => hit.chunkRowid)
+
+    const unfiltered = rows({})
+
+    // The filters leave no chunk out: every chunk here is of that source, and none is dated before the start.
+    expect(rows({ sources: ["gdrive"] })).toEqual(unfiltered)
+    expect(rows({ since: at(0) })).toEqual(unfiltered)
+    expect(unfiltered[0]).toBe(rowidOf(bench, "Rollout"))
+    expect(unfiltered.slice(1)).toEqual([...unfiltered.slice(1)].sort((a, b) => a - b))
+    expect(searchKeyword(bench.db, { query: "rollout", limit: 50 })).toEqual(
+      searchKeyword(bench.db, { query: "rollout", limit: 50, until: at(1) })
+    )
+  })
+
+  test("gives every hit the score it has by its words, whichever way it was found", async () => {
+    const bench = await benchWith([KEYS, ROLLOUT, LUNCH, note("doc-both", "Friday rollout", "Pizza once the rollout is done.")])
+    const scores = (filters: Filters): number[] =>
+      searchKeyword(bench.db, { query: "pizza rollout", limit: 10, ...filters }).map((hit) => hit.score)
+
+    expect(scores({})).toEqual(scores({ sources: ["gdrive"] }))
+    expect(scores({})).toEqual([...scores({})].sort((a, b) => b - a))
+    expect(scores({}).every((score) => score > 0)).toBe(true)
   })
 
   describe("filters", () => {
@@ -320,6 +351,70 @@ describe("searchKeyword", () => {
       await deriveQueued(bench)
       expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7"])
     })
+  })
+})
+
+describe("searchKeys", () => {
+  const TICKET = issue("issue-142", { key: "ENG-142", title: "Rotate the signing keys", text: "They expire soon.", createdAt: at(20) })
+  const PULL_REQUEST = {
+    ...issue("pr-7", { key: "#7", title: "Add retries", text: "Retries with backoff." }),
+    source: "github",
+    kind: "pull_request" as const
+  }
+
+  test("finds the chunks of every object the query names by its key, in the order of their rows, each with the score 1", async () => {
+    const bench = await benchWith([TICKET, ROLLOUT, PULL_REQUEST])
+
+    const hits = searchKeys(bench.db, { query: "does eng-142 wait for #7?", limit: 10 })
+
+    expect(hits).toEqual([
+      { chunkRowid: rowidOf(bench, "ENG-142 Rotate the signing keys"), chunkId: expect.stringMatching(/^[0-9a-f]{64}$/), score: 1 },
+      { chunkRowid: rowidOf(bench, "#7 Add retries"), chunkId: expect.stringMatching(/^[0-9a-f]{64}$/), score: 1 }
+    ])
+  })
+
+  test("finds nothing for a query that names no key, or a key no object has", async () => {
+    const bench = await benchWith([TICKET, ROLLOUT])
+
+    expect(searchKeys(bench.db, { query: "rotate the signing keys 142", limit: 10 })).toEqual([])
+    expect(searchKeys(bench.db, { query: "ENG-999 and #999", limit: 10 })).toEqual([])
+  })
+
+  test("keeps to the limit, the sources and the times it is given, and leaves out an object that was deleted", async () => {
+    const long = issue("issue-long", { key: "ENG-7", title: "A long ticket", text: "It goes on. ".repeat(300) })
+    const bench = await benchWith([TICKET, long])
+    const titles = (filters: Filters): string[] =>
+      searchKeys(bench.db, { query: "ENG-142 ENG-7", limit: 10, ...filters }).map((hit) => readChunk(bench.db, hit.chunkId)?.title ?? "")
+
+    expect(titles({}).filter((title) => title === "ENG-7 A long ticket").length).toBeGreaterThan(1)
+    expect(titles({ limit: 1 })).toHaveLength(1)
+    expect(titles({ sources: ["github"] })).toEqual([])
+    expect(titles({ since: at(20) })).toEqual(["ENG-142 Rotate the signing keys"])
+    expect(titles({ until: at(19) })).not.toContain("ENG-142 Rotate the signing keys")
+    append(bench, [removal("tombstone", TICKET, at(30))])
+    expect(titles({})).not.toContain("ENG-142 Rotate the signing keys")
+  })
+
+  test("finds nothing of an account that is being removed", async () => {
+    const bench = await benchWith([TICKET])
+
+    disconnectAccount(bench, ACCOUNT)
+
+    expect(searchKeys(bench.db, { query: "ENG-142", limit: 10 })).toEqual([])
+  })
+})
+
+describe("namedKeys", () => {
+  test("gives the keys a text names, each as it is written there, and none for a text that names none", () => {
+    expect(namedKeys("Does eng-142 wait for #7, or for ENG-9?")).toEqual(["eng-142", "#7", "ENG-9"])
+    expect(namedKeys("The rollout starts at 7, on 2026-10-10.")).toEqual([])
+    expect(namedKeys("")).toEqual([])
+  })
+
+  test("takes for a key only what stands as a word by itself", () => {
+    expect(namedKeys("pre-ENG-142 ENG-142-b 5ENG-142 #7a")).toEqual([])
+    // A longer word that ends in a number is a key of its own, and not the shorter one inside it.
+    expect(namedKeys("xENG-1420")).toEqual(["xENG-1420"])
   })
 })
 

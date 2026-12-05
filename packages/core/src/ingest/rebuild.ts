@@ -1,9 +1,8 @@
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import { chunkedUnits, type UnitRef } from "../store/chunks"
-import type { Db } from "../store/database"
 import { livePlacements, type LivePlacement } from "../store/events"
-import { deriveUnit } from "./derive"
+import { deriveUnit, type DeriveSeams } from "./derive"
 import { failureCode } from "./encoding"
 import { unitKeyOf } from "./units"
 
@@ -16,6 +15,9 @@ export interface RebuildResult {
   failed: number
 }
 
+/** What a rebuild is handed: what derivation is, and a log. With `models`, a chunk that is left without its vector is queued for one. */
+export type RebuildSeams = DeriveSeams & { logger: Logger }
+
 /** How many rows of a listing a rebuild reads before it gives the event loop its turn. */
 export const REBUILD_PAGE_SIZE = 200
 
@@ -23,7 +25,7 @@ export const REBUILD_PAGE_SIZE = 200
  * Cuts an account's chunks again from the log: each chunk of a unit that holds a live object is written anew, whatever it held, and
  * the others go. They are replaced in place, a unit at a time; building new tables beside the old and swapping is a later refinement.
  */
-export async function rebuildChunks(seams: { db: Db; clock: Clock; logger: Logger }, accountId: string): Promise<RebuildResult> {
+export async function rebuildChunks(seams: RebuildSeams, accountId: string): Promise<RebuildResult> {
   const { db, clock, logger } = seams
   const startedAt = clock.monotonic()
   const result = { units: 0, chunks: 0, failed: 0 }
@@ -51,7 +53,7 @@ export async function rebuildChunks(seams: { db: Db; clock: Clock; logger: Logge
 }
 
 /** Derives a unit with every chunk written anew, and returns how many that was, or undefined when the unit could not be derived. */
-function rewrite(seams: { db: Db; clock: Clock; logger: Logger }, unit: UnitRef): number | undefined {
+function rewrite(seams: RebuildSeams, unit: UnitRef): number | undefined {
   try {
     return deriveUnit(seams, unit, { rewrite: true }).written
   } catch (err) {

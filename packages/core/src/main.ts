@@ -2,9 +2,16 @@ import path from "node:path"
 import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
+import { createRetriever } from "./index/retrieval"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { STT_PROVIDERS } from "./live/stt/index"
+import { createAnthropicProvider } from "./models/anthropic"
+import { withCassette, type Cassette } from "./models/cassette"
+import { CATALOG, costOf } from "./models/catalog"
+import { createOpenAiProvider } from "./models/openai"
+import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
+import { createModelRunner } from "./models/run"
 import { type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
@@ -12,13 +19,26 @@ import { createPlatform, type Platform } from "./platform/index"
 import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
+import { createAnswers } from "./server/answers"
+import { createEmbeddingWork, followedBy } from "./server/embedding"
 import { createHandlers } from "./server/handlers"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler } from "./server/scheduler"
 import { createSessionService } from "./server/session"
 import { chooseStt, type SttProviderTable } from "./server/stt"
-import { MIGRATIONS, openDatabase, openStore, schemaVersion, unfinishedMeetings, type Db } from "./store/index"
+import {
+  correctVectorTimes,
+  failRunningAnswers,
+  MIGRATIONS,
+  openDatabase,
+  openStore,
+  readSettings,
+  removeOrphanVectors,
+  schemaVersion,
+  unfinishedMeetings,
+  type Db
+} from "./store/index"
 import { deleteUnkeptLeftovers } from "./store/meetings"
 
 export interface StartCoreOptions {
@@ -34,6 +54,13 @@ export interface StartCoreOptions {
   devMethods?: boolean
   /** The speech-to-text providers a session may use, in place of the real ones. */
   sttProviders?: SttProviderTable
+  /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
+  adapters?: ProviderAdapters
+  /**
+   * Has every call to a model provider recorded, or answered from a recording with no provider reached. A recording holds
+   * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
+   */
+  cassette?: Cassette
 }
 
 /** A running core. */
@@ -56,6 +83,7 @@ interface Parts {
   coreVersion: string
   devMethods: boolean
   sttProviders: SttProviderTable
+  adapters: ProviderAdapters
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
@@ -69,6 +97,10 @@ export interface UseCoreOptions extends StartCoreOptions {
 }
 
 const SCOPE = "core"
+// The one place that names the adapters: every call to a provider goes through the one built here, on the Http seam's fetch.
+const ADAPTERS: ProviderAdapters = { openai: createOpenAiProvider, anthropic: createAnthropicProvider }
+// What an answer failed with when the core that was working it out died before it had ended.
+const INTERRUPTED = "interrupted"
 // How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
 const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
@@ -164,8 +196,18 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   try {
     eraseUnkeptBeforeCopy(paths, platform.logger)
     db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
-    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS } = options
-    return await serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders })
+    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS, adapters = ADAPTERS, cassette } = options
+    return await serve({
+      paths,
+      lock,
+      platform,
+      db,
+      startedAt,
+      coreVersion,
+      devMethods,
+      sttProviders,
+      adapters: withCassette(adapters, cassette)
+    })
   } catch (err) {
     db?.close()
     // The start failure is the error to report; a log that cannot be written out on the way adds nothing to it.
@@ -208,8 +250,8 @@ function prepareMeetings(
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders }: Parts): Promise<Core> {
-  const { clock, logger, random } = platform
+async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters }: Parts): Promise<Core> {
+  const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
   const stopped = new Promise<void>((resolve) => {
@@ -225,30 +267,63 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   }
 
   const state = { coreVersion, schemaVersion: schemaVersion(db), vectorSearch: db.vectorSearch }
-  const wake = (): void => scheduler.wake()
-  const meetingLog = createMeetingLog({ db, clock, random, logger, wake })
+  const seams = { db, clock, random, logger }
+  const settings = (): ReturnType<typeof readSettings> => readSettings(db, logger)
+  const providers = createProviderRegistry({
+    adapters,
+    catalog: CATALOG,
+    secrets,
+    settings,
+    http: platform.http,
+    // A part of the list of its own: a host it revokes with a key that is gone stays for a session whose speech-to-text is reached there.
+    allowList: platform.allowList.part(),
+    logger
+  })
+  const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
+  const embedding = createEmbeddingWork({ ...seams, models })
+  const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
+  const meetingLog = createMeetingLog({ db, clock, random, logger, wake: () => scheduler.wake() })
   const scheduler = createScheduler({
     db,
     clock,
     logger,
-    handlers: { ...derivationHandlers({ db, clock }), ...disconnectHandlers({ db, clock, random }), ...meetingLog.handlers }
+    handlers: {
+      // A unit that was cut again may hold chunks that wait for their vectors.
+      ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
+      ...disconnectHandlers({ db, clock, random }),
+      ...embedding.handlers,
+      ...meetingLog.handlers
+    }
   })
+  // An answer is told of on the socket, which is served only once everything here is built.
+  const answers = createAnswers({ ...seams, runner: models, retrieve, publish: (event, params) => rpc.publish(event, params) })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
+  settleWhatADeadCoreLeft(db, logger)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
+  embedding.modelMayHaveChanged()
   const handlers = createHandlers({
     ...state,
+    ...seams,
     ...meetings,
     pid: process.pid,
-    db,
-    clock,
-    random,
-    logger,
     loopDelay: platform.loopDelay,
-    secrets: platform.secrets,
+    secrets,
+    catalog: CATALOG,
+    models,
+    retrieve,
+    answers,
     files: (root) => platform.files(root),
     startedAt,
-    wake,
+    wake() {
+      embedding.chunksMayWait()
+      scheduler.wake()
+    },
+    modelsMayHaveChanged() {
+      providers.mayHaveChanged()
+      embedding.modelMayHaveChanged()
+      scheduler.wake()
+    },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
     stop: () => void stop().catch(() => {})
   })
@@ -266,6 +341,8 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     rpc.publish("core.status", { status: "stopping" })
     // While the connections are still there to hear of it, and the store is still open to take what the session holds.
     meetings.sessionService.interrupt()
+    // While the socket still carries their end to whoever follows them, and well before the store closes.
+    answers.cancelAll()
     await closeSocket()
     try {
       // The store stays open until the background work has let go of it.
@@ -282,7 +359,7 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   }
 
   try {
-    logger.info(SCOPE, "ready", { ...state, secrets: platform.secrets.names().length, startMs: uptimeMs() })
+    logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
   } catch (err) {
     // A start that fails this late must not leave the socket serving a core that reported it could not start.
     await closeSocket()
@@ -291,4 +368,17 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   // Begun last, so that a start that fails has no background work to stop before its store is closed.
   scheduler.start()
   return { paths, socketPath: paths.socket, stop, stopped }
+}
+
+/**
+ * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, and
+ * while the vector extension was not loaded a chunk that went left its vector behind, and one that took another time the old time.
+ */
+function settleWhatADeadCoreLeft(db: Db, logger: Platform["logger"]): void {
+  const answers = failRunningAnswers(db, INTERRUPTED)
+  if (answers > 0) logger.info("answer", "interrupted", { answers })
+  const vectors = removeOrphanVectors(db)
+  if (vectors > 0) logger.info("store", "orphan_vectors_removed", { vectors })
+  const times = correctVectorTimes(db)
+  if (times > 0) logger.info("store", "vector_times_corrected", { vectors: times })
 }

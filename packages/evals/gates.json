@@ -1,0 +1,11 @@
+[
+  { "suite": "retrieval", "workspace": "small", "legs": "keyword", "metric": "recallAt5", "floor": 0.8 },
+  { "suite": "retrieval", "workspace": "small", "legs": "keyword", "metric": "recallAt10", "floor": 0.86 },
+  { "suite": "retrieval", "workspace": "small", "legs": "keyword", "metric": "mrr", "floor": 0.8 },
+  { "suite": "retrieval", "workspace": "small", "legs": "vector", "metric": "recallAt5", "floor": 0.72 },
+  { "suite": "retrieval", "workspace": "small", "legs": "vector", "metric": "recallAt10", "floor": 0.82 },
+  { "suite": "retrieval", "workspace": "small", "legs": "vector", "metric": "mrr", "floor": 0.66 },
+  { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "recallAt5", "floor": 0.77 },
+  { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "recallAt10", "floor": 0.81 },
+  { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "mrr", "floor": 0.76 }
+]

@@ -1,6 +1,16 @@
 import * as z from "zod"
 import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
 import { SETTING_KEY_SCHEMA } from "./settings"
+import {
+  ABSTAIN_REASON_SCHEMA,
+  ANSWER_CITATION_SCHEMA,
+  ANSWER_ERROR_SCHEMA,
+  ANSWER_ID_SCHEMA,
+  ANSWER_LINE_SCHEMA,
+  ANSWER_OUTCOME_SCHEMA,
+  ANSWER_TIMINGS_SCHEMA,
+  LEG_STATUSES_SCHEMA
+} from "./shapes"
 
 export interface EventDefinition {
   params: z.ZodType
@@ -57,6 +67,41 @@ export const EVENTS = {
   "meetings.changed": {
     // The meeting that began, ended, changed its status or was erased. A client that wants to know which asks for it.
     params: z.strictObject({ meetingId: z.string() }),
+    window: true
+  },
+  // What an answer is doing before its first line: searching, then waiting for the model.
+  "answer.state": {
+    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, state: z.enum(["retrieving", "generating"]) }),
+    window: true
+  },
+  // One line of an answer, sent the moment it has passed its checks. Nothing else of a model's reply is ever sent.
+  "answer.line": {
+    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, line: ANSWER_LINE_SCHEMA }),
+    window: true
+  },
+  // Every excerpt the answer cites so far, sent before the first line that cites one not told of yet.
+  "answer.citations": {
+    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, citations: z.array(ANSWER_CITATION_SCHEMA).min(1) }),
+    window: true
+  },
+  // The end of an answer, sent once for every answer that was asked for, however it ends.
+  "answer.done": {
+    params: z
+      .strictObject({
+        answerId: ANSWER_ID_SCHEMA,
+        outcome: ANSWER_OUTCOME_SCHEMA,
+        // Why nothing is recorded: with the outcome not_recorded, and with no other.
+        reason: ABSTAIN_REASON_SCHEMA.optional(),
+        // What failed: with the outcome failed, and with no other.
+        error: ANSWER_ERROR_SCHEMA.optional(),
+        timings: ANSWER_TIMINGS_SCHEMA,
+        // How each leg of the answer's search ended; null when the answer ended before its search had.
+        legs: LEG_STATUSES_SCHEMA.nullable()
+      })
+      .refine(
+        ({ outcome, reason, error }) =>
+          (outcome === "not_recorded") === (reason !== undefined) && (outcome === "failed") === (error !== undefined)
+      ),
     window: true
   }
 } as const satisfies Record<string, EventDefinition>

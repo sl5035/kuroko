@@ -11,7 +11,7 @@ export interface Scheduler {
   start(): void
   /** Says that jobs may have been queued: the scheduler looks now, instead of when the next job it knows of falls due. */
   wake(): void
-  /** Stops taking jobs and resolves once the one in flight has finished; whatever is still queued runs after the next start. */
+  /** Stops taking jobs and calls off the one in flight; resolves once it has ended. What is still queued runs after the next start. */
   stop(): Promise<void>
 }
 
@@ -27,6 +27,8 @@ export interface SchedulerOptions {
 export function createScheduler({ db, clock, logger, handlers }: SchedulerOptions): Scheduler {
   const kinds = Object.keys(handlers)
   let stopped = false
+  // Aborts at a stop. The job in flight holds its signal, so one that waits on a provider ends then, not when the provider lets it.
+  const stopping = new AbortController()
   let woken = false
   let interrupt = (): void => {}
   let finished = Promise.resolve()
@@ -56,7 +58,7 @@ export function createScheduler({ db, clock, logger, handlers }: SchedulerOption
     while (!stopped) {
       woken = false
       // One job, then the event loop gets its turn: live work never waits for more than a single job of background work.
-      const { done, failed } = await runDue({ db, clock, logger }, handlers, { limit: 1 })
+      const { done, failed } = await runDue({ db, clock, logger }, handlers, { limit: 1, signal: stopping.signal })
       if (stopped) break
       if (done + failed > 0) {
         await rest(0)
@@ -78,6 +80,7 @@ export function createScheduler({ db, clock, logger, handlers }: SchedulerOption
     },
     stop() {
       stopped = true
+      stopping.abort()
       interrupt()
       return finished
     }

@@ -36,9 +36,8 @@ const WINDOW_KEY = `window:C-launch:${at(0)}`
 const ISSUE_TEXT = "Rotate the signing keys\nThe keys expire at the end of the quarter.\nStatus: In Progress · Assignee: Theo Brandt"
 const THREE_SECTIONS = "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n\n# Risks\n\nNone yet.\n"
 
-// Each is a later version of the same document, at the same moment unless it says otherwise, that leaves the text as it was.
+// Each is a later version of the same document, at the same moment unless it says otherwise, that leaves the title and the text as they were.
 const METADATA_CHANGES: [what: string, payload: Parameters<typeof document>[1], envelope: Parameters<typeof document>[2]][] = [
-  ["its title", { title: "Launch plan, second draft" }, {}],
   ["its link", { url: "https://docs.example.test/moved/doc-1" }, {}],
   ["its visibility", {}, { visibility: "private" }],
   ["its time", {}, { occurredAt: at(30) }]
@@ -98,7 +97,7 @@ describe("deriveUnit", () => {
         title,
         text: ISSUE_TEXT,
         spans_json: JSON.stringify([{ objectId: "issue-1", eventSeq: 1, start: 0, end: ISSUE_TEXT.length }]),
-        text_hash: sha256(ISSUE_TEXT),
+        text_hash: sha256(`${title}\n${ISSUE_TEXT}`),
         meta_hash: sha256(JSON.stringify([title, url, at(0), "public"])),
         url,
         ts: at(0),
@@ -158,23 +157,36 @@ describe("deriveUnit", () => {
     expect(texts(bench, "object:issue-1")).toEqual([ISSUE_TEXT.replace("at the end of the quarter", "on Friday")])
   })
 
-  test("a change that leaves the text alone changes the metadata hash only", async () => {
+  test("a change that leaves the title and the text alone changes the metadata hash only", async () => {
     const bench = openBench()
     append(bench, [document("doc-1")])
     await deriveQueued(bench)
     const [before] = written(bench)
 
-    append(bench, [document("doc-1", { title: "Launch plan, second draft" }, { occurredAt: at(30), visibility: "private" })])
+    append(bench, [document("doc-1", {}, { occurredAt: at(30), visibility: "private" })])
     expect(deriveUnit(bench, DOCUMENT_UNIT)).toEqual({ written: 1, deleted: 0, unchanged: 0 })
 
     const [after] = written(bench)
     expect(after).toMatchObject({ rowid: before?.rowid, id: before?.id, textHash: before?.textHash })
     expect(after?.metaHash).not.toBe(before?.metaHash)
-    expect(bench.db.get("SELECT title, ts, visibility FROM chunk")).toEqual({
-      title: "Launch plan, second draft",
-      ts: at(30),
-      visibility: "private"
-    })
+    expect(bench.db.get("SELECT ts, visibility FROM chunk")).toEqual({ ts: at(30), visibility: "private" })
+  })
+
+  test("a change of the title alone changes the text hash too: the hash is of what a chunk is embedded as, its title and its text", async () => {
+    const bench = openBench()
+    append(bench, [document("doc-1")])
+    await deriveQueued(bench)
+    const [before] = written(bench)
+    const text = texts(bench, "doc:doc-1")[0] ?? ""
+
+    append(bench, [document("doc-1", { title: "Launch plan, second draft" }, { occurredAt: at(30) })])
+    expect(deriveUnit(bench, DOCUMENT_UNIT)).toEqual({ written: 1, deleted: 0, unchanged: 0 })
+
+    const [after] = written(bench)
+    expect(after).toMatchObject({ rowid: before?.rowid, id: before?.id, textHash: sha256(`Launch plan, second draft\n${text}`) })
+    expect(after?.textHash).not.toBe(before?.textHash)
+    expect(texts(bench, "doc:doc-1")).toEqual([text])
+    expect(bench.db.get("SELECT title FROM chunk")).toEqual({ title: "Launch plan, second draft" })
   })
 
   test.each(METADATA_CHANGES)("a chunk is written again when only %s changed, and keeps its text hash", (_what, payload, envelope) => {

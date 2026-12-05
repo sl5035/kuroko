@@ -6,12 +6,22 @@ import type { CallContext, ServiceHandlers } from "./rpc"
 
 type SettingsHandlers = Pick<ServiceHandlers, "settings.get" | "settings.update" | "settings.set">
 
+export interface SettingsDependencies {
+  db: Db
+  logger: Logger
+  /** Told once a setting has changed: the models the core uses are settings, so they may then be others than before. */
+  modelsMayHaveChanged(): void
+}
+
 /** The methods that read and change the product settings, which the core keeps in its database. */
-export function settingsHandlers({ db, logger }: { db: Db; logger: Logger }): SettingsHandlers {
+export function settingsHandlers({ db, logger, modelsMayHaveChanged }: SettingsDependencies): SettingsHandlers {
   function change(changes: SettingChanges, { afterResponse, publish }: CallContext): MethodResult<"settings.set"> {
     const keys = writeSettings(db, changes, logger)
-    // Said once whoever asked has the answer, and only of a change that changed something.
-    if (keys.length > 0) afterResponse(() => publish("settings.changed", { keys }))
+    if (keys.length > 0) {
+      modelsMayHaveChanged()
+      // Said once whoever asked has the answer, and only of a change that changed something.
+      afterResponse(() => publish("settings.changed", { keys }))
+    }
     return { settings: readSettings(db, logger) }
   }
 

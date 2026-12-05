@@ -1,23 +1,29 @@
 import { RpcError } from "@kuroko/protocol"
-import { keywordSnippet, searchKeyword } from "../index/keyword"
+import { keywordSnippet } from "../index/keyword"
+import type { Retrieve } from "../index/types"
 import { readChunk } from "../store/chunks"
 import type { Db } from "../store/database"
 import { readHead } from "../store/events"
 import type { ServiceHandlers } from "./rpc"
 
+// As many words as a snippet cut around a match has.
+const OPENING_WORDS = 32
+
 /** The methods that search what the sources hold and open what a search found. */
-export function searchHandlers({ db }: { db: Db }): Pick<ServiceHandlers, "search.query" | "search.open"> {
+export function searchHandlers({ db, retrieve }: { db: Db; retrieve: Retrieve }): Pick<ServiceHandlers, "search.query" | "search.open"> {
   return {
-    "search.query"({ query, limit, sources, since, until }) {
-      const hits = searchKeyword(db, { query, limit, sources, since, until }).flatMap(({ chunkRowid, chunkId, score }) => {
+    async "search.query"({ query, limit, sources, since, until, legs }) {
+      const found = await retrieve({ query, limit, filters: { sources, since, until }, legs })
+      const hits = found.hits.flatMap(({ chunkRowid, chunkId, score, legs: foundBy }) => {
         const chunk = readChunk(db, chunkId)
         // Found and read in one turn, so the chunk is there: only the type cannot say so.
         if (chunk === undefined) return []
-        const { source, unitKind, title, url, ts, visibility } = chunk
-        const snippet = keywordSnippet(db, query, chunkRowid)
-        return [{ chunkId, source, unitKind, title, snippet, url, ts, visibility, score, legs: ["keyword" as const] }]
+        const { source, unitKind, title, text, url, ts, visibility } = chunk
+        // A hit that search by meaning found may hold no word of the query: its text is then shown from the start.
+        const snippet = keywordSnippet(db, query, chunkRowid) || opening(text)
+        return [{ chunkId, source, unitKind, title, snippet, url, ts, visibility, score, legs: foundBy }]
       })
-      return { hits, vectorSearch: "off" }
+      return { hits, legs: found.legs }
     },
     "search.open"({ chunkId }) {
       const chunk = readChunk(db, chunkId)
@@ -32,4 +38,10 @@ export function searchHandlers({ db }: { db: Db }): Pick<ServiceHandlers, "searc
       return { text, title, url, source, ts, visibility, spans }
     }
   }
+}
+
+/** The start of a text on one line, marked where it was cut. */
+function opening(text: string): string {
+  const words = text.split(/\s+/).filter((word) => word !== "")
+  return words.length <= OPENING_WORDS ? words.join(" ") : `${words.slice(0, OPENING_WORDS).join(" ")}…`
 }

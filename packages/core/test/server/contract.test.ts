@@ -16,6 +16,8 @@ interface Loaded {
   chunkId: string
   /** The id of a finished meeting the core keeps. */
   meetingId: string
+  /** The id of an answer the core holds. */
+  answerId: string
 }
 
 // One valid call for every method: adding a method to the protocol's table without adding it here does not compile.
@@ -38,6 +40,11 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   }),
   "search.open": ({ chunkId }) => ({ chunkId }),
   "sources.list": () => ({}),
+  "answer.ask": () => ({ question: "What did the okapi-word team decide about webhook retries?" }),
+  "answer.cancel": ({ answerId }) => ({ answerId }),
+  "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
+  "answer.get": ({ answerId }) => ({ answerId }),
+  "usage.summary": () => ({ since: "2026-10-01T00:00:00.000Z" }),
   "index.rebuild": () => ({}),
   "session.start": () => ({ title: "The okapi-word review", keep: false, source: "transcript" }),
   "session.pause": () => ({}),
@@ -81,8 +88,8 @@ async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
 }
 
 /**
- * A whole core that serves every method, has loaded the small workspace and has held one meeting, so that each method
- * has something to answer about.
+ * A whole core that serves every method, has loaded the small workspace, has held one meeting and has been asked a
+ * question, so that each method has something to answer about.
  */
 async function loadedCore() {
   const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
@@ -94,7 +101,8 @@ async function loadedCore() {
   await client.call("session.start", { source: "transcript" })
   await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: "The heron count is in.", startMs: 0, endMs: 900 })
   const { meetingId } = await client.call("session.finish", {})
-  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId } }
+  const { answerId } = await client.call("answer.ask", { question: "What is the cap on webhook retries?" })
+  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId } }
 }
 
 describe("the protocol's method table", () => {
@@ -143,7 +151,7 @@ describe.each(DEV_METHODS)("%s, called on a core that does not serve the develop
     const peer = await greetedPeer(core.socketPath)
     const unknown = await peer.request(7, "quokka.method", { numbatKey: "wombat-value" })
 
-    expect(await peer.request(7, method, VALID_PARAMS[method]({ chunkId: "none", meetingId: "none" }))).toEqual(unknown)
+    expect(await peer.request(7, method, VALID_PARAMS[method]({ chunkId: "none", meetingId: "none", answerId: "none" }))).toEqual(unknown)
     expect(await peer.request(7, method, { numbatKey: "wombat-value" })).toEqual(unknown)
     expect(JSON_RPC_ERROR_RESPONSE_SCHEMA.parse(unknown).error.data.code).toBe("method_not_found")
     expect(platform.logger.records.filter((record) => record.scope === "ingest")).toEqual([])

@@ -24,7 +24,7 @@ import {
   temporary,
   upgradedSocket
 } from "../platform/support"
-import { ownTestCore } from "../server/support"
+import { ownTestCore, SETTINGS_AS_NEW } from "../server/support"
 
 const HEALTHY = {
   status: "ok",
@@ -35,7 +35,9 @@ const HEALTHY = {
   eventLoopDelayMs: { p50: 0, p99: 0 },
   jobs: { pending: 0, running: 0, failed: 0 },
   sttProvider: null,
-  session: "idle"
+  session: "idle",
+  models: { answer: false, embedding: false },
+  vectors: { embedded: 0, waiting: 0 }
 }
 
 type Extras = Pick<StartCoreOptions, "vecExtensionPath" | "coreVersion">
@@ -582,7 +584,6 @@ describe("a key a core is handed", () => {
 
 describe("the settings a core keeps", () => {
   const NOTES = "The okapi team is mine.\nAsk me about the ledger."
-  const AS_NEW = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {} }
 
   test("are in its database: the core started next on the folder answers with what the last one was told", async () => {
     const { home } = ownTempHome()
@@ -598,9 +599,9 @@ describe("the settings a core keeps", () => {
     const again = await connectCore({ socketPath: second.socketPath, client: "zebra-client" })
     onTestFinished(() => again.close())
 
-    expect(asNew).toEqual({ settings: AS_NEW })
-    expect(told).toEqual({ settings: { ...AS_NEW, "answer.notes": NOTES } })
-    expect(await again.call("settings.get", {})).toEqual({ settings: { ...AS_NEW, "answer.notes": NOTES } })
+    expect(asNew).toEqual({ settings: SETTINGS_AS_NEW })
+    expect(told).toEqual({ settings: { ...SETTINGS_AS_NEW, "answer.notes": NOTES } })
+    expect(await again.call("settings.get", {})).toEqual({ settings: { ...SETTINGS_AS_NEW, "answer.notes": NOTES } })
     expect(openCoreDatabase(second, secondPlatform).all("SELECT key, value_json FROM settings")).toEqual([
       { key: "answer.notes", value_json: JSON.stringify(NOTES) }
     ])

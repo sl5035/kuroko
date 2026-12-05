@@ -1,22 +1,32 @@
 import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { createAnswerEngine } from "../../src/answer/engine"
+import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
+import { CATALOG } from "../../src/models/catalog"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
-import { leaseJob, openJob, recordJobFailure } from "../../src/store/index"
+import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
-import { at, HOUR, openBench } from "../ingest/support"
-import { connectPeer, errorOf, greetedPeer, liveParts, serveRpc, STT_KEYS, successOf } from "./support"
+import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
+import { at, HOUR, openBench, type Bench } from "../ingest/support"
+import { connectPeer, errorOf, greetedPeer, liveParts, modelsOver, serveRpc, STT_KEYS, successOf } from "./support"
 
 const NOT_GREETED = "hello must succeed on a connection before it calls any other method"
 const NO_JOBS = { pending: 0, running: 0, failed: 0 }
+const NO_MODELS = { answer: false, embedding: false }
+const NO_VECTORS = { embedded: 0, waiting: 0 }
 
-/** The core's own handlers on a socket, over a store and seams the test controls; the core is taken to have started 250 ms in. */
-async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys: Record<string, string> = {}) {
-  const bench = openBench()
+/**
+ * The core's own handlers on a socket, over a store and seams the test controls; the core is taken to have started 250 ms in.
+ * It holds the keys in `keys`, and its models are the scripted stand-ins.
+ */
+async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys: Record<string, string> = {}, bench: Bench = openBench()) {
   bench.clock.advance(250)
   const loopDelay = fakeLoopDelay()
   const stops: string[] = []
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
+  const { models } = modelsOver(bench, [], secrets)
+  const retrieve = createRetriever({ ...bench, models })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -28,15 +38,20 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     stt,
     sessionService,
     meetingLog,
+    catalog: CATALOG,
+    models,
+    retrieve,
+    answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {} }),
     files: createTestPlatform().files,
     startedAt: bench.clock.monotonic(),
     wake: () => {},
+    modelsMayHaveChanged: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
   }
   const served = await serveRpc(createHandlers(dependencies), undefined, { devMethods: true })
   relay.publish = served.rpc.publish
-  return { ...served, bench, clock: bench.clock, loopDelay, stops }
+  return { ...served, bench, clock: bench.clock, loopDelay, secrets, stops }
 }
 
 describe("hello", () => {
@@ -78,7 +93,9 @@ describe("health", () => {
       eventLoopDelayMs: delay,
       jobs: NO_JOBS,
       sttProvider: null,
-      session: "idle"
+      session: "idle",
+      models: NO_MODELS,
+      vectors: NO_VECTORS
     }
 
     expect(await peer.request(1, "health", {})).toEqual(successOf(1, { ...health, uptimeMs: 0 }))
@@ -157,6 +174,65 @@ describe("health, of speech-to-text and the session", () => {
       { result: { session: "paused" } },
       { result: { session: "idle" } }
     ])
+  })
+})
+
+describe("health, on the models", () => {
+  test("says that neither a model that answers nor one that embeds is set up while the core holds no key", async () => {
+    const { socketPath } = await serveHandlers()
+    const peer = await greetedPeer(socketPath)
+
+    expect(await peer.request(1, "health", {})).toMatchObject({ result: { models: NO_MODELS, vectors: NO_VECTORS } })
+  })
+
+  test("says that both are set up with the key of a provider that has both, from the moment the key is there", async () => {
+    const { socketPath, secrets } = await serveHandlers()
+    const peer = await greetedPeer(socketPath)
+    const before = await peer.request(1, "health", {})
+    secrets.set("openai.apiKey", "made-up-openai-key")
+
+    expect(before).toMatchObject({ result: { models: NO_MODELS } })
+    expect(await peer.request(2, "health", {})).toMatchObject({ result: { models: { answer: true, embedding: true } } })
+  })
+
+  test("says that a model answers and none embeds with the key of a provider that has no embedding model", async () => {
+    const { socketPath } = await serveHandlers({}, { "anthropic.apiKey": "made-up-anthropic-key" })
+    const peer = await greetedPeer(socketPath)
+
+    expect(await peer.request(1, "health", {})).toMatchObject({ result: { models: { answer: true, embedding: false } } })
+  })
+
+  test("says that no model answers when the settings give the role to a provider whose key is missing, whatever other key is held", async () => {
+    const { socketPath, bench } = await serveHandlers({}, { "openai.apiKey": "made-up-openai-key" })
+    const peer = await greetedPeer(socketPath)
+    const role = { provider: "anthropic", model: "made-up-bilby-5", effort: "low" } as const
+    writeSettings(bench.db, { "models.roles": { "answer.fast": role, "answer.deep": null, classify: null, extract: null } }, bench.logger)
+
+    expect(await peer.request(1, "health", {})).toMatchObject({ result: { models: { answer: false, embedding: true } } })
+  })
+
+  test("counts the chunks whose vector the embedding model's index holds, and those that wait for one", async () => {
+    const bench = openVectorBench()
+    const { socketPath } = await serveHandlers({}, { "openai.apiKey": "made-up-openai-key" }, bench)
+    const peer = await greetedPeer(socketPath)
+    const noIndexYet = await peer.request(1, "health", {})
+    const index = wordIndex(bench.db, CATALOG.openai.embedding ?? undefined)
+    for (const name of ["heron", "egret"]) embedded(bench.db, index, chunkOf(`${name} count`))
+    const waiting = chunkOf("bittern count")
+    writeChunk(bench.db, waiting)
+    queueUnit(bench.db, index, waiting, at(0))
+
+    expect(noIndexYet).toMatchObject({ result: { vectors: NO_VECTORS } })
+    expect(await peer.request(2, "health", {})).toMatchObject({ result: { vectors: { embedded: 2, waiting: 1 } } })
+  })
+
+  test("counts no vectors of another model's index than the one in use", async () => {
+    const bench = openVectorBench()
+    const { socketPath } = await serveHandlers({}, { "openai.apiKey": "made-up-openai-key" }, bench)
+    const peer = await greetedPeer(socketPath)
+    embedded(bench.db, wordIndex(bench.db), chunkOf("heron count"))
+
+    expect(await peer.request(1, "health", {})).toMatchObject({ result: { vectors: NO_VECTORS } })
   })
 })
 

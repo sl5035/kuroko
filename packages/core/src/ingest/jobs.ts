@@ -17,8 +17,11 @@ export interface JobRequest {
   maxWaitMs?: number
 }
 
-/** Does one job's work. It may run again for the same payload, so it must be safe to repeat; a throw means try again later. */
-export type JobHandler = (payload: unknown) => void | Promise<void>
+/**
+ * Does one job's work. It may run again for the same payload, so it must be safe to repeat; a throw means try again later.
+ * The signal, when whoever runs the job has one, aborts as they stop: a job that waits on something outside the core ends then.
+ */
+export type JobHandler = (payload: unknown, signal?: AbortSignal) => void | Promise<void>
 
 /** The handler of each kind of job a runner takes; it leaves jobs of every other kind alone. */
 export type JobHandlers = Readonly<Record<string, JobHandler>>
@@ -28,6 +31,8 @@ export interface RunOptions {
   limit: number
   /** Runs jobs whose time has not come yet, for a seed or a test: neither a quiet period nor a retry delay is waited out. */
   ignoreDelays?: boolean
+  /** Handed to every handler: it aborts when whoever runs the jobs is stopping. */
+  signal?: AbortSignal
 }
 
 export interface RunSummary {
@@ -76,7 +81,7 @@ export function enqueue({ db, clock, random }: { db: Db; clock: Clock; random: R
 export async function runDue(
   { db, clock, logger }: { db: Db; clock: Clock; logger: Logger },
   handlers: JobHandlers,
-  { limit, ignoreDelays = false }: RunOptions
+  { limit, ignoreDelays = false, signal }: RunOptions
 ): Promise<RunSummary> {
   const summary = { done: 0, failed: 0 }
   for (const job of dueJobs(db, { kinds: Object.keys(handlers), now: isoTime(clock.now()), ignoreDelays, limit })) {
@@ -84,7 +89,7 @@ export async function runDue(
     const leasedAt = clock.now()
     if (handler === undefined || !leaseJob(db, job.id, { until: isoTime(leasedAt + LEASE_MS), at: isoTime(leasedAt) })) continue
     try {
-      await handler(job.payload)
+      await handler(job.payload, signal)
     } catch (err) {
       const error = failureCode(err)
       const attempts = recordFailure({ db, clock }, job, error)

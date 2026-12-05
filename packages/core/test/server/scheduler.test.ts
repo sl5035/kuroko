@@ -4,7 +4,7 @@ import { createScheduler, type Scheduler } from "../../src/server/scheduler"
 import { leaseJob, openJob } from "../../src/store/index"
 import { FakeClock } from "../../src/testing/index"
 import { at, HOUR, MINUTE, openBench, SECOND, type Bench } from "../ingest/support"
-import { eventLoopTurn } from "./support"
+import { aborted, eventLoopTurn } from "./support"
 
 interface JobSnapshot {
   key: string
@@ -463,6 +463,30 @@ describe("stop", () => {
       ]
     })
     expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toMatchObject([{ key: "cellar", status: "pending" }])
+  })
+
+  test("calls off the job in flight by the signal that job was handed, and resolves once it has ended", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    const handed: (AbortSignal | undefined)[] = []
+    const handlers: JobHandlers = {
+      // A job that waits on something that never comes, as on a provider that does not answer.
+      tidy: async (_payload, signal) => {
+        handed.push(signal)
+        if (signal !== undefined) await aborted(signal)
+      }
+    }
+    const scheduler = createScheduler({ ...bench, handlers })
+    onTestFinished(() => scheduler.stop())
+    await started(scheduler)
+    const whileInFlight = handed.map((signal) => signal?.aborted)
+
+    await scheduler.stop()
+
+    expect(whileInFlight).toEqual([false])
+    expect(handed.map((signal) => signal?.aborted)).toEqual([true])
     expect(jobs(bench)).toMatchObject([{ key: "cellar", status: "pending" }])
   })
 

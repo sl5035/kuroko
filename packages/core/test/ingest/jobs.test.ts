@@ -190,6 +190,20 @@ describe("enqueue", () => {
 })
 
 describe("runDue", () => {
+  test("hands every handler the signal it was given, by which whoever runs the jobs calls them off, and none when given none", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    const handed: (AbortSignal | undefined)[] = []
+    const handlers: JobHandlers = { tidy: (_payload, signal) => void handed.push(signal) }
+    const stopping = new AbortController()
+
+    await runDue(bench, handlers, { limit: 1, signal: stopping.signal })
+    await runDue(bench, handlers, { limit: 1 })
+
+    expect(handed).toEqual([stopping.signal, undefined])
+  })
+
   test("runs the jobs that are due, oldest first, and removes each once its handler has finished", async () => {
     const bench = openBench()
     ask(bench, "third", 3 * SECOND)

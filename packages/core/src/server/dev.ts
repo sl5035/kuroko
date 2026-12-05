@@ -7,6 +7,7 @@ import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
+import type { ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { canonicalPath, type Files } from "../platform/files"
 import type { Logger } from "../platform/logger"
@@ -20,9 +21,11 @@ export interface DevDependencies {
   clock: Clock
   random: Random
   logger: Logger
+  /** Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors. */
+  models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
-  /** Tells the background work that jobs may have been queued. */
+  /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
 }
 
@@ -31,7 +34,7 @@ const SOURCE = "fixture"
 const END_OF_TIME = "9999-12-31T23:59:59.999Z"
 
 /** The development methods, which a core serves only when it was started to. */
-export function devHandlers({ db, clock, random, logger, files, wake }: DevDependencies): Pick<ServiceHandlers, "dev.seed"> {
+export function devHandlers({ db, clock, random, logger, models, files, wake }: DevDependencies): Pick<ServiceHandlers, "dev.seed"> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params) {
@@ -42,7 +45,7 @@ export function devHandlers({ db, clock, random, logger, files, wake }: DevDepen
       try {
         for (const stream of streams) await syncStream(seams, { account, connector, stream })
         // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
-        await drain(seams, derivationHandlers(seams), { ignoreDelays: true })
+        await drain(seams, derivationHandlers({ db, clock, models }), { ignoreDelays: true })
       } finally {
         // What a run that failed part-way has queued is left to the background work.
         wake()

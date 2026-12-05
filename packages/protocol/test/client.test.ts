@@ -19,7 +19,9 @@ const HEALTH_RESULT: MethodResult<"health"> = {
   eventLoopDelayMs: { p50: 0.4, p99: 7.9 },
   jobs: { pending: 0, running: 0, failed: 0 },
   sttProvider: null,
-  session: "idle"
+  session: "idle",
+  models: { answer: true, embedding: true },
+  vectors: { embedded: 33, waiting: 0 }
 }
 
 interface Connection {

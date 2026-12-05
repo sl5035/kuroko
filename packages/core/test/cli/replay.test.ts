@@ -81,7 +81,7 @@ describe("kuroko replay --fast", () => {
     const [, meetingId = ""] = /^meeting (\S+): /.exec(printed(replaying).at(-1) ?? "") ?? []
     expect(await runCommand(["meetings", "show", meetingId, ...homeFlag(home)], showing)).toBe(0)
 
-    expect(printed(searching)[0]).toMatch(/^1\. cutover-check-in, \d{4}-\d{2}-\d{2} \(meeting, \d{4}-\d{2}-\d{2}\)$/)
+    expect(printed(searching)[0]).toMatch(/^1\. cutover-check-in, \d{4}-\d{2}-\d{2} \(meeting, \d{4}-\d{2}-\d{2}\) \[keyword\]$/)
     expect(printed(searching)[1]).toContain("Who is on call with you for the cutover night?")
     expect(printed(showing).slice(1)).toEqual(AS_SPOKEN)
     platform.logger.assertNoContent(SPOKEN)
