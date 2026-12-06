@@ -169,7 +169,7 @@ export function allowedRequest(
 
 /**
  * `profileOf` gives the profile a host's responses are read by, and is asked at each response. A host with none is read
- * by the two `x-ratelimit-` headers and by `retry-after` on any status, as every host was before there were profiles.
+ * by the two `x-ratelimit-` headers and by `retry-after` on any status.
  */
 export function createRateLimits(clock: Clock, profileOf: (host: string) => RateProfile | null): RateLimits {
   const states = new Map<string, RateLimitState>()
