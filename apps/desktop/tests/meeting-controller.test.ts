@@ -18,6 +18,7 @@ import { relayCore, type CoreRelay } from "../src/main/bridge/core"
 import type { CaptureManagerStatus, CaptureOptions } from "../src/main/capture/manager"
 import { MeetingController, type MeetingConnection, type MeetingStanding } from "../src/main/meeting/controller"
 import { finishBeforeQuit } from "../src/main/quit"
+import type { KeyHandOver } from "../src/main/vault/handOver"
 import { meetingReducer, NO_MEETING, type MeetingAction, type MeetingStanding as WindowStanding } from "../src/renderer/lib/meetingState"
 import type { CoreCallReply, CoreEvent, MeetingReply } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
@@ -256,8 +257,29 @@ function captureStandIn() {
   return capture
 }
 
+/** The hand-over of the keys as a test lets it go: a connection's wait ends when the test says it was sent them. */
+function heldKeys() {
+  const waits = new Map<unknown, { done: Promise<void>; sent(): void }>()
+  const waitOf = (client: unknown) => {
+    let wait = waits.get(client)
+    if (wait === undefined) {
+      let sent = (): void => {}
+      const done = new Promise<void>((resolve) => {
+        sent = resolve
+      })
+      wait = { done, sent }
+      waits.set(client, wait)
+    }
+    return wait
+  }
+  return { handedOver: (client: unknown): Promise<void> => waitOf(client).done, sent: (client: unknown): void => waitOf(client).sent() }
+}
+
 /** A controller over stand-ins, with the core ready on a scripted connection unless the test wants it otherwise. */
-function setup({ ready = true } = {}) {
+function setup({
+  ready = true,
+  keys = { handedOver: () => Promise.resolve() }
+}: { ready?: boolean; keys?: Pick<KeyHandOver, "handedOver"> } = {}) {
   const core = scriptedCore()
   const supervisor = supervised()
   const capture = captureStandIn()
@@ -271,7 +293,8 @@ function setup({ ready = true } = {}) {
     capture,
     captureOptions: () => ({ ...wanted }),
     setTimer: timers.setTimer,
-    logger: { info: log("info"), warn: log("warn"), error: log("error") }
+    logger: { info: log("info"), warn: log("warn"), error: log("error") },
+    keys
   })
   const notices: MeetingNotice[] = []
   controller.onNotice((notice) => notices.push(notice))
@@ -469,6 +492,21 @@ describe("starting a meeting", () => {
     expect(core.asked).toEqual([{ method: "events.subscribe", params: { topics: ["session.state"] } }])
   })
 
+  // A core refuses a session it holds no key for, and one that has just become ready may still be without its keys.
+  it("is asked of the core only once its connection was sent the keys", async () => {
+    const keys = heldKeys()
+    const { core, controller } = setup({ keys })
+
+    const starting = controller.start({ keep: true })
+    await settle()
+    expect(core.methods()).toEqual(["events.subscribe"])
+    expect(controller.standing).toBe("starting")
+
+    keys.sent(core.client)
+    expect(await starting).toEqual(DONE)
+    expect(core.methods()).toEqual(["events.subscribe", "session.start"])
+  })
+
   // No key for speech-to-text, or a provider that is named and not set up: the core says which, and nothing runs.
   it("answers a start the core refuses with the core's code and message key, and leaves nothing running", async () => {
     const { core, controller, capture, notices } = setup()
@@ -611,7 +649,8 @@ describe("starting a meeting", () => {
       capture,
       captureOptions: () => ({ source: "both", deviceId: "" }),
       setTimer: manualTimers().setTimer,
-      logger: { info: () => {}, warn: () => {}, error: () => {} }
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      keys: { handedOver: () => Promise.resolve() }
     })
     supervisor.becomes("ready", core.client)
 
@@ -1227,6 +1266,78 @@ describe("a core that goes away in a meeting", () => {
     expect(controller.standing).toBe("live")
   })
 
+  it("is carried on only once the new connection was sent the keys", async () => {
+    const keys = heldKeys()
+    const { core, supervisor, controller, notices, coreGoes } = setup({ keys })
+    keys.sent(core.client)
+    await controller.start({ keep: true })
+    coreGoes()
+
+    const next = scriptedCore()
+    supervisor.becomes("ready", next.client)
+    controller.hear(frame(AUDIO_CHANNEL_SYSTEM, 1))
+    await settle()
+    expect(next.methods()).toEqual(["events.subscribe"])
+    expect(next.frames).toEqual([])
+    expect(controller.standing).toBe("waiting")
+    expect(notices).toEqual([{ code: "core_lost" }])
+
+    keys.sent(next.client)
+    await settle()
+
+    expect(next.asked).toEqual([
+      { method: "events.subscribe", params: { topics: ["session.state"] } },
+      { method: "session.start", params: { keep: true, source: "audio", continues: "meeting-1" } }
+    ])
+    expect(next.frames).toEqual([frame(AUDIO_CHANNEL_SYSTEM, 1)])
+    expect(controller.standing).toBe("live")
+  })
+
+  it("is not begun in the core when it was finished while the keys were on their way", async () => {
+    const keys = heldKeys()
+    const { core, supervisor, controller, notices, coreGoes } = setup({ keys })
+    keys.sent(core.client)
+    await controller.start({ keep: true })
+    coreGoes()
+    const next = scriptedCore()
+    supervisor.becomes("ready", next.client)
+    await settle()
+
+    expect(await controller.finish()).toEqual(DONE)
+    keys.sent(next.client)
+    await settle()
+
+    // Neither a session to carry it on in, nor a finish of one: the connection is open, and would have taken both.
+    expect(next.methods()).toEqual(["events.subscribe"])
+    expect(notices).toEqual([{ code: "core_lost" }, { code: "meeting_ended", kept: true, reason: "core_away" }])
+  })
+
+  it("asks nothing of a core that went while its keys were on their way, and is carried on in the next", async () => {
+    const keys = heldKeys()
+    const { core, supervisor, controller, coreGoes } = setup({ keys })
+    keys.sent(core.client)
+    await controller.start({ keep: true })
+    coreGoes()
+    const second = scriptedCore()
+    supervisor.becomes("ready", second.client)
+    await settle()
+    coreGoes(second)
+
+    const third = scriptedCore()
+    supervisor.becomes("ready", third.client)
+    keys.sent(third.client)
+    await settle()
+    expect(second.methods()).toEqual(["events.subscribe"])
+    expect(third.methods()).toEqual(["events.subscribe", "session.start"])
+    expect(controller.standing).toBe("live")
+
+    // The wait for the keys of the core that went ends only now, and changes nothing.
+    keys.sent(second.client)
+    await settle()
+    expect(second.methods()).toEqual(["events.subscribe"])
+    expect(third.methods()).toEqual(["events.subscribe", "session.start"])
+  })
+
   it("ends the meeting here when the core that is back will not carry it on, and tells the windows why, and that it was kept", async () => {
     const { supervisor, controller, capture, notices, coreGoes, logged } = setup()
     await controller.start({ keep: true })
@@ -1316,7 +1427,8 @@ function shell(first: "controller" | "relay") {
         capture,
         captureOptions: () => ({ source: "both", deviceId: "" }),
         setTimer: timers.setTimer,
-        logger: quiet
+        logger: quiet,
+        keys: { handedOver: () => Promise.resolve() }
       })
       made.controller.onNotice((notice) => windows.broadcast("meeting:notice", notice))
     },
@@ -1617,7 +1729,8 @@ describe("a meeting in a real core", () => {
       capture,
       captureOptions: () => ({ source: "both", deviceId: "" }),
       setTimer,
-      logger
+      logger,
+      keys: { handedOver: () => Promise.resolve() }
     })
     controller.onNotice((notice) => notices.push(notice))
     // The windows of that shell: what its relay passes on to them of the core, and what the controller tells them.

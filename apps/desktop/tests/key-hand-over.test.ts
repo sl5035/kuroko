@@ -1,13 +1,12 @@
 import path from "node:path"
 import { connectCore, homePaths } from "@kuroko/core/client"
 import { RpcError, type Client, type MethodParams, type SecretName } from "@kuroko/protocol"
-import { describe, expect, it, onTestFinished, vi } from "vitest"
-import { handOverKeys } from "../src/main/vault/handOver"
+import { describe, expect, it, onTestFinished } from "vitest"
+import { handOverKeys, type KeyHandOver } from "../src/main/vault/handOver"
 import { keychainBox, type KeychainStorage } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 import { ownTempHome, ownTestCore } from "./ownTestCore"
-import { shellSource } from "./shellSource"
 
 const OPENAI_KEY = "sk-made-up-openai-key-to-hand-over"
 const DEEPGRAM_KEY = "made-up-deepgram-key-to-hand-over"
@@ -56,7 +55,7 @@ function handingOver(supervisor = supervised()) {
   const logged: unknown[][] = []
   const logger = { warn: (...line: unknown[]) => void logged.push(line) }
   const vault = new Vault(path.join(ownTempHome().home, "vault.json"), { box: keychainBox(storage), logger })
-  const start = (): void => handOverKeys({ vault, core: supervisor.core, logger })
+  const start = (): KeyHandOver => handOverKeys({ vault, core: supervisor.core, logger })
   return { ...supervisor, vault, storage, logged, start }
 }
 
@@ -76,6 +75,13 @@ async function connectedAgain(home: string): Promise<Client> {
 /** A connection whose every call fails as a lost one's does, with a message that must reach no log. */
 function failingClient(): Pick<Client, "call"> {
   return { call: () => Promise.reject(new RpcError("unavailable", `secrets.set was not sent: made-up message with ${OPENAI_KEY}`)) }
+}
+
+/** A connection with no core behind it, which keeps each call it is sent, in the order they were made, and answers it. */
+function recordingClient() {
+  const sent: Array<[string, MethodParams<"secrets.set">]> = []
+  const call = async (method: string, params: MethodParams<"secrets.set">): Promise<void> => void sent.push([method, params])
+  return { sent, client: { call } as unknown as Pick<Client, "call"> }
 }
 
 // No stand-in for the core here: a whole core on a folder of the test's own, asked what it holds over its own socket.
@@ -233,13 +239,12 @@ describe("a key that could not be handed over", () => {
 
 describe("what the hand-over sends", () => {
   it("is secrets.set for each key and nothing else, on the connection the supervisor has", () => {
-    const sent: Array<[string, MethodParams<"secrets.set">]> = []
-    const client = { call: vi.fn(async (method: string, params: MethodParams<"secrets.set">) => void sent.push([method, params])) }
+    const { sent, client } = recordingClient()
     const { vault, ready, start } = handingOver()
     vault.set("openai.apiKey", OPENAI_KEY)
     start()
 
-    ready(client as never)
+    ready(client)
     vault.set("deepgram.apiKey", DEEPGRAM_KEY)
     vault.remove("openai.apiKey")
 
@@ -252,15 +257,61 @@ describe("what the hand-over sends", () => {
   })
 })
 
-describe("the shell's entry", () => {
-  // Listeners hear of a ready core in the order they were added, and the meeting's controller adds its own when it is made.
-  it("sets the hand-over up before it makes the meeting's controller, which carries a meeting on in a core that is ready again", () => {
-    const entry = shellSource().find(({ name }) => name === path.join("src", "main", "index.ts"))?.text ?? ""
+// The meeting's controller waits for this before it asks a core for a session, which a core without its key refuses.
+describe("the wait for a connection's keys", () => {
+  it("resolves for the supervisor's connection once it was sent every key", async () => {
+    const { client } = await ownTestCore()
+    const { vault, ready, start } = handingOver()
+    vault.set("openai.apiKey", OPENAI_KEY)
+    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const keys = start()
+    ready(client)
 
-    const handOver = entry.indexOf("handOverKeys({")
-    const controller = entry.indexOf("new MeetingController({")
+    await keys.handedOver(client)
 
-    expect(handOver).toBeGreaterThan(-1)
-    expect(controller).toBeGreaterThan(handOver)
+    expect(await heldBy(client)).toEqual(["openai.apiKey", "deepgram.apiKey"])
+  })
+
+  // Whoever hears of a ready core before the hand-over does may ask at once: no order of listeners is counted on.
+  it("begins the hand-over itself for a connection the supervisor has and it was not told of", async () => {
+    const { client } = await ownTestCore()
+    const { vault, core, start } = handingOver()
+    vault.set("openai.apiKey", OPENAI_KEY)
+    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const keys = start()
+    core.client = client
+
+    await keys.handedOver(client)
+
+    expect(await heldBy(client)).toEqual(["openai.apiKey", "deepgram.apiKey"])
+  })
+
+  it("has nothing to wait for on a connection that is not the supervisor's", async () => {
+    const { vault, ready, start } = handingOver()
+    vault.set("openai.apiKey", OPENAI_KEY)
+    const keys = start()
+    const other = recordingClient()
+    ready(recordingClient().client)
+
+    await keys.handedOver(other.client)
+
+    expect(other.sent).toEqual([])
+  })
+
+  it("sends each key once however often it is asked", async () => {
+    const { vault, ready, start } = handingOver()
+    vault.set("openai.apiKey", OPENAI_KEY)
+    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const keys = start()
+    const { sent, client } = recordingClient()
+    ready(client)
+
+    await keys.handedOver(client)
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: OPENAI_KEY }],
+      ["secrets.set", { name: "deepgram.apiKey", value: DEEPGRAM_KEY }]
+    ])
   })
 })
