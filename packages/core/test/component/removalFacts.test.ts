@@ -81,6 +81,8 @@ describe("a core started on a data folder in which the removal of an account was
     const told: { subjectIds: string[]; entities: unknown[] }[] = []
     client.on("facts.changed", ({ subjectIds }) => void told.push({ subjectIds, entities: entities() }))
     await client.subscribe(["facts.changed"])
+    // The start took one step before the test could listen: two of the three issues, whichever the store listed first.
+    const left = own.all<{ id: string }>("SELECT id FROM entity WHERE account_id = ?", ACCOUNT).map((entity) => entity.id)
     await untilRemoved(testCore, own)
     const whenItWasGone = { accounts: own.all("SELECT id FROM source_account"), entities: entities() }
     platform.clock.advance(1_999)
@@ -89,8 +91,10 @@ describe("a core started on a data folder in which the removal of an account was
     const after = await stateOf(testCore, own)
 
     expect(asked).toEqual(TRACES)
-    // The start took one step before the test could listen, the first two issues by their ids: the third is told of.
-    expect(told).toEqual([{ subjectIds: [issues[2]], entities: [{ id: kept }] }])
+    expect(left).toHaveLength(1)
+    expect(issues).toContain(left[0])
+    // The one issue that was left is told of, by the step that took it.
+    expect(told).toEqual([{ subjectIds: left, entities: [{ id: kept }] }])
     expect(whenItWasGone).toEqual({ accounts: [{ id: OTHER_ACCOUNT }], entities: [{ id: kept }] })
     // Every row is gone, and the file is as it was until the log is copied into it, two seconds after the last step.
     expect(justBefore).toEqual({ jobs: { pending: 1, running: 0, failed: 0 }, queued: [{ kind: TRUNCATE_LOG_JOB }], inFile: TRACES })
