@@ -9,6 +9,7 @@ import {
   type ItemRef,
   type SourceEvent
 } from "../connectors/contract"
+import { allowSource } from "../connectors/registry"
 import { appendBatch, appendReading } from "../ingest/append"
 import { failureCode, isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
@@ -101,7 +102,10 @@ export function fresh(
 ): { platform: TestPlatform; connector: Connector } {
   // A request gets the first unused response that matches it: the staged ones come first, and the recording's answer the rest.
   const recordings = [...(staged.exchanges ?? []), ...(subject.recorded.exchanges ?? [])]
-  const platform = createTestPlatform({ ...shared, allowList: createAllowList(subject.hosts), recordings })
+  const allowList = createAllowList()
+  // Allowed as a core allows a source's hosts, so that a reply that limits is read by the profile the app reads it by.
+  allowSource(allowList, { hosts: subject.hosts, rateProfile: subject.rateProfile ?? null }, undefined)
+  const platform = createTestPlatform({ ...shared, allowList, recordings })
   return { platform, connector: subject.build(platform) }
 }
 

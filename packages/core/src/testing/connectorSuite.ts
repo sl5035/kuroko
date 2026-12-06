@@ -1,4 +1,5 @@
 import { type Connector, type Cursor, sourceEventSchema, type SourceEvent } from "../connectors/contract"
+import type { RateProfile } from "../platform/http"
 import { readHead, sortsAfter } from "../store/index"
 import { FakeClock } from "./fakeClock"
 import type { RecordedExchange } from "./recordedHttp"
@@ -108,6 +109,11 @@ export interface ConnectorSubject {
   build(platform: TestPlatform): Connector
   /** The hosts the connector declares; a request to any other fails the suite. */
   hosts: string[]
+  /**
+   * The rate profile of the source's entry in the registry: the suite allows the hosts with it, as a core does. None reads
+   * them with none.
+   */
+  rateProfile?: RateProfile | null
   /** The paths the connector posts a read to, such as a GraphQL endpoint; a POST to any other path fails the suite. */
   reads?: string[]
   recorded: RecordedSource

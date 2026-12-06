@@ -13,7 +13,7 @@ import type {
 } from "../../src/connectors/contract"
 import { AuthFailedError, RateLimitedError, SchemaDriftError, UnavailableError } from "../../src/connectors/errors"
 import { KurokoError } from "../../src/platform/errors"
-import { createAllowList, HostNotAllowedError } from "../../src/platform/http"
+import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
 import {
   type ConnectorSubject,
   connectorSuite,
@@ -734,6 +734,26 @@ describe("connectorSuite, on a read the source limits in the middle of a stream"
     expect(await outcomeOf(unbroken(untimed), LIMITED)).toBe(PASSED)
     expect(await outcomeOf(guessing, LIMITED)).toBe(
       `the limited read says the source may be asked again at ${RETRY_AT}, and the recorded source at no known time`
+    )
+  })
+
+  test("reads a subject's hosts by the rate profile it hands over: a limit told in that profile's headers is timed only with it", async () => {
+    const profile: RateProfile = {
+      budgets: [{ resource: "requests", remainingHeader: "x-example-left", resetHeader: "x-example-reset" }],
+      resourceHeader: null,
+      resetUnit: "seconds",
+      limitedUntilReset: true
+    }
+    // Nothing is left of the one budget, and it is whole again a minute after the read: told in headers no other host is read by.
+    const spent: RecordedExchange = {
+      request: { method: "GET", url: `https://${HOST}/v1/streams/chat/pages/2` },
+      response: { status: 429, headers: { "x-example-left": "0", "x-example-reset": String(Date.parse(RETRY_AT) / 1000) } }
+    }
+    const told: Partial<RecordedSource> = { rateLimited: { exchanges: [spent], retryAt: RETRY_AT } }
+
+    expect(await outcomeOf({ ...unbroken(told), rateProfile: profile }, LIMITED)).toBe(PASSED)
+    expect(await outcomeOf(unbroken(told), LIMITED)).toBe(
+      `the limited read says the source may be asked again at no known time, and the recorded source at ${RETRY_AT}`
     )
   })
 
