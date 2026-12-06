@@ -823,6 +823,19 @@ describe("appendBatch and items that failed", () => {
     ])
   })
 
+  // The cursor passes an event that is no event as it passes an item its connector could not read.
+  test("with the hold, an event that does not match the schema is set aside at its first failure, as a reported item is", () => {
+    const bench = openBench()
+    const wrong = { ...message("m2"), visibility: "everyone" } as unknown as SourceEvent
+
+    expect(append(bench, [wrong], { failures: [unreadable], holdAtFirstFailure: true })).toMatchObject({ inserted: 0, failures: 2 })
+
+    expect(failures(bench)).toMatchObject([
+      { objectId: "m2", reason: "invalid_event", attempts: 1, nextAt: afterMs(600_000) },
+      { objectId: "m9", reason: "unreadable_item", attempts: 1, nextAt: afterMs(600_000) }
+    ])
+  })
+
   test("without the hold, left out or declined, the first failure plans nothing", () => {
     const bench = openBench()
 

@@ -3,7 +3,16 @@ import type { GoneItem, ItemFailure, Reading, SourceEvent } from "../../src/conn
 import { AccountBeingRemovedError, appendBatch, appendReading, eventIdOf, type AppendResult } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { KurokoError } from "../../src/platform/errors"
-import { finishAnswer, insertAnswer, markStreamOk, readAnswer, readHead, readPlacement } from "../../src/store"
+import {
+  finishAnswer,
+  insertAnswer,
+  markStreamOk,
+  newestVersion,
+  readAnswer,
+  readHead,
+  readPlacement,
+  type NewestVersion
+} from "../../src/store"
 import {
   ACCOUNT,
   afterMs,
@@ -58,6 +67,11 @@ function unreadable(objectId: string): ItemFailure {
 
 function head(bench: Bench, objectId: string) {
   return readHead(bench.db, { accountId: ACCOUNT, source: TRACKER, objectId })
+}
+
+/** What a caller reads after an append to learn whether an object is gone: the count of what was inserted does not say. */
+function newest(bench: Bench, objectId: string): NewestVersion | undefined {
+  return newestVersion(bench.db, { accountId: ACCOUNT, source: TRACKER, objectId })
 }
 
 function isLive(bench: Bench, objectId: string): boolean {
@@ -380,6 +394,19 @@ describe("appendReading and the objects a reading says are gone", () => {
     }
   )
 
+  // A removal counts as inserted whether or not it became the newest version, so the counts of the two readings are alike.
+  test("an object's newest version, and not what a reading counted, tells a caller whether the object is gone", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1", {}, { occurredAt: at(5) }), issue("issue-2", {}, { occurredAt: at(5) })])
+
+    const atTheMoment = read(bench, { gone: [gone("deleted", "issue-1")], at: at(5) })
+    const before = read(bench, { gone: [gone("deleted", "issue-2")], at: afterMs(5 * MINUTE - 1) })
+
+    expect([atTheMoment.inserted, before.inserted]).toEqual([1, 1])
+    expect(newest(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(5) })
+    expect(newest(bench, "issue-2")).toMatchObject({ op: "upsert", occurredAt: at(5) })
+  })
+
   test("an object out of sight that the source says is deleted loses its content", () => {
     const bench = openBench()
     append(bench, [issue("issue-1")])
@@ -620,7 +647,8 @@ describe("appendReading and the objects a reading says are gone", () => {
 describe("appendReading and an object that went out of sight", () => {
   test("an upsert in a reading after an absence becomes the newest again: stored anew, timed at the reading and named after it", () => {
     const bench = openBench()
-    const unchanged = issue("issue-1", {}, { actorRef: "linear:user:u-theo", via: "push", visibility: "private" })
+    // A version with a name of its own, as a source's revisions have: it comes back under that name, not under its time.
+    const unchanged = issue("issue-1", {}, { sourceVersion: "rev-7", actorRef: "linear:user:u-theo", via: "push", visibility: "private" })
     append(bench, [unchanged])
     read(bench, { gone: [gone("hidden")], at: at(3) })
     bench.db.exec("DELETE FROM job")
@@ -628,10 +656,10 @@ describe("appendReading and an object that went out of sight", () => {
 
     expect(read(bench, { events: [unchanged], at: at(9) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
 
-    const name = `${at(0)}+back@${at(9)}`
+    const name = `rev-7+back@${at(9)}`
     const [first, , back] = rows(bench.db, "source_event")
     expect(first).toMatchObject({
-      source_version: at(0),
+      source_version: "rev-7",
       via: "push",
       occurred_at: at(0),
       actor_ref: "linear:user:u-theo",
@@ -648,8 +676,8 @@ describe("appendReading and an object that went out of sight", () => {
     })
     expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op: "upsert", occurredAt: at(9), sourceVersion: name, stream: STREAM })
     expect(log(bench)).toEqual([
-      ["upsert", at(0), true],
-      ["absent", `${at(0)}+gone@${at(3)}`, false],
+      ["upsert", "rev-7", true],
+      ["absent", `rev-7+gone@${at(3)}`, false],
       ["upsert", name, true]
     ])
     expect(isLive(bench, "issue-1")).toBe(true)

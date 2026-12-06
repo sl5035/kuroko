@@ -185,6 +185,11 @@ describe("hasUnit", () => {
       "meeting:C-launch:0"
     ])
   })
+
+  // Only a person is known to have no unit. An object of an unknown kind is not passed over in silence: unitKeyOf refuses it.
+  test("is true for a kind it does not know, so that an object of that kind still reaches unitKeyOf", () => {
+    expect(hasUnit("calendar_event")).toBe(true)
+  })
 })
 
 describe("isMessageUnitKey", () => {
