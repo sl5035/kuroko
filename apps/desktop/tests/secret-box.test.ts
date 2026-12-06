@@ -17,6 +17,11 @@ describe("the box that seals a key with the Keychain", () => {
     expect(encrypted).toBe("enc:c2VhbGVkOmZpeHR1cmUta2V5")
     expect(await box.decrypt(encrypted)).toEqual({ plain: "fixture-key", reseal: false })
   })
+  // The text above reads the same in base64 and in its URL-safe form. These bytes tell the two apart, and ask for padding.
+  it("writes the Keychain's bytes in base64's own alphabet, padded", async () => {
+    const box = keychainBox(storage({ encryptStringAsync: () => Promise.resolve(Buffer.from([0xfb, 0xff, 0xfe, 0x3e])) }))
+    expect(await box.encrypt("fixture-key")).toBe("enc:+//+Pg==")
+  })
   it("refuses unavailable storage rather than returning plaintext, and asks it for nothing else", async () => {
     const encryptStringAsync = vi.fn()
     const decryptStringAsync = vi.fn()

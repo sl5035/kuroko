@@ -1417,6 +1417,9 @@ describe("a question asked in a meeting that is in session", () => {
       expect(sentTheMeeting).toEqual([{ answerId: outside.answerId }])
       expect(changes).toEqual([{ answerIds: [inside.answerId, outside.answerId], texts: [undefined, null] }])
       expect(await core.client.call("answer.get", { answerId: outside.answerId })).toMatchObject({ state: "cited", lines: [] })
+      // The log counts both of them, and not the third answer the core holds, which the meeting had no part in.
+      const deletions = core.platform.logger.records.filter((record) => record.event === "meeting_deleted")
+      expect(deletions.map((record) => record.fields)).toEqual([{ meetingId: core.meetingId, answers: 2 }])
     })
 
     test("and of none when no answer was asked in the meeting and none was sent it", async () => {

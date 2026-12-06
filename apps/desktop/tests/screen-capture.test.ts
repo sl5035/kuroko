@@ -35,7 +35,7 @@ describe("a capture of the screen", () => {
     expect(thumbnail.toJPEG).toHaveBeenCalledExactlyOnceWith(70)
   })
 
-  it("fails as sources_failed when the Mac could not be asked for its screens, and keeps what went wrong as its cause", async () => {
+  it("fails as sources_failed when the Mac could not be asked for its screens, and keeps what went wrong as its cause alone", async () => {
     const refusal = new Error("a made-up failure of the capturer")
     fake.sources = () => Promise.reject(refusal)
 
@@ -44,6 +44,8 @@ describe("a capture of the screen", () => {
     expect(failure).toBeInstanceOf(ScreenCaptureError)
     expect(failure).toMatchObject({ code: "sources_failed" })
     expect((failure as ScreenCaptureError).cause).toBe(refusal)
+    // A log that held this error whole would hold its name and its message: they say which failure it was, and no more.
+    expect(failure).toMatchObject({ name: "ScreenCaptureError", message: "the screen was not captured: sources_failed" })
   })
 
   it("fails as no_source when the Mac names no screen", async () => {
