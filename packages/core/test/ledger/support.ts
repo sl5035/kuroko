@@ -1,5 +1,5 @@
 import { claimIdOf } from "../../src/ledger/ids"
-import type { FactKey, NewClaim } from "../../src/store/claims"
+import type { FactKey, KeyClaim, NewClaim } from "../../src/store/claims"
 import type { ObjectRef } from "../../src/store/events"
 import { ACCOUNT, ISSUE } from "../store/timelineTables/support"
 
@@ -51,4 +51,10 @@ export function said(claim: Said): NewClaim {
     quote: tier <= 1 ? null : { speechAct: "states", start: 0, end: 10 },
     derivationId: "derivation-1"
   }
+}
+
+/** What the fold reads of such a claim. */
+export function heard(claim: Said): KeyClaim {
+  const { id, op, valueKind, valueKey, valueText, valueCategory, effectiveFrom, tier, ordinal } = said(claim)
+  return { id, op, valueKind, valueKey, valueText, valueCategory, effectiveFrom, tier, ordinal }
 }
