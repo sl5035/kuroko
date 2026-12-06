@@ -16,6 +16,7 @@ vi.mock("electron", () => ({
 }))
 
 import { registerIpc } from "../src/main/bridge"
+import { vaultRequests } from "../src/main/bridge/vault"
 import { SettingsStore } from "../src/main/services/settings"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
@@ -440,6 +441,32 @@ describe("a key a window sends", () => {
 
     expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^The key was not saved: .*Keychain/) })
     expect(fs.existsSync(vaultFile)).toBe(false)
+  })
+
+  it("is not removed when the vault cannot write its file, and the window is answered with the vault's own words for that", async () => {
+    const { invoke, vault, vaultFile } = bridge()
+    await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })
+    // A folder lies where the vault writes beside its file.
+    fs.mkdirSync(`${vaultFile}.tmp`)
+
+    const reply = await invoke("vault:remove", { name: "openai.apiKey" })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^The key was not removed: .*data folder \(EISDIR\)/) })
+    expect(await vault.names()).toEqual(["openai.apiKey"])
+  })
+
+  // Only the vault's own words are written for a user: any other failure's are a developer's, and no answer to a window.
+  it("has a failure the vault has no words for thrown on as it is, whether the key was to be saved or removed", async () => {
+    const failure = new TypeError("a made-up failure that is no VaultError")
+    const requests = vaultRequests({
+      set: () => Promise.reject(failure),
+      remove: () => {
+        throw failure
+      }
+    })
+
+    await expect(requests.set({ name: "openai.apiKey", value: MADE_UP_KEY })).rejects.toBe(failure)
+    expect(() => requests.remove({ name: "openai.apiKey" })).toThrow(failure)
   })
 
   it("is refused from a sender that is not one of the app's own top-level frames, whatever it asks of the vault", async () => {
