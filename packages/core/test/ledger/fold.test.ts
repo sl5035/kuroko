@@ -30,6 +30,20 @@ function evidence(stretches: readonly Stretch[], claims: readonly KeyClaim[]): s
   )
 }
 
+/** What a stretch has of the claim that opened it, whatever came to it since: its id, its start, what it calls the value, its strength. */
+function openedBy(key: FactKey, claim: KeyClaim): Partial<Stretch> {
+  const { valueKind, valueKey, valueText, valueCategory, effectiveFrom, tier } = claim
+  return {
+    episodeId: episodeIdOf(key, valueKey, effectiveFrom),
+    valueKind,
+    valueKey,
+    valueText,
+    valueCategory,
+    validFrom: effectiveFrom,
+    tier
+  }
+}
+
 /** What a message says: written text, one tier below a tracker's own word. Each message is an object of its own. */
 function written(value: string, at: string, message = "message:C01/1"): Said {
   return { value, at, tier: 2, object: { accountId: ACCOUNT, source: "slack", objectId: message } }
@@ -117,50 +131,84 @@ describe("the timeline of a key that holds one value", () => {
     expect(evidence(foldSingle(OWNER, atOneInstant, 1), atOneInstant)).toEqual(["1:basis 2:corroborates"])
   })
 
-  test("a stretch keeps the text and the category of the claim that opened it, however another claim of its value joins it", () => {
+  test("a stretch keeps all it has of the claim that opened it, however another claim of its value joins it", () => {
     const key = { subjectId: ISSUE, predicate: "status" }
     // What the claim that opens the stretch calls the state, and what the claim that joins it calls the same state.
     const opening: Omit<Said, "at"> = { value: "state-2", kind: "category", text: "In Review", category: "started", key }
-    const joining: Omit<Said, "at"> = { ...opening, text: "Reviewing", category: "completed" }
+    const joining: Omit<Said, "at"> = { ...opening, kind: "text", text: "Reviewing", category: "completed" }
     const other = (value: string, at: string): Said => ({ value, at, kind: "category", key })
-    // Each way a second claim of a value comes to the stretch that the first one opened.
-    const joined: Record<string, Said[]> = {
-      "the tracker names it again": [
+    // Each way a second claim of a value comes to the stretch that the first one opened, each time from a source of another
+    // strength. The claim that opens the stretch is the first of its list, whatever its time: the fold orders them itself.
+    const joined: Record<string, [Said, ...Said[]]> = {
+      "the user names it again": [
         { ...opening, at: CREATED },
-        { ...joining, at: CHANGED }
+        { ...joining, at: CHANGED, tier: 0 }
       ],
-      "it is back at the instant it was replaced": [
+      "it is back at the instant it was replaced, on the user's word": [
         { ...opening, at: CREATED },
-        { ...other("state-3", CHANGED), ordinal: 0 },
-        { ...joining, at: CHANGED, ordinal: 1 }
+        other("state-3", CHANGED),
+        { ...joining, at: CHANGED, tier: 0 }
       ],
       "a message agrees with it while it holds": [
         { ...opening, at: CREATED },
         { ...joining, ...written("state-2", CHANGED) }
       ],
       "a message said it a day before the tracker showed it": [
-        other("state-1", CREATED),
         { ...opening, at: CHANGED },
+        other("state-1", CREATED),
         { ...joining, ...written("state-2", "2026-10-09T10:05:00.000Z") }
       ],
-      "a second message proposes it": [
+      "what a message proposed is said again in a meeting": [
         { ...opening, ...written("state-2", CREATED) },
-        { ...joining, ...written("state-2", CHANGED, "message:C02/7") }
+        { ...joining, ...spoken("state-2", CHANGED) }
       ],
-      "a second message disputes the line with it at the same instant": [
+      // At one instant the weaker claim comes first, so here it is what was said that opens the stretch.
+      "a message disputes the line with it at the instant a meeting did": [
+        { ...opening, ...spoken("state-2", "2026-10-05T08:00:00.000Z") },
         other("state-1", CREATED),
         other("state-3", CHANGED),
-        { ...opening, ...written("state-2", "2026-10-05T08:00:00.000Z", "message:C01/5"), ordinal: 0 },
-        { ...joining, ...written("state-2", "2026-10-05T08:00:00.000Z", "message:C02/5"), ordinal: 1 }
+        { ...joining, ...written("state-2", "2026-10-05T08:00:00.000Z") }
       ]
     }
 
-    for (const [how, claims] of Object.entries(joined)) {
-      const stretch = foldSingle(key, claims.map(heard), 1).find((each) => each.valueKey === "state-2")
+    for (const [how, [first, ...others]] of Object.entries(joined)) {
+      const opened = heard(first)
+      const stretch = foldSingle(key, [opened, ...others.map(heard)], 1).find((each) => each.valueKey === "state-2")
       const roles = stretch?.claims.map((link) => link.role)
 
       expect(stretch, how).toMatchObject({ valueText: "In Review", valueCategory: "started" })
+      expect(stretch, how).toMatchObject(openedBy(key, opened))
       expect(roles, how).toEqual(["basis", "corroborates"])
+    }
+  })
+
+  test("a claim that ends a stretch, or disputes it, leaves the stretch all it has of the claim that opened it", () => {
+    const key = { subjectId: ISSUE, predicate: "status" }
+    const opening: Omit<Said, "at"> = { value: "state-2", kind: "category", text: "In Review", category: "started", key }
+    // A claim of another state, of another kind, text and category than the claim that opens the stretch gives its own.
+    const another: Omit<Said, "at"> = { value: "state-3", kind: "text", text: "Shipped", category: "completed", key }
+    // What the stretch then rests on, and the claims: the one that opens it first. The other state's is of another strength each time.
+    const ways: Record<string, [string, Said, ...Said[]]> = {
+      "the user's word ends it": ["basis closes", { ...opening, at: CREATED }, { ...another, at: CHANGED, tier: 0 }],
+      "a message's proposal ends what a meeting proposed": [
+        "basis closes",
+        { ...opening, ...spoken("state-2", CREATED) },
+        { ...another, ...written("state-3", CHANGED) }
+      ],
+      "a message disputes it while it holds, before the tracker shows the next state": [
+        "basis closes disputes",
+        { ...opening, at: CREATED },
+        { value: "state-4", at: CHANGED, kind: "category", key },
+        { ...another, ...written("state-3", "2026-10-05T08:00:00.000Z") }
+      ]
+    }
+
+    for (const [how, [rests, first, ...others]] of Object.entries(ways)) {
+      const opened = heard(first)
+      const stretch = foldSingle(key, [opened, ...others.map(heard)], 1).find((each) => each.valueKey === "state-2")
+
+      expect(stretch, how).toMatchObject(openedBy(key, opened))
+      expect(stretch?.claims.map((link) => link.role).join(" "), how).toBe(rests)
     }
   })
 
@@ -496,15 +544,22 @@ describe("the timeline of a key that holds several values", () => {
     expect(evidence(stretches, claims)).toEqual(["1:basis 2:corroborates"])
   })
 
-  test("a stretch has the strength and the text of the claim that opened it, not the tier that decides the key or a later text", () => {
-    // The user's own word, stronger than the tier that decides, and then the pull request's record under another text.
+  test("a stretch has the strength of the claim that opened it, not the tier that decides the key, and nothing of a later claim of its value", () => {
+    // The user's own word, stronger than the tier that decides. The pull request's record then gives him another kind, text
+    // and category, both as it names him again and as it takes him off.
     const byTheUser = { ...assigned("theo", AT), tier: 0, valueText: "Theo Brandt" }
-    const byTheRecord = { ...assigned("theo", "2026-10-28T09:00:00.000Z"), valueText: "theo-b" }
+    const asRecorded: Partial<KeyClaim> = { valueKind: "text", valueText: "theo-b", valueCategory: "member" }
+    const byTheRecord = { ...assigned("theo", "2026-10-28T09:00:00.000Z"), ...asRecorded }
+    const takenOff = { ...unassigned("theo", "2026-10-30T09:00:00.000Z"), ...asRecorded }
 
     const stretches = foldMany(ASSIGNEES, [byTheUser, byTheRecord], 1)
+    const ended = foldMany(ASSIGNEES, [byTheUser, byTheRecord, takenOff], 1)
 
     expect(shown(stretches)).toBe("theo[10-27T11:00,open)")
     expect(stretches[0]).toMatchObject({ tier: 0, valueText: "Theo Brandt" })
+    expect(stretches[0]).toMatchObject(openedBy(ASSIGNEES, byTheUser))
+    expect(shown(ended)).toBe("theo[10-27T11:00,10-30T09:00)")
+    expect(ended[0]).toMatchObject(openedBy(ASSIGNEES, byTheUser))
   })
 
   test("a value taken away that does not stand changes nothing", () => {
