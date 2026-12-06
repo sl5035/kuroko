@@ -166,6 +166,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     ...createTestPlatform({ clock: bench.clock, random: bench.random, logger: bench.logger, secrets }),
     db: bench.db,
     connectors: { ...CONNECTORS, fixture: entry(tracker) },
+    settings: () => ({ "sources.endpoints": {} }),
     devMethods,
     candidates,
     wake: () => void (woken += 1)

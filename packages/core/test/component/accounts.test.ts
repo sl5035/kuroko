@@ -86,6 +86,19 @@ describe("a core that connects an account", () => {
     expect(tracker.calls).toEqual([])
   })
 
+  // The settings a connector is built on are the core's own as they stand: an address set there reaches the next one built.
+  test("builds an account's connector on the address its settings give the source, and on the source's own once they give none", async () => {
+    const tracker = new ScriptedSource()
+    const { client } = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
+
+    await client.call("settings.set", { changes: { "sources.endpoints": { fixture: "http://localhost:4010" } } })
+    await client.call("sources.connect", { source: "fixture" })
+    await client.call("settings.set", { changes: { "sources.endpoints": {} } })
+    await client.call("sources.connect", { source: "fixture" })
+
+    expect(tracker.builds.map((built) => built.baseUrl)).toEqual(["http://localhost:4010", undefined])
+  })
+
   test("the real registry refuses what the scripted one takes", async () => {
     const testCore = await ownTestCore({ devMethods: true })
     const { client } = testCore

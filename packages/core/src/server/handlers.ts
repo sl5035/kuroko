@@ -1,4 +1,4 @@
-import { type MethodResult, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
+import { type MethodResult, PROTOCOL_VERSION, RpcError, type Settings } from "@kuroko/protocol"
 import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
@@ -38,6 +38,8 @@ export interface HandlerDependencies extends DevDependencies {
   /** With `sockets`, what an account's connector reaches its source through. */
   http: Http
   sockets: WebSockets
+  /** The settings as they stand, for whatever builds a source's connector. */
+  settings(): Pick<Settings, "sources.endpoints">
   /** Whether the core serves the development methods. */
   devMethods: boolean
   /** The credentials offered in place of accounts' own, which the check job shares. */

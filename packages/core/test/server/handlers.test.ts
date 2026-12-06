@@ -48,6 +48,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     connectors: CONNECTORS,
     http,
     sockets,
+    settings: () => ({ "sources.endpoints": {} }),
     devMethods: true,
     candidates: new Map(),
     startedAt: bench.clock.monotonic(),

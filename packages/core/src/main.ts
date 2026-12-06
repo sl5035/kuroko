@@ -322,6 +322,7 @@ async function serve(parts: Parts): Promise<Core> {
     sockets: platform.sockets,
     clock,
     logger,
+    settings,
     candidates
   }
   const scheduler = createScheduler({

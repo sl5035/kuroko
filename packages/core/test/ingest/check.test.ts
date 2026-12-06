@@ -89,6 +89,7 @@ function withOwnAccount(stored: Partial<SourceAccount> = {}): Desk {
     ...createTestPlatform({ clock: bench.clock, random: bench.random, logger: bench.logger }),
     db: bench.db,
     connectors: { ...CONNECTORS, fixture: tracker.entry },
+    settings: () => ({ "sources.endpoints": {} }),
     candidates: new Map(),
     onChanged(accountId) {
       told.push(accountId)
