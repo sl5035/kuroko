@@ -91,8 +91,13 @@ function tracesInFile({ db }: Bench): string[] {
   return TRACES.filter((trace) => bytes.includes(trace))
 }
 
+/** Makes the database refuse to give up a claim, so a test can make the erasure of the timeline's part of an object fail. */
+function refuseClaims({ db }: Bench): void {
+  db.exec("CREATE TRIGGER refuse_claim BEFORE DELETE ON claim BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+}
+
 describe("a deletion and the timeline", () => {
-  test("erases what the timeline holds of the object in the transaction that stores the deletion, and names the subjects", () => {
+  test("erases what the timeline holds of the object, and names the subjects", () => {
     const bench = withFacts()
     append(bench, [message("m1", { createdAt: at(1) }), message("m2", { createdAt: at(2), text: SECRET })])
     bench.clock.advance(7 * MINUTE)
@@ -231,6 +236,25 @@ describe("a deletion and the timeline", () => {
     expect(jobs(bench)).toEqual([])
   })
 
+  test("a deletion whose erasure of the timeline's part throws is not stored, and erases when it arrives again", () => {
+    const bench = withFacts()
+    append(bench, [message("m2", { createdAt: at(2), text: SECRET })])
+    const gone = removal("tombstone", message("m2"), at(5))
+    const queued = jobs(bench)
+    refuseClaims(bench)
+
+    expect(() => append(bench, [gone])).toThrow("refused by the test")
+
+    // Stored without its erasure, the deletion would be a duplicate when it arrives again, and a duplicate erases nothing.
+    expect(count(bench, "source_event WHERE op = 'tombstone'")).toBe(0)
+    expect(count(bench, "source_event WHERE payload_json IS NOT NULL")).toBe(1)
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,10-10T09:02) secret[10-10T09:02,open)")
+    expect(jobs(bench)).toEqual(queued)
+    bench.db.exec("DROP TRIGGER refuse_claim")
+    expect(append(bench, [gone])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [TOPIC] })
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,open)")
+  })
+
   test("leaves the timeline's part of an object of the same id in another account alone", () => {
     const bench = withFacts()
     connect(bench.db, OTHER_ACCOUNT)
@@ -290,6 +314,22 @@ describe("appendReading and the timeline", () => {
     expect(between).toEqual([1, 1, 1, 1])
     expect(stored.changedSubjects).toEqual([bench.issueId])
     expect(kept()).toEqual([0, 0, 0, 0])
+  })
+
+  test("a deletion that a reading reports is not stored either when its erasure of the timeline's part throws, and erases when it is read again", () => {
+    const bench = withFacts()
+    append(bench, [issue("issue-1")])
+    bench.clock.advance(7 * MINUTE)
+    refuseClaims(bench)
+
+    expect(() => readGone(bench, "deleted", at(7))).toThrow("refused by the test")
+
+    expect(count(bench, "source_event WHERE op = 'tombstone'")).toBe(0)
+    expect(leftOfTheIssue(bench)).toEqual([1, 1, 1])
+    bench.db.exec("DROP TRIGGER refuse_claim")
+    const again = readGone(bench, "deleted", at(7))
+    expect(again).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [bench.issueId] })
+    expect(leftOfTheIssue(bench)).toEqual([0, 0, 0])
   })
 })
 
