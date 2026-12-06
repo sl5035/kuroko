@@ -1,5 +1,5 @@
 import type { Section } from "../world/timeline"
-import type { World } from "../world/world"
+import type { TaskState, World } from "../world/world"
 
 const MAYA = "maya"
 const THEO = "theo"
@@ -44,6 +44,11 @@ const CUTOVER: Section = {
 function trackerId(number: number): string {
   return `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`
 }
+
+const TODO: TaskState = { id: trackerId(201), name: "Todo", category: "todo" }
+const IN_PROGRESS: TaskState = { id: trackerId(202), name: "In Progress", category: "started" }
+const IN_REVIEW: TaskState = { id: trackerId(203), name: "In Review", category: "started" }
+const DONE: TaskState = { id: trackerId(204), name: "Done", category: "done" }
 
 /** A person's address at Tallybrook. */
 function address(handle: string): string {
@@ -110,6 +115,7 @@ export const SMALL_WORLD: World = {
     { id: TEAM_CHANNEL, name: "billing-team", visibility: "public" },
     { id: THEO_AND_SAM, name: null, visibility: "dm" }
   ],
+  states: [TODO, IN_PROGRESS, IN_REVIEW, DONE],
   timeline: [
     {
       type: "task.created",
@@ -119,7 +125,7 @@ export const SMALL_WORLD: World = {
       title: "Migrate billing to the new ledger service",
       description:
         "Move invoice and payment writes off the legacy billing tables and onto the ledger service. This is the billing migration: dual-write first, then the backfill, then the cutover. Due before the November invoice run.",
-      status: "Todo",
+      status: TODO.name,
       assignee: MAYA,
       dueDate: "2026-11-14"
     },
@@ -148,7 +154,7 @@ export const SMALL_WORLD: World = {
       title: "Invoice PDF export",
       description:
         "Customers can download any invoice as a PDF from the invoice page. It needs page breaks for long invoices and the tax summary block.",
-      status: "Todo",
+      status: TODO.name,
       assignee: SAM,
       dueDate: "2026-10-30"
     },
@@ -170,7 +176,7 @@ export const SMALL_WORLD: World = {
       id: "design-up",
       text: "The design doc is up: Billing migration design. Comments are welcome until Wednesday."
     },
-    { type: "task.changed", at: at("2026-10-06", "09:15"), by: SAM, task: "ENG-102", field: "status", to: "In Progress" },
+    { type: "task.changed", at: at("2026-10-06", "09:15"), by: SAM, task: "ENG-102", field: "status", to: IN_PROGRESS.name },
     {
       type: "message.posted",
       at: at("2026-10-06", "09:20"),
@@ -204,7 +210,7 @@ export const SMALL_WORLD: World = {
       id: "handover",
       text: "Theo's got it from here"
     },
-    { type: "task.changed", at: at("2026-10-12", "09:20"), by: THEO, task: "ENG-101", field: "status", to: "In Progress" },
+    { type: "task.changed", at: at("2026-10-12", "09:20"), by: THEO, task: "ENG-101", field: "status", to: IN_PROGRESS.name },
     {
       type: "message.posted",
       at: at("2026-10-12", "09:40"),
@@ -390,7 +396,7 @@ export const SMALL_WORLD: World = {
       id: "review-both-fixed",
       text: "Both fixed: the two writes share one transaction, and the idempotency key is the invoice id."
     },
-    { type: "task.changed", at: at("2026-10-30", "16:00"), by: SAM, task: "ENG-102", field: "status", to: "Done" },
+    { type: "task.changed", at: at("2026-10-30", "16:00"), by: SAM, task: "ENG-102", field: "status", to: DONE.name },
     {
       type: "message.posted",
       at: at("2026-10-30", "16:05"),
@@ -424,7 +430,7 @@ export const SMALL_WORLD: World = {
       id: "pull-request-merged",
       text: "#214 is merged. The ledger write path is in, still switched off behind its flag."
     },
-    { type: "task.changed", at: at("2026-11-03", "10:00"), by: THEO, task: "ENG-101", field: "status", to: "In Review" },
+    { type: "task.changed", at: at("2026-11-03", "10:00"), by: THEO, task: "ENG-101", field: "status", to: IN_REVIEW.name },
     {
       type: "message.posted",
       at: at("2026-11-03", "10:05"),

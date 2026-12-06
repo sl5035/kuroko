@@ -391,17 +391,85 @@ describe("tasks", () => {
     ])
   })
 
-  test("each version of ENG-101 carries every change the tracker has recorded up to then", () => {
-    const changes = payloadsOf(objectOf("ENG-101")).map((payload) => ("changes" in payload ? payload.changes : undefined))
-    const [maya, theo, ines] = ["101", "102", "104"].map((digits) => `linear:user:00000000-0000-4000-8000-000000000${digits}`)
-    const recorded = [
-      { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T10:05:00.000Z", actorRef: maya },
-      { field: "status", from: "Todo", to: "In Progress", at: "2026-10-12T09:20:00.000Z", actorRef: theo },
-      { field: "status", from: "In Progress", to: "In Review", at: "2026-11-03T10:00:00.000Z", actorRef: theo },
+  test("each version of a task carries every change the tracker has recorded up to then, with the ids and categories of its two sides", () => {
+    const changesOf = (task: string) => payloadsOf(objectOf(task)).map((payload) => ("changes" in payload ? payload.changes : undefined))
+    const [maya, theo, sam, ines] = ["101", "102", "103", "104"].map((digits) => `linear:user:00000000-0000-4000-8000-000000000${digits}`)
+    const [todo, inProgress, inReview, done] = ["201", "202", "203", "204"].map((digits) => `00000000-0000-4000-8000-000000000${digits}`)
+    const started = { from: "Todo", to: "In Progress", fromRef: todo, toRef: inProgress, fromCategory: "todo", toCategory: "started" }
+    const migration = [
+      {
+        field: "assignee",
+        from: "Maya Okafor",
+        to: "Theo Brandt",
+        at: "2026-10-10T10:05:00.000Z",
+        actorRef: maya,
+        fromRef: maya,
+        toRef: theo
+      },
+      { field: "status", ...started, at: "2026-10-12T09:20:00.000Z", actorRef: theo },
+      {
+        field: "status",
+        from: "In Progress",
+        to: "In Review",
+        at: "2026-11-03T10:00:00.000Z",
+        actorRef: theo,
+        fromRef: inProgress,
+        toRef: inReview,
+        fromCategory: "started",
+        toCategory: "started"
+      },
       { field: "dueDate", from: "2026-11-14", to: "2026-11-21", at: "2026-11-05T09:10:00.000Z", actorRef: ines }
     ]
+    const pdfExport = [
+      { field: "status", ...started, at: "2026-10-06T09:15:00.000Z", actorRef: sam },
+      {
+        field: "status",
+        from: "In Progress",
+        to: "Done",
+        at: "2026-10-30T16:00:00.000Z",
+        actorRef: sam,
+        fromRef: inProgress,
+        toRef: done,
+        fromCategory: "started",
+        toCategory: "done"
+      }
+    ]
 
-    expect(changes).toEqual([0, 1, 2, 3, 4].map((count) => recorded.slice(0, count)))
+    expect(changesOf("ENG-101")).toEqual([0, 1, 2, 3, 4].map((count) => migration.slice(0, count)))
+    expect(changesOf("ENG-102")).toEqual([0, 1, 2].map((count) => pdfExport.slice(0, count)))
+  })
+
+  test("each version of a task names its assignee and its state by the tracker's ids, and its state's category, beside its fields", () => {
+    const beside = (task: string) =>
+      payloadsOf(objectOf(task)).map((payload) => ("changes" in payload ? [payload.refs, payload.statusCategory] : undefined))
+    const [maya, theo, sam] = ["101", "102", "103"].map((digits) => `linear:user:00000000-0000-4000-8000-000000000${digits}`)
+    const [todo, inProgress, inReview, done] = ["201", "202", "203", "204"].map((digits) => `00000000-0000-4000-8000-000000000${digits}`)
+
+    expect(beside("ENG-101")).toEqual([
+      [{ assignee: [maya], status: todo }, "todo"],
+      [{ assignee: [theo], status: todo }, "todo"],
+      [{ assignee: [theo], status: inProgress }, "started"],
+      [{ assignee: [theo], status: inReview }, "started"],
+      [{ assignee: [theo], status: inReview }, "started"]
+    ])
+    // Its owner never changes, so no change names him: only `refs` says who he is.
+    expect(beside("ENG-102")).toEqual([
+      [{ assignee: [sam], status: todo }, "todo"],
+      [{ assignee: [sam], status: inProgress }, "started"],
+      [{ assignee: [sam], status: done }, "done"]
+    ])
+  })
+
+  test("a change carries the ids of its two sides for an assignee or a status, their categories for a status alone, and its keys in one order", () => {
+    const changes = ["ENG-101", "ENG-102"].flatMap((task) =>
+      payloadsOf(objectOf(task)).flatMap((payload) => ("changes" in payload ? payload.changes : []))
+    )
+
+    expect([...new Set(changes.map((change) => `${change.field}: ${Object.keys(change).join(" ")}`))]).toEqual([
+      "assignee: field from to at actorRef fromRef toRef",
+      "status: field from to at actorRef fromRef toRef fromCategory toCategory",
+      "dueDate: field from to at actorRef"
+    ])
   })
 
   test("each version of a task names whoever created or changed it, by the tracker's id for them", () => {
@@ -425,7 +493,13 @@ describe("tasks", () => {
   })
 
   test("a task keeps its key, title, author and link through every version", () => {
-    const kept = payloadsOf(objectOf("ENG-102")).map((payload) => ({ ...payload, fields: undefined, changes: undefined }))
+    const kept = payloadsOf(objectOf("ENG-102")).map((payload) => ({
+      ...payload,
+      fields: undefined,
+      changes: undefined,
+      refs: undefined,
+      statusCategory: undefined
+    }))
 
     expect(kept).toHaveLength(3)
     expect(new Set(kept.map((payload) => JSON.stringify(payload))).size).toBe(1)
@@ -660,6 +734,10 @@ describe("emitting any world", () => {
       { id: "ada", name: "Ada Quill", aliases: [], handle: "ada", email: "ada@quill.example", ids: { slack: "U09", linear: "L09" } }
     ],
     channels: [{ id: "C09", name: "general", visibility: "public" }],
+    states: [
+      { id: "S1", name: "Todo", category: "todo" },
+      { id: "S2", name: "In Progress", category: "started" }
+    ],
     timeline: [HELLO],
     questions: []
   }
@@ -680,6 +758,17 @@ describe("emitting any world", () => {
     })
   })
 
+  const TASK: Happening = {
+    type: "task.created",
+    at: HELLO.at,
+    by: "ada",
+    task: "ENG-1",
+    title: "Count the wombats",
+    description: "A made-up task.",
+    status: "Todo",
+    assignee: "ada",
+    dueDate: "2026-10-20"
+  }
   const BROKEN: [what: string, happening: Happening, named: string][] = [
     ["a person", { ...HELLO, by: "nobody" }, 'the person "nobody"'],
     ["a channel", { ...HELLO, channel: "C00" }, 'the channel "C00"'],
@@ -691,6 +780,7 @@ describe("emitting any world", () => {
     ],
     ["a message to delete", { type: "message.deleted", at: HELLO.at, by: "ada", message: "elsewhere" }, 'the message "elsewhere"'],
     ["a task to change", { type: "task.changed", at: HELLO.at, by: "ada", task: "ENG-9", field: "status", to: "Done" }, 'the task "ENG-9"'],
+    ["a state for a new task", { ...TASK, status: "Blocked" }, 'the state "Blocked"'],
     ["a pull request to merge", { type: "pull_request.merged", at: HELLO.at, by: "ada", number: 9 }, "the pull request 9"],
     ["a document to edit", { type: "document.edited", at: HELLO.at, by: "ada", document: "notes", sections: [] }, 'the document "notes"']
   ]
@@ -746,17 +836,6 @@ describe("emitting any world", () => {
   })
 
   const BUDGET: MessagePosted = { ...HELLO, id: "budget", text: "The budget is forty thousand." }
-  const TASK: Happening = {
-    type: "task.created",
-    at: HELLO.at,
-    by: "ada",
-    task: "ENG-1",
-    title: "Count the wombats",
-    description: "A made-up task.",
-    status: "Todo",
-    assignee: "ada",
-    dueDate: "2026-10-20"
-  }
   const LATER = "2026-10-01T10:00:00.000Z"
   const SAME_MOMENT: [what: string, timeline: Happening[], complaint: string][] = [
     [
@@ -801,6 +880,23 @@ describe("emitting any world", () => {
 
     expect(emitWorkspace({ ...elsewhere, timeline: [HELLO, { ...BUDGET, channel: "C10" }] }).events.slack).toHaveLength(2)
     expect(emitWorkspace({ ...TINY, timeline: apart }).events.linear).toHaveLength(3)
+  })
+
+  test("refuses a task moved to a state the tracker does not have", () => {
+    const moved: Happening = { type: "task.changed", at: LATER, by: "ada", task: "ENG-1", field: "status", to: "Blocked" }
+
+    expect(() => emitWorkspace({ ...TINY, timeline: [TASK, moved] })).toThrow(
+      'the world refers to the state "Blocked", which does not exist at that point'
+    )
+  })
+
+  test("refuses a task assigned to a person the tracker has no id for, when it is created and when it is handed over", () => {
+    const bo = { id: "bo", name: "Bo Finch", aliases: [], handle: "bo", email: "bo@quill.example", ids: { slack: "U10" } }
+    const handedOver: Happening = { type: "task.changed", at: LATER, by: "ada", task: "ENG-1", field: "assignee", to: "bo" }
+    const complaint = 'the world refers to the person "bo" in linear, which has no id for them'
+
+    expect(() => emitWorkspace({ ...TINY, people: [...TINY.people, bo], timeline: [{ ...TASK, assignee: "bo" }] })).toThrow(complaint)
+    expect(() => emitWorkspace({ ...TINY, people: [...TINY.people, bo], timeline: [TASK, handedOver] })).toThrow(complaint)
   })
 
   test("gives a person a later version for each new handle, in the one source that renamed them", () => {

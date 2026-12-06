@@ -4,7 +4,7 @@ import { SMALL_WORLD } from "../../src/workspaces/small"
 import type { TaskChanged } from "../../src/world/timeline"
 import { both, dayOf, happenings, holds, only } from "../support"
 
-const { timeline, people, channels, questions } = SMALL_WORLD
+const { timeline, people, channels, states, questions } = SMALL_WORLD
 const MESSAGES = happenings(SMALL_WORLD, "message.posted")
 const DECISIONS = happenings(SMALL_WORLD, "decision.made")
 const CAPPED_AT_FIVE = "webhook retries are capped at 5"
@@ -125,6 +125,21 @@ describe("the small world", () => {
       on: "2026-10-26"
     })
     expect(people.flatMap((person) => [person.handle, person.login])).not.toContain(renamed.handle)
+  })
+
+  test("keeps its tasks in four states of the tracker, each under an id of its own and counted as to do, started or done", () => {
+    const given = [
+      ...happenings(SMALL_WORLD, "task.created").map((task) => task.status),
+      ...happenings(SMALL_WORLD, "task.changed").flatMap((change) => (change.field === "status" ? [change.to] : []))
+    ]
+
+    expect(states).toEqual([
+      { id: "00000000-0000-4000-8000-000000000201", name: "Todo", category: "todo" },
+      { id: "00000000-0000-4000-8000-000000000202", name: "In Progress", category: "started" },
+      { id: "00000000-0000-4000-8000-000000000203", name: "In Review", category: "started" },
+      { id: "00000000-0000-4000-8000-000000000204", name: "Done", category: "done" }
+    ])
+    expect([...new Set(given)].sort()).toEqual(states.map((state) => state.name).sort())
   })
 
   test("posts every message in a channel it has", () => {

@@ -1,3 +1,4 @@
+import type { StatusCategory } from "@kuroko/core/events"
 import type { Happening } from "./timeline"
 
 /** The sources that know a person by an id of their own. A meeting knows none: its channel is the speaker. */
@@ -25,6 +26,13 @@ export interface Channel {
   /** As the chat itself keeps it, without the # people write before it; null for a direct conversation, which has no name. */
   name: string | null
   visibility: "public" | "private" | "dm"
+}
+
+/** A state the tracker keeps tasks in, under the tracker's own id for it, with the one of the five categories it counts as. */
+export interface TaskState {
+  id: string
+  name: string
+  category: StatusCategory
 }
 
 export interface Question {
@@ -56,6 +64,8 @@ export interface World {
   end: string
   people: Person[]
   channels: Channel[]
+  /** Every state a task of the world is ever in. */
+  states: TaskState[]
   /** Everything that happened, oldest first: each change is applied to what the entries before it left. */
   timeline: Happening[]
   questions: Question[]

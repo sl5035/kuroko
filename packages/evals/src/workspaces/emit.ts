@@ -15,7 +15,7 @@ import type {
   TaskChanged,
   TaskCreated
 } from "../world/timeline"
-import { type Channel, PEOPLE_SOURCES, type PeopleSource, type Person, type Question, type World } from "../world/world"
+import { type Channel, PEOPLE_SOURCES, type PeopleSource, type Person, type Question, type TaskState, type World } from "../world/world"
 
 export const SOURCES = ["slack", "linear", "github", "gdrive", "meeting"] as const
 export type Source = (typeof SOURCES)[number]
@@ -59,10 +59,13 @@ export interface EmittedWorkspace {
 type Envelope = Pick<SourceEvent, "source" | "objectId" | "sourceVersion" | "via" | "occurredAt" | "actorRef" | "visibility">
 type FieldChange = PayloadOf<"issue">["changes"][number]
 
-/** A task as the tracker shows it now: its assignee by name, and every change the tracker recorded. */
+/** A task as the tracker holds it now, and every change the tracker recorded. */
 interface Task {
   created: TaskCreated
-  fields: Record<TaskChanged["field"], string>
+  status: TaskState
+  /** A person's id. */
+  assignee: string
+  dueDate: string
   changes: FieldChange[]
 }
 
@@ -82,6 +85,8 @@ interface Message {
 interface State {
   people: ReadonlyMap<string, Person>
   channels: ReadonlyMap<string, Channel>
+  /** The tracker's states, by name. */
+  states: ReadonlyMap<string, TaskState>
   /** The world's first moment, from which every source knows its people. */
   start: string
   objects: Map<string, ObjectRef>
@@ -101,6 +106,7 @@ export function emitWorkspace(world: World): EmittedWorkspace {
   const state: State = {
     people: new Map(world.people.map((person) => [person.id, person])),
     channels: new Map(world.channels.map((channel) => [channel.id, channel])),
+    states: new Map(world.states.map((taskState) => [taskState.name, taskState])),
     start: world.start,
     objects: new Map(),
     taken: new Map(),
@@ -223,8 +229,8 @@ function personVersion(state: State, person: Person, source: PeopleSource, renam
 }
 
 function taskCreated(state: State, happening: TaskCreated): SourceEvent[] {
-  const fields = { status: happening.status, assignee: nameOf(state, happening.assignee), dueDate: happening.dueDate }
-  const task: Task = { created: happening, fields, changes: [] }
+  const { assignee, dueDate } = happening
+  const task: Task = { created: happening, status: known(state.states, happening.status, "state"), assignee, dueDate, changes: [] }
   place(state, happening.task, { source: "linear", objectId: issueId(happening.task) })
   state.tasks.set(happening.task, task)
   return [issueVersion(state, task, happening)]
@@ -232,17 +238,34 @@ function taskCreated(state: State, happening: TaskCreated): SourceEvent[] {
 
 function taskChanged(state: State, happening: TaskChanged): SourceEvent[] {
   const before = known(state.tasks, happening.task, "task")
-  const to = happening.field === "assignee" ? nameOf(state, happening.to) : happening.to
-  const actorRef = refOf(state, "linear", happening.by)
-  const change = { field: happening.field, from: before.fields[happening.field], to, at: happening.at, actorRef }
-  const task: Task = { ...before, fields: { ...before.fields, [happening.field]: to }, changes: [...before.changes, change] }
+  const task: Task = { ...before, ...changed(state, before, happening) }
   state.tasks.set(happening.task, task)
   return [issueVersion(state, task, happening)]
 }
 
+/** What a change leaves of a task: the field's new value, and the change as the tracker records it, ids and categories beside the names. */
+function changed(state: State, before: Task, happening: TaskChanged): Partial<Task> {
+  const recorded = { at: happening.at, actorRef: refOf(state, "linear", happening.by) }
+  const after = (change: FieldChange): FieldChange[] => [...before.changes, change]
+  switch (happening.field) {
+    case "assignee": {
+      const [from, to] = [before.assignee, happening.to]
+      const refs = { fromRef: refOf(state, "linear", from), toRef: refOf(state, "linear", to) }
+      return { assignee: to, changes: after({ field: "assignee", from: nameOf(state, from), to: nameOf(state, to), ...recorded, ...refs }) }
+    }
+    case "status": {
+      const [from, to] = [before.status, known(state.states, happening.to, "state")]
+      const sides = { fromRef: from.id, toRef: to.id, fromCategory: from.category, toCategory: to.category }
+      return { status: to, changes: after({ field: "status", from: from.name, to: to.name, ...recorded, ...sides }) }
+    }
+    case "dueDate":
+      return { dueDate: happening.to, changes: after({ field: "dueDate", from: before.dueDate, to: happening.to, ...recorded }) }
+  }
+}
+
 /** The task as the tracker reports it after `cause`: every version carries the whole record of changes so far. */
 function issueVersion(state: State, task: Task, cause: TaskCreated | TaskChanged): SourceEvent {
-  const { created, fields, changes } = task
+  const { created, status, assignee, dueDate, changes } = task
   return upsert(envelope(state, "linear", issueId(created.task), cause, "public"), "issue", {
     url: `https://linear.example/issue/${created.task}`,
     createdAt: created.at,
@@ -251,8 +274,10 @@ function issueVersion(state: State, task: Task, cause: TaskCreated | TaskChanged
     title: created.title,
     text: created.description,
     containerId: null,
-    fields,
-    changes
+    fields: { status: status.name, assignee: nameOf(state, assignee), dueDate },
+    changes,
+    refs: { assignee: [refOf(state, "linear", assignee)], status: status.id },
+    statusCategory: status.category
   })
 }
 
