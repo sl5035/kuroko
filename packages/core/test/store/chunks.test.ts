@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import { chunksHolding } from "../../src/store/chunks"
 import {
   chunkedUnits,
   countChunksNaming,
@@ -18,7 +19,20 @@ import {
   type Db
 } from "../../src/store/index"
 import { chunkOf, embedded, embeddings, fullVectorRows, openVectorBench, queued, rowidOf, storedVectors, wordIndex } from "../index/support"
-import { ACCOUNT, assertIndexInStep, at, connect, openBench, OTHER_ACCOUNT, search } from "../ingest/support"
+import {
+  ACCOUNT,
+  append,
+  assertIndexInStep,
+  at,
+  connect,
+  deriveQueued,
+  document,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  search,
+  type Bench
+} from "../ingest/support"
 import { planOf } from "./support"
 
 const CHUNK: ChunkRow = {
@@ -129,6 +143,104 @@ describe("readChunk", () => {
     db.run("UPDATE chunk SET spans_json = ? WHERE id = ?", JSON.stringify([{ objectId: "m1", start: 0, end: 42 }]), "c0ffee")
 
     expect(() => readChunk(db, "c0ffee")).toThrow(/eventSeq/)
+  })
+})
+
+describe("chunksHolding", () => {
+  /** A question, and the two replies that make a thread of it. */
+  function threadOfThree() {
+    return [
+      message("m1", { text: "When does the rollout start?" }),
+      message("m2", { parentId: "m1", createdAt: at(1), text: "On Monday." }),
+      message("m3", { parentId: "m1", createdAt: at(2), text: "Monday works." })
+    ]
+  }
+
+  /** A bench with the chunks of that thread, of a message that stands alone in its channel, and of a document with two headings. */
+  async function derivedBench(): Promise<Bench> {
+    const bench = openBench()
+    append(bench, [
+      ...threadOfThree(),
+      message("m10", { createdAt: at(40), text: "Lunch is at noon." }),
+      document("doc-1", { text: "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n" })
+    ])
+    await deriveQueued(bench)
+    return bench
+  }
+
+  /** The chunks of a unit as the store reads each by its id, in their order. */
+  function unitChunks(db: Db, unitKey: string): ChunkRow[] {
+    const stored = db.all<{ id: string }>("SELECT id FROM chunk WHERE unit_key = ? ORDER BY ordinal", unitKey)
+    return stored.flatMap(({ id }) => readChunk(db, id) ?? [])
+  }
+
+  test("gives the one chunk of a thread of three for each of its messages, whole", async () => {
+    const { db } = await derivedBench()
+    const thread = unitChunks(db, "thread:m1")
+
+    expect(thread.map((chunk) => chunk.spans.map((span) => span.objectId))).toEqual([["m1", "m2", "m3"]])
+    for (const objectId of ["m1", "m2", "m3"]) expect(chunksHolding(db, { source: "slack", objectId })).toEqual(thread)
+  })
+
+  test("gives both chunks of a document with two headings, in their order", async () => {
+    const { db } = await derivedBench()
+
+    const holding = chunksHolding(db, { source: "gdrive", objectId: "doc-1" })
+
+    expect(holding.map((chunk) => [chunk.ordinal, chunk.title])).toEqual([
+      [0, "Launch plan › Goals"],
+      [1, "Launch plan › Steps"]
+    ])
+    expect(holding).toEqual(unitChunks(db, "doc:doc-1"))
+  })
+
+  test("gives nothing for an object no chunk holds, nor for one that is named under another source", async () => {
+    const { db } = await derivedBench()
+
+    expect(chunksHolding(db, { source: "slack", objectId: "m4" })).toEqual([])
+    expect(chunksHolding(db, { source: "gdrive", objectId: "m2" })).toEqual([])
+    expect(chunksHolding(db, { source: "slack", objectId: "doc-1" })).toEqual([])
+  })
+
+  test("finds an object by its whole id: the id that opens another's names the chunks of its own object alone", async () => {
+    const { db } = await derivedBench()
+    const kinds = (objectId: string): string[] => chunksHolding(db, { source: "slack", objectId }).map((chunk) => chunk.unitKind)
+
+    expect(kinds("m1")).toEqual(["thread"])
+    expect(kinds("m10")).toEqual(["window"])
+    expect(kinds("m")).toEqual([])
+  })
+
+  test("gives the chunks of each account that holds the object, account by account, and none of an account whose removal was asked for", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, threadOfThree())
+    append(bench, threadOfThree(), { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+    const accounts = (): string[] => chunksHolding(bench.db, { source: "slack", objectId: "m2" }).map((chunk) => chunk.accountId)
+    const before = accounts()
+
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+
+    expect(before).toEqual([OTHER_ACCOUNT, ACCOUNT])
+    expect(accounts()).toEqual([OTHER_ACCOUNT])
+    // Both chunks are still stored, and they were written in the other order.
+    expect(bench.db.all("SELECT account_id AS accountId FROM chunk ORDER BY rowid")).toEqual([
+      { accountId: ACCOUNT },
+      { accountId: OTHER_ACCOUNT }
+    ])
+  })
+
+  test("gives them in the order of their units, and of their places in a unit, in whatever order they were written", () => {
+    const { db } = openBench()
+    const written: [id: string, unitKey: string, ordinal: number][] = [
+      ["third", "thread:m9", 0],
+      ["second", "thread:m1", 1],
+      ["first", "thread:m1", 0]
+    ]
+    for (const [id, unitKey, ordinal] of written) writeChunk(db, { ...CHUNK, id, unitKey, ordinal })
+
+    expect(chunksHolding(db, { source: "slack", objectId: "m2" }).map((chunk) => chunk.id)).toEqual(["first", "second", "third"])
   })
 })
 
