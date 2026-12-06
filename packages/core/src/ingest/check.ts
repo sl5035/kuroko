@@ -1,7 +1,9 @@
+import { SOURCE_SECRET_SLOT_SCHEMA, sourceSecretName } from "@kuroko/protocol"
 import { z } from "zod"
 import { isoTimeSchema, VISIBILITIES, type CheckResult } from "../connectors/contract"
 import { SecretNotHeldError } from "../connectors/errors"
 import type { LogFields } from "../platform/logger"
+import type { Secrets } from "../platform/secrets"
 import {
   OTHER_IDENTITY,
   readAccount,
@@ -12,7 +14,7 @@ import {
   type SourceAccount
 } from "../store/accounts"
 import type { Db } from "../store/database"
-import { connectorOf, type ConnectorSeams } from "./accounts"
+import { candidateSecretName, connectorOf, type Candidates, type ConnectorSeams } from "./accounts"
 import { failureCode, isoTime } from "./encoding"
 import type { JobHandlers, JobRequest } from "./jobs"
 
@@ -24,6 +26,7 @@ export { OTHER_IDENTITY }
 
 export interface CheckSeams extends ConnectorSeams {
   db: Db
+  candidates: Candidates
   /** Told the id of an account whose check has ended, whatever came of it. */
   onChanged(accountId: string): void
 }
@@ -52,16 +55,26 @@ export function checkHandlers(seams: CheckSeams): JobHandlers {
   return {
     [CHECK_JOB]: async (payload, signal = new AbortController().signal) => {
       const { accountId } = REQUEST_SCHEMA.parse(payload)
-      const { db, logger, onChanged } = seams
+      const { db, logger, secrets, candidates, onChanged } = seams
       const before = ownAccount(db, accountId)
       // An account that is gone, on its way out or not the core's to run is not asked about.
       if (before === undefined) return
-      const asked = await ask(seams, before.account, signal)
+      // Noted before the source is asked: a credential offered while this run waits is the next run's to ask about.
+      const offer = candidates.get(accountId)
+      const candidate = offer?.state === "checking"
+      const asked = await ask(seams, before.account, candidate, signal)
       const now = ownAccount(db, accountId)
-      // The account may have been removed while its source was asked: then nothing is stored, and nobody is told.
-      if (now === undefined) return
-      const outcome = recordCheck(seams, accountId, now.state, asked)
-      logger.info("sources", "checked", { accountId, ...outcome })
+      // The account may have been removed while its source was asked: then nothing is stored and nobody is told, and
+      // a credential offered in its place is forgotten with it.
+      if (now === undefined) {
+        takeCandidate(secrets, accountId)
+        candidates.delete(accountId)
+        return
+      }
+      const outcome = candidate
+        ? settleCandidate(seams, accountId, offer.offerId, now.state, asked)
+        : recordCheck(seams, accountId, now.state, asked)
+      logger.info("sources", "checked", { accountId, candidate, ...outcome })
       // Told last: the queue lets go of the job as this returns, so whoever asks on hearing it finds no check under way.
       onChanged(accountId)
     }
@@ -76,10 +89,13 @@ export function ownAccount(db: Db, accountId: string): { account: SourceAccount;
   return { account, state }
 }
 
-/** Asks the source. What it rejects with comes back as a short code, unless the check was called off: that is thrown. */
-async function ask(seams: CheckSeams, account: SourceAccount, signal: AbortSignal): Promise<Asked> {
+/**
+ * Asks the source, about the credential offered in the account's place when `candidate` says so. What it rejects with
+ * comes back as a short code, unless the check was called off: that is thrown.
+ */
+async function ask(seams: CheckSeams, account: SourceAccount, candidate: boolean, signal: AbortSignal): Promise<Asked> {
   try {
-    const result = RESULT_SCHEMA.safeParse(await connectorOf(seams, account).check(signal))
+    const result = RESULT_SCHEMA.safeParse(await connectorOf(seams, account, { candidate }).check(signal))
     return result.success ? { result: result.data } : { error: INVALID_RESULT, notHeld: false }
   } catch (err) {
     // A check that was called off has learnt nothing, and the queue keeps the job of one that throws.
@@ -107,4 +123,46 @@ function recordCheck({ db, clock }: CheckSeams, accountId: string, state: Accoun
   }
   saveCheckAnswer(db, accountId, { at, identity, answer: { problem, missing, containers, expiresAt } })
   return { problem, containers: containers.length }
+}
+
+/**
+ * Settles a credential offered in an account's place by what its source said of it, and returns that as the log may hold
+ * it: one that acts as the account's own person takes the place of the account's own, and any other is forgotten.
+ */
+function settleCandidate(seams: CheckSeams, accountId: string, offerId: string, state: AccountState, asked: Asked): LogFields {
+  const { secrets, candidates } = seams
+  const offered = takeCandidate(secrets, accountId)
+  const refusal = refusalOf(state, asked)
+  if (refusal !== null) {
+    candidates.set(accountId, { offerId, state: "refused", problem: refusal })
+    return { error: refusal }
+  }
+  // The answer is the account's check from here on, as one about its own credential is: the offered secrets are its own now.
+  const outcome = recordCheck(seams, accountId, state, asked)
+  for (const [name, value] of offered) secrets.set(name, value)
+  candidates.set(accountId, { offerId, state: "accepted", problem: null })
+  return outcome
+}
+
+/** Why a credential offered in an account's place is not taken, as a short code; null for one that acts as the account's own person. */
+function refusalOf(state: AccountState, asked: Asked): string | null {
+  if ("error" in asked) return asked.error
+  const { problem, identity } = asked.result
+  // Nobody named is nobody to hold against the account's own person: then the source's own problem is the reason, if it has one.
+  if (identity === null || state.identity === null) return problem ?? OTHER_IDENTITY
+  return identity.ref === state.identity.ref ? null : OTHER_IDENTITY
+}
+
+/** Removes the secrets offered for an account from memory, and returns each under the name it would be held by once accepted. */
+export function takeCandidate(secrets: Secrets, accountId: string): [name: string, value: string][] {
+  const taken: [string, string][] = []
+  // Every slot of every source: an offer is held under slots of its account's source, and so under none but these.
+  for (const slot of SOURCE_SECRET_SLOT_SCHEMA.options) {
+    const offered = candidateSecretName(accountId, slot)
+    const value = secrets.get(offered)
+    if (value === undefined) continue
+    secrets.set(offered, null)
+    taken.push([sourceSecretName(accountId, slot), value])
+  }
+  return taken
 }

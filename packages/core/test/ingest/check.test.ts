@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest"
 import type { CheckResult } from "../../src/connectors/contract"
 import { RateLimitedError, SchemaDriftError, UnavailableError } from "../../src/connectors/errors"
-import { CONNECTORS } from "../../src/connectors/registry"
-import { CHECK_JOB, checkHandlers, checkRequest, OTHER_IDENTITY, type CheckSeams } from "../../src/ingest/check"
+import { CONNECTORS, type ConnectorEntry } from "../../src/connectors/registry"
+import { CHECK_JOB, checkHandlers, checkRequest, OTHER_IDENTITY, takeCandidate, type CheckSeams } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { HostNotAllowedError } from "../../src/platform/http"
@@ -16,13 +16,16 @@ import {
   type CheckAnswer,
   type SourceAccount
 } from "../../src/store"
-import { createTestPlatform, ScriptedSource } from "../../src/testing/index"
+import { createTestPlatform, ScriptedSource, type ScriptedCheck } from "../../src/testing/index"
 import { afterMs, at, MINUTE, openBench, rows, type Bench } from "./support"
 
 // Two ids of the form a core draws for the accounts it connects: a source's secret is named after such an id.
 const OWN = "01JE0ACCT0000000000000000A"
 const OTHER = "01JE0ACCT0000000000000000B"
 const TOKEN = "made-up-quoll-token"
+// A token offered in place of the account's own, and the id its offer was answered with.
+const OTHER_TOKEN = "made-up-numbat-token"
+const OFFER = "01JE0FFER0000000000000000A"
 const OWN_ACCOUNT: SourceAccount = {
   id: OWN,
   source: "fixture",
@@ -84,6 +87,7 @@ function withOwnAccount(stored: Partial<SourceAccount> = {}): Desk {
     ...createTestPlatform({ clock: bench.clock, logger: bench.logger }),
     db: bench.db,
     connectors: { ...CONNECTORS, fixture: tracker.entry },
+    candidates: new Map(),
     onChanged(accountId) {
       told.push(accountId)
     }
@@ -111,9 +115,37 @@ function jobs({ db }: Bench): QueuedJob[] {
   )
 }
 
-/** The record the job writes of a check, with what it says of the outcome. */
-function checkedRecord(outcome: Record<string, string | number | null>) {
-  return { level: "info", scope: "sources", event: "checked", fields: { accountId: OWN, ...outcome } }
+/**
+ * The record the job writes of a check, with what it says of the outcome. The check is of the account's own credential,
+ * unless the outcome says that it was of one offered in its place.
+ */
+function checkedRecord(outcome: Record<string, string | number | boolean | null>) {
+  return { level: "info", scope: "sources", event: "checked", fields: { accountId: OWN, candidate: false, ...outcome } }
+}
+
+/** Offers a token in place of the account's own as the method does: held under a name of its own, and marked as being checked. */
+function offer({ seams }: Desk, token: string | null = OTHER_TOKEN): void {
+  seams.secrets.set(`candidate.${OWN}.token`, token)
+  seams.candidates.set(OWN, { offerId: OFFER, state: "checking", problem: null })
+}
+
+/** What the job's seams hold in memory: every secret by its name, and how the credential offered for each account stands. */
+function held({ seams }: Desk) {
+  return { secrets: seams.secrets.names().map((name) => [name, seams.secrets.get(name)]), offers: [...seams.candidates] }
+}
+
+/**
+ * Has the tracker answer by the token it is shown: for the account's own it passes as its own person, and for the offered
+ * one it answers as the test says. Returns the tokens it was shown, in order.
+ */
+function answeringByToken({ tracker }: Desk, offered: ScriptedCheck): string[] {
+  const shown: string[] = []
+  tracker.checks((secrets, passed) => {
+    shown.push(secrets.token ?? "")
+    if (secrets.token !== OTHER_TOKEN) return passed
+    return typeof offered === "function" ? offered(secrets, passed) : offered
+  })
+  return shown
 }
 
 describe("checkRequest", () => {
@@ -485,5 +517,354 @@ describe("the check job", () => {
       checkedRecord({ problem: null, containers: 2 })
     ])
     desk.bench.logger.assertNoContent(["Priya Raman", "linear:user:u-priya", "issues:read", "team-quoll", "Quoll Works", TOKEN])
+  })
+})
+
+describe("the check job, for a credential offered in the account's place", () => {
+  const OWN_HELD = [`source.${OWN}.token`, TOKEN]
+  const OFFER_HELD = [`candidate.${OWN}.token`, OTHER_TOKEN]
+  const standing = (state: string, problem: string | null = null) => [[OWN, { offerId: OFFER, state, problem }]]
+
+  test("takes an offer that acts as the account's own person into use, and keeps its answer as the account's check", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    // The person goes by another name by now, and the new credential runs out: both are what the account then says.
+    const shown = answeringByToken(desk, (_secrets, passed) => ({
+      ...passed,
+      identity: { ref: SCRIPTED.ref, name: "S. Person" },
+      expiresAt: at(600)
+    }))
+    offer(desk)
+    const offered = held(desk)
+    desk.bench.clock.advance(MINUTE)
+
+    const summary = await check(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(offered).toEqual({ secrets: [OWN_HELD, OFFER_HELD], offers: standing("checking") })
+    // The source was asked once, about the offered token: that one is the account's own from here on, and no offer is held.
+    expect(shown).toEqual([OTHER_TOKEN])
+    expect(held(desk)).toEqual({ secrets: [[`source.${OWN}.token`, OTHER_TOKEN]], offers: standing("accepted") })
+    expect(stateOf(desk)).toEqual({
+      ...AS_CONNECTED,
+      identity: { ref: "linear:user:scripted", name: "S. Person" },
+      check: { at: at(1), error: null, answer: { ...PASSED, expiresAt: at(600) } }
+    })
+    expect(desk.told).toEqual([OWN, OWN])
+    expect(jobs(desk.bench)).toEqual([])
+    expect(desk.bench.logger.records.at(-1)).toEqual(checkedRecord({ candidate: true, problem: null, containers: 1 }))
+  })
+
+  test("accepts a candidate of the same identity that lacks a permission, and the account's check then says what it lacks", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    answeringByToken(desk, { ...LACKING, identity: SCRIPTED })
+    offer(desk)
+    desk.bench.clock.advance(MINUTE)
+
+    await check(desk)
+
+    expect(held(desk)).toEqual({ secrets: [[`source.${OWN}.token`, OTHER_TOKEN]], offers: standing("accepted") })
+    expect(stateOf(desk)).toEqual({
+      ...AS_CONNECTED,
+      identity: SCRIPTED,
+      check: {
+        at: at(1),
+        error: null,
+        answer: {
+          problem: "forbidden",
+          missing: ["issues:read"],
+          containers: [{ id: "team-quoll", name: "Quoll Works", visibility: "private" }],
+          expiresAt: at(600)
+        }
+      }
+    })
+    expect(desk.bench.logger.records.at(-1)).toEqual(checkedRecord({ candidate: true, problem: "forbidden", containers: 1 }))
+  })
+
+  test("an accepted candidate ends the record of the account's own credential acting as somebody else", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    // The account's own token has come to act as another person: only a credential of the account's own person mends that.
+    const shown: string[] = []
+    desk.tracker.checks((secrets, passed) => {
+      shown.push(secrets.token ?? "")
+      return secrets.token === OTHER_TOKEN ? passed : { ...passed, identity: PRIYA }
+    })
+    await check(desk)
+    const before = stateOf(desk)?.check
+    offer(desk)
+    desk.bench.clock.advance(MINUTE)
+
+    await check(desk)
+
+    expect(before).toEqual({ at: at(0), error: "other_identity", answer: PASSED })
+    expect(shown).toEqual([TOKEN, OTHER_TOKEN])
+    expect(held(desk)).toEqual({ secrets: [[`source.${OWN}.token`, OTHER_TOKEN]], offers: standing("accepted") })
+    expect(stateOf(desk)).toEqual({ ...AS_CONNECTED, identity: SCRIPTED, check: { at: at(1), error: null, answer: PASSED } })
+  })
+
+  test.each<[string, ScriptedCheck | null, string]>([
+    ["that acts as somebody else", (_secrets, passed) => ({ ...passed, identity: PRIYA }), "other_identity"],
+    ["whose check names nobody", (_secrets, passed) => ({ ...passed, identity: null }), "other_identity"],
+    ["that the source refuses", { problem: "auth_failed", identity: null, missing: [], containers: [], expiresAt: null }, "auth_failed"],
+    ["that lacks a permission and names nobody", { ...LACKING, identity: null }, "forbidden"],
+    // A missing permission beside it is not the reason: whose credential it is comes first.
+    ["that acts as somebody else and lacks a permission", LACKING, "other_identity"],
+    ["whose source cannot be asked", new UnavailableError(), "unavailable"],
+    // Scripted as no answer at all: the source is never shown a token, since none is held for it to be shown.
+    ["that offers no secret for a slot the account does not hold either", null, "secret_not_held"],
+    ["whose answer does not fit", (_secrets, passed) => ({ ...passed, plan: "enterprise" }) as CheckResult, "invalid_result"]
+  ])("refuses a candidate %s, and leaves nothing of it in memory", async (_what, answered, code) => {
+    const desk = withOwnAccount()
+    await check(desk)
+    const before = stateOf(desk)
+    const shown = answeringByToken(desk, answered ?? ((_secrets, passed) => passed))
+    // Neither is held then: the account's own token is gone from memory, and the offer brings no secret for the slot.
+    if (answered === null) desk.seams.secrets.set(`source.${OWN}.token`, null)
+    offer(desk, answered === null ? null : OTHER_TOKEN)
+    desk.bench.clock.advance(MINUTE)
+
+    const summary = await check(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(shown).toEqual(answered === null ? [] : [OTHER_TOKEN])
+    expect(held(desk)).toEqual({ secrets: answered === null ? [] : [OWN_HELD], offers: standing("refused", code) })
+    // Nothing of it is stored: who the account acts as, and what its source last said of its own credential, are what they were.
+    expect(before).toEqual({ ...AS_CONNECTED, identity: SCRIPTED, check: { at: at(0), error: null, answer: PASSED } })
+    expect(stateOf(desk)).toEqual(before)
+    expect(desk.told).toEqual([OWN, OWN])
+    expect(jobs(desk.bench)).toEqual([])
+    expect(desk.bench.logger.records.at(-1)).toEqual(checkedRecord({ candidate: true, error: code }))
+  })
+
+  // The method refuses such an offer before any check is queued: were one checked all the same, it is held against nobody.
+  test.each<[string, ScriptedCheck, string]>([
+    ["passes and names somebody", (_secrets, passed) => passed, "other_identity"],
+    ["lacks a permission", { ...LACKING, identity: SCRIPTED }, "forbidden"]
+  ])("refuses a candidate that %s for an account no check has named anybody for", async (_what, answered, code) => {
+    const desk = withOwnAccount()
+    answeringByToken(desk, answered)
+    offer(desk)
+
+    await check(desk)
+
+    expect(held(desk)).toEqual({ secrets: [OWN_HELD], offers: standing("refused", code) })
+    // Not who the candidate named either: an account comes to act as somebody by a check of its own credential alone.
+    expect(stateOf(desk)).toEqual(AS_CONNECTED)
+    expect(desk.told).toEqual([OWN])
+  })
+
+  test("a run that noted no candidate leaves an offer made meanwhile as it is", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    // The offered token acts as somebody else: taken on the answer about the account's own, it would never have been asked about.
+    const shown = answeringByToken(desk, (_secrets, passed) => ({ ...passed, identity: PRIYA }))
+    desk.tracker.checking({ pauseMs: 1_000 })
+    desk.bench.clock.advance(MINUTE)
+    enqueue(desk.bench, checkRequest(OWN))
+
+    const run = runDue(desk.bench, checkHandlers(desk.seams), { limit: 1 })
+    // The run has to reach its wait before the clock moves: only a timer that is set is run.
+    await desk.bench.clock.turn()
+    offer(desk)
+    enqueue(desk.bench, checkRequest(OWN))
+    desk.bench.clock.advance(1_000)
+    const summary = await run
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    // That run asked about the account's own token and stored its answer: the offer is held as it was, for a run of its own.
+    expect(shown).toEqual([TOKEN])
+    expect(held(desk)).toEqual({ secrets: [OWN_HELD, OFFER_HELD], offers: standing("checking") })
+    expect(stateOf(desk)?.check).toEqual({ at: afterMs(MINUTE + 1_000), error: null, answer: PASSED })
+    expect(desk.told).toEqual([OWN, OWN])
+    expect(desk.bench.logger.records.at(-1)).toEqual(checkedRecord({ problem: null, containers: 1 }))
+    // Asked for again by the offer while it ran, the job waits to run once more.
+    expect(jobs(desk.bench)).toMatchObject([{ kind: "check", key: OWN, status: "pending", runAt: afterMs(MINUTE) }])
+  })
+
+  // A real connector asks for its secret at each request: built with the offer, it would show its source a token offered meanwhile.
+  test("a run that noted no candidate shows its source the account's own secret alone, whenever it comes to ask for one", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    const shown: string[] = []
+    // A source whose check has gone some way before it asks for its token, as one that makes a second request has.
+    const late: ConnectorEntry<"fixture"> = {
+      ...desk.tracker.entry,
+      build(options) {
+        const connector = desk.tracker.entry.build(options)
+        return {
+          ...connector,
+          async check(signal) {
+            await options.clock.sleep(1_000, signal)
+            shown.push(await options.secret("token"))
+            return connector.check(signal)
+          }
+        }
+      }
+    }
+    enqueue(desk.bench, checkRequest(OWN))
+
+    const run = runDue(desk.bench, checkHandlers({ ...desk.seams, connectors: { ...CONNECTORS, fixture: late } }), { limit: 1 })
+    await desk.bench.clock.turn()
+    offer(desk)
+    desk.bench.clock.advance(1_000)
+    const summary = await run
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(shown).toEqual([TOKEN])
+    expect(held(desk)).toEqual({ secrets: [OWN_HELD, OFFER_HELD], offers: standing("checking") })
+  })
+
+  test("the run after one that noted no candidate asks about the offer itself", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    const shown = answeringByToken(desk, (_secrets, passed) => ({ ...passed, identity: PRIYA }))
+    desk.tracker.checking({ pauseMs: 1_000 })
+    enqueue(desk.bench, checkRequest(OWN))
+
+    const first = runDue(desk.bench, checkHandlers(desk.seams), { limit: 1 })
+    await desk.bench.clock.turn()
+    offer(desk)
+    enqueue(desk.bench, checkRequest(OWN))
+    desk.bench.clock.advance(1_000)
+    await first
+    const second = runDue(desk.bench, checkHandlers(desk.seams), { limit: 1 })
+    await desk.bench.clock.turn()
+    desk.bench.clock.advance(1_000)
+    const summary = await second
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(shown).toEqual([TOKEN, OTHER_TOKEN])
+    expect(held(desk)).toEqual({ secrets: [OWN_HELD], offers: standing("refused", "other_identity") })
+    expect(stateOf(desk)).toEqual({ ...AS_CONNECTED, identity: SCRIPTED, check: { at: afterMs(1_000), error: null, answer: PASSED } })
+    expect(desk.told).toEqual([OWN, OWN, OWN])
+    expect(jobs(desk.bench)).toEqual([])
+    expect(desk.bench.logger.records.slice(-2)).toEqual([
+      checkedRecord({ problem: null, containers: 1 }),
+      checkedRecord({ candidate: true, error: "other_identity" })
+    ])
+  })
+
+  test.each<[string, AccountIdentity, string | null]>([
+    ["accepted", SCRIPTED, null],
+    ["refused", PRIYA, "other_identity"]
+  ])("an offer that was %s stands so, whatever a later check of the account's own credential comes to", async (state, actsAs, problem) => {
+    const desk = withOwnAccount()
+    await check(desk)
+    answeringByToken(desk, (_secrets, passed) => ({ ...passed, identity: actsAs }))
+    offer(desk)
+    await check(desk)
+    const settled = held(desk).offers
+    // One check that could not be made, and then one that passes: neither is of the offer, which was settled before them.
+    desk.tracker.checking({ fail: new UnavailableError() })
+    await check(desk)
+    const unasked = held(desk).offers
+    await check(desk)
+
+    expect(settled).toEqual(standing(state, problem))
+    expect([unasked, held(desk).offers]).toEqual([settled, settled])
+    expect(desk.bench.logger.records.slice(-2)).toEqual([
+      checkedRecord({ error: "unavailable" }),
+      checkedRecord({ problem: null, containers: 1 })
+    ])
+  })
+
+  test.each([
+    ["its candidate's check waits", true],
+    ["a check of its own credential waits, and a candidate is offered meanwhile", false]
+  ])("forgets a candidate with its account, removed while %s", async (_when, noted) => {
+    const desk = withOwnAccount()
+    await check(desk)
+    const logged = desk.bench.logger.records.length
+    desk.tracker.checking({ pauseMs: 1_000 })
+    if (noted) offer(desk)
+
+    const run = check(desk)
+    // The run has to reach its wait before the clock moves: only a timer that is set is run.
+    await desk.bench.clock.turn()
+    if (!noted) offer(desk)
+    disconnectAccount(desk.bench, OWN)
+    const removing = rows(desk.bench.db, "source_account")
+    desk.bench.clock.advance(1_000)
+    const summary = await run
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    // Neither the offered secret nor how the offer stood: the account's own secret is its removal's to forget.
+    expect(held(desk)).toEqual({ secrets: [OWN_HELD], offers: [] })
+    expect(rows(desk.bench.db, "source_account")).toEqual(removing)
+    expect(desk.told).toEqual([OWN])
+    expect(desk.bench.logger.records).toHaveLength(logged)
+  })
+
+  test("throws when a candidate's check is called off, and leaves the offer held and unsettled", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    const before = stateOf(desk)
+    const stopping = new AbortController()
+    desk.tracker.checking({ pauseMs: 1_000 })
+    offer(desk)
+    enqueue(desk.bench, checkRequest(OWN))
+
+    const run = runDue(desk.bench, checkHandlers(desk.seams), { limit: 1, signal: stopping.signal })
+    await desk.bench.clock.turn()
+    desk.bench.clock.advance(999)
+    stopping.abort()
+    const summary = await run
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    expect(held(desk)).toEqual({ secrets: [OWN_HELD, OFFER_HELD], offers: standing("checking") })
+    expect(stateOf(desk)).toEqual(before)
+    expect(desk.told).toEqual([OWN])
+    expect(jobs(desk.bench)).toMatchObject([{ kind: "check", key: OWN, status: "pending", attempts: 1, lastError: "AbortError" }])
+  })
+
+  test("logs of a candidate's check that it was one, a code or a count, and neither secret nor anything the source said", async () => {
+    const desk = withOwnAccount()
+    desk.tracker.stream("comments")
+    await check(desk)
+    answeringByToken(desk, LACKING)
+    offer(desk)
+    await check(desk)
+    answeringByToken(desk, (_secrets, passed) => ({ ...passed, identity: { ref: SCRIPTED.ref, name: "Priya Raman" } }))
+    offer(desk)
+
+    await check(desk)
+
+    expect(desk.bench.logger.records).toEqual([
+      checkedRecord({ problem: null, containers: 2 }),
+      checkedRecord({ candidate: true, error: "other_identity" }),
+      checkedRecord({ candidate: true, problem: null, containers: 2 })
+    ])
+    desk.bench.logger.assertNoContent(["Priya Raman", "linear:user", "issues:read", "team-quoll", "Quoll Works", TOKEN, OTHER_TOKEN])
+  })
+})
+
+describe("takeCandidate", () => {
+  test("takes the secrets offered for an account out of memory, and answers each under the name the account's own is held by", () => {
+    const { seams } = withOwnAccount()
+    seams.secrets.set(`candidate.${OWN}.token`, OTHER_TOKEN)
+    seams.secrets.set(`candidate.${OTHER}.token`, "made-up-wombat-token")
+    seams.secrets.set("openai.apiKey", "made-up-okapi-key")
+
+    const taken = takeCandidate(seams.secrets, OWN)
+
+    expect(taken).toEqual([[`source.${OWN}.token`, OTHER_TOKEN]])
+    // The account's own secret, another account's offer and a model's key are what they were.
+    expect(seams.secrets.names().map((name) => [name, seams.secrets.get(name)])).toEqual([
+      [`source.${OWN}.token`, TOKEN],
+      [`candidate.${OTHER}.token`, "made-up-wombat-token"],
+      ["openai.apiKey", "made-up-okapi-key"]
+    ])
+  })
+
+  test("takes nothing for an account nothing was offered for, and nothing a second time", () => {
+    const { seams } = withOwnAccount()
+    seams.secrets.set(`candidate.${OWN}.token`, OTHER_TOKEN)
+
+    const taken = [takeCandidate(seams.secrets, OTHER), takeCandidate(seams.secrets, OWN), takeCandidate(seams.secrets, OWN)]
+
+    expect(taken).toEqual([[], [[`source.${OWN}.token`, OTHER_TOKEN]], []])
+    expect(seams.secrets.names()).toEqual([`source.${OWN}.token`])
   })
 })

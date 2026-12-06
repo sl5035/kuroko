@@ -1,11 +1,12 @@
 import { type Client, type MethodResult, SECRET_NAMES } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { connectCore } from "../../src/client/index"
+import type { CheckResult } from "../../src/connectors/contract"
 import { SecretNotHeldError } from "../../src/connectors/errors"
 import { type BuildOptions, CONNECTORS, type ConnectorRegistry } from "../../src/connectors/registry"
 import { openDatabase, type Db } from "../../src/store/index"
-import { ScriptedSource, type TestCore } from "../../src/testing/index"
-import { filesHolding } from "../platform/support"
+import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { filesHolding, ownTempHome } from "../platform/support"
 import { checkEnded, clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
@@ -287,7 +288,7 @@ describe("a core that checks an account and is told what it reads", () => {
     expect(accountRecords(testCore)).toEqual([
       { level: "info", scope: "sources", event: "connected", fields: { accountId, source: "fixture" } },
       { level: "info", scope: "sources", event: "secret_set", fields: { accountId, slot: "token" } },
-      { level: "info", scope: "sources", event: "checked", fields: { accountId, problem: null, containers: 2 } }
+      { level: "info", scope: "sources", event: "checked", fields: { accountId, candidate: false, problem: null, containers: 2 } }
     ])
     platform.logger.assertNoContent([TOKEN, "quoll", "okapi"])
   })
@@ -469,10 +470,11 @@ describe("a core that is asked to remove an account", () => {
       client.call("sources.pause", gone),
       client.call("sources.resume", gone),
       client.call("sources.syncNow", gone),
-      client.call("sources.remove", gone)
+      client.call("sources.remove", gone),
+      client.call("sources.replaceCredential", { ...gone, secrets: { token: TOKEN } })
     ])
     expect(refusals.map((refusal) => (refusal.status === "rejected" ? refusal.reason : refusal.value))).toEqual(
-      Array.from({ length: 7 }, () => expect.objectContaining({ code: "not_found", message: NOT_THE_CORES }))
+      Array.from({ length: 8 }, () => expect.objectContaining({ code: "not_found", message: NOT_THE_CORES }))
     )
     // The account beside it is what its own check made of it, with its secret still held.
     expect(checked).toEqual({
@@ -496,5 +498,351 @@ describe("a core that is asked to remove an account", () => {
       { level: "info", scope: "sources", event: "removed", fields: { accountId: first } }
     ])
     platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat"])
+  })
+})
+
+describe("a core that is offered a credential in an account's place", () => {
+  const SCRIPTED = { ref: "linear:user:scripted", name: "Scripted Person" }
+  const SOMEBODY_ELSE = { ref: "linear:user:other", name: "Somebody Else" }
+  const PASSED = { problem: null, missing: [], containers: [{ id: "issues", name: "issues", visibility: "public" }], expiresAt: null }
+  const REFUSED: CheckResult = { problem: "auth_failed", identity: null, missing: [], containers: [], expiresAt: null }
+  const ANOTHER_HELD =
+    "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
+  const OFFER = { secrets: { token: OTHER_TOKEN } }
+
+  /** Every secret a core holds in memory, by the name it is held under. */
+  function held({ platform }: Pick<TestCore, "platform">): unknown[] {
+    return platform.secrets.names().map((name) => [name, platform.secrets.get(name)])
+  }
+
+  /** The records a core's log holds of the checks it made, each with what it says of the check. */
+  function checks(testCore: TestCore): unknown[] {
+    return accountRecords(testCore).flatMap(({ event, fields }) => (event === "checked" ? [fields] : []))
+  }
+
+  /**
+   * A core with one account of a tracker that answers by the token it is shown: the offered one acts as `actsAs`, and any
+   * other as the tracker's own person. The account holds its own token, and a check of it has passed. `shown` are the tokens
+   * the tracker was shown from then on, in order.
+   */
+  async function withCheckedAccount(actsAs: { ref: string; name: string }, temp?: TempHome) {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues")
+    const shown: string[] = []
+    tracker.checks((secrets, passed) => {
+      shown.push(secrets.token ?? "")
+      return secrets.token === OTHER_TOKEN ? { ...passed, identity: actsAs } : passed
+    })
+    const testCore = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) }, temp)
+    const { client } = testCore
+    await client.subscribe(["sources.changed"])
+    const { accountId } = await client.call("sources.connect", { source: "fixture" })
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const checked = await ended
+    shown.length = 0
+    return { ...testCore, tracker, shown, accountId, checked }
+  }
+
+  /**
+   * Offers a credential while a check of the account's own is under way, and looks at the account just before that check
+   * ends, once it has ended, and once the check the offer asked for has ended too. Each check takes 1,000 ms.
+   */
+  async function offeredDuringACheck(actsAs: { ref: string; name: string }) {
+    const account = await withCheckedAccount(actsAs)
+    const { client, platform, tracker, accountId } = account
+    tracker.checking({ pauseMs: 1_000 })
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    // By this answer the check has reached its wait: the offer is made inside it.
+    await client.call("health", {})
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    platform.clock.advance(999)
+    const nearly = await listed(client, accountId)
+    platform.clock.advance(1)
+    const between = { account: await listed(client, accountId), held: held(account), shown: [...account.shown] }
+    // The background work rests on the clock after each job: the check that the offer asked for is the next it takes.
+    platform.clock.advance(0)
+    await client.call("health", {})
+    platform.clock.advance(1_000)
+    return { ...account, offerId, nearly, between, settled: await ended }
+  }
+
+  test("a new credential that acts as another identity is refused, and the old one still works", async () => {
+    const account = await withCheckedAccount(SOMEBODY_ELSE)
+    const { client, platform, home, shown, accountId, checked } = account
+    platform.clock.advance(1_000)
+    const settled = checkEnded(client, accountId)
+
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    const refused = await settled
+    const heldThen = held(account)
+    platform.clock.advance(1_000)
+    const again = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const rechecked = await again
+
+    expect(offerId).toMatch(ACCOUNT_ID)
+    // Who the account acts as and what its source last said of its own credential are what they were.
+    expect(checked).toMatchObject({ identity: SCRIPTED, check: { at: "2025-01-01T00:00:00.000Z", error: null, answer: PASSED } })
+    expect(refused).toEqual({ ...checked, candidate: { offerId, state: "refused", problem: "other_identity" } })
+    expect(heldThen).toEqual([[`source.${accountId}.token`, TOKEN]])
+    // The old credential still works: the check asked for next showed the source the account's own token, and passed.
+    expect(shown).toEqual([OTHER_TOKEN, TOKEN])
+    expect(rechecked).toEqual({ ...refused, check: { at: "2025-01-01T00:00:02.000Z", error: null, answer: PASSED } })
+    expect(checks(account)).toEqual([
+      { accountId, candidate: false, problem: null, containers: 1 },
+      { accountId, candidate: true, error: "other_identity" },
+      { accountId, candidate: false, problem: null, containers: 1 }
+    ])
+    expect([filesHolding(home, TOKEN), filesHolding(home, OTHER_TOKEN)]).toEqual([[], []])
+    platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat", "Somebody Else", "linear:user"])
+  })
+
+  test("takes a credential that acts as the same identity into use, and says so", async () => {
+    const account = await withCheckedAccount(SCRIPTED)
+    const { client, platform, home, shown, accountId, checked } = account
+    const heard = await hearing(client)
+    platform.clock.advance(1_000)
+    const settled = checkEnded(client, accountId)
+
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    const accepted = await settled
+
+    // The candidate's answer is the account's check from here on, and its token the account's own: no offer is held any more.
+    expect(accepted).toEqual({
+      ...checked,
+      check: { at: "2025-01-01T00:00:01.000Z", error: null, answer: PASSED },
+      candidate: { offerId, state: "accepted", problem: null }
+    })
+    expect(held(account)).toEqual([[`source.${accountId}.token`, OTHER_TOKEN]])
+    expect(shown).toEqual([OTHER_TOKEN])
+    // Said twice: by the call, since an offer is then being checked, and by the check as it ended.
+    expect(heard).toEqual([[accountId], [accountId]])
+    expect(checks(account).at(-1)).toEqual({ accountId, candidate: true, problem: null, containers: 1 })
+    expect([filesHolding(home, TOKEN), filesHolding(home, OTHER_TOKEN)]).toEqual([[], []])
+    platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat"])
+  })
+
+  test("answers at once, says checking meanwhile, and refuses a second offer", async () => {
+    const account = await withCheckedAccount(SCRIPTED)
+    const { client, platform, tracker, accountId, checked } = account
+    tracker.checking({ pauseMs: 1_000 })
+    const settled = checkEnded(client, accountId)
+
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    // The call was answered while its source is still being asked about the offer.
+    const asked = await listed(client, accountId)
+    platform.clock.advance(999)
+    const nearly = [await listed(client, accountId), held(account)]
+    const second = client.call("sources.replaceCredential", { accountId, secrets: { token: "made-up-wombat-token" } })
+    await expect(second).rejects.toMatchObject({ code: "conflict", message: "a credential offered for the account is still being checked" })
+    const heldMeanwhile = held(account)
+    platform.clock.advance(1)
+    const accepted = await settled
+
+    const checking = { ...checked, checking: true, candidate: { offerId, state: "checking", problem: null } }
+    const both = [
+      [`source.${accountId}.token`, TOKEN],
+      [`candidate.${accountId}.token`, OTHER_TOKEN]
+    ]
+    expect(asked).toEqual(checking)
+    expect(nearly).toEqual([checking, both])
+    // The offer that is being checked is the first still: nothing of the second is held.
+    expect(heldMeanwhile).toEqual(both)
+    expect(accepted).toEqual({
+      ...checked,
+      check: { at: "2025-01-01T00:00:01.000Z", error: null, answer: PASSED },
+      candidate: { offerId, state: "accepted", problem: null }
+    })
+    expect(held(account)).toEqual([[`source.${accountId}.token`, OTHER_TOKEN]])
+    platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat", "wombat"])
+  })
+
+  test("a credential offered while a check is under way is asked about itself, and refused when it acts as somebody else", async () => {
+    const { accountId, checked, offerId, nearly, between, settled, shown, ...account } = await offeredDuringACheck(SOMEBODY_ELSE)
+
+    const checking = { offerId, state: "checking", problem: null }
+    const passedAt = (at: string) => ({ at, error: null, answer: PASSED })
+    expect(nearly).toEqual({ ...checked, checking: true, candidate: checking })
+    // The check that was under way has ended and stored its own answer. It settled nothing of the offer, whose check is due.
+    expect(between).toEqual({
+      account: { ...checked, checking: true, check: passedAt("2025-01-01T00:00:01.000Z"), candidate: checking },
+      held: [
+        [`source.${accountId}.token`, TOKEN],
+        [`candidate.${accountId}.token`, OTHER_TOKEN]
+      ],
+      shown: [TOKEN]
+    })
+    expect(settled).toEqual({
+      ...checked,
+      check: passedAt("2025-01-01T00:00:01.000Z"),
+      candidate: { offerId, state: "refused", problem: "other_identity" }
+    })
+    expect(held(account)).toEqual([[`source.${accountId}.token`, TOKEN]])
+    // Asked twice: about the account's own token, and then about the offered one.
+    expect(shown).toEqual([TOKEN, OTHER_TOKEN])
+    expect(checks(account).slice(-2)).toEqual([
+      { accountId, candidate: false, problem: null, containers: 1 },
+      { accountId, candidate: true, error: "other_identity" }
+    ])
+  })
+
+  test("a credential offered while a check is under way is accepted by its own check, not by the one under way", async () => {
+    const { accountId, checked, offerId, between, settled, shown, ...account } = await offeredDuringACheck(SCRIPTED)
+
+    const passedAt = (at: string) => ({ at, error: null, answer: PASSED })
+    // Still being checked when the check of the account's own token has ended: that answer was about another credential.
+    expect(between).toEqual({
+      account: {
+        ...checked,
+        checking: true,
+        check: passedAt("2025-01-01T00:00:01.000Z"),
+        candidate: { offerId, state: "checking", problem: null }
+      },
+      held: [
+        [`source.${accountId}.token`, TOKEN],
+        [`candidate.${accountId}.token`, OTHER_TOKEN]
+      ],
+      shown: [TOKEN]
+    })
+    expect(settled).toEqual({
+      ...checked,
+      check: passedAt("2025-01-01T00:00:02.000Z"),
+      candidate: { offerId, state: "accepted", problem: null }
+    })
+    expect(held(account)).toEqual([[`source.${accountId}.token`, OTHER_TOKEN]])
+    expect(shown).toEqual([TOKEN, OTHER_TOKEN])
+  })
+
+  test("a standing names the offer it is of", async () => {
+    const { client, platform, tracker, accountId } = await withCheckedAccount(SCRIPTED)
+    const accepted = checkEnded(client, accountId)
+    const first = await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    await accepted
+    // The second offer's check takes its time, so that the offer can be seen while it is being checked.
+    tracker.checking({ pauseMs: 1_000 })
+    const settled = checkEnded(client, accountId)
+
+    // Sent one after the other on one connection, which a core answers in order: the list is of the moment before the offer.
+    const [before, second] = await Promise.all([
+      client.call("sources.list", {}),
+      client.call("sources.replaceCredential", { accountId, secrets: { token: "made-up-wombat-token" } })
+    ])
+    const after = await listed(client, accountId)
+    platform.clock.advance(1_000)
+
+    expect(second.offerId).not.toBe(first.offerId)
+    expect(before.accounts.map(({ candidate }) => candidate)).toEqual([{ offerId: first.offerId, state: "accepted", problem: null }])
+    expect(after?.candidate).toEqual({ offerId: second.offerId, state: "checking", problem: null })
+    expect((await settled).candidate).toEqual({ offerId: second.offerId, state: "accepted", problem: null })
+  })
+
+  test("replaces a credential the source had refused", async () => {
+    const account = await withCheckedAccount(SCRIPTED)
+    const { client, platform, tracker, accountId, checked } = account
+    // The source has come to refuse the account's own token: it names nobody then, and who the account acts as stays.
+    tracker.checks((secrets, passed) => (secrets.token === OTHER_TOKEN ? passed : REFUSED))
+    platform.clock.advance(1_000)
+    const refusedAt = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const refused = await refusedAt
+    platform.clock.advance(1_000)
+    const settled = checkEnded(client, accountId)
+
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    const replaced = await settled
+    platform.clock.advance(1_000)
+    const again = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const rechecked = await again
+
+    const refusal = { problem: "auth_failed", missing: [], containers: [], expiresAt: null }
+    const accepted = { offerId, state: "accepted", problem: null }
+    expect(refused).toEqual({ ...checked, check: { at: "2025-01-01T00:00:01.000Z", error: null, answer: refusal } })
+    expect(replaced).toEqual({ ...checked, check: { at: "2025-01-01T00:00:02.000Z", error: null, answer: PASSED }, candidate: accepted })
+    // The check passes again from here on, with the token that was offered.
+    expect(rechecked).toEqual({ ...replaced, check: { at: "2025-01-01T00:00:03.000Z", error: null, answer: PASSED } })
+    expect(held(account)).toEqual([[`source.${accountId}.token`, OTHER_TOKEN]])
+  })
+
+  // After an accepted offer that the shell could not save, the vault still holds the token from before, and hands it over again.
+  test("the vault's older secret is refused once another was accepted", async () => {
+    const account = await withCheckedAccount(SCRIPTED)
+    const { client, platform, accountId } = account
+    const settled = checkEnded(client, accountId)
+    await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    await settled
+    const heard = await hearing(client)
+
+    const older = client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await expect(older).rejects.toMatchObject({ code: "conflict", message: ANOTHER_HELD })
+    const heldThen = held(account)
+    const same = await client.call("sources.setSecret", { accountId, slot: "token", value: OTHER_TOKEN })
+
+    expect(heldThen).toEqual([[`source.${accountId}.token`, OTHER_TOKEN]])
+    expect(same).toEqual({})
+    expect(held(account)).toEqual(heldThen)
+    // Neither call changed what the listing says of the account, so neither told of it.
+    await client.call("health", {})
+    expect(heard).toEqual([])
+    platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat"])
+  })
+
+  test("forgets a credential that is being checked when its account is removed", async () => {
+    const account = await withCheckedAccount(SCRIPTED)
+    const { client, platform, tracker, shown, accountId } = account
+    tracker.checking({ pauseMs: 1_000 })
+    await client.call("sources.replaceCredential", { accountId, ...OFFER })
+    // By this answer the offer's check has reached its wait: the account is removed inside it.
+    const offered = [(await listed(client, accountId))?.candidate?.state, held(account)]
+
+    await client.call("sources.remove", { accountId })
+    const removed = held(account)
+    platform.clock.advance(1_000)
+    await client.call("health", {})
+    // The background work rests on the clock after each job: the removal is the next it takes.
+    platform.clock.advance(0)
+    await client.call("health", {})
+
+    expect(offered).toEqual([
+      "checking",
+      [
+        [`source.${accountId}.token`, TOKEN],
+        [`candidate.${accountId}.token`, OTHER_TOKEN]
+      ]
+    ])
+    expect([removed, held(account)]).toEqual([[], []])
+    // The source was asked about the offer, and nothing came of its answer: no check is on record, and no account to hold one.
+    expect(shown).toEqual([OTHER_TOKEN])
+    expect(checks(account)).toEqual([{ accountId, candidate: false, problem: null, containers: 1 }])
+    expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
+    expect(platform.logger.records.filter(({ level }) => level === "warn" || level === "error")).toEqual([])
+  })
+
+  test("a core that starts again has forgotten a candidate", async () => {
+    const temp = ownTempHome()
+    const first = await withCheckedAccount(SCRIPTED, temp)
+    const { accountId, checked, tracker } = first
+    tracker.checking({ pauseMs: 1_000 })
+    const { offerId } = await first.client.call("sources.replaceCredential", { accountId, ...OFFER })
+    const offered = [(await listed(first.client, accountId))?.candidate, held(first)]
+
+    await first.core.stop()
+    await first.client.closed
+    const second = await ownTestCore({ devMethods: true, connectors: withScripted(tracker), clock: first.platform.clock }, temp)
+
+    expect(offered).toEqual([
+      { offerId, state: "checking", problem: null },
+      [
+        [`source.${accountId}.token`, TOKEN],
+        [`candidate.${accountId}.token`, OTHER_TOKEN]
+      ]
+    ])
+    // What the account stores is there, and nothing a core holds in memory: neither secret, nor that one was offered.
+    expect(await listed(second.client, accountId)).toEqual({ ...checked, secrets: [{ slot: "token", held: false }] })
+    expect(held(second)).toEqual([])
+    expect([filesHolding(temp.home, TOKEN), filesHolding(temp.home, OTHER_TOKEN)]).toEqual([[], []])
   })
 })

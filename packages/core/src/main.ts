@@ -4,6 +4,7 @@ import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
+import type { Candidates } from "./ingest/accounts"
 import { checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
@@ -305,7 +306,9 @@ async function serve(parts: Parts): Promise<Core> {
     wake: () => scheduler.wake(),
     endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
   })
-  // What an account's connector is built from: the methods and the check job share it, so that both reach a source the same way.
+  const candidates: Candidates = new Map()
+  // What an account's connector is built from, and how each credential offered in an account's place stands: the methods
+  // and the check job share both, so that they reach a source the same way and each sees what the other made of an offer.
   const accounts = {
     connectors,
     secrets,
@@ -313,7 +316,8 @@ async function serve(parts: Parts): Promise<Core> {
     http: platform.http,
     sockets: platform.sockets,
     clock,
-    logger
+    logger,
+    candidates
   }
   const scheduler = createScheduler({
     db,

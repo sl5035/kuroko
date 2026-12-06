@@ -188,6 +188,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.replaceCredential": {
+    params: { accountId: "01JE0ACCT00000000000000001", secrets: { token: "made-up-token-of-a-sample" } },
+    result: { offerId: "01JE0FFER00000000000000001" }
+  },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
@@ -317,6 +321,7 @@ describe("the method table", () => {
       "sources.resume",
       "sources.syncNow",
       "sources.remove",
+      "sources.replaceCredential",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -392,6 +397,11 @@ describe("the method table", () => {
   // The shell drops the account's credential from the vault as the account goes: a window asks the shell, never the core.
   it("keeps the method that removes an account from windows", () => {
     expect(METHODS["sources.remove"].window).toBe(false)
+  })
+
+  // A credential reaches the core from the shell, which seals it only once the core has taken it: a window asks the shell.
+  it("keeps the method that offers a new credential from windows", () => {
+    expect(METHODS["sources.replaceCredential"].window).toBe(false)
   })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
@@ -1039,6 +1049,71 @@ describe("the method table", () => {
     })
   })
 
+  describe("sources.replaceCredential", () => {
+    const { params, result } = METHODS["sources.replaceCredential"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const offerId = "01JE0FFER00000000000000001"
+    const value = "made-up-token"
+    const SLOTS = [...new Set(Object.values(SOURCE_SECRET_SLOTS).flat())]
+
+    it.each(SLOTS)("takes a secret offered for the slot %s alone", (slot) => {
+      expect(params.parse({ accountId, secrets: { [slot]: value } })).toStrictEqual({ accountId, secrets: { [slot]: value } })
+    })
+
+    // A credential of several secrets is offered, and checked, as one.
+    it("takes a secret for every slot there is at once", () => {
+      const secrets = Object.fromEntries(SLOTS.map((slot) => [slot, `${value}-${slot}`]))
+
+      expect(params.parse({ accountId, secrets })).toStrictEqual({ accountId, secrets })
+    })
+
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+      const shortest = { accountId: "a", secrets: { token: "k" } }
+      const longest = { accountId: "a".repeat(100), secrets: { token: "k".repeat(500) } }
+
+      expect(params.parse(shortest)).toStrictEqual(shortest)
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it.each([
+      ["no account", { secrets: { token: value } }],
+      ["an empty account id", { accountId: "", secrets: { token: value } }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101), secrets: { token: value } }],
+      ["an account id that is not a string", { accountId: 7, secrets: { token: value } }],
+      ["no secret at all", { accountId, secrets: {} }],
+      ["no word on the secrets", { accountId }],
+      ["null in place of the secrets", { accountId, secrets: null }],
+      // Whichever slot a source takes one day, it is not this one.
+      ["a slot no source has", { accountId, secrets: { madeUpSlot: value } }],
+      ["a slot no source has beside one a source has", { accountId, secrets: { token: value, madeUpSlot: value } }],
+      ["a slot in other letter case", { accountId, secrets: { Token: value } }],
+      ["the whole name a secret is kept under in place of its slot", { accountId, secrets: { [`source.${accountId}.token`]: value } }],
+      ["the secrets as a list", { accountId, secrets: [value] }],
+      ["the secrets as a list of slots and values", { accountId, secrets: [{ slot: "token", value }] }],
+      ["one secret as sources.setSecret takes it", { accountId, slot: "token", value }],
+      ["null in place of a value: an offer has nothing forgotten", { accountId, secrets: { token: null } }],
+      ["an empty value", { accountId, secrets: { token: "" } }],
+      ["a value that is spaces alone", { accountId, secrets: { token: "   " } }],
+      ["a value of 501 characters", { accountId, secrets: { token: "k".repeat(501) } }],
+      ["a value with a line feed in it", { accountId, secrets: { token: "made-up\ntoken" } }],
+      ["a value that is a number", { accountId, secrets: { token: 7 } }],
+      ["the id of an offer made before", { accountId, secrets: { token: value }, offerId }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it.each([
+      ["an answer without the id of the offer", {}],
+      ["an id that is not a string", { offerId: 7 }],
+      ["null in place of the id", { offerId: null }],
+      ["the account in place of the offer", { accountId }],
+      ["how the offer stands beside its id: that is in the list of accounts", { offerId, state: "checking" }],
+      ["what was offered beside its id: a result has no room for a secret", { offerId, secrets: { token: value } }]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
+    })
+  })
+
   describe("answer.ask", () => {
     const { params, result } = METHODS["answer.ask"]
     const question = "When does the rollout start?"
@@ -1626,6 +1701,7 @@ describe("the method table", () => {
       | "sources.resume"
       | "sources.syncNow"
       | "sources.remove"
+      | "sources.replaceCredential"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -1800,6 +1876,11 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<
       Record<string, never>
     >()
+    expectTypeOf<MethodParams<"sources.replaceCredential">>().toEqualTypeOf<{
+      accountId: string
+      secrets: Partial<Record<SourceSecretSlot, string>>
+    }>()
+    expectTypeOf<MethodResult<"sources.replaceCredential">>().toEqualTypeOf<{ offerId: string }>()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]

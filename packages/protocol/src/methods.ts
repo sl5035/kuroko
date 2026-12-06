@@ -343,6 +343,17 @@ export const METHODS = {
   // Takes the account out of every listing at once, and everything read through it in the background. The shell drops
   // its credential from the vault, so this is kept from windows.
   "sources.remove": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Offers a credential in place of the account's own and answers at once with the offer's id. The core checks it and uses it
+  // only if it acts as the account's identity: sources.list then says, under that id, accepted or refused.
+  "sources.replaceCredential": {
+    params: z.strictObject({
+      accountId: ACCOUNT_ID_SCHEMA,
+      secrets: z.partialRecord(SOURCE_SECRET_SLOT_SCHEMA, SECRET_VALUE_SCHEMA).refine((secrets) => Object.keys(secrets).length > 0)
+    }),
+    result: z.strictObject({ offerId: z.string() }),
+    window: false,
+    dev: false
+  },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
   // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {

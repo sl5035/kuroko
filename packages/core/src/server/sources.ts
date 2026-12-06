@@ -1,7 +1,16 @@
 import { DEVELOPMENT_SOURCE_NAMES, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
 import { accountConfigSchema } from "../connectors/registry"
-import { connectorOf, queueStreams, slotsOf, STREAM_JOBS, syncRequest, type ConnectorSeams } from "../ingest/accounts"
-import { CHECK_JOB, checkRequest, ownAccount } from "../ingest/check"
+import {
+  candidateSecretName,
+  connectorOf,
+  queueStreams,
+  slotsOf,
+  STREAM_JOBS,
+  syncRequest,
+  type Candidates,
+  type ConnectorSeams
+} from "../ingest/accounts"
+import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/check"
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
@@ -28,6 +37,8 @@ export interface SourcesDependencies extends ConnectorSeams {
   random: Random
   /** Whether the core serves the development methods: only then does a source that exists for development connect. */
   devMethods: boolean
+  /** The credentials offered in place of accounts' own, which the check job shares. */
+  candidates: Candidates
   /** Tells the background work that jobs may have been queued. */
   wake(): void
 }
@@ -43,6 +54,7 @@ type SourcesHandlers = Pick<
   | "sources.resume"
   | "sources.syncNow"
   | "sources.remove"
+  | "sources.replaceCredential"
 >
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
@@ -67,7 +79,7 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, wake } = dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake } = dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -103,7 +115,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       checking: isBeingChecked(id),
       check: state.check,
       secrets: slotsOf(source).map((slot) => ({ slot, held: secrets.has(sourceSecretName(id, slot)) })),
-      candidate: null,
+      candidate: candidates.get(id) ?? null,
       // The streams it is set to read, read yet or not: one it reads no more keeps its row, which is not shown.
       streams: state.streams.map((stream) => read.get(stream) ?? { stream, ...NOT_READ, ...NOT_RUN }),
       ...counts
@@ -229,12 +241,41 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         disconnectAccount(seams, accountId)
         deleteAccountJobs(db, [CHECK_JOB, ...STREAM_JOBS], accountId)
       })
-      // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets.
+      // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
+      takeCandidate(secrets, accountId)
+      candidates.delete(accountId)
       logger.info("sources", "removed", { accountId })
       wake()
       changed(context, accountId)
       return {}
+    },
+    "sources.replaceCredential"({ accountId, secrets: offered }, context) {
+      const { account, state } = own(accountId)
+      if (state.identity === null) {
+        throw new RpcError("conflict", "no check has named who the account's credential acts as, so another cannot be held against it")
+      }
+      if (candidates.get(accountId)?.state === "checking") {
+        throw new RpcError("conflict", "a credential offered for the account is still being checked")
+      }
+      const slots = slotsOf(account.source)
+      if (Object.keys(offered).some((named) => !slots.some((slot) => slot === named))) {
+        throw new RpcError(
+          "invalid_params",
+          "sources.replaceCredential params are invalid: secrets: the account's source keeps no secret there"
+        )
+      }
+      // Queued first: an offer that is marked as being checked with no check to settle it would refuse every later one.
+      enqueue(seams, checkRequest(accountId))
+      for (const slot of slots) {
+        const value = offered[slot]
+        if (value !== undefined) secrets.set(candidateSecretName(accountId, slot), value)
+      }
+      const offerId = newId(clock, random)
+      candidates.set(accountId, { offerId, state: "checking", problem: null })
+      wake()
+      changed(context, accountId)
+      return { offerId }
     }
   }
 }

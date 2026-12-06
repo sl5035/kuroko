@@ -32,14 +32,35 @@ export interface ConnectorSeams {
   logger: Logger
 }
 
+/** How a credential offered in place of an account's own stands; `problem` is a short code that says why one was refused. */
+export interface CandidateStanding {
+  /** Names the offer, as its `sources.replaceCredential` answered: a standing says nothing of any other offer. */
+  offerId: string
+  state: "checking" | "accepted" | "refused"
+  problem: string | null
+}
+
+/** The credential last offered for each account since the core started: kept in memory, so a core that stops forgets every one. */
+export type Candidates = Map<string, CandidateStanding>
+
+/** The name a secret offered in place of an account's own is held under until its check has decided. It never reaches a vault. */
+export function candidateSecretName(accountId: string, slot: SourceSecretSlot): string {
+  return `candidate.${accountId}.${slot}`
+}
+
 /**
- * Builds an account's connector from what the account stores, on the secrets the core holds for it. Throws RpcError as
- * `createConnector` does.
+ * Builds an account's connector from what the account stores, on the secrets the core holds for it; with `candidate`,
+ * a secret offered in place of one of them is handed out before it. Throws RpcError as `createConnector` does.
  */
-export function connectorOf(seams: ConnectorSeams, account: Pick<SourceAccount, "id" | "source" | "config">): Connector {
+export function connectorOf(
+  seams: ConnectorSeams,
+  account: Pick<SourceAccount, "id" | "source" | "config">,
+  { candidate = false }: { candidate?: boolean } = {}
+): Connector {
   const { connectors, secrets, files, http, sockets, clock, logger } = seams
   const secret = (slot: SourceSecretSlot): Promise<string> => {
-    const value = secrets.get(sourceSecretName(account.id, slot))
+    const offered = candidate ? secrets.get(candidateSecretName(account.id, slot)) : undefined
+    const value = offered ?? secrets.get(sourceSecretName(account.id, slot))
     return value === undefined ? Promise.reject(new SecretNotHeldError(slot)) : Promise.resolve(value)
   }
   return createConnector(connectors, account.source, { config: account.config, files, http, sockets, clock, logger, secret })

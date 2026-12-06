@@ -2,6 +2,7 @@ import { type MethodResult, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
+import type { Candidates } from "../ingest/accounts"
 import { type ModelCatalog, resolveRole } from "../models/config"
 import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
@@ -39,6 +40,8 @@ export interface HandlerDependencies extends DevDependencies {
   sockets: WebSockets
   /** Whether the core serves the development methods. */
   devMethods: boolean
+  /** The credentials offered in place of accounts' own, which the check job shares. */
+  candidates: Candidates
   stt: SttChoice
   sessionService: SessionService
   meetingLog: MeetingLog

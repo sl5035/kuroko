@@ -1,8 +1,24 @@
-import { RpcError, SOURCE_NAMES, SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
+import {
+  parseSourceSecretName,
+  RpcError,
+  SECRET_NAMES,
+  SOURCE_NAMES,
+  SOURCE_SECRET_SLOT_SCHEMA,
+  SOURCE_SECRET_SLOTS
+} from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { SecretNotHeldError } from "../../src/connectors/errors"
 import { CONNECTORS, type BuildOptions, type ConnectorRegistry } from "../../src/connectors/registry"
-import { connectorOf, queueStreams, slotsOf, STREAM_JOBS, SYNC_JOB, syncRequest, type ConnectorSeams } from "../../src/ingest/accounts"
+import {
+  candidateSecretName,
+  connectorOf,
+  queueStreams,
+  slotsOf,
+  STREAM_JOBS,
+  SYNC_JOB,
+  syncRequest,
+  type ConnectorSeams
+} from "../../src/ingest/accounts"
 import { enqueue } from "../../src/ingest/jobs"
 import type { SourceAccount } from "../../src/store"
 import { createTestPlatform, ScriptedSource } from "../../src/testing/index"
@@ -178,6 +194,80 @@ describe("connectorOf", () => {
     expect(otherShape).toBeInstanceOf(RpcError)
     expect(otherShape).toMatchObject({ code: "invalid_params" })
     expect(tracker.builds).toEqual([])
+  })
+
+  test("a connector built without the offer is handed the account's own secret while the offer is checked, and one built with it the offered one", async () => {
+    const tracker = new ScriptedSource()
+    const seams = seamsOver(tracker)
+    const handed = secretsHanded(tracker)
+    seams.secrets.set(`source.${OWN}.token`, "tok-a")
+    seams.secrets.set(`candidate.${OWN}.token`, "tok-b")
+
+    await connectorOf(seams, account(OWN)).check(NEVER)
+    await connectorOf(seams, account(OWN), {}).check(NEVER)
+    await connectorOf(seams, account(OWN), { candidate: false }).check(NEVER)
+    await connectorOf(seams, account(OWN), { candidate: true }).check(NEVER)
+
+    expect(handed).toEqual([{ token: "tok-a" }, { token: "tok-a" }, { token: "tok-a" }, { token: "tok-b" }])
+  })
+
+  // An offer may leave a slot out: the account's own secret is then the one that goes with what was offered.
+  test("a connector built with the offer is handed the account's secret where none was offered, and no other account's offer", async () => {
+    const tracker = new ScriptedSource()
+    const seams = seamsOver(tracker)
+    const handed = secretsHanded(tracker)
+    seams.secrets.set(`candidate.${OTHER}.token`, "tok-b")
+
+    const neither = await failureOf(connectorOf(seams, account(OWN), { candidate: true }).check(NEVER))
+    seams.secrets.set(`source.${OWN}.token`, "tok-a")
+    await connectorOf(seams, account(OWN), { candidate: true }).check(NEVER)
+
+    expect(neither).toBeInstanceOf(SecretNotHeldError)
+    expect(neither).toMatchObject({ slot: "token" })
+    expect(handed).toEqual([{ token: "tok-a" }])
+  })
+
+  test("an offer alone is what a connector built with it is handed, and one built without it is handed nothing", async () => {
+    const tracker = new ScriptedSource()
+    const seams = seamsOver(tracker)
+    const handed = secretsHanded(tracker)
+    seams.secrets.set(`candidate.${OWN}.token`, "tok-b")
+
+    const withoutTheOffer = await failureOf(connectorOf(seams, account(OWN)).check(NEVER))
+    await connectorOf(seams, account(OWN), { candidate: true }).check(NEVER)
+
+    expect(withoutTheOffer).toBeInstanceOf(SecretNotHeldError)
+    expect(handed).toEqual([{ token: "tok-b" }])
+  })
+
+  // The secret is asked for at each read, so a connector built with an offer does not go on showing it once the offer is settled.
+  test("a connector built with the offer is handed the account's own secret once the offer is gone", async () => {
+    const tracker = new ScriptedSource()
+    const seams = seamsOver(tracker)
+    const handed = secretsHanded(tracker)
+    seams.secrets.set(`source.${OWN}.token`, "tok-a")
+    seams.secrets.set(`candidate.${OWN}.token`, "tok-b")
+    const connector = connectorOf(seams, account(OWN), { candidate: true })
+    await connector.check(NEVER)
+
+    seams.secrets.set(`candidate.${OWN}.token`, null)
+    await connector.check(NEVER)
+
+    expect(handed).toEqual([{ token: "tok-b" }, { token: "tok-a" }])
+  })
+})
+
+describe("candidateSecretName", () => {
+  test.each(SOURCE_SECRET_SLOT_SCHEMA.options)("names a secret offered for the slot %s after its account and the slot", (slot) => {
+    expect(candidateSecretName(OWN, slot)).toBe(`candidate.${OWN}.${slot}`)
+  })
+
+  // A vault keeps keys and sources' secrets by their names: a name that is neither is one it is never handed to keep.
+  test.each(SOURCE_SECRET_SLOT_SCHEMA.options)("gives an offer for the slot %s no name a key or a source's secret has", (slot) => {
+    const name = candidateSecretName(OWN, slot)
+
+    expect(parseSourceSecretName(name)).toBeUndefined()
+    expect(SECRET_NAMES.filter((key) => key === name)).toEqual([])
   })
 })
 
