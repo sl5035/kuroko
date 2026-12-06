@@ -1,12 +1,12 @@
 import { z } from "zod"
-import type { Batch, Connector, Cursor, SourceEvent } from "../connectors/contract"
+import type { Batch, CheckResult, Connector, Cursor, SourceEvent } from "../connectors/contract"
 import { appendBatch } from "../ingest/append"
 import { isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
 import { createAllowList } from "../platform/http"
 import { type Random, seededRandom } from "../platform/random"
 import { insertAccount, openStore, readHead, type Db, type EventOp } from "../store/index"
-import type { ConnectorSubject, RecordedObject, RecordedVersion } from "./connectorSuite"
+import type { ConnectorSubject, RecordedObject, RecordedVersion, StagedReplies } from "./connectorSuite"
 import { FakeClock } from "./fakeClock"
 import { MemoryLogger } from "./memoryLogger"
 import type { SeenRequest } from "./recordedHttp"
@@ -79,9 +79,12 @@ export async function onBench<T>(start: string, use: (bench: Bench) => Promise<T
  */
 export function fresh(
   subject: ConnectorSubject,
-  shared: { clock: FakeClock; random?: Random }
+  shared: { clock: FakeClock; random?: Random },
+  staged: StagedReplies = {}
 ): { platform: TestPlatform; connector: Connector } {
-  const platform = createTestPlatform({ ...shared, allowList: createAllowList(subject.hosts), recordings: subject.recorded.exchanges })
+  // A request gets the first unused response that matches it: the staged ones come first, and the recording's answer the rest.
+  const recordings = [...(staged.exchanges ?? []), ...(subject.recorded.exchanges ?? [])]
+  const platform = createTestPlatform({ ...shared, allowList: createAllowList(subject.hosts), recordings })
   return { platform, connector: subject.build(platform) }
 }
 
@@ -152,6 +155,12 @@ export async function yielded(subject: ConnectorSubject, cursor: Cursor | null =
   return (await read(subject, cursor)).flatMap(({ batches }) => batches.flatMap((batch) => batch.events))
 }
 
+/** What the connector's check says of a credential, on the responses staged for it. */
+export async function checked(subject: ConnectorSubject, staged: StagedReplies): Promise<CheckResult> {
+  const { connector } = fresh(subject, { clock: new FakeClock(Date.parse(subject.recorded.at)) }, staged)
+  return connector.check(unaborted())
+}
+
 /** The reason of every failed item and the error of every stream, as the store holds them. */
 function reasonsOf({ db }: Pick<Bench, "db">): string[] {
   const reasons = db.all<{ reason: string | null }>("SELECT reason FROM sync_failure UNION ALL SELECT last_error FROM sync_stream")
@@ -159,11 +168,11 @@ function reasonsOf({ db }: Pick<Bench, "db">): string[] {
 }
 
 /**
- * Has the connector make every kind of read the suite has it make: a whole sync and the one that follows from its cursors, a
- * sync that ends inside the recording and the one that goes on from there, and a check, whose failure is kept and not thrown.
+ * Has the connector make every kind of read the suite has it make: a whole sync and the one that follows from its cursors, a sync
+ * that ends inside the recording and the one that goes on from there, and a check of each credential, whose failure is kept.
  */
 export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
-  const { at, during } = subject.recorded
+  const { at, during, credential, refused, underPermitted } = subject.recorded
   const trail: Trail = { platforms: [], thrown: [], reasons: [] }
   const keep = (err: unknown): void => void trail.thrown.push(err)
   const watched: ConnectorSubject = {
@@ -187,8 +196,10 @@ export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
     await syncAll(bench, watched)
     trail.reasons.push(...reasonsOf(bench))
   })
-  const { connector } = fresh(watched, { clock: new FakeClock(Date.parse(at)) })
-  await connector.check(unaborted()).catch(keep)
+  // The credential the source takes is checked on the recording alone where no section stages its responses.
+  for (const staged of [credential ?? {}, refused, underPermitted]) {
+    if (staged !== undefined) await checked(watched, staged).catch(keep)
+  }
   return trail
 }
 

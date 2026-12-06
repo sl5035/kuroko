@@ -2,6 +2,7 @@ import { type Connector, type Cursor, sourceEventSchema, type SourceEvent } from
 import { readHead, sortsAfter } from "../store/index"
 import { FakeClock } from "./fakeClock"
 import type { RecordedExchange } from "./recordedHttp"
+import { stagedChecks } from "./stagedChecks"
 import {
   batchCounts,
   BETWEEN_SYNCS_MS,
@@ -268,6 +269,8 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
   }
   if (deleted.length > 0) test("turns a deletion into a tombstone", () => checkHeads(subject, deleted, "tombstone"))
   if (missing.length > 0) test("turns an item that went out of sight into an absence", () => checkHeads(subject, missing, "absent"))
+
+  stagedChecks(test, subject)
 }
 
 /** Every two versions of one object of which the first happened before the second. */
