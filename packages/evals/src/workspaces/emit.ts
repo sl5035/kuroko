@@ -1,4 +1,12 @@
-import { type EventKind, type PayloadOf, personRef, type SourceEvent, sourceEventSchema, type Visibility } from "@kuroko/core/events"
+import {
+  type EventKind,
+  type PayloadOf,
+  personRef,
+  type SourceEvent,
+  sourceEventSchema,
+  type StatusCategory,
+  type Visibility
+} from "@kuroko/core/events"
 import type {
   DocumentEdited,
   DocumentWritten,
@@ -69,9 +77,12 @@ interface Task {
   changes: FieldChange[]
 }
 
+/** GitHub's names for the states a pull request of the world is in, with the category each counts as. They have no ids. */
+const PULL_REQUEST_CATEGORIES = { open: "started", merged: "done" } as const satisfies Record<string, StatusCategory>
+
 interface PullRequest {
   opened: PullRequestOpened
-  state: "open" | "merged"
+  status: keyof typeof PULL_REQUEST_CATEGORIES
   changes: FieldChange[]
 }
 
@@ -282,7 +293,7 @@ function issueVersion(state: State, task: Task, cause: TaskCreated | TaskChanged
 }
 
 function pullRequestOpened(state: State, happening: PullRequestOpened): SourceEvent[] {
-  const pullRequest: PullRequest = { opened: happening, state: "open", changes: [] }
+  const pullRequest: PullRequest = { opened: happening, status: "open", changes: [] }
   place(state, `#${happening.number}`, { source: "github", objectId: pullRequestId(happening) })
   state.pullRequests.set(happening.number, pullRequest)
   return [pullRequestVersion(state, pullRequest, happening)]
@@ -291,14 +302,15 @@ function pullRequestOpened(state: State, happening: PullRequestOpened): SourceEv
 function pullRequestMerged(state: State, happening: PullRequestMerged): SourceEvent[] {
   const before = known(state.pullRequests, happening.number, "pull request")
   const actorRef = refOf(state, "github", happening.by)
-  const change = { field: "state", from: before.state, to: "merged", at: happening.at, actorRef }
-  const pullRequest: PullRequest = { ...before, state: "merged", changes: [...before.changes, change] }
+  const categories = { fromCategory: PULL_REQUEST_CATEGORIES[before.status], toCategory: PULL_REQUEST_CATEGORIES.merged }
+  const change = { field: "status", from: before.status, to: "merged", at: happening.at, actorRef, ...categories }
+  const pullRequest: PullRequest = { ...before, status: "merged", changes: [...before.changes, change] }
   state.pullRequests.set(happening.number, pullRequest)
   return [pullRequestVersion(state, pullRequest, happening)]
 }
 
 function pullRequestVersion(state: State, pullRequest: PullRequest, cause: PullRequestOpened | PullRequestMerged): SourceEvent {
-  const { opened } = pullRequest
+  const { opened, status } = pullRequest
   return upsert(envelope(state, "github", pullRequestId(opened), cause, "public"), "pull_request", {
     url: pullRequestUrl(opened),
     createdAt: opened.at,
@@ -307,8 +319,9 @@ function pullRequestVersion(state: State, pullRequest: PullRequest, cause: PullR
     title: opened.title,
     text: opened.description,
     containerId: opened.repository,
-    fields: { state: pullRequest.state, reviewer: nameOf(state, opened.reviewer) },
-    changes: pullRequest.changes
+    fields: { status, reviewer: nameOf(state, opened.reviewer) },
+    changes: pullRequest.changes,
+    statusCategory: PULL_REQUEST_CATEGORIES[status]
   })
 }
 

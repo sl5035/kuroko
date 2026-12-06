@@ -515,16 +515,18 @@ describe("tasks", () => {
 })
 
 describe("the pull request", () => {
-  test("is open with its reviewer named, and then merged with that change recorded", () => {
-    const versions = payloadsOf(objectOf("#214")).map((payload) => ("changes" in payload ? [payload.fields, payload.changes] : undefined))
+  test("is open with its reviewer named, and then merged with that change recorded: its state is called status, as an issue's is", () => {
+    const versions = payloadsOf(objectOf("#214")).map((payload) =>
+      "changes" in payload ? [payload.fields, payload.changes, payload.statusCategory] : undefined
+    )
+    const merged = { field: "status", from: "open", to: "merged", at: "2026-11-02T09:45:00.000Z", actorRef: "github:user:4102" }
 
     expect(versions).toEqual([
-      [{ state: "open", reviewer: "Maya Okafor" }, []],
-      [
-        { state: "merged", reviewer: "Maya Okafor" },
-        [{ field: "state", from: "open", to: "merged", at: "2026-11-02T09:45:00.000Z", actorRef: "github:user:4102" }]
-      ]
+      [{ status: "open", reviewer: "Maya Okafor" }, [], "started"],
+      [{ status: "merged", reviewer: "Maya Okafor" }, [{ ...merged, fromCategory: "started", toCategory: "done" }], "done"]
     ])
+    // GitHub has no id for a state, and nobody is assigned: there is nothing for `refs` or a change's refs to hold.
+    expect(JSON.stringify(versionsOf(objectOf("#214")))).not.toMatch(/"refs"|"fromRef"|"toRef"|"state"/)
     expect(versionsOf(objectOf("#214")).map((version) => [version.occurredAt, version.actorRef])).toEqual([
       ["2026-10-27T11:00:00.000Z", "github:user:4102"],
       ["2026-11-02T09:45:00.000Z", "github:user:4102"]
