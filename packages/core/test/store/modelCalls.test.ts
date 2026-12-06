@@ -203,7 +203,8 @@ describe("usageSummary", () => {
     ])
   })
 
-  test("finds the calls since a moment through the index on their time, without reading every call there is", () => {
+  // The plan is of a search of the test's own: it holds the index and what the index serves, not the summary's own statement.
+  test("has an index to go through: a search for the calls made since a moment is served by the one on their time", () => {
     const db = openMigrated()
 
     const plan = db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT role FROM model_call WHERE at >= ?", SINCE)

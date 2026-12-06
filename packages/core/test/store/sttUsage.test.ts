@@ -259,7 +259,8 @@ describe("sttUsageSummary", () => {
     expect(sttUsageSummary(db, { since: SINCE })).toEqual(before)
   })
 
-  test("finds the streams opened since a moment through the index on that time, without reading every stream there is", () => {
+  // The plan is of a search of the test's own: it holds the index and what the index serves, not the summary's own statement.
+  test("has an index to go through: a search for the streams opened since a moment is served by the one on that time", () => {
     const db = openMigrated()
 
     const plan = db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT provider FROM stt_usage WHERE opened_at >= ?", SINCE)
