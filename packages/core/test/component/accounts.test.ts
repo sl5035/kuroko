@@ -1,11 +1,12 @@
 import { type Client, type MethodResult, SECRET_NAMES } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
+import { connectCore } from "../../src/client/index"
 import { SecretNotHeldError } from "../../src/connectors/errors"
 import { type BuildOptions, CONNECTORS, type ConnectorRegistry } from "../../src/connectors/registry"
 import { openDatabase, type Db } from "../../src/store/index"
 import { ScriptedSource, type TestCore } from "../../src/testing/index"
 import { filesHolding } from "../platform/support"
-import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { checkEnded, clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
@@ -47,6 +48,11 @@ async function hearing(client: Client): Promise<string[][]> {
   client.on("sources.changed", ({ accountIds }) => void heard.push(accountIds))
   await client.subscribe(["sources.changed"])
   return heard
+}
+
+/** The account of that id as a core lists it now. */
+async function listed(client: Client, accountId: string): Promise<Listed | undefined> {
+  return (await client.call("sources.list", {})).accounts.find((account) => account.accountId === accountId)
 }
 
 /** A connection of the test's own to a running core's database. */
@@ -196,5 +202,166 @@ describe("a core that is handed a secret of an account", () => {
     await expect(refusal).rejects.toMatchObject({ code: "not_found", message: "no account of that id is the core's to change" })
     expect(platform.secrets.names()).toEqual([])
     platform.logger.assertNoContent(["quoll"])
+  })
+})
+
+describe("a core that checks an account and is told what it reads", () => {
+  // What no job fills in yet for a stream, and what a stream says of its reading before any run.
+  const NOT_READ = { lastOkAt: null, lastError: null, lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+
+  /** The jobs a core's queue holds, as it stores them. */
+  function queued(testCore: TestCore): unknown[] {
+    return ownConnection(testCore).all("SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt FROM job")
+  }
+
+  test("connect, set the secret, check, configure: then a read of each chosen stream is queued", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues")
+    tracker.stream("comments")
+    tracker.checking({ pauseMs: 3_000 })
+    const testCore = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
+    const { client, platform } = testCore
+    const heard = await hearing(client)
+    const label = "The okapi tracker"
+
+    const { accountId } = await client.call("sources.connect", { source: "fixture", label })
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    const held = { ...asConnected(accountId, label), secrets: [{ slot: "token", held: true }] }
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    // The call was answered while its source is still being asked: nothing is known of the credential yet.
+    const asked = await listed(client, accountId)
+    const early = client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await expect(early).rejects.toMatchObject({
+      code: "conflict",
+      message: "the account's credential has not passed a check: check it first"
+    })
+    platform.clock.advance(2_999)
+    const nearly = [await listed(client, accountId), [...heard]]
+    platform.clock.advance(1)
+    const checked = await ended
+    const toldOfTheCheck = heard.length
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+
+    expect(asked).toEqual({ ...held, checking: true })
+    // One event each for the account, its secret and the check that was asked for, and none more until the source has answered.
+    expect(nearly).toEqual([{ ...held, checking: true }, [[accountId], [accountId], [accountId]]])
+    expect(checked).toEqual({
+      ...held,
+      identity: { ref: "linear:user:scripted", name: "Scripted Person" },
+      check: {
+        at: "2025-01-01T00:00:03.000Z",
+        error: null,
+        answer: {
+          problem: null,
+          missing: [],
+          containers: [
+            { id: "issues", name: "issues", visibility: "public" },
+            { id: "comments", name: "comments", visibility: "public" }
+          ],
+          expiresAt: null
+        }
+      }
+    })
+    expect(toldOfTheCheck).toBe(4)
+    // The one job there is: the check's went as it ended, and nothing reads a stream yet.
+    expect(queued(testCore)).toEqual([
+      {
+        kind: "sync",
+        key: `${accountId}:issues`,
+        payload: `{"accountId":"${accountId}","stream":"issues"}`,
+        status: "pending",
+        attempts: 0,
+        runAt: "2025-01-01T00:00:03.000Z"
+      }
+    ])
+    expect(await listed(client, accountId)).toEqual({
+      ...checked,
+      configured: true,
+      containers: ["issues"],
+      streams: [{ stream: "issues", ...NOT_READ }]
+    })
+    expect(heard).toEqual([[accountId], [accountId], [accountId], [accountId], [accountId]])
+    expect(accountRecords(testCore)).toEqual([
+      { level: "info", scope: "sources", event: "connected", fields: { accountId, source: "fixture" } },
+      { level: "info", scope: "sources", event: "secret_set", fields: { accountId, slot: "token" } },
+      { level: "info", scope: "sources", event: "checked", fields: { accountId, problem: null, containers: 2 } }
+    ])
+    platform.logger.assertNoContent([TOKEN, "quoll", "okapi"])
+  })
+
+  test("the check job of a running core tells every listener when it has ended", async () => {
+    const tracker = new ScriptedSource()
+    tracker.checking({ pauseMs: 1_000 })
+    const { core, client, platform } = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
+    const other = await connectCore({ socketPath: core.socketPath, client: "zebra-client" })
+    onTestFinished(() => other.close())
+    const { accountId } = await client.call("sources.connect", { source: "fixture" })
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    const [heard, heardByOther] = [await hearing(client), await hearing(other)]
+    const ended = checkEnded(client, accountId)
+
+    await client.call("sources.check", { accountId })
+    // The core answers a connection in order, so by this answer the other connection has heard what the call told.
+    await other.call("health", {})
+    const asked = [[...heard], [...heardByOther]]
+    platform.clock.advance(1_000)
+    await ended
+    await other.call("health", {})
+
+    expect(asked).toEqual([[[accountId]], [[accountId]]])
+    expect([heard, heardByOther]).toEqual([
+      [[accountId], [accountId]],
+      [[accountId], [accountId]]
+    ])
+  })
+
+  test("checks the real fixture source with no secret held", async () => {
+    const testCore = await ownTestCore({ devMethods: true })
+    const { client, platform } = testCore
+    await hearing(client)
+    const options = { path: SMALL_WORKSPACE }
+    const { accountId } = await client.call("sources.connect", { source: "fixture", options })
+    const ended = checkEnded(client, accountId)
+
+    await client.call("sources.check", { accountId })
+    const checked = await ended
+    await client.call("sources.configure", { accountId, containers: ["docs"], since: null })
+
+    // A folder takes no credential: its check passes with none held, names nobody and offers each stream the folder holds.
+    expect(checked).toEqual({
+      ...asConnected(accountId),
+      check: {
+        at: "2025-01-01T00:00:00.000Z",
+        error: null,
+        answer: {
+          problem: null,
+          missing: [],
+          containers: ["docs", "github", "linear", "meetings", "people", "slack"].map((id) => ({ id, name: id, visibility: "public" })),
+          expiresAt: null
+        }
+      }
+    })
+    expect(platform.secrets.names()).toEqual([])
+    expect(queued(testCore)).toEqual([
+      {
+        kind: "sync",
+        key: `${accountId}:docs`,
+        payload: `{"accountId":"${accountId}","stream":"docs"}`,
+        status: "pending",
+        attempts: 0,
+        runAt: "2025-01-01T00:00:00.000Z"
+      }
+    ])
+    expect(await listed(client, accountId)).toEqual({
+      ...checked,
+      configured: true,
+      containers: ["docs"],
+      streams: [{ stream: "docs", ...NOT_READ }]
+    })
+    // The options are the ones the account was connected with: what it reads is chosen beside them.
+    expect(ownConnection(testCore).all("SELECT config_json FROM source_account")).toEqual([
+      { config_json: JSON.stringify({ containers: ["docs"], since: null, options }) }
+    ])
   })
 })

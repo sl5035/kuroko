@@ -380,6 +380,19 @@ export function saveCursor(db: Db, { accountId, stream }: StreamRef, saved: { cu
   )
 }
 
+/**
+ * Has a stream that was read before read again from its start: its cursor is cleared, and what the read that follows
+ * stores is to be marked as reconciling. A stream no run has touched is left alone: its first read starts there anyway.
+ */
+export function restartStream(db: Db, { accountId, stream }: StreamRef, at: string): void {
+  db.run(
+    "UPDATE sync_stream SET cursor_json = NULL, reconcile = 1, updated_at = ? WHERE account_id = ? AND stream = ?",
+    at,
+    accountId,
+    stream
+  )
+}
+
 /** Records a run that read its stream to the window's end, and clears the error of an earlier run. */
 export function markStreamOk(db: Db, { accountId, stream }: StreamRef, run: { windowEnd: string; at: string }): void {
   db.run(

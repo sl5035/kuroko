@@ -10,7 +10,7 @@ import {
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { ScriptedSource } from "../../src/testing/index"
-import { clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
+import { checkEnded, clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
 
 /** What a valid call may refer to in a core that has loaded the small workspace, held a meeting and connected an account. */
 interface Loaded {
@@ -20,7 +20,7 @@ interface Loaded {
   meetingId: string
   /** The id of an answer the core holds. */
   answerId: string
-  /** The id of an account the core connected itself, which holds its secret. */
+  /** The id of an account the core connected itself, which holds its secret and has passed a check that offered `issues`. */
   accountId: string
 }
 
@@ -49,6 +49,8 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "sources.list": () => ({}),
   "sources.connect": () => ({ source: "fixture", label: "The okapi-word tracker" }),
   "sources.setSecret": ({ accountId }) => ({ accountId, slot: "token", value: HELD_SECRET }),
+  "sources.check": ({ accountId }) => ({ accountId }),
+  "sources.configure": ({ accountId }) => ({ accountId, containers: ["issues"], since: null }),
   "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
   "answer.cancel": ({ answerId }) => ({ answerId }),
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
@@ -98,7 +100,7 @@ async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
 
 /**
  * A whole core that serves every method, has loaded the small workspace, has held one meeting, has been asked a question
- * and has connected an account of a scripted source, so that each method has something to answer about.
+ * and has connected and checked an account of a scripted source, so that each method has something to answer about.
  */
 async function loadedCore() {
   const tracker = new ScriptedSource()
@@ -116,6 +118,10 @@ async function loadedCore() {
   const { answerId } = await client.call("answer.ask", { question: "What is the cap on webhook retries?" })
   const { accountId } = await client.call("sources.connect", { source: "fixture" })
   await client.call("sources.setSecret", { accountId, slot: "token", value: HELD_SECRET })
+  await client.subscribe(["sources.changed"])
+  const checked = checkEnded(client, accountId)
+  await client.call("sources.check", { accountId })
+  await checked
   return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId, accountId } }
 }
 

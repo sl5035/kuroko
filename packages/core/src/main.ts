@@ -4,6 +4,7 @@ import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
+import { checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { truncationHandlers } from "./ingest/truncate"
@@ -304,6 +305,16 @@ async function serve(parts: Parts): Promise<Core> {
     wake: () => scheduler.wake(),
     endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
   })
+  // What an account's connector is built from: the methods and the check job share it, so that both reach a source the same way.
+  const accounts = {
+    connectors,
+    secrets,
+    files: (root: string) => platform.files(root),
+    http: platform.http,
+    sockets: platform.sockets,
+    clock,
+    logger
+  }
   const scheduler = createScheduler({
     db,
     clock,
@@ -318,6 +329,7 @@ async function serve(parts: Parts): Promise<Core> {
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
       ...truncationHandlers({ db, clock, random }),
+      ...checkHandlers({ ...accounts, db, onChanged: (accountId) => rpc.publish("sources.changed", { accountIds: [accountId] }) }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
@@ -341,15 +353,11 @@ async function serve(parts: Parts): Promise<Core> {
     ...meetings,
     pid: process.pid,
     loopDelay: platform.loopDelay,
-    secrets,
     catalog: CATALOG,
     models,
     retrieve,
     answers,
-    files: (root) => platform.files(root),
-    connectors,
-    http: platform.http,
-    sockets: platform.sockets,
+    ...accounts,
     devMethods,
     startedAt,
     wake() {

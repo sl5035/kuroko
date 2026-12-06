@@ -179,6 +179,11 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     params: { accountId: "01JE0ACCT00000000000000001", slot: "token", value: "made-up-token-of-a-sample" },
     result: {}
   },
+  "sources.check": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.configure": {
+    params: { accountId: "01JE0ACCT00000000000000001", containers: ["C-launch", "C-random"], since: TIME },
+    result: {}
+  },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
@@ -302,6 +307,8 @@ describe("the method table", () => {
       "sources.list",
       "sources.connect",
       "sources.setSecret",
+      "sources.check",
+      "sources.configure",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -315,7 +322,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked and choose what it reads, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -324,6 +331,8 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "sources.check",
+      "sources.configure",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -935,6 +944,85 @@ describe("the method table", () => {
     })
   })
 
+  // The methods that are asked of one account and take its id alone.
+  describe.each(["sources.check"] as const)("%s", (method) => {
+    const { params, result } = METHODS[method]
+    const accountId = "01JE0ACCT00000000000000001"
+
+    it("takes an account id of 1 to 100 characters", () => {
+      expect(params.parse({ accountId: "a" })).toStrictEqual({ accountId: "a" })
+      expect(params.parse({ accountId: "a".repeat(100) })).toStrictEqual({ accountId: "a".repeat(100) })
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an empty account id", { accountId: "" }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101) }],
+      ["an account id that is not a string", { accountId: 7 }],
+      ["a list of accounts", { accountId: [accountId] }],
+      ["the account under another name", { id: accountId }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what came of it is in the list of accounts", () => {
+      expect(result.safeParse({ accountId }).success).toBe(false)
+      expect(result.safeParse({ checking: true }).success).toBe(false)
+      expect(result.safeParse({ status: "connected" }).success).toBe(false)
+    })
+  })
+
+  describe("sources.configure", () => {
+    const { params, result } = METHODS["sources.configure"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const chosen = { accountId, containers: ["C-launch"], since: TIME }
+    const numbered = (count: number): string[] => Array.from({ length: count }, (_, place) => `C-${place}`)
+
+    it("takes no container at all, which is nothing chosen, and null for how far back, which reads everything", () => {
+      const nothing = { accountId, containers: [], since: null }
+
+      expect(params.parse(nothing)).toStrictEqual(nothing)
+    })
+
+    it("takes an account id of 1 to 100 characters, a container id of 1 to 500, and 5,000 containers", () => {
+      const ends = { accountId: "a", containers: ["C", "C".repeat(500)], since: LATER }
+      const most = { accountId: "a".repeat(100), containers: numbered(5_000), since: null }
+
+      expect(params.parse(ends)).toStrictEqual(ends)
+      expect(params.parse(most)).toStrictEqual(most)
+    })
+
+    it.each([
+      ["no account", { containers: ["C-launch"], since: TIME }],
+      ["an empty account id", { ...chosen, accountId: "" }],
+      ["an account id of 101 characters", { ...chosen, accountId: "a".repeat(101) }],
+      ["no containers, which is an empty list when nothing is chosen", { accountId, since: TIME }],
+      ["containers that are no list", { ...chosen, containers: "C-launch" }],
+      ["null in place of the containers", { ...chosen, containers: null }],
+      ["a container that is empty", { ...chosen, containers: ["C-launch", ""] }],
+      ["a container of 501 characters", { ...chosen, containers: ["C".repeat(501)] }],
+      ["a container that is not named by a string", { ...chosen, containers: [7] }],
+      [
+        "a container as a check offers it, and not by its id alone",
+        { ...chosen, containers: [{ id: "C-launch", name: "launch", visibility: "public" }] }
+      ],
+      ["5,001 containers", { ...chosen, containers: numbered(5_001) }],
+      ["no word on how far back, which is null to read everything", { accountId, containers: ["C-launch"] }],
+      ["a time that is a date and no time", { ...chosen, since: "2026-03-02" }],
+      ["a time in another form", { ...chosen, since: "2026-03-02 09:00" }],
+      ["a time counted in milliseconds", { ...chosen, since: 1_772_442_000_000 }],
+      ["the source's own options, which are given when the account is connected", { ...chosen, options: {} }],
+      ["the streams to read in place of the containers", { accountId, streams: ["channel:launch"], since: TIME }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what the account then reads is in the list of accounts", () => {
+      expect(result.safeParse({ streams: ["channel:launch"] }).success).toBe(false)
+      expect(result.safeParse({ configured: true }).success).toBe(false)
+    })
+  })
+
   describe("answer.ask", () => {
     const { params, result } = METHODS["answer.ask"]
     const question = "When does the rollout start?"
@@ -1516,6 +1604,8 @@ describe("the method table", () => {
       | "sources.list"
       | "sources.connect"
       | "sources.setSecret"
+      | "sources.check"
+      | "sources.configure"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -1680,6 +1770,10 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"sources.connect">>().toEqualTypeOf<{ accountId: string }>()
     expectTypeOf<MethodParams<"sources.setSecret">>().toEqualTypeOf<{ accountId: string; slot: SourceSecretSlot; value: string }>()
     expectTypeOf<MethodResult<"sources.setSecret">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.check">>().toEqualTypeOf<{ accountId: string }>()
+    expectTypeOf<MethodResult<"sources.check">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.configure">>().toEqualTypeOf<{ accountId: string; containers: string[]; since: string | null }>()
+    expectTypeOf<MethodResult<"sources.configure">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]

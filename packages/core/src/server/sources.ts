@@ -1,8 +1,9 @@
 import { DEVELOPMENT_SOURCE_NAMES, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
 import { accountConfigSchema } from "../connectors/registry"
-import { connectorOf, slotsOf, type ConnectorSeams } from "../ingest/accounts"
-import { CHECK_JOB, ownAccount } from "../ingest/check"
+import { connectorOf, queueStreams, slotsOf, STREAM_JOBS, syncRequest, type ConnectorSeams } from "../ingest/accounts"
+import { CHECK_JOB, checkRequest, ownAccount } from "../ingest/check"
 import { isoTime } from "../ingest/encoding"
+import { enqueue } from "../ingest/jobs"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -10,12 +11,14 @@ import {
   listAccounts,
   listStreams,
   readAccountState,
+  restartStream,
+  saveAccountConfig,
   type AccountInUse,
   type AccountState,
   type SourceAccount
 } from "../store/accounts"
 import type { Db } from "../store/database"
-import { openJob } from "../store/jobs"
+import { deleteAccountJobs, openJob } from "../store/jobs"
 import type { CallContext, ServiceHandlers } from "./rpc"
 
 export interface SourcesDependencies extends ConnectorSeams {
@@ -27,7 +30,10 @@ export interface SourcesDependencies extends ConnectorSeams {
   wake(): void
 }
 
-type SourcesHandlers = Pick<ServiceHandlers, "sources.list" | "sources.connect" | "sources.setSecret">
+type SourcesHandlers = Pick<
+  ServiceHandlers,
+  "sources.list" | "sources.connect" | "sources.setSecret" | "sources.check" | "sources.configure"
+>
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
 // What no job fills in yet for a stream.
@@ -48,9 +54,10 @@ const UNMANAGED = {
 const ANOTHER_HELD =
   "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
 
-/** The methods that report on the connected sources, and that connect an account for the core to run and take its secrets. */
+/** The methods that report on the connected sources, and that connect and set up the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods } = dependencies
+  const { db, clock, random, logger, secrets, devMethods, wake } = dependencies
+  const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
   /** An account the core runs with how it stands, or throws RpcError `not_found`: for one that is another's, gone or on its way out. */
@@ -130,6 +137,46 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       logger.info("sources", "secret_set", { accountId, slot })
       // A slot that was held is listed as it was, so there is nothing to tell of it.
       if (held === undefined) changed(context, accountId)
+      return {}
+    },
+    "sources.check"({ accountId }, context) {
+      own(accountId)
+      enqueue(seams, checkRequest(accountId))
+      wake()
+      changed(context, accountId)
+      return {}
+    },
+    async "sources.configure"({ accountId, containers, since }, context) {
+      const { account, state } = own(accountId)
+      const answer = state.check?.answer ?? null
+      if (answer?.problem !== null) throw new RpcError("conflict", "the account's credential has not passed a check: check it first")
+      const offered = new Set(answer.containers.map((container) => container.id))
+      const stray = containers.findIndex((id) => !offered.has(id))
+      // The id is the client's text, so the message names it by its place in the list.
+      if (stray !== -1) {
+        throw new RpcError("invalid_params", `sources.configure params are invalid: containers.${stray}: not offered by the last check`)
+      }
+      const { options } = accountConfigSchema.parse(account.config)
+      const config = { containers: [...new Set(containers)], since, options }
+      const streams = await connectorOf(dependencies, { ...account, config }).streams()
+      db.transaction(() => {
+        // The streams were asked for meanwhile: the account is read again, since it may have been removed, paused or set up anew.
+        const now = own(accountId)
+        const before = accountConfigSchema.parse(now.account.config)
+        const earlier = now.state.configured && before.since !== null && (since === null || since < before.since)
+        saveAccountConfig(db, accountId, config, streams)
+        deleteAccountJobs(
+          db,
+          STREAM_JOBS,
+          accountId,
+          streams.map((stream) => syncRequest(accountId, stream).key)
+        )
+        // Every stream that was read before, chosen now or not: one that is chosen again later must not go on from where it was.
+        if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
+        if (now.account.status !== "paused") queueStreams(seams, accountId, streams)
+      })
+      wake()
+      changed(context, accountId)
       return {}
     }
   }

@@ -26,6 +26,7 @@ export {
   readAccountState,
   readFailure,
   readStream,
+  restartStream,
   saveAccountConfig,
   saveCheckAnswer,
   saveCheckError,
@@ -113,6 +114,7 @@ export {
 } from "./events"
 export {
   countJobs,
+  deleteAccountJobs,
   deleteJobs,
   dueJobs,
   finishJob,

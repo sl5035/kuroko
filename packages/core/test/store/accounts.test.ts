@@ -18,6 +18,8 @@ import {
   readAccount,
   readAccountState,
   readAnswer,
+  readStream,
+  restartStream,
   saveAccountConfig,
   saveCheckAnswer,
   saveCheckError,
@@ -310,6 +312,56 @@ describe("listStreams", () => {
       { stream: "tracker", cursor: { page: 3 }, windowEnd: at(2), lastOkAt: at(2), lastError: null, updatedAt: at(2) }
     ])
     expect(listStreams(db, "acct-unknown")).toEqual([])
+  })
+})
+
+describe("restartStream", () => {
+  function streams(db: Db): unknown[] {
+    return db.all(
+      `SELECT account_id AS accountId, stream, cursor_json AS cursorJson, window_end AS windowEnd, last_ok_at AS lastOkAt,
+         last_error AS lastError, reconcile, updated_at AS updatedAt
+       FROM sync_stream ORDER BY account_id, stream`
+    )
+  }
+
+  test("clears the cursor and marks the stream, keeps how far it was read, and touches no other stream and no stream that has no row", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const tracker = { accountId: ACCOUNT, stream: "tracker" }
+    saveCursor(db, tracker, { cursor: { page: 3 }, windowEnd: at(1), at: at(1) })
+    markStreamOk(db, tracker, { windowEnd: at(2), at: at(2) })
+    markStreamError(db, tracker, { error: "rate_limited", at: at(3) })
+    saveCursor(db, { accountId: ACCOUNT, stream: "chat" }, { cursor: { page: 5 }, windowEnd: at(1), at: at(1) })
+    saveCursor(db, { accountId: OTHER_ACCOUNT, stream: "tracker" }, { cursor: { page: 7 }, windowEnd: at(1), at: at(1) })
+    const read = { windowEnd: at(1), lastOkAt: null, lastError: null, reconcile: 0, updatedAt: at(1) }
+    const others = [
+      { accountId: OTHER_ACCOUNT, stream: "tracker", cursorJson: '{"page":7}', ...read },
+      { accountId: ACCOUNT, stream: "chat", cursorJson: '{"page":5}', ...read }
+    ]
+    const asRead = { accountId: ACCOUNT, stream: "tracker", windowEnd: at(2), lastOkAt: at(2), lastError: "rate_limited" }
+    const before = streams(db)
+
+    restartStream(db, tracker, at(9))
+    restartStream(db, { accountId: ACCOUNT, stream: "never-read" }, at(9))
+
+    expect(before).toEqual([...others, { ...asRead, cursorJson: '{"page":3}', reconcile: 0, updatedAt: at(3) }])
+    expect(streams(db)).toEqual([...others, { ...asRead, cursorJson: null, reconcile: 1, updatedAt: at(9) }])
+    expect(readStream(db, tracker)).toMatchObject({ cursor: null, windowEnd: at(2), lastOkAt: at(2) })
+  })
+
+  test("stays marked when the read that follows stores its cursor, and clears that cursor at the next restart", () => {
+    const { db } = openBench()
+    const tracker = { accountId: ACCOUNT, stream: "tracker" }
+    const marked = { ...tracker, windowEnd: at(3), lastOkAt: null, lastError: null, reconcile: 1 }
+    saveCursor(db, tracker, { cursor: { page: 3 }, windowEnd: at(1), at: at(1) })
+    restartStream(db, tracker, at(2))
+    saveCursor(db, tracker, { cursor: { page: 1 }, windowEnd: at(3), at: at(3) })
+    const readOn = streams(db)
+
+    restartStream(db, tracker, at(4))
+
+    expect(readOn).toEqual([{ ...marked, cursorJson: '{"page":1}', updatedAt: at(3) }])
+    expect(streams(db)).toEqual([{ ...marked, cursorJson: null, updatedAt: at(4) }])
   })
 })
 

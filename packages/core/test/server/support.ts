@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {
+  type Client,
   type ErrorCode,
   type EventName,
   JSON_RPC_ERROR_NUMBERS,
@@ -147,6 +148,8 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "sources.list": () => ({ accounts: [] }),
   "sources.connect": () => ({ accountId: "account-stand-in" }),
   "sources.setSecret": () => ({}),
+  "sources.check": () => ({}),
+  "sources.configure": () => ({}),
   "answer.ask": () => ({ answerId: STORED_ANSWER.answerId }),
   "answer.cancel": () => ({ cancelled: false }),
   "answer.feedback": () => ({}),
@@ -348,6 +351,25 @@ function onlyProvider(provider: SttProvider): SttProviderTable {
  */
 export function ownTestCore(options?: TestCoreOptions, temp: TempHome = ownTempHome()): Promise<TestCore> {
   return stoppedAfterTest(startTestCore(options, temp))
+}
+
+/**
+ * Resolves with an account as a whole core lists it once no check of it is under way, looking again at each `sources.changed`
+ * the client hears. The client has asked to hear them, and the check is asked for after this is called.
+ */
+export function checkEnded(client: Client, accountId: string): Promise<MethodResult<"sources.list">["accounts"][number]> {
+  return new Promise((resolve, reject) => {
+    const stop = client.on("sources.changed", ({ accountIds }) => {
+      if (!accountIds.includes(accountId)) return
+      // The check job tells as the last thing it does, so the first listing after its event names no check under way.
+      void client.call("sources.list", {}).then(({ accounts }) => {
+        const account = accounts.find((listed) => listed.accountId === accountId)
+        if (account === undefined || account.checking) return
+        stop()
+        resolve(account)
+      }, reject)
+    })
+  })
 }
 
 /** Connects without saying hello; the connection is closed when the test finishes. */

@@ -323,6 +323,19 @@ export const METHODS = {
     window: false,
     dev: false
   },
+  // Queues a check of the account's credential and answers at once: the outcome is in sources.list once sources.changed says so.
+  "sources.check": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Sets what the account reads: containers the last check offered, and how far back. Answers `conflict` until a check has passed.
+  "sources.configure": {
+    params: z.strictObject({
+      accountId: ACCOUNT_ID_SCHEMA,
+      containers: z.array(z.string().min(1).max(500)).max(5_000),
+      since: TIME_SCHEMA.nullable()
+    }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
   // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {
