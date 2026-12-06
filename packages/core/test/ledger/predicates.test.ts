@@ -9,12 +9,12 @@ function refusalOf(name: string): RegExp {
 }
 
 describe("the predicates", () => {
-  test("are four, each with its kind of value, the weakest tier that decides it, and the sources where it holds several", () => {
+  test("are four, each with the weakest tier that decides it, and the sources where it holds several", () => {
     expect(PREDICATES).toEqual({
-      owner: { valueKind: "identity", authoritativeTier: 1, many: ["github"] },
-      status: { valueKind: "category", authoritativeTier: 1, many: [] },
-      due_date: { valueKind: "date", authoritativeTier: 1, many: [] },
-      decision: { valueKind: "text", authoritativeTier: 2, many: [] }
+      owner: { authoritativeTier: 1, many: ["github"] },
+      status: { authoritativeTier: 1, many: [] },
+      due_date: { authoritativeTier: 1, many: [] },
+      decision: { authoritativeTier: 2, many: [] }
     })
   })
 

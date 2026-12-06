@@ -1,5 +1,4 @@
 import { KurokoError } from "../platform/errors"
-import type { ValueKind } from "../store/claims"
 
 /** Whose word a claim is, strongest first. */
 export const TIERS = { user: 0, tracker: 1, written: 2, spoken: 3 } as const
@@ -8,8 +7,6 @@ export type Tier = (typeof TIERS)[keyof typeof TIERS]
 
 /** What the timeline holds about one property of a subject. */
 export interface PredicateRule {
-  /** The kind of a value; a stretch with no value, such as an issue nobody owns, is of the kind `none` whatever this says. */
-  valueKind: Exclude<ValueKind, "none">
   /** The weakest tier whose claims form the asserted line. A weaker claim can only support it, propose or dispute. */
   authoritativeTier: Tier
   /** The sources whose subjects hold several values at once; a subject of any other source holds one at a time. */
@@ -18,13 +15,11 @@ export interface PredicateRule {
 
 /** Every property the timeline keeps facts about. */
 export const PREDICATES = {
-  owner: { valueKind: "identity", authoritativeTier: TIERS.tracker, many: ["github"] },
-  status: { valueKind: "category", authoritativeTier: TIERS.tracker, many: [] },
-  due_date: { valueKind: "date", authoritativeTier: TIERS.tracker, many: [] },
-  decision: { valueKind: "text", authoritativeTier: TIERS.written, many: [] }
+  owner: { authoritativeTier: TIERS.tracker, many: ["github"] },
+  status: { authoritativeTier: TIERS.tracker, many: [] },
+  due_date: { authoritativeTier: TIERS.tracker, many: [] },
+  decision: { authoritativeTier: TIERS.written, many: [] }
 } as const satisfies Record<string, PredicateRule>
-
-export type Predicate = keyof typeof PREDICATES
 
 const RULES: ReadonlyMap<string, PredicateRule> = new Map(Object.entries(PREDICATES))
 
