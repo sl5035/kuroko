@@ -46,7 +46,10 @@ export interface FastPathRequest {
   meetingId?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
-  /** Aborts as the answer ends, cancelled or not: the run then hands nothing more on, and tells nothing of a check still under way. */
+  /**
+   * Aborts as the answer ends, cancelled or not: the run then starts no check, and hands on or tells nothing that the model or a check
+   * sends back after that. It can still be telling what came back before: whoever is told has to ignore what follows an answer's end.
+   */
   signal: AbortSignal
 }
 
