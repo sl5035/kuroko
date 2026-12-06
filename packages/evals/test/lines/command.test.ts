@@ -5,10 +5,18 @@ import { ProviderError } from "@kuroko/core/bench"
 import { createTestPlatform, FakeClock, ScriptedLlm, type ReplyStep } from "@kuroko/core/testing"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
-import { MOST_ASKS, recordLineChecks, RECORDINGS_DIR, type LineCheckResult, type LineCheckSeams } from "../../src/lines/command"
+import {
+  MOST_ASKS,
+  recordLineChecks,
+  RECORDINGS_DIR,
+  replayLineChecks,
+  type LineCheckResult,
+  type LineCheckSeams
+} from "../../src/lines/command"
 import { checkParams, labelOf, type LabelledLine } from "../../src/lines/labelled"
 import { scoreLines, type LineOutcome } from "../../src/lines/score"
 import { SMALL_LINES, SMALL_PACKS } from "../../src/lines/small"
+import { RETRIEVAL_RESULT_DIR } from "../../src/retrieval/command"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import { fakeHost, only, ownTempFolder } from "../support"
 
@@ -20,6 +28,7 @@ type Sent = ScriptedLlm["requests"][number]
 /** What a stand-in makes of a request: the steps of its reply. */
 type Reply = (request: Sent) => ReplyStep[]
 type Verdict = "SUPPORTED" | "CONTRADICTED" | "NOT_STATED"
+type Provider = LineCheckResult["provider"]
 
 /** A verdict a stand-in gives one labelled line, with words of the one segment its reply points at. */
 interface Scripted {
@@ -47,6 +56,12 @@ const SETTLED_AS: Record<Verdict, LineOutcome> = {
 }
 const NO_KEY = "no key to check the lines with: set OPENAI_API_KEY or ANTHROPIC_API_KEY\n"
 const NOT_KEPT = "nothing was kept: a recording is kept only when every line got a verdict and no call failed\n"
+const RESTS_ON =
+  "A recording rests on the checker's instructions and schema, its cap of output tokens, the catalog's model and effort for the " +
+  "role, how a chunk and its label line are written, the chunker, the sample world, and the text, pack and cites of every labelled line."
+const WITHOUT_A_KEY =
+  "Without a key, remove the recording and its result in the same change and ask the owner to record again with " +
+  "`pnpm eval record-checks`. Never edit a recording."
 
 function labelled(id: string): LabelledLine {
   return only(SMALL_LINES.filter((line) => line.id === id))
@@ -105,11 +120,15 @@ function failing(id: string, times: number, failure: ProviderError["failure"]): 
 /**
  * What a test runs the command with in place of the providers: a stand-in for each, which makes its reply to every call
  * from the request, a clock set after the workspace's end, and two folders of the test's own that do not exist yet.
+ * With `replies` null no reply is scripted, and a call that reached a stand-in would fail.
  */
-function standIns(replies: Reply = replying(), workspaceDir: string = SMALL_WORKSPACE_DIR) {
+function standIns(replies: Reply | null = replying(), workspaceDir: string = SMALL_WORKSPACE_DIR) {
   const clock = new FakeClock(Date.parse(SMALL_WORLD.end) + 1)
-  const openai = new ScriptedLlm({ clock, name: "openai" }).replyAlways(replies)
-  const anthropic = new ScriptedLlm({ clock, name: "anthropic" }).replyAlways(replies)
+  const standIn = (name: Provider): ScriptedLlm => {
+    const llm = new ScriptedLlm({ clock, name })
+    return replies === null ? llm : llm.replyAlways(replies)
+  }
+  const [openai, anthropic] = [standIn("openai"), standIn("anthropic")]
   const folder = ownTempFolder()
   const platform = createTestPlatform({ clock })
   const seams: LineCheckSeams = {
@@ -121,19 +140,64 @@ function standIns(replies: Reply = replying(), workspaceDir: string = SMALL_WORK
   return { openai, anthropic, seams, log: platform.logger }
 }
 
+type Folders = Pick<LineCheckSeams, "recordingDir" | "resultDir">
+
 /** Where a run keeps its two files for a provider. */
-function filesOf({ recordingDir, resultDir }: LineCheckSeams, provider: string): { recording: string; result: string } {
+function filesOf({ recordingDir, resultDir }: Folders, provider: Provider): { recording: string; result: string } {
   return { recording: path.join(recordingDir, `line-check-${provider}.jsonl`), result: path.join(resultDir, `line-check-${provider}.json`) }
+}
+
+/** The lines of a recording, in its order. */
+function linesOf(file: string): string[] {
+  const lines = fs.readFileSync(file, "utf8").split("\n")
+  return lines.filter((line) => line !== "")
 }
 
 /** The calls a recording holds, in its order. */
 function callsIn(file: string): Record<string, unknown>[] {
-  const lines = fs.readFileSync(file, "utf8").split("\n")
-  return lines.filter((line) => line !== "").map((line) => JSON.parse(line) as Record<string, unknown>)
+  return linesOf(file).map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+/**
+ * Records a run that is kept, in which the stand-in of a provider gives four lines a verdict of their own, into two folders of
+ * the test's own or into those given. Resolves to the folders and to the two files the run kept there.
+ */
+async function keptRun(provider: Provider = "openai", into?: Folders): Promise<Folders & { recording: string; result: string }> {
+  const { seams } = standIns(replying(FOUR))
+  const folders = into ?? seams
+  const env = provider === "openai" ? { OPENAI_API_KEY: MADE_UP_KEY } : { ANTHROPIC_API_KEY: MADE_UP_KEY }
+  expect(await recordLineChecks(fakeHost(env).host, { ...seams, ...folders })).toBe(0)
+  return { recordingDir: folders.recordingDir, resultDir: folders.resultDir, ...filesOf(folders, provider) }
+}
+
+/**
+ * Replays each recording a folder holds, as `line-check-<provider>.jsonl`, on a core that reaches no provider, and holds it to
+ * the result kept for it in the other folder: the same score, and every line as it came. Resolves to the names of the
+ * recordings it replayed, which are none for a folder that is not there.
+ */
+async function replayKept({ recordingDir, resultDir }: Folders): Promise<string[]> {
+  const replayed: string[] = []
+  for (const provider of ["openai", "anthropic"] as const) {
+    const files = filesOf({ recordingDir, resultDir }, provider)
+    if (!fs.existsSync(files.recording)) continue
+    const { score, perLine } = JSON.parse(fs.readFileSync(files.result, "utf8")) as LineCheckResult
+    const { seams, log } = standIns(null)
+    const now = await replayLineChecks(linesOf(files.recording), provider, seams).catch((err: unknown) => {
+      // The error says that the core's log tells which of two causes it was, and the log of a test's core is in the test's hands.
+      const failures = log.records.filter(({ event }) => event === "handler_failed").map(({ fields }) => fields)
+      throw new Error(`${files.recording} did not replay, and the core's log holds ${JSON.stringify(failures)}`, { cause: err })
+    })
+    const stale =
+      `${files.recording} does not replay to the result kept for it: the code makes something else of the same replies than when ` +
+      `they were recorded, or the result was changed by hand. ${WITHOUT_A_KEY}`
+    expect(now, stale).toEqual({ score, perLine })
+    replayed.push(path.basename(files.recording))
+  }
+  return replayed
 }
 
 /** Whether neither of a run's two folders was made. */
-function keptNothing({ recordingDir, resultDir }: LineCheckSeams): boolean {
+function keptNothing({ recordingDir, resultDir }: Folders): boolean {
   return !fs.existsSync(recordingDir) && !fs.existsSync(resultDir)
 }
 
@@ -360,6 +424,91 @@ describe("recordLineChecks", () => {
       [path.basename(files.result)]
     ])
     expect(result).toMatchObject({ provider, model: standIn[provider].requests[0]?.model })
+  })
+})
+
+describe("replayLineChecks", () => {
+  test("gives the score and the lines of the run its recording was made in, and asks no provider", async () => {
+    const kept = await keptRun()
+    const { score, perLine } = JSON.parse(fs.readFileSync(kept.result, "utf8")) as LineCheckResult
+    const { openai, anthropic, seams } = standIns(null)
+
+    const replayed = await replayLineChecks(linesOf(kept.recording), "openai", seams)
+
+    expect(replayed).toEqual({ score, perLine })
+    // No replay in which every line came back alike would give these two.
+    expect(replayed.score).toMatchObject({ goodWithdrawn: 1, wrongConfirmed: 1 })
+    expect([...openai.requests, ...anthropic.requests]).toEqual([])
+  })
+
+  test("stops at the first line its recording does not answer: it names the line, and says what a recording rests on and what to do without a key", async () => {
+    const kept = await keptRun()
+    // The recording without its third line, which answers the third labelled line.
+    const lacking = linesOf(kept.recording).filter((_call, place) => place !== 2)
+
+    await expect(replayLineChecks(lacking, "openai", standIns(null).seams)).rejects.toMatchObject({
+      message:
+        "the replay stopped at the line owner-good-3: its recording holds no line for what the checker is asked now, or the core " +
+        `failed, and the core's log says which. ${RESTS_ON} ${WITHOUT_A_KEY}`,
+      cause: { code: "internal", message: "dev.checkLine failed inside the core" }
+    })
+  })
+
+  test("lets a refusal of the core through as it came: only a failure inside the core is told as a recording that does not answer", async () => {
+    // A copy of the workspace without its tracker: no chunk holds the ticket, which the pack of the first line names first.
+    const workspace = path.join(ownTempFolder(), "small")
+    fs.cpSync(SMALL_WORKSPACE_DIR, workspace, { recursive: true })
+    fs.rmSync(path.join(workspace, "linear.jsonl"))
+
+    await expect(replayLineChecks([], "openai", standIns(null, workspace).seams)).rejects.toMatchObject({
+      code: "not_found",
+      message: "dev.checkLine was given a pack whose entry 1 names no chunk"
+    })
+  })
+})
+
+describe("a kept recording of the checker", () => {
+  test("replays to the score and the lines of the result kept for it, whichever provider it was made with", async () => {
+    const kept = await keptRun("openai")
+    await keptRun("anthropic", kept)
+
+    expect(await replayKept(kept)).toEqual(["line-check-openai.jsonl", "line-check-anthropic.jsonl"])
+  })
+
+  test("is held to its result: with the kept count of wrong lines confirmed changed by hand, it no longer replays to it", async () => {
+    const kept = await keptRun()
+    const result = JSON.parse(fs.readFileSync(kept.result, "utf8")) as LineCheckResult
+    result.score.wrongConfirmed += 1
+    fs.writeFileSync(kept.result, `${JSON.stringify(result, null, 2)}\n`)
+
+    await expect(replayKept(kept)).rejects.toThrow(`${kept.recording} does not replay to the result kept for it`)
+  })
+
+  test("that lacks a line does not replay, and the failure holds what the core's log says of it", async () => {
+    const kept = await keptRun()
+    fs.writeFileSync(kept.recording, linesOf(kept.recording).slice(1).join("\n"))
+
+    await expect(replayKept(kept)).rejects.toMatchObject({
+      message: expect.stringMatching(
+        / did not replay, and the core's log holds .*"error":"CassetteError","message":"the cassette has no unused line /
+      ),
+      cause: { message: expect.stringContaining("the replay stopped at the line owner-good-1: ") }
+    })
+  })
+
+  test("is looked for in a folder that need not be there: such a folder holds none", async () => {
+    const folder = ownTempFolder()
+
+    expect(await replayKept({ recordingDir: path.join(folder, "recordings"), resultDir: path.join(folder, "results") })).toEqual([])
+  })
+
+  // None is kept until the owner has made the first with a key. Whatever is kept from then on is replayed here as it is.
+  test("in the repository replays to the result kept beside the retrieval suite's, and no recording there is left out", async () => {
+    const kept = fs.existsSync(RECORDINGS_DIR) ? fs.readdirSync(RECORDINGS_DIR).filter((name) => name.endsWith(".jsonl")) : []
+
+    const replayed = await replayKept({ recordingDir: RECORDINGS_DIR, resultDir: RETRIEVAL_RESULT_DIR })
+
+    expect(replayed.sort()).toEqual(kept.sort())
   })
 })
 

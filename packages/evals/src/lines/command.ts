@@ -3,7 +3,7 @@ import path from "node:path"
 import { withCore, type StartCoreOptions } from "@kuroko/core"
 import { secretsFromEnv } from "@kuroko/core/bench"
 import { tempHome } from "@kuroko/core/testing"
-import type { Client } from "@kuroko/protocol"
+import { RpcError, type Client } from "@kuroko/protocol"
 import { z } from "zod"
 import type { EvalHost } from "../cli"
 import { SMALL_WORLD } from "../workspaces/small"
@@ -37,10 +37,14 @@ export interface LineCheckSeams {
 
 type Provider = LineCheckResult["provider"]
 
-/** What came of putting a labelled line to the checker, with the kind of each failure its calls left in the recording. */
+/** What came of putting a labelled line to the checker. */
 interface Checked {
   line: LabelledLine
   outcome: LineOutcome
+}
+
+/** A line as a run that records checked it, with the kind of each failure its calls left in the recording. */
+interface Asked extends Checked {
   failures: string[]
 }
 
@@ -51,6 +55,16 @@ const RECORDED_SCHEMA = z.looseObject({ model: z.string(), failure: z.looseObjec
 const CLIENT_NAME = "evals"
 const NO_KEY = "no key to check the lines with: set OPENAI_API_KEY or ANTHROPIC_API_KEY"
 const NOT_KEPT = "nothing was kept: a recording is kept only when every line got a verdict and no call failed"
+// Made up: a replay reaches no provider, and its core needs a key only to give the checker's role to that provider's model.
+const REPLAY_KEY = "made-up-key-of-a-replay"
+const NO_ANSWER = "its recording holds no line for what the checker is asked now, or the core failed, and the core's log says which"
+// A recording answers a request by the hash of all of it, so whatever shapes a request is what a recording rests on.
+const RESTS_ON =
+  "A recording rests on the checker's instructions and schema, its cap of output tokens, the catalog's model and effort for the " +
+  "role, how a chunk and its label line are written, the chunker, the sample world, and the text, pack and cites of every labelled line."
+const WITHOUT_A_KEY =
+  "Without a key, remove the recording and its result in the same change and ask the owner to record again with " +
+  "`pnpm eval record-checks`. Never edit a recording."
 const EXIT_KEPT = 0
 const EXIT_NOT_KEPT = 1
 
@@ -72,7 +86,7 @@ export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): P
   const { provider } = held
   const recorded: string[] = []
   const checked = await onOwnCore(seams, { record: (call) => void recorded.push(call) }, held, (client) => askAll(client, recorded))
-  const score = scoreLines(checked)
+  const { score, perLine } = scored(checked)
   host.stdout.write(scoreText(provider, score))
   const faults = faultsOf(checked)
   if (faults.length > 0) {
@@ -81,7 +95,6 @@ export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): P
   }
   // A recording that is kept has a line for each labelled line, so it has a first.
   const [first] = z.tuple([RECORDED_SCHEMA], z.unknown()).parse(recorded.map((call): unknown => JSON.parse(call)))
-  const perLine = checked.map(({ line, outcome }) => ({ id: line.id, ...outcome }))
   const result: LineCheckResult = { suite: "line-check", workspace: SMALL_WORLD.name, provider, model: first.model, score, perLine }
   const recordingFile = path.join(seams.recordingDir, `line-check-${provider}.jsonl`)
   const resultFile = path.join(seams.resultDir, `line-check-${provider}.json`)
@@ -91,6 +104,27 @@ export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): P
   fs.writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`)
   host.stdout.write(`wrote ${recordingFile}\nwrote ${resultFile}\n`)
   return EXIT_KEPT
+}
+
+/**
+ * Puts every labelled line of the small world once to the checker of a core that answers from a recording made with a provider,
+ * and reaches none. Resolves to the score and to what each line came to. Rejects at the first line the recording does not
+ * answer, naming it and saying what a recording rests on and what to do without a key.
+ */
+export async function replayLineChecks(
+  recording: readonly string[],
+  provider: "openai" | "anthropic",
+  seams: Pick<LineCheckSeams, "workspaceDir" | "core">
+): Promise<Pick<LineCheckResult, "score" | "perLine">> {
+  const checked = await onOwnCore(seams, { replay: recording }, { provider, key: REPLAY_KEY }, async (client) => {
+    const answered: Checked[] = []
+    for (const line of SMALL_LINES) {
+      const outcome = await check(client, line).catch((err: unknown) => stopAt(line, err))
+      answered.push({ line, outcome })
+    }
+    return answered
+  })
+  return scored(checked)
 }
 
 /**
@@ -117,8 +151,8 @@ async function onOwnCore<T>(
 }
 
 /** Puts every labelled line to the checker, in the lines' order, and says of each what its calls left in `recorded`. */
-async function askAll(client: Client, recorded: readonly string[]): Promise<Checked[]> {
-  const checked: Checked[] = []
+async function askAll(client: Client, recorded: readonly string[]): Promise<Asked[]> {
+  const checked: Asked[] = []
   for (const line of SMALL_LINES) {
     const from = recorded.length
     const outcome = await askUntilAnswered(client, line, recorded)
@@ -145,6 +179,20 @@ async function check(client: Client, line: LabelledLine): Promise<LineOutcome> {
   return outcome
 }
 
+/**
+ * Throws what a replay stops with at a line whose check failed. A call the recording has no line for is answered `internal`,
+ * as any fault inside the core is: for that the error says what to do. Any other refusal is thrown on as it came.
+ */
+function stopAt(line: LabelledLine, err: unknown): never {
+  if (!(err instanceof RpcError) || err.code !== "internal") throw err
+  throw new Error(`the replay stopped at the line ${line.id}: ${NO_ANSWER}. ${RESTS_ON} ${WITHOUT_A_KEY}`, { cause: err })
+}
+
+/** What a result holds of the lines that were checked: their score, and what each came to. */
+function scored(checked: readonly Checked[]): Pick<LineCheckResult, "score" | "perLine"> {
+  return { score: scoreLines(checked), perLine: checked.map(({ line, outcome }) => ({ id: line.id, ...outcome })) }
+}
+
 /** Whether a line was put to the checker and came back with no verdict: its call failed or came late, or its reply was none. */
 function gotNoVerdict(outcome: LineOutcome): boolean {
   return outcome.outcome === "settled" && outcome.reason === "unavailable"
@@ -161,8 +209,8 @@ function failureOf(call: string): string[] {
  * is read against every line, so each needs a verdict. A call that failed is replayed otherwise than it ran: tried again it
  * waits on the clock, and failures can open a breaker.
  */
-function faultsOf(checked: readonly Checked[]): string[] {
-  const ids = (lines: readonly Checked[]): string => lines.map(({ line }) => line.id).join(", ")
+function faultsOf(checked: readonly Asked[]): string[] {
+  const ids = (lines: readonly Asked[]): string => lines.map(({ line }) => line.id).join(", ")
   const failed = checked.filter(({ failures }) => failures.length > 0)
   const causes: [cause: string, lines: string][] = [
     ["dropped by the checks made in code", ids(checked.filter(({ outcome }) => outcome.outcome === "dropped"))],

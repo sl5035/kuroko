@@ -161,7 +161,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 | Unit | Pure logic |
 | Contract | Every protocol method over a real socket; every connector through the shared suite; every model adapter and speech-to-text client against scripted replies |
 | Component | A whole core on a temporary folder with its seams replaced; crash tests that kill a real core process during a load and during a meeting |
-| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check; the labelled lines for scoring the model that checks a line, each label held to the sample world |
+| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check; the labelled lines for scoring the model that checks a line, each label held to the sample world, and any kept recording of that model's replies, replayed against the score kept for it |
 | End to end | Playwright starts the built app on a temporary folder, with scripted providers |
 
 `pnpm check` runs every layer but the last, and `pnpm e2e` the last. A run in which an end-to-end test skipped itself, behind a locked screen or a closed lid, is not a full run.
