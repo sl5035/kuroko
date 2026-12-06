@@ -294,6 +294,22 @@ describe("a key whose name is changed again while the Keychain seals it", () => 
     expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
     expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
   })
+
+  it("is saved all the same when the key that was to replace it was sealed and could not be written", async () => {
+    const { keychain, vault, file, told, saving } = await withSaveUnderWay()
+
+    // A folder lies where the vault writes beside its file, for as long as the second save is tried.
+    fs.mkdirSync(`${file}.tmp`)
+    await expect(vault.set("openai.apiKey", "sk-another-made-up-key")).rejects.toThrow(
+      /^The key was not saved: .*data folder \(EISDIR\)\. .* save it again\.$/
+    )
+    fs.rmdirSync(`${file}.tmp`)
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
+  })
 })
 
 describe("a vault whose Keychain cannot seal", () => {
