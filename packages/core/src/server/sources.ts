@@ -41,6 +41,10 @@ export interface SourcesDependencies extends ConnectorSeams {
   candidates: Candidates
   /** Tells the background work that jobs may have been queued. */
   wake(): void
+  /** Told that a secret of the account was set: what waited for it is asked for. */
+  secretSet(accountId: string): void
+  /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
+  credentialsMayHaveChanged(): void
 }
 
 type SourcesHandlers = Pick<
@@ -79,7 +83,7 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake } = dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, secretSet, credentialsMayHaveChanged } = dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -158,6 +162,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       if (held !== undefined && state.identity !== null) throw new RpcError("conflict", ANOTHER_HELD)
       secrets.set(name, value)
       logger.info("sources", "secret_set", { accountId, slot })
+      secretSet(accountId)
       // A slot that was held is listed as it was, so there is nothing to tell of it.
       if (held === undefined) changed(context, accountId)
       return {}
@@ -245,6 +250,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
       takeCandidate(secrets, accountId)
       candidates.delete(accountId)
+      credentialsMayHaveChanged()
       logger.info("sources", "removed", { accountId })
       wake()
       changed(context, accountId)
@@ -273,6 +279,8 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       }
       const offerId = newId(clock, random)
       candidates.set(accountId, { offerId, state: "checking", problem: null })
+      // Before the check is taken: it reaches the source with the offer, also for an account whose own secret is not held.
+      credentialsMayHaveChanged()
       wake()
       changed(context, accountId)
       return { offerId }

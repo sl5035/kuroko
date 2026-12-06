@@ -55,6 +55,10 @@ export interface HandlerDependencies extends DevDependencies {
   startedAt: number
   /** Told once a key or a setting has changed, either of which can change the models the core uses. */
   modelsMayHaveChanged(): void
+  /** Told that a secret of the account was set: what waited for it is asked for. */
+  secretSet(accountId: string): void
+  /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
+  credentialsMayHaveChanged(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */
   stop(): void
 }

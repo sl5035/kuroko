@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { CATALOG } from "../../src/models/catalog"
+import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
+import { FakeClock, ScriptedSource, type TestCoreOptions } from "../../src/testing/index"
+import { HOUR, START } from "../ingest/support"
+import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 // Every host the core can ever reach a model provider at of its own accord: the providers' own addresses. A host joins this
@@ -118,6 +122,17 @@ describe("the hosts the core may reach a model provider at", () => {
 })
 
 describe("the hosts the core may reach a source at", () => {
+  const TRACKER_HOST = "api.tracker.example.test"
+  /** How a made-up tracker's responses tell of its rate limit: by no budget at all. */
+  const PROFILE: RateProfile = { budgets: [], resourceHeader: null, resetUnit: "seconds", limitedUntilReset: false }
+  const TOKEN = "made-up-quoll-token"
+
+  /** What starts a core with a tracker in the fixture's place that is reached at the given host, an hour after the shared events. */
+  function withTrackerAt(host: string, clock = new FakeClock(START + HOUR)): TestCoreOptions {
+    const tracker = new ScriptedSource({ source: "linear", hosts: [host], rateProfile: PROFILE })
+    return { devMethods: true, clock, connectors: { ...CONNECTORS, fixture: tracker.entry } }
+  }
+
   test("are the ones written out here, and each source's are its own", () => {
     const declared = Object.values(CONNECTORS).flatMap((entry) => entry.hosts)
 
@@ -125,5 +140,91 @@ describe("the hosts the core may reach a source at", () => {
     expect(new Set(declared).size).toBe(declared.length)
     // The fixture reads a folder.
     expect(CONNECTORS.fixture.hosts).toEqual([])
+  })
+
+  test("are allowed while an account of the source holds a credential, and leave with the last", async () => {
+    const { client, platform } = await ownTestCore(withTrackerAt(TRACKER_HOST))
+    const { allowList } = platform
+    const { accountId: first } = await client.call("sources.connect", { source: "fixture" })
+    const { accountId: second } = await client.call("sources.connect", { source: "fixture" })
+    const connected = allowList.hosts()
+
+    await client.call("sources.setSecret", { accountId: first, slot: "token", value: TOKEN })
+    const held = [allowList.hosts(), allowList.profile(TRACKER_HOST)]
+    await client.call("sources.setSecret", { accountId: second, slot: "token", value: "made-up-numbat-token" })
+    // An address of this Mac in the source's place, as a stand-in in development has one, and then none again.
+    await client.call("settings.set", { changes: { "sources.endpoints": { fixture: "http://localhost:4010" } } })
+    const atTheAddress = [allowList.hosts(), allowList.profile("localhost:4010")]
+    await client.call("settings.set", { changes: { "sources.endpoints": {} } })
+    const atItsOwn = allowList.hosts()
+    await client.call("sources.remove", { accountId: first })
+    const withOneLeft = allowList.hosts()
+    await client.call("sources.remove", { accountId: second })
+
+    expect(connected).toEqual([])
+    expect(held).toEqual([[TRACKER_HOST], PROFILE])
+    expect(atTheAddress).toEqual([["localhost:4010"], PROFILE])
+    expect([atItsOwn, withOneLeft]).toEqual([[TRACKER_HOST], [TRACKER_HOST]])
+    expect(allowList.hosts()).toEqual([])
+  })
+
+  test("are allowed from the start by a core that holds an account's secret as it starts", async () => {
+    const temp = ownTempHome()
+    const clock = new FakeClock(START + HOUR)
+    const first = await ownTestCore(withTrackerAt(TRACKER_HOST, clock), temp)
+    const { accountId } = await first.client.call("sources.connect", { source: "fixture" })
+    await first.core.stop()
+    await first.client.closed
+    // A second core draws its ids from the same seed: on a clock that had not moved it would draw the first one's again.
+    clock.advance(1_000)
+
+    const secrets = memorySecrets({ [`source.${accountId}.token`]: TOKEN })
+    const second = await ownTestCore({ ...withTrackerAt(TRACKER_HOST, clock), secrets }, temp)
+
+    expect(first.platform.allowList.hosts()).toEqual([])
+    expect(second.platform.allowList.hosts()).toEqual([TRACKER_HOST])
+  })
+
+  // Each of the two keeps the host on a part of the list of its own, and revokes it there alone.
+  test("stay for a model provider reached at the same host when the source's last credential goes, and for the source when the provider's key does", async () => {
+    const secrets = memorySecrets({ "openai.apiKey": KEYS["openai.apiKey"] })
+    const testCore = await ownTestCore({ ...withTrackerAt("gateway.example.test", clockAfter(SMALL_WORKSPACE)), secrets })
+    const { client, platform } = testCore
+    await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    await client.call("settings.set", { changes: { "models.endpoints": { openai: "https://gateway.example.test/v1" } } })
+    await askOf(testCore, "openai")
+    const connectedWithItsSecret = async (): Promise<string> => {
+      const { accountId } = await client.call("sources.connect", { source: "fixture" })
+      await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+      return accountId
+    }
+
+    await client.call("sources.remove", { accountId: await connectedWithItsSecret() })
+    const withoutTheSource = platform.allowList.hosts()
+    const accountId = await connectedWithItsSecret()
+    await client.call("secrets.set", { name: "openai.apiKey", value: null })
+    const withoutTheKey = platform.allowList.hosts()
+    await client.call("sources.remove", { accountId })
+
+    expect([withoutTheSource, withoutTheKey]).toEqual([["gateway.example.test"], ["gateway.example.test"]])
+    expect(platform.allowList.hosts()).toEqual([])
+  })
+
+  // One address can serve both, such as a gateway of the user's own: the streams a meeting still opens go there.
+  test("stay for a session whose speech-to-text is reached at the same host, when the source's last credential goes", async () => {
+    const secrets = memorySecrets({ "assemblyai.apiKey": "made-up-assemblyai-key-0123456789" })
+    const { client, platform } = await ownTestCore({ ...withTrackerAt("gateway.example.test"), secrets })
+    await client.call("settings.set", { changes: { "stt.endpoints": { assemblyai: "wss://gateway.example.test/v3/ws" } } })
+    const { accountId } = await client.call("sources.connect", { source: "fixture" })
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await client.call("session.start", { source: "audio" })
+
+    await client.call("sources.remove", { accountId })
+    client.sendAudio({ channel: 1, firstSample: 0, samples: new Int16Array(320) })
+    // The core serves a connection in order, so by this answer it has taken the frame.
+    await client.call("session.get", {})
+
+    expect(platform.sockets.sockets.map((socket) => new URL(socket.url).host)).toEqual(["gateway.example.test"])
+    expect(platform.allowList.hosts()).toEqual(["gateway.example.test"])
   })
 })

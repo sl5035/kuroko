@@ -8,6 +8,7 @@ import type { Candidates } from "./ingest/accounts"
 import { checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { createSourceHosts } from "./ingest/sourceHosts"
 import { truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
@@ -325,6 +326,9 @@ async function serve(parts: Parts): Promise<Core> {
     settings,
     candidates
   }
+  // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
+  // stays when the source's last credential goes.
+  const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
   const scheduler = createScheduler({
     db,
     clock,
@@ -359,6 +363,8 @@ async function serve(parts: Parts): Promise<Core> {
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
+  // A source's secret that the core holds as it starts has that source's hosts allowed before any job asks for them.
+  sourceHosts.mayHaveChanged()
   settleWhatADeadCoreLeft(db, logger)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   embedding.modelMayHaveChanged()
@@ -379,7 +385,13 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.chunksMayWait()
       scheduler.wake()
     },
+    credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
+    secretSet() {
+      sourceHosts.mayHaveChanged()
+    },
     modelsMayHaveChanged() {
+      // Where a source is reached is a setting too.
+      sourceHosts.mayHaveChanged()
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
       scheduler.wake()

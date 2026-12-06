@@ -54,6 +54,8 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     startedAt: bench.clock.monotonic(),
     wake: () => {},
     modelsMayHaveChanged: () => {},
+    secretSet: () => {},
+    credentialsMayHaveChanged: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
   }
