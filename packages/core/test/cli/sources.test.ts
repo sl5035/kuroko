@@ -34,6 +34,9 @@ const NOT_SET = `no credential was handed over: ${VARIABLE} is not set\n`
 const NO_LASTING_CORE =
   "kuroko: KurokoError: no core serves this data folder, and one started for this command forgets the credential as it stops: " +
   "run `kuroko serve --dev` first\n"
+const NO_CORE_TO_ERASE =
+  "kuroko: KurokoError: no core serves this data folder, and an account is erased in the background, by a core that goes on running: " +
+  "run `kuroko serve` first\n"
 const NOT_THE_CORES = "kuroko: RpcError: no account of that id is the core's to change\n"
 const CONNECT_WHAT = `sources connect needs a source: ${SOURCE_NAMES.join(", ")}`
 const OPTIONS_WHAT = "--options needs a JSON object"
@@ -474,6 +477,42 @@ describe("kuroko sources configure, pause, resume, sync and remove", () => {
     expect(queued).toEqual({ exit: 0, stdout: `queued a read of account ${accountId}\n`, stderr: "" })
     expect(removed).toEqual({ exit: 0, stdout: `removed account ${accountId}\n`, stderr: "" })
     expect(await accounts(client)).toEqual([])
+  })
+
+  test("removes nothing through a core that stops with the command, and says to run one first", async () => {
+    const at = homeFlag(ownTempHome().home)
+    const connected = await ran(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
+    const accountId = /^connected account (\S+)\n/.exec(connected.stdout)?.[1] ?? ""
+
+    const refused = await ran(["sources", "remove", accountId, ...at])
+
+    expect(refused).toEqual({ exit: 1, stdout: "", stderr: NO_CORE_TO_ERASE })
+    // Not marked either: an account whose removal was asked for is listed no more.
+    const listed = await ran(["sources", "--json", ...at])
+    expect(METHODS["sources.list"].result.parse(JSON.parse(listed.stdout)).accounts).toMatchObject([{ accountId, status: "connected" }])
+  })
+
+  // Each of these is whole once its core has answered, so a core that stops with the command loses nothing of it.
+  test("pauses, resumes and queues a read through a core of each command's own", async () => {
+    const at = homeFlag(ownTempHome().home)
+    const connected = await ran(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
+    const accountId = /^connected account (\S+)\n/.exec(connected.stdout)?.[1] ?? ""
+    await ran(["sources", "check", accountId, ...at])
+    await ran(["sources", "configure", accountId, "--container", "docs", ...at])
+
+    const paused = await ran(["sources", "pause", accountId, ...at])
+    const resumed = await ran(["sources", "resume", accountId, ...at])
+    const queued = await ran(["sources", "sync", accountId, ...at])
+
+    expect([paused, resumed, queued]).toEqual([
+      { exit: 0, stdout: `paused account ${accountId}\n`, stderr: "" },
+      { exit: 0, stdout: `resumed account ${accountId}\n`, stderr: "" },
+      { exit: 0, stdout: `queued a read of account ${accountId}\n`, stderr: "" }
+    ])
+    const listed = await ran(["sources", "--json", ...at])
+    expect(METHODS["sources.list"].result.parse(JSON.parse(listed.stdout)).accounts).toMatchObject([
+      { accountId, status: "connected", configured: true, streams: [{ stream: "docs" }] }
+    ])
   })
 
   test.each([

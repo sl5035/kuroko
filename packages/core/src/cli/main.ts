@@ -173,6 +173,8 @@ const CONNECT_WHAT = `sources connect needs a source: ${SOURCE_NAMES.join(", ")}
 const SINCE_WHAT = "--since needs a date, as 2026-01-31, or a time, as 2026-01-31T09:00:00.000Z"
 const NO_LASTING_CORE =
   "no core serves this data folder, and one started for this command forgets the credential as it stops: run `kuroko serve --dev` first"
+const NO_CORE_TO_ERASE =
+  "no core serves this data folder, and an account is erased in the background, by a core that goes on running: run `kuroko serve` first"
 // The flags each verb of `sources` takes: those of the listing, and beside them its own.
 const SOURCE_FLAGS = { home: TEXT, json: SWITCH } as const
 const CONNECT_FLAGS = { ...SOURCE_FLAGS, label: TEXT, options: TEXT } as const
@@ -441,6 +443,8 @@ async function sources({ json: asJson, action }: Extract<Command, { name: "sourc
     const reads = `account ${printable(accountId)} reads ${counted(new Set(containers).size, "container")}\n`
     return { text: asJson ? json(chosen) : reads }
   }
+  // Refused before the core is asked: one started for the command stops with it, and so with the removal it was asked for.
+  if (action.verb === "remove" && means.ownCore) throw new KurokoError(NO_CORE_TO_ERASE)
   const done = await client.call(SOURCE_CALLS[action.verb], { accountId })
   return { text: asJson ? json(done) : `${SOURCE_DONE[action.verb]} account ${printable(accountId)}\n` }
 }
