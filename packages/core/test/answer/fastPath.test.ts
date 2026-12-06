@@ -318,6 +318,39 @@ describe("the check of each hit before it is used", () => {
     expect(plan.states).toEqual(["retrieving"])
     expect(reads(bench)).toEqual([])
   })
+
+  test.each([
+    ["nothing found while the setting that lets a checked line be withdrawn is off, as it ships", false, "nothing_found"],
+    ["stale where the setting lets a checked line be withdrawn, which has whatever a search found asked about", true, "source_stale"]
+  ] as const)(
+    "that finds one changed among hits that search by meaning alone found ends the answer as %s: no model is asked",
+    async (_as, withdraw, reason) => {
+      const bench = await seededBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      append(bench, [NEWER_ISSUE])
+      const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["vector"], ["vector"], ["vector"]] })
+
+      const ending = await plan.start()
+
+      expect(ending).toEqual({ state: "not_recorded", reason })
+      expect(plan.progress).toMatchObject({ hits: 3, stale: 1, pack: null })
+      expect(plan.runner.calls).toEqual([])
+      expect(reads(bench)).toEqual([])
+    }
+  )
+
+  test("that leaves nothing ends the answer as stale where the setting lets a checked line be withdrawn too: a search whose one hit has changed did find something", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    append(bench, [NEWER_ISSUE])
+    const plan = planOver(bench, idsOf(bench, [OWNER_TITLE]))
+
+    const ending = await plan.start()
+
+    expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
+    expect(plan.progress).toMatchObject({ hits: 1, stale: 1, pack: null })
+    expect(plan.runner.calls).toEqual([])
+  })
 })
 
 describe("the request of the fast path", () => {
