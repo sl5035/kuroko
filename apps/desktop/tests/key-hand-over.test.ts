@@ -320,6 +320,29 @@ describe("a key that is saved or removed in the vault", () => {
       ["secrets.set", { name: "deepgram.apiKey", value: null }]
     ])
   })
+
+  // The hand-over leaves out a name that is gone, so the word it begins with is all such a core is told of that key.
+  it("is forgotten by a core that outlived its connection, and so is every other key that was removed meanwhile", async () => {
+    const { vault, ready, connectionLost, start } = handingOver()
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const keys = start()
+    const earlier = recordingClient()
+    ready(earlier.client)
+    await keys.handedOver(earlier.client)
+    connectionLost()
+    vault.remove("openai.apiKey")
+    vault.remove("deepgram.apiKey")
+
+    const { sent, client } = recordingClient()
+    ready(client)
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: null }],
+      ["secrets.set", { name: "deepgram.apiKey", value: null }]
+    ])
+  })
 })
 
 describe("a key that could not be handed over", () => {
