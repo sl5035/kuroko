@@ -443,8 +443,8 @@ describe("what an answer copied from a text that is deleted", () => {
     const deleted = append(bench, [message("m-after", { text: "The heron census is kept." }), removal("tombstone", DOOMED, at(31))])
     const deletedAgain = append(bench, [removal("tombstone", DOOMED, at(32))])
 
-    expect(deleted).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [id] })
-    expect(deletedAgain).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(deleted).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [id], changedSubjects: [] })
+    expect(deletedAgain).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
   })
 
   test("is named by the step of the account's removal that took it, once that step is stored, and by no other step", async () => {

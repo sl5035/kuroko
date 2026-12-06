@@ -106,7 +106,7 @@ describe("appendBatch", () => {
     bench.clock.advance(90 * SECOND)
     const event = message("m1", { text: "The rollout starts on Monday." }, { actorRef: "U-maya", visibility: "private", via: "push" })
 
-    expect(append(bench, [event])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(append(bench, [event])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
 
     const sortedByKey = {
       authorName: "Maya Okafor",
@@ -170,8 +170,8 @@ describe("appendBatch", () => {
 
     const second = append(bench, events)
 
-    expect(first).toEqual({ inserted: 3, duplicates: 0, failures: 0, erasedAnswers: [] })
-    expect(second).toEqual({ inserted: 0, duplicates: 3, failures: 0, erasedAnswers: [] })
+    expect(first).toEqual({ inserted: 3, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+    expect(second).toEqual({ inserted: 0, duplicates: 3, failures: 0, erasedAnswers: [], changedSubjects: [] })
     expect(WRITTEN_TABLES.map((table) => rows(bench.db, table))).toEqual(before)
     // The one row written is the stream's, whose cursor is saved again.
     expect(totalChanges(bench) - changesBefore).toBe(1)
@@ -216,7 +216,8 @@ describe("appendBatch", () => {
       inserted: 2,
       duplicates: 0,
       failures: 0,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
   })
 
@@ -273,7 +274,8 @@ describe("appendBatch", () => {
       inserted: 1,
       duplicates: 0,
       failures: 0,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
   })
 
@@ -300,7 +302,8 @@ describe("appendBatch", () => {
       inserted: 1,
       duplicates: 0,
       failures: 0,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(storedEvents(bench.db)).toMatchObject([
@@ -579,7 +582,8 @@ describe("appendBatch", () => {
       inserted: 1,
       duplicates: 0,
       failures: 0,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(head(bench, "slack", "m1")).toMatchObject({ op: "tombstone", createdAt: null, parentId: null, containerId: null, key: null })
@@ -593,7 +597,8 @@ describe("appendBatch", () => {
       inserted: 2,
       duplicates: 0,
       failures: 0,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([
@@ -705,7 +710,8 @@ describe("appendBatch and items that failed", () => {
       inserted: 2,
       duplicates: 0,
       failures: 2,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["m1", "m3"])
@@ -742,7 +748,8 @@ describe("appendBatch and items that failed", () => {
       inserted: 1,
       duplicates: 0,
       failures: 1,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(failures(bench)).toMatchObject([{ source: "slack", kind: "message", objectId: "m2", reason: "invalid_event" }])
@@ -753,7 +760,7 @@ describe("appendBatch and items that failed", () => {
     const bench = openBench()
     const wrong: SourceEvent = { ...issue("issue-1"), kind: "message" }
 
-    expect(append(bench, [wrong])).toEqual({ inserted: 0, duplicates: 0, failures: 1, erasedAnswers: [] })
+    expect(append(bench, [wrong])).toEqual({ inserted: 0, duplicates: 0, failures: 1, erasedAnswers: [], changedSubjects: [] })
     expect(failures(bench)).toMatchObject([{ source: "linear", kind: "message", objectId: "issue-1", reason: "invalid_event" }])
   })
 
@@ -886,7 +893,7 @@ describe("appendBatch and items that failed", () => {
     const before = failures(bench).map((failure) => failure.objectId)
     bench.clock.advance(MINUTE)
 
-    expect(append(bench, [issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(append(bench, [issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
 
     expect(before).toEqual(["issue-1", "m9"])
     expect(failures(bench).map((failure) => failure.objectId)).toEqual(["m9"])
@@ -897,7 +904,7 @@ describe("appendBatch and items that failed", () => {
     append(bench, [message("m9")])
     append(bench, [], { failures: [unreadable] })
 
-    expect(append(bench, [message("m9")])).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+    expect(append(bench, [message("m9")])).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [], changedSubjects: [] })
 
     expect(failures(bench)).toEqual([])
   })
@@ -925,7 +932,8 @@ describe("appendBatch and items that failed", () => {
       inserted: 1,
       duplicates: 0,
       failures: 1,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(failures(bench)).toMatchObject([{ objectId: "m9", attempts: 2, firstAt: at(0), lastAt: at(1) }])
@@ -1569,7 +1577,7 @@ describe("the comments of a deleted object", () => {
     const straightAfter = unitKeys(bench)
     await deriveQueued(bench)
 
-    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
     const name = `${at(1)}+gone@${at(5)}`
     expect(head(bench, "linear", "comment-1")).toMatchObject({ op: "absent", occurredAt: at(5), sourceVersion: name, stream: STREAM })
     expect(versionsOf(bench, "comment-1")).toEqual([
@@ -1752,8 +1760,8 @@ describe("appendBatch and a person", () => {
     const appended = [append(bench, [maya]), append(bench, [renamed])]
 
     expect(appended).toEqual([
-      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] },
-      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] }
+      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] },
+      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] }
     ])
     expect(storedEvents(bench.db)).toEqual([
       { seq: 1, objectId: MAYA, sourceVersion: at(0), op: "upsert", payload: maya.payload },
@@ -1791,7 +1799,8 @@ describe("appendBatch and a person", () => {
       inserted: 3,
       duplicates: 0,
       failures: 0,
-      erasedAnswers: []
+      erasedAnswers: [],
+      changedSubjects: []
     })
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:issue-1"])
@@ -1801,7 +1810,13 @@ describe("appendBatch and a person", () => {
     const bench = openBench()
     const misnamed: SourceEvent = { ...person("u-maya"), objectId: "u-maya" }
 
-    expect(append(bench, [misnamed, issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 1, erasedAnswers: [] })
+    expect(append(bench, [misnamed, issue("issue-1")])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 1,
+      erasedAnswers: [],
+      changedSubjects: []
+    })
 
     expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["issue-1"])
     expect(failures(bench)).toMatchObject([{ source: "linear", kind: "person", objectId: "u-maya", reason: "invalid_event" }])
