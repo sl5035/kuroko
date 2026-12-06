@@ -225,11 +225,8 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
           )
         }
         const removals = checkRemoved(bench, fetched.deleted, "tombstone") + checkRemoved(bench, fetched.hidden, "absent")
-        check(
-          added === removals,
-          `asking by id added ${added} events for ${removals} removals: ` +
-            "an object that is still there comes back as the version the sync stored"
-        )
+        const rule = "an object that is still there comes back as the version the sync stored"
+        check(added === removals, `asking by id added ${added} events for ${removals} removals: ${rule}`)
         // The log held each of these as its newest version before anything was asked, so only the reading shows that it was answered.
         for (const { source, objectId, sourceVersion } of fetched.live) {
           const answered = versions.get(objectId)

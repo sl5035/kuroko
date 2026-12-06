@@ -394,15 +394,14 @@ export async function askById(
   for (const { source, objectId } of [...fetched.live, ...fetched.deleted, ...fetched.hidden]) {
     const head = readHead(db, { accountId, source, objectId })
     const stream = head?.stream ?? null
+    const named = `the recorded source names ${source} object ${objectId} to ask for by id`
     check(
       source === connector.source && head !== undefined && stream !== null,
-      `the recorded source names ${source} object ${objectId} to ask for by id: it has to be an object of the connector's own ` +
-        `source, ${connector.source}, that a whole sync stored`
+      `${named}: it has to be an object of the connector's own source, ${connector.source}, that a whole sync stored`
     )
     check(
       head.op === "upsert",
-      `the recorded source names ${source} object ${objectId} to ask for by id, and a whole sync left it removed: an object the feed ` +
-        "itself removes belongs in deleted or missing"
+      `${named}, and a whole sync left it removed: an object the feed itself removes belongs in deleted or missing`
     )
     // An item is asked for as the kind the log holds it as: the recorded source names an object without one.
     byStream.set(stream, [...(byStream.get(stream) ?? []), { objectId, kind: EVENT_KIND_SCHEMA.parse(head.kind) }])

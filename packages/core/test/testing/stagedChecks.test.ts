@@ -1467,9 +1467,8 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
       }
     }
 
-    const misplaced =
-      "the recorded source names example object m2 to ask for by id, and a whole sync left it removed: " +
-      "an object the feed itself removes belongs in deleted or missing"
+    const rule = "an object the feed itself removes belongs in deleted or missing"
+    const misplaced = `the recorded source names example object m2 to ask for by id, and a whole sync left it removed: ${rule}`
     expect(await outcomeOf(unbroken(removed), BY_ID)).toBe(misplaced)
     expect(await outcomeOf(unbroken(removed), LISTING)).toBe(misplaced)
   })

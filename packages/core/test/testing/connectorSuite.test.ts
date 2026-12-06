@@ -302,10 +302,8 @@ describe("connectorSuite", () => {
 
     const ended = await outcomes(subject(rereading))
 
-    expect(ended[RESUMES ?? ""]).toBe(
-      'a second sync read all 4 batches of stream "chat", 6 events, again from its stored cursor: ' +
-        "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
-    )
+    const rule = "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+    expect(ended[RESUMES ?? ""]).toBe(`a second sync read all 4 batches of stream "chat", 6 events, again from its stored cursor: ${rule}`)
     // Nothing is lost or repeated by it: the log forgives what it already holds, so no other test can tell.
     expect({ ...ended, [RESUMES ?? ""]: PASSED }).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
   })
@@ -347,9 +345,9 @@ describe("connectorSuite", () => {
   test("fails a connector that says it resumes and reads a stream whose batches hold no event whole again", async () => {
     const rereading = paged({ quiet: [[], [], []], ...PAGES }, { ignoresCursor: true })
 
+    const rule = "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
     expect((await outcomes(subject(rereading)))[RESUMES ?? ""]).toBe(
-      'a second sync read all 3 batches of stream "quiet", 0 events, again from its stored cursor: ' +
-        "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+      `a second sync read all 3 batches of stream "quiet", 0 events, again from its stored cursor: ${rule}`
     )
   })
 
@@ -374,9 +372,9 @@ describe("connectorSuite", () => {
   ])(
     "fails a recorded source whose moment inside the recording lies %s, since the window then cuts nothing off",
     async (_where, during, stored) => {
+      const rule = "that moment has to lie inside the recording, after some of them and before others"
       expect((await outcomes(subject(paged(PAGES), { during })))[WINDOW ?? ""]).toBe(
-        `a sync at ${during} stored ${stored} of the 7 events the recorded source holds: ` +
-          "that moment has to lie inside the recording, after some of them and before others"
+        `a sync at ${during} stored ${stored} of the 7 events the recorded source holds: ${rule}`
       )
     }
   )
@@ -683,10 +681,8 @@ describe("connectorSuite", () => {
 
     const ended = await outcomes(subject(misordering, { holds, edited }))
 
-    expect(ended[EDIT]).toBe(
-      `the live version of slack object m1 is ${original}, not ${edit}: ` +
-        "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
-    )
+    const rule = "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
+    expect(ended[EDIT]).toBe(`the live version of slack object m1 is ${original}, not ${edit}: ${rule}`)
     expect(ended[TWICE ?? ""]).toBe(PASSED)
   })
 

@@ -171,14 +171,12 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       bench.clock.advance(BETWEEN_SYNCS_MS)
       const second = await syncAll(bench, subject)
       if (!second.incremental) return
+      const rule = "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
       for (const { stream, batches, events } of first.read) {
         const again = second.read.find((read) => read.stream === stream) ?? { batches: 0, events: 0 }
+        const reread = `all ${batches} batches of stream ${JSON.stringify(stream)}, ${events} events, again from its stored cursor`
         // Less in either measure is less: batches that hold no event tell nothing in events, and an overlap may hold every event.
-        check(
-          batches < 2 || again.batches < batches || again.events < events,
-          `a second sync read all ${batches} batches of stream ${JSON.stringify(stream)}, ${events} events, again from its stored cursor: ` +
-            "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
-        )
+        check(batches < 2 || again.batches < batches || again.events < events, `a second sync read ${reread}: ${rule}`)
       }
     }))
 
@@ -188,10 +186,10 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       const early = storedEvents(bench)
       const tooEarly = early.filter((event) => event.occurredAt > during).length
       check(tooEarly === 0, `a sync whose window ended at ${during} stored ${tooEarly} events that happened after it`)
+      const rule = "that moment has to lie inside the recording, after some of them and before others"
       check(
         early.length > 0 && early.length < subject.recorded.holds.length,
-        `a sync at ${during} stored ${early.length} of the ${subject.recorded.holds.length} events the recorded source holds: ` +
-          "that moment has to lie inside the recording, after some of them and before others"
+        `a sync at ${during} stored ${early.length} of the ${subject.recorded.holds.length} events the recorded source holds: ${rule}`
       )
       bench.clock.advance(Date.parse(at) - bench.clock.now())
       await syncAll(bench, subject)
@@ -206,10 +204,10 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       check(parsed.success, `event ${index + 1} of ${events.length} does not fit the event schema: ${issues}`)
     }
     for (const [earlier, later] of versionPairs(events)) {
+      const before = `version ${earlier.sourceVersion} of ${earlier.occurredAt}`
       check(
         sortsAfter(later.sourceVersion, earlier.sourceVersion),
-        `${later.source} object ${later.objectId}: version ${later.sourceVersion} of ${later.occurredAt} does not sort after ` +
-          `version ${earlier.sourceVersion} of ${earlier.occurredAt}`
+        `${later.source} object ${later.objectId}: version ${later.sourceVersion} of ${later.occurredAt} does not sort after ${before}`
       )
     }
   })
@@ -256,11 +254,8 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
     // What is asked for by id, listed or pushed is stored under the connector's source: what a sync yields has to lie there too.
     if (connector.fetch === undefined && connector.listIds === undefined && connector.subscribe === undefined) return
     const foreign = events.filter((event) => event.source !== connector.source)
-    check(
-      foreign.length === 0,
-      `${foreign.length} of ${events.length} events are not of the connector's own source, ${connector.source}, among them one of ` +
-        `${foreign[0]?.source}: an item asked for by id names no source`
-    )
+    const notOwn = `${foreign.length} of ${events.length} events are not of the connector's own source, ${connector.source}`
+    check(foreign.length === 0, `${notOwn}, among them one of ${foreign[0]?.source}: an item asked for by id names no source`)
   })
 
   test("comes with a recorded source that shows what its listing and asking it by id give, if it can do either", async () => {
@@ -282,6 +277,7 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
     test("turns an edit into a second version of its object, and the version edited last is the one that is live", () =>
       onBench(at, async (bench) => {
         await syncAll(bench, subject)
+        const rule = "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
         for (const object of edited) {
           const versions = upsertsOf(bench, object)
           check(versions > 1, `${object.source} object ${object.objectId} was edited, but the log holds ${versions} versions of it`)
@@ -289,8 +285,7 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
           const live = head?.op === "upsert" ? head.sourceVersion : "none"
           check(
             live === object.sourceVersion,
-            `the live version of ${object.source} object ${object.objectId} is ${live}, not ${object.sourceVersion}: ` +
-              "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
+            `the live version of ${object.source} object ${object.objectId} is ${live}, not ${object.sourceVersion}: ${rule}`
           )
         }
       }))
