@@ -1,7 +1,11 @@
+import { deleteObjectClaims, insertClaim, keyClaims, type FactKey, type NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
-import { upsertEntity, type EntityType } from "../store/entities"
+import { readEntity, upsertEntity, type EntityType } from "../store/entities"
 import type { ObjectRef } from "../store/events"
+import { writeKey, type KeyChange } from "../store/facts"
+import { foldMany, foldSingle } from "./fold"
 import { entityIdOf } from "./ids"
+import { holdsOneValue, predicateRule } from "./predicates"
 
 /** An object of a source as something facts can be about: what kind of thing it is, and what a person calls it. */
 export interface SourceEntity extends ObjectRef {
@@ -18,4 +22,43 @@ export function ensureEntity(db: Db, entity: SourceEntity, at: string): string {
   const id = entityIdOf(entity)
   upsertEntity(db, { id, type, accountId, source, objectId, label, createdAt: at })
   return id
+}
+
+/**
+ * Brings the facts of one key up to date with its claims: folds every claim about it again and stores what changed, in one
+ * transaction. A claim that arrived late and a claim that went are the same to it. `at` is this installation's clock.
+ */
+export function recomputeKey(db: Db, key: FactKey, at: string): KeyChange {
+  const { authoritativeTier } = predicateRule(key.predicate)
+  return db.transaction(() => {
+    const single = holdsOneValue(key.predicate, readEntity(db, key.subjectId)?.source ?? null)
+    const claims = keyClaims(db, key)
+    const stretches = single ? foldSingle(key, claims, authoritativeTier) : foldMany(key, claims, authoritativeTier)
+    return writeKey(db, key, single, stretches, at)
+  })
+}
+
+/** A claim as whoever read it from an object hands it on: the object itself is named once, for all of them. */
+export type ObjectClaim = Omit<NewClaim, keyof ObjectRef>
+
+/**
+ * Replaces every claim read from one object by `claims` and brings every key the old or the new ones speak of up to date,
+ * in one transaction. Returns the keys whose facts changed, in the order of subject and predicate.
+ */
+export function replaceObjectClaims(db: Db, object: ObjectRef, claims: readonly ObjectClaim[], at: string): FactKey[] {
+  const { accountId, source, objectId } = object
+  return db.transaction(() => {
+    const touched = new Map<string, FactKey>()
+    const touch = (key: FactKey): void => void touched.set(JSON.stringify([key.subjectId, key.predicate]), key)
+    deleteObjectClaims(db, object).forEach(touch)
+    for (const claim of claims) {
+      insertClaim(db, { ...claim, accountId, source, objectId })
+      touch({ subjectId: claim.subjectId, predicate: claim.predicate })
+    }
+    const keys = [...touched.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
+    return keys.filter((key) => {
+      const { retracted, inserted } = recomputeKey(db, key, at)
+      return retracted + inserted > 0
+    })
+  })
 }
