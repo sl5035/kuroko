@@ -451,7 +451,7 @@ function checkedReply(
       if (word === "NOT_RECORDED") return { state: "not_recorded", reason: "model_said_so" }
       if (word === "NEEDS_DEEP") return { state: "not_recorded", reason: "needs_deep_search" }
       const shown = passed.filter((entry) => entry.n !== undefined)
-      // A reply that was cut off before anything passed is a failed call, not an answer that nothing is recorded.
+      // A reply that was cut off before anything was shown is a failed call, not an answer that nothing is recorded.
       if (shown.length === 0 && !complete) return { state: "failed", reason: "provider_error" }
       const standing = shown.filter((entry) => entry.state !== "withdrawn").map((entry) => entry.line)
       if (standing.length === 0) {
