@@ -11,6 +11,8 @@ import { checkEnded, clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
 const TOKEN = "made-up-quoll-token"
+const OTHER_TOKEN = "made-up-numbat-token"
+const NOT_THE_CORES = "no account of that id is the core's to change"
 // The id of an account a core connects: 26 characters of Crockford's base 32.
 const ACCOUNT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/
 
@@ -363,5 +365,136 @@ describe("a core that checks an account and is told what it reads", () => {
     expect(ownConnection(testCore).all("SELECT config_json FROM source_account")).toEqual([
       { config_json: JSON.stringify({ containers: ["docs"], since: null, options }) }
     ])
+  })
+})
+
+describe("a core that is asked to remove an account", () => {
+  /** The jobs a core's queue holds, by kind and key, with whether a runner holds each. */
+  function jobs(db: Db): unknown[] {
+    return db.all("SELECT kind, key, status FROM job ORDER BY kind, key")
+  }
+
+  test("sources.remove on the account of kept meetings answers not_found", async () => {
+    const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
+    const { client } = testCore
+    await client.call("session.start", { source: "transcript" })
+    await client.call("session.transcriptEvent", {
+      kind: "final",
+      channel: "system",
+      text: "The heron count is in.",
+      startMs: 0,
+      endMs: 900
+    })
+    await client.call("session.finish", {})
+    const { accountId: loaded } = await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    const heard = await hearing(client)
+    const before = await client.call("sources.list", {})
+    const queued = jobs(ownConnection(testCore))
+
+    for (const accountId of ["meetings", loaded]) {
+      await expect(client.call("sources.remove", { accountId })).rejects.toMatchObject({ code: "not_found", message: NOT_THE_CORES })
+    }
+
+    // Neither is an account the core connected: the meeting's line and the workspace's events are listed as before.
+    expect(before.accounts.map(({ accountId, managed, events }) => ({ accountId, managed, events }))).toEqual([
+      { accountId: "fixture-small", managed: false, events: 70 },
+      { accountId: "meetings", managed: false, events: 1 }
+    ])
+    expect(await client.call("sources.list", {})).toEqual(before)
+    expect([heard, accountRecords(testCore), jobs(ownConnection(testCore))]).toEqual([[], [], queued])
+  })
+
+  test("removes an account at once from the listing and in the background from the store, with its jobs and its secrets, and leaves the next account whole", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues")
+    tracker.stream("comments")
+    const testCore = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
+    const { client, platform } = testCore
+    const db = ownConnection(testCore)
+    const heard = await hearing(client)
+    // Two accounts of the one tracker, each with a token and a stream of its own: the first is checked and set up.
+    const { accountId: first } = await client.call("sources.connect", { source: "fixture", label: "The first" })
+    await client.call("sources.setSecret", { accountId: first, slot: "token", value: TOKEN })
+    const firstChecked = checkEnded(client, first)
+    await client.call("sources.check", { accountId: first })
+    await firstChecked
+    await client.call("sources.configure", { accountId: first, containers: ["issues"], since: null })
+    platform.clock.advance(1)
+    const { accountId: second } = await client.call("sources.connect", { source: "fixture", label: "The second" })
+    await client.call("sources.setSecret", { accountId: second, slot: "token", value: OTHER_TOKEN })
+    // The second account's check holds the queue: a core runs one job at a time, so what the removal queues waits behind it.
+    tracker.checking({ pauseMs: 1_000 })
+    const secondChecked = checkEnded(client, second)
+    await client.call("sources.check", { accountId: second })
+    await client.call("sources.check", { accountId: first })
+    const queued = jobs(db)
+
+    await client.call("sources.remove", { accountId: first })
+    const meanwhile = {
+      listed: (await client.call("sources.list", {})).accounts.map(({ accountId }) => accountId),
+      told: heard.at(-1),
+      stored: db.all("SELECT status FROM source_account WHERE id = ?", first),
+      jobs: jobs(db),
+      held: platform.secrets.names()
+    }
+    platform.clock.advance(1_000)
+    const checked = await secondChecked
+    // The background work rests on the clock after each job: the removal is the next it takes.
+    platform.clock.advance(0)
+    await client.call("health", {})
+
+    expect(queued).toEqual([
+      { kind: "check", key: first, status: "pending" },
+      { kind: "check", key: second, status: "running" },
+      { kind: "sync", key: `${first}:issues`, status: "pending" }
+    ])
+    expect(meanwhile).toEqual({
+      listed: [second],
+      told: [first],
+      stored: [{ status: "disconnected" }],
+      jobs: [
+        { kind: "check", key: second, status: "running" },
+        { kind: "disconnect", key: first, status: "pending" }
+      ],
+      held: [`source.${second}.token`]
+    })
+    // Every removal leaves the job that empties the database's log file of what went.
+    expect(db.all("SELECT id FROM source_account WHERE id = ?", first)).toEqual([])
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: "truncate-log" }])
+    const gone = { accountId: first }
+    const refusals = await Promise.allSettled([
+      client.call("sources.setSecret", { ...gone, slot: "token", value: TOKEN }),
+      client.call("sources.check", gone),
+      client.call("sources.configure", { ...gone, containers: [], since: null }),
+      client.call("sources.pause", gone),
+      client.call("sources.resume", gone),
+      client.call("sources.syncNow", gone),
+      client.call("sources.remove", gone)
+    ])
+    expect(refusals.map((refusal) => (refusal.status === "rejected" ? refusal.reason : refusal.value))).toEqual(
+      Array.from({ length: 7 }, () => expect.objectContaining({ code: "not_found", message: NOT_THE_CORES }))
+    )
+    // The account beside it is what its own check made of it, with its secret still held.
+    expect(checked).toEqual({
+      ...asConnected(second, "The second"),
+      secrets: [{ slot: "token", held: true }],
+      identity: { ref: "linear:user:scripted", name: "Scripted Person" },
+      check: {
+        at: "2025-01-01T00:00:01.001Z",
+        error: null,
+        answer: {
+          problem: null,
+          missing: [],
+          containers: ["issues", "comments"].map((id) => ({ id, name: id, visibility: "public" })),
+          expiresAt: null
+        }
+      }
+    })
+    expect(await client.call("sources.list", {})).toEqual({ accounts: [checked] })
+    expect(platform.secrets.names().map((name) => [name, platform.secrets.get(name)])).toEqual([[`source.${second}.token`, OTHER_TOKEN]])
+    expect(accountRecords(testCore).filter((record) => record.event === "removed")).toEqual([
+      { level: "info", scope: "sources", event: "removed", fields: { accountId: first } }
+    ])
+    platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat"])
   })
 })

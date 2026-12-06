@@ -218,6 +218,12 @@ export function saveAccountConfig(db: Db, id: string, config: unknown, streams: 
   return stored.changes === 1
 }
 
+/** Has an account rest or be read again, and says whether it did: one that is gone or on its way out is never brought back. */
+export function setAccountPaused(db: Db, id: string, paused: boolean): boolean {
+  const status: AccountStatus = paused ? "paused" : "connected"
+  return db.run("UPDATE source_account SET status = ? WHERE id = ? AND status <> 'disconnected'", status, id).changes === 1
+}
+
 /**
  * Stores what a source answered a check with, and says whether it did: not for an account that is gone or on its way out.
  * The identity is kept only while the account has none, and its name only for the identity the account has.

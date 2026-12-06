@@ -184,6 +184,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     params: { accountId: "01JE0ACCT00000000000000001", containers: ["C-launch", "C-random"], since: TIME },
     result: {}
   },
+  "sources.pause": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
@@ -309,6 +313,10 @@ describe("the method table", () => {
       "sources.setSecret",
       "sources.check",
       "sources.configure",
+      "sources.pause",
+      "sources.resume",
+      "sources.syncNow",
+      "sources.remove",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -322,7 +330,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked and choose what it reads, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -333,6 +341,9 @@ describe("the method table", () => {
       "sources.list",
       "sources.check",
       "sources.configure",
+      "sources.pause",
+      "sources.resume",
+      "sources.syncNow",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -377,6 +388,11 @@ describe("the method table", () => {
       expect(METHODS[method].window).toBe(false)
     }
   )
+
+  // The shell drops the account's credential from the vault as the account goes: a window asks the shell, never the core.
+  it("keeps the method that removes an account from windows", () => {
+    expect(METHODS["sources.remove"].window).toBe(false)
+  })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed"])
@@ -945,7 +961,7 @@ describe("the method table", () => {
   })
 
   // The methods that are asked of one account and take its id alone.
-  describe.each(["sources.check"] as const)("%s", (method) => {
+  describe.each(["sources.check", "sources.pause", "sources.resume", "sources.syncNow", "sources.remove"] as const)("%s", (method) => {
     const { params, result } = METHODS[method]
     const accountId = "01JE0ACCT00000000000000001"
 
@@ -1606,6 +1622,10 @@ describe("the method table", () => {
       | "sources.setSecret"
       | "sources.check"
       | "sources.configure"
+      | "sources.pause"
+      | "sources.resume"
+      | "sources.syncNow"
+      | "sources.remove"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -1774,6 +1794,12 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"sources.check">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.configure">>().toEqualTypeOf<{ accountId: string; containers: string[]; since: string | null }>()
     expectTypeOf<MethodResult<"sources.configure">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<{
+      accountId: string
+    }>()
+    expectTypeOf<MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<
+      Record<string, never>
+    >()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]

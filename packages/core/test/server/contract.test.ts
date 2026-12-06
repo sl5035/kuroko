@@ -20,7 +20,7 @@ interface Loaded {
   meetingId: string
   /** The id of an answer the core holds. */
   answerId: string
-  /** The id of an account the core connected itself, which holds its secret and has passed a check that offered `issues`. */
+  /** The id of an account the core connected itself, which holds its secret, has passed a check and is set to read `issues`. */
   accountId: string
 }
 
@@ -51,6 +51,10 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "sources.setSecret": ({ accountId }) => ({ accountId, slot: "token", value: HELD_SECRET }),
   "sources.check": ({ accountId }) => ({ accountId }),
   "sources.configure": ({ accountId }) => ({ accountId, containers: ["issues"], since: null }),
+  "sources.pause": ({ accountId }) => ({ accountId }),
+  "sources.resume": ({ accountId }) => ({ accountId }),
+  "sources.syncNow": ({ accountId }) => ({ accountId }),
+  "sources.remove": ({ accountId }) => ({ accountId }),
   "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
   "answer.cancel": ({ answerId }) => ({ answerId }),
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
@@ -100,7 +104,7 @@ async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
 
 /**
  * A whole core that serves every method, has loaded the small workspace, has held one meeting, has been asked a question
- * and has connected and checked an account of a scripted source, so that each method has something to answer about.
+ * and has connected, checked and set up an account of a scripted source, so that each method has something to answer about.
  */
 async function loadedCore() {
   const tracker = new ScriptedSource()
@@ -122,6 +126,7 @@ async function loadedCore() {
   const checked = checkEnded(client, accountId)
   await client.call("sources.check", { accountId })
   await checked
+  await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
   return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId, accountId } }
 }
 

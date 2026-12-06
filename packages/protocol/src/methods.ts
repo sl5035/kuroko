@@ -336,6 +336,13 @@ export const METHODS = {
     window: true,
     dev: false
   },
+  // Each answers `conflict` for an account whose reading has not been set up; reading a paused account now is refused the same way.
+  "sources.pause": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "sources.resume": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "sources.syncNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Takes the account out of every listing at once, and everything read through it in the background. The shell drops
+  // its credential from the vault, so this is kept from windows.
+  "sources.remove": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
   // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {

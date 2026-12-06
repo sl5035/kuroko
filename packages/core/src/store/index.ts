@@ -32,6 +32,7 @@ export {
   saveCheckError,
   saveCursor,
   saveFailure,
+  setAccountPaused,
   setAccountStatus,
   type AccountCheck,
   type AccountCounts,

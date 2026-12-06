@@ -25,6 +25,7 @@ import {
   saveCheckError,
   saveCursor,
   saveFailure,
+  setAccountPaused,
   setAccountStatus,
   type AccountIdentity,
   type AccountState,
@@ -608,6 +609,44 @@ describe("how an account stands", () => {
       "invalid_result",
       "other_identity"
     ])
+  })
+
+  test("setAccountPaused has an account rest and be read again, and writes nothing for one that is on its way out or not there", () => {
+    const db = withOwnAccount()
+    saveAccountConfig(db, OWN, { containers: ["team-eng"], since: null, options: {} }, ["issues"])
+    const status = (id = OWN) => readAccount(db, id)?.status
+    const others = (): unknown[] => db.all("SELECT * FROM source_account WHERE id <> ? ORDER BY id", OWN)
+    const before = others()
+
+    const rested = [setAccountPaused(db, OWN, true), status()]
+    const restedAgain = [setAccountPaused(db, OWN, true), status()]
+    const read = [setAccountPaused(db, OWN, false), status()]
+    const whole = db.get("SELECT * FROM source_account WHERE id = ?", OWN)
+    setAccountStatus(db, OWN, "disconnected")
+    const goingOut = [setAccountPaused(db, OWN, true), status(), setAccountPaused(db, OWN, false), status()]
+
+    expect([rested, restedAgain, read]).toEqual([
+      [true, "paused"],
+      [true, "paused"],
+      [true, "connected"]
+    ])
+    // The status alone moved: what the account reads, and that it was chosen, are what they were.
+    expect(whole).toMatchObject({ status: "connected", configured: 1, streams_json: '["issues"]', managed: 1 })
+    // An account whose removal was asked for is never brought back, whichever way it is asked.
+    expect(goingOut).toEqual([false, "disconnected", false, "disconnected"])
+    expect([setAccountPaused(db, "acct-nobody", true), setAccountPaused(db, "acct-nobody", false)]).toEqual([false, false])
+    expect([status("acct-nobody"), others()]).toEqual([undefined, before])
+  })
+
+  test("setAccountPaused takes an account that is marked as failing to rest, and reads it again as a connected one", () => {
+    const db = withOwnAccount()
+    setAccountStatus(db, OWN, "error")
+
+    const rested = [setAccountPaused(db, OWN, true), readAccount(db, OWN)?.status]
+    setAccountStatus(db, OWN, "error")
+
+    expect(rested).toEqual([true, "paused"])
+    expect([setAccountPaused(db, OWN, false), readAccount(db, OWN)?.status]).toEqual([true, "connected"])
   })
 
   test.each(WRITERS)("%s stores nothing for an account whose removal was asked for, nor for one that is not there", (_name, write) => {

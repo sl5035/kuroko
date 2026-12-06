@@ -2,6 +2,7 @@ import { DEVELOPMENT_SOURCE_NAMES, RpcError, sourceSecretName, type MethodResult
 import { accountConfigSchema } from "../connectors/registry"
 import { connectorOf, queueStreams, slotsOf, STREAM_JOBS, syncRequest, type ConnectorSeams } from "../ingest/accounts"
 import { CHECK_JOB, checkRequest, ownAccount } from "../ingest/check"
+import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
 import { newId, type Random } from "../platform/random"
@@ -13,6 +14,7 @@ import {
   readAccountState,
   restartStream,
   saveAccountConfig,
+  setAccountPaused,
   type AccountInUse,
   type AccountState,
   type SourceAccount
@@ -32,7 +34,15 @@ export interface SourcesDependencies extends ConnectorSeams {
 
 type SourcesHandlers = Pick<
   ServiceHandlers,
-  "sources.list" | "sources.connect" | "sources.setSecret" | "sources.check" | "sources.configure"
+  | "sources.list"
+  | "sources.connect"
+  | "sources.setSecret"
+  | "sources.check"
+  | "sources.configure"
+  | "sources.pause"
+  | "sources.resume"
+  | "sources.syncNow"
+  | "sources.remove"
 >
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
@@ -53,8 +63,9 @@ const UNMANAGED = {
 }
 const ANOTHER_HELD =
   "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
+const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
 
-/** The methods that report on the connected sources, and that connect and set up the accounts the core runs. */
+/** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
   const { db, clock, random, logger, secrets, devMethods, wake } = dependencies
   const seams = { db, clock, random }
@@ -175,6 +186,52 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
         if (now.account.status !== "paused") queueStreams(seams, accountId, streams)
       })
+      wake()
+      changed(context, accountId)
+      return {}
+    },
+    "sources.pause"({ accountId }, context) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status === "paused") return {}
+      db.transaction(() => {
+        setAccountPaused(db, accountId, true)
+        // A read that waited would be taken once its time came: an account that rests has none queued.
+        deleteAccountJobs(db, STREAM_JOBS, accountId)
+      })
+      changed(context, accountId)
+      return {}
+    },
+    "sources.resume"({ accountId }, context) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status !== "paused") return {}
+      db.transaction(() => {
+        setAccountPaused(db, accountId, false)
+        queueStreams(seams, accountId, state.streams)
+      })
+      wake()
+      changed(context, accountId)
+      return {}
+    },
+    "sources.syncNow"({ accountId }) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status === "paused") throw new RpcError("conflict", "the account is paused: resume it first")
+      // Nothing the listing says of the account changes by this, so nobody is told.
+      db.transaction(() => queueStreams(seams, accountId, state.streams))
+      wake()
+      return {}
+    },
+    "sources.remove"({ accountId }, context) {
+      const { account } = own(accountId)
+      db.transaction(() => {
+        disconnectAccount(seams, accountId)
+        deleteAccountJobs(db, [CHECK_JOB, ...STREAM_JOBS], accountId)
+      })
+      // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets.
+      for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
+      logger.info("sources", "removed", { accountId })
       wake()
       changed(context, accountId)
       return {}
