@@ -269,6 +269,33 @@ describe("send", () => {
     expect(await sending).toBe(reason)
   })
 
+  // The double plays a reply that has no wait whatever became of its request: the transport itself hands none of it back.
+  test("rejects with the signal's reason when the read is called off and its reply comes all the same", async () => {
+    const seams = answering([{ status: 200, body: "never handed back" }])
+    const read = new AbortController()
+    const reason = new Error("removed")
+
+    const sending = failureOf(send(seams, { url: ITEMS }, read.signal))
+    read.abort(reason)
+
+    expect(await sending).toBe(reason)
+    expect(seams.http.requests).toHaveLength(1)
+  })
+
+  // The body's wait is over when the call-off comes, so nothing but the transport is left to hear it.
+  test("rejects with the signal's reason when the read is called off once the body is whole, before the reply is handed back", async () => {
+    const seams = answering([{ status: 200, body: "never handed back", bodyAfterMs: 5_000 }])
+    const read = new AbortController()
+    const reason = new Error("removed")
+
+    const sending = failureOf(send(seams, { url: ITEMS }, read.signal))
+    await seams.clock.turn()
+    seams.clock.advance(5_000)
+    read.abort(reason)
+
+    expect(await sending).toBe(reason)
+  })
+
   test("tells a source that cannot be reached as unavailable", async () => {
     const seams = answering(["unreachable"])
 

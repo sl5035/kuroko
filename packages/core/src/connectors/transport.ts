@@ -64,7 +64,10 @@ export async function send(seams: { http: Http; clock: Clock }, request: SourceR
   const cancelLimit = clock.setTimeout(() => limit.abort(), REQUEST_LIMIT_MS)
   try {
     const response = await http.fetch(asked, { signal: AbortSignal.any([signal, limit.signal]) })
-    return { status: response.status, headers: response.headers, body: await response.text(), limited: http.limited(response) }
+    const body = await response.text()
+    // A reply that is whole when the call-off comes is no seam's to end, and a read that was called off hands nothing back.
+    signal.throwIfAborted()
+    return { status: response.status, headers: response.headers, body, limited: http.limited(response) }
   } catch (err) {
     // Being called off is no failure of the source, and what Kuroko itself refused never reached it.
     signal.throwIfAborted()
