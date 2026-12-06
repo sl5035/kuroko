@@ -243,6 +243,9 @@ export function createHttp(options: { allowList: AllowList; clock: Clock; logger
   const { allowList, clock, logger } = options
   const send = options.fetch ?? globalThis.fetch
   const limits = createRateLimits(clock, (host) => allowList.profile(host))
+  // A request follows its caller's signal only while the request is held, which nothing else does once its response is
+  // handed back. Each is kept for as long as that response's body, so that a call-off still ends a read under way.
+  const requests = new WeakMap<ReadableStream, Request>()
   return {
     async fetch(input, init) {
       const { request, host } = allowedRequest(input, init, allowList, logger)
@@ -251,6 +254,7 @@ export function createHttp(options: { allowList: AllowList; clock: Clock; logger
       const durationMs = Math.round(clock.monotonic() - startedAt)
       logger.info("http", "request", { host, method: request.method.toUpperCase(), status: response.status, durationMs })
       limits.record(host, response)
+      if (response.body !== null) requests.set(response.body, request)
       return response
     },
     rateLimit: limits.read,

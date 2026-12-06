@@ -1,4 +1,9 @@
-import { describe, expect, test } from "vitest"
+import { once } from "node:events"
+import { createServer, type ServerResponse } from "node:http"
+import { Session } from "node:inspector/promises"
+import { describe, expect, onTestFinished, test } from "vitest"
+import { UnavailableError } from "../../src/connectors/errors"
+import { send } from "../../src/connectors/transport"
 import {
   createAllowList,
   createHttp,
@@ -7,9 +12,11 @@ import {
   keptResource,
   keptRetryAt,
   type Fetch,
+  type Http,
   type RateProfile
 } from "../../src/platform/http"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { portOf } from "./support"
 
 // Two budgets of fixed names that refill all the time: their resets are in milliseconds, and are never waited for.
 const REFILLING: RateProfile = {
@@ -72,6 +79,122 @@ function inTurn(...replies: Respond[]): Respond {
     if (respond === undefined) throw new Error("the stand-in network has no reply left")
     return respond(request)
   }
+}
+
+// A reply that stalls: its status, its headers and this much of its body come, and the rest only when the test says.
+const FIRST_PART = '{"items":'
+const REST = "[]}"
+
+/** An HTTP seam on a network whose reply stalls after the first part of its body. */
+interface Stalled {
+  http: Http
+  clock: FakeClock
+  /** An address on the host whose reply stalls. */
+  url: string
+  /** Resolves once the status and headers of a reply are back from the network. */
+  answered: Promise<void>
+  /** Sends the rest of the body and ends it: a read that nothing has ended goes on to its end. */
+  finish(): void
+}
+
+/** The real seam on `network`, which is also watched for the moment a reply's status and headers are back from it. */
+function stalledOn(host: string, scheme: "http" | "https", network: Fetch, finish: () => void): Stalled {
+  let tell = (): void => {}
+  const answered = new Promise<void>((resolve) => (tell = resolve))
+  const telling: Fetch = async (input, init) => {
+    const response = await network(input, init)
+    tell()
+    return response
+  }
+  const clock = new FakeClock()
+  const http = createHttp({ allowList: createAllowList([host]), clock, logger: new MemoryLogger(), fetch: telling })
+  return { http, clock, url: `${scheme}://${host}/v1/items`, answered, finish }
+}
+
+/**
+ * A reply that stalls on a stand-in network. Like the network itself, the stand-in keeps nothing of a request but a
+ * listener on its signal, which ends the body with the signal's reason.
+ */
+function stalledStandIn(): Stalled {
+  const encoder = new TextEncoder()
+  const stalled = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const network: Fetch = async (input, init) => {
+    if (!(input instanceof Request) || init !== undefined) throw new Error("the seam did not hand the network one Request")
+    const { signal } = input
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(FIRST_PART))
+        stalled.add(controller)
+        signal.addEventListener("abort", () => {
+          stalled.delete(controller)
+          controller.error(signal.reason)
+        })
+      }
+    })
+    return new Response(body)
+  }
+  const finish = (): void => {
+    for (const controller of stalled) {
+      controller.enqueue(encoder.encode(REST))
+      controller.close()
+    }
+  }
+  return stalledOn("api.example.com", "https", network, finish)
+}
+
+/** A reply that stalls on the network itself, from a server on this Mac that is closed when the test finishes. */
+async function stalledServer(): Promise<Stalled> {
+  const replies: ServerResponse[] = []
+  const server = createServer((request, response) => {
+    request.resume()
+    response.writeHead(200, { "content-type": "application/json" })
+    response.write(FIRST_PART)
+    replies.push(response)
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  onTestFinished(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  return stalledOn(`127.0.0.1:${portOf(server)}`, "http", fetch, () => replies.forEach((reply) => reply.end(REST)))
+}
+
+/** A read of a body that is under way: what its caller keeps of the reply meanwhile, and how the read ends. */
+interface Reading {
+  kept: unknown
+  /** What the read gave when it resolved, or what it rejected with. */
+  ended: Promise<unknown>
+}
+
+function outcomeOf(reading: Promise<unknown>): Promise<unknown> {
+  return reading.then(
+    (value) => value,
+    (err: unknown) => err
+  )
+}
+
+// As the transport reads: the response is kept while the whole text of its body is waited for.
+async function readingWithTheResponse(http: Http, url: string, signal: AbortSignal): Promise<Reading> {
+  const response = await http.fetch(url, { signal })
+  return { kept: response, ended: outcomeOf(response.text()) }
+}
+
+// As a model provider's SDK streams: an address, the signal in the options, and of the reply only a reader of its body.
+async function readingAsAnSdk(http: Http, url: string, signal: AbortSignal): Promise<Reading> {
+  const response = await http.fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal })
+  const reader = response.body?.getReader()
+  if (reader === undefined) throw new Error("the reply has no body")
+  await reader.read()
+  return { kept: reader, ended: outcomeOf(reader.read()) }
+}
+
+/** Has the runtime collect in full: whatever nothing holds any more is gone when this resolves. */
+async function collectInFull(): Promise<void> {
+  const session = new Session()
+  session.connect()
+  await session.post("HeapProfiler.collectGarbage")
+  session.disconnect()
 }
 
 describe("createAllowList", () => {
@@ -427,6 +550,73 @@ describe("createHttp", () => {
     const http = createHttp({ allowList: createAllowList(), clock: new FakeClock(), logger: new MemoryLogger() })
 
     await expect(http.fetch("https://api.example.invalid/v1")).rejects.toThrow(HostNotAllowedError)
+  })
+
+  // A request is kept while its response's body can be read: kept any longer, every request would stay for good.
+  test("keeps no request once its response and the body are let go", async () => {
+    const asked: Array<WeakRef<Request>> = []
+    const network: Fetch = async (input) => {
+      if (input instanceof Request) asked.push(new WeakRef(input))
+      return new Response("ok")
+    }
+    const http = createHttp({
+      allowList: createAllowList(["api.example.com"]),
+      clock: new FakeClock(),
+      logger: new MemoryLogger(),
+      fetch: network
+    })
+
+    const text = await http.fetch("https://api.example.com/v1").then((response) => response.text())
+    await collectInFull()
+
+    expect(text).toBe("ok")
+    expect(asked.map((request) => request.deref())).toEqual([undefined])
+  })
+})
+
+// A request that the runtime has collected hears its caller's signal no more, so each test has the runtime collect in
+// full before the ending. A read that the ending does not reach goes on to the end of the body, which is then sent.
+describe.each([
+  ["a stand-in network", stalledStandIn],
+  ["the network itself", stalledServer]
+])("a body that stalls after its headers, on %s", (_network, stalling) => {
+  test.each([
+    ["the response, as the transport does", readingWithTheResponse],
+    ["only a reader of the body, as a model provider's SDK does", readingAsAnSdk]
+  ])("is ended by a call-off, with its reason, for a caller that keeps %s", async (_kept, begin) => {
+    const { http, url, finish } = await stalling()
+    const caller = new AbortController()
+    const reason = new Error("paused")
+
+    const reading = await begin(http, url, caller.signal)
+    await collectInFull()
+    caller.abort(reason)
+    finish()
+
+    expect(await reading.ended).toBe(reason)
+  })
+
+  // The transport's limit is held to the seam here: no test outside this folder may build the real seam.
+  test("is cut by the transport's limit at 30,000 ms, and not at 29,999", async () => {
+    const { http, clock, url, answered, finish } = await stalling()
+    let ending: unknown = "pending"
+
+    const ended = send({ http, clock }, { url }, new AbortController().signal).then(
+      (reply) => (ending = reply),
+      (err: unknown) => (ending = err)
+    )
+    await answered
+    await clock.turn()
+    await collectInFull()
+    clock.advance(29_999)
+    await clock.turn()
+    const justBefore = ending
+    clock.advance(1)
+    finish()
+    await ended
+
+    expect(justBefore).toBe("pending")
+    expect(ending).toBeInstanceOf(UnavailableError)
   })
 })
 
