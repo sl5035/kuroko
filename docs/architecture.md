@@ -84,7 +84,7 @@ Retrieval runs three legs and fuses them by rank.
 
 ### Models
 
-- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast` and `embed` are asked for today.
+- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast` and `embed` are asked for today, and `classify` by a development method alone.
 - **One adapter per provider** (OpenAI and Anthropic) uses the provider's own SDK with the core's `fetch` injected, so requests pass the allow-list.
 - **Every call that asks for text** has a first-token deadline, an overall limit and a breaker for its role. A meter records tokens, cost and timings for every call, with no content.
 
@@ -142,6 +142,7 @@ The fast path is a fixed plan with no tools.
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
 | The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
 | The embedding provider | The title and text of each chunk, and again when they change or the embedding model does: no chunk of an object its source has deleted or put out of sight exists to be sent by a request begun after that is stored; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
+| The provider of the model that checks a line | The checker's instructions, the line, its question and the excerpts named, cut into numbered segments | Only when a core that serves the development methods is asked to check a line |
 | Linear (`api.linear.app`) | Your API key and read-only queries, which name the teams you chose, the times read from and to, and the ids of items read again | Once a Linear account is connected and read: each stream every 2 minutes or less often, a listing a day, and a check of the key once a day and whenever one is asked for or the key is replaced ([setup/linear.md](setup/linear.md)) |
 | GitHub (`api.github.com`) | Your token and read-only requests, which name the repositories you chose by their ids, the times read from, and the ids of the items whose history is read or that are read again. Each request says that it comes from Kuroko (`user-agent: kuroko`) and names the version of GitHub's API. A check of the token also asks who it acts as and which repositories it reads, and tries whether it may read issues and pull requests on one repository: the first you chose, or the first GitHub lists while you have chosen none | Once a GitHub account is connected and read: each list every 2 minutes or less often, a listing a day, and a check of the token once a day and whenever one is asked for or the token is replaced ([setup/github.md](setup/github.md)) |
 | Your browser | The address of a source | When you click a citation |

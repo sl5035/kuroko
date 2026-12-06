@@ -81,7 +81,13 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "meetings.get": ({ meetingId }) => ({ meetingId }),
   "meetings.delete": ({ meetingId }) => ({ meetingId }),
   "dev.seed": () => ({ path: SMALL_WORKSPACE }),
-  "dev.embedQuestion": () => ({ text: "How many quolls were counted?" })
+  "dev.embedQuestion": () => ({ text: "How many quolls were counted?" }),
+  // A line that cites an excerpt its pack lacks is dropped in code: the call is answered by a core that holds no key.
+  "dev.checkLine": () => ({
+    question: "Who owns the okapi-word migration?",
+    line: { text: "The okapi-word team owns it.", cites: [2] },
+    pack: [{ source: "linear", objectId: "issue:ENG-101" }]
+  })
 }
 
 const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
@@ -224,9 +230,22 @@ describe("answer.ask, called on a core over its socket in each shape it takes", 
   })
 })
 
+describe("dev.checkLine, called on a core over its socket with the valid call above", () => {
+  test("is answered by a core that holds no key: the line is dropped for what it cites, with the id of the one chunk that was packed", async () => {
+    const { client, providers, loaded } = await loadedCore()
+
+    const answer = await client.call("dev.checkLine", VALID_PARAMS["dev.checkLine"](loaded))
+
+    expect(answer).toEqual({ outcome: "dropped", check: "citation", chunks: [expect.any(String)] })
+    const [chunkId = "none"] = answer.chunks
+    expect(await client.call("search.open", { chunkId })).toMatchObject({ source: "linear", spans: [{ objectId: "issue:ENG-101" }] })
+    expect([providers.openai.requests, providers.anthropic.requests]).toEqual([[], []])
+  })
+})
+
 describe("the protocol's development methods", () => {
   test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
-    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion"])
+    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine"])
   })
 })
 
