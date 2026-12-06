@@ -839,6 +839,36 @@ describe("appendReading and an object that went out of sight", () => {
     expect(log(newer).at(-1)).toEqual(["upsert", `${justAfter}+back@${at(9)}`, true])
   })
 
+  test("a deletion dated 1 ms before the reading that shows its object again keeps it deleted only if it arrived first", () => {
+    const [deletedFirst, shownFirst] = [outOfSightSince(at(3)), outOfSightSince(at(3))]
+    const justBefore = afterMs(9 * MINUTE - 1)
+    const deletion = removal("tombstone", issue("issue-1"), justBefore)
+    const shown = { events: [issue("issue-1")], at: at(9) }
+
+    append(deletedFirst, [deletion])
+    expect(read(deletedFirst, shown)).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+    read(shownFirst, shown)
+    expect(append(shownFirst, [deletion])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+
+    const absence = `${at(0)}+gone@${at(3)}`
+    expect(head(deletedFirst, "issue-1")).toMatchObject({ latestSeq: 3, op: "tombstone", occurredAt: justBefore })
+    expect(log(deletedFirst)).toEqual([
+      ["upsert", at(0), false],
+      ["absent", absence, false],
+      ["tombstone", justBefore, false]
+    ])
+    // What came back is a version of the reading's time: the deletion is stored behind it, and erases what is older than itself.
+    const back = `${at(0)}+back@${at(9)}`
+    expect(head(shownFirst, "issue-1")).toMatchObject({ latestSeq: 3, op: "upsert", occurredAt: at(9), sourceVersion: back })
+    expect(isLive(shownFirst, "issue-1")).toBe(true)
+    expect(log(shownFirst)).toEqual([
+      ["upsert", at(0), false],
+      ["absent", absence, false],
+      ["upsert", back, true],
+      ["tombstone", justBefore, false]
+    ])
+  })
+
   test("the excerpt of an object that came back is dated the day it came back", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1")])
