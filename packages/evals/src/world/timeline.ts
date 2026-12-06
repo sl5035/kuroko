@@ -16,7 +16,7 @@ export interface PersonRenamed extends Entry {
   handle: string
 }
 
-/** The tracker's page for what the tasks work towards. It names no owner and no date: the tasks do. */
+/** The tracker's page for what the tasks work towards; it names no owner and no date: the tasks do. */
 export interface ProjectCreated extends Entry {
   type: "project.created"
   id: string

@@ -1,7 +1,7 @@
 import type { StatusCategory } from "@kuroko/core/events"
 import type { Happening } from "./timeline"
 
-/** The sources that know a person by an id of their own. A meeting knows none: its channel is the speaker. */
+/** The sources that know a person by an id of their own; a meeting knows none: its channel is the speaker. */
 export const PEOPLE_SOURCES = ["slack", "linear", "github", "gdrive"] as const
 export type PeopleSource = (typeof PEOPLE_SOURCES)[number]
 
@@ -14,9 +14,9 @@ export interface Person {
   handle: string
   /** The login GitHub knows the person by, where that is not their handle: GitHub's names are its own. */
   login?: string
-  /** The person's address at work. A source shows it only if it vouches for addresses. */
+  /** The person's address at work, which a source shows only if it vouches for addresses. */
   email: string
-  /** The id each source that knows the person has for them. Every source hands out its own, so no two are alike. */
+  /** The id each source that knows the person has for them: every source hands out its own, so no two are alike. */
   ids: Partial<Record<PeopleSource, string>>
 }
 

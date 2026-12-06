@@ -55,7 +55,7 @@ export interface EmittedQuestion extends Omit<Question, "evidence" | "previousEv
 
 /** A world as its sources would report it. */
 export interface EmittedWorkspace {
-  /** What happened in each source, in the order the source would deliver it. No person is among these. */
+  /** What happened in each source, in the order the source would deliver it; no person is among these. */
   events: Record<Source, SourceEvent[]>
   /** Every person as each source knows them, a new handle as a later version, in the order they would be delivered. */
   people: SourceEvent[]
@@ -78,7 +78,7 @@ interface Task {
   changes: FieldChange[]
 }
 
-/** GitHub's names for the states a pull request of the world is in, with the category each counts as. They have no ids. */
+/** GitHub's names for the states a pull request of the world is in, with the category each counts as; they have no ids. */
 const PULL_REQUEST_CATEGORIES = { open: "started", merged: "done" } as const satisfies Record<string, StatusCategory>
 
 interface PullRequest {
@@ -441,7 +441,7 @@ function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
 
 /**
  * What every event says of the version it reports: the time it happened names the version, so later ones sort after earlier
- * ones, and whoever did it is named by the id the source has for them. A meeting names nobody: its channel is the speaker.
+ * ones, and whoever did it is named by the id the source has for them; a meeting names nobody: its channel is the speaker.
  */
 function envelope(state: State, source: Source, objectId: string, cause: { at: string; by: string }, visibility: Visibility): Envelope {
   const actorRef = source === "meeting" ? null : refOf(state, source, cause.by)
