@@ -1,6 +1,7 @@
 import { METHODS, type MethodParams } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
 import { screenQuestions, ScreenReplies } from "../src/main/answers/screen"
+import { ScreenCaptureError } from "../src/main/services/capture"
 import type { CoreCallReply, ScreenAskReply } from "../src/shared/ipc"
 
 /** The first bytes of a JPEG, as the capture hands a picture on: base64. */
@@ -60,7 +61,7 @@ describe("a question about the screen", () => {
   })
 
   it("asks nothing when the screen could not be captured, and says so in words for the user", async () => {
-    const { askAboutScreen, ask, did } = asking({ capture: () => Promise.reject(new Error("the screen capture returned no image")) })
+    const { askAboutScreen, ask, did } = asking({ capture: () => Promise.reject(new ScreenCaptureError("empty_image")) })
 
     const reply = await askAboutScreen(QUESTION)
 
@@ -71,6 +72,14 @@ describe("a question about the screen", () => {
     expect(ask).not.toHaveBeenCalled()
     // The windows that were taken out of the picture are back all the same.
     expect(did).toEqual(["hide", "capture", "restore"])
+  })
+
+  it("logs why the screen gave no picture, by the capture's own code", async () => {
+    const { askAboutScreen, warn } = asking({ capture: () => Promise.reject(new ScreenCaptureError("empty_image")) })
+
+    await askAboutScreen(QUESTION)
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith("answers", "screen not captured", { error: "empty_image" })
   })
 
   it("logs a failed capture by the error's name, and neither the error's words nor the question", async () => {
