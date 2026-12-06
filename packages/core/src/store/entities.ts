@@ -1,4 +1,5 @@
 import type { Db } from "./database"
+import type { ObjectRef } from "./events"
 
 export type EntityType = "issue" | "pull_request" | "document" | "project" | "repository" | "channel" | "topic"
 
@@ -45,4 +46,27 @@ export function readEntity(db: Db, id: string): Entity | undefined {
      END`,
     id
   )
+}
+
+/** The id of the entity that an object of a source is, whatever the state of its account; undefined when it is none. */
+export function objectEntityId(db: Db, { accountId, source, objectId }: ObjectRef): string | undefined {
+  return db.get<{ id: string }>("SELECT id FROM entity WHERE account_id = ? AND source = ? AND object_id = ?", accountId, source, objectId)
+    ?.id
+}
+
+/**
+ * Deletes an entity's own row, and with it every claim and fact about it and their links, but not its names, which refer
+ * to nothing and go first, by the caller.
+ */
+export function deleteEntity(db: Db, id: string): void {
+  db.run("DELETE FROM entity WHERE id = ?", id)
+}
+
+/** Deletes a topic that no claim speaks of any more, and says whether it did: its label is made of what was said of it. */
+export function deleteUnspokenTopic(db: Db, id: string): boolean {
+  const deleted = db.run(
+    "DELETE FROM entity WHERE id = ? AND type = 'topic' AND NOT EXISTS (SELECT 1 FROM claim WHERE claim.subject_id = entity.id)",
+    id
+  )
+  return deleted.changes === 1
 }

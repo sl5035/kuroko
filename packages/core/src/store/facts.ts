@@ -200,6 +200,11 @@ function relink(db: Db, factId: number, claims: readonly StretchLink[]): void {
   link(db, factId, claims)
 }
 
+/** Deletes every version of a key, believed or not, with its evidence links, and returns how many there were. */
+export function deleteKeyFacts(db: Db, { subjectId, predicate }: FactKey): number {
+  return db.run("DELETE FROM fact WHERE subject_id = ? AND predicate = ?", subjectId, predicate).changes
+}
+
 /** What is believed of a subject now: every open stretch of every one of its keys, by predicate, the asserted ones first. */
 export function currentFacts(db: Db, subjectId: string): Fact[] {
   return db

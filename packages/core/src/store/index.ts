@@ -54,6 +54,7 @@ export {
   type StreamRef,
   type StreamState
 } from "./accounts"
+export { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, type AliasTarget } from "./aliases"
 export {
   answersAskedIn,
   eraseAnswersFrom,
@@ -103,7 +104,7 @@ export {
   type ValueKind
 } from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
-export { readEntity, upsertEntity, type Entity, type EntityType } from "./entities"
+export { deleteEntity, deleteUnspokenTopic, objectEntityId, readEntity, upsertEntity, type Entity, type EntityType } from "./entities"
 export {
   erasePayloadsBefore,
   hasLaterVersion,
@@ -135,6 +136,7 @@ export {
 } from "./events"
 export {
   currentFacts,
+  deleteKeyFacts,
   factEvidence,
   factHistory,
   factsAsOf,
