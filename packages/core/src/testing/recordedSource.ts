@@ -101,7 +101,9 @@ export type LoadedRecordedSource = RecordedSource & Pick<z.output<typeof recorde
 
 /** The file of a recorded source: `<root>/<source>/<name>.json`, under the repository's `fixtures/recordings` when no root is given. */
 export function recordedSourcePath(source: string, name: string, root: string = RECORDINGS): string {
-  if (!NAME.test(source) || !NAME.test(name)) throw new KurokoError("a recorded source is named in lower-case letters, digits and hyphens")
+  if (!NAME.test(source) || !NAME.test(name)) {
+    throw new KurokoError("a recorded source is named in lower-case letters, digits and hyphens, and begins with a letter")
+  }
   return path.join(root, source, `${name}.json`)
 }
 

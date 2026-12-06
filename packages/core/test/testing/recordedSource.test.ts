@@ -513,7 +513,7 @@ describe("recordedSourcePath", () => {
     ["example", "-written"],
     ["example", "2026-12-20"]
   ])("refuses the source %j with the name %j, and the loader does so before it opens anything", (source, name) => {
-    const refusal = new KurokoError("a recorded source is named in lower-case letters, digits and hyphens")
+    const refusal = new KurokoError("a recorded source is named in lower-case letters, digits and hyphens, and begins with a letter")
     // The file such names lead to is there and is good, so nothing but the names keeps the loader from it.
     const root = filed(GOOD, source, name)
 
