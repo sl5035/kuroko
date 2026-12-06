@@ -103,6 +103,7 @@ export {
   type ValueKind
 } from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
+export { readEntity, upsertEntity, type Entity, type EntityType } from "./entities"
 export {
   erasePayloadsBefore,
   hasLaterVersion,
