@@ -1543,10 +1543,11 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
   })
 
   test("names the first object in a reading's order that comes in several versions, with how many of it the reading holds", async () => {
-    // Three versions of the second message stand between the first message's two.
-    const mixed = answeringAlso(FIRST, DOOMED, DOOMED, DOOMED)
+    // issue-1, m2, m1, m1, m2, m1: the issue comes once, and of the two messages only the reading's order puts m2 first.
+    // m1 comes last and most often, comes again sooner, and sorts before it.
+    const mixed = answeringById((reading) => ({ ...reading, events: [TICKET, DOOMED, FIRST, FIRST, DOOMED, FIRST] }))
 
-    expect(await outcomeOf(mixed, BY_ID)).toBe(`${ANSWERED} 2 versions of example object m1: ${ONE_AT_MOST}`)
+    expect(await outcomeOf(mixed, BY_ID)).toBe(`${ANSWERED} 2 versions of example object m2: ${ONE_AT_MOST}`)
   })
 
   test("takes an event of another source for that, and not for a second version of the connector's own object of the same id", async () => {
