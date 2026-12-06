@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { describe, expect, test } from "vitest"
 import type {
   Batch,
@@ -63,6 +64,9 @@ const TICKET = issue("issue-1", {}, { source: "example", occurredAt: at(3) })
 /** Where a sync of the chat stands at its third page, which the file's limit and its wrong page meet, and once it is past it. */
 const AT_THE_THIRD_PAGE = { v: 1, page: 2, caughtUp: false }
 const PAST_THE_THIRD_PAGE = { v: 1, page: 3, caughtUp: false }
+/** Where a listing of the chat stands after each of the two pages its ids come in: after the second, no page follows. */
+const PAST_THE_FIRST_PAGE_OF_IDS = { v: 1, page: 1, more: true }
+const PAST_THE_LAST_PAGE_OF_IDS = { v: 1, page: 2, more: false }
 
 /** A section the example's file declares: these tests are about what a section holds, and not about whether it is there. */
 function declared<Section>(section: Section | undefined): Section {
@@ -277,6 +281,11 @@ function beforeListing(
   )
 }
 
+/** Whether a listing starts from the cursor of the last page the chat's ids come in: the tracker's one page has another. */
+function fromTheChatsEnd(cursor: Cursor | null): boolean {
+  return isDeepStrictEqual(cursor, PAST_THE_LAST_PAGE_OF_IDS)
+}
+
 describe("connectorSuite, for the sections a recorded source declares", () => {
   test("registers a test for each section the recorded source declares, after those of every connector, and for no other", () => {
     const names = (recorded: Partial<RecordedSource>): string[] => {
@@ -377,9 +386,33 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
 
   test.each<[string, (cursor: Cursor | null) => boolean]>([
     ["from its start", (cursor) => cursor === null],
-    ["that resumes from the cursor of a page", (cursor) => cursor !== null]
+    ["that resumes from the cursor of its first page", (cursor) => isDeepStrictEqual(cursor, PAST_THE_FIRST_PAGE_OF_IDS)],
+    ["that is handed the cursor of its last page", fromTheChatsEnd]
   ])("judges a listing %s with every other read: a DELETE sent only then fails", async (_from, when) => {
     expect(await outcomeOf(beforeListing(meddle, when), ONLY_READS ?? "")).toBe(`a DELETE request went to ${HOST}: a connector only reads`)
+  })
+
+  test("judges a listing from the cursor of its last page by the host it asks and by what it logs of its source's answer", async () => {
+    // What the source answers when it is asked what follows the chat's last page of ids, here with a planted text in it.
+    const beyond: RecordedExchange = {
+      request: { method: "GET", url: `https://${HOST}/v1/streams/chat/ids/2` },
+      response: { status: 200, body: JSON.stringify({ ids: [], more: false, hint: "okapi-harbor" }) }
+    }
+    // The answer comes from the listing's own responses: a connector that asks there is played them in this read too.
+    const logging = beforeListing(
+      async ({ http, logger }) => {
+        const answer = await http.fetch(beyond.request.url)
+        logger.debug("example", "listed", { said: await answer.text() })
+      },
+      fromTheChatsEnd,
+      { listing: staging(EXAMPLE.listing, beyond) }
+    )
+
+    // One request: the chat alone has that cursor, and its listing is handed it once.
+    expect(await outcomeOf(beforeListing(stray, fromTheChatsEnd), HOSTS ?? "")).toBe(
+      "1 requests went to hosts that are not declared: elsewhere.example.invalid"
+    )
+    expect(await outcomeOf(logging, PLANTED)).toBe('the log record example/listed contains the sample "okapi-harbor"')
   })
 
   test("judges those reads also where the recorded source declares one of the two sections and not the other", async () => {
@@ -404,13 +437,15 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
     }))
 
     expect(await outcomeOf(noting, ONLY_READS ?? "")).toBe(PASSED)
-    // The tracker is listed in one page, so no listing of it can have stopped: it is not listed from a cursor.
+    // The tracker is listed in one page, so no listing of it can have stopped: the one cursor it is listed from is its last page's.
     expect(reads).toEqual([
       ["chat", ["m1"]],
       ["tracker", ["issue-1", "issue-2", "issue-3"]],
       ["chat", null],
-      ["chat", { v: 1, page: 1 }],
-      ["tracker", null]
+      ["chat", PAST_THE_FIRST_PAGE_OF_IDS],
+      ["chat", PAST_THE_LAST_PAGE_OF_IDS],
+      ["tracker", null],
+      ["tracker", { v: 1, page: 1, more: false }]
     ])
   })
 
@@ -438,7 +473,8 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
   test.each<[string, ConnectorSubject]>([
     ["asking by id", beforeAnswering(startled)],
     ["a listing from its start", beforeListing(startled, (cursor) => cursor === null)],
-    ["a listing that resumes", beforeListing(startled, (cursor) => cursor !== null)]
+    ["a listing that resumes", beforeListing(startled, (cursor) => isDeepStrictEqual(cursor, PAST_THE_FIRST_PAGE_OF_IDS))],
+    ["a listing from the cursor of its last page", beforeListing(startled, fromTheChatsEnd)]
   ])(
     "keeps what %s rejects with: the tests of every read go on, and the one of planted texts reads what it says",
     async (_read, rejecting) => {
@@ -1036,11 +1072,26 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
 })
 
 describe("connectorSuite, on what a connector lists of each stream", () => {
+  /** What is live in the chat and in the tracker once the removals that only asking by id shows are stored. */
+  const MESSAGES: ItemRef[] = [
+    { objectId: "m1", kind: "message" },
+    { objectId: "m4", kind: "message" }
+  ]
+  const ISSUE: ItemRef = { objectId: "issue-1", kind: "issue" }
+
+  /** One page of a stream's ids as the example source sends it: the first, and the last, unless the test says otherwise. */
+  function idsPage(stream: string, ids: ItemRef[], number = 0, more = false): RecordedExchange {
+    return {
+      request: { method: "GET", url: `https://${HOST}/v1/streams/${stream}/ids/${number}` },
+      response: { status: 200, body: JSON.stringify({ ids: ids.map(({ objectId, kind }) => ({ id: objectId, kind })), more }) }
+    }
+  }
+
   test("passes the example connector, which lists what is live once the removals that only asking by id shows are stored", async () => {
     expect(await outcomeOf(unbroken(), LISTING)).toBe(PASSED)
   })
 
-  test("lists each stream from its start and from the cursor of each page but its last, each with a connector of its own", async () => {
+  test("lists each stream from its start and from each page's cursor, the last page's last, each with a connector of its own", async () => {
     const listings: [stream: string, from: Cursor | null, listedBefore: number][] = []
     const noting = broken((connector) => {
       let listed = 0
@@ -1056,8 +1107,10 @@ describe("connectorSuite, on what a connector lists of each stream", () => {
     // The chat is listed in two pages and the tracker in one: no connector is asked for a second listing.
     expect(listings).toEqual([
       ["chat", null, 0],
-      ["chat", { v: 1, page: 1 }, 0],
-      ["tracker", null, 0]
+      ["chat", PAST_THE_FIRST_PAGE_OF_IDS, 0],
+      ["chat", PAST_THE_LAST_PAGE_OF_IDS, 0],
+      ["tracker", null, 0],
+      ["tracker", { v: 1, page: 1, more: false }, 0]
     ])
   })
 
@@ -1098,7 +1151,7 @@ describe("connectorSuite, on what a connector lists of each stream", () => {
     )
   })
 
-  test("fails a connector whose listing skips a page when it resumes, and passes one that lists everything again each time", async () => {
+  test("fails a connector whose listing skips a page when it resumes", async () => {
     const skipping = broken((connector) => ({
       async *listIds(stream, cursor, signal) {
         let skipped = cursor === null
@@ -1108,25 +1161,74 @@ describe("connectorSuite, on what a connector lists of each stream", () => {
         }
       }
     }))
-    // Each listing is read on a platform of its own: the first page is there to be asked for again.
-    const relisting = broken((connector) => ({ listIds: (stream, _cursor, signal) => whole(connector).listIds(stream, null, signal) }))
 
     expect(await outcomeOf(skipping, LISTING)).toBe(
       'the listing of stream "chat", stopped after page 1 of 2 and resumed, (1 rows) is not one whole listing (2 rows)'
     )
-    expect(await outcomeOf(relisting, LISTING)).toBe(PASSED)
+  })
+
+  test("fails a connector that lists everything again from any cursor, with how many objects it names again and one of them", async () => {
+    // Each listing is read on a platform of its own: the first page is there to be asked for again.
+    const relisting = (recorded?: Partial<RecordedSource>): ConnectorSubject =>
+      broken((connector) => ({ listIds: (stream, _cursor, signal) => whole(connector).listIds(stream, null, signal) }), recorded)
+    // The chat's two messages on its first page of ids, and a second page that names nothing: it is a page all the same.
+    const listing = { exchanges: [idsPage("chat", MESSAGES, 0, true), idsPage("chat", [], 1), idsPage("tracker", [ISSUE])] }
+
+    const stopped = 'the listing of stream "chat", stopped after page 1 of 2 and resumed,'
+    const named = "objects that the pages before it named, among them message m1: a listing goes on from the cursor it is handed"
+    expect(await outcomeOf(relisting(), LISTING)).toBe(`${stopped} names again 1 ${named}`)
+    expect(await outcomeOf(relisting({ listing }), LISTING)).toBe(`${stopped} names again 2 ${named}`)
+    // Nothing is wrong with that listing itself: the example connector passes on it.
+    expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(PASSED)
+  })
+
+  test("fails a connector whose listing, handed its last page's cursor, yields a page that names nothing, or begins again", async () => {
+    const yieldingAPage = broken((connector) => ({
+      async *listIds(stream, cursor, signal) {
+        yield* whole(connector).listIds(stream, cursor, signal)
+        if (fromTheChatsEnd(cursor)) yield { ids: [], cursor }
+      }
+    }))
+    const beginningAgain = broken((connector) => ({
+      listIds: (stream, cursor, signal) => whole(connector).listIds(stream, fromTheChatsEnd(cursor) ? null : cursor, signal)
+    }))
+
+    const handed = 'the listing of stream "chat", handed the cursor of its last page,'
+    const none = "a listing goes on after the page whose cursor it is handed, and after the last there is none"
+    expect(await outcomeOf(yieldingAPage, LISTING)).toBe(`${handed} yields 1 pages: ${none}`)
+    // As many pages as the whole listing of the chat comes in.
+    expect(await outcomeOf(beginningAgain, LISTING)).toBe(`${handed} yields 2 pages: ${none}`)
+  })
+
+  test("passes a connector that lists a stream which holds nothing of its kinds in no page: it has no cursor to be handed", async () => {
+    const pageless = broken((connector) => ({
+      capabilities: { ...connector.capabilities, listed: ["message"] },
+      async *listIds(stream, cursor, signal) {
+        if (stream === "chat") yield* whole(connector).listIds(stream, cursor, signal)
+      }
+    }))
+
+    expect(await outcomeOf(pageless, LISTING)).toBe(PASSED)
+  })
+
+  test("plays the listing's responses to a connector that asks what follows its last page, and names the read none answers", async () => {
+    // As a connector whose cursor does not say that no page follows: it asks, is answered a page of no ids, and yields none.
+    const asking = (recorded?: Partial<RecordedSource>): ConnectorSubject =>
+      beforeListing(
+        async ({ http }) => {
+          await http.fetch(`https://${HOST}/v1/streams/chat/ids/2`)
+        },
+        fromTheChatsEnd,
+        recorded
+      )
+
+    const read = 'a listing of stream "chat" from the cursor of a page at 2026-10-10T10:00:00.000Z'
+    expect(await outcomeOf(asking({ listing: staging(EXAMPLE.listing, idsPage("chat", [], 2)) }), LISTING)).toBe(PASSED)
+    expect(await outcomeOf(asking(), LISTING)).toBe(`no unused recording answers GET ${HOST}/v1/streams/chat/ids/2, asked by ${read}`)
   })
 
   test("fails a recorded source whose listings each fit one page: stopping between two pages cannot be tried on it", async () => {
-    const page = (stream: string, ids: ItemRef[]): RecordedExchange => ({
-      request: { method: "GET", url: `https://${HOST}/v1/streams/${stream}/ids/0` },
-      response: { status: 200, body: JSON.stringify({ ids: ids.map(({ objectId, kind }) => ({ id: objectId, kind })), more: false }) }
-    })
-    const messages: ItemRef[] = [
-      { objectId: "m1", kind: "message" },
-      { objectId: "m4", kind: "message" }
-    ]
-    const listing = { exchanges: [page("chat", messages), page("tracker", [{ objectId: "issue-1", kind: "issue" }])] }
+    const listing = { exchanges: [idsPage("chat", MESSAGES), idsPage("tracker", [ISSUE])] }
 
     expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(
       "no listing of the recorded source spans two pages, so stopping between pages cannot be tried"
@@ -1150,6 +1252,12 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
     ...reading,
     events: reading.events.map((event) => ({ ...event, sourceVersion: `${event.sourceVersion}#again` }))
   }))
+  /** The example connector answering by id with those events in front of its own. */
+  const answeringAlso = (...more: SourceEvent[]): ConnectorSubject =>
+    answeringById((reading) => ({ ...reading, events: [...more, ...reading.events] }))
+  /** How the test begins what it says of the events a reading may not hold, and how it ends what it says of several versions. */
+  const ANSWERED = "asked by id, the connector answered with"
+  const ONE_AT_MOST = "a reading holds one version of an object at most, its newest"
 
   test("passes the example connector, which answers with the version the log holds and tells a deletion from a disappearance", async () => {
     expect(await outcomeOf(unbroken(), BY_ID)).toBe(PASSED)
@@ -1232,6 +1340,27 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
     const foreign = answeringById((reading) => ({ ...reading, events: reading.events.map((event) => ({ ...event, source: "elsewhere" })) }))
 
     expect(await outcomeOf(foreign, BY_ID)).toBe("asked by id, the connector answered with 1 events of another source than its own")
+  })
+
+  test("fails a connector that answers with two versions of one object, and one that answers with three", async () => {
+    // As a connector that answers with what an object was before as well: its earlier versions come first.
+    const between = message("m1", {}, { source: "example", occurredAt: at(2) })
+
+    expect(await outcomeOf(answeringAlso(FIRST), BY_ID)).toBe(`${ANSWERED} 2 versions of example object m1: ${ONE_AT_MOST}`)
+    expect(await outcomeOf(answeringAlso(FIRST, between), BY_ID)).toBe(`${ANSWERED} 3 versions of example object m1: ${ONE_AT_MOST}`)
+  })
+
+  test("names the first object in a reading's order that comes in several versions, with how many of it the reading holds", async () => {
+    // Three versions of the second message stand between the first message's two.
+    const mixed = answeringAlso(FIRST, DOOMED, DOOMED, DOOMED)
+
+    expect(await outcomeOf(mixed, BY_ID)).toBe(`${ANSWERED} 2 versions of example object m1: ${ONE_AT_MOST}`)
+  })
+
+  test("takes an event of another source for that, and not for a second version of the connector's own object of the same id", async () => {
+    const foreign = answeringAlso({ ...FIRST, source: "elsewhere" })
+
+    expect(await outcomeOf(foreign, BY_ID)).toBe(`${ANSWERED} 1 events of another source than its own`)
   })
 
   test("fails a connector that reports an object the recorded source names as failed", async () => {

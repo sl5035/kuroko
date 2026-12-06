@@ -41,7 +41,7 @@ const UNKNOWN = "unknown"
 
 /** The version says which build wrote a cursor: one of another shape or version is not read, and counts as none. */
 const cursorSchema = z.strictObject({ v: z.literal(1), page: z.int().nonnegative(), caughtUp: z.boolean() })
-const listCursorSchema = z.strictObject({ v: z.literal(1), page: z.int().nonnegative() })
+const listCursorSchema = z.strictObject({ v: z.literal(1), page: z.int().nonnegative(), more: z.boolean() })
 
 // What the example source sends. A reply is read with `z.object`: a member it gains is the source growing, not drift.
 const itemSchema = z.object({
@@ -177,9 +177,12 @@ export function createExampleConnector({ http, token, streams, baseUrl }: Exampl
       return { events, gone, failures, at: new Date(newest).toISOString() }
     },
     async *listIds(stream, cursor, signal) {
-      for (let page = listCursorSchema.safeParse(cursor).data?.page ?? 0; ; page++) {
+      const from = listCursorSchema.safeParse(cursor).data ?? { v: 1, page: 0, more: true }
+      // The cursor of the last page says that none follows: the source is not asked for a page it does not have.
+      if (!from.more) return
+      for (let page = from.page; ; page++) {
         const { ids, more } = await parsed(await get(`/v1/streams/${encodeURIComponent(stream)}/ids/${page}`, signal), idPageSchema)
-        yield { ids: ids.map(({ id, kind }): ItemRef => ({ objectId: id, kind })), cursor: { v: 1, page: page + 1 } satisfies Cursor }
+        yield { ids: ids.map(({ id, kind }): ItemRef => ({ objectId: id, kind })), cursor: { v: 1, page: page + 1, more } satisfies Cursor }
         if (!more) return
       }
     }

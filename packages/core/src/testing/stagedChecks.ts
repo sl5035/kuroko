@@ -187,14 +187,21 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
             resumable = true
             const before = pages.slice(0, stopAfter)
             const after = await listedPages(bench, subject, listing, stream, before.at(-1)?.cursor ?? null)
+            const stopped = `${which}, stopped after page ${stopAfter} of ${pages.length} and resumed,`
+            // The comparison below takes each object once, so a listing that begins again from its start would pass it.
+            const named = before.flatMap(({ ids }) => ids.map(refName))
+            const again = after.flatMap(({ ids }) => ids.map(refName)).filter((ref) => named.includes(ref))
+            const repeats = `names again ${again.length} objects that the pages before it named, among them ${again[0]}`
+            check(again.length === 0, `${stopped} ${repeats}: a listing goes on from the cursor it is handed`)
             const resumed = [...new Set([...before, ...after].flatMap(({ ids }) => ids.map(refName)))].sort()
-            checkSame(
-              resumed,
-              [...new Set(whole)],
-              `${which}, stopped after page ${stopAfter} of ${pages.length} and resumed,`,
-              "one whole listing"
-            )
+            checkSame(resumed, [...new Set(whole)], stopped, "one whole listing")
           }
+          const last = pages.at(-1)
+          if (last === undefined) continue
+          // A page that names nothing counts as one: whoever goes on from the cursor of each page it is handed would never be done.
+          const beyond = await listedPages(bench, subject, listing, stream, last.cursor)
+          const rule = "a listing goes on after the page whose cursor it is handed, and after the last there is none"
+          check(beyond.length === 0, `${which}, handed the cursor of its last page, yields ${beyond.length} pages: ${rule}`)
         }
         check(resumable, "no listing of the recorded source spans two pages, so stopping between pages cannot be tried")
       }))

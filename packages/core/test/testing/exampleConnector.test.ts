@@ -54,16 +54,19 @@ const UNREADABLE_BY_A_SYNC: Cursor[] = [
   { v: 1, page: -1, caughtUp: false },
   { v: 1, page: 1.5, caughtUp: false },
   { v: 1, page: 1 },
+  { v: 1, page: 1, more: true },
   { v: 1, page: 1, caughtUp: false, extra: 1 }
 ]
 
-/** Cursors of a listing that the connector did not write, a sync's among them. */
+/** Cursors of a listing that the connector did not write, a sync's among them, and two that would say that no page follows. */
 const UNREADABLE_BY_A_LISTING: Cursor[] = [
   "a text",
   3,
-  { v: 2, page: 1 },
-  { v: 1, page: -1 },
-  { v: 1, page: 1.5 },
+  { v: 2, page: 1, more: false },
+  { v: 1, page: -1, more: true },
+  { v: 1, page: 1.5, more: true },
+  { v: 1, page: 1 },
+  { v: 1, page: 1, more: false, extra: 1 },
   { v: 1, page: 1, caughtUp: true }
 ]
 
@@ -354,7 +357,7 @@ describe("createExampleConnector", () => {
     expect(await collect(connector.sync("chat", null, OPEN, NEVER))).toEqual([
       { events: yielded("backfill", FIRST), cursor: { v: 1, page: 0, caughtUp: true }, failures: [] }
     ])
-    expect(await collect(connector.listIds("chat", null, NEVER))).toEqual([{ ids: refs("m1"), cursor: { v: 1, page: 1 } }])
+    expect(await collect(connector.listIds("chat", null, NEVER))).toEqual([{ ids: refs("m1"), cursor: { v: 1, page: 1, more: false } }])
   })
 })
 
@@ -744,13 +747,13 @@ describe("createExampleConnector, a listing", () => {
     ])
 
     expect(await collect(connector.listIds("chat", null, NEVER))).toEqual([
-      { ids: [{ objectId: "m1", kind: "message" }], cursor: { v: 1, page: 1 } },
+      { ids: [{ objectId: "m1", kind: "message" }], cursor: { v: 1, page: 1, more: true } },
       {
         ids: [
           { objectId: "m4", kind: "message" },
           { objectId: "issue-1", kind: "issue" }
         ],
-        cursor: { v: 1, page: 2 }
+        cursor: { v: 1, page: 2, more: false }
       }
     ])
     expect(asked(http)).toEqual(["/v1/streams/chat/ids/0", "/v1/streams/chat/ids/1"])
@@ -759,14 +762,36 @@ describe("createExampleConnector, a listing", () => {
   test("resumes after the page its cursor names", async () => {
     const { connector, http } = setup([get("/v1/streams/chat/ids/1", 200, { ids: [{ id: "m4", kind: "message" }], more: false })])
 
-    expect(await collect(connector.listIds("chat", { v: 1, page: 1 }, NEVER))).toEqual([{ ids: refs("m4"), cursor: { v: 1, page: 2 } }])
+    expect(await collect(connector.listIds("chat", { v: 1, page: 1, more: true }, NEVER))).toEqual([
+      { ids: refs("m4"), cursor: { v: 1, page: 2, more: false } }
+    ])
     expect(asked(http)).toEqual(["/v1/streams/chat/ids/1"])
+  })
+
+  test("yields no page when it is handed the cursor of its last page, which says none follows: it asks its source nothing", async () => {
+    // The page after the last is there to be asked for, as a source would answer it: a page of no ids.
+    const pages = [
+      get("/v1/streams/chat/ids/0", 200, { ids: [{ id: "m1", kind: "message" }], more: true }),
+      get("/v1/streams/chat/ids/1", 200, { ids: [{ id: "m4", kind: "message" }], more: false }),
+      get("/v1/streams/chat/ids/2", 200, { ids: [], more: false })
+    ]
+    const listed = setup(pages)
+    const resumed = setup(pages)
+
+    const cursors = (await collect(listed.connector.listIds("chat", null, NEVER))).map(({ cursor }) => cursor)
+
+    expect(cursors).toEqual([
+      { v: 1, page: 1, more: true },
+      { v: 1, page: 2, more: false }
+    ])
+    expect(await collect(resumed.connector.listIds("chat", cursors.at(-1) ?? null, NEVER))).toEqual([])
+    expect(resumed.http.requests).toEqual([])
   })
 
   test.each(UNREADABLE_BY_A_LISTING)("lists from the start for the cursor %j, which it did not write", async (cursor) => {
     const { connector, http } = setup([get("/v1/streams/chat/ids/0", 200, { ids: [{ id: "m1", kind: "message" }], more: false })])
 
-    expect(await collect(connector.listIds("chat", cursor, NEVER))).toEqual([{ ids: refs("m1"), cursor: { v: 1, page: 1 } }])
+    expect(await collect(connector.listIds("chat", cursor, NEVER))).toEqual([{ ids: refs("m1"), cursor: { v: 1, page: 1, more: false } }])
     expect(asked(http)).toEqual(["/v1/streams/chat/ids/0"])
   })
 

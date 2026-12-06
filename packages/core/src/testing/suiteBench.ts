@@ -298,7 +298,7 @@ export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
     await onBench(at, async (bench) => {
       const { read: streams } = await syncAll(bench, watched)
       if (fetched !== undefined) await askById(bench, watched, fetched).catch(keep)
-      if (listing !== undefined) for (const { stream } of streams) await listedTwice(bench, watched, listing, stream).catch(keep)
+      if (listing !== undefined) for (const { stream } of streams) await listedAndResumed(bench, watched, listing, stream).catch(keep)
       trail.reasons.push(...reasonsOf(bench))
     })
   }
@@ -357,10 +357,15 @@ export async function listedPages(
   return pages
 }
 
-/** Lists a stream from its start and, where that took more than one page, once more from the first page's cursor, as after a stop there. */
-async function listedTwice(bench: Bench, subject: ConnectorSubject, staged: StagedReplies, stream: string): Promise<void> {
-  const [first, ...rest] = await listedPages(bench, subject, staged, stream, null)
-  if (first !== undefined && rest.length > 0) await listedPages(bench, subject, staged, stream, first.cursor)
+/**
+ * Lists a stream from its start, then from its first page's cursor where more than one page came, as after a stop there, and
+ * from its last page's cursor, where a listing has no page left to yield.
+ */
+async function listedAndResumed(bench: Bench, subject: ConnectorSubject, staged: StagedReplies, stream: string): Promise<void> {
+  const pages = await listedPages(bench, subject, staged, stream, null)
+  const [first, last] = [pages.at(0), pages.at(-1)]
+  if (first !== undefined && pages.length > 1) await listedPages(bench, subject, staged, stream, first.cursor)
+  if (last !== undefined) await listedPages(bench, subject, staged, stream, last.cursor)
 }
 
 /** The live objects of the given kinds whose newest version was read in a stream. */
@@ -408,6 +413,12 @@ export async function askById(
     const reading = await located(platform, what, () => fetch.call(connector, stream, items, unaborted()))
     const foreign = reading.events.filter((event) => event.source !== connector.source).length
     check(foreign === 0, `asked by id, the connector answered with ${foreign} events of another source than its own`)
+    // Every event is of the connector's own source by now, so its id alone says which object it is of.
+    const ids = reading.events.map(({ objectId }) => objectId)
+    const repeated = ids.find((id) => ids.indexOf(id) !== ids.lastIndexOf(id))
+    const versions = ids.filter((id) => id === repeated).length
+    const answered = `asked by id, the connector answered with ${versions} versions of ${connector.source} object ${repeated}`
+    check(repeated === undefined, `${answered}: a reading holds one version of an object at most, its newest`)
     const appended = appendReading({ db, clock, random }, { accountId, stream, source: connector.source, reading })
     result.added += appended.inserted
     result.failures += appended.failures
