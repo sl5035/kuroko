@@ -16,6 +16,7 @@ import type { Logger } from "../platform/logger"
 export interface RecordedResponse {
   status: number
   headers?: Record<string, string>
+  /** An empty text is played back as no body, which is all that a status such as 204 or 304 can carry. */
   body?: string
   /** How long the status and headers take to arrive, on the double's clock; they arrive at once when omitted. */
   afterMs?: number
@@ -64,6 +65,9 @@ export class RecordedHttp implements Http {
       request: { ...exchange.request, method: exchange.request.method.toUpperCase(), url: new URL(exchange.request.url).href },
       response: exchange.response
     }))
+    for (const { request, response } of this.unused) {
+      if (response !== "unreachable") assertPlayable(request, response)
+    }
     this.limits = createRateLimits(seams.clock, (host) => seams.allowList.profile(host))
     this.allowList = seams.allowList
     this.clock = seams.clock
@@ -94,7 +98,7 @@ export class RecordedHttp implements Http {
     const late = bodyAfterMs === undefined ? undefined : this.lateBody(body ?? "", (afterMs ?? 0) + bodyAfterMs, signal)
     // A request that is called off while its response is on the way fails with the signal's reason, as the network's does.
     if (afterMs !== undefined) await this.clock.sleep(afterMs, signal)
-    const response = new Response(late ?? body ?? null, { status, headers })
+    const response = new Response(late ?? bodyOf(body), { status, headers })
     this.limits.record(host, response)
     return response
   }
@@ -139,4 +143,20 @@ export class RecordedHttp implements Http {
 function namedSignal(input: Parameters<Fetch>[0], init: Parameters<Fetch>[1]): AbortSignal | null {
   if (init?.signal !== undefined) return init.signal
   return input instanceof Request ? input.signal : null
+}
+
+// An empty text is no body: a status that may carry none refuses any text, even an empty one.
+function bodyOf(text: string | undefined): string | null {
+  return text === undefined || text === "" ? null : text
+}
+
+/** Throws for a recorded response that no response can be made of, such as a 304 recorded with a text or a late body. */
+function assertPlayable(request: RecordedExchange["request"], { status, headers, body, bodyAfterMs }: RecordedResponse): void {
+  try {
+    // A late body is a stream, which a status that carries no body refuses as it refuses a text.
+    void new Response(bodyAfterMs === undefined ? bodyOf(body) : "late", { status, headers })
+  } catch {
+    // What the runtime says of it may quote a header, so the refusal names the request and the status alone.
+    throw new KurokoError(`the recording for ${request.method} ${new URL(request.url).host} cannot be played back: status ${status}`)
+  }
 }

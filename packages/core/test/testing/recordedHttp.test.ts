@@ -514,4 +514,33 @@ describe("RecordedHttp", () => {
     expect(http.requests).toEqual([{ method: "GET", url: ITEMS, headers: {}, body: "" }])
     expect(() => http.assertAllUsed()).not.toThrow()
   })
+
+  test.each([204, 205, 304])("plays back a %i that has no body, written with none or with an empty text", async (status) => {
+    const headers = { etag: '"v7"' }
+
+    const none = await answering({ status, headers }).http.fetch(ITEMS)
+    const empty = await answering({ status, headers, body: "" }).http.fetch(ITEMS)
+
+    expect([none.status, none.headers.get("etag"), await none.text()]).toEqual([status, '"v7"', ""])
+    expect([empty.status, empty.headers.get("etag"), await empty.text()]).toEqual([status, '"v7"', ""])
+  })
+
+  test("plays back an empty text of a 200 as an empty body", async () => {
+    const played = await answering({ status: 200, body: "" }).http.fetch(ITEMS)
+
+    expect([played.status, played.body, await played.text()]).toEqual([200, null, ""])
+  })
+
+  test.each([
+    ["a 304 with a text", { status: 304, body: "unchanged" }],
+    ["a 204 whose body comes late", { status: 204, bodyAfterMs: 100 }],
+    ["a status of 199", { status: 199 }],
+    ["a status of 600", { status: 600 }],
+    ["a header no response can carry", { status: 200, headers: { "made up": "planted phrase" } }]
+  ])("refuses a recording of %s when it is built", (_label, response) => {
+    const building = (): unknown => answering(response)
+
+    expect(building).toThrow(KurokoError)
+    expect(building).toThrow(new RegExp(`^the recording for GET api\\.example\\.com cannot be played back: status ${response.status}$`))
+  })
 })
