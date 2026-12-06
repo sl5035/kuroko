@@ -2,7 +2,7 @@ import { describeIssues, isSourceName, RpcError, type SourceName, type SourceSec
 import { z } from "zod"
 import type { Clock } from "../platform/clock"
 import type { Files } from "../platform/files"
-import type { Http, RateProfile } from "../platform/http"
+import type { AllowList, Http, RateProfile } from "../platform/http"
 import type { Logger } from "../platform/logger"
 import type { WebSockets } from "../platform/websockets"
 import { isoTimeSchema, type Connector } from "./contract"
@@ -64,6 +64,37 @@ export const CONNECTORS: ConnectorRegistry = {
       return createFixtureConnector({ files: files(path), batchSize, containers: config.containers })
     }
   }
+}
+
+/** Where a source is reached. */
+export interface SourceReach {
+  /** The address to hand the source's connector as `baseUrl`; undefined for the source's own. */
+  baseUrl: string | undefined
+  /** The hosts to allow for the source, each with the source's rate profile. */
+  hosts: readonly string[]
+}
+
+/**
+ * Where a source is reached now: at its own hosts or, when the settings give an address in their place, at that
+ * address's host alone. `endpoint` is what the setting `sources.endpoints` holds for the source.
+ */
+export function sourceReach(entry: Pick<ConnectorEntry, "hosts">, endpoint: string | undefined): SourceReach {
+  if (endpoint === undefined) return { baseUrl: undefined, hosts: entry.hosts }
+  return { baseUrl: endpoint, hosts: [new URL(endpoint).host] }
+}
+
+/**
+ * Allows the hosts a source is reached at now, each with the source's rate profile, and answers where that is. Whoever
+ * builds a source's connector allows its hosts through this, so that none is ever allowed without the profile.
+ */
+export function allowSource(
+  allowList: AllowList,
+  entry: Pick<ConnectorEntry, "hosts" | "rateProfile">,
+  endpoint: string | undefined
+): SourceReach {
+  const reach = sourceReach(entry, endpoint)
+  for (const host of reach.hosts) allowList.allow(host, entry.rateProfile)
+  return reach
 }
 
 /** Builds a source's connector, or throws RpcError: `not_found` for a source that has none, `invalid_params` for a bad config. */
