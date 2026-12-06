@@ -1,6 +1,6 @@
 import { RpcError } from "@kuroko/protocol"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import type { CheckResult, Connector, ItemRef } from "../../src/connectors/contract"
+import type { CheckResult, Connector, ItemRef, SourceEvent } from "../../src/connectors/contract"
 import {
   AuthFailedError,
   CursorExpiredError,
@@ -13,7 +13,23 @@ import {
 } from "../../src/connectors/errors"
 import { CONNECTORS, createConnector, type ConnectorEntry } from "../../src/connectors/registry"
 import type { RateProfile } from "../../src/platform/http"
-import { createTestPlatform, FakeClock, ScriptedSource, type SyncStep, UnscriptedCallError } from "../../src/testing/index"
+import {
+  type CallStep,
+  createTestPlatform,
+  FakeClock,
+  type FetchAnswer,
+  type ListStep,
+  type ScriptedBatch,
+  type ScriptedCall,
+  type ScriptedCheck,
+  type ScriptedFailure,
+  type ScriptedPause,
+  ScriptedSource,
+  type ScriptedSourceOptions,
+  type ScriptedStream,
+  type SyncStep,
+  UnscriptedCallError
+} from "../../src/testing/index"
 import { at, HOUR, issue, NEVER, START } from "../ingest/support"
 
 const TOKEN = "made-up-token"
@@ -1202,5 +1218,18 @@ describe("ScriptedSource", () => {
 
   test("has an entry that fits the fixture's place in a registry", () => {
     expectTypeOf(new ScriptedSource().entry).toEqualTypeOf<ConnectorEntry<"fixture">>()
+  })
+
+  // Every name is imported from the testing entry: one that the entry no longer exports fails the typecheck here.
+  test("is scripted, and tells of its calls, in types that the testing entry exports by name", () => {
+    expectTypeOf<ConstructorParameters<typeof ScriptedSource>[0]>().toEqualTypeOf<ScriptedSourceOptions | undefined>()
+    expectTypeOf<Parameters<ScriptedStream["yields"]>>().toEqualTypeOf<SyncStep[]>()
+    expectTypeOf<Parameters<ScriptedStream["lists"]>>().toEqualTypeOf<ListStep[]>()
+    expectTypeOf<Parameters<ScriptedStream["fetches"]>>().toEqualTypeOf<CallStep[]>()
+    expectTypeOf<Parameters<ScriptedStream["answers"]>>().toEqualTypeOf<[objectId: string, answer: FetchAnswer]>()
+    expectTypeOf<Parameters<ScriptedSource["checks"]>>().toEqualTypeOf<[answer: ScriptedCheck]>()
+    expectTypeOf<Parameters<ScriptedSource["checking"]>>().toEqualTypeOf<CallStep[]>()
+    expectTypeOf<ScriptedSource["calls"]>().toEqualTypeOf<readonly ScriptedCall[]>()
+    expectTypeOf<SyncStep>().toEqualTypeOf<SourceEvent[] | ScriptedBatch | ScriptedPause | ScriptedFailure>()
   })
 })
