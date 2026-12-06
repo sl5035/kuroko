@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { SECRET_NAMES } from "@kuroko/protocol"
+import { SECRET_NAMES, type SecretName } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
 import { keychainBox, type KeychainStorage } from "../src/main/vault/secretBox"
 import { Vault, VaultError, type VaultChange } from "../src/main/vault/vault"
@@ -297,15 +297,16 @@ describe("a key the vault cannot open", () => {
 
 describe("a key the Keychain asks to have sealed again", () => {
   /**
-   * A vault on a file whose one key the Keychain sealed before its own key changed. What it reported and told its
-   * listeners holds nothing of that save, which an earlier vault made. `sealed()` is what the file holds as the key.
+   * A vault on a file whose keys the Keychain sealed before its own key changed: `openai.apiKey`, and those a test has beside it.
+   * Nothing it reported or told its listeners is of those saves, which an earlier vault made. `sealed()` is what the file holds as a key.
    */
-  async function withOldSeal() {
+  async function withOldSeal(beside: Array<[SecretName, string]> = []) {
     const keychain = changingKeychain()
     const { vault: earlier, file } = vaultOn(keychain)
     await earlier.set("openai.apiKey", OPENAI_KEY)
+    for (const [name, key] of beside) await earlier.set(name, key)
     keychain.changeOwnKey()
-    return { keychain, ...vaultOn(keychain, file), sealed: () => sealedIn(file, "openai.apiKey") }
+    return { keychain, ...vaultOn(keychain, file), sealed: (name: SecretName = "openai.apiKey") => sealedIn(file, name) }
   }
 
   it("is sealed again as it is opened, and the file rewritten with the new seal", async () => {
@@ -334,6 +335,35 @@ describe("a key the Keychain asks to have sealed again", () => {
     // One seal over the two openings: the first one's.
     expect(keychain.seals - seals).toBe(1)
     expect(sealed()).toBe(after)
+  })
+
+  it("leaves the keys beside it in the file as they were", async () => {
+    const { vault, file, sealed } = await withOldSeal([["deepgram.apiKey", DEEPGRAM_KEY]])
+    const before = sealed()
+    const beside = sealed("deepgram.apiKey")
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).not.toBe(before)
+    expect(namesIn(file).sort()).toEqual(["deepgram.apiKey", "openai.apiKey"])
+    expect(sealed("deepgram.apiKey")).toBe(beside)
+  })
+
+  // A core that is ready is handed every key, so the vault opens them all at once, and each new seal is written by itself.
+  it("is sealed again once, as the key beside it is, when both are opened at once, and neither new seal is lost to the other", async () => {
+    const { keychain, vault, file, warn, told } = await withOldSeal([["deepgram.apiKey", DEEPGRAM_KEY]])
+    const seals = keychain.seals
+
+    expect(await vault.names()).toEqual(["openai.apiKey", "deepgram.apiKey"])
+
+    expect(keychain.seals - seals).toBe(2)
+    expect(namesIn(file).sort()).toEqual(["deepgram.apiKey", "openai.apiKey"])
+    // The file holds both new seals: each key opens as the one it was, and neither is sealed again for it.
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(keychain.seals - seals).toBe(2)
+    expect(told).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it("is not written over the key that replaced it meanwhile", async () => {
