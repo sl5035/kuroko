@@ -1,5 +1,13 @@
 import { z } from "zod"
-import { sourceEventSchema, type Batch, type ItemFailure, type SourceEvent } from "../connectors/contract"
+import {
+  isoTimeSchema,
+  sourceEventSchema,
+  type Batch,
+  type GoneItem,
+  type ItemFailure,
+  type Reading,
+  type SourceEvent
+} from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
@@ -13,6 +21,7 @@ import {
   insertEvent,
   liveComments,
   liveName,
+  newestVersion,
   readHead,
   readPlacement,
   sortsAfter,
@@ -35,6 +44,16 @@ export interface AppendRequest {
   holdAtFirstFailure?: boolean
 }
 
+export interface ReadingRequest {
+  accountId: string
+  stream: string
+  /** The `source` the reading's objects are stored under, which an entry of `gone` does not carry: the connector's own. */
+  source: string
+  reading: Reading
+  /** As for a batch. */
+  holdAtFirstFailure?: boolean
+}
+
 export interface AppendResult {
   /** Events the log did not hold yet. */
   inserted: number
@@ -46,7 +65,7 @@ export interface AppendResult {
   erasedAnswers: string[]
 }
 
-/** Raised when a batch arrives for an account whose removal was asked for. */
+/** Raised when a batch or a reading arrives for an account whose removal was asked for. */
 export class AccountBeingRemovedError extends KurokoError {}
 
 /** Names one item of a source: what a failure is recorded against. */
@@ -115,11 +134,46 @@ export function appendBatch(
   })
 }
 
+/**
+ * Stores what was read outside a sync run in one transaction, as a batch is stored, and leaves the stream's cursor and window
+ * alone. Once the reading's own events are stored, it writes the removal of each object the reading says is gone.
+ */
+export function appendReading(
+  seams: { db: Db; clock: Clock; random: Random },
+  { accountId, stream, source, reading, holdAtFirstFailure = false }: ReadingRequest
+): AppendResult {
+  const { db, clock } = seams
+  if (!isoTimeSchema.safeParse(reading.at).success) throw new KurokoError("a reading's time is not of the form YYYY-MM-DDTHH:MM:SS.sssZ")
+  const now = clock.now()
+  return db.transaction(() => {
+    // A removal is worked out only when its turn comes: it is named after what is by then the object's newest version.
+    function* eventsThenRemovals(): Generator<unknown> {
+      yield* reading.events
+      for (const { objectId, how } of reading.gone) yield* removalOf(db, { accountId, source, objectId }, how, reading.at)
+    }
+    return store(
+      seams,
+      { accountId, stream },
+      {
+        events: eventsThenRemovals(),
+        failures: reading.failures,
+        holdAtFirstFailure,
+        // An object that is gone is failing no longer, whether or not the store held it.
+        settled: reading.gone.map(({ kind, objectId }) => ({ source, kind, objectId }))
+      },
+      now
+    )
+  })
+}
+
 /** What is stored for a stream in one go. */
 interface Items {
-  events: SourceEvent[]
+  /** Read one at a time: a caller may work an event out from what storing the ones before it left. */
+  events: Iterable<unknown>
   failures: ItemFailure[]
   holdAtFirstFailure: boolean
+  /** Items that count as read whether or not an event of them is stored. */
+  settled?: Item[]
 }
 
 /** Stores events and failures inside the caller's transaction, as received at `now`; throws for an account that is being removed. */
@@ -136,7 +190,7 @@ function store(
   }
   const counts = { inserted: 0, duplicates: 0 }
   const invalid: ItemFailure[] = []
-  const read = new Map<string, Item>()
+  const read = new Map<string, Item>((items.settled ?? []).map((item) => [itemKey(item), item]))
   const stale = new Map<string, StaleUnit>()
   let erased = false
   const erasedAnswers: string[] = []
@@ -159,7 +213,7 @@ function store(
     }
   }
   const failures = distinctItems([...items.failures, ...invalid])
-  // An item that was read is failing no longer, unless this very batch says that something of it still is.
+  // An item that was read is failing no longer, unless the same batch or reading says that something of it still is.
   for (const failure of failures) read.delete(itemKey(failure))
   for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
   for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now, items.holdAtFirstFailure)
@@ -167,6 +221,31 @@ function store(
   // What was erased is overwritten in the database, and its log file still holds the pages as they were.
   if (erased) truncateLogSoon({ db, clock, random })
   return { ...counts, failures: failures.length, erasedAnswers }
+}
+
+/**
+ * The removal an entry of a reading's `gone` asks for, as a list of one, or of none where there is nothing to remove. It is
+ * timed at the reading, and named after the object's newest version with more behind it: of two versions of one moment the later.
+ */
+function removalOf(db: Db, ref: ObjectRef, how: GoneItem["how"], at: string): unknown[] {
+  const newest = newestVersion(db, ref)
+  // A deletion is written for an object that is out of sight too: what the log still holds of it has to go.
+  if (newest === undefined || newest.op === "tombstone" || (how === "hidden" && newest.op === "absent")) return []
+  return [
+    {
+      source: ref.source,
+      objectId: ref.objectId,
+      // The kind is part of an event's identity: the object keeps its own, whatever kind the entry names.
+      kind: newest.kind,
+      op: how === "deleted" ? "tombstone" : "absent",
+      sourceVersion: `${newest.sourceVersion}+gone@${at}`,
+      via: "reconcile",
+      occurredAt: at,
+      actorRef: null,
+      visibility: newest.visibility,
+      payload: null
+    }
+  ]
 }
 
 /**

@@ -48,6 +48,15 @@ export interface ObjectHead extends ObjectRef {
   stream: string | null
 }
 
+/** The newest version of an object, as much of it as a removal written for the object is named and timed after. */
+export interface NewestVersion {
+  kind: string
+  op: EventOp
+  occurredAt: string
+  sourceVersion: string
+  visibility: Visibility
+}
+
 /** Where a live object sits among the others: everything that decides which unit it belongs to. */
 export interface Placement {
   kind: string
@@ -215,6 +224,17 @@ export function writeHead(db: Db, head: ObjectHead): void {
     head.containerId,
     head.key,
     head.stream
+  )
+}
+
+/** The newest version of an object, live or not, or undefined for an object never seen. */
+export function newestVersion(db: Db, { accountId, source, objectId }: ObjectRef): NewestVersion | undefined {
+  return db.get<NewestVersion>(
+    `SELECT h.kind, h.op, h.occurred_at AS occurredAt, h.source_version AS sourceVersion, e.visibility
+     FROM object_head h JOIN source_event e ON e.seq = h.latest_seq WHERE h.account_id = ? AND h.source = ? AND h.object_id = ?`,
+    accountId,
+    source,
+    objectId
   )
 }
 
