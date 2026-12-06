@@ -258,6 +258,11 @@ export function createHttp(options: { allowList: AllowList; clock: Clock; logger
   }
 }
 
+/** The moment an HTTP date names, in epoch milliseconds; null for a text that is no date of the form servers send. */
+export function httpDate(text: string | null): number | null {
+  return headerValue(HTTP_DATE, text)
+}
+
 /**
  * `at` when a limit can be believed to end then: after `toldAt`, the moment it was told, and at most 24 hours after it.
  * Else null, as for a limit that named no time. `at` is in epoch milliseconds, as `toldAt` is.

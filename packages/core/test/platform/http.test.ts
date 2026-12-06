@@ -3,6 +3,7 @@ import {
   createAllowList,
   createHttp,
   HostNotAllowedError,
+  httpDate,
   keptResource,
   keptRetryAt,
   type Fetch,
@@ -988,5 +989,21 @@ describe("keptRetryAt", () => {
     ["no time", null]
   ])("answers null for %s", (_label, at) => {
     expect(keptRetryAt(at, START)).toBeNull()
+  })
+})
+
+describe("httpDate", () => {
+  test("reads the one form servers send as the moment it names", () => {
+    expect(httpDate("Sun, 06 Dec 2026 03:40:07 GMT")).toBe(Date.UTC(2026, 11, 6, 3, 40, 7))
+  })
+
+  test.each([
+    ["a date in another form", "2026-12-06T03:40:07Z"],
+    ["a date that does not exist", "Sun, 99 Dec 2026 03:40:07 GMT"],
+    ["a number of seconds", "37"],
+    ["an empty text", ""],
+    ["no text", null]
+  ])("answers null for %s", (_label, text) => {
+    expect(httpDate(text)).toBeNull()
   })
 })

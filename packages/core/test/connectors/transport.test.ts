@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import { z } from "zod"
 import {
   AuthFailedError,
   CONNECTOR_ERROR_CODES,
@@ -10,7 +11,16 @@ import {
   UnavailableError,
   type ConnectorError
 } from "../../src/connectors/errors"
-import { replyError, REQUEST_LIMIT_MS, send, type Reply, type StatusMeanings } from "../../src/connectors/transport"
+import {
+  readBody,
+  readItems,
+  replyError,
+  REQUEST_LIMIT_MS,
+  send,
+  serverDate,
+  type Reply,
+  type StatusMeanings
+} from "../../src/connectors/transport"
 import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
 import {
   FakeClock,
@@ -80,6 +90,16 @@ function failureOf(promise: Promise<unknown>): Promise<unknown> {
     () => undefined,
     (err: unknown) => err
   )
+}
+
+/** What a call throws, or undefined when it returns. */
+function thrownBy(call: () => unknown): unknown {
+  try {
+    call()
+    return undefined
+  } catch (err) {
+    return err
+  }
 }
 
 /** Whether a promise has resolved or rejected once the event loop has had its turn. */
@@ -390,5 +410,127 @@ describe("replyError", () => {
 
     expect(errors).not.toContain(null)
     expect(JSON.stringify(errors.map((error) => ({ ...error, message: error?.message })))).not.toContain("Tallybrook")
+  })
+})
+
+describe("readBody and readItems", () => {
+  const PAGE = z.object({ data: z.object({ nodes: z.array(z.unknown()), pageInfo: z.object({ hasNextPage: z.boolean() }) }) })
+  const ITEM = z.object({ id: z.string(), title: z.string(), labels: z.record(z.string(), z.number()).optional() })
+  // What a source that tells its failures in the body sends beside the data, or in its place.
+  const ERRORS = z.object({ errors: z.array(z.object({ extensions: z.object({ code: z.string() }) })).optional() })
+
+  test("reads a page by its schema and leaves its items to be read apart", () => {
+    const untitled = { id: "b" }
+    const labelled = { id: "c", title: "three", labels: { "Q3 budget (made up)": "plenty" } }
+    const nodes = [{ id: "a", title: "one", extra: true }, untitled, labelled, 7, { id: "e", title: "five", labels: { bug: 2 } }]
+    const body = JSON.stringify({ data: { nodes, pageInfo: { hasNextPage: false }, more: 1 } })
+
+    const page = readBody(reply(200, {}, body), PAGE)
+    const { items, misfits } = readItems(page.data.nodes, ITEM)
+
+    expect(page).toEqual({ data: { nodes, pageInfo: { hasNextPage: false } } })
+    expect(items).toEqual([
+      { id: "a", title: "one" },
+      { id: "e", title: "five", labels: { bug: 2 } }
+    ])
+    expect(misfits).toEqual([
+      { index: 1, item: untitled, path: "title" },
+      { index: 2, item: labelled, path: "labels.?" },
+      { index: 3, item: 7, path: "(root)" }
+    ])
+  })
+
+  test("one wrong page is schema_drift at the path that did not fit", () => {
+    const wrongFlag = reply(200, {}, '{"data":{"nodes":[],"pageInfo":{"hasNextPage":"no"}}}')
+    const wrongList = reply(200, {}, '{"data":{"nodes":"none","pageInfo":{"hasNextPage":false}}}')
+    const wrongSecond = reply(200, {}, '{"errors":[{"extensions":{"code":"FORBIDDEN"}},{"extensions":{}}]}')
+
+    expect(thrownBy(() => readBody(wrongFlag, PAGE))).toMatchObject({ code: "schema_drift", path: "data.pageInfo.hasNextPage" })
+    expect(thrownBy(() => readBody(wrongList, PAGE))).toMatchObject({ code: "schema_drift", path: "data.nodes" })
+    expect(thrownBy(() => readBody(wrongSecond, ERRORS))).toMatchObject({ code: "schema_drift", path: "errors.1.extensions.code" })
+  })
+
+  test("a page that is wrong in two places is told at the first of them, in the schema's order", () => {
+    const wrongTwice = reply(200, {}, '{"data":{"pageInfo":{"hasNextPage":"no"},"nodes":"none"}}')
+
+    expect(thrownBy(() => readBody(wrongTwice, PAGE))).toMatchObject({ code: "schema_drift", path: "data.nodes" })
+  })
+
+  test("a body that is no JSON is schema_drift at the root, whatever the schema would take", () => {
+    const page = reply(200, {}, "<html>made-up words</html>")
+
+    expect(thrownBy(() => readBody(page, z.unknown()))).toMatchObject({ code: "schema_drift", path: "(root)" })
+    expect(thrownBy(() => readBody(reply(200), z.unknown()))).toMatchObject({ code: "schema_drift", path: "(root)" })
+    expect(readBody(reply(200, {}, "null"), z.unknown())).toBeNull()
+  })
+
+  test("reads a reply's errors before its data", () => {
+    const failed = reply(200, {}, '{"errors":[{"message":"made-up words","extensions":{"code":"RATELIMITED"}}],"data":null}')
+
+    expect(readBody(failed, ERRORS)).toEqual({ errors: [{ extensions: { code: "RATELIMITED" } }] })
+    expect(thrownBy(() => readBody(failed, PAGE))).toMatchObject({ code: "schema_drift", path: "data" })
+  })
+
+  // A gateway's failure carries a page of its own: read first, it would stop a stream for a day in place of a minute.
+  test("a failure whose body is no JSON is told by its status, when the body is not read first", async () => {
+    const seams = answering(
+      [
+        { status: 502, headers: { "content-type": "text/html" }, body: "<html>bad gateway</html>" },
+        { status: 429, headers: { "retry-after": "37" }, body: "slow down" }
+      ],
+      UNCOUNTED
+    )
+
+    const gateway = await send(seams, { url: ITEMS }, NEVER)
+    const refusal = await send(seams, { url: ITEMS }, NEVER)
+
+    expect(replyError(gateway)).toMatchObject({ code: "unavailable" })
+    expect(thrownBy(() => readBody(gateway, ERRORS))).toMatchObject({ code: "schema_drift", path: "(root)" })
+    expect(replyError(refusal)).toMatchObject({ code: "rate_limited", retryAt: START + 37_000, resource: null })
+  })
+
+  test("puts nothing of the body into the error", () => {
+    const phrase = "Tallybrook slips to March"
+    const bodies = [
+      `<html>${phrase}</html>`,
+      JSON.stringify({ data: { nodes: phrase, pageInfo: { hasNextPage: false } } }),
+      JSON.stringify({ data: { nodes: [], pageInfo: { hasNextPage: phrase } } })
+    ]
+
+    const drifts = bodies.map((body) => thrownBy(() => readBody(reply(200, {}, body), PAGE)))
+    const { misfits } = readItems([{ id: "a", title: "one", labels: { [phrase]: phrase } }], ITEM)
+
+    expect(drifts.map((drift) => (drift instanceof SchemaDriftError ? drift.path : drift))).toEqual([
+      "(root)",
+      "data.nodes",
+      "data.pageInfo.hasNextPage"
+    ])
+    expect(drifts.map((drift) => (drift instanceof Error ? drift.message : drift)).join(" ")).not.toContain("Tallybrook")
+    expect(misfits.map((misfit) => misfit.path)).toEqual(["labels.?"])
+  })
+
+  // The key of a map can be a source's own text, and a path is logged: only a plain name of 64 characters at most is told.
+  test("tells the key of a map by its name only where that is a plain name, and else by a mark", () => {
+    const longest = `k${"e".repeat(63)}`
+    const counts = z.record(z.string(), z.number())
+    const pathFor = (key: string): string | undefined => readItems([{ [key]: "many" }], counts).misfits[0]?.path
+
+    expect(["owner", "__typename", "r2", longest].map(pathFor)).toEqual(["owner", "__typename", "r2", longest])
+    expect(["Q3 budget", "code-search", "2fast", "7", "", "a.b", `${longest}e`, "owner\n"].map(pathFor)).toEqual(Array(8).fill("?"))
+  })
+})
+
+describe("serverDate", () => {
+  test("reads the source's own time from its date header", () => {
+    expect(serverDate(reply(200, { date: "Sun, 06 Dec 2026 03:40:07 GMT" }))).toBe("2026-12-06T03:40:07.000Z")
+  })
+
+  test.each<[string, Record<string, string>]>([
+    ["no date", {}],
+    ["a date in another form", { date: "2026-12-06T03:40:07Z" }],
+    ["a date that does not exist", { date: "Sun, 99 Dec 2026 03:40:07 GMT" }],
+    ["an empty date", { date: "" }]
+  ])("a reply with %s is schema_drift at headers.date", (_label, headers) => {
+    expect(thrownBy(() => serverDate(reply(200, headers)))).toMatchObject({ code: "schema_drift", path: "headers.date" })
   })
 })
