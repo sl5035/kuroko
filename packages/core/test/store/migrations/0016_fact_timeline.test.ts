@@ -54,6 +54,126 @@ const TRIGGERS = [
   "fact_no_overlap",
   "fact_update_only_retracts"
 ]
+// Each column as its name and type, then NOT NULL, its default and its place in the key, where it has one.
+const COLUMNS: Record<string, string[]> = {
+  alias: [
+    "rowid INTEGER KEY 1",
+    "target_kind TEXT NOT NULL",
+    "target_id TEXT NOT NULL",
+    "alias TEXT NOT NULL",
+    "alias_norm TEXT NOT NULL",
+    "kind TEXT NOT NULL",
+    "origin TEXT NOT NULL",
+    "claim_id TEXT"
+  ],
+  claim: [
+    "id TEXT NOT NULL KEY 1",
+    "account_id TEXT NOT NULL",
+    "source TEXT NOT NULL",
+    "object_id TEXT NOT NULL",
+    "event_seq INTEGER NOT NULL",
+    "ordinal INTEGER NOT NULL",
+    "subject_id TEXT NOT NULL",
+    "predicate TEXT NOT NULL",
+    "op TEXT NOT NULL",
+    "value_kind TEXT NOT NULL",
+    "value_key TEXT NOT NULL",
+    "value_text TEXT NOT NULL",
+    "value_category TEXT",
+    "effective_from TEXT NOT NULL",
+    "effective_basis TEXT NOT NULL",
+    "asserted_at TEXT NOT NULL",
+    "actor_identity_id TEXT",
+    "tier INTEGER NOT NULL",
+    "method TEXT NOT NULL",
+    "speech_act TEXT",
+    "quote_start INTEGER",
+    "quote_end INTEGER",
+    "derivation_id TEXT NOT NULL"
+  ],
+  entity: [
+    "id TEXT NOT NULL KEY 1",
+    "type TEXT NOT NULL",
+    "account_id TEXT",
+    "source TEXT",
+    "object_id TEXT",
+    "label TEXT NOT NULL",
+    "created_at TEXT NOT NULL"
+  ],
+  extraction_run: [
+    "derivation_id TEXT NOT NULL KEY 1",
+    "account_id TEXT NOT NULL",
+    "source TEXT NOT NULL",
+    "unit_key TEXT NOT NULL",
+    "model TEXT NOT NULL",
+    "prompt_version TEXT NOT NULL",
+    "proposed INTEGER NOT NULL",
+    "kept INTEGER NOT NULL",
+    "at TEXT NOT NULL"
+  ],
+  fact: [
+    "id INTEGER KEY 1",
+    "episode_id TEXT NOT NULL",
+    "subject_id TEXT NOT NULL",
+    "predicate TEXT NOT NULL",
+    "single INTEGER NOT NULL",
+    "value_kind TEXT NOT NULL",
+    "value_key TEXT NOT NULL",
+    "value_text TEXT NOT NULL",
+    "value_category TEXT",
+    "valid_from TEXT NOT NULL",
+    "valid_to TEXT",
+    "closed_by TEXT",
+    "status TEXT NOT NULL",
+    "tier INTEGER NOT NULL",
+    "recorded_at TEXT NOT NULL",
+    "retracted_at TEXT",
+    "retract_reason TEXT"
+  ],
+  fact_claim: ["fact_id INTEGER NOT NULL KEY 1", "claim_id TEXT NOT NULL KEY 2", "role TEXT NOT NULL KEY 3"],
+  identity: [
+    "id TEXT NOT NULL KEY 1",
+    "account_id TEXT NOT NULL",
+    "source TEXT NOT NULL",
+    "external_id TEXT NOT NULL",
+    "handle TEXT",
+    "display_name TEXT",
+    "email_norm TEXT",
+    "kind TEXT NOT NULL",
+    "principal_id TEXT NOT NULL",
+    "link_method TEXT NOT NULL",
+    "pinned INTEGER NOT NULL DEFAULT 0",
+    "first_seen_at TEXT NOT NULL",
+    "last_seen_at TEXT NOT NULL"
+  ],
+  identity_decision: [
+    "seq INTEGER KEY 1",
+    "at TEXT NOT NULL",
+    "identity_id TEXT NOT NULL",
+    "from_principal TEXT NOT NULL",
+    "to_principal TEXT NOT NULL",
+    "action TEXT NOT NULL"
+  ],
+  principal: ["id TEXT NOT NULL KEY 1", "display_name TEXT", "is_self INTEGER NOT NULL DEFAULT 0", "created_at TEXT NOT NULL"]
+}
+// Each index as its table and columns, then whether it holds one row per value and whether it covers only some rows.
+const INDEX_SHAPES = [
+  "alias_claim: alias(claim_id) PARTIAL",
+  "alias_norm: alias(alias_norm)",
+  "claim_derivation: claim(derivation_id)",
+  "claim_key: claim(subject_id, predicate)",
+  "claim_object: claim(account_id, source, object_id)",
+  "extraction_run_unit: extraction_run(account_id, source, unit_key)",
+  "fact_claim_claim: fact_claim(claim_id)",
+  "fact_episode: fact(episode_id)",
+  "fact_key: fact(subject_id, predicate, valid_from DESC)",
+  "fact_one_current: fact(subject_id, predicate) UNIQUE PARTIAL",
+  "fact_one_version: fact(episode_id) UNIQUE PARTIAL",
+  "fact_retracted: fact(retracted_at) PARTIAL",
+  "fact_value: fact(value_key, predicate) PARTIAL",
+  "identity_email: identity(email_norm) PARTIAL",
+  "identity_principal: identity(principal_id)"
+]
 
 /** A database as the build before this migration left it, with a row in every table that build's first schemas had. */
 function filledDatabase(): Db {
@@ -70,6 +190,31 @@ function named(db: Db, type: "index" | "trigger"): string[] {
   return db
     .all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name", type)
     .map((row) => row.name)
+}
+
+function columnsOf(db: Db, table: string): string[] {
+  return db
+    .all<{ name: string; type: string; notnull: number; dflt_value: string | null; pk: number }>(
+      'SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid',
+      table
+    )
+    .map(({ name, type, notnull, dflt_value: preset, pk }) => {
+      const rules = [notnull === 1 ? " NOT NULL" : "", preset === null ? "" : ` DEFAULT ${preset}`, pk === 0 ? "" : ` KEY ${pk}`]
+      return `${name} ${type}${rules.join("")}`
+    })
+}
+
+function indexShapes(db: Db): string[] {
+  return db
+    .all<{ shape: string }>(
+      `SELECT s.name || ': ' || s.tbl_name || '(' || (
+         SELECT group_concat(x.name || iif(x."desc" = 1, ' DESC', ''), ', ' ORDER BY x.seqno)
+         FROM pragma_index_xinfo(s.name) x WHERE x.key = 1
+       ) || ')' || iif(l."unique" = 1, ' UNIQUE', '') || iif(l.partial = 1, ' PARTIAL', '') AS shape
+       FROM sqlite_schema s JOIN pragma_index_list(s.tbl_name) l ON l.name = s.name
+       WHERE s.type = 'index' AND s.name NOT LIKE 'sqlite_%' ORDER BY s.name`
+    )
+    .map((row) => row.shape)
 }
 
 describe("the migration that brings the timeline's tables", () => {
@@ -134,5 +279,23 @@ describe("the migration that brings the timeline's tables", () => {
     expect(db.all("PRAGMA foreign_key_check")).toEqual([])
     expect(db.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
     expect(() => insert(db, "fact_claim", { fact_id: 1, claim_id: "claim-none", role: "basis" })).toThrow(/FOREIGN KEY constraint failed/)
+  })
+
+  test("gives each table these columns, each with its type, whether it may be empty, its default and its place in the key", () => {
+    const db = filledDatabase()
+
+    migrateTo(db, VERSION)
+
+    expect(Object.fromEntries(TIMELINE_TABLES.map((table) => [table, columnsOf(db, table)]))).toEqual(COLUMNS)
+  })
+
+  test("gives each index these columns, and keeps no row ids for the evidence links", () => {
+    const db = filledDatabase()
+    const before = indexShapes(db)
+
+    migrateTo(db, VERSION)
+
+    expect(indexShapes(db).filter((shape) => !before.includes(shape))).toEqual(INDEX_SHAPES)
+    expect(db.get("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = 'fact_claim'")).toEqual({ wr: 1 })
   })
 })
