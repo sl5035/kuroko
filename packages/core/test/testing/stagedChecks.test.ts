@@ -1,7 +1,18 @@
 import { describe, expect, test } from "vitest"
-import type { Batch, CheckResult, Cursor, SourceEvent, SyncWindow } from "../../src/connectors/contract"
+import type {
+  Batch,
+  CheckResult,
+  Connector,
+  Cursor,
+  IdPage,
+  ItemRef,
+  Reading,
+  SourceEvent,
+  SyncWindow
+} from "../../src/connectors/contract"
 import { AuthFailedError, RateLimitedError, SchemaDriftError, UnavailableError } from "../../src/connectors/errors"
 import { KurokoError } from "../../src/platform/errors"
+import { HostNotAllowedError } from "../../src/platform/http"
 import {
   type ConnectorSubject,
   connectorSuite,
@@ -15,8 +26,10 @@ import {
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
 import { ABSENCE, ALWAYS, broken, correct, DELETION, EDIT, EXAMPLE, outcomeOf, PASSED } from "./support"
 
-// The ninth of the tests every connector gets: it judges every request of every read the suite makes.
+// Three of the tests every connector gets: the sixth and the ninth judge every request of every read the suite makes.
+const HOSTS = ALWAYS[5]
 const ONLY_READS = ALWAYS[8]
+const OWN_SOURCE = ALWAYS[9]
 
 const CREDENTIAL = "says of a credential the source takes who it acts as and what it offers to read"
 const REFUSED = "answers that a credential the source refuses has failed, and does not throw"
@@ -25,8 +38,12 @@ const LIMITED = "ends a limited read as rate_limited with the source's own time,
 const WRONG_ITEM = "turns one item it cannot read into one failure that names the item, and stores the rest"
 const WRONG_PAGE = "ends a read at a page it cannot read as schema_drift, stores nothing of the page and moves no cursor past it"
 const PLANTED = "keeps what the source said out of every log record, error message and stored reason"
+const LISTING = "lists exactly the live objects of the kinds it says it lists, also when the listing stops after any page and resumes"
+const BY_ID = "asked by id, answers with the version the log holds, a deletion or a disappearance, and adds nothing"
 /** The tests the suite registers for the sections the example's file declares, in the order it registers them. */
-const STAGED = [CREDENTIAL, REFUSED, UNDER_PERMITTED, LIMITED, WRONG_ITEM, WRONG_PAGE, PLANTED]
+const STAGED = [CREDENTIAL, REFUSED, UNDER_PERMITTED, LIMITED, WRONG_ITEM, WRONG_PAGE, PLANTED, LISTING, BY_ID]
+/** How the test of planted texts begins what it says of a text that an error or a stored reason holds. */
+const LEAKED = "an error's message or a stored reason holds the planted text"
 
 const HOST = "api.example.test"
 const ME = `https://${HOST}/v1/me`
@@ -91,12 +108,18 @@ function limitAt(stream: string, page: number, retryAfter?: number): RecordedExc
 }
 
 /** The example connector with each batch of a sync changed on its way out. */
-function yielding(alter: (batch: Batch, platform: TestPlatform) => Batch | Promise<Batch>): ConnectorSubject {
-  return broken((connector, platform) => ({
-    async *sync(stream, cursor, window, signal) {
-      for await (const batch of connector.sync(stream, cursor, window, signal)) yield await alter(batch, platform)
-    }
-  }))
+function yielding(
+  alter: (batch: Batch, platform: TestPlatform) => Batch | Promise<Batch>,
+  recorded?: Partial<RecordedSource>
+): ConnectorSubject {
+  return broken(
+    (connector, platform) => ({
+      async *sync(stream, cursor, window, signal) {
+        for await (const batch of connector.sync(stream, cursor, window, signal)) yield await alter(batch, platform)
+      }
+    }),
+    recorded
+  )
 }
 
 /**
@@ -188,6 +211,67 @@ async function meddle({ http }: TestPlatform): Promise<void> {
   })
 }
 
+/** Asks a host the example connector does not declare, and carries on after the platform has refused. */
+async function stray({ http }: TestPlatform): Promise<void> {
+  await http.fetch("https://elsewhere.example.invalid/v1/items").catch((err: unknown) => {
+    if (!(err instanceof HostNotAllowedError)) throw err
+  })
+}
+
+/** The example connector as what it is and the type of a connector does not say: one that can be asked by id and for a listing. */
+function whole(connector: Connector): Connector & Required<Pick<Connector, "fetch" | "listIds">> {
+  const { fetch, listIds } = connector
+  if (fetch === undefined || listIds === undefined) throw new Error("the example connector lacks fetch or listIds")
+  return { ...connector, fetch, listIds }
+}
+
+/** The example connector with what it answers when asked by id changed on its way out. */
+function answeringById(alter: (reading: Reading) => Reading): ConnectorSubject {
+  return broken((connector) => ({ fetch: async (stream, items, signal) => alter(await whole(connector).fetch(stream, items, signal)) }))
+}
+
+/** The example connector with something done each time it is asked by id, before it asks its source. */
+function beforeAnswering(act: (platform: TestPlatform) => void | Promise<void>, recorded?: Partial<RecordedSource>): ConnectorSubject {
+  return broken(
+    (connector, platform) => ({
+      async fetch(stream, items, signal) {
+        await act(platform)
+        return whole(connector).fetch(stream, items, signal)
+      }
+    }),
+    recorded
+  )
+}
+
+/** The example connector with each page of a listing changed on its way out; `alter` is handed the stream too. */
+function listingAs(alter: (page: IdPage, stream: string) => IdPage, recorded?: Partial<RecordedSource>): ConnectorSubject {
+  return broken(
+    (connector) => ({
+      async *listIds(stream, cursor, signal) {
+        for await (const page of whole(connector).listIds(stream, cursor, signal)) yield alter(page, stream)
+      }
+    }),
+    recorded
+  )
+}
+
+/** The example connector with something done before each listing that `when` picks by the cursor it starts from. */
+function beforeListing(
+  act: (platform: TestPlatform) => void | Promise<void>,
+  when: (cursor: Cursor | null) => boolean = () => true,
+  recorded?: Partial<RecordedSource>
+): ConnectorSubject {
+  return broken(
+    (connector, platform) => ({
+      async *listIds(stream, cursor, signal) {
+        if (when(cursor)) await act(platform)
+        yield* whole(connector).listIds(stream, cursor, signal)
+      }
+    }),
+    recorded
+  )
+}
+
 describe("connectorSuite, for the sections a recorded source declares", () => {
   test("registers a test for each section the recorded source declares, after those of every connector, and for no other", () => {
     const names = (recorded: Partial<RecordedSource>): string[] => {
@@ -200,7 +284,7 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
       })
       return registered
     }
-    const { credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, planted } = EXAMPLE
+    const { credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, planted, listing, fetched } = EXAMPLE
 
     expect(names({})).toEqual(ALWAYS)
     expect(names({ credential, refused, underPermitted })).toEqual([...ALWAYS, CREDENTIAL, REFUSED, UNDER_PERMITTED])
@@ -212,6 +296,8 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
     expect(names({ planted })).toEqual([...ALWAYS, PLANTED])
     // A recorded source that plants no text gives the test nothing to look for.
     expect(names({ planted: [] })).toEqual(ALWAYS)
+    expect(names({ listing })).toEqual([...ALWAYS, LISTING])
+    expect(names({ fetched })).toEqual([...ALWAYS, BY_ID])
     // A section that stages no response is declared all the same: a connector that makes no request has such a one.
     expect(names({ credential: { identity: null, containers: [] } })).toEqual([...ALWAYS, CREDENTIAL])
     expect(names(EXAMPLE)).toEqual([...ALWAYS, EDIT, DELETION, ABSENCE, ...STAGED])
@@ -275,6 +361,68 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
   ])("judges the read of each staged failure with every other read: a DELETE sent only %s fails", async (_when, meddling) => {
     expect(await outcomeOf(meddling, ONLY_READS ?? "")).toBe(`a DELETE request went to ${HOST}: a connector only reads`)
   })
+
+  test("judges the asking by id with every other read: a DELETE sent only then fails, and so does a host asked only then", async () => {
+    expect(await outcomeOf(beforeAnswering(meddle), ONLY_READS ?? "")).toBe(`a DELETE request went to ${HOST}: a connector only reads`)
+    // One request for each stream that an object named by the recorded source was read in: the chat and the tracker.
+    expect(await outcomeOf(beforeAnswering(stray), HOSTS ?? "")).toBe(
+      "2 requests went to hosts that are not declared: elsewhere.example.invalid"
+    )
+  })
+
+  test.each<[string, (cursor: Cursor | null) => boolean]>([
+    ["from its start", (cursor) => cursor === null],
+    ["that resumes from the cursor of a page", (cursor) => cursor !== null]
+  ])("judges a listing %s with every other read: a DELETE sent only then fails", async (_from, when) => {
+    expect(await outcomeOf(beforeListing(meddle, when), ONLY_READS ?? "")).toBe(`a DELETE request went to ${HOST}: a connector only reads`)
+  })
+
+  test("judges those reads also where the recorded source declares one of the two sections and not the other", async () => {
+    const asked = beforeAnswering(meddle, { listing: undefined })
+    const listed = beforeListing(meddle, () => true, { fetched: undefined })
+
+    expect(await outcomeOf(asked, ONLY_READS ?? "")).toBe(`a DELETE request went to ${HOST}: a connector only reads`)
+    expect(await outcomeOf(listed, ONLY_READS ?? "")).toBe(`a DELETE request went to ${HOST}: a connector only reads`)
+  })
+
+  test("asks by id and lists, to judge every read, as the tests of both do and no more: no recorded source owes it a reply", async () => {
+    const reads: [stream: string, asked: string[] | Cursor | null][] = []
+    const noting = broken((connector) => ({
+      fetch(stream, items, signal) {
+        reads.push([stream, items.map(({ objectId }) => objectId)])
+        return whole(connector).fetch(stream, items, signal)
+      },
+      listIds(stream, cursor, signal) {
+        reads.push([stream, cursor])
+        return whole(connector).listIds(stream, cursor, signal)
+      }
+    }))
+
+    expect(await outcomeOf(noting, ONLY_READS ?? "")).toBe(PASSED)
+    // The tracker is listed in one page, so no listing of it can have stopped: it is not listed from a cursor.
+    expect(reads).toEqual([
+      ["chat", ["m1"]],
+      ["tracker", ["issue-1", "issue-2", "issue-3"]],
+      ["chat", null],
+      ["chat", { v: 1, page: 1 }],
+      ["tracker", null]
+    ])
+  })
+
+  const startled = (): never => {
+    throw new TypeError('Unexpected token in "okapi-harbor"')
+  }
+  test.each<[string, ConnectorSubject]>([
+    ["asking by id", beforeAnswering(startled)],
+    ["a listing from its start", beforeListing(startled, (cursor) => cursor === null)],
+    ["a listing that resumes", beforeListing(startled, (cursor) => cursor !== null)]
+  ])(
+    "keeps what %s rejects with: the tests of every read go on, and the one of planted texts reads what it says",
+    async (_read, rejecting) => {
+      expect(await outcomeOf(rejecting, ONLY_READS ?? "")).toBe(PASSED)
+      expect(await outcomeOf(rejecting, PLANTED)).toBe(`${LEAKED} "okapi-harbor"`)
+    }
+  )
 })
 
 describe("connectorSuite, on what a connector says of a credential", () => {
@@ -703,8 +851,6 @@ describe("connectorSuite, on one page of a shape the connector cannot read", () 
 })
 
 describe("connectorSuite, on the texts a recorded source plants in its responses", () => {
-  const LEAKED = "an error's message or a stored reason holds the planted text"
-
   /**
    * The example connector with one item more reported as unread in every batch of the syncs `when` picks: an item the source
    * does not hold, for a reason that quotes that text.
@@ -820,6 +966,20 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
     expect(await outcomeOf(rejecting, PLANTED)).toBe(`${LEAKED} "okapi-harbor"`)
   })
 
+  test("fails a connector whose listing logs what the source said", async () => {
+    // No page of the example's listing holds a planted text, so the record holds one as if a page had.
+    const logging = beforeListing(({ logger }) => logger.debug("example", "listed", { said: "okapi-harbor" }))
+
+    expect(await outcomeOf(logging, PLANTED)).toBe('the log record example/listed contains the sample "okapi-harbor"')
+  })
+
+  test("fails a connector that, asked by id, reports an item as unread for a reason that quotes the source", async () => {
+    const unread = { source: "example", kind: "message", objectId: "m9", reason: "could not read: okapi-harbor" }
+    const quoting = answeringById((reading) => ({ ...reading, failures: [...reading.failures, unread] }))
+
+    expect(await outcomeOf(quoting, PLANTED)).toBe(`${LEAKED} "okapi-harbor"`)
+  })
+
   test("finds a planted text whatever its case: in a log record, in a reason, and one the recorded source writes in capitals", async () => {
     const capitals = { exchanges: [...(EXAMPLE.exchanges ?? []), unasked("Walrus-Gazebo")], planted: ["Walrus-Gazebo"] }
 
@@ -849,5 +1009,280 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
     ["the answers by id", { fetched: staging(EXAMPLE.fetched, UNASKED) }]
   ])("takes a text for planted when only the responses of %s hold it", async (_where, holding) => {
     expect(await outcomeOf(unbroken({ ...holding, planted: ["walrus-gazebo"] }), PLANTED)).toBe(PASSED)
+  })
+})
+
+describe("connectorSuite, on what a connector lists of each stream", () => {
+  test("passes the example connector, which lists what is live once the removals that only asking by id shows are stored", async () => {
+    expect(await outcomeOf(unbroken(), LISTING)).toBe(PASSED)
+  })
+
+  test("lists each stream from its start and from the cursor of each page but its last, each with a connector of its own", async () => {
+    const listings: [stream: string, from: Cursor | null, listedBefore: number][] = []
+    const noting = broken((connector) => {
+      let listed = 0
+      return {
+        listIds(stream, cursor, signal) {
+          listings.push([stream, cursor, listed++])
+          return whole(connector).listIds(stream, cursor, signal)
+        }
+      }
+    })
+
+    expect(await outcomeOf(noting, LISTING)).toBe(PASSED)
+    // The chat is listed in two pages and the tracker in one: no connector is asked for a second listing.
+    expect(listings).toEqual([
+      ["chat", null, 0],
+      ["chat", { v: 1, page: 1 }, 0],
+      ["tracker", null, 0]
+    ])
+  })
+
+  test("fails a connector whose listing leaves a live object out, and one whose listing names an object that is gone", async () => {
+    const forgetful = listingAs((page) => ({ ...page, ids: page.ids.filter(({ objectId }) => objectId !== "m4") }))
+    const lingering = listingAs((page, stream) =>
+      stream === "tracker" ? { ...page, ids: [...page.ids, { objectId: "issue-2", kind: "issue" }] } : page
+    )
+
+    expect(await outcomeOf(forgetful, LISTING)).toBe(
+      'the listing of stream "chat" leaves out 1 of the 2 live objects, among them message m4'
+    )
+    expect(await outcomeOf(lingering, LISTING)).toBe(
+      'the listing of stream "tracker" names 1 objects that are not live in the log, among them issue issue-2'
+    )
+  })
+
+  test("takes the removals that only asking by id shows into account: without them the log holds two issues too many", async () => {
+    expect(await outcomeOf(unbroken({ fetched: undefined }), LISTING)).toBe(
+      'the listing of stream "tracker" leaves out 2 of the 3 live objects, among them issue issue-2'
+    )
+  })
+
+  test("judges a listing by the kinds the connector says it lists: one of messages alone leaves issues out, and names none", async () => {
+    const ofMessages = (connector: Connector): Partial<Connector> => ({ capabilities: { ...connector.capabilities, listed: ["message"] } })
+    const leavingIssuesOut = broken((connector) => ({
+      ...ofMessages(connector),
+      async *listIds(stream, cursor, signal) {
+        for await (const page of whole(connector).listIds(stream, cursor, signal)) {
+          yield { ...page, ids: page.ids.filter(({ kind }) => kind === "message") }
+        }
+      }
+    }))
+
+    expect(await outcomeOf(leavingIssuesOut, LISTING)).toBe(PASSED)
+    expect(await outcomeOf(broken(ofMessages), LISTING)).toBe(
+      'the listing of stream "tracker" names 1 objects that are not live in the log, among them issue issue-1'
+    )
+  })
+
+  test("fails a connector whose listing skips a page when it resumes, and passes one that lists everything again each time", async () => {
+    const skipping = broken((connector) => ({
+      async *listIds(stream, cursor, signal) {
+        let skipped = cursor === null
+        for await (const page of whole(connector).listIds(stream, cursor, signal)) {
+          if (skipped) yield page
+          skipped = true
+        }
+      }
+    }))
+    // Each listing is read on a platform of its own: the first page is there to be asked for again.
+    const relisting = broken((connector) => ({ listIds: (stream, _cursor, signal) => whole(connector).listIds(stream, null, signal) }))
+
+    expect(await outcomeOf(skipping, LISTING)).toBe(
+      'the listing of stream "chat", stopped after page 1 of 2 and resumed, (1 rows) is not one whole listing (2 rows)'
+    )
+    expect(await outcomeOf(relisting, LISTING)).toBe(PASSED)
+  })
+
+  test("fails a recorded source whose listings each fit one page: stopping between two pages cannot be tried on it", async () => {
+    const page = (stream: string, ids: ItemRef[]): RecordedExchange => ({
+      request: { method: "GET", url: `https://${HOST}/v1/streams/${stream}/ids/0` },
+      response: { status: 200, body: JSON.stringify({ ids: ids.map(({ objectId, kind }) => ({ id: objectId, kind })), more: false }) }
+    })
+    const messages: ItemRef[] = [
+      { objectId: "m1", kind: "message" },
+      { objectId: "m4", kind: "message" }
+    ]
+    const listing = { exchanges: [page("chat", messages), page("tracker", [{ objectId: "issue-1", kind: "issue" }])] }
+
+    expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(
+      "no listing of the recorded source spans two pages, so stopping between pages cannot be tried"
+    )
+  })
+
+  test("fails a connector that says it lists no kind, and one that has no listing, when the recorded source declares one", async () => {
+    const listingNothing = broken((connector) => ({ capabilities: { ...connector.capabilities, listed: [] } }))
+    const unable = broken(() => ({ listIds: undefined }))
+
+    expect(await outcomeOf(listingNothing, LISTING)).toBe("the recorded source declares a listing, and the connector says it lists no kind")
+    expect(await outcomeOf(unable, LISTING)).toBe("the recorded source declares a listing, and the connector has none")
+  })
+})
+
+describe("connectorSuite, on what a connector answers when it is asked by id", () => {
+  /** A batch with every event of it said to be of another source than the example's. */
+  const fromElsewhere = (batch: Batch): Batch => ({ ...batch, events: batch.events.map((event) => ({ ...event, source: "elsewhere" })) })
+  /** The example connector answering each object that is still there under a version of another name, which sorts after the stored one. */
+  const renaming = answeringById((reading) => ({
+    ...reading,
+    events: reading.events.map((event) => ({ ...event, sourceVersion: `${event.sourceVersion}#again` }))
+  }))
+
+  test("passes the example connector, which answers with the version the log holds and tells a deletion from a disappearance", async () => {
+    expect(await outcomeOf(unbroken(), BY_ID)).toBe(PASSED)
+  })
+
+  test("asks once a stream, for the objects in the order the recorded source names them, each by the kind the log holds", async () => {
+    const asked: [stream: string, items: ItemRef[]][] = []
+    const noting = broken((connector) => ({
+      fetch(stream, items, signal) {
+        asked.push([stream, items])
+        return whole(connector).fetch(stream, items, signal)
+      }
+    }))
+
+    expect(await outcomeOf(noting, BY_ID)).toBe(PASSED)
+    const issues = ["issue-1", "issue-2", "issue-3"].map((objectId) => ({ objectId, kind: "issue" }))
+    expect(asked).toEqual([
+      ["chat", [{ objectId: "m1", kind: "message" }]],
+      ["tracker", issues]
+    ])
+  })
+
+  test("fails a connector whose sync yields events of another source than its own, all of them or the issues alone", async () => {
+    const mixed = yielding((batch) => ({
+      ...batch,
+      events: batch.events.map((event) => (event.kind === "issue" ? { ...event, source: "elsewhere" } : event))
+    }))
+
+    const named = "of the connector's own source, example, among them one of elsewhere: an item asked for by id names no source"
+    expect(await outcomeOf(yielding(fromElsewhere), OWN_SOURCE ?? "")).toBe(`10 of 10 events are not ${named}`)
+    expect(await outcomeOf(mixed, OWN_SOURCE ?? "")).toBe(`3 of 10 events are not ${named}`)
+  })
+
+  test.each<[string, (item: Reading["gone"][number]) => Reading["gone"], string]>([
+    ["a deleted object as hidden", (item) => [{ ...item, how: "hidden" }], "issue-2 is absent, not tombstone"],
+    ["a hidden object as deleted", (item) => [{ ...item, how: "deleted" }], "issue-3 is tombstone, not absent"],
+    ["nothing of an object that is gone", () => [], "issue-2 is upsert, not tombstone"]
+  ])("fails a connector that answers %s", async (_what, answered, found) => {
+    const mistaken = answeringById((reading) => ({ ...reading, gone: reading.gone.flatMap(answered) }))
+
+    expect(await outcomeOf(mistaken, BY_ID)).toBe(`asked for by id, the newest version of example object ${found}`)
+  })
+
+  test("fails a connector that answers a live object as gone", async () => {
+    const removing = answeringById((reading) => ({
+      ...reading,
+      events: [],
+      gone: [...reading.gone, ...reading.events.map(({ objectId, kind }) => ({ objectId, kind, how: "deleted" as const }))]
+    }))
+
+    expect(await outcomeOf(removing, BY_ID)).toBe(
+      `asked for by id, the newest version of example object m1 is tombstone, not ${EDITED.sourceVersion}`
+    )
+  })
+
+  test("fails a connector that answers a live object under a new version", async () => {
+    expect(await outcomeOf(renaming, BY_ID)).toBe(
+      `asked for by id, the newest version of example object m1 is ${EDITED.sourceVersion}#again, not ${EDITED.sourceVersion}`
+    )
+  })
+
+  test("stores what a connector answers in the stream it was asked of: a version it brought is live in that stream's listing", async () => {
+    // The listing's own test asks which objects are live in a stream, and not which version of each is.
+    expect(await outcomeOf(renaming, LISTING)).toBe(PASSED)
+  })
+
+  test("fails a connector that answers a live object under a name that sorts before the stored one: the log gains an event", async () => {
+    const renamingBehind = answeringById((reading) => ({
+      ...reading,
+      events: reading.events.map((event) => ({ ...event, sourceVersion: `0-${event.sourceVersion}` }))
+    }))
+
+    // The message and the issue that are still there each come back as an event the log did not hold, behind the version that is live.
+    expect(await outcomeOf(renamingBehind, BY_ID)).toBe(
+      "asking by id added 4 events for 2 removals: an object that is still there comes back as the version the sync stored"
+    )
+  })
+
+  test("fails a connector that answers with an event of another source", async () => {
+    const foreign = answeringById((reading) => ({ ...reading, events: reading.events.map((event) => ({ ...event, source: "elsewhere" })) }))
+
+    expect(await outcomeOf(foreign, BY_ID)).toBe("asked by id, the connector answered with 1 events of another source than its own")
+  })
+
+  test("fails a connector that reports an object the recorded source names as failed", async () => {
+    const failing = answeringById((reading) => ({
+      ...reading,
+      events: reading.events.filter(({ objectId }) => objectId !== "m1"),
+      failures: reading.events
+        .filter(({ objectId }) => objectId === "m1")
+        .map(({ source, kind, objectId }) => ({ source, kind, objectId, reason: "invalid_item" }))
+    }))
+
+    expect(await outcomeOf(failing, BY_ID)).toBe("asking for the recorded objects by id reported 1 of them as failed")
+  })
+
+  test("fails a connector that cannot be asked by id, when the recorded source says what asking shows", async () => {
+    const unable = broken(() => ({ fetch: undefined }))
+
+    expect(await outcomeOf(unable, BY_ID)).toBe("the recorded source says what asking by id shows, and the connector cannot be asked")
+  })
+
+  test("fails a recorded source that names an object the log does not hold, or one of another source than the connector's", async () => {
+    const fetched = declared(EXAMPLE.fetched)
+    const unheard = { source: "example", objectId: "m9", sourceVersion: at(0) }
+    const naming = (source: string): Partial<RecordedSource> => ({
+      fetched: { live: [{ source, objectId: "m1", sourceVersion: EDITED.sourceVersion }], deleted: [], hidden: [] }
+    })
+    // Every event of this one is of elsewhere, so the log holds the object the recorded source names, and under that source.
+    const foreign = yielding(fromElsewhere, naming("elsewhere"))
+
+    const expected = "to ask for by id: it has to be an object of the connector's own source, example, that a whole sync stored"
+    expect(await outcomeOf(unbroken({ fetched: { ...fetched, live: [...fetched.live, unheard] } }), BY_ID)).toBe(
+      `the recorded source names example object m9 ${expected}`
+    )
+    expect(await outcomeOf(unbroken(naming("elsewhere")), BY_ID)).toBe(`the recorded source names elsewhere object m1 ${expected}`)
+    expect(await outcomeOf(foreign, BY_ID)).toBe(`the recorded source names elsewhere object m1 ${expected}`)
+  })
+
+  test.each<[string, Pick<NonNullable<RecordedSource["fetched"]>, "live" | "deleted" | "hidden">]>([
+    ["is still there", { live: [{ source: "example", objectId: "m1", sourceVersion: EDITED.sourceVersion }], deleted: [], hidden: [] }],
+    ["was deleted", { live: [], deleted: [{ source: "example", objectId: "issue-2" }], hidden: [] }],
+    ["is out of sight", { live: [], deleted: [], hidden: [{ source: "example", objectId: "issue-3" }] }]
+  ])("passes a recorded source that names one object alone to ask for, one that %s", async (_which, named) => {
+    const { exchanges } = declared(EXAMPLE.fetched)
+
+    expect(await outcomeOf(unbroken({ fetched: { exchanges, ...named } }), BY_ID)).toBe(PASSED)
+  })
+
+  test("fails a recorded source whose section names no object to ask for, also on a connector that would reject when asked", async () => {
+    const naming: Partial<RecordedSource> = { fetched: { live: [], deleted: [], hidden: [] } }
+    const rejecting = broken(() => ({ fetch: () => Promise.reject(new UnavailableError()) }), naming)
+
+    expect(await outcomeOf(unbroken(naming), BY_ID)).toBe("the recorded source names no object to ask for by id")
+    expect(await outcomeOf(rejecting, BY_ID)).toBe("the recorded source names no object to ask for by id")
+  })
+
+  test("fails a recorded source that names an object the feed itself removed, in this test and in the one of the listing", async () => {
+    const fetched = declared(EXAMPLE.fetched)
+    // The second message, which the third page of the chat deletes: asked by id, the source says it is gone for good.
+    const gone: RecordedExchange = {
+      request: { method: "GET", url: `https://${HOST}/v1/items/m2` },
+      response: { status: 410, headers: { date: "Sat, 10 Oct 2026 10:00:00 GMT" } }
+    }
+    const removed: Partial<RecordedSource> = {
+      fetched: {
+        ...fetched,
+        exchanges: [...(fetched.exchanges ?? []), gone],
+        deleted: [...fetched.deleted, { source: "example", objectId: "m2" }]
+      }
+    }
+
+    const misplaced =
+      "the recorded source names example object m2 to ask for by id, and a whole sync left it removed: " +
+      "an object the feed itself removes belongs in deleted or missing"
+    expect(await outcomeOf(unbroken(removed), BY_ID)).toBe(misplaced)
+    expect(await outcomeOf(unbroken(removed), LISTING)).toBe(misplaced)
   })
 })

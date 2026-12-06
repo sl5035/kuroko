@@ -1,15 +1,22 @@
 import { RateLimitedError, SchemaDriftError } from "../connectors/errors"
 import { failureCode, isoTime } from "../ingest/encoding"
+import { readHead } from "../store/index"
 import type { ConnectorSubject, RecordedFailure, RegisterTest } from "./connectorSuite"
 import {
+  askById,
   BETWEEN_SYNCS_MS,
   check,
   checked,
   checkHolds,
+  checkRemoved,
   checkSame,
   everyRun,
+  fresh,
   hasCursor,
+  listedPages,
+  liveOf,
   onBench,
+  refName,
   sections,
   snapshot,
   storedEvents,
@@ -23,7 +30,7 @@ import {
  * that of planted texts on them all. A test runs only where its section is declared: not every source can be brought to give what it needs.
  */
 export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): void {
-  const { at, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, planted = [] } = subject.recorded
+  const { at, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, planted = [], listing, fetched } = subject.recorded
 
   if (credential !== undefined) {
     test("says of a credential the source takes who it acts as and what it offers to read", async () => {
@@ -154,5 +161,70 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
       const leak = planted.find((text) => said.some((words) => words.toLowerCase().includes(text.toLowerCase())))
       check(leak === undefined, `an error's message or a stored reason holds the planted text ${JSON.stringify(leak)}`)
     })
+  }
+
+  if (listing !== undefined) {
+    test("lists exactly the live objects of the kinds it says it lists, also when the listing stops after any page and resumes", () =>
+      onBench(at, async (bench) => {
+        await syncAll(bench, subject)
+        // The listing shows the source once the removals that only asking by id shows are made: the log is taken there first.
+        if (fetched !== undefined) await askById(bench, subject, fetched)
+        const { connector } = fresh(subject, { clock: bench.clock })
+        const { listed } = connector.capabilities
+        check(listed.length > 0, "the recorded source declares a listing, and the connector says it lists no kind")
+        let resumable = false
+        for (const stream of await connector.streams()) {
+          const pages = await listedPages(bench, subject, listing, stream, null)
+          const whole = pages.flatMap(({ ids }) => ids.map(refName)).sort()
+          const live = liveOf(bench, stream, listed).map(refName).sort()
+          const unlisted = live.filter((ref) => !whole.includes(ref))
+          const gone = whole.filter((ref) => !live.includes(ref))
+          const which = `the listing of stream ${JSON.stringify(stream)}`
+          check(
+            unlisted.length === 0,
+            `${which} leaves out ${unlisted.length} of the ${live.length} live objects, among them ${unlisted[0]}`
+          )
+          check(gone.length === 0, `${which} names ${gone.length} objects that are not live in the log, among them ${gone[0]}`)
+          for (let stopAfter = 1; stopAfter < pages.length; stopAfter++) {
+            resumable = true
+            const before = pages.slice(0, stopAfter)
+            const after = await listedPages(bench, subject, listing, stream, before.at(-1)?.cursor ?? null)
+            const resumed = [...new Set([...before, ...after].flatMap(({ ids }) => ids.map(refName)))].sort()
+            checkSame(
+              resumed,
+              [...new Set(whole)],
+              `${which}, stopped after page ${stopAfter} of ${pages.length} and resumed,`,
+              "one whole listing"
+            )
+          }
+        }
+        check(resumable, "no listing of the recorded source spans two pages, so stopping between pages cannot be tried")
+      }))
+  }
+
+  if (fetched !== undefined) {
+    test("asked by id, answers with the version the log holds, a deletion or a disappearance, and adds nothing", () =>
+      onBench(at, async (bench) => {
+        // A section that names no object would pass whatever the connector answers, one that always rejects included.
+        const named = fetched.live.length + fetched.deleted.length + fetched.hidden.length
+        check(named > 0, "the recorded source names no object to ask for by id")
+        await syncAll(bench, subject)
+        const { added, failures } = await askById(bench, subject, fetched)
+        check(failures === 0, `asking for the recorded objects by id reported ${failures} of them as failed`)
+        for (const { source, objectId, sourceVersion } of fetched.live) {
+          const head = readHead(bench.db, { accountId: bench.accountId, source, objectId })
+          const found = head?.op === "upsert" ? head.sourceVersion : (head?.op ?? "nothing")
+          check(
+            found === sourceVersion,
+            `asked for by id, the newest version of ${source} object ${objectId} is ${found}, not ${sourceVersion}`
+          )
+        }
+        const removals = checkRemoved(bench, fetched.deleted, "tombstone") + checkRemoved(bench, fetched.hidden, "absent")
+        check(
+          added === removals,
+          `asking by id added ${added} events for ${removals} removals: ` +
+            "an object that is still there comes back as the version the sync stored"
+        )
+      }))
   }
 }

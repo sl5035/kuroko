@@ -1,6 +1,15 @@
 import { z } from "zod"
-import type { Batch, CheckResult, Connector, Cursor, SourceEvent } from "../connectors/contract"
-import { appendBatch } from "../ingest/append"
+import {
+  type Batch,
+  type CheckResult,
+  type Connector,
+  type Cursor,
+  EVENT_KINDS,
+  type IdPage,
+  type ItemRef,
+  type SourceEvent
+} from "../connectors/contract"
+import { appendBatch, appendReading } from "../ingest/append"
 import { isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
 import { createAllowList } from "../platform/http"
@@ -62,6 +71,7 @@ export const ACCOUNT = "acct-suite"
 export const BETWEEN_SYNCS_MS = 60_000
 const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"])
 const GRAPHQL_BODY_SCHEMA = z.object({ query: z.string() })
+const EVENT_KIND_SCHEMA = z.enum(EVENT_KINDS)
 
 /** Runs `use` on a store of its own whose clock stands at `start`, and removes the store's folder afterwards. */
 export async function onBench<T>(start: string, use: (bench: Bench) => Promise<T>): Promise<T> {
@@ -207,10 +217,10 @@ export function sections(recorded: RecordedSource): StagedReplies[] {
 
 /**
  * Has the connector make every kind of read the suite has it make: a whole sync and the one that follows from its cursors, a sync
- * that ends inside the recording and the one that goes on from there, and each check and staged sync, whose failures are kept.
+ * inside the recording and the one that goes on from there, and each check, staged sync, read by id and listing, whose failures are kept.
  */
 export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
-  const { at, during, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage } = subject.recorded
+  const { at, during, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, listing, fetched } = subject.recorded
   const trail: Trail = { platforms: [], thrown: [], reasons: [] }
   const keep = (err: unknown): void => void trail.thrown.push(err)
   const watched: ConnectorSubject = {
@@ -244,6 +254,15 @@ export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
     const cut = await onBench(at, (bench) => syncUntilFailure(bench, watched, staged))
     if (cut.failed !== undefined) keep(cut.failed.thrown)
     trail.reasons.push(...cut.reasons)
+  }
+  // Asking by id and listing follow a whole sync into a store of their own, as the tests of both have them.
+  if (listing !== undefined || fetched !== undefined) {
+    await onBench(at, async (bench) => {
+      const { read: streams } = await syncAll(bench, watched)
+      if (fetched !== undefined) await askById(bench, watched, fetched).catch(keep)
+      if (listing !== undefined) for (const { stream } of streams) await listedTwice(bench, watched, listing, stream).catch(keep)
+      trail.reasons.push(...reasonsOf(bench))
+    })
   }
   return trail
 }
@@ -281,6 +300,86 @@ function decoded(form: string): string {
   }
 }
 
+/** Every page of one stream's listing from a cursor, read by a connector of its own on the responses staged for the listing. */
+export async function listedPages(
+  { clock, random }: Bench,
+  subject: ConnectorSubject,
+  staged: StagedReplies,
+  stream: string,
+  cursor: Cursor | null
+): Promise<IdPage[]> {
+  const { connector } = fresh(subject, { clock, random }, staged)
+  check(connector.listIds !== undefined, "the recorded source declares a listing, and the connector has none")
+  const pages: IdPage[] = []
+  for await (const page of connector.listIds(stream, cursor, unaborted())) pages.push(page)
+  return pages
+}
+
+/** Lists a stream from its start and, where that took more than one page, once more from the first page's cursor, as after a stop there. */
+async function listedTwice(bench: Bench, subject: ConnectorSubject, staged: StagedReplies, stream: string): Promise<void> {
+  const [first, ...rest] = await listedPages(bench, subject, staged, stream, null)
+  if (first !== undefined && rest.length > 0) await listedPages(bench, subject, staged, stream, first.cursor)
+}
+
+/** The live objects of the given kinds whose newest version was read in a stream. */
+export function liveOf({ db, accountId }: Bench, stream: string, kinds: readonly string[]): ItemRef[] {
+  const rows = db.all<ItemRef>(
+    "SELECT object_id AS objectId, kind FROM object_head WHERE account_id = ? AND stream = ? AND op = 'upsert'",
+    accountId,
+    stream
+  )
+  return rows.filter(({ kind }) => kinds.includes(kind))
+}
+
+/**
+ * Asks the connector by id for every object the recorded source names, stream by stream, and stores what it answers as the
+ * core does. Returns how many events that added and how many of the objects it reported as failed.
+ */
+export async function askById(
+  { db, accountId, clock, random }: Bench,
+  subject: ConnectorSubject,
+  fetched: NonNullable<RecordedSource["fetched"]>
+): Promise<{ added: number; failures: number }> {
+  const { connector } = fresh(subject, { clock, random }, fetched)
+  check(connector.fetch !== undefined, "the recorded source says what asking by id shows, and the connector cannot be asked")
+  const byStream = new Map<string, ItemRef[]>()
+  for (const { source, objectId } of [...fetched.live, ...fetched.deleted, ...fetched.hidden]) {
+    const head = readHead(db, { accountId, source, objectId })
+    const stream = head?.stream ?? null
+    check(
+      source === connector.source && head !== undefined && stream !== null,
+      `the recorded source names ${source} object ${objectId} to ask for by id: it has to be an object of the connector's own ` +
+        `source, ${connector.source}, that a whole sync stored`
+    )
+    check(
+      head.op === "upsert",
+      `the recorded source names ${source} object ${objectId} to ask for by id, and a whole sync left it removed: an object the feed ` +
+        "itself removes belongs in deleted or missing"
+    )
+    // An item is asked for as the kind the log holds it as: the recorded source names an object without one.
+    byStream.set(stream, [...(byStream.get(stream) ?? []), { objectId, kind: EVENT_KIND_SCHEMA.parse(head.kind) }])
+  }
+  const result = { added: 0, failures: 0 }
+  for (const [stream, items] of byStream) {
+    const reading = await connector.fetch(stream, items, unaborted())
+    const foreign = reading.events.filter((event) => event.source !== connector.source).length
+    check(foreign === 0, `asked by id, the connector answered with ${foreign} events of another source than its own`)
+    const appended = appendReading({ db, clock, random }, { accountId, stream, source: connector.source, reading })
+    result.added += appended.inserted
+    result.failures += appended.failures
+  }
+  return result
+}
+
+/** Checks that the newest version of each object is a removal of the given kind, and returns how many objects that was. */
+export function checkRemoved({ db, accountId }: Bench, objects: RecordedObject[], op: EventOp): number {
+  for (const { source, objectId } of objects) {
+    const found = readHead(db, { accountId, source, objectId })?.op ?? "nothing"
+    check(found === op, `asked for by id, the newest version of ${source} object ${objectId} is ${found}, not ${op}`)
+  }
+  return objects.length
+}
+
 /** Whether a batch of the stream is stored, and with it the cursor the next read goes on from. */
 export function hasCursor({ db, accountId }: Bench, stream: string): boolean {
   return (readStream(db, { accountId, stream })?.cursor ?? null) !== null
@@ -288,6 +387,10 @@ export function hasCursor({ db, accountId }: Bench, stream: string): boolean {
 
 export function versionName({ source, objectId, sourceVersion }: RecordedVersion): string {
   return `version ${sourceVersion} of ${source} object ${objectId}`
+}
+
+export function refName({ kind, objectId }: ItemRef): string {
+  return `${kind} ${objectId}`
 }
 
 export function snapshot({ db }: Bench): Snapshot {

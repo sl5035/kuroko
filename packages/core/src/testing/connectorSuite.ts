@@ -12,6 +12,7 @@ import {
   checkIsRead,
   checkSame,
   everyRun,
+  fresh,
   onBench,
   replay,
   snapshot,
@@ -247,6 +248,33 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
     for (const { http } of platforms) {
       for (const request of http.requests) checkIsRead(request, subject.reads ?? [])
     }
+  })
+
+  test("gives every event its own source, if it can be asked by id, lists what it holds or is pushed events", async () => {
+    const events = await yielded(subject)
+    const { connector } = fresh(subject, { clock: new FakeClock(Date.parse(at)) })
+    // What is asked for by id, listed or pushed is stored under the connector's source: what a sync yields has to lie there too.
+    if (connector.fetch === undefined && connector.listIds === undefined && connector.subscribe === undefined) return
+    const foreign = events.filter((event) => event.source !== connector.source)
+    check(
+      foreign.length === 0,
+      `${foreign.length} of ${events.length} events are not of the connector's own source, ${connector.source}, among them one of ` +
+        `${foreign[0]?.source}: an item asked for by id names no source`
+    )
+  })
+
+  test("comes with a recorded source that shows what its listing and asking it by id give, if it can do either", async () => {
+    const { connector } = fresh(subject, { clock: new FakeClock(Date.parse(at)) })
+    // Asked of the connector as every other test asks: one that cannot say what it reads fails here too.
+    await connector.streams()
+    check(
+      connector.listIds === undefined || subject.recorded.listing !== undefined,
+      "the connector lists what it holds, and the recorded source declares no listing to check that by"
+    )
+    check(
+      connector.fetch === undefined || subject.recorded.fetched !== undefined,
+      "the connector can be asked by id, and the recorded source does not say what asking shows"
+    )
   })
 
   const { edited = [], deleted = [], missing = [] } = subject.recorded

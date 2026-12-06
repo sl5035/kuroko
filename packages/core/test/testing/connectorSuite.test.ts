@@ -14,7 +14,7 @@ import {
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
 import { ABSENCE, allPassed, ALWAYS, DELETION, EDIT, outcomeOf, outcomes, PASSED } from "./support"
 
-const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS, UNREADABLE, AHEAD, ONLY_READS] = ALWAYS
+const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS, UNREADABLE, AHEAD, ONLY_READS, OWN_SOURCE, DECLARED] = ALWAYS
 
 const HOST = "api.example.test"
 
@@ -123,7 +123,7 @@ function subject(
 }
 
 describe("connectorSuite", () => {
-  test("registers its nine tests for every connector, and one more for each kind of change the recorded source declares", () => {
+  test("registers its eleven tests for every connector, and one more for each kind of change the recorded source declares", () => {
     const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
       const registered: string[] = []
       const { at: after, during, holds } = CONTENTS
@@ -590,6 +590,73 @@ describe("connectorSuite", () => {
     )
   })
 
+  // What a connector can do beside a sync, each as a member that answers with nothing: the suite here asks only whether it is there.
+  const ANSWERS_BY_ID: Partial<Connector> = { fetch: () => Promise.resolve({ events: [], gone: [], failures: [], at: CONTENTS.at }) }
+  const LISTS: Partial<Connector> = {
+    async *listIds() {
+      yield { ids: [], cursor: null }
+    }
+  }
+  const IS_PUSHED: Partial<Connector> = { subscribe: () => ({ close: () => Promise.resolve() }) }
+
+  test("passes a connector that is neither asked by id nor lists nor is pushed events, whatever source its events are of", async () => {
+    // The connector over pages calls itself made-up, and its events are of a chat and of a tracker.
+    expect(await outcomeOf(subject(paged(PAGES)), OWN_SOURCE ?? "")).toBe(PASSED)
+  })
+
+  test.each([
+    ["can be asked by id", ANSWERS_BY_ID],
+    ["lists what it holds", LISTS],
+    ["is pushed events", IS_PUSHED]
+  ])("fails a connector that %s and yields events of another source than its own", async (_what, able) => {
+    const foreign = wrapped(paged(PAGES), () => able)
+
+    expect(await outcomeOf(subject(foreign), OWN_SOURCE ?? "")).toBe(
+      "7 of 7 events are not of the connector's own source, made-up, among them one of slack: an item asked for by id names no source"
+    )
+  })
+
+  test("fails a connector that lists what it holds, or can be asked by id, when the recorded source does not declare as much", async () => {
+    expect(await outcomeOf(subject(wrapped(paged(PAGES), () => LISTS)), DECLARED ?? "")).toBe(
+      "the connector lists what it holds, and the recorded source declares no listing to check that by"
+    )
+    expect(await outcomeOf(subject(wrapped(paged(PAGES), () => ANSWERS_BY_ID)), DECLARED ?? "")).toBe(
+      "the connector can be asked by id, and the recorded source does not say what asking shows"
+    )
+    // Nothing is declared for a connector that is pushed events: the suite has no test of that.
+    expect(await outcomeOf(subject(wrapped(paged(PAGES), () => IS_PUSHED)), DECLARED ?? "")).toBe(PASSED)
+  })
+
+  test("asks a connector that does both for both sections: a declared listing does not stand for what asking by id shows", async () => {
+    const able = wrapped(paged(PAGES), () => ({ ...LISTS, ...ANSWERS_BY_ID }))
+    const fetched = { live: [], deleted: [], hidden: [] }
+
+    expect(await outcomeOf(subject(able, { listing: {}, fetched }), DECLARED ?? "")).toBe(PASSED)
+    expect(await outcomeOf(subject(able, { listing: {} }), DECLARED ?? "")).toBe(
+      "the connector can be asked by id, and the recorded source does not say what asking shows"
+    )
+    expect(await outcomeOf(subject(able, { fetched }), DECLARED ?? "")).toBe(
+      "the connector lists what it holds, and the recorded source declares no listing to check that by"
+    )
+  })
+
+  test("fails a connector that cannot say which streams it reads, in the test that asks it for nothing else", async () => {
+    const lost = wrapped(paged(PAGES), () => ({ streams: () => Promise.reject(new KurokoError("the account names no container")) }))
+
+    expect(await outcomeOf(subject(lost), DECLARED ?? "")).toBe("the account names no container")
+  })
+
+  test("fails every test with what building the connector threw: a test of the suite rejects, and none throws", async () => {
+    const unbuilt = subject(() => {
+      throw new KurokoError("the connector cannot be built")
+    })
+
+    const ended = await outcomes(unbuilt)
+
+    expect(Object.keys(ended)).toEqual([...ALWAYS, EDIT, DELETION, ABSENCE])
+    expect(new Set(Object.values(ended))).toEqual(new Set(["the connector cannot be built"]))
+  })
+
   test("fails a connector that tells of an edit under the old version's name, since the log then holds one version", async () => {
     const sameName = paged(PAGES, { alter: (event) => (event === EDITED ? { ...event, sourceVersion: FIRST.sourceVersion } : event) })
 
@@ -735,11 +802,13 @@ describe("connectorSuite, for a connector that reads over HTTP", () => {
     expect(lacking[TWICE ?? ""]).toBe(`no unused recording answers GET ${HOST}`)
   })
 
-  test("fails every test of a connector whose host was not declared: the platform refuses its requests", async () => {
-    const ended = await outcomes(subject(overHttp(HOST), { exchanges }, ["other.example.test"]))
+  test("fails every test of a connector whose host was not declared, but the one that asks nothing: its requests are refused", async () => {
+    const { [DECLARED ?? ""]: asked, ...reading } = await outcomes(subject(overHttp(HOST), { exchanges }, ["other.example.test"]))
 
     expect(
-      Object.values(ended).every((outcome) => outcome.startsWith(`request to ${HOST} refused: the host is not on the allow-list`))
+      Object.values(reading).every((outcome) => outcome.startsWith(`request to ${HOST} refused: the host is not on the allow-list`))
     ).toBe(true)
+    // The last of the tests for every connector asks what the connector can do and what was recorded for that: no request is made.
+    expect(asked).toBe(PASSED)
   })
 })
