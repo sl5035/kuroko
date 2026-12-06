@@ -156,9 +156,9 @@ const COLUMNS: Record<string, string[]> = {
   ],
   principal: ["id TEXT NOT NULL KEY 1", "display_name TEXT", "is_self INTEGER NOT NULL DEFAULT 0", "created_at TEXT NOT NULL"]
 }
-// Each index as its table and columns, then whether it holds one row per value and whether it covers only some rows.
+// Each index as its table and columns, then whether it holds one row per value and, where it covers only some rows, which.
 const INDEX_SHAPES = [
-  "alias_claim: alias(claim_id) PARTIAL",
+  "alias_claim: alias(claim_id) WHERE claim_id IS NOT NULL",
   "alias_norm: alias(alias_norm)",
   "claim_derivation: claim(derivation_id)",
   "claim_key: claim(subject_id, predicate)",
@@ -167,11 +167,11 @@ const INDEX_SHAPES = [
   "fact_claim_claim: fact_claim(claim_id)",
   "fact_episode: fact(episode_id)",
   "fact_key: fact(subject_id, predicate, valid_from DESC)",
-  "fact_one_current: fact(subject_id, predicate) UNIQUE PARTIAL",
-  "fact_one_version: fact(episode_id) UNIQUE PARTIAL",
-  "fact_retracted: fact(retracted_at) PARTIAL",
-  "fact_value: fact(value_key, predicate) PARTIAL",
-  "identity_email: identity(email_norm) PARTIAL",
+  "fact_one_current: fact(subject_id, predicate) UNIQUE WHERE single = 1 AND status = 'asserted' AND valid_to IS NULL AND retracted_at IS NULL",
+  "fact_one_version: fact(episode_id) UNIQUE WHERE retracted_at IS NULL",
+  "fact_retracted: fact(retracted_at) WHERE retracted_at IS NOT NULL",
+  "fact_value: fact(value_key, predicate) WHERE retracted_at IS NULL AND valid_to IS NULL",
+  "identity_email: identity(email_norm) WHERE email_norm IS NOT NULL",
   "identity_principal: identity(principal_id)"
 ]
 
@@ -204,13 +204,15 @@ function columnsOf(db: Db, table: string): string[] {
     })
 }
 
+// No pragma gives the condition of a partial index: it is read from the statement the schema keeps for the index.
 function indexShapes(db: Db): string[] {
   return db
     .all<{ shape: string }>(
       `SELECT s.name || ': ' || s.tbl_name || '(' || (
          SELECT group_concat(x.name || iif(x."desc" = 1, ' DESC', ''), ', ' ORDER BY x.seqno)
          FROM pragma_index_xinfo(s.name) x WHERE x.key = 1
-       ) || ')' || iif(l."unique" = 1, ' UNIQUE', '') || iif(l.partial = 1, ' PARTIAL', '') AS shape
+       ) || ')' || iif(l."unique" = 1, ' UNIQUE', '')
+         || iif(l.partial = 1, ' ' || substr(s.sql, instr(s.sql, 'WHERE ')), '') AS shape
        FROM sqlite_schema s JOIN pragma_index_list(s.tbl_name) l ON l.name = s.name
        WHERE s.type = 'index' AND s.name NOT LIKE 'sqlite_%' ORDER BY s.name`
     )
