@@ -298,6 +298,20 @@ describe("recomputeKey", () => {
     ])
   })
 
+  test("two values at one instant, after two earlier stretches: the later is stored, and the stretch before it names it", () => {
+    const db = timelineDatabase()
+    insertClaim(db, said({ value: "ines", at: "2026-09-01T00:00:00.000Z" }))
+    insertClaim(db, said({ value: "maya", at: CREATED, ordinal: 1 }))
+    // Sam and then Theo within one instant. Sam's stretch is not kept, so Maya's has to name Theo's: the table holds no other.
+    insertClaim(db, said({ value: "sam", at: CHANGED, ordinal: 2 }))
+    insertClaim(db, said({ value: "theo", at: CHANGED, ordinal: 3 }))
+
+    expect(recomputeKey(db, OWNER, RECORDED)).toEqual({ retracted: 0, inserted: 3, kept: 0 })
+
+    expect(believedOf(db, OWNER)).toBe("ines[09-01T00:00,10-01T09:30) maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,open)")
+    expect(unsound(db, OWNER)).toEqual([])
+  })
+
   test("an owner that only a message names is proposed, and a decision that a message states is asserted", () => {
     const db = timelineDatabase()
     const decision: FactKey = { subjectId: ISSUE, predicate: "decision" }
@@ -335,15 +349,22 @@ describe("recomputeKey", () => {
     // The same kind of claim about the issue on linear, where an owner is one at a time: the second ends the first.
     insertClaim(db, said({ value: "ines", at: CREATED, op: "add" }))
     insertClaim(db, said({ value: "sam", at: CHANGED, op: "add" }))
+    // And the pull request's own state: on github it is the owner that holds several, so a state still ends the one before.
+    const state: FactKey = { subjectId: assignees.subjectId, predicate: "status" }
+    insertClaim(db, said({ value: "open", at: CREATED, kind: "category", category: "started", key: state, object: PULL_REQUEST }))
+    insertClaim(db, said({ value: "merged", at: CHANGED, kind: "category", category: "completed", key: state, object: PULL_REQUEST }))
 
     expect(recomputeKey(db, assignees, "2026-11-01T10:00:00.000Z")).toEqual({ retracted: 0, inserted: 3, kept: 0 })
     expect(recomputeKey(db, OWNER, "2026-11-01T10:00:00.000Z")).toEqual({ retracted: 0, inserted: 2, kept: 0 })
+    expect(recomputeKey(db, state, "2026-11-01T10:00:00.000Z")).toEqual({ retracted: 0, inserted: 2, kept: 0 })
 
     expect(believedOf(db, assignees)).toBe("theo[10-27T11:00,10-30T09:00) maya[10-28T09:00,open) theo[11-01T09:00,open)")
     expect(believedOf(db, OWNER)).toBe("ines[10-01T09:30,10-10T10:05) sam[10-10T10:05,open)")
-    expect(db.all("SELECT DISTINCT subject_id AS subject, single FROM fact ORDER BY single")).toEqual([
-      { subject: assignees.subjectId, single: 0 },
-      { subject: ISSUE, single: 1 }
+    expect(believedOf(db, state)).toBe("open[10-01T09:30,10-10T10:05) merged[10-10T10:05,open)")
+    expect(db.all("SELECT DISTINCT subject_id AS subject, predicate, single FROM fact ORDER BY single, predicate")).toEqual([
+      { subject: assignees.subjectId, predicate: "owner", single: 0 },
+      { subject: ISSUE, predicate: "owner", single: 1 },
+      { subject: assignees.subjectId, predicate: "status", single: 1 }
     ])
   })
 
@@ -400,6 +421,20 @@ describe("replaceObjectClaims", () => {
     expect(believedOf(db, STATUS)).toBe("state-1[10-01T09:30,open)")
     expect(believedOf(db, { subjectId: topic, predicate: "decision" })).toBe("3[10-11T00:00,open)")
     expect(believedOf(db, { subjectId: topic, predicate: "owner" })).toBe("ines[10-11T00:00,open):proposed")
+  })
+
+  test("a claim that names another object is stored under the object being replaced, where the next reading of it finds the claim", () => {
+    const db = timelineDatabase()
+    // A whole claim, as whoever derived its id has it in hand: the type takes one, since it only leaves the object's names out.
+    const whole = said({ value: "maya", at: CREATED, object: MESSAGE })
+
+    expect(replaceObjectClaims(db, ISSUE_OBJECT, [whole], RECORDED)).toEqual([OWNER])
+
+    expect(db.all("SELECT account_id, source, object_id FROM claim")).toEqual([
+      { account_id: ACCOUNT, source: "linear", object_id: "issue:ENG-101" }
+    ])
+    expect(replaceObjectClaims(db, ISSUE_OBJECT, [], NEXT_DAY)).toEqual([OWNER])
+    expect(count(db, "claim")).toBe(0)
   })
 
   test("the same claims again change no fact, and every believed version has its evidence again", () => {
