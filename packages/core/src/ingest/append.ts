@@ -23,7 +23,7 @@ import {
 import { enqueueDerivation } from "./derive"
 import { isoTime, sha256 } from "./encoding"
 import { truncateLogSoon } from "./truncate"
-import { parentLabel, unitKeyOf } from "./units"
+import { hasUnit, parentLabel, unitKeyOf } from "./units"
 
 export interface AppendRequest {
   accountId: string
@@ -256,12 +256,12 @@ function isNewer(event: SourceEvent, head: ObjectHead): boolean {
   return sortsAfter(event.sourceVersion, head.sourceVersion)
 }
 
-/** The unit keys of those of the objects that are live. */
+/** The unit keys of those of the objects that are live and of a kind that has units. */
 function unitKeysOf(db: Db, { accountId, source }: ObjectRef, objectIds: Iterable<string>): string[] {
   const keys: string[] = []
   for (const objectId of objectIds) {
     const placement = readPlacement(db, { accountId, source, objectId })
-    if (placement !== undefined) keys.push(unitKeyOf(placement))
+    if (placement !== undefined && hasUnit(placement.kind)) keys.push(unitKeyOf(placement))
   }
   return keys
 }

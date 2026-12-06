@@ -20,6 +20,7 @@ import {
   message,
   openBench,
   OTHER_ACCOUNT,
+  person,
   rows,
   search,
   TurnHoldingClock,
@@ -306,6 +307,20 @@ describe("rebuildChunks", () => {
       { kind: "delete", unit: "zebra doc:document:never-written", chunk: "stray-last" }
     ])
     assertIndexInStep(bench.db)
+  })
+
+  test("passes over a person, which is no unit and no chunk: its row of the log and its head stay what they were", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), person("u-maya")])
+    await deriveQueued(bench)
+    const stored = () => (["source_event", "object_head", "chunk"] as const).map((table) => rows(bench.db, table))
+    const before = stored()
+
+    const rebuilt = await rebuildChunks(bench, ACCOUNT)
+
+    expect(rebuilt).toEqual({ units: 1, chunks: 1, failed: 0 })
+    expect(before.map((table) => table.length)).toEqual([2, 2, 1])
+    expect(stored()).toEqual(before)
   })
 
   test("a unit that cannot be derived fails alone: the rest is rebuilt, and the result and the log count it by its error's name", async () => {

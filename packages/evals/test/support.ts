@@ -65,12 +65,13 @@ export function holds(text: string, phrase: string): boolean {
 }
 
 /**
- * What one version of an object can be searched by: its title, when it has one, its text, and the fields a tracker shows
- * beside them, each by its name; nothing once it is removed.
+ * What one version of an object can be searched by: its title and its text, where it has them, and the fields a tracker
+ * shows beside them, each by its name; nothing once it is removed.
  */
 export function searchableText(event: SourceEvent): string {
   if (event.op !== "upsert") return ""
   const title = "title" in event.payload ? [event.payload.title] : []
+  const text = "text" in event.payload ? [event.payload.text] : []
   const fields = "fields" in event.payload ? Object.entries(event.payload.fields ?? {}).map(([name, value]) => `${name}: ${value}`) : []
-  return [...title, event.payload.text, ...fields].join("\n")
+  return [...title, ...text, ...fields].join("\n")
 }

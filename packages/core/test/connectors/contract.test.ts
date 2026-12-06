@@ -1,7 +1,14 @@
 import { describeIssues } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { z } from "zod"
-import { fieldChangeSchema, PAYLOAD_SCHEMAS, STATUS_CATEGORIES } from "../../src/connectors/contract"
+import {
+  EVENT_KINDS,
+  fieldChangeSchema,
+  PAYLOAD_SCHEMAS,
+  personRef,
+  sourceEventSchema,
+  STATUS_CATEGORIES
+} from "../../src/connectors/contract"
 
 const AT = "2026-10-10T09:00:00.000Z"
 
@@ -31,11 +38,41 @@ const DOCUMENT = {
   containerId: null
 }
 
+/** A person of whom the source says everything it can. */
+const PERSON = {
+  url: "https://tracker.example.test/people/u-maya",
+  createdAt: AT,
+  displayName: "Maya Okafor",
+  handle: "maya",
+  email: "maya@example.test",
+  bot: false
+}
+
+/** The event of that person, as their source's connector yields it. */
+const PERSON_EVENT = {
+  source: "linear",
+  kind: "person",
+  objectId: "linear:user:u-maya",
+  sourceVersion: AT,
+  op: "upsert",
+  via: "poll",
+  occurredAt: AT,
+  actorRef: null,
+  visibility: "public",
+  payload: PERSON
+}
+
 /** Where a value breaks a schema and how; the empty string when it fits. */
 function faultOf(schema: z.ZodType, value: unknown): string {
   const parsed = schema.safeParse(value)
   return parsed.success ? "" : describeIssues(parsed.error)
 }
+
+describe("the kinds of event", () => {
+  test("are seven: the six that are cut into chunks, and the person", () => {
+    expect(EVENT_KINDS).toEqual(["message", "issue", "pull_request", "comment", "document", "transcript_segment", "person"])
+  })
+})
 
 describe("the status categories", () => {
   test("are five, the same for every source", () => {
@@ -98,7 +135,7 @@ describe("what an item carries beside its fields", () => {
   test("a document takes fields and the same beside them, still fits with none of it, and refuses a history and a key", () => {
     const project = {
       ...DOCUMENT,
-      fields: { status: "In Progress", lead: "Maya Okafor", targetDate: "2026-11-14", progress: 0.4, paused: false, milestone: null },
+      fields: { status: "In Progress", lead: "Maya Okafor", targetDate: "2026-11-14", progress: 0.4, paused: false, health: null },
       refs: { status: "state-started" },
       statusCategory: "started"
     }
@@ -106,5 +143,67 @@ describe("what an item carries beside its fields", () => {
     expect([DOCUMENT, project].map((payload) => PAYLOAD_SCHEMAS.document.parse(payload))).toEqual([DOCUMENT, project])
     expect(faultOf(PAYLOAD_SCHEMAS.document, { ...DOCUMENT, changes: [] })).toBe("(root): unrecognized_keys")
     expect(faultOf(PAYLOAD_SCHEMAS.document, { ...DOCUMENT, key: "ENG-142" })).toBe("(root): unrecognized_keys")
+  })
+})
+
+describe("a person", () => {
+  test("takes a name and whether it is a bot, and a handle, an email, a link and a creation time or null for each", () => {
+    const login = { url: null, createdAt: null, displayName: "maya-okafor", handle: null, email: null, bot: true }
+
+    expect([PERSON, login].map((payload) => PAYLOAD_SCHEMAS.person.parse(payload))).toEqual([PERSON, login])
+  })
+
+  // What a source does not say of a person is null, never an empty text; and a person wrote nothing, so it has no author and no text.
+  test("refuses an author, a text, a name, a handle or an email that is empty, and a person not said to be a bot or not", () => {
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, authorName: "Maya Okafor" })).toBe("(root): unrecognized_keys")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, text: "Leads the platform team." })).toBe("(root): unrecognized_keys")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, displayName: "" })).toBe("displayName: too_small")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, displayName: null })).toBe("displayName: invalid_type")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, handle: "" })).toBe("handle: too_small")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, email: "" })).toBe("email: too_small")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, bot: undefined })).toBe("bot: invalid_type")
+  })
+
+  test("alone may leave open when it was created: an object of every other kind must say", () => {
+    const open = EVENT_KINDS.filter((kind) => PAYLOAD_SCHEMAS[kind].shape.createdAt.safeParse(null).success)
+
+    expect(open).toEqual(["person"])
+  })
+})
+
+describe("personRef", () => {
+  test("is the id of a person: their source, then `user`, then the source's own id for them", () => {
+    expect(personRef("linear", "u1")).toBe("linear:user:u1")
+    expect(personRef("github", "501")).toBe("github:user:501")
+  })
+})
+
+describe("an event of a person", () => {
+  test("fits under the person's id, also when the source's own id holds a colon", () => {
+    const colon = { ...PERSON_EVENT, objectId: "linear:user:team:u-maya" }
+
+    expect(PERSON_EVENT.objectId).toBe(personRef("linear", "u-maya"))
+    expect([PERSON_EVENT, colon].map((event) => sourceEventSchema.parse(event))).toEqual([PERSON_EVENT, colon])
+  })
+
+  test.each(["u-maya", "linear:user:", "github:user:u-maya", " linear:user:u-maya"])(
+    "is no event under the id %j, which is not the id of a person of its source",
+    (objectId) => {
+      expect(faultOf(sourceEventSchema, { ...PERSON_EVENT, objectId })).toBe("objectId: custom")
+    }
+  )
+
+  test.each(["tombstone", "absent"])("is held to the same id when it is a removal, with the op %s", (op) => {
+    const removal = { ...PERSON_EVENT, op, payload: null }
+
+    expect(sourceEventSchema.parse(removal)).toEqual(removal)
+    expect(faultOf(sourceEventSchema, { ...removal, objectId: "u-maya" })).toBe("objectId: custom")
+  })
+
+  test("leaves an event of another kind free in its id: a document may even have a person's", () => {
+    const document = { ...PERSON_EVENT, kind: "document", payload: DOCUMENT }
+
+    expect(sourceEventSchema.parse({ ...document, objectId: "doc-1" })).toEqual({ ...document, objectId: "doc-1" })
+    expect(sourceEventSchema.parse(document)).toEqual(document)
   })
 })

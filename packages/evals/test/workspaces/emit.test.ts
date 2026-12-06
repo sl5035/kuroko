@@ -176,7 +176,7 @@ describe("the events of the small world", () => {
     })
 
     expect(dates.length).toBeGreaterThan(ALL_EVENTS.length)
-    expect(dates.filter((date) => date < SMALL_WORLD.start || date > SMALL_WORLD.end)).toEqual([])
+    expect(dates.filter((date) => date === null || date < SMALL_WORLD.start || date > SMALL_WORLD.end)).toEqual([])
   })
 
   test("were all read in one backfill, by the people the world names", () => {
@@ -335,7 +335,9 @@ describe("the pull request", () => {
 
 describe("the document", () => {
   test("names its author on its first line and puts each section under a heading", () => {
-    const [first, second] = payloadsOf(objectOf("billing-migration-design")).map((payload) => payload.text)
+    const [first, second] = payloadsOf(objectOf("billing-migration-design")).map((payload) =>
+      "text" in payload ? payload.text : undefined
+    )
 
     expect(first?.split("\n\n").filter((_block, index) => index % 2 === 1)).toEqual([
       "## Goal",
@@ -350,8 +352,13 @@ describe("the document", () => {
   })
 
   test("keeps the author it was written by when someone else edits it", () => {
+    const written = payloadsOf(objectOf("billing-migration-design")).map((payload) => [
+      "authorName" in payload ? payload.authorName : undefined,
+      payload.createdAt
+    ])
+
     expect(versionsOf(objectOf("billing-migration-design")).map((version) => version.actorRef)).toEqual(["maya", "theo"])
-    expect(payloadsOf(objectOf("billing-migration-design")).map((payload) => [payload.authorName, payload.createdAt])).toEqual([
+    expect(written).toEqual([
       ["Maya Okafor", "2026-10-05T14:00:00.000Z"],
       ["Maya Okafor", "2026-10-05T14:00:00.000Z"]
     ])

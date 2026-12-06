@@ -1,4 +1,13 @@
-import type { Batch, Connector, Cursor, ItemFailure, PayloadOf, SourceEvent, SyncWindow } from "../../src/connectors/contract"
+import {
+  personRef,
+  type Batch,
+  type Connector,
+  type Cursor,
+  type ItemFailure,
+  type PayloadOf,
+  type SourceEvent,
+  type SyncWindow
+} from "../../src/connectors/contract"
 import { appendBatch, type AppendResult } from "../../src/ingest/append"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
@@ -85,7 +94,7 @@ function upsert(
   payload: NonNullable<SourceEvent["payload"]>,
   envelope: Envelope
 ) {
-  const occurredAt = envelope.occurredAt ?? payload.createdAt
+  const occurredAt = envelope.occurredAt ?? payload.createdAt ?? at(0)
   const event: SourceEvent = {
     source,
     objectId,
@@ -156,6 +165,20 @@ export function document(objectId: string, payload: Partial<PayloadOf<"document"
     ...payload
   }
   return upsert("gdrive", "document", objectId, whole, envelope)
+}
+
+/** Someone the made-up tracker calls `id`, as the event of their own: its id is the one every event names that person by. */
+export function person(id: string, payload: Partial<PayloadOf<"person">> = {}, envelope: Envelope = {}): SourceEvent {
+  const whole: PayloadOf<"person"> = {
+    url: `https://tracker.example.test/people/${id}`,
+    createdAt: at(0),
+    displayName: "Maya Okafor",
+    handle: "maya",
+    email: "maya@example.test",
+    bot: false,
+    ...payload
+  }
+  return upsert("linear", "person", personRef(envelope.source ?? "linear", id), whole, envelope)
 }
 
 /** One final line of the made-up meeting `meeting-1`, numbered `seq` and starting five seconds after the line before it. */

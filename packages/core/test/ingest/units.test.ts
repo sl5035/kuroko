@@ -1,6 +1,15 @@
 import { describe, expect, test } from "vitest"
-import type { PayloadOf, Visibility } from "../../src/connectors/contract"
-import { buildUnit, isMessageUnitKey, parentLabel, parseUnitKey, unitKeyOf, type Member, type UnitObject } from "../../src/ingest/units"
+import { EVENT_KINDS, type PayloadOf, type Visibility } from "../../src/connectors/contract"
+import {
+  buildUnit,
+  hasUnit,
+  isMessageUnitKey,
+  parentLabel,
+  parseUnitKey,
+  unitKeyOf,
+  type Member,
+  type UnitObject
+} from "../../src/ingest/units"
 import { KurokoError } from "../../src/platform/errors"
 import { at, SECOND } from "./support"
 
@@ -144,6 +153,37 @@ describe("unitKeyOf", () => {
       "a live transcript_segment has no sequence number"
     )
     expect(() => unitKeyOf(placed({ kind: "calendar_event", objectId: "e1" }))).toThrow(KurokoError)
+  })
+
+  test("refuses a person, which belongs to no unit: a caller that can meet any kind asks hasUnit first", () => {
+    const person = placed({ kind: "person", objectId: "linear:user:u-maya", createdAt: at(0) })
+
+    expect(() => unitKeyOf(person)).toThrow(KurokoError)
+    expect(() => unitKeyOf(person)).toThrow("an object of kind person belongs to no unit")
+  })
+})
+
+describe("hasUnit", () => {
+  test("is true for the six kinds that are cut into chunks, each of which unitKeyOf has a key for, and false for a person", () => {
+    const keyOf = (kind: string) => unitKeyOf(placed({ kind, objectId: "o1", containerId: "C-launch", createdAt: at(0), seq: 3 }))
+
+    expect(EVENT_KINDS.map((kind) => [kind, hasUnit(kind)])).toEqual([
+      ["message", true],
+      ["issue", true],
+      ["pull_request", true],
+      ["comment", true],
+      ["document", true],
+      ["transcript_segment", true],
+      ["person", false]
+    ])
+    expect(EVENT_KINDS.filter(hasUnit).map(keyOf)).toEqual([
+      `window:C-launch:${at(0)}`,
+      "object:o1",
+      "object:o1",
+      "object:o1",
+      "doc:o1",
+      "meeting:C-launch:0"
+    ])
   })
 })
 

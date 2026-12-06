@@ -21,7 +21,7 @@ import { CHUNKER_VERSION, chunkUnit } from "./chunker"
 import { embeddingText, vectorIndexInUse } from "./embed"
 import { isoTime, sha256 } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
-import { buildUnit, isMessageUnitKey, parseUnitKey, unitKeyOf, type Member, type Unit, type UnitSelector } from "./units"
+import { buildUnit, hasUnit, isMessageUnitKey, parseUnitKey, unitKeyOf, type Member, type Unit, type UnitSelector } from "./units"
 
 /** The kind of the jobs that derive a unit. */
 export const DERIVE_JOB = "derive"
@@ -129,7 +129,7 @@ function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string, kno
 /** The live objects whose unit is this one: the store finds the candidates, and the unit rules decide. */
 function liveMembers(db: Db, ref: UnitRef): Member[] {
   return candidates(db, ref, parseUnitKey(ref.unitKey))
-    .filter((row) => unitKeyOf(row) === ref.unitKey)
+    .filter((row) => hasUnit(row.kind) && unitKeyOf(row) === ref.unitKey)
     .map(toMember)
 }
 

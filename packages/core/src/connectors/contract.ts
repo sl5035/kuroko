@@ -46,7 +46,7 @@ const besideFields = {
   statusCategory: statusCategorySchema.nullable().optional()
 }
 
-/** What every object carries: where it lives, who wrote it and when it first appeared. */
+/** What every object but a person carries: where it lives, who wrote it and when it first appeared. */
 const objectBase = {
   url: z.string().url().nullable(),
   createdAt: isoTimeSchema,
@@ -104,6 +104,17 @@ export const PAYLOAD_SCHEMAS = {
     startMs: z.number().int().nonnegative(),
     endMs: z.number().int().nonnegative(),
     text: z.string()
+  }),
+  /** Someone a source knows, stored so that a name can be put to an id. It is never cut into a chunk. */
+  person: z.strictObject({
+    url: z.string().url().nullable(),
+    /** When the source says the person joined; null where it does not say. */
+    createdAt: isoTimeSchema.nullable(),
+    displayName: z.string().min(1),
+    handle: z.string().min(1).nullable(),
+    /** Only an address the source vouches for; else null. */
+    email: z.string().min(1).nullable(),
+    bot: z.boolean()
   })
 } as const
 
@@ -137,8 +148,24 @@ const removalSchema = z.strictObject({
   payload: z.null()
 })
 
+/**
+ * The id of a person of a source. An event's `actorRef`, a change's `actorRef` and refs, an entry of `refs.assignee` and
+ * the person's own event all use it.
+ */
+export function personRef(source: string, id: string): string {
+  return `${source}:user:${id}`
+}
+
+function isPersonRef(source: string, ref: string): boolean {
+  const prefix = personRef(source, "")
+  return ref.startsWith(prefix) && ref.length > prefix.length
+}
+
 /** One recorded change at a source. Events are the only thing a connector produces. */
-export const sourceEventSchema = z.union([...upsertSchemas, removalSchema])
+export const sourceEventSchema = z
+  .union([...upsertSchemas, removalSchema])
+  // A person's event is found by the id every other event names the person by.
+  .refine(({ kind, source, objectId }) => kind !== "person" || isPersonRef(source, objectId), { path: ["objectId"] })
 export type SourceEvent = z.output<typeof sourceEventSchema>
 
 /** A connector's bookmark in one stream: any JSON value the connector can resume from. */

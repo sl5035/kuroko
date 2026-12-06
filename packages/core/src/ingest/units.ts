@@ -38,10 +38,13 @@ interface Version {
   visibility: Visibility
 }
 
-/** A live object as its unit sees it: the newest version, with its content. */
-export type Member = { [K in EventKind]: Version & { kind: K; payload: PayloadOf<K> } }[EventKind]
+/** The kinds whose objects are cut into chunks. A person is stored and never cut. */
+type CutKind = Exclude<EventKind, "person">
 
-type MemberOf<K extends EventKind> = Extract<Member, { kind: K }>
+/** A live object as its unit sees it: the newest version, with its content. */
+export type Member = { [K in CutKind]: Version & { kind: K; payload: PayloadOf<K> } }[CutKind]
+
+type MemberOf<K extends CutKind> = Extract<Member, { kind: K }>
 
 /** What the object a comment was made on is called. */
 export interface ParentName {
@@ -88,7 +91,12 @@ interface Shape {
   members: Member[]
 }
 
-/** The key of the unit an object belongs to; every live object is in exactly one. */
+/** Whether objects of a kind belong to a unit. A person does not: it is stored, and never cut into a chunk. */
+export function hasUnit(kind: string): boolean {
+  return kind !== "person"
+}
+
+/** The key of the unit an object belongs to; every live object whose kind has units is in exactly one. */
 export function unitKeyOf(object: UnitObject): string {
   switch (object.kind) {
     case "message":
@@ -257,7 +265,7 @@ function fieldsLine(fields: PayloadOf<"issue">["fields"]): string {
     .join(" · ")
 }
 
-function ofKind<K extends EventKind>(members: readonly Member[], ...kinds: K[]): MemberOf<K>[] {
+function ofKind<K extends CutKind>(members: readonly Member[], ...kinds: K[]): MemberOf<K>[] {
   return members.filter((member): member is MemberOf<K> => kinds.some((kind) => kind === member.kind))
 }
 

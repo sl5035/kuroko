@@ -27,6 +27,7 @@ import {
   MINUTE,
   openBench,
   OTHER_ACCOUNT,
+  person,
   queuedUnits,
   refuseObject,
   removal,
@@ -1024,6 +1025,88 @@ describe("appendBatch and the units an event leaves stale", () => {
     append(bench, [comment("c1", { parentId: "issue-1" })])
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:c1"])
+  })
+})
+
+describe("appendBatch and a person", () => {
+  const MAYA = "linear:user:u-maya"
+
+  test("a person is stored with its content and moves a head like any object, and leaves no unit stale: nothing is queued", () => {
+    const bench = openBench()
+    const maya = person("u-maya")
+    const renamed = person("u-maya", { displayName: "Maya Okafor-Brandt" }, { occurredAt: at(5) })
+
+    const appended = [append(bench, [maya]), append(bench, [renamed])]
+
+    expect(appended).toEqual([
+      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] },
+      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] }
+    ])
+    expect(storedEvents(bench.db)).toEqual([
+      { seq: 1, objectId: MAYA, sourceVersion: at(0), op: "upsert", payload: maya.payload },
+      { seq: 2, objectId: MAYA, sourceVersion: at(5), op: "upsert", payload: renamed.payload }
+    ])
+    expect(head(bench, "linear", MAYA)).toMatchObject({
+      kind: "person",
+      latestSeq: 2,
+      op: "upsert",
+      occurredAt: at(5),
+      createdAt: at(0),
+      parentId: null,
+      containerId: null,
+      key: null
+    })
+    expect(queuedUnits(bench.db)).toEqual([])
+  })
+
+  test("a person whose source does not say when they joined has a head with no creation time, and is live", () => {
+    const bench = openBench()
+
+    append(bench, [person("u-theo", { createdAt: null }, { occurredAt: at(4) })])
+
+    expect(head(bench, "linear", "linear:user:u-theo")).toMatchObject({ kind: "person", op: "upsert", occurredAt: at(4), createdAt: null })
+    expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "linear", objectId: "linear:user:u-theo" })).toMatchObject({
+      kind: "person",
+      createdAt: null
+    })
+  })
+
+  test("beside an issue in one batch, only the issue's unit is queued", () => {
+    const bench = openBench()
+
+    expect(append(bench, [person("u-theo"), issue("issue-1"), person("u-maya")])).toEqual({
+      inserted: 3,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:issue-1"])
+  })
+
+  test("a person not named by its id is no event: it is a failure under what it was named, and the rest of its batch is stored", () => {
+    const bench = openBench()
+    const misnamed: SourceEvent = { ...person("u-maya"), objectId: "u-maya" }
+
+    expect(append(bench, [misnamed, issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 1, erasedAnswers: [] })
+
+    expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["issue-1"])
+    expect(failures(bench)).toMatchObject([{ source: "linear", kind: "person", objectId: "u-maya", reason: "invalid_event" }])
+    expect(head(bench, "linear", "u-maya")).toBeUndefined()
+  })
+
+  test("a person's tombstone erases its content, as the deletion of any object does, and queues nothing", () => {
+    const bench = openBench()
+    append(bench, [person("u-maya")])
+
+    append(bench, [removal("tombstone", person("u-maya"), at(3))])
+
+    expect(storedEvents(bench.db)).toEqual([
+      { seq: 1, objectId: MAYA, sourceVersion: at(0), op: "upsert", payload: null },
+      { seq: 2, objectId: MAYA, sourceVersion: at(3), op: "tombstone", payload: null }
+    ])
+    expect(head(bench, "linear", MAYA)).toMatchObject({ kind: "person", latestSeq: 2, op: "tombstone" })
+    expect(queuedUnits(bench.db)).toEqual([])
   })
 })
 
