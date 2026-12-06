@@ -76,7 +76,7 @@ interface QueuedJob {
 
 /**
  * A bench that holds an account the core connected itself, of a tracker that offers its issues, with the account's token
- * held. The job's clock and log are the bench's.
+ * held. The job's clock, random source and log are the bench's.
  */
 function withOwnAccount(stored: Partial<SourceAccount> = {}): Desk {
   const bench = openBench()
@@ -84,7 +84,7 @@ function withOwnAccount(stored: Partial<SourceAccount> = {}): Desk {
   tracker.stream("issues")
   const told: string[] = []
   const seams: CheckSeams = {
-    ...createTestPlatform({ clock: bench.clock, logger: bench.logger }),
+    ...createTestPlatform({ clock: bench.clock, random: bench.random, logger: bench.logger }),
     db: bench.db,
     connectors: { ...CONNECTORS, fixture: tracker.entry },
     candidates: new Map(),
@@ -113,6 +113,12 @@ function jobs({ db }: Bench): QueuedJob[] {
     `SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt, last_error AS lastError FROM job
      ORDER BY created_at, key`
   )
+}
+
+/** The job that empties the database's log file, as the queue holds it when it was asked for so many milliseconds after the start. */
+function emptying(askedAfterMs: number): QueuedJob {
+  const waiting = { status: "pending", attempts: 0, runAt: afterMs(askedAfterMs + 2_000), lastError: null }
+  return { kind: "truncate-log", key: "truncate-log", payload: "{}", ...waiting }
 }
 
 /**
@@ -274,6 +280,76 @@ describe("the check job", () => {
       identity: { ref: "linear:user:scripted", name: "S. Person" },
       check: { at: at(1), error: null, answer: PASSED }
     })
+  })
+
+  // An answer is stored over the one before it, and the database's log file holds the pages as they were until it is emptied.
+  test.each<[string, Partial<CheckResult>]>([
+    ["offers a container no more", { containers: [] }],
+    ["calls a container by another name", { containers: [{ id: "team-quoll", name: "Numbat Yard", visibility: "private" }] }],
+    ["offers another container under the name", { containers: [{ id: "team-numbat", name: "Quoll Works", visibility: "private" }] }],
+    ["lists a permission as missing no more", { missing: [] }],
+    ["calls the account's person by another name", { identity: { ref: PRIYA.ref, name: "P. Raman" } }]
+  ])("asks for the log to be emptied with an answer that %s", async (_what, changed) => {
+    const desk = withOwnAccount()
+    desk.tracker.checks(LACKING)
+    await check(desk)
+    const first = jobs(desk.bench)
+    desk.tracker.checks({ ...LACKING, ...changed })
+    desk.bench.clock.advance(MINUTE)
+
+    await check(desk)
+
+    // Nothing was stored before the first answer, so that one erased nothing.
+    expect(first).toEqual([])
+    expect(jobs(desk.bench)).toEqual([emptying(MINUTE)])
+  })
+
+  test.each<[string, Partial<CheckResult>]>([
+    ["says what the one before said", {}],
+    [
+      "names all of it and more",
+      {
+        missing: ["comments:read", "issues:read"],
+        containers: [{ id: "team-numbat", name: "Numbat Yard", visibility: "public" }, ...LACKING.containers]
+      }
+    ],
+    [
+      "differs in what is no word of the source",
+      { problem: null, expiresAt: null, containers: [{ id: "team-quoll", name: "Quoll Works", visibility: "public" }] }
+    ],
+    ["names nobody, which leaves the account's person as named", { identity: null }]
+  ])("leaves the log as it is with an answer that %s", async (_what, changed) => {
+    const desk = withOwnAccount()
+    desk.tracker.checks(LACKING)
+    await check(desk)
+    desk.tracker.checks({ ...LACKING, ...changed })
+    desk.bench.clock.advance(MINUTE)
+
+    await check(desk)
+
+    expect(stateOf(desk)?.check?.at).toBe(at(1))
+    expect(jobs(desk.bench)).toEqual([])
+  })
+
+  test("stores nothing of an answer when the emptying of the log cannot be asked for, and is tried again", async () => {
+    const desk = withOwnAccount()
+    desk.tracker.checks(LACKING)
+    await check(desk)
+    const before = rows(desk.bench.db, "source_account")
+    desk.tracker.checks({ ...LACKING, containers: [] })
+    desk.bench.db.exec(
+      "CREATE TRIGGER refuse BEFORE INSERT ON job WHEN NEW.kind = 'truncate-log' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+    desk.bench.clock.advance(MINUTE)
+
+    const summary = await check(desk)
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    // Stored without the request, the answer would leave what it erased in the log's file, with nothing asked to empty it.
+    expect(rows(desk.bench.db, "source_account")).toEqual(before)
+    const kept = { kind: "check", key: OWN, payload: JSON.stringify({ accountId: OWN }), status: "pending", attempts: 1 }
+    expect(jobs(desk.bench)).toEqual([{ ...kept, runAt: afterMs(MINUTE + 30_000), lastError: "ERR_SQLITE_ERROR" }])
+    expect(desk.told).toEqual([OWN])
   })
 
   test.each([
@@ -570,7 +646,8 @@ describe("the check job, for a credential offered in the account's place", () =>
       check: { at: at(1), error: null, answer: { ...PASSED, expiresAt: at(600) } }
     })
     expect(desk.told).toEqual([OWN, OWN])
-    expect(jobs(desk.bench)).toEqual([])
+    // The name the person went by before is stored no more: an accepted offer's answer is the account's check as any other is.
+    expect(jobs(desk.bench)).toEqual([emptying(MINUTE)])
     expect(desk.bench.logger.records.at(-1)).toEqual(checkedRecord({ candidate: true, problem: null, containers: 1 }))
   })
 

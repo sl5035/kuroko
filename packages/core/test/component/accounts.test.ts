@@ -319,6 +319,48 @@ describe("a core that checks an account and is told what it reads", () => {
     ])
   })
 
+  test("what a check's answer names no more is in no file of the data folder once the log was emptied, 2,000 ms on", async () => {
+    const quokka = "linear:user:u-quokka"
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.checks({
+      problem: "forbidden",
+      identity: { ref: quokka, name: "Quentin Quokka" },
+      missing: ["read:numbat-ledger"],
+      containers: [{ id: "team-wombat", name: "Wombat Burrow Plans", visibility: "private" }],
+      expiresAt: null
+    })
+    const testCore = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
+    const { client, platform } = testCore
+    await hearing(client)
+    const { accountId } = await client.call("sources.connect", { source: "fixture" })
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    const first = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    await first
+    // By the next check the source has deleted the container, the credential lacks nothing and the person goes by another name.
+    tracker.checks({ problem: null, identity: { ref: quokka, name: "Q. Quokka" }, missing: [], containers: [], expiresAt: null })
+    const second = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const answered = await second
+    const holding = (): string[][] =>
+      ["Wombat Burrow Plans", "team-wombat", "read:numbat-ledger", "Quentin Quokka"].map((said) => filesHolding(testCore.home, said))
+
+    platform.clock.advance(1_999)
+    await client.call("health", {})
+    const meanwhile = holding()
+    platform.clock.advance(1)
+    await client.call("health", {})
+
+    expect(answered).toMatchObject({
+      identity: { ref: quokka, name: "Q. Quokka" },
+      check: { error: null, answer: { problem: null, missing: [], containers: [], expiresAt: null } }
+    })
+    // The row holds the new answer alone, and the log's file the pages as they were, until it is emptied.
+    expect(meanwhile).toEqual(Array.from({ length: 4 }, () => ["db/kuroko.db-wal"]))
+    expect(holding()).toEqual([[], [], [], []])
+    expect(queued(testCore)).toEqual([])
+  })
+
   test("checks the real fixture source with no secret held", async () => {
     const testCore = await ownTestCore({ devMethods: true })
     const { client, platform } = testCore

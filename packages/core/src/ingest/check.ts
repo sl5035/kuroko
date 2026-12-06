@@ -2,7 +2,9 @@ import { SOURCE_SECRET_SLOT_SCHEMA, sourceSecretName } from "@kuroko/protocol"
 import { z } from "zod"
 import { isoTimeSchema, VISIBILITIES, type CheckResult } from "../connectors/contract"
 import { SecretNotHeldError } from "../connectors/errors"
+import type { Clock } from "../platform/clock"
 import type { LogFields } from "../platform/logger"
+import type { Random } from "../platform/random"
 import type { Secrets } from "../platform/secrets"
 import {
   OTHER_IDENTITY,
@@ -10,13 +12,16 @@ import {
   readAccountState,
   saveCheckAnswer,
   saveCheckError,
+  type AccountIdentity,
   type AccountState,
+  type CheckAnswer,
   type SourceAccount
 } from "../store/accounts"
 import type { Db } from "../store/database"
 import { candidateSecretName, connectorOf, type Candidates, type ConnectorSeams } from "./accounts"
 import { failureCode, isoTime } from "./encoding"
 import type { JobHandlers, JobRequest } from "./jobs"
+import { truncateLogSoon } from "./truncate"
 
 /** The kind of the jobs that ask a source about an account's credential. */
 export const CHECK_JOB = "check"
@@ -26,6 +31,7 @@ export { OTHER_IDENTITY }
 
 export interface CheckSeams extends ConnectorSeams {
   db: Db
+  random: Random
   candidates: Candidates
   /** Told the id of an account whose check has ended, whatever came of it. */
   onChanged(accountId: string): void
@@ -108,7 +114,8 @@ async function ask(seams: CheckSeams, account: SourceAccount, candidate: boolean
  * Stores what a check came to, and returns it as the log may hold it: a code or a count, and never what the source names,
  * a person or a permission.
  */
-function recordCheck({ db, clock }: CheckSeams, accountId: string, state: AccountState, asked: Asked): LogFields {
+function recordCheck(seams: CheckSeams, accountId: string, state: AccountState, asked: Asked): LogFields {
+  const { db, clock } = seams
   const at = isoTime(clock.now())
   if ("error" in asked) {
     // Not being handed a secret says nothing of the credential or of the source: nothing is stored.
@@ -121,8 +128,34 @@ function recordCheck({ db, clock }: CheckSeams, accountId: string, state: Accoun
     saveCheckError(db, accountId, { error: OTHER_IDENTITY, at })
     return { error: OTHER_IDENTITY }
   }
-  saveCheckAnswer(db, accountId, { at, identity, answer: { problem, missing, containers, expiresAt } })
+  storeCheckAnswer(seams, accountId, { at, identity, answer: { problem, missing, containers, expiresAt } })
   return { problem, containers: containers.length }
+}
+
+/**
+ * Stores what a source answered about an account's credential, and says whether it did, as `saveCheckAnswer` does. What the answer
+ * before it named and this one names no more is erased by that: the emptying of the database's log file is asked for with the write.
+ */
+export function storeCheckAnswer(
+  seams: { db: Db; clock: Clock; random: Random },
+  accountId: string,
+  check: { at: string; answer: CheckAnswer; identity: AccountIdentity | null }
+): boolean {
+  const { db } = seams
+  return db.transaction(() => {
+    const before = wordsOf(readAccountState(db, accountId))
+    const stored = saveCheckAnswer(db, accountId, check)
+    const kept = new Set(wordsOf(readAccountState(db, accountId)))
+    if (before.some((word) => !kept.has(word))) truncateLogSoon(seams)
+    return stored
+  })
+}
+
+/** The source's own words that an account stores: what its last answer named, and the name of who it acts as. */
+function wordsOf(state: AccountState | undefined): string[] {
+  const { missing, containers } = state?.check?.answer ?? { missing: [], containers: [] }
+  const who = state?.identity ?? null
+  return [...missing, ...containers.flatMap(({ id, name }) => [id, name]), ...(who === null ? [] : [who.name])]
 }
 
 /**

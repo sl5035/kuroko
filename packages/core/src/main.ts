@@ -338,7 +338,12 @@ async function serve(parts: Parts): Promise<Core> {
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
       ...truncationHandlers({ db, clock, random }),
-      ...checkHandlers({ ...accounts, db, onChanged: (accountId) => rpc.publish("sources.changed", { accountIds: [accountId] }) }),
+      ...checkHandlers({
+        ...accounts,
+        db,
+        random,
+        onChanged: (accountId) => rpc.publish("sources.changed", { accountIds: [accountId] })
+      }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
