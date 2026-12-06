@@ -37,7 +37,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - `models/config.ts` picks what serves a role: what `models.roles` names, or else the catalog's choice for the first provider that has a key, OpenAI before Anthropic. A role whose provider has no key fails as `not_configured`. **Nothing falls back to another provider.**
 - Every call goes through the `ModelRunner` (`models/run.ts`). It holds a call to its time limits, tries it again once when nothing of it was handed on, keeps a breaker for each role, and meters every try into `model_call` with no content.
 - A role's breaker opens with the third try in a row that failed or was too slow. For a minute the role's calls go to its backup with the same provider, which only `answer.fast` has. A role without one fails fast with no request sent (`breaker_open`).
-- Run by hand against the real services: the OpenAI adapter (answers and embeddings) and the Deepgram client. Not run, and written from the providers' documentation: the Anthropic adapter and the AssemblyAI client. No automated test uses a real key.
+- Run by hand against the real services: the OpenAI adapter (answers and embeddings) and the Deepgram client. The hand run of the OpenAI adapter was on version 7.34.0 of the SDK, before the move to 7.71.0. Not run, and written from the providers' documentation: the Anthropic adapter and the AssemblyAI client. No automated test uses a real key.
 
 ## Outbound requests
 

@@ -1,4 +1,5 @@
-// Shapes checked on 2026-12-04 against OpenAI's API documentation and the types of the openai SDK, version 7.34.0.
+// Shapes checked on 2026-12-04 against OpenAI's API documentation, and again on 2026-12-06 against the types of the
+// openai SDK, version 7.71.0.
 import { APIError, APIUserAbortError, OpenAI } from "openai"
 import { z } from "zod"
 import type { Fetch } from "../platform/http"
