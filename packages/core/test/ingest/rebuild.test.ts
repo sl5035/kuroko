@@ -3,7 +3,7 @@ import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { deriveUnit } from "../../src/ingest/derive"
 import { REBUILD_PAGE_SIZE, rebuildChunks } from "../../src/ingest/rebuild"
 import { syncStream } from "../../src/ingest/sync"
-import { unitKeyOf } from "../../src/ingest/units"
+import { hasUnit, unitKeyOf } from "../../src/ingest/units"
 import { searchKeyword } from "../../src/index/keyword"
 import { seededRandom } from "../../src/platform/random"
 import { readPlacement, writeChunk, type ChunkRow, type UnitRef } from "../../src/store"
@@ -49,11 +49,13 @@ function chunkIds({ db }: Bench): string[] {
 
 /** The unit of every live object, as the heads alone tell them: no chunk and no queued job is asked. */
 function unitsOfTheLiveObjects({ db }: Bench): UnitRef[] {
-  const heads = db.all<{ source: string; objectId: string }>(
-    "SELECT source, object_id AS objectId FROM object_head WHERE account_id = ? AND op = 'upsert' ORDER BY source, object_id",
+  const heads = db.all<{ source: string; kind: string; objectId: string }>(
+    "SELECT source, kind, object_id AS objectId FROM object_head WHERE account_id = ? AND op = 'upsert' ORDER BY source, object_id",
     ACCOUNT
   )
-  return heads.map(({ source, objectId }) => {
+  // A person is stored and belongs to no unit.
+  const placed = heads.filter(({ kind }) => hasUnit(kind))
+  return placed.map(({ source, objectId }) => {
     const placement = readPlacement(db, { accountId: ACCOUNT, source, objectId })
     if (placement === undefined) throw new Error(`the live object ${objectId} has no placement`)
     return { accountId: ACCOUNT, source, unitKey: unitKeyOf(placement) }

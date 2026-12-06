@@ -1,9 +1,18 @@
+import type { PeopleSource } from "./world"
+
 /** What every entry of a timeline says: when it happened and who did it. */
 interface Entry {
   /** UTC in the fixed form YYYY-MM-DDTHH:MM:SS.sssZ. */
   at: string
   /** A person's id. */
   by: string
+}
+
+/** A source begins to know a person by another handle; `by` is that person. */
+export interface PersonRenamed extends Entry {
+  type: "person.renamed"
+  source: PeopleSource
+  handle: string
 }
 
 export interface TaskCreated extends Entry {
@@ -130,6 +139,7 @@ export interface MeetingHeld extends Entry {
 
 /** One thing that happened in a world. */
 export type Happening =
+  | PersonRenamed
   | TaskCreated
   | TaskChanged
   | DecisionMade

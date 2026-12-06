@@ -1,6 +1,6 @@
 import { personRef, type SourceEvent, sourceEventSchema } from "@kuroko/core/events"
 import { describe, expect, test } from "vitest"
-import { emitWorkspace, type ObjectRef, SOURCES, STREAM_FILES, workspaceFiles } from "../../src/workspaces/emit"
+import { emitWorkspace, type ObjectRef, PEOPLE_FILE, SOURCES, STREAM_FILES, workspaceFiles } from "../../src/workspaces/emit"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import type { Happening, MessagePosted } from "../../src/world/timeline"
 import { PEOPLE_SOURCES, type PeopleSource, type Question, type World } from "../../src/world/world"
@@ -60,12 +60,13 @@ function refIn(source: PeopleSource, personId: string): string {
 }
 
 describe("the files of the small world", () => {
-  test("are one stream for each source, the workspace and its questions", () => {
+  test("are one stream for each source, one for the people, the workspace and its questions", () => {
     expect(Object.keys(FILES).sort()).toEqual([
       "docs.jsonl",
       "github.jsonl",
       "linear.jsonl",
       "meetings.jsonl",
+      "people.jsonl",
       "questions.json",
       "slack.jsonl",
       "workspace.json"
@@ -99,9 +100,14 @@ describe("the files of the small world", () => {
       people: SMALL_WORLD.people
     })
     expect(Object.keys(EMITTED.workspace)).toEqual(["name", "description", "start", "end", "people"])
-    expect(EMITTED.workspace.people.map((person) => Object.keys(person))).toEqual(
-      SMALL_WORLD.people.map(() => ["id", "name", "aliases", "ids"])
-    )
+    // GitHub knows two of them, each by a login of its own.
+    expect(EMITTED.workspace.people.map((person) => Object.keys(person).join(" "))).toEqual([
+      "id name aliases handle login email ids",
+      "id name aliases handle login email ids",
+      "id name aliases handle email ids",
+      "id name aliases handle email ids",
+      "id name aliases handle email ids"
+    ])
   })
 
   test("questions.json holds every question, with its evidence named as objects of the streams", () => {
@@ -115,7 +121,8 @@ describe("the files of the small world", () => {
   })
 
   test("the two JSON files are laid out as the formatter lays them out, so formatting the repository leaves them alone", () => {
-    expect(FILES["workspace.json"]).toContain('\n      "aliases": ["Sam", "Whit"],\n      "ids": {\n        "slack": "U03",\n')
+    expect(FILES["workspace.json"]).toContain('\n      "aliases": ["Sam", "Whit"],\n      "handle": "sam",\n')
+    expect(FILES["workspace.json"]).toContain('\n      "email": "sam@tallybrook.example",\n      "ids": {\n        "slack": "U03",\n')
     expect(FILES["questions.json"]).toContain('\n    "evidence": [],\n    "previousEvidence": [],\n    "terms": ["budget"]\n  },\n')
     expect(FILES["questions.json"]).toContain('\n      {\n        "source": "linear",\n        "objectId": "issue:ENG-102"\n      },\n')
     expect(FILES["workspace.json"]?.endsWith("\n  ]\n}\n")).toBe(true)
@@ -155,7 +162,9 @@ describe("the events of the small world", () => {
   })
 
   test("never report one version of an object twice", () => {
-    const versions = ALL_EVENTS.map((event) => JSON.stringify([event.source, event.kind, event.objectId, event.sourceVersion]))
+    const versions = [...ALL_EVENTS, ...EMITTED.people].map((event) =>
+      JSON.stringify([event.source, event.kind, event.objectId, event.sourceVersion])
+    )
 
     expect(new Set(versions).size).toBe(versions.length)
   })
@@ -205,6 +214,89 @@ describe("the events of the small world", () => {
   test("name nobody in a meeting, whose channel is the speaker", () => {
     expect(EMITTED.events.meeting).toHaveLength(10)
     expect(EMITTED.events.meeting.filter((event) => event.actorRef !== null)).toEqual([])
+  })
+})
+
+describe("the people of the small world", () => {
+  test("are these fifteen events in this order: each person once for each source that knows them, then the one rename", () => {
+    const start = "2026-10-01T00:00:00.000Z"
+    const tracker = (digits: string) => `linear:user:00000000-0000-4000-8000-000000000${digits}`
+    const said = EMITTED.people.map((event) =>
+      event.op === "upsert" && "handle" in event.payload
+        ? [
+            event.source,
+            event.objectId,
+            event.occurredAt,
+            event.payload.displayName,
+            event.payload.handle,
+            event.payload.email,
+            event.payload.createdAt
+          ]
+        : undefined
+    )
+
+    // GitHub gives a login and nothing more: no full name, no address it vouches for, no day the person joined.
+    expect(said).toEqual([
+      ["slack", "slack:user:U01", start, "Maya Okafor", "maya", "maya@tallybrook.example", start],
+      ["linear", tracker("101"), start, "Maya Okafor", "maya", "maya@tallybrook.example", start],
+      ["github", "github:user:4101", start, "mokafor", "mokafor", null, null],
+      ["gdrive", "gdrive:user:7001", start, "Maya Okafor", "maya", "maya@tallybrook.example", start],
+      ["slack", "slack:user:U02", start, "Theo Brandt", "theo", "theo@tallybrook.example", start],
+      ["linear", tracker("102"), start, "Theo Brandt", "theo", "theo@tallybrook.example", start],
+      ["github", "github:user:4102", start, "tbrandt", "tbrandt", null, null],
+      ["gdrive", "gdrive:user:7002", start, "Theo Brandt", "theo", "theo@tallybrook.example", start],
+      ["slack", "slack:user:U03", start, "Sam Whitlock", "sam", "sam@tallybrook.example", start],
+      ["linear", tracker("103"), start, "Sam Whitlock", "sam", "sam@tallybrook.example", start],
+      ["slack", "slack:user:U04", start, "Ines Calder", "ines", "ines@tallybrook.example", start],
+      ["linear", tracker("104"), start, "Ines Calder", "ines", "ines@tallybrook.example", start],
+      ["slack", "slack:user:U05", start, "Jonas Reiter", "jonas", "jonas@tallybrook.example", start],
+      ["linear", tracker("105"), start, "Jonas Reiter", "jonas", "jonas@tallybrook.example", start],
+      ["linear", tracker("103"), "2026-10-26T09:00:00.000Z", "Sam Whitlock", "whit", "sam@tallybrook.example", start]
+    ])
+  })
+
+  test("every line of their stream is one person's event that fits the event schema, and no other stream holds a person", () => {
+    const lines = (FILES[PEOPLE_FILE] ?? "").split("\n")
+
+    expect(lines.pop()).toBe("")
+    expect(lines.map((line) => sourceEventSchema.parse(JSON.parse(line)))).toEqual(EMITTED.people)
+    expect(ALL_EVENTS.filter((event) => event.kind === "person")).toEqual([])
+  })
+
+  test("a person's event is named by the id every other event names them by, is a version named by its time, and names no actor", () => {
+    expect(EMITTED.people.filter((event) => event.objectId === refIn("linear", "maya"))).toEqual([
+      {
+        source: "linear",
+        objectId: "linear:user:00000000-0000-4000-8000-000000000101",
+        sourceVersion: "2026-10-01T00:00:00.000Z",
+        via: "backfill",
+        occurredAt: "2026-10-01T00:00:00.000Z",
+        actorRef: null,
+        visibility: "public",
+        kind: "person",
+        op: "upsert",
+        payload: {
+          url: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          displayName: "Maya Okafor",
+          handle: "maya",
+          email: "maya@tallybrook.example",
+          bot: false
+        }
+      }
+    ])
+    expect(EMITTED.people).toHaveLength(15)
+    for (const event of EMITTED.people) {
+      expect(event, `${event.objectId} at ${event.occurredAt}`).toMatchObject({
+        sourceVersion: event.occurredAt,
+        via: "backfill",
+        actorRef: null,
+        visibility: "public",
+        kind: "person",
+        op: "upsert",
+        payload: { url: null, bot: false }
+      })
+    }
   })
 })
 
@@ -528,7 +620,7 @@ describe("the questions of the small world", () => {
 
   test("no event holds a word that so much as begins like a term of an unanswerable question", () => {
     const unanswerable = EMITTED.questions.filter((question) => question.kind === "unanswerable")
-    const everything = ALL_EVENTS.map((event) => JSON.stringify(event).toLowerCase()).join("\n")
+    const everything = [...ALL_EVENTS, ...EMITTED.people].map((event) => JSON.stringify(event).toLowerCase()).join("\n")
 
     expect(unanswerable.map((question) => question.terms)).toEqual([["budget"], ["account", "manager"]])
     for (const term of unanswerable.flatMap((question) => question.terms)) {
@@ -564,18 +656,22 @@ describe("emitting any world", () => {
     description: "One person and one channel.",
     start: "2026-10-01T00:00:00.000Z",
     end: "2026-10-01T23:59:59.999Z",
-    people: [{ id: "ada", name: "Ada Quill", aliases: [], ids: { slack: "U09", linear: "L09" } }],
+    people: [
+      { id: "ada", name: "Ada Quill", aliases: [], handle: "ada", email: "ada@quill.example", ids: { slack: "U09", linear: "L09" } }
+    ],
     channels: [{ id: "C09", name: "general", visibility: "public" }],
     timeline: [HELLO],
     questions: []
   }
 
-  test("gives a world of one message one event, and every other stream empty", () => {
+  test("gives a world of one message one event, its one person an event for each source that knows them, and every other stream empty", () => {
     const files = workspaceFiles(TINY)
 
     expect(emitWorkspace(TINY).events.slack).toHaveLength(1)
     expect(files["slack.jsonl"]?.split("\n")).toHaveLength(2)
-    expect({ ...files, "slack.jsonl": undefined, "workspace.json": undefined }).toEqual({
+    expect(emitWorkspace(TINY).people.map((event) => event.objectId)).toEqual(["slack:user:U09", "linear:user:L09"])
+    expect(files["people.jsonl"]?.split("\n")).toHaveLength(3)
+    expect({ ...files, "slack.jsonl": undefined, "people.jsonl": undefined, "workspace.json": undefined }).toEqual({
       "linear.jsonl": "",
       "github.jsonl": "",
       "docs.jsonl": "",
@@ -705,6 +801,56 @@ describe("emitting any world", () => {
 
     expect(emitWorkspace({ ...elsewhere, timeline: [HELLO, { ...BUDGET, channel: "C10" }] }).events.slack).toHaveLength(2)
     expect(emitWorkspace({ ...TINY, timeline: apart }).events.linear).toHaveLength(3)
+  })
+
+  test("gives a person a later version for each new handle, in the one source that renamed them", () => {
+    const renamed = (at: string, handle: string): Happening => ({ type: "person.renamed", at, by: "ada", source: "slack", handle })
+    const { people } = emitWorkspace({ ...TINY, timeline: [renamed("2026-10-01T09:00:00.000Z", "quill"), renamed(LATER, "aq")] })
+
+    expect(
+      people.map((event) => [
+        event.objectId,
+        event.sourceVersion,
+        event.op === "upsert" && "handle" in event.payload && event.payload.handle
+      ])
+    ).toEqual([
+      ["slack:user:U09", "2026-10-01T00:00:00.000Z", "ada"],
+      ["linear:user:L09", "2026-10-01T00:00:00.000Z", "ada"],
+      ["slack:user:U09", "2026-10-01T09:00:00.000Z", "quill"],
+      ["slack:user:U09", LATER, "aq"]
+    ])
+  })
+
+  test("refuses a rename at the world's first moment, where the person's first version stands, and one in a source that has no id for them", () => {
+    const renamed = (at: string, source: PeopleSource): Happening => ({ type: "person.renamed", at, by: "ada", source, handle: "quill" })
+
+    expect(() => emitWorkspace({ ...TINY, timeline: [renamed(TINY.start, "slack")] })).toThrow(
+      "two events of the world are both the version 2026-10-01T00:00:00.000Z of slack slack:user:U09"
+    )
+    expect(() => emitWorkspace({ ...TINY, timeline: [renamed(LATER, "github")] })).toThrow(
+      'the world refers to the person "ada" in github, which has no id for them'
+    )
+  })
+
+  test("names a person on GitHub by a login alone: their own where the world gives one, else their handle, and a new one once GitHub renames them", () => {
+    const ada = { ...only(TINY.people), ids: { slack: "U09", github: "9009" } }
+    const renamed: Happening = { type: "person.renamed", at: LATER, by: "ada", source: "github", handle: "quill" }
+    const said = (world: World) =>
+      emitWorkspace(world).people.map((event) =>
+        event.op === "upsert" && "handle" in event.payload
+          ? [event.objectId, event.payload.displayName, event.payload.handle, event.payload.email, event.payload.createdAt]
+          : []
+      )
+
+    expect(said({ ...TINY, people: [ada], timeline: [renamed] })).toEqual([
+      ["slack:user:U09", "Ada Quill", "ada", "ada@quill.example", TINY.start],
+      ["github:user:9009", "ada", "ada", null, null],
+      ["github:user:9009", "quill", "quill", null, null]
+    ])
+    expect(said({ ...TINY, people: [{ ...ada, login: "aquill" }], timeline: [] })).toEqual([
+      ["slack:user:U09", "Ada Quill", "ada", "ada@quill.example", TINY.start],
+      ["github:user:9009", "aquill", "aquill", null, null]
+    ])
   })
 
   test("refuses to emit an event the schema refuses, and names the event without repeating what it says", () => {

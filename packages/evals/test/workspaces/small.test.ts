@@ -97,6 +97,36 @@ describe("the small world", () => {
     })
   })
 
+  test("gives everyone a handle and an address of their own, and the two GitHub knows a login that is no name of anyone elsewhere", () => {
+    const logins = people.flatMap((person) => person.login ?? [])
+    const elsewhere = [
+      ...people.flatMap((person) => [person.name, ...person.aliases, person.handle]),
+      ...happenings(SMALL_WORLD, "person.renamed").map((renamed) => renamed.handle)
+    ].map((word) => word.toLowerCase())
+
+    expect(people.map((person) => [person.handle, person.login, person.email])).toEqual([
+      ["maya", "mokafor", "maya@tallybrook.example"],
+      ["theo", "tbrandt", "theo@tallybrook.example"],
+      ["sam", undefined, "sam@tallybrook.example"],
+      ["ines", undefined, "ines@tallybrook.example"],
+      ["jonas", undefined, "jonas@tallybrook.example"]
+    ])
+    // A login that was also a handle or a given name would name two people, the lone login and whoever the address joins.
+    expect(logins.filter((login) => elsewhere.includes(login.toLowerCase()))).toEqual([])
+  })
+
+  test("renames one person once: the tracker comes to know Sam Whitlock by a handle nobody else has", () => {
+    const renamed = only(happenings(SMALL_WORLD, "person.renamed"))
+
+    expect({ who: nameOf(renamed.by), source: renamed.source, handle: renamed.handle, on: dayOf(renamed.at) }).toEqual({
+      who: "Sam Whitlock",
+      source: "linear",
+      handle: "whit",
+      on: "2026-10-26"
+    })
+    expect(people.flatMap((person) => [person.handle, person.login])).not.toContain(renamed.handle)
+  })
+
   test("posts every message in a channel it has", () => {
     expect(new Set(channels.map((channel) => channel.id)).size).toBe(channels.length)
     expect(MESSAGES.filter((posted) => !channels.some((channel) => channel.id === posted.channel))).toEqual([])

@@ -7,6 +7,7 @@ import type {
   MessageDeleted,
   MessageEdited,
   MessagePosted,
+  PersonRenamed,
   PullRequestCommented,
   PullRequestMerged,
   PullRequestOpened,
@@ -14,7 +15,7 @@ import type {
   TaskChanged,
   TaskCreated
 } from "../world/timeline"
-import type { Channel, PeopleSource, Person, Question, World } from "../world/world"
+import { type Channel, PEOPLE_SOURCES, type PeopleSource, type Person, type Question, type World } from "../world/world"
 
 export const SOURCES = ["slack", "linear", "github", "gdrive", "meeting"] as const
 export type Source = (typeof SOURCES)[number]
@@ -27,6 +28,9 @@ export const STREAM_FILES: Readonly<Record<Source, string>> = {
   gdrive: "docs.jsonl",
   meeting: "meetings.jsonl"
 }
+
+/** The file that holds the people: one stream for every source that knows people, with each person once for each such source. */
+export const PEOPLE_FILE = "people.jsonl"
 
 /** An object in one source's stream of events. */
 export interface ObjectRef {
@@ -42,8 +46,10 @@ export interface EmittedQuestion extends Omit<Question, "evidence" | "previousEv
 
 /** A world as its sources would report it. */
 export interface EmittedWorkspace {
-  /** Each source's events, in the order the source would deliver them. */
+  /** What happened in each source, in the order the source would deliver it. No person is among these. */
   events: Record<Source, SourceEvent[]>
+  /** Every person as each source knows them, a new handle as a later version, in the order they would be delivered. */
+  people: SourceEvent[]
   /** Where each thing in the world went, by the id the world knows it by. */
   objects: ReadonlyMap<string, ObjectRef>
   workspace: Pick<World, "name" | "description" | "start" | "end" | "people">
@@ -76,6 +82,8 @@ interface Message {
 interface State {
   people: ReadonlyMap<string, Person>
   channels: ReadonlyMap<string, Channel>
+  /** The world's first moment, from which every source knows its people. */
+  start: string
   objects: Map<string, ObjectRef>
   /** The id of the thing that went to each object, by the object's source and id. */
   taken: Map<string, string>
@@ -93,6 +101,7 @@ export function emitWorkspace(world: World): EmittedWorkspace {
   const state: State = {
     people: new Map(world.people.map((person) => [person.id, person])),
     channels: new Map(world.channels.map((channel) => [channel.id, channel])),
+    start: world.start,
     objects: new Map(),
     taken: new Map(),
     tasks: new Map(),
@@ -100,11 +109,13 @@ export function emitWorkspace(world: World): EmittedWorkspace {
     documents: new Map(),
     messages: new Map()
   }
-  const all = world.timeline.flatMap((happening) => eventsOf(state, happening))
+  const everyone = world.people.flatMap((person) => accountsOf(person).map((source) => personVersion(state, person, source)))
+  const all = [...everyone, ...world.timeline.flatMap((happening) => eventsOf(state, happening))]
   all.forEach(assertFitsSchema)
   assertDistinctVersions(all)
+  const [people, things] = [all.filter((event) => event.kind === "person"), all.filter((event) => event.kind !== "person")]
   // The sort is stable, so events of the same moment stay in the order they happened.
-  const delivered = (source: Source): SourceEvent[] => all.filter((event) => event.source === source).sort(byOccurredAt)
+  const delivered = (source: Source): SourceEvent[] => things.filter((event) => event.source === source).sort(byOccurredAt)
   return {
     events: {
       slack: delivered("slack"),
@@ -113,13 +124,22 @@ export function emitWorkspace(world: World): EmittedWorkspace {
       gdrive: delivered("gdrive"),
       meeting: delivered("meeting")
     },
+    people: people.sort(byOccurredAt),
     objects: state.objects,
     workspace: {
       name: world.name,
       description: world.description,
       start: world.start,
       end: world.end,
-      people: world.people.map(({ id, name, aliases, ids }) => ({ id, name, aliases, ids }))
+      people: world.people.map(({ id, name, aliases, handle, login, email, ids }) => ({
+        id,
+        name,
+        aliases,
+        handle,
+        ...(login === undefined ? {} : { login }),
+        email,
+        ids
+      }))
     },
     questions: world.questions.map((question) => emittedQuestion(state, question))
   }
@@ -127,16 +147,24 @@ export function emitWorkspace(world: World): EmittedWorkspace {
 
 /** The files a workspace is kept in, by name, each as the exact text to write. */
 export function workspaceFiles(world: World): Record<string, string> {
-  const { events, workspace, questions } = emitWorkspace(world)
+  const { events, people, workspace, questions } = emitWorkspace(world)
   const files: Record<string, string> = {}
-  for (const source of SOURCES) files[STREAM_FILES[source]] = events[source].map((event) => `${JSON.stringify(event)}\n`).join("")
+  for (const source of SOURCES) files[STREAM_FILES[source]] = linesOf(events[source])
+  files[PEOPLE_FILE] = linesOf(people)
   files["workspace.json"] = `${formatJson(workspace)}\n`
   files["questions.json"] = `${formatJson(questions)}\n`
   return files
 }
 
+/** Events as a stream's file holds them: one to a line. */
+function linesOf(events: SourceEvent[]): string {
+  return events.map((event) => `${JSON.stringify(event)}\n`).join("")
+}
+
 function eventsOf(state: State, happening: Happening): SourceEvent[] {
   switch (happening.type) {
+    case "person.renamed":
+      return [personVersion(state, known(state.people, happening.by, "person"), happening.source, happening)]
     case "task.created":
       return taskCreated(state, happening)
     case "task.changed":
@@ -163,6 +191,34 @@ function eventsOf(state: State, happening: Happening): SourceEvent[] {
     // A decision is what the world knows was settled; a source records only the text that says so.
     case "decision.made":
       return []
+  }
+}
+
+/** A person as one source knows them: from the world's first moment on or, once that source renamed them, from then on. */
+function personVersion(state: State, person: Person, source: PeopleSource, renamed?: PersonRenamed): SourceEvent {
+  const at = renamed?.at ?? state.start
+  // GitHub shows a login inside an item and nothing more of the person: the login is the only name it gives them, and it
+  // gives no address it vouches for and no day they joined.
+  const loginOnly = source === "github"
+  const handle = renamed?.handle ?? (loginOnly ? (person.login ?? person.handle) : person.handle)
+  return {
+    source,
+    objectId: refOf(state, source, person.id),
+    sourceVersion: at,
+    via: "backfill",
+    occurredAt: at,
+    actorRef: null,
+    visibility: "public",
+    kind: "person",
+    op: "upsert",
+    payload: {
+      url: null,
+      createdAt: loginOnly ? null : state.start,
+      displayName: loginOnly ? handle : person.name,
+      handle,
+      email: loginOnly ? null : person.email,
+      bot: false
+    }
   }
 }
 
@@ -361,6 +417,11 @@ function slackTime(at: string): string {
 
 function nameOf(state: State, personId: string): string {
   return known(state.people, personId, "person").name
+}
+
+/** The sources that know a person, in the order the people's stream lists them. */
+function accountsOf(person: Person): PeopleSource[] {
+  return PEOPLE_SOURCES.filter((source) => person.ids[source] !== undefined)
 }
 
 /** A person as a source names them, in the one form every event uses; throws for a person the source has no id for. */

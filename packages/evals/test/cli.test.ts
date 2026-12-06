@@ -17,7 +17,16 @@ const USAGE = `usage: pnpm eval <command>
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
                      unless told otherwise, and write the result to packages/evals/results/bench-search.json
 `
-const FILE_NAMES = ["docs.jsonl", "github.jsonl", "linear.jsonl", "meetings.jsonl", "questions.json", "slack.jsonl", "workspace.json"]
+const FILE_NAMES = [
+  "docs.jsonl",
+  "github.jsonl",
+  "linear.jsonl",
+  "meetings.jsonl",
+  "people.jsonl",
+  "questions.json",
+  "slack.jsonl",
+  "workspace.json"
+]
 
 /** A folder for a workspace that does not exist yet, two levels inside a temporary folder of the test's own. */
 function ownWorkspaceDir(): string {
@@ -45,7 +54,7 @@ describe("pnpm eval fixtures", () => {
 
     expect(Object.keys(readFolder(dir)).sort()).toEqual(FILE_NAMES)
     expect(readFolder(dir)).toEqual(workspaceFiles(SMALL_WORLD))
-    expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: `wrote 7 files to ${dir}\n`, stderr: "" })
+    expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: `wrote 8 files to ${dir}\n`, stderr: "" })
   })
 
   test("puts back a file that was changed or removed, and leaves alone a file it does not produce", async () => {

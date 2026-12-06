@@ -9,6 +9,12 @@ export interface Person {
   name: string
   /** The other names the text calls this person by. */
   aliases: string[]
+  /** The word the chat, the tracker and the documents know the person by, until one of them gives them another. */
+  handle: string
+  /** The login GitHub knows the person by, where that is not their handle: GitHub's names are its own. */
+  login?: string
+  /** The person's address at work. A source shows it only if it vouches for addresses. */
+  email: string
   /** The id each source that knows the person has for them. Every source hands out its own, so no two are alike. */
   ids: Partial<Record<PeopleSource, string>>
 }

@@ -100,8 +100,8 @@ const OTHER_SETTINGS_PRINTED = SETTING_KEYS.filter((key) => key !== "answer.note
   .map((key) => `${key}: ${JSON.stringify(SETTINGS[key].default)}\n`)
   .join("")
 const NO_KEY_SET = SECRET_NAMES.map((name) => `${name}: not set\n`).join("")
-const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
-const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
+const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 69 events, 33 chunks, 0 failures'
+const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "people", "slack"].map(
   (stream) => `  ${stream}: last read at 2026-11-07T00:00:00.000Z`
 )
 // A hit and an account as a stand-in for a core answers with them, unless a test says otherwise.
@@ -597,7 +597,7 @@ describe("kuroko status", () => {
     // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load.
     expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toEqual({
       health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 } },
-      sources: [expect.objectContaining({ accountId: "fixture-small", events: 54, chunks: 33 })]
+      sources: [expect.objectContaining({ accountId: "fixture-small", events: 69, chunks: 33 })]
     })
   })
 
@@ -733,9 +733,9 @@ describe("kuroko seed", () => {
 
     expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(host.stdout()).toBe("seeded fixture-small: 6 streams, 69 events, 33 chunks\n")
     expect(host.stderr()).toBe("")
-    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 54, chunks: 33 }] })
+    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 69, chunks: 33 }] })
   })
 
   test("starts a core of its own when none is running, which serves the development methods, and leaves what it loaded", async () => {
@@ -747,7 +747,7 @@ describe("kuroko seed", () => {
     expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], seeding, platform())).toBe(0)
     expect(await runCommand(["sources", ...homeFlag(home)], listing, platform())).toBe(0)
 
-    expect(seeding.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(seeding.stdout()).toBe("seeded fixture-small: 6 streams, 69 events, 33 chunks\n")
     expect(listing.stdout()).toBe([SMALL_ACCOUNT, ...SMALL_STREAMS, ""].join("\n"))
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -1533,7 +1533,7 @@ describe("kuroko sources", () => {
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
     expect(METHODS["sources.list"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
       accounts: [
-        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 54, chunks: 33, failures: 0 }
+        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 69, chunks: 33, failures: 0 }
       ]
     })
   })
