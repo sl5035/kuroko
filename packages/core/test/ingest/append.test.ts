@@ -14,6 +14,7 @@ import { type Random, seededRandom } from "../../src/platform/random"
 import { readHead, readPlacement, readStream } from "../../src/store"
 import {
   ACCOUNT,
+  afterMs,
   append,
   at,
   comment,
@@ -73,7 +74,15 @@ function failures(bench: Bench) {
 
 describe("failureRetryDelayMs", () => {
   test("plans nothing before the third failure, then waits 1, 6 and 24 hours, then gives the item up", () => {
-    expect([1, 2, 3, 4, 5, 6, 7].map(failureRetryDelayMs)).toEqual([null, null, HOUR, 6 * HOUR, 24 * HOUR, null, null])
+    const waits = [1, 2, 3, 4, 5, 6, 7].map((attempts) => failureRetryDelayMs(attempts))
+
+    expect(waits).toEqual([null, null, HOUR, 6 * HOUR, 24 * HOUR, null, null])
+  })
+
+  test("with the hold, waits 600,000 ms after the first failure, then 1, 6 and 24 hours, and gives the item up at its fifth", () => {
+    const waits = [1, 2, 3, 4, 5, 6].map((attempts) => failureRetryDelayMs(attempts, true))
+
+    expect(waits).toEqual([600_000, 3_600_000, 21_600_000, 86_400_000, null, null])
   })
 })
 
@@ -649,6 +658,13 @@ describe("appendBatch, whatever order the events arrive in", () => {
 describe("appendBatch and items that failed", () => {
   const unreadable: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
 
+  /** How the one failing item stands: how often it was counted, when last, and when its next try is planned. */
+  function counted(bench: Bench) {
+    return bench.db.get<{ attempts: number; lastAt: string; nextAt: string | null }>(
+      "SELECT attempts, last_at AS lastAt, next_at AS nextAt FROM sync_failure"
+    )
+  }
+
   test("an event that does not match the schema is recorded as a failure and skipped, and the rest is stored", () => {
     const bench = openBench()
     const wrong = { ...message("m2"), visibility: "everyone" } as unknown as SourceEvent
@@ -753,6 +769,69 @@ describe("appendBatch and items that failed", () => {
       [1859, 5, at(420), at(1860)],
       [1860, 6, at(1860), null],
       [1861, 7, at(1861), null]
+    ])
+  })
+
+  test("with the hold, an item that failed once is set aside for 600,000 ms, and no report before that time counts", () => {
+    const bench = openBench()
+    const held = { failures: [unreadable], holdAtFirstFailure: true }
+
+    append(bench, [], held)
+    const first = counted(bench)
+    bench.clock.advance(599_999)
+    append(bench, [], held)
+    append(bench, [], { failures: [unreadable] })
+    const early = counted(bench)
+    bench.clock.advance(1)
+    append(bench, [], held)
+
+    expect(first).toEqual({ attempts: 1, lastAt: afterMs(0), nextAt: afterMs(600_000) })
+    expect(early).toEqual(first)
+    expect(counted(bench)).toEqual({ attempts: 2, lastAt: afterMs(600_000), nextAt: afterMs(600_000 + 3_600_000) })
+  })
+
+  test("an item set aside at its first failure then waits 1, 6 and 24 hours, and is given up at its fifth failure", () => {
+    const bench = openBench()
+    const held = { failures: [unreadable], holdAtFirstFailure: true }
+    append(bench, [], held)
+    bench.clock.advance(600_000)
+    append(bench, [], held)
+    const seen: [reportedAt: number, attempts: unknown, lastAt: unknown, nextAt: unknown][] = []
+
+    // Milliseconds after the start. The second failure, 600,000 ms after it, planned the next try for an hour later.
+    for (const ms of [
+      600_000 + 3_599_999,
+      600_000 + 3_600_000,
+      4_200_000 + 21_599_999,
+      4_200_000 + 21_600_000,
+      25_800_000 + 86_399_999,
+      25_800_000 + 86_400_000
+    ]) {
+      bench.clock.advance(ms - (bench.clock.now() - START))
+      append(bench, [], held)
+      const row = counted(bench)
+      seen.push([ms, row?.attempts, row?.lastAt, row?.nextAt])
+    }
+
+    expect(seen).toEqual([
+      [4_199_999, 2, afterMs(600_000), afterMs(4_200_000)],
+      [4_200_000, 3, afterMs(4_200_000), afterMs(25_800_000)],
+      [25_799_999, 3, afterMs(4_200_000), afterMs(25_800_000)],
+      [25_800_000, 4, afterMs(25_800_000), afterMs(112_200_000)],
+      [112_199_999, 4, afterMs(25_800_000), afterMs(112_200_000)],
+      [112_200_000, 5, afterMs(112_200_000), null]
+    ])
+  })
+
+  test("without the hold, left out or declined, the first failure plans nothing", () => {
+    const bench = openBench()
+
+    append(bench, [], { failures: [unreadable] })
+    append(bench, [], { failures: [{ ...unreadable, objectId: "m8" }], holdAtFirstFailure: false })
+
+    expect(failures(bench)).toMatchObject([
+      { objectId: "m8", attempts: 1, nextAt: null },
+      { objectId: "m9", attempts: 1, nextAt: null }
     ])
   })
 

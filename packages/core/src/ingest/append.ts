@@ -31,6 +31,8 @@ export interface AppendRequest {
   batch: Batch
   /** The end of the window the batch was read in. */
   windowEnd: string
+  /** Sets an item aside at its first failure, where the cursor has moved past it and only a read by id brings it back. */
+  holdAtFirstFailure?: boolean
 }
 
 export interface AppendResult {
@@ -69,10 +71,12 @@ interface Appended {
 /** How many of a stream's failures are looked at before the event loop gets its turn. */
 export const FAILURE_PAGE_SIZE = 200
 
-const HOUR_MS = 3_600_000
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
 // An item is set aside at its third failure and tried again after each of these waits; after the last it is given up.
-const HELD_FROM_ATTEMPT = 3
-const RETRY_AFTER_HOURS: readonly number[] = [1, 6, 24]
+const WAITS_FROM_THIRD_MS: readonly (number | null)[] = [null, null, HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS]
+// The waits where a caller has an item set aside at its first failure; after the last it is given up.
+const WAITS_FROM_FIRST_MS: readonly number[] = [10 * MINUTE_MS, HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS]
 const INVALID_EVENT = "invalid_event"
 const UNKNOWN = "unknown"
 // What can still be told of an event that does not match the schema, to name it among the failures.
@@ -88,12 +92,11 @@ export function eventIdOf(accountId: string, event: Pick<SourceEvent, "source" |
 }
 
 /**
- * How long an item that failed for the `attempts`th time waits for its next try, or null when none is planned:
- * before its third failure the next run reads it again anyway, and after its sixth it is given up.
+ * How long an item that failed for the `attempts`th time waits for its next try, or null when none is planned: before its third
+ * failure the next run reads it again anyway, and after its sixth it is given up. Set aside at its first, it is given up after its fifth.
  */
-export function failureRetryDelayMs(attempts: number): number | null {
-  const hours = RETRY_AFTER_HOURS[attempts - HELD_FROM_ATTEMPT]
-  return hours === undefined ? null : hours * HOUR_MS
+export function failureRetryDelayMs(attempts: number, holdAtFirstFailure = false): number | null {
+  return (holdAtFirstFailure ? WAITS_FROM_FIRST_MS : WAITS_FROM_THIRD_MS)[attempts - 1] ?? null
 }
 
 /**
@@ -102,7 +105,7 @@ export function failureRetryDelayMs(attempts: number): number | null {
  */
 export function appendBatch(
   { db, clock, random }: { db: Db; clock: Clock; random: Random },
-  { accountId, stream, batch, windowEnd }: AppendRequest
+  { accountId, stream, batch, windowEnd, holdAtFirstFailure = false }: AppendRequest
 ): AppendResult {
   const now = clock.now()
   const receivedAt = isoTime(now)
@@ -139,7 +142,7 @@ export function appendBatch(
     // An item that was read is failing no longer, unless this very batch says that something of it still is.
     for (const failure of failures) read.delete(itemKey(failure))
     for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
-    for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now)
+    for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now, holdAtFirstFailure)
     for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
     // What was erased is overwritten in the database, and its log file still holds the pages as they were.
     if (erased) truncateLogSoon({ db, clock, random })
@@ -273,14 +276,14 @@ function commentLabel(db: Db, ref: ObjectRef, kind: string): string | null {
 }
 
 /** Counts a failed item once more and plans its next try. */
-function recordFailure(db: Db, stream: StreamRef, { source, kind, objectId, reason }: ItemFailure, now: number): void {
+function recordFailure(db: Db, stream: StreamRef, { source, kind, objectId, reason }: ItemFailure, now: number, hold: boolean): void {
   const ref = { ...stream, source, kind, objectId }
   const before = readFailure(db, ref)
   const at = isoTime(now)
   // An item that is set aside is not counted again before the time planned for it, whatever a run reports meanwhile.
   if (before !== undefined && before.nextAt !== null && at < before.nextAt) return
   const attempts = (before?.attempts ?? 0) + 1
-  const delayMs = failureRetryDelayMs(attempts)
+  const delayMs = failureRetryDelayMs(attempts, hold)
   saveFailure(db, ref, { reason, attempts, at, nextAt: delayMs === null ? null : isoTime(now + delayMs) })
 }
 

@@ -93,6 +93,11 @@ export function at(minutes: number, seconds = 0): string {
   return new Date(START + minutes * MINUTE + seconds * SECOND).toISOString()
 }
 
+/** The time so many milliseconds after the start, for a limit that is counted in them. */
+export function afterMs(ms: number): string {
+  return new Date(START + ms).toISOString()
+}
+
 function upsert(
   source: string,
   kind: SourceEvent["kind"],
@@ -225,10 +230,11 @@ export function removal(op: "tombstone" | "absent", of: SourceEvent, occurredAt:
 export function append(
   bench: Bench,
   events: SourceEvent[],
-  rest: { stream?: string; cursor?: Cursor; failures?: ItemFailure[]; accountId?: string } = {}
+  rest: { stream?: string; cursor?: Cursor; failures?: ItemFailure[]; accountId?: string; holdAtFirstFailure?: boolean } = {}
 ): AppendResult {
+  const { accountId = ACCOUNT, stream = STREAM, holdAtFirstFailure } = rest
   const batch: Batch = { events, cursor: rest.cursor ?? null, failures: rest.failures ?? [] }
-  return appendBatch(bench, { accountId: rest.accountId ?? ACCOUNT, stream: rest.stream ?? STREAM, batch, windowEnd: at(0) })
+  return appendBatch(bench, { accountId, stream, batch, windowEnd: at(0), holdAtFirstFailure })
 }
 
 /** Derives every unit that is queued, without waiting out the quiet period of message units. */
