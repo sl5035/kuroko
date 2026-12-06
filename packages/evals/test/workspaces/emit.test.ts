@@ -959,6 +959,32 @@ describe("emitting any world", () => {
     expect(() => emitWorkspace({ ...TINY, people: [...TINY.people, bo], timeline: [TASK, handedOver] })).toThrow(complaint)
   })
 
+  test("records a hand-over or a moved due date from what the task held just before, whoever made it and whatever the task was created with", () => {
+    const people = [
+      ...TINY.people,
+      { id: "bo", name: "Bo Finch", aliases: [], handle: "bo", email: "bo@quill.example", ids: { linear: "L10" } },
+      { id: "cy", name: "Cy Marsh", aliases: [], handle: "cy", email: "cy@quill.example", ids: { linear: "L11" } }
+    ]
+    const [ada, bo, cy] = ["linear:user:L09", "linear:user:L10", "linear:user:L11"]
+    const [second, third, fourth] = ["2026-10-01T11:00:00.000Z", "2026-10-01T12:00:00.000Z", "2026-10-01T13:00:00.000Z"]
+    // Whoever hands the task over is on neither side of the hand-over, and each field changes twice: a wrong rule gives another value.
+    const timeline: Happening[] = [
+      TASK,
+      { type: "task.changed", at: LATER, by: "bo", task: "ENG-1", field: "assignee", to: "cy" },
+      { type: "task.changed", at: second, by: "ada", task: "ENG-1", field: "assignee", to: "bo" },
+      { type: "task.changed", at: third, by: "cy", task: "ENG-1", field: "dueDate", to: "2026-10-27" },
+      { type: "task.changed", at: fourth, by: "cy", task: "ENG-1", field: "dueDate", to: "2026-11-03" }
+    ]
+    const newest = emitWorkspace({ ...TINY, people, timeline }).events.linear.at(-1)
+
+    expect(newest?.op === "upsert" && "changes" in newest.payload ? newest.payload.changes : undefined).toEqual([
+      { field: "assignee", from: "Ada Quill", to: "Cy Marsh", at: LATER, actorRef: bo, fromRef: ada, toRef: cy },
+      { field: "assignee", from: "Cy Marsh", to: "Bo Finch", at: second, actorRef: ada, fromRef: cy, toRef: bo },
+      { field: "dueDate", from: "2026-10-20", to: "2026-10-27", at: third, actorRef: cy },
+      { field: "dueDate", from: "2026-10-27", to: "2026-11-03", at: fourth, actorRef: cy }
+    ])
+  })
+
   test("gives a person a later version for each new handle, in the one source that renamed them", () => {
     const renamed = (at: string, handle: string): Happening => ({ type: "person.renamed", at, by: "ada", source: "slack", handle })
     const { people } = emitWorkspace({ ...TINY, timeline: [renamed("2026-10-01T09:00:00.000Z", "quill"), renamed(LATER, "aq")] })
