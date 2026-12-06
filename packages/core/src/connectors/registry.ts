@@ -84,8 +84,8 @@ export function sourceReach(entry: Pick<ConnectorEntry, "hosts">, endpoint: stri
 }
 
 /**
- * Allows the hosts a source is reached at now, each with the source's rate profile, and answers where that is. Whoever
- * builds a source's connector allows its hosts through this, so that none is ever allowed without the profile.
+ * Allows the hosts a source is reached at now, each with the source's rate profile, and answers where that is: the way to allow a source's
+ * host. It revokes none: its caller revokes the hosts it was answered, before it allows again and when the source's last credential goes.
  */
 export function allowSource(
   allowList: AllowList,
