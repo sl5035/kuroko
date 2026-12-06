@@ -839,7 +839,7 @@ describe("appendReading and an object that went out of sight", () => {
     expect(log(newer).at(-1)).toEqual(["upsert", `${justAfter}+back@${at(9)}`, true])
   })
 
-  test("a deletion dated 1 ms before the reading that shows its object again keeps it deleted only if it arrived first", () => {
+  test("a deletion dated 1 ms before the reading that shows its object again as it was keeps it deleted only if it arrived first", () => {
     const [deletedFirst, shownFirst] = [outOfSightSince(at(3)), outOfSightSince(at(3))]
     const justBefore = afterMs(9 * MINUTE - 1)
     const deletion = removal("tombstone", issue("issue-1"), justBefore)
@@ -869,7 +869,7 @@ describe("appendReading and an object that went out of sight", () => {
     ])
   })
 
-  test("the excerpt of an object that came back is dated the day it came back", async () => {
+  test("the excerpt of an object that came back as it was is dated the day it came back", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1")])
     await deriveQueued(bench)
