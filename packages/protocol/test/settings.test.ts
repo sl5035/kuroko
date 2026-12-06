@@ -360,6 +360,20 @@ describe("the sources' endpoints", () => {
     expect(schema.safeParse({ fixture: address }).success).toBe(false)
   })
 
+  // The rule is one of this Mac's three names, whole, and it judges by the names alone: what ends, begins or holds one
+  // may be another machine's. Each is written with https, so that nothing but that rule refuses it.
+  it.each([
+    "https://notlocalhost:4443",
+    "https://stand-in.localhost:4443",
+    "https://localhost.:4443",
+    "https://127.0.0.1.example.test:4443",
+    "https://127.0.0.2:4443",
+    "https://[::1:2]:4443",
+    "https://[::]:4443"
+  ])("refuse %s, which only looks like one of this Mac's three names", (address) => {
+    expect(schema.safeParse({ fixture: address }).success).toBe(false)
+  })
+
   it.each([
     ["an address on this Mac with a user name and a password in it", { fixture: "http://made-up-user:made-up-key@localhost:4010" }],
     ["a socket's address", { fixture: "ws://localhost:4010" }],
