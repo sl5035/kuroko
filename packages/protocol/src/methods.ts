@@ -73,13 +73,70 @@ const SPAN_SCHEMA = z.strictObject({
   current: z.boolean()
 })
 
+/** Something an account can be set to read, as a check of its credential offered it: a team, a repository, a channel. */
+const CONTAINER_SCHEMA = z.strictObject({ id: z.string(), name: z.string(), visibility: VISIBILITY_SCHEMA })
+
+const STREAM_SCHEMA = z.strictObject({
+  stream: z.string(),
+  lastOkAt: TIME_SCHEMA.nullable(),
+  // A short code, never a message.
+  lastError: z.string().nullable(),
+  // How far behind now the stream has been read, in milliseconds; null for a stream no job reads.
+  lagMs: COUNT_SCHEMA.nullable(),
+  // When the stream is read next; null while nothing is queued for it.
+  nextRunAt: TIME_SCHEMA.nullable(),
+  // Until when the source limits requests for the stream; null while it does not.
+  limitedUntil: TIME_SCHEMA.nullable(),
+  // How many of its items are set aside to be read again by id; null for a stream no job reads.
+  setAside: COUNT_SCHEMA.nullable()
+})
+
 const ACCOUNT_SCHEMA = z.strictObject({
   accountId: z.string(),
   source: z.string(),
   label: z.string(),
+  // What was asked of the account: to be read, or to rest. What is wrong with it is told by its check, not here.
   status: z.enum(["connected", "paused", "error"]),
-  // `lastError` is a short code, never a message.
-  streams: z.array(z.strictObject({ stream: z.string(), lastOkAt: TIME_SCHEMA.nullable(), lastError: z.string().nullable() })),
+  // Whether the core connected the account itself. Every method that changes an account answers `not_found` for another.
+  managed: z.boolean(),
+  // Whether what to read has been chosen: until then nothing is read.
+  configured: z.boolean(),
+  // The ids of the containers chosen to be read, and the time nothing older than which is read; null reads everything.
+  containers: z.array(z.string()),
+  since: TIME_SCHEMA.nullable(),
+  // Who the credential acts as, as the first check that named anyone did; null until one has.
+  identity: z.strictObject({ ref: z.string(), name: z.string() }).nullable(),
+  // Whether a check of the credential is under way or due.
+  checking: z.boolean(),
+  // The last check of the credential; null until one has ended.
+  check: z
+    .strictObject({
+      at: TIME_SCHEMA,
+      // Why that check could not be made, as a short code; null when the source answered it.
+      error: z.string().nullable(),
+      // What the source last said of the credential, at that check or an earlier one; null until it has answered one.
+      answer: z
+        .strictObject({
+          // Null when the check passed.
+          problem: z.enum(["auth_failed", "forbidden"]).nullable(),
+          // The permissions the credential lacks, in the source's own names.
+          missing: z.array(z.string()),
+          // What can be chosen to be read.
+          containers: z.array(CONTAINER_SCHEMA),
+          // When the credential stops working, where the source says.
+          expiresAt: TIME_SCHEMA.nullable()
+        })
+        .nullable()
+    })
+    .nullable(),
+  // Whether the core holds each secret the account's source needs, by slot; none for an account the core does not run.
+  secrets: z.array(z.strictObject({ slot: z.string(), held: z.boolean() })),
+  // The credential last offered in place of the account's own since the core started; null when none was. `offerId` is
+  // what its sources.replaceCredential answered, so a standing is never read as another offer's; `problem` says why one was refused.
+  candidate: z
+    .strictObject({ offerId: z.string(), state: z.enum(["checking", "accepted", "refused"]), problem: z.string().nullable() })
+    .nullable(),
+  streams: z.array(STREAM_SCHEMA),
   events: COUNT_SCHEMA,
   chunks: COUNT_SCHEMA,
   failures: COUNT_SCHEMA

@@ -23,9 +23,31 @@ function at(year: number, month: number, day: number, hour = 9, minute = 0): str
   return new Date(year, month - 1, day, hour, minute).toISOString()
 }
 
-/** A source that is connected and holds nothing, unless the test says more. */
+/** What a stream says of its reading while no job of the core reads it. */
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+
+/** A source that is connected and holds nothing, as the core lists one it does not run itself, unless the test says more. */
 function source(accountId: string, more: Partial<Source> = {}): Source {
-  return { accountId, source: "fixture", label: accountId, status: "connected", streams: [], events: 0, chunks: 0, failures: 0, ...more }
+  return {
+    accountId,
+    source: "fixture",
+    label: accountId,
+    status: "connected",
+    managed: false,
+    configured: false,
+    containers: [],
+    since: null,
+    identity: null,
+    checking: false,
+    check: null,
+    secrets: [],
+    candidate: null,
+    streams: [],
+    events: 0,
+    chunks: 0,
+    failures: 0,
+    ...more
+  }
 }
 
 /** An answer of the core's, which has to be one the protocol takes. */
@@ -128,9 +150,9 @@ describe("what the Sources section has of its call", () => {
     chunks: 33,
     failures: 2,
     streams: [
-      { stream: "docs", lastOkAt: at(2026, 12, 5, 12, 10), lastError: null },
-      { stream: "github", lastOkAt: at(2026, 12, 4, 8, 0), lastError: "rate_limited" },
-      { stream: "slack", lastOkAt: null, lastError: null }
+      { stream: "docs", lastOkAt: at(2026, 12, 5, 12, 10), lastError: null, ...NOT_RUN },
+      { stream: "github", lastOkAt: at(2026, 12, 4, 8, 0), lastError: "rate_limited", ...NOT_RUN },
+      { stream: "slack", lastOkAt: null, lastError: null, ...NOT_RUN }
     ]
   })
 

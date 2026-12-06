@@ -69,6 +69,12 @@ export const EVENTS = {
     params: z.strictObject({ meetingId: z.string() }),
     window: true
   },
+  "sources.changed": {
+    // The accounts whose listing is now another than it was, one that was connected or removed among them. A client that
+    // wants to know what changed asks for the list.
+    params: z.strictObject({ accountIds: z.array(z.string()).min(1) }),
+    window: true
+  },
   // What an answer is doing before its first line: searching, then waiting for the model.
   "answer.state": {
     params: z

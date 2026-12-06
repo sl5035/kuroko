@@ -131,10 +131,24 @@ describe("a core that has loaded the small workspace", () => {
           source: "fixture",
           label: "small",
           status: "connected",
+          // A loaded workspace is none of the accounts the core runs: nothing of it is chosen, checked or held, and no job reads it.
+          managed: false,
+          configured: false,
+          containers: [],
+          since: null,
+          identity: null,
+          checking: false,
+          check: null,
+          secrets: [],
+          candidate: null,
           streams: ["docs", "github", "linear", "meetings", "people", "slack"].map((stream) => ({
             stream,
             lastOkAt: now,
-            lastError: null
+            lastError: null,
+            lagMs: null,
+            nextRunAt: null,
+            limitedUntil: null,
+            setAside: null
           })),
           events: 70,
           chunks: 34,

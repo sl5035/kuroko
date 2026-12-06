@@ -117,11 +117,25 @@ const HIT = {
   score: 1.5,
   legs: ["keyword"]
 }
+// How a core lists an account it does not run itself, beside what the account holds, and a stream that no job reads.
+const UNMANAGED = {
+  managed: false,
+  configured: false,
+  containers: [],
+  since: null,
+  identity: null,
+  checking: false,
+  check: null,
+  secrets: [],
+  candidate: null
+}
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 const ACCOUNT = {
   accountId: "fixture-plans",
   source: "fixture",
   label: "plans",
   status: "connected",
+  ...UNMANAGED,
   streams: [],
   events: 1,
   chunks: 1,
@@ -540,16 +554,27 @@ describe("kuroko status", () => {
         source: "slack",
         label: 'The "made-up" workspace',
         status: "error",
+        ...UNMANAGED,
         streams: [
-          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null },
-          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET" },
-          { stream: "channel:new", lastOkAt: null, lastError: null }
+          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null, ...NOT_RUN },
+          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET", ...NOT_RUN },
+          { stream: "channel:new", lastOkAt: null, lastError: null, ...NOT_RUN }
         ],
         events: 1,
         chunks: 2,
         failures: 1
       },
-      { accountId: "acct-side", source: "linear", label: "Tickets", status: "paused", streams: [], events: 0, chunks: 0, failures: 0 }
+      {
+        accountId: "acct-side",
+        source: "linear",
+        label: "Tickets",
+        status: "paused",
+        ...UNMANAGED,
+        streams: [],
+        events: 0,
+        chunks: 0,
+        failures: 0
+      }
     ]
     const standIn = await answeringCore({ health: { ...HEALTHY, jobs }, "sources.list": { accounts } })
     const host = ownHost()
@@ -2262,7 +2287,7 @@ describe("what the commands print of text that came from elsewhere", () => {
       accountId: `fixture-${ESCAPE}`,
       source: `fix${UPPER}ture`,
       label: `the "${FORGED}" ${UPPER}`,
-      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}` }]
+      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}`, ...NOT_RUN }]
     }
     const standIn = await answeringCore({ health: { ...HEALTHY, coreVersion: `1.0${ESCAPE}` }, "sources.list": { accounts: [account] } })
     const [sources, status] = [ownHost(), ownHost()]

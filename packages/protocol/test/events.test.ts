@@ -33,6 +33,7 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   },
   "session.notice": { code: "stt_reconnecting", channel: "microphone" },
   "meetings.changed": { meetingId: "made-up-meeting" },
+  "sources.changed": { accountIds: ["01JE0ACCT00000000000000001"] },
   "answer.state": { answerId: "01JE0ANSWER", state: "retrieving", question: "When does the rollout start?" },
   "answer.line": {
     answerId: "01JE0ANSWER",
@@ -55,6 +56,7 @@ const ALL_EVENTS = [
   "session.transcript",
   "session.notice",
   "meetings.changed",
+  "sources.changed",
   ...ANSWER_EVENTS,
   "answers.changed"
 ]
@@ -191,6 +193,24 @@ describe("the event table", () => {
     ["the meeting itself beside its id: a client asks for that", { meetingId: "made-up-meeting", title: "Cutover check-in" }]
   ])("meetings.changed rejects %s", (_label, params) => {
     expect(EVENTS["meetings.changed"].params.safeParse(params).success).toBe(false)
+  })
+
+  it("sources.changed names the accounts whose listing is another than it was, one at least", () => {
+    const params = { accountIds: ["01JE0ACCT00000000000000001", "01JE0ACCT00000000000000002"] }
+
+    expect(EVENTS["sources.changed"].params.parse(params)).toStrictEqual(params)
+  })
+
+  it.each([
+    ["no account at all: an event is sent only for an account that changed", { accountIds: [] }],
+    ["an account that is not named by a string", { accountIds: [7] }],
+    ["one id in place of the list", { accountId: "01JE0ACCT00000000000000001" }],
+    ["one id where the list belongs", { accountIds: "01JE0ACCT00000000000000001" }],
+    ["no ids", {}],
+    ["what changed beside the ids: a client asks for the list", { accountIds: ["01JE0ACCT00000000000000001"], status: "paused" }],
+    ["the accounts themselves in place of their ids", { accountIds: [{ accountId: "01JE0ACCT00000000000000001", label: "Work" }] }]
+  ])("sources.changed rejects %s", (_label, params) => {
+    expect(EVENTS["sources.changed"].params.safeParse(params).success).toBe(false)
   })
 
   it.each(ANSWER_EVENTS)("%s rejects an answer that is not named, and one named by nothing", (event) => {
@@ -347,6 +367,7 @@ describe("the event table", () => {
       | "session.transcript"
       | "session.notice"
       | "meetings.changed"
+      | "sources.changed"
       | "answer.state"
       | "answer.line"
       | "answer.citations"
@@ -375,6 +396,7 @@ describe("the event table", () => {
       channel: MeetingChannel
     }>()
     expectTypeOf<EventParams<"meetings.changed">>().toEqualTypeOf<{ meetingId: string }>()
+    expectTypeOf<EventParams<"sources.changed">>().toEqualTypeOf<{ accountIds: string[] }>()
     expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{
       answerId: string
       state: "retrieving" | "generating"

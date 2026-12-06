@@ -42,6 +42,8 @@ const CHANGED: Settings = {
   "models.endpoints": { anthropic: "http://localhost:8787" },
   "sources.endpoints": { fixture: "http://localhost:4010" }
 }
+// What a stream says of its reading while no job reads it.
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 const MEETING = {
   meetingId: "made-up-meeting",
   title: "Cutover check-in",
@@ -132,13 +134,34 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     result: {
       accounts: [
         {
-          accountId: "acct-work",
+          accountId: "01JE0ACCT00000000000000001",
           source: "slack",
           label: "A made-up workspace",
           status: "connected",
+          managed: true,
+          configured: true,
+          containers: ["C-launch", "C-random"],
+          since: TIME,
+          identity: { ref: "slack:user:U-maya", name: "Maya Okafor" },
+          checking: false,
+          check: {
+            at: LATER,
+            error: null,
+            answer: {
+              problem: null,
+              missing: [],
+              containers: [
+                { id: "C-launch", name: "launch", visibility: "public" },
+                { id: "C-random", name: "random", visibility: "private" }
+              ],
+              expiresAt: "2027-03-02T09:00:00.000Z"
+            }
+          },
+          secrets: [{ slot: "token", held: true }],
+          candidate: null,
           streams: [
-            { stream: "channel:launch", lastOkAt: TIME, lastError: null },
-            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET" }
+            { stream: "channel:launch", lastOkAt: TIME, lastError: null, ...NOT_RUN },
+            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET", ...NOT_RUN }
           ],
           events: 54,
           chunks: 33,
@@ -689,6 +712,11 @@ describe("the method table", () => {
 
   describe("sources.list", () => {
     const { result } = METHODS["sources.list"]
+    const STREAM = { stream: "main", lastOkAt: null, lastError: null, ...NOT_RUN }
+    const ANSWER = { problem: null, missing: [], containers: [{ id: "C-launch", name: "launch", visibility: "public" }], expiresAt: null }
+    const CHECK = { at: TIME, error: null, answer: ANSWER }
+    const OFFER = { offerId: "01JE0FFER00000000000000001", state: "checking", problem: null }
+    const account = (changed: object) => ({ accounts: [{ ...ACCOUNT, ...changed }] })
 
     it("accepts no accounts, and an account that is paused or in error with no stream read yet", () => {
       const idle = [
@@ -700,20 +728,100 @@ describe("the method table", () => {
       expect(result.parse({ accounts: idle })).toStrictEqual({ accounts: idle })
     })
 
+    it("accepts an account the core does not run, and one whose check could not be made before any was answered", () => {
+      const nothingChosen = { configured: false, containers: [], since: null, identity: null }
+      const anothers = { ...ACCOUNT, ...nothingChosen, accountId: "meetings", managed: false, check: null, secrets: [] }
+      const unasked = { ...ACCOUNT, ...nothingChosen, checking: true, check: { at: TIME, error: "unavailable", answer: null }, streams: [] }
+
+      expect(result.parse({ accounts: [anothers, unasked] })).toStrictEqual({ accounts: [anothers, unasked] })
+    })
+
+    it("accepts an answer with each problem, and a candidate in each state under its offer's id", () => {
+      const refused = { ...ANSWER, problem: "auth_failed", containers: [] }
+      const lacking = { ...ANSWER, problem: "forbidden", missing: ["issues:read", "comments:read"], expiresAt: LATER }
+      const accounts = [
+        { ...ACCOUNT, check: { ...CHECK, answer: refused }, candidate: OFFER },
+        // The answer of an earlier check stays beside the reason a later one could not be made.
+        { ...ACCOUNT, check: { ...CHECK, error: "rate_limited", answer: lacking }, candidate: { ...OFFER, state: "accepted" } },
+        { ...ACCOUNT, candidate: { offerId: "01JE0FFER00000000000000002", state: "refused", problem: "other_identity" } }
+      ]
+
+      expect(result.parse({ accounts })).toStrictEqual({ accounts })
+    })
+
+    it("accepts a container of each visibility, and a secret that is not held", () => {
+      const containers = ["public", "private", "dm"].map((visibility) => ({ id: `C-${visibility}`, name: visibility, visibility }))
+      const offered = { ...ACCOUNT, check: { ...CHECK, answer: { ...ANSWER, containers } }, secrets: [{ slot: "token", held: false }] }
+
+      expect(result.parse({ accounts: [offered] })).toStrictEqual({ accounts: [offered] })
+    })
+
+    it("accepts a stream that says how far behind it is, when it is read next, until when it is limited and what is set aside", () => {
+      const read = { ...STREAM, lastOkAt: TIME, lagMs: 0, nextRunAt: LATER, limitedUntil: LATER, setAside: 3 }
+      const behind = { ...STREAM, stream: "side", lagMs: 86_400_000, setAside: 0 }
+
+      expect(result.parse(account({ streams: [read, behind] }))).toStrictEqual(account({ streams: [read, behind] }))
+    })
+
     it.each([
       ["a list in place of the object that holds the accounts", [ACCOUNT]],
-      ["an account that is being removed", { accounts: [{ ...ACCOUNT, status: "disconnected" }] }],
-      ["an account with an unknown key", { accounts: [{ ...ACCOUNT, config: { path: "/made-up" } }] }],
-      ["an account without its count of failures", { accounts: [{ ...ACCOUNT, failures: undefined }] }],
-      ["an account with a negative count", { accounts: [{ ...ACCOUNT, events: -1 }] }],
+      ["an account that is being removed", account({ status: "disconnected" })],
+      ["an account with an unknown key", account({ config: { path: "/made-up" } })],
+      ["an account without its count of failures", account({ failures: undefined })],
+      ["an account with a negative count", account({ events: -1 })],
+      ["an account that does not say whether the core runs it", account({ managed: undefined })],
+      ["an account that does not say whether what it reads was chosen", account({ configured: undefined })],
+      ["a container chosen by something other than its id", account({ containers: [{ id: "C-launch" }] })],
+      ["a time nothing older than which is read that is a date alone", account({ since: "2026-01-01" })],
+      ["no word on how far back the account reads, which is null when it reads everything", account({ since: undefined })],
+      ["an identity without the name to show", account({ identity: { ref: "slack:user:U-maya" } })],
+      ["an identity that is its name alone", account({ identity: "Maya Okafor" })],
+      ["a word in place of whether a check is under way", account({ checking: "soon" })],
+      ["no word on the last check, which is null until one has ended", account({ check: undefined })],
+      ["a check that does not say when it ended", account({ check: { ...CHECK, at: undefined } })],
+      ["a check whose time is not in the fixed form", account({ check: { ...CHECK, at: "2026-03-02 09:00" } })],
+      ["a check with a message beside its code", account({ check: { ...CHECK, message: "The source went away." } })],
       [
-        "a stream with an unknown key",
-        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: null, lastError: null, cursor: 7 }] }] }
+        "a check whose answer has a problem no source answers with",
+        account({ check: { ...CHECK, answer: { ...ANSWER, problem: "unavailable" } } })
       ],
       [
-        "a stream whose last good run is not a time",
-        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: "now", lastError: null }] }] }
-      ]
+        "an offered container whose visibility is none of the three",
+        account({ check: { ...CHECK, answer: { ...ANSWER, containers: [{ id: "C-launch", name: "launch", visibility: "internal" }] } } })
+      ],
+      [
+        "an offered container with an unknown key",
+        account({
+          check: { ...CHECK, answer: { ...ANSWER, containers: [{ id: "C-launch", name: "launch", visibility: "dm", kind: "channel" }] } }
+        })
+      ],
+      [
+        "an answer that names who the credential acts as: that is the account's",
+        account({ check: { ...CHECK, answer: { ...ANSWER, identity: null } } })
+      ],
+      ["an answer whose expiry is not a time", account({ check: { ...CHECK, answer: { ...ANSWER, expiresAt: "2027-01-01" } } })],
+      ["a secret held as a word and not as a flag", account({ secrets: [{ slot: "token", held: "yes" }] })],
+      ["a secret beside the word on whether it is held", account({ secrets: [{ slot: "token", held: true, value: "made-up-token" }] })],
+      ["the slots that are held, by name alone", account({ secrets: ["token"] })],
+      ["no word on a candidate, which is null when none was offered", account({ candidate: undefined })],
+      ["a candidate in a state no offer has", account({ candidate: { ...OFFER, state: "pending" } })],
+      ["a candidate without the id of its offer", account({ candidate: { state: "checking", problem: null } })],
+      [
+        "a candidate that does not say why it was refused, which is null for one that was not",
+        account({ candidate: { ...OFFER, problem: undefined } })
+      ],
+      ["a candidate that carries what was offered", account({ candidate: { ...OFFER, secrets: { token: "made-up-token" } } })],
+      ["a stream with an unknown key", account({ streams: [{ ...STREAM, cursor: 7 }] })],
+      ["a stream whose last good run is not a time", account({ streams: [{ ...STREAM, lastOkAt: "now" }] })],
+      [
+        "a stream that does not say how far behind it is, which is null while no job reads it",
+        account({ streams: [{ ...STREAM, lagMs: undefined }] })
+      ],
+      ["a stream that is less than nothing behind", account({ streams: [{ ...STREAM, lagMs: -1 }] })],
+      ["a stream that is a part of a millisecond behind", account({ streams: [{ ...STREAM, lagMs: 0.5 }] })],
+      ["a stream whose next run is not a time", account({ streams: [{ ...STREAM, nextRunAt: "soon" }] })],
+      ["a stream that is limited until a time in another form", account({ streams: [{ ...STREAM, limitedUntil: 1_772_442_000_000 }] })],
+      ["a stream with fewer than no items set aside", account({ streams: [{ ...STREAM, setAside: -1 }] })]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -1422,7 +1530,42 @@ describe("the method table", () => {
       { objectId: string; start: number; end: number; current: boolean }[]
     >()
     expectTypeOf<MethodParams<"sources.list">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodResult<"sources.list">["accounts"][number]["status"]>().toEqualTypeOf<"connected" | "paused" | "error">()
+    expectTypeOf<MethodResult<"sources.list">["accounts"][number]>().toEqualTypeOf<{
+      accountId: string
+      source: string
+      label: string
+      status: "connected" | "paused" | "error"
+      managed: boolean
+      configured: boolean
+      containers: string[]
+      since: string | null
+      identity: { ref: string; name: string } | null
+      checking: boolean
+      check: {
+        at: string
+        error: string | null
+        answer: {
+          problem: "auth_failed" | "forbidden" | null
+          missing: string[]
+          containers: { id: string; name: string; visibility: "public" | "private" | "dm" }[]
+          expiresAt: string | null
+        } | null
+      } | null
+      secrets: { slot: string; held: boolean }[]
+      candidate: { offerId: string; state: "checking" | "accepted" | "refused"; problem: string | null } | null
+      streams: {
+        stream: string
+        lastOkAt: string | null
+        lastError: string | null
+        lagMs: number | null
+        nextRunAt: string | null
+        limitedUntil: string | null
+        setAside: number | null
+      }[]
+      events: number
+      chunks: number
+      failures: number
+    }>()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]
