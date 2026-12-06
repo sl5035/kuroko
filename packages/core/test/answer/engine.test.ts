@@ -2117,6 +2117,39 @@ describe("the check of what a line claims", () => {
     expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", state: "not_confirmed", reason: "contradicted" }])
   })
 
+  test.each([
+    ["stays, not confirmed, while the setting that lets a line be withdrawn is off, as it ships", false, "not_confirmed", "cited"],
+    ["is withdrawn where the setting lets a line be withdrawn, and its answer ends as not recorded", true, "withdrawn", "not_recorded"]
+  ] as const)(
+    "that finds a line replaced is held to when the store's events happened: a thread's reply, two days after the message that states the line, replaces it, and the line %s",
+    async (_how, withdraw, state, outcome) => {
+      const bench = await seededBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      append(bench, [
+        message("m-lead", { authorName: "Jonas Reiter", text: "Maya Okafor is leading the billing migration." }),
+        message("m-handover", { parentId: "m-lead", text: "Theo Brandt is leading it from today.", createdAt: "2026-10-12T10:00:00.000Z" })
+      ])
+      await deriveQueued(bench)
+      // The thread is one chunk of two events, and neither the first excerpt nor the last: each message has to come with its own time.
+      const titles = [OWNER_TITLE, "#launch: Maya Okafor is leading the billing migration.", DESIGN_TITLE]
+      const { engine, runner, told } = engineOver(bench, titles)
+      runner.reply(said("Maya Okafor is leading the billing migration [E2]\n"), ended())
+      runner.check(said(verdict("SUPERSEDED", ["E2.1"], ["E2.2"])), ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      const end = await told.end(id)
+
+      const sent = runner.callsTo("classify")[0]?.request.cachedContext?.split("\n")
+      expect(sent?.filter((line) => line.startsWith("[E2."))).toEqual([
+        "[E2.1] Jonas Reiter (2026-10-10 09:00): Maya Okafor is leading the billing migration.",
+        "[E2.2] Maya Okafor (2026-10-12 10:00): Theo Brandt is leading it from today."
+      ])
+      expect(end.outcome).toBe(outcome)
+      expect(checksTold(told, id)).toEqual([{ n: 1, state, reason: "superseded" }])
+      expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", state, reason: "superseded" }])
+    }
+  )
+
   test("keeps the answer running in the store until the last of its checks has settled: nothing of a line is stored before, and no end is told", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
