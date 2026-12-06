@@ -350,9 +350,13 @@ describe("the removal of an account, and the timeline", () => {
     const bench = filled()
     const handlers = disconnectHandlers(bench)
     disconnectAccount(bench, ACCOUNT)
-    // The step deletes an entity's names before its row: the row's refusal has to bring them back.
     const before = [count(bench, "entity WHERE account_id = ?", ACCOUNT), count(bench, "alias")]
-    bench.db.exec("CREATE TRIGGER refuse_deletes BEFORE DELETE ON entity BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    // The table lets one name go and refuses the next, when the first of the step's two issues is already taken with it. No
+    // row refers to a name, so the account's own row could go all the same: the run fails only because its step does.
+    bench.db.exec(
+      `CREATE TRIGGER refuse_deletes BEFORE DELETE ON alias WHEN (SELECT count(*) FROM alias) = 6
+       BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`
+    )
 
     const failed = await runDue(bench, handlers, { limit: 1 })
     const left = [count(bench, "entity WHERE account_id = ?", ACCOUNT), count(bench, "alias")]
