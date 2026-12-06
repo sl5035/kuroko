@@ -1332,8 +1332,8 @@ describe("kuroko ask", () => {
       // Of another answer's first line, which is none of the command's.
       core.tell("answer.check", { answerId: "another", n: 1, ...taken })
       core.tell("answer.check", { answerId, n: 2, ...taken })
-      // Of a line the command was never told.
-      core.tell("answer.check", { answerId, n: 3, ...taken })
+      // Of a line the command was never told, and as neither of its lines ends: taken for one of them, it would show.
+      core.tell("answer.check", { answerId, n: 3, state: "not_confirmed", reason: "not_stated" })
       core.tell("answer.done", { ...END_TOLD, answerId })
     })
   }
