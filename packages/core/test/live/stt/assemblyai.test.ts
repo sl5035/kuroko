@@ -104,8 +104,18 @@ describe("the connection an AssemblyAI stream asks for", () => {
       sample_rate: "16000",
       encoding: "pcm_s16le",
       // In seconds. Left out, the provider keeps and bills a session nobody ends until its three-hour limit.
-      inactivity_timeout: "30"
+      inactivity_timeout: "30",
+      language_codes: '["en"]'
     })
+  })
+
+  // The provider ignores a parameter it does not know, and no message of its repeats this one: a slip here would show nowhere else.
+  test("tells the provider that the meeting is in English, as a list of the one language", () => {
+    const bare = new URL(connecting().socket.url)
+    const withKeyterms = new URL(connecting({ keyterms: ["Priya Raman"] }).socket.url)
+
+    expect(JSON.parse(bare.searchParams.get("language_codes") ?? "null")).toEqual(["en"])
+    expect(JSON.parse(withKeyterms.searchParams.get("language_codes") ?? "null")).toEqual(["en"])
   })
 
   test("carries the key terms it was opened with as a JSON list", () => {
@@ -142,7 +152,14 @@ describe("the connection an AssemblyAI stream asks for", () => {
     const url = new URL(socket.url)
 
     expect(`${url.origin}${url.pathname}`).toBe("ws://localhost:8787/relay")
-    expect([...url.searchParams.keys()]).toEqual(["speech_model", "sample_rate", "encoding", "inactivity_timeout", "keyterms_prompt"])
+    expect([...url.searchParams.keys()]).toEqual([
+      "speech_model",
+      "sample_rate",
+      "encoding",
+      "inactivity_timeout",
+      "language_codes",
+      "keyterms_prompt"
+    ])
     expect(socket.options).toEqual({ headers: { Authorization: KEY } })
   })
 
