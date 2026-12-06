@@ -193,6 +193,20 @@ describe("the timeline's index of name parts", () => {
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
   })
 
+  // The tests above take this check's silence as their word that the index agrees with the table: here it speaks.
+  test("the index's own check fails once the index holds a name the table does not, and once it lacks one the table holds", () => {
+    const kept = timelineDatabase()
+    name(kept, "maya okafor")
+    kept.exec("DROP TRIGGER alias_tri_after_delete")
+    kept.run("DELETE FROM alias")
+    const missed = timelineDatabase()
+    missed.exec("DROP TRIGGER alias_tri_after_insert")
+    name(missed, "maya okafor")
+
+    expect(() => kept.exec(CHECK_INDEX)).toThrow(/^database disk image is malformed$/)
+    expect(() => missed.exec(CHECK_INDEX)).toThrow(/^database disk image is malformed$/)
+  })
+
   // The changed name changes in both columns: left as it was written, it would rightly still be in the table's own row.
   test("a deleted name and a changed one leave none of their letters in the database file once the log has been copied into it", () => {
     const db = timelineDatabase()
