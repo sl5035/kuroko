@@ -6,8 +6,12 @@ import {
   type Connector,
   type ConnectorCapabilities,
   type Cursor,
+  type GoneItem,
+  type IdPage,
   type ItemFailure,
+  type ItemRef,
   personRef,
+  type Reading,
   type SourceEvent,
   type SyncWindow
 } from "../connectors/contract"
@@ -37,6 +41,15 @@ export interface ScriptedBatch {
 /** One step of what a stream's sync does: a batch to yield (its events alone will do), a wait, or a failure. */
 export type SyncStep = SourceEvent[] | ScriptedBatch | ScriptedPause | ScriptedFailure
 
+/** One step of what a stream's listing does: a page of the objects it names, a wait, or a failure. */
+export type ListStep = ItemRef[] | ScriptedPause | ScriptedFailure
+
+/** One step of what a read that answers in one piece does before it answers: a wait, or a failure. */
+export type CallStep = ScriptedPause | ScriptedFailure
+
+/** What a scripted source answers for one item asked for by id: its event as it is now, how it is gone, or why it cannot be read. */
+export type FetchAnswer = SourceEvent | GoneItem["how"] | { failure: string }
+
 /** What a scripted check answers: an answer, an error to reject with, or what makes either from the account's secrets by slot. */
 export type ScriptedCheck = CheckResult | Error | ((secrets: Readonly<Record<string, string>>, passed: CheckResult) => CheckResult | Error)
 
@@ -45,6 +58,8 @@ export type ScriptedCall =
   | { method: "check"; signal: AbortSignal }
   | { method: "streams" }
   | { method: "sync"; stream: string; cursor: Cursor | null; window: SyncWindow; signal: AbortSignal }
+  | { method: "fetch"; stream: string; items: ItemRef[]; signal: AbortSignal }
+  | { method: "listIds"; stream: string; cursor: Cursor | null; signal: AbortSignal }
 
 export interface ScriptedSourceOptions {
   /** The `source` of its connectors, which the events a test has it yield should carry too; "scripted" when omitted. */
@@ -57,6 +72,7 @@ export interface ScriptedSourceOptions {
 }
 
 const DEFAULT_CAPABILITIES: ConnectorCapabilities = { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 }
+const GONE_TOO_EARLY = "is gone before its newest scripted event: start the clock at or after the events, or set readingAt"
 // A cursor is the number of steps a read got through. One that is no such number was not written here, and counts as none.
 const cursorSchema = z.int().nonnegative()
 
@@ -64,10 +80,36 @@ const cursorSchema = z.int().nonnegative()
 export class ScriptedStream {
   /** What sync does, step by step; a later read goes on after the steps an earlier one got through. */
   readonly syncSteps: SyncStep[] = []
+  /** What listIds does, step by step. */
+  readonly listSteps: ListStep[] = []
+  /** What fetch does before it answers, at every call: a wait is waited, and a failure that is still due is thrown. */
+  readonly fetchSteps: CallStep[] = []
+  /** What fetch answers for an item, by its object id. */
+  readonly fetchAnswers = new Map<string, FetchAnswer>()
+  /** The time a reading carries, of the form every time has; the later of the connector's clock and the newest event when null. */
+  readingAt: string | null = null
 
   /** Adds steps to the end of what sync does. */
   yields(...steps: SyncStep[]): this {
     this.syncSteps.push(...steps)
+    return this
+  }
+
+  /** Replaces what listIds does: the source holds other objects now. */
+  lists(...steps: ListStep[]): this {
+    this.listSteps.splice(0, Infinity, ...steps)
+    return this
+  }
+
+  /** Replaces what fetch does before it answers. */
+  fetches(...steps: CallStep[]): this {
+    this.fetchSteps.splice(0, Infinity, ...steps)
+    return this
+  }
+
+  /** Sets what fetch answers for one object from now on. */
+  answers(objectId: string, answer: FetchAnswer): this {
+    this.fetchAnswers.set(objectId, answer)
     return this
   }
 }
@@ -86,6 +128,7 @@ export class ScriptedSource {
   private readonly built: { config: AccountConfig; baseUrl: string | undefined }[] = []
   private readonly spent = new Map<ScriptedFailure, number>()
   private check: ScriptedCheck | undefined
+  private readonly checkSteps: CallStep[] = []
 
   constructor({ source = "scripted", capabilities = {}, hosts = [], rateProfile = null }: ScriptedSourceOptions = {}) {
     this.source = source
@@ -113,6 +156,12 @@ export class ScriptedSource {
   /** Scripts what `check` answers from now on; until then it passes, acts as one made-up person and offers every scripted stream. */
   checks(answer: ScriptedCheck): this {
     this.check = answer
+    return this
+  }
+
+  /** Replaces what `check` does before it answers, at every call: a wait is waited, and a failure that is still due is thrown. */
+  checking(...steps: CallStep[]): this {
+    this.checkSteps.splice(0, Infinity, ...steps)
     return this
   }
 
@@ -145,7 +194,7 @@ export class ScriptedSource {
       check: async (signal) => {
         seen.push({ method: "check", signal })
         const held = await secrets()
-        signal.throwIfAborted()
+        await before(seams, this.checkSteps, signal)
         const answer = typeof this.check === "function" ? this.check(held, passed()) : (this.check ?? passed())
         if (answer instanceof Error) throw answer
         return answer
@@ -157,6 +206,17 @@ export class ScriptedSource {
       sync: (stream, cursor, window, signal) => {
         seen.push({ method: "sync", stream, cursor, window, signal })
         return play(seams, () => scriptOf(stream).syncSteps, cursor, signal, batchOf)
+      },
+      fetch: async (stream, items, signal) => {
+        seen.push({ method: "fetch", stream, items, signal })
+        await secrets()
+        const script = scriptOf(stream)
+        await before(seams, script.fetchSteps, signal)
+        return readingOf(script, items, source, clock.now())
+      },
+      listIds: (stream, cursor, signal) => {
+        seen.push({ method: "listIds", stream, cursor, signal })
+        return play(seams, () => scriptOf(stream).listSteps, cursor, signal, pageOf)
       }
     }
   }
@@ -190,19 +250,70 @@ async function* play<Step extends object, Page>(
     const step = steps[place]
     if (step === undefined) return
     if (isPause(step)) await clock.sleep(step.pauseMs, signal)
-    else if (isFailure(step)) {
-      const thrown = spent.get(step) ?? 0
-      if (thrown >= (step.times ?? 1)) continue
-      spent.set(step, thrown + 1)
-      throw step.fail
-    } else yield page(step, place + 1)
+    else if (isFailure(step)) throwIfDue(step, spent)
+    else yield page(step, place + 1)
   }
+}
+
+/** Plays what a read that answers in one piece does first, and ends with the signal's reason once the read is called off. */
+async function before({ clock, spent }: PlaySeams, steps: readonly CallStep[], signal: AbortSignal): Promise<void> {
+  for (const step of steps) {
+    signal.throwIfAborted()
+    if (isPause(step)) await clock.sleep(step.pauseMs, signal)
+    else throwIfDue(step, spent)
+  }
+  signal.throwIfAborted()
+}
+
+/** Throws a failure that is still due, and counts the throw; one that was thrown as often as it says is passed over. */
+function throwIfDue(step: ScriptedFailure, spent: Map<ScriptedFailure, number>): void {
+  const thrown = spent.get(step) ?? 0
+  if (thrown >= (step.times ?? 1)) return
+  spent.set(step, thrown + 1)
+  throw step.fail
 }
 
 /** The batch a step of a sync stands for, as the test wrote it, with the cursor that follows it. */
 function batchOf(step: SourceEvent[] | ScriptedBatch, cursor: number): Batch {
   const { events, failures = [], resumeAt }: ScriptedBatch = Array.isArray(step) ? { events: step } : step
   return { events, cursor, failures, ...(resumeAt === undefined ? {} : { resumeAt }) }
+}
+
+/** The page a step of a listing stands for, with the cursor that follows it. */
+function pageOf(ids: ItemRef[], cursor: number): IdPage {
+  return { ids, cursor }
+}
+
+/** What a stream answers for the items of a read by id, as a reading of `readingAt` or else of the later of `now` and its newest event. */
+function readingOf(script: ScriptedStream, items: readonly ItemRef[], source: string, now: number): Reading {
+  const events: SourceEvent[] = []
+  const gone: GoneItem[] = []
+  const failures: ItemFailure[] = []
+  for (const [index, { objectId, kind }] of items.entries()) {
+    const answer = script.fetchAnswers.get(objectId)
+    if (answer === undefined) throw new UnscriptedCallError(`no answer is scripted for item ${index + 1} of a fetch`)
+    if (typeof answer === "string") gone.push({ objectId, kind, how: answer })
+    else if ("failure" in answer) failures.push({ source, kind, objectId, reason: answer.failure })
+    else events.push(answer)
+  }
+  if (script.readingAt !== null) return { events, gone, failures, at: script.readingAt }
+  const at = Math.max(now, ...events.map((event) => Date.parse(event.occurredAt)))
+  // A removal timed before its object's newest version is stored behind it and removes nothing: no test means that by accident.
+  const early = items.findIndex(({ objectId }) => gone.some((item) => item.objectId === objectId) && newestOf(script, objectId) > at)
+  if (early !== -1) throw new UnscriptedCallError(`item ${early + 1} of a fetch ${GONE_TOO_EARLY}`)
+  return { events, gone, failures, at: new Date(at).toISOString() }
+}
+
+/** When the newest event a stream's sync is scripted to yield for an object happened, in epoch milliseconds; 0 when it yields none. */
+function newestOf(script: ScriptedStream, objectId: string): number {
+  let newest = 0
+  for (const step of script.syncSteps) {
+    if (isPause(step) || isFailure(step)) continue
+    for (const event of Array.isArray(step) ? step : step.events) {
+      if (event.objectId === objectId) newest = Math.max(newest, Date.parse(event.occurredAt))
+    }
+  }
+  return newest
 }
 
 function isPause(step: object): step is ScriptedPause {

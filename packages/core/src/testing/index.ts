@@ -17,6 +17,9 @@ export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
   ScriptedSource,
   ScriptedStream,
+  type CallStep,
+  type FetchAnswer,
+  type ListStep,
   type ScriptedBatch,
   type ScriptedCall,
   type ScriptedCheck,

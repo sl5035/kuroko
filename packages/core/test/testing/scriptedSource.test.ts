@@ -1,6 +1,6 @@
 import { RpcError } from "@kuroko/protocol"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import type { Batch, CheckResult, Connector } from "../../src/connectors/contract"
+import type { CheckResult, Connector, ItemRef } from "../../src/connectors/contract"
 import {
   AuthFailedError,
   CursorExpiredError,
@@ -13,8 +13,8 @@ import {
 } from "../../src/connectors/errors"
 import { CONNECTORS, createConnector, type ConnectorEntry } from "../../src/connectors/registry"
 import type { RateProfile } from "../../src/platform/http"
-import { createTestPlatform, type FakeClock, ScriptedSource, UnscriptedCallError } from "../../src/testing/index"
-import { at, issue, NEVER, START } from "../ingest/support"
+import { createTestPlatform, FakeClock, ScriptedSource, type SyncStep, UnscriptedCallError } from "../../src/testing/index"
+import { at, HOUR, issue, NEVER, START } from "../ingest/support"
 
 const TOKEN = "made-up-token"
 const WINDOW = { end: at(60) }
@@ -31,9 +31,12 @@ const UNDER_PERMITTED: CheckResult = {
   expiresAt: at(600)
 }
 
+/** A connector that can be asked by id and for a listing, as every connector a scripted source builds can. */
+type WholeConnector = Connector & Required<Pick<Connector, "fetch" | "listIds">>
+
 /** An account of a scripted source, as a test holds it. */
-interface Account {
-  connector: Connector
+interface Account<Built extends Connector = WholeConnector> {
+  connector: Built
   /** The clock the connector waits on. */
   clock: FakeClock
   /** What the account holds, by slot. The test may change it at any time: the connector is answered from it as it then stands. */
@@ -46,13 +49,15 @@ interface AccountOptions {
   options?: unknown
   secrets?: Record<string, string>
   baseUrl?: string
+  /** The clock to build the connector on; one that starts on 2025-01-01, long before the events of the helpers, when omitted. */
+  clock?: FakeClock
 }
 
-/** Builds a connector of the source as the runtime does: through a registry that holds the source in the fixture's place. */
-function connect(source: ScriptedSource, account: AccountOptions = {}): Account {
+/** Builds a connector as the runtime does: through a registry that holds the entry in the fixture's place. */
+function build(entry: ConnectorEntry<"fixture">, account: AccountOptions = {}): Account<Connector> {
   const { containers = [], since = null, options = {}, secrets = { token: TOKEN }, baseUrl } = account
-  const { files, http, sockets, clock, logger } = createTestPlatform()
-  const connector = createConnector({ ...CONNECTORS, fixture: source.entry }, "fixture", {
+  const { files, http, sockets, clock, logger } = createTestPlatform({ clock: account.clock })
+  const connector = createConnector({ ...CONNECTORS, fixture: entry }, "fixture", {
     config: { containers, since, options },
     files,
     http,
@@ -68,19 +73,45 @@ function connect(source: ScriptedSource, account: AccountOptions = {}): Account 
   return { connector, clock, secrets }
 }
 
-/** A read as it is being made: the batches so far, and `ended`, which resolves to what cut the read short or to undefined. */
-function reading(batches: AsyncIterable<Batch>): { batches: Batch[]; ended: Promise<unknown> } {
-  const read: Batch[] = []
-  const all = async (): Promise<void> => {
-    for await (const batch of batches) read.push(batch)
-  }
-  return { batches: read, ended: failureOf(all()) }
+/** Builds a connector of the source from the source's own entry: one that can be asked by id and for a listing. */
+function connect(source: ScriptedSource, account: AccountOptions = {}): Account {
+  const { connector, clock, secrets } = build(source.entry, account)
+  if (!isWhole(connector)) throw new Error("the connector of a scripted source lacks fetch or listIds")
+  return { connector, clock, secrets }
 }
 
-async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
-  const collected: Batch[] = []
-  for await (const batch of batches) collected.push(batch)
+function isWhole(connector: Connector): connector is WholeConnector {
+  return connector.fetch !== undefined && connector.listIds !== undefined
+}
+
+/** Names issues by their ids, as a listing names them and as a read by id is asked for them. */
+function refs(...objectIds: string[]): ItemRef[] {
+  return objectIds.map((objectId) => ({ objectId, kind: "issue" }))
+}
+
+/** A read as it is being made: what it yielded so far, and `ended`, which resolves to what cut the read short or to undefined. */
+function reading<Page>(pages: AsyncIterable<Page>): { yielded: Page[]; ended: Promise<unknown> } {
+  const yielded: Page[] = []
+  const all = async (): Promise<void> => {
+    for await (const page of pages) yielded.push(page)
+  }
+  return { yielded, ended: failureOf(all()) }
+}
+
+async function collect<Page>(pages: AsyncIterable<Page>): Promise<Page[]> {
+  const collected: Page[] = []
+  for await (const page of pages) collected.push(page)
   return collected
+}
+
+/** A call that answers in one piece, as it is being made: the call itself, and whether it has answered or failed yet. */
+function calling<Answer>(call: Promise<Answer>): { call: Promise<Answer>; isOver(): boolean } {
+  let over = false
+  const end = (): void => {
+    over = true
+  }
+  void call.then(end, end)
+  return { call, isOver: () => over }
 }
 
 /** What the promise rejects with, or undefined when it resolves. */
@@ -179,7 +210,7 @@ describe("ScriptedSource, a sync", () => {
     clock.advance(1_000)
 
     expect(await read.ended).toBeUndefined()
-    expect(read.batches).toEqual([
+    expect(read.yielded).toEqual([
       { events: [A], cursor: 1, failures: [] },
       { events: [B], cursor: 3, failures: [] }
     ])
@@ -194,7 +225,7 @@ describe("ScriptedSource, a sync", () => {
     const first = reading(connector.sync("issues", null, WINDOW, NEVER))
 
     expect(await first.ended).toBe(limited)
-    expect(first.batches).toEqual([{ events: [A], cursor: 1, failures: [] }])
+    expect(first.yielded).toEqual([{ events: [A], cursor: 1, failures: [] }])
     // The batch after a failure that was passed over keeps the cursor of its own place.
     expect(await collect(connector.sync("issues", 1, WINDOW, NEVER))).toEqual([{ events: [B], cursor: 3, failures: [] }])
   })
@@ -248,7 +279,7 @@ describe("ScriptedSource, a sync", () => {
 
     expect(await read.ended).toBe(error)
     expect(error).toMatchObject(kept)
-    expect(read.batches).toHaveLength(1)
+    expect(read.yielded).toHaveLength(1)
   })
 
   test("holds a read at a pause until the test has moved the connector's clock past it, and not a millisecond sooner", async () => {
@@ -260,12 +291,12 @@ describe("ScriptedSource, a sync", () => {
     await clock.turn()
     clock.advance(2_499)
     await clock.turn()
-    const duringThePause = read.batches.length
+    const duringThePause = read.yielded.length
     clock.advance(1)
 
     expect(await read.ended).toBeUndefined()
     expect(duringThePause).toBe(0)
-    expect(read.batches).toEqual([{ events: [A], cursor: 2, failures: [] }])
+    expect(read.yielded).toEqual([{ events: [A], cursor: 2, failures: [] }])
   })
 
   test("waits a pause again at every read that reaches it", async () => {
@@ -281,11 +312,11 @@ describe("ScriptedSource, a sync", () => {
     await clock.turn()
     clock.advance(2_499)
     await clock.turn()
-    const duringThePause = second.batches.length
+    const duringThePause = second.yielded.length
     clock.advance(1)
 
     expect(await second.ended).toBeUndefined()
-    expect([first.batches.length, duringThePause, second.batches.length]).toEqual([1, 0, 1])
+    expect([first.yielded.length, duringThePause, second.yielded.length]).toEqual([1, 0, 1])
   })
 
   test("ends a read that is called off with the signal's own reason, inside a pause and before its first step", async () => {
@@ -301,9 +332,9 @@ describe("ScriptedSource, a sync", () => {
     const calledOffBefore = reading(connector.sync("issues", null, WINDOW, AbortSignal.abort(reason)))
 
     expect(await underWay.ended).toBe(reason)
-    expect(underWay.batches).toEqual([{ events: [A], cursor: 1, failures: [] }])
+    expect(underWay.yielded).toEqual([{ events: [A], cursor: 1, failures: [] }])
     expect(await calledOffBefore.ended).toBe(reason)
-    expect(calledOffBefore.batches).toEqual([])
+    expect(calledOffBefore.yielded).toEqual([])
   })
 
   test("looks at its signal before each step: a read that is called off between two batches yields no other", async () => {
@@ -342,6 +373,301 @@ describe("ScriptedSource, a sync", () => {
     source.stream("issues").yields([A])
 
     expect(await collect(called)).toEqual([{ events: [A], cursor: 1, failures: [] }])
+  })
+})
+
+describe("ScriptedSource, a listing", () => {
+  test("lists the pages the stream was told to, each with the place after it as its cursor, and goes on after a cursor", async () => {
+    const source = new ScriptedSource()
+    const limited = new RateLimitedError(null)
+    source.stream("issues").lists(refs("a", "b"), { fail: limited }, refs("c"))
+    const { connector } = connect(source)
+
+    const first = reading(connector.listIds("issues", null, NEVER))
+
+    expect(await first.ended).toBe(limited)
+    expect(first.yielded).toStrictEqual([{ ids: refs("a", "b"), cursor: 1 }])
+    // As in a sync, the page after a failure that was passed over keeps the cursor of its own place.
+    expect(await collect(connector.listIds("issues", 1, NEVER))).toStrictEqual([{ ids: refs("c"), cursor: 3 }])
+  })
+
+  test("lists nothing for a stream that was told of no listing, whatever its sync yields", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues").yields([A], [B])
+    const { connector } = connect(source)
+
+    expect(await collect(connector.listIds("issues", null, NEVER))).toEqual([])
+  })
+
+  test("replaces what was listed before when the stream is told again: the source holds other objects now", async () => {
+    const source = new ScriptedSource()
+    const issues = source.stream("issues").lists(refs("a"), refs("b"))
+    const { connector } = connect(source)
+    const before = await collect(connector.listIds("issues", null, NEVER))
+
+    issues.lists(refs("z"))
+    const after = await collect(connector.listIds("issues", null, NEVER))
+    issues.lists(refs("z"), refs("y"), refs("x"))
+
+    expect(before.map((page) => page.ids)).toEqual([refs("a"), refs("b")])
+    expect(after).toEqual([{ ids: refs("z"), cursor: 1 }])
+    // A cursor kept from before counts into the list as it now stands.
+    expect(await collect(connector.listIds("issues", before.at(-1)?.cursor ?? null, NEVER))).toEqual([{ ids: refs("x"), cursor: 3 }])
+  })
+
+  test("goes on, in a listing that is under way, at its own place in the list as it then stands", async () => {
+    const source = new ScriptedSource()
+    const issues = source.stream("issues").lists(refs("a"), { pauseMs: 1_000 }, refs("b"))
+    const { connector, clock } = connect(source)
+
+    const listing = reading(connector.listIds("issues", null, NEVER))
+    await clock.turn()
+    issues.lists(refs("z"), refs("y"), refs("x"))
+    clock.advance(1_000)
+
+    expect(await listing.ended).toBeUndefined()
+    expect(listing.yielded).toEqual([
+      { ids: refs("a"), cursor: 1 },
+      { ids: refs("x"), cursor: 3 }
+    ])
+    const again = await collect(connector.listIds("issues", null, NEVER))
+    expect(again.map((page) => page.ids)).toEqual([refs("z"), refs("y"), refs("x")])
+  })
+
+  test("ends a listing that is called off with the signal's own reason, as it ends a sync", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues").lists(refs("a"), { pauseMs: 1_000 }, refs("b"))
+    const { connector, clock } = connect(source)
+    const caller = new AbortController()
+    const reason = new Error("the account was removed")
+
+    const listing = reading(connector.listIds("issues", null, caller.signal))
+    await clock.turn()
+    caller.abort(reason)
+
+    expect(await listing.ended).toBe(reason)
+    expect(listing.yielded).toEqual([{ ids: refs("a"), cursor: 1 }])
+  })
+})
+
+describe("ScriptedSource, a read by id", () => {
+  test("answers each item as the stream was told to: with its event, with how it is gone, or with why it cannot be read", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    source.stream("issues").answers("a", A).answers("b", "deleted").answers("c", "hidden").answers("d", { failure: "invalid_item" })
+    const { connector } = connect(source, { clock: new FakeClock(START + HOUR) })
+    const items: ItemRef[] = [...refs("a", "b"), { objectId: "c", kind: "comment" }, { objectId: "d", kind: "document" }]
+
+    const read = await connector.fetch("issues", items, NEVER)
+
+    // An answer names no kind: what is gone or cannot be read is of the kind its item was asked for as.
+    expect(read).toStrictEqual({
+      events: [A],
+      gone: [
+        { objectId: "b", kind: "issue", how: "deleted" },
+        { objectId: "c", kind: "comment", how: "hidden" }
+      ],
+      failures: [{ source: "linear", kind: "document", objectId: "d", reason: "invalid_item" }],
+      at: at(60)
+    })
+    expect(read.events[0]).toBe(A)
+  })
+
+  test("answers an item as the stream was last told to, and a read that asks for nothing with nothing", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").answers("a", "hidden")
+    const { connector } = connect(source)
+
+    const hidden = await connector.fetch("issues", refs("a"), NEVER)
+    issues.answers("a", A)
+
+    expect(hidden.gone).toEqual([{ objectId: "a", kind: "issue", how: "hidden" }])
+    expect(await connector.fetch("issues", refs("a"), NEVER)).toMatchObject({ events: [A], gone: [] })
+    expect(await connector.fetch("issues", [], NEVER)).toEqual({ events: [], gone: [], failures: [], at: "2025-01-01T00:00:00.000Z" })
+  })
+
+  test("times a reading by the connector's clock, by its newest event where that is later, or as the stream was told to", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").answers("a", "deleted")
+    const { connector, clock } = connect(source)
+    const timeOf = async (...objectIds: string[]): Promise<string> => (await connector.fetch("issues", refs(...objectIds), NEVER)).at
+
+    const atTheStart = await timeOf("a")
+    clock.advance(90_250)
+    const later = await timeOf("a")
+    issues.answers("b", B).answers("c", C)
+    const byItsNewestEvent = [await timeOf("a", "c", "b"), await timeOf("b", "c")]
+    issues.readingAt = "2025-01-01T00:00:10.000Z"
+
+    expect([atTheStart, later]).toEqual(["2025-01-01T00:00:00.000Z", "2025-01-01T00:01:30.250Z"])
+    expect(byItsNewestEvent).toEqual([C.occurredAt, C.occurredAt])
+    // A time the stream was told is taken as it is, be it before the clock's.
+    expect(await timeOf("a")).toBe("2025-01-01T00:00:10.000Z")
+  })
+
+  test("refuses to time a removal before the newest event the stream's sync is scripted to yield for the object", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").yields([A], [B], [issue("d")])
+    issues.answers("a", "deleted").answers("b", "hidden").answers("c", C).answers("d", { failure: "invalid_item" })
+    const { connector } = connect(source)
+    const failureOfReading = (...objectIds: string[]): Promise<unknown> => failureOf(connector.fetch("issues", refs(...objectIds), NEVER))
+    const tooEarly = (place: number): string =>
+      `item ${place} of a fetch is gone before its newest scripted event: start the clock at or after the events, or set readingAt`
+
+    const [deleted, second, hidden] = [await failureOfReading("a"), await failureOfReading("d", "a"), await failureOfReading("b")]
+
+    for (const refusal of [deleted, second, hidden]) expect(refusal).toBeInstanceOf(UnscriptedCallError)
+    // Named by its place among the items asked for, never by its id. Only what is gone is refused: d, which is yielded too, is not.
+    expect([deleted, second, hidden]).toMatchObject([{ message: tooEarly(1) }, { message: tooEarly(2) }, { message: tooEarly(1) }])
+    // A reading that one of its own events times late enough is taken: the removal is stored after the object's newest version.
+    expect(await connector.fetch("issues", refs("c", "a"), NEVER)).toMatchObject({
+      gone: [{ objectId: "a", how: "deleted" }],
+      at: C.occurredAt
+    })
+  })
+
+  // In both, b's newest version is of START + 300,000 ms, and a later event of another object is beside it.
+  test.each<[string, SyncStep[]]>([
+    [
+      "in a batch written as its events alone, before an older version",
+      [[issue("b", { createdAt: at(5) }), issue("c", { createdAt: at(9) })], { pauseMs: 1_000 }, [B]]
+    ],
+    [
+      "in a batch written whole, after an older version",
+      [[B], { fail: new UnavailableError() }, { events: [issue("c", { createdAt: at(9) }), issue("b", { createdAt: at(5) })] }]
+    ]
+  ])("takes a removal at the time of the object's newest scripted event and not 1 ms before: %s", async (_name, steps) => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").yields(...steps)
+    issues.answers("b", "deleted")
+    const { connector, clock } = connect(source, { clock: new FakeClock(START + 299_999) })
+
+    const tooEarly = await failureOf(connector.fetch("issues", refs("b"), NEVER))
+    clock.advance(1)
+
+    expect(tooEarly).toBeInstanceOf(UnscriptedCallError)
+    expect(await connector.fetch("issues", refs("b"), NEVER)).toEqual({
+      events: [],
+      gone: [{ objectId: "b", kind: "issue", how: "deleted" }],
+      failures: [],
+      at: "2026-10-10T09:05:00.000Z"
+    })
+  })
+
+  test("answers a removal whatever the clock says once the stream was told the time of its readings", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").yields([A]).answers("a", "deleted").answers("z", "hidden")
+    const { connector } = connect(source)
+
+    // No step of the sync yields z, so nothing can say that its removal comes too early.
+    const neverYielded = await connector.fetch("issues", refs("z"), NEVER)
+    issues.readingAt = "2025-06-01T00:00:00.000Z"
+    const told = await connector.fetch("issues", refs("a"), NEVER)
+
+    expect(neverYielded).toMatchObject({ gone: [{ objectId: "z", kind: "issue", how: "hidden" }], at: "2025-01-01T00:00:00.000Z" })
+    expect(told).toEqual({
+      events: [],
+      gone: [{ objectId: "a", kind: "issue", how: "deleted" }],
+      failures: [],
+      at: "2025-06-01T00:00:00.000Z"
+    })
+  })
+
+  test("fails a read by id as a whole with the very error, as often as the failure says, and answers the next", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const limited = new RateLimitedError(null)
+    const down = new UnavailableError()
+    const issues = source.stream("issues").answers("a", A).fetches({ fail: limited })
+    const { connector } = connect(source)
+    const failureOfReading = (): Promise<unknown> => failureOf(connector.fetch("issues", refs("a"), NEVER))
+
+    expect(await failureOfReading()).toBe(limited)
+    expect(await connector.fetch("issues", refs("a"), NEVER)).toMatchObject({ events: [A], failures: [] })
+    issues.fetches({ fail: down, times: 2 })
+    expect(await failureOfReading()).toBe(down)
+    expect(await failureOfReading()).toBe(down)
+    expect(await failureOfReading()).toBeUndefined()
+    expect(source.calls.map((call) => call.method)).toEqual(["fetch", "fetch", "fetch", "fetch", "fetch"])
+  })
+
+  test("spends the failure of a read by id for the source, whichever of its connectors met it", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const limited = new RateLimitedError(null)
+    source.stream("issues").answers("a", A).fetches({ fail: limited })
+    const [first, second] = [connect(source).connector, connect(source).connector]
+
+    expect(await failureOf(first.fetch("issues", refs("a"), NEVER))).toBe(limited)
+    expect(await second.fetch("issues", refs("a"), NEVER)).toMatchObject({ events: [A] })
+  })
+
+  test("holds a read by id at a wait until the test has moved the connector's clock past it, and not a millisecond sooner", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    source.stream("issues").answers("a", "deleted").fetches({ pauseMs: 5_000 })
+    const { connector, clock } = connect(source)
+
+    const read = calling(connector.fetch("issues", refs("a"), NEVER))
+    await clock.turn()
+    clock.advance(4_999)
+    await clock.turn()
+    const duringTheWait = read.isOver()
+    clock.advance(1)
+
+    // The reading is of the moment the source answered, not of the moment it was asked.
+    expect(await read.call).toMatchObject({ gone: [{ objectId: "a" }], at: "2025-01-01T00:00:05.000Z" })
+    expect(duringTheWait).toBe(false)
+  })
+
+  test("goes on, in a read by id that is under way, in the steps as they then stand", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const down = new UnavailableError()
+    const issues = source.stream("issues").answers("a", A).fetches({ pauseMs: 5_000 })
+    const { connector, clock } = connect(source)
+
+    const underWay = failureOf(connector.fetch("issues", refs("a"), NEVER))
+    await clock.turn()
+    issues.fetches({ pauseMs: 5_000 }, { fail: down })
+    clock.advance(5_000)
+
+    expect(await underWay).toBe(down)
+  })
+
+  test("ends a read by id that is called off with the signal's own reason, inside its wait and with no step to play", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").answers("a", A).fetches({ pauseMs: 5_000 })
+    const { connector, clock } = connect(source)
+    const caller = new AbortController()
+    const reason = new Error("the account was paused")
+
+    const underWay = failureOf(connector.fetch("issues", refs("a"), caller.signal))
+    await clock.turn()
+    caller.abort(reason)
+    const insideItsWait = await underWay
+    issues.fetches()
+
+    expect(insideItsWait).toBe(reason)
+    // The signal is looked at once more before the answer, so a read that was called off never answers.
+    await expect(connector.fetch("issues", refs("a"), AbortSignal.abort(reason))).rejects.toBe(reason)
+  })
+
+  test("looks at its signal before each step of a read by id: one that was called off before spends no failure", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const limited = new RateLimitedError(null)
+    source.stream("issues").answers("a", A).fetches({ fail: limited })
+    const { connector } = connect(source)
+    const reason = new Error("the account was removed")
+
+    await expect(connector.fetch("issues", refs("a"), AbortSignal.abort(reason))).rejects.toBe(reason)
+    await expect(connector.fetch("issues", refs("a"), NEVER)).rejects.toBe(limited)
+  })
+
+  test("rejects a read by id that asks for an item no answer is scripted for, by the item's place and never by its id", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    source.stream("issues").answers("a", A)
+    const { connector } = connect(source)
+
+    const failure = await failureOf(connector.fetch("issues", refs("a", "quoll-71"), NEVER))
+
+    expect(failure).toBeInstanceOf(UnscriptedCallError)
+    expect(failure).toMatchObject({ name: "UnscriptedCallError", message: "no answer is scripted for item 2 of a fetch" })
   })
 })
 
@@ -415,6 +741,85 @@ describe("ScriptedSource, a check", () => {
     await expect(connector.check(AbortSignal.abort(reason))).rejects.toBe(reason)
     expect(source.calls).toHaveLength(1)
   })
+
+  test("holds a check at a wait until the test has moved the connector's clock past it, and not a millisecond sooner", async () => {
+    const source = new ScriptedSource().checking({ pauseMs: 3_000 })
+    const { connector, clock } = connect(source)
+
+    const check = calling(connector.check(NEVER))
+    await clock.turn()
+    clock.advance(2_999)
+    await clock.turn()
+    const duringTheWait = check.isOver()
+    clock.advance(1)
+
+    expect(await check.call).toMatchObject({ problem: null, identity: { name: "Scripted Person" } })
+    expect(duringTheWait).toBe(false)
+  })
+
+  test("ends a check that is called off inside its wait with the signal's own reason", async () => {
+    const source = new ScriptedSource().checking({ pauseMs: 3_000 })
+    const { connector, clock } = connect(source)
+    const caller = new AbortController()
+    const reason = new Error("the account was removed")
+
+    const underWay = failureOf(connector.check(caller.signal))
+    await clock.turn()
+    caller.abort(reason)
+
+    expect(await underWay).toBe(reason)
+  })
+
+  test("fails a check once with the very error a step holds, and answers the next", async () => {
+    const down = new UnavailableError()
+    const source = new ScriptedSource().checking({ fail: down })
+    const { connector } = connect(source)
+
+    await expect(connector.check(NEVER)).rejects.toBe(down)
+    expect(await connector.check(NEVER)).toMatchObject({ problem: null })
+  })
+
+  test("plays its steps at every call: a check told to wait and then to fail for good does both each time", async () => {
+    const down = new UnavailableError()
+    const source = new ScriptedSource().checking({ pauseMs: 1_000 }, { fail: down, times: Infinity })
+    const { connector, clock } = connect(source)
+
+    for (let call = 1; call <= 3; call++) {
+      const check = calling(failureOf(connector.check(NEVER)))
+      await clock.turn()
+      clock.advance(999)
+      await clock.turn()
+      const duringTheWait = check.isOver()
+      clock.advance(1)
+
+      expect(await check.call).toBe(down)
+      expect(duringTheWait).toBe(false)
+    }
+  })
+
+  test("still rejects at every call with the error it was told to answer with, once its steps are taken away", async () => {
+    const down = new UnavailableError()
+    const source = new ScriptedSource().checking({ fail: new AuthFailedError(), times: Infinity })
+    const { connector } = connect(source)
+
+    source.checking().checks(down)
+
+    await expect(connector.check(NEVER)).rejects.toBe(down)
+    await expect(connector.check(NEVER)).rejects.toBe(down)
+  })
+
+  test("goes on, in a check that is under way, in the steps as they then stand", async () => {
+    const down = new UnavailableError()
+    const source = new ScriptedSource().checking({ pauseMs: 3_000 })
+    const { connector, clock } = connect(source)
+
+    const underWay = failureOf(connector.check(NEVER))
+    await clock.turn()
+    source.checking({ pauseMs: 3_000 }, { fail: down })
+    clock.advance(3_000)
+
+    expect(await underWay).toBe(down)
+  })
 })
 
 describe("ScriptedSource", () => {
@@ -426,6 +831,24 @@ describe("ScriptedSource", () => {
     expect(source.stream("issues")).toBe(issues)
     expect(issues.syncSteps).toEqual([[A], { pauseMs: 400 }, [B]])
     expect(source.stream("comments").syncSteps).toEqual([])
+  })
+
+  test("keeps what a stream was told of its listing and of its reads by id, and replaces steps inside the list they are kept in", () => {
+    const limited = new RateLimitedError(null)
+    const issues = new ScriptedSource().stream("issues")
+    const { listSteps, fetchSteps } = issues
+
+    issues.lists(refs("a")).fetches({ pauseMs: 400 }, { fail: limited })
+    issues.lists(refs("b"), { pauseMs: 400 }).fetches({ fail: limited }).answers("a", A).answers("b", "deleted")
+
+    expect([issues.listSteps, issues.fetchSteps]).toEqual([[refs("b"), { pauseMs: 400 }], [{ fail: limited }]])
+    expect(issues.listSteps).toBe(listSteps)
+    expect(issues.fetchSteps).toBe(fetchSteps)
+    expect([...issues.fetchAnswers]).toEqual([
+      ["a", A],
+      ["b", "deleted"]
+    ])
+    expect(issues.readingAt).toBeNull()
   })
 
   test("asks for the account's secret before every read, and passes on what that rejects with", async () => {
@@ -463,6 +886,67 @@ describe("ScriptedSource", () => {
 
     expect(failures.map((failure) => failure instanceof SecretNotHeldError)).toEqual([true, true, true])
     expect(await failureOf(collect(connector.sync("issues", null, WINDOW, NEVER)))).toBe(limited)
+  })
+
+  test("asks for the secret before a listing, a read by id or a check meets a step: one without it spends no failure", async () => {
+    const source = new ScriptedSource()
+    const [limited, down, refused] = [new RateLimitedError(null), new UnavailableError(), new AuthFailedError()]
+    source.stream("issues").lists({ fail: limited }).fetches({ fail: down })
+    source.checking({ fail: refused })
+    const { connector, secrets } = connect(source, { secrets: {} })
+    const calledOff = AbortSignal.abort(new Error("the account was paused"))
+
+    const failures = [
+      await failureOf(collect(connector.listIds("issues", null, calledOff))),
+      await failureOf(collect(connector.listIds("comments", null, NEVER))),
+      await failureOf(connector.fetch("issues", [], calledOff)),
+      await failureOf(connector.fetch("comments", [], NEVER)),
+      await failureOf(connector.check(calledOff))
+    ]
+    secrets.token = TOKEN
+
+    expect(failures.map((failure) => failure instanceof SecretNotHeldError)).toEqual([true, true, true, true, true])
+    expect(await failureOf(collect(connector.listIds("issues", null, NEVER)))).toBe(limited)
+    expect(await failureOf(connector.fetch("issues", [], NEVER))).toBe(down)
+    expect(await failureOf(connector.check(NEVER))).toBe(refused)
+  })
+
+  test("asks for the secret before a read by id and a listing too, and keeps both calls as they were made", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    source.stream("issues").lists(refs("a")).answers("a", A)
+    const { connector, secrets } = connect(source, { secrets: {} })
+    const [asked, listed] = [new AbortController().signal, new AbortController().signal]
+    const items = refs("a")
+
+    const read = await failureOf(connector.fetch("issues", items, asked))
+    const listing = await failureOf(collect(connector.listIds("issues", 1, listed)))
+    secrets.token = TOKEN
+
+    expect(read).toBeInstanceOf(SecretNotHeldError)
+    expect(listing).toMatchObject({ code: "secret_not_held", slot: "token" })
+    expect(source.calls).toEqual([
+      { method: "fetch", stream: "issues", items, signal: asked },
+      { method: "listIds", stream: "issues", cursor: 1, signal: listed }
+    ])
+    const signals = source.calls.map((call) => (call.method === "streams" ? undefined : call.signal))
+    expect(signals[0]).toBe(asked)
+    expect(signals[1]).toBe(listed)
+    expect(await connector.fetch("issues", items, NEVER)).toMatchObject({ events: [A] })
+    expect(await collect(connector.listIds("issues", null, NEVER))).toEqual([{ ids: refs("a"), cursor: 1 }])
+  })
+
+  test("rejects a listing and a read by id of a stream nobody scripted, the listing when first read, whatever its cursor", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues").lists(refs("a")).answers("a", A)
+    const { connector } = connect(source)
+
+    const called = connector.listIds("comments", 1, NEVER)
+    const failures = [await failureOf(collect(called)), await failureOf(connector.fetch("comments", refs("a"), NEVER))]
+
+    for (const failure of failures) {
+      expect(failure).toBeInstanceOf(UnscriptedCallError)
+      expect(failure).toMatchObject({ name: "UnscriptedCallError", message: "no stream of that name is scripted" })
+    }
   })
 
   test("offers a connector the scripted streams its account chose, in the script's order", async () => {
@@ -533,6 +1017,19 @@ describe("ScriptedSource", () => {
     expect(told.source).toBe("linear")
     expect(told.capabilities).toEqual({ incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 120 })
     expect(plain.subscribe).toBeUndefined()
+  })
+
+  test("builds a connector that lacks its listing through an entry that wraps the source's own: the member is there and undefined", () => {
+    const { entry } = new ScriptedSource()
+    const wrapped: ConnectorEntry<"fixture"> = { ...entry, build: (options) => ({ ...entry.build(options), listIds: undefined }) }
+
+    const whole = build(entry).connector
+    const without = build(wrapped).connector
+
+    expect([typeof whole.fetch, typeof whole.listIds]).toEqual(["function", "function"])
+    expect([typeof without.fetch, without.listIds]).toEqual(["function", undefined])
+    // Why whoever asks a connector for a capability compares the member with undefined, and never asks with `in`.
+    expect("listIds" in without).toBe(true)
   })
 
   test("declares no host and no rate profile beside its connector, unless given them", () => {
