@@ -819,6 +819,39 @@ describe("the check job, for a credential offered in the account's place", () =>
     expect(jobs(desk.bench)).toMatchObject([{ kind: "check", key: OWN, status: "pending", attempts: 1, lastError: "AbortError" }])
   })
 
+  // The queue tries a run that threw again: were the offer gone from memory by then, that try would ask with the account's own secret.
+  test("an offer whose answer could not be stored stays held and unsettled, and the next try asks about the offer itself", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    const before = stateOf(desk)
+    const shown = answeringByToken(desk, (_secrets, passed) => passed)
+    offer(desk)
+    desk.bench.db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON source_account BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    const failed = await check(desk)
+    const unsettled = { held: held(desk), state: stateOf(desk), told: [...desk.told], jobs: jobs(desk.bench) }
+    desk.bench.db.exec("DROP TRIGGER refuse")
+    desk.bench.clock.advance(30_000)
+    const tried = await drain(desk.bench, checkHandlers(desk.seams))
+
+    expect([failed, tried]).toEqual([
+      { done: 0, failed: 1 },
+      { done: 1, failed: 0 }
+    ])
+    const kept = { kind: "check", key: OWN, payload: JSON.stringify({ accountId: OWN }), status: "pending", attempts: 1 }
+    expect(unsettled).toEqual({
+      held: { secrets: [OWN_HELD, OFFER_HELD], offers: standing("checking") },
+      state: before,
+      told: [OWN],
+      jobs: [{ ...kept, runAt: afterMs(30_000), lastError: "ERR_SQLITE_ERROR" }]
+    })
+    // The source was asked about the offered token both times, and never about the account's own in its place.
+    expect(shown).toEqual([OTHER_TOKEN, OTHER_TOKEN])
+    expect(held(desk)).toEqual({ secrets: [[`source.${OWN}.token`, OTHER_TOKEN]], offers: standing("accepted") })
+    expect(stateOf(desk)).toEqual({ ...AS_CONNECTED, identity: SCRIPTED, check: { at: afterMs(30_000), error: null, answer: PASSED } })
+    expect(desk.told).toEqual([OWN, OWN])
+  })
+
   test("logs of a candidate's check that it was one, a code or a count, and neither secret nor anything the source said", async () => {
     const desk = withOwnAccount()
     desk.tracker.stream("comments")

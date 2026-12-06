@@ -131,15 +131,16 @@ function recordCheck({ db, clock }: CheckSeams, accountId: string, state: Accoun
  */
 function settleCandidate(seams: CheckSeams, accountId: string, offerId: string, state: AccountState, asked: Asked): LogFields {
   const { secrets, candidates } = seams
-  const offered = takeCandidate(secrets, accountId)
   const refusal = refusalOf(state, asked)
   if (refusal !== null) {
+    takeCandidate(secrets, accountId)
     candidates.set(accountId, { offerId, state: "refused", problem: refusal })
     return { error: refusal }
   }
-  // The answer is the account's check from here on, as one about its own credential is: the offered secrets are its own now.
+  // The answer is the account's check from here on, as one about its own credential is. It is stored while the offer is held:
+  // a run that cannot store it throws, and the try the queue makes next has to find the offer there to ask about.
   const outcome = recordCheck(seams, accountId, state, asked)
-  for (const [name, value] of offered) secrets.set(name, value)
+  for (const [name, value] of takeCandidate(secrets, accountId)) secrets.set(name, value)
   candidates.set(accountId, { offerId, state: "accepted", problem: null })
   return outcome
 }
