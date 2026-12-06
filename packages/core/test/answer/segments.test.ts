@@ -13,23 +13,11 @@ import {
 } from "../../src/answer/segments"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { at } from "../ingest/support"
-import { chunkRow, chunkTitled, OWNER_TITLE, seededBench } from "./support"
+import { CHANNEL_CHUNK, CHUNK_EVENT_TIMES, chunkOf, chunkRow, chunkTitled, ISSUE_CHUNK, OWNER_TITLE, seededBench } from "./support"
 
 /** When the one event of a made-up chunk happened, where a test says nothing else. */
 const EVENT_AT = "2026-10-05T14:20:00.000Z"
 const ONE_EVENT: EventTimes = new Map([[1, EVENT_AT]])
-
-/**
- * A made-up chunk of these parts, each on a line of its own and the span of an event of its own: the first part is of
- * the event numbered `firstSeq`, the next of the one after it.
- */
-function chunkOf(parts: readonly string[], change: Partial<ChunkRow> = {}, firstSeq = 1): ChunkRow {
-  const spans = parts.map((part, index) => {
-    const start = parts.slice(0, index).reduce((length, before) => length + before.length + 1, 0)
-    return { objectId: `object-${firstSeq + index}`, eventSeq: firstSeq + index, start, end: start + part.length }
-  })
-  return chunkRow({ text: parts.join("\n"), spans, ...change })
-}
 
 /** The times of the events numbered from 1 to `count`: each happened so many minutes after the start as `minuteOf` gives its number. */
 function timesOf(count: number, minuteOf: (seq: number) => number = (seq) => seq): EventTimes {
@@ -59,36 +47,8 @@ function textsOf(text: string): string[] {
 }
 
 describe("segmentPack", () => {
-  // A stretch of a channel with two messages, and the issue they speak of with the two changes its source recorded.
-  const CHANNEL = chunkOf(
-    [
-      "Jonas Reiter (2026-10-01 09:45): Kicking off the billing migration. Maya is leading it, tracked in ENG-101. The target is Nov 14, ahead of the November invoice run.",
-      "Maya Okafor (2026-10-01 09:52): Dual-write goes on next week. Theo is helping with the ledger side."
-    ],
-    { id: "channel", unitKind: "window", title: "#billing-migration, 2026-10-01 09:45", ts: "2026-10-01T09:52:00.000Z" }
-  )
-  const ISSUE = chunkOf(
-    [
-      [
-        "ENG-101 Billing migration",
-        "Move invoice and payment writes to the ledger service.",
-        "Status: In progress · Assignee: Theo Brandt · Due date: 2026-11-21",
-        "History:",
-        "2026-10-10: assignee Maya Okafor → Theo Brandt",
-        "2026-10-20: due date 2026-11-14 → 2026-11-21"
-      ].join("\n")
-    ],
-    { id: "issue", source: "linear", unitKind: "issue", title: "ENG-101 Billing migration", ts: "2026-10-20T11:30:00.000Z" },
-    3
-  )
-  const TIMES: EventTimes = new Map([
-    [1, "2026-10-01T09:45:00.000Z"],
-    [2, "2026-10-01T09:52:00.000Z"],
-    [3, "2026-10-20T11:30:00.000Z"]
-  ])
-
   test("cuts a stretch of a channel into its messages and an issue into its lines, each under its id: 8 segments in 770 characters", () => {
-    const segmented = segmentPack(buildEvidencePack([CHANNEL, ISSUE]), TIMES)
+    const segmented = segmentPack(buildEvidencePack([CHANNEL_CHUNK, ISSUE_CHUNK]), CHUNK_EVENT_TIMES)
 
     const rendered = renderSegments(segmented)
     expect(rendered.split("\n")).toEqual([
@@ -113,7 +73,7 @@ describe("segmentPack", () => {
   })
 
   test("dates a message by its own event, a line of an issue by the issue's last change, and a line of its history by the day it names", () => {
-    const segments = segmentPack(buildEvidencePack([CHANNEL, ISSUE]), TIMES).flatMap((excerpt) => excerpt.segments)
+    const segments = segmentPack(buildEvidencePack([CHANNEL_CHUNK, ISSUE_CHUNK]), CHUNK_EVENT_TIMES).flatMap((excerpt) => excerpt.segments)
 
     expect(segments.map((segment) => [segment.id, segment.at, segment.ownTime])).toEqual([
       ["E1.1", "2026-10-01T09:45:00.000Z", true],

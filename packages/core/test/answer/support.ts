@@ -1,4 +1,5 @@
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
+import type { EventTimes } from "../../src/answer/segments"
 import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
 import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
@@ -82,6 +83,50 @@ export function chunkRow(change: Partial<ChunkRow> = {}): ChunkRow {
     ...change
   }
 }
+
+/**
+ * A made-up chunk of these parts, each on a line of its own and the span of an event of its own: the first part is of
+ * the event numbered `firstSeq`, the next of the one after it.
+ */
+export function chunkOf(parts: readonly string[], change: Partial<ChunkRow> = {}, firstSeq = 1): ChunkRow {
+  const spans = parts.map((part, index) => {
+    const start = parts.slice(0, index).reduce((length, before) => length + before.length + 1, 0)
+    return { objectId: `object-${firstSeq + index}`, eventSeq: firstSeq + index, start, end: start + part.length }
+  })
+  return chunkRow({ text: parts.join("\n"), spans, ...change })
+}
+
+/** A stretch of a made-up channel as a chunk that no store holds: two messages, the first on who leads the work and when it is due. */
+export const CHANNEL_CHUNK = chunkOf(
+  [
+    "Jonas Reiter (2026-10-01 09:45): Kicking off the billing migration. Maya is leading it, tracked in ENG-101. The target is Nov 14, ahead of the November invoice run.",
+    "Maya Okafor (2026-10-01 09:52): Dual-write goes on next week. Theo is helping with the ledger side."
+  ],
+  { id: "channel", unitKind: "window", title: "#billing-migration, 2026-10-01 09:45", ts: "2026-10-01T09:52:00.000Z" }
+)
+
+/** The issue the two messages speak of, as a chunk of its own: its source has since recorded another owner and a later day. */
+export const ISSUE_CHUNK = chunkOf(
+  [
+    [
+      "ENG-101 Billing migration",
+      "Move invoice and payment writes to the ledger service.",
+      "Status: In progress · Assignee: Theo Brandt · Due date: 2026-11-21",
+      "History:",
+      "2026-10-10: assignee Maya Okafor → Theo Brandt",
+      "2026-10-20: due date 2026-11-14 → 2026-11-21"
+    ].join("\n")
+  ],
+  { id: "issue", source: "linear", unitKind: "issue", title: "ENG-101 Billing migration", ts: "2026-10-20T11:30:00.000Z" },
+  3
+)
+
+/** When the events happened that the two chunks were cut from: each of the two messages, and the issue's last change. */
+export const CHUNK_EVENT_TIMES: EventTimes = new Map([
+  [1, "2026-10-01T09:45:00.000Z"],
+  [2, "2026-10-01T09:52:00.000Z"],
+  [3, "2026-10-20T11:30:00.000Z"]
+])
 
 export interface SearchOptions {
   /** How each leg is said to have ended; every one of them well when omitted. */
