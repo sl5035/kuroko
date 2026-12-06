@@ -6,7 +6,7 @@ import { syncStream } from "../ingest/sync"
 import { createAllowList } from "../platform/http"
 import { type Random, seededRandom } from "../platform/random"
 import { insertAccount, openStore, readHead, readStream, type Db, type EventOp } from "../store/index"
-import type { ConnectorSubject, RecordedObject, RecordedVersion, StagedReplies } from "./connectorSuite"
+import type { ConnectorSubject, RecordedObject, RecordedSource, RecordedVersion, StagedReplies } from "./connectorSuite"
 import { FakeClock } from "./fakeClock"
 import { MemoryLogger } from "./memoryLogger"
 import type { SeenRequest } from "./recordedHttp"
@@ -196,6 +196,13 @@ export async function syncUntilFailure(
 function reasonsOf({ db }: Pick<Bench, "db">): string[] {
   const reasons = db.all<{ reason: string | null }>("SELECT reason FROM sync_failure UNION ALL SELECT last_error FROM sync_stream")
   return reasons.flatMap(({ reason }) => (reason === null ? [] : [reason]))
+}
+
+/** The recording itself and every section the recorded source declares: all of it that holds responses. */
+export function sections(recorded: RecordedSource): StagedReplies[] {
+  const { credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, listing, fetched } = recorded
+  const staged: (StagedReplies | undefined)[] = [credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, listing, fetched]
+  return [recorded, ...staged.filter((section) => section !== undefined)]
 }
 
 /**

@@ -1,12 +1,14 @@
 import { describe, expect, test } from "vitest"
-import type { Batch, CheckResult, SourceEvent } from "../../src/connectors/contract"
+import type { Batch, CheckResult, Cursor, SourceEvent, SyncWindow } from "../../src/connectors/contract"
 import { AuthFailedError, RateLimitedError, SchemaDriftError, UnavailableError } from "../../src/connectors/errors"
+import { KurokoError } from "../../src/platform/errors"
 import {
   type ConnectorSubject,
   connectorSuite,
   EXAMPLE_HOSTS,
   type RecordedExchange,
   type RecordedSource,
+  type StagedReplies,
   type TestPlatform,
   UnrecordedRequestError
 } from "../../src/testing/index"
@@ -22,8 +24,9 @@ const UNDER_PERMITTED = "names the permissions a credential lacks, as the source
 const LIMITED = "ends a limited read as rate_limited with the source's own time, and loses nothing when it reads again"
 const WRONG_ITEM = "turns one item it cannot read into one failure that names the item, and stores the rest"
 const WRONG_PAGE = "ends a read at a page it cannot read as schema_drift, stores nothing of the page and moves no cursor past it"
+const PLANTED = "keeps what the source said out of every log record, error message and stored reason"
 /** The tests the suite registers for the sections the example's file declares, in the order it registers them. */
-const STAGED = [CREDENTIAL, REFUSED, UNDER_PERMITTED, LIMITED, WRONG_ITEM, WRONG_PAGE]
+const STAGED = [CREDENTIAL, REFUSED, UNDER_PERMITTED, LIMITED, WRONG_ITEM, WRONG_PAGE, PLANTED]
 
 const HOST = "api.example.test"
 const ME = `https://${HOST}/v1/me`
@@ -145,6 +148,39 @@ function notingWindows(windows: string[], recorded?: Partial<RecordedSource>): C
   )
 }
 
+/** The example connector with the payload of each event it yields written to its log under that name, in the syncs `when` picks. */
+function loggingPayloads(event: string, when: (cursor: Cursor | null) => boolean = () => true): ConnectorSubject {
+  return broken((connector, { logger }) => ({
+    async *sync(stream, cursor, window, signal) {
+      for await (const batch of connector.sync(stream, cursor, window, signal)) {
+        if (when(cursor)) for (const { payload } of batch.events) logger.debug("example", event, { payload: JSON.stringify(payload) })
+        yield batch
+      }
+    }
+  }))
+}
+
+/** The example connector with a text written to its log under that name before each sync `when` picks, as if its source had said it. */
+function loggingText(event: string, said: string, when: (window: SyncWindow) => boolean = () => true): ConnectorSubject {
+  return broken((connector, { logger }) => ({
+    sync(stream, cursor, window, signal) {
+      if (when(window)) logger.debug("example", event, { said })
+      return connector.sync(stream, cursor, window, signal)
+    }
+  }))
+}
+
+/** A response of the example source that holds that text and that no read asks for: a text nothing can leak. */
+function unasked(text: string): RecordedExchange {
+  return { request: { method: "GET", url: `https://${HOST}/v1/unasked` }, response: { status: 200, body: JSON.stringify({ text }) } }
+}
+
+/** A section of the example's file with one response more staged in it. */
+function staging<Section extends StagedReplies>(section: Section | undefined, more: RecordedExchange): Section {
+  const whole = declared(section)
+  return { ...whole, exchanges: [...(whole.exchanges ?? []), more] }
+}
+
 /** Sends the example source a DELETE, which no recording answers, and carries on as a connector would that awaits no answer. */
 async function meddle({ http }: TestPlatform): Promise<void> {
   await http.fetch(ME, { method: "DELETE" }).catch((err: unknown) => {
@@ -164,7 +200,7 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
       })
       return registered
     }
-    const { credential, refused, underPermitted, rateLimited, wrongItem, wrongPage } = EXAMPLE
+    const { credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, planted } = EXAMPLE
 
     expect(names({})).toEqual(ALWAYS)
     expect(names({ credential, refused, underPermitted })).toEqual([...ALWAYS, CREDENTIAL, REFUSED, UNDER_PERMITTED])
@@ -173,6 +209,9 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
     expect(names({ rateLimited })).toEqual([...ALWAYS, LIMITED])
     expect(names({ wrongItem })).toEqual([...ALWAYS, WRONG_ITEM])
     expect(names({ wrongPage })).toEqual([...ALWAYS, WRONG_PAGE])
+    expect(names({ planted })).toEqual([...ALWAYS, PLANTED])
+    // A recorded source that plants no text gives the test nothing to look for.
+    expect(names({ planted: [] })).toEqual(ALWAYS)
     // A section that stages no response is declared all the same: a connector that makes no request has such a one.
     expect(names({ credential: { identity: null, containers: [] } })).toEqual([...ALWAYS, CREDENTIAL])
     expect(names(EXAMPLE)).toEqual([...ALWAYS, EDIT, DELETION, ABSENCE, ...STAGED])
@@ -660,5 +699,155 @@ describe("connectorSuite, on one page of a shape the connector cannot read", () 
     expect(await outcomeOf(inventing, WRONG_PAGE)).toBe(
       `the read of a wrong page stored 1 events the recorded source does not hold, among them ${madeUp}`
     )
+  })
+})
+
+describe("connectorSuite, on the texts a recorded source plants in its responses", () => {
+  const LEAKED = "an error's message or a stored reason holds the planted text"
+
+  /**
+   * The example connector with one item more reported as unread in every batch of the syncs `when` picks: an item the source
+   * does not hold, for a reason that quotes that text.
+   */
+  function quotingInAReason(
+    text: string,
+    recorded?: Partial<RecordedSource>,
+    when: (window: SyncWindow) => boolean = () => true
+  ): ConnectorSubject {
+    const unread = { source: "example", kind: "message", objectId: "m9", reason: `could not read: ${text}` }
+    return broken(
+      (connector) => ({
+        async *sync(stream, cursor, window, signal) {
+          for await (const batch of connector.sync(stream, cursor, window, signal)) {
+            yield when(window) ? { ...batch, failures: [...batch.failures, unread] } : batch
+          }
+        }
+      }),
+      recorded
+    )
+  }
+
+  test("passes the example connector, which logs, throws and stores nothing of what its source said", async () => {
+    expect(await outcomeOf(unbroken(), PLANTED)).toBe(PASSED)
+  })
+
+  test("fails a connector that logs an event's payload", async () => {
+    expect(await outcomeOf(loggingPayloads("read"), PLANTED)).toBe('the log record example/read contains the sample "okapi-harbor"')
+  })
+
+  test("fails a connector that logs what the source said only when it resumes from a cursor it wrote", async () => {
+    const resuming = loggingPayloads("resumed", (cursor) => cursor !== null)
+
+    expect(await outcomeOf(resuming, PLANTED)).toBe('the log record example/resumed contains the sample "okapi-harbor"')
+  })
+
+  test("fails a connector that logs what the source said only when its window ends inside the recording", async () => {
+    const early = loggingText("early", "quince-lantern", (window) => window.end < EXAMPLE.at)
+
+    expect(await outcomeOf(early, PLANTED)).toBe('the log record example/early contains the sample "quince-lantern"')
+  })
+
+  test("fails a connector whose typed error carries what the reply said: the sync's own record of the failure logs it", async () => {
+    // As a careless connector names the place where a reply did not fit: by what it found there.
+    const quoting = ending((thrown) => {
+      throw thrown instanceof SchemaDriftError ? new SchemaDriftError("items.quince-lantern") : thrown
+    })
+
+    expect(await outcomeOf(quoting, PLANTED)).toBe('the log record ingest/sync_failed contains the sample "quince-lantern"')
+  })
+
+  test("fails a connector whose read ends with an error that is not Kuroko's own and quotes the reply, which no log holds", async () => {
+    const startled = ending((thrown) => {
+      throw thrown instanceof SchemaDriftError ? new TypeError('"quince-lantern" is not iterable') : thrown
+    })
+
+    expect(await outcomeOf(startled, PLANTED)).toBe(`${LEAKED} "quince-lantern"`)
+  })
+
+  test("fails a connector whose error carries what the reply said as its code, which is stored as the stream's error", async () => {
+    // A text of the form a code has, since a code is all that is stored of an error: the page holds it where its items belong.
+    class PageError extends KurokoError {
+      readonly code = "quince_lantern"
+    }
+    const page: RecordedExchange = {
+      request: { method: "GET", url: `https://${HOST}/v1/streams/chat/pages/2` },
+      response: { status: 200, body: JSON.stringify({ items: "quince_lantern", more: true }) }
+    }
+    const coded = { wrongPage: { ...declared(EXAMPLE.wrongPage), exchanges: [page] }, planted: ["quince_lantern"] }
+    const quoting = ending((thrown) => {
+      throw thrown instanceof SchemaDriftError ? new PageError("a page did not fit") : thrown
+    }, coded)
+
+    expect(await outcomeOf(quoting, PLANTED)).toBe(`${LEAKED} "quince_lantern"`)
+  })
+
+  test("fails a connector that writes what the reply said into the reason of the item it could not read", async () => {
+    const quoting = yielding((batch) => ({
+      ...batch,
+      failures: batch.failures.map((failure) => ({ ...failure, reason: "no time: quince-lantern o'clock" }))
+    }))
+
+    expect(await outcomeOf(quoting, PLANTED)).toBe(`${LEAKED} "quince-lantern"`)
+  })
+
+  test("fails a connector that stores a reason that quotes the source in a read that then fails", async () => {
+    const unread = { source: "example", kind: "message", objectId: "m9", reason: "could not read: quince-lantern" }
+    const quoting = yieldingAtFailure({ events: [], cursor: AT_THE_THIRD_PAGE, failures: [unread] })
+
+    expect(await outcomeOf(quoting, PLANTED)).toBe(`${LEAKED} "quince-lantern"`)
+  })
+
+  test.each<[string, (window: SyncWindow) => boolean]>([
+    ["every read", () => true],
+    ["a read whose window ends inside the recording", (window) => window.end < EXAMPLE.at],
+    ["the poll a minute after a whole sync", (window) => window.end > EXAMPLE.at]
+  ])(
+    "fails a connector whose reason for an item it could not read quotes the source in %s, on a recorded source that stages no failure",
+    async (_which, when) => {
+      const unstaged = { rateLimited: undefined, wrongItem: undefined, wrongPage: undefined, planted: ["okapi-harbor"] }
+
+      expect(await outcomeOf(quotingInAReason("okapi-harbor", unstaged, when), PLANTED)).toBe(`${LEAKED} "okapi-harbor"`)
+    }
+  )
+
+  test.each<[string, unknown]>([
+    ["an error that is not Kuroko's own and quotes the reply", new SyntaxError('Unexpected token in "okapi-harbor"')],
+    ["an error named after what the reply said", Object.assign(new Error("the check failed"), { name: "okapi-harbor" })],
+    ["the reply's own text, which is no error", "okapi-harbor"]
+  ])("fails a connector whose check rejects with %s: nothing logs it, and it is found all the same", async (_what, rejection) => {
+    const rejecting = broken(() => ({ check: () => Promise.reject(rejection) }))
+
+    expect(await outcomeOf(rejecting, PLANTED)).toBe(`${LEAKED} "okapi-harbor"`)
+  })
+
+  test("finds a planted text whatever its case: in a log record, in a reason, and one the recorded source writes in capitals", async () => {
+    const capitals = { exchanges: [...(EXAMPLE.exchanges ?? []), unasked("Walrus-Gazebo")], planted: ["Walrus-Gazebo"] }
+
+    expect(await outcomeOf(loggingText("read", "OKAPI-HARBOR"), PLANTED)).toBe(
+      'the log record example/read contains the sample "okapi-harbor"'
+    )
+    expect(await outcomeOf(quotingInAReason("QUINCE-LANTERN"), PLANTED)).toBe(`${LEAKED} "quince-lantern"`)
+    expect(await outcomeOf(quotingInAReason("walrus-gazebo", capitals), PLANTED)).toBe(`${LEAKED} "Walrus-Gazebo"`)
+  })
+
+  test("fails a recorded source that plants a text none of its responses holds: nothing could leak it", async () => {
+    expect(await outcomeOf(unbroken({ planted: ["okapi-harbor", "walrus-gazebo"] }), PLANTED)).toBe(
+      "1 of the 2 planted texts are in no recorded response, so nothing could leak them"
+    )
+  })
+
+  const UNASKED = unasked("walrus-gazebo")
+  test.each<[string, Partial<RecordedSource>]>([
+    ["the recording itself", { exchanges: [...(EXAMPLE.exchanges ?? []), UNASKED] }],
+    ["a credential the source takes", { credential: staging(EXAMPLE.credential, UNASKED) }],
+    ["a credential it refuses", { refused: staging(EXAMPLE.refused, UNASKED) }],
+    ["a credential that lacks a permission", { underPermitted: staging(EXAMPLE.underPermitted, UNASKED) }],
+    ["a limit", { rateLimited: staging(EXAMPLE.rateLimited, UNASKED) }],
+    ["a wrong item", { wrongItem: staging(EXAMPLE.wrongItem, UNASKED) }],
+    ["a wrong page", { wrongPage: staging(EXAMPLE.wrongPage, UNASKED) }],
+    ["the listing", { listing: staging(EXAMPLE.listing, UNASKED) }],
+    ["the answers by id", { fetched: staging(EXAMPLE.fetched, UNASKED) }]
+  ])("takes a text for planted when only the responses of %s hold it", async (_where, holding) => {
+    expect(await outcomeOf(unbroken({ ...holding, planted: ["walrus-gazebo"] }), PLANTED)).toBe(PASSED)
   })
 })

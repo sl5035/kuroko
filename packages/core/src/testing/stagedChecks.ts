@@ -7,8 +7,10 @@ import {
   checked,
   checkHolds,
   checkSame,
+  everyRun,
   hasCursor,
   onBench,
+  sections,
   snapshot,
   storedEvents,
   syncAll,
@@ -17,11 +19,11 @@ import {
 } from "./suiteBench"
 
 /**
- * Registers the tests that a section of the recorded source switches on, each played on the responses staged in its section.
- * A test runs only where its section is declared: not every source can be brought to give what it needs.
+ * Registers the tests that a section of the recorded source switches on, each played on the responses staged in its section,
+ * that of planted texts on them all. A test runs only where its section is declared: not every source can be brought to give what it needs.
  */
 export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): void {
-  const { at, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage } = subject.recorded
+  const { at, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage, planted = [] } = subject.recorded
 
   if (credential !== undefined) {
     test("says of a credential the source takes who it acts as and what it offers to read", async () => {
@@ -135,5 +137,22 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
         await syncAll(bench, subject)
         checkHolds(bench, subject, "after a read that ended at a wrong page and one of the source as it should be")
       }))
+  }
+
+  if (planted.length > 0) {
+    test("keeps what the source said out of every log record, error message and stored reason", async () => {
+      const bodies = sections(subject.recorded).flatMap(({ exchanges = [] }) => exchanges.map(({ response }) => response.body ?? ""))
+      // A source that is read without a request, such as a folder, has no response to hold a text: there each is taken as planted.
+      const absent = bodies.length === 0 ? [] : planted.filter((text) => !bodies.some((body) => body.includes(text)))
+      check(
+        absent.length === 0,
+        `${absent.length} of the ${planted.length} planted texts are in no recorded response, so nothing could leak them`
+      )
+      const { platforms, thrown, reasons } = await everyRun(subject)
+      for (const { logger } of platforms) logger.assertNoContent(planted)
+      const said = [...thrown.map((err) => (err instanceof Error ? `${err.name} ${err.message}` : String(err))), ...reasons]
+      const leak = planted.find((text) => said.some((words) => words.toLowerCase().includes(text.toLowerCase())))
+      check(leak === undefined, `an error's message or a stored reason holds the planted text ${JSON.stringify(leak)}`)
+    })
   }
 }
