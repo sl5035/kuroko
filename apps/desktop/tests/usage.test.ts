@@ -1,12 +1,13 @@
-import { METHODS, type MethodResult } from "@kuroko/protocol"
+import { METHODS, STT_PROVIDER_NAME_SCHEMA, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import { unreadOf } from "../src/renderer/lib/unread"
-import { byRole, costInWords, usageRead, usageSince } from "../src/renderer/lib/usage"
+import { byProvider, byRole, costInWords, durationInDigits, usageRead, usageSince } from "../src/renderer/lib/usage"
 import type { CoreCallReply } from "../src/shared/ipc"
 
 type Summary = MethodResult<"usage.summary">
 type DayUsage = Summary["usage"][number]
+type DaySpeech = Summary["speech"][number]
 
 const RUNNING = { state: "ready", reason: "connected" } as const
 
@@ -15,9 +16,19 @@ function used(day: string, role: string, more: Partial<DayUsage> = {}): DayUsage
   return { day, role, calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0, ...more }
 }
 
+/** What the streams of one provider came to on one day: one that was sent nothing and cost nothing, unless the test says more. */
+function streamed(day: string, provider: string, more: Partial<DaySpeech> = {}): DaySpeech {
+  return { day, provider, streams: 1, openMs: 0, audioMs: 0, costUsd: 0, ...more }
+}
+
 /** An answer of the core's, which has to be one the protocol takes. */
 function summary(...usage: DayUsage[]): Summary {
   return METHODS["usage.summary"].result.parse({ usage, speech: [] })
+}
+
+/** An answer of a core that opened streams and called no model, which has to be one the protocol takes. */
+function heard(...speech: DaySpeech[]): Summary {
+  return METHODS["usage.summary"].result.parse({ usage: [], speech })
 }
 
 describe("since when the Usage section counts", () => {
@@ -115,6 +126,98 @@ describe("what the model calls used, by role", () => {
   })
 })
 
+describe("what the speech-to-text streams came to, by provider", () => {
+  it("is nothing for a core that opened no stream", () => {
+    expect(byProvider(heard().speech)).toEqual([])
+  })
+
+  it("is each provider's days as one row: its streams, its time open and the audio it was sent added up", () => {
+    const { speech } = heard(
+      streamed("2026-12-04", "deepgram", { streams: 2, openMs: 3_600_000, audioMs: 3_540_000, costUsd: 0.2832 }),
+      streamed("2026-12-05", "assemblyai", { streams: 4, openMs: 7_200_000, audioMs: 7_140_000, costUsd: 0.6 }),
+      streamed("2026-12-05", "deepgram", { streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: 0.0036 })
+    )
+
+    // A row is of a period, so it holds no day, whether it is of one day or of several.
+    expect(byProvider(speech)).toEqual([
+      { provider: "assemblyai", label: "AssemblyAI", streams: 4, openMs: 7_200_000, audioMs: 7_140_000, costUsd: 0.6 },
+      { provider: "deepgram", label: "Deepgram", streams: 3, openMs: 3_660_000, audioMs: 3_585_000, costUsd: expect.closeTo(0.2868, 10) }
+    ])
+  })
+
+  // The core's own sum for a day is of the streams whose cost it knows, and null when it knows none.
+  it("has the cost of the days that have one, and none only when no day has", () => {
+    const { speech } = heard(
+      streamed("2026-12-04", "assemblyai", { costUsd: null }),
+      streamed("2026-12-05", "assemblyai", { costUsd: 0.25 }),
+      streamed("2026-12-04", "deepgram", { costUsd: 0.5 }),
+      streamed("2026-12-05", "deepgram", { costUsd: null }),
+      streamed("2026-12-04", "alpha-made-up", { costUsd: null }),
+      streamed("2026-12-05", "alpha-made-up", { costUsd: null }),
+      streamed("2026-12-05", "zeta-made-up", { costUsd: 0 })
+    )
+
+    expect(byProvider(speech).map(({ provider, costUsd }) => [provider, costUsd])).toEqual([
+      ["assemblyai", 0.25],
+      ["deepgram", 0.5],
+      ["alpha-made-up", null],
+      ["zeta-made-up", 0]
+    ])
+  })
+
+  it("names each provider the protocol's setting takes, in the setting's order, whatever order the core sent them in", () => {
+    const names = STT_PROVIDER_NAME_SCHEMA.options
+    const { speech } = heard(...names.toReversed().map((name) => streamed("2026-12-05", name)))
+
+    expect(byProvider(speech).map(({ provider }) => provider)).toEqual(names)
+    expect(byProvider(speech).map(({ label }) => label)).toEqual(["AssemblyAI", "Deepgram"])
+  })
+
+  // The protocol takes any name for a provider, so a core can count streams under one this window was not written for.
+  it("lists a provider it has no words for under the core's own name, after the others", () => {
+    const { speech } = heard(
+      streamed("2026-12-04", "zeta-made-up", { streams: 2 }),
+      streamed("2026-12-05", "constructor"),
+      streamed("2026-12-05", "deepgram"),
+      streamed("2026-12-05", "zeta-made-up", { streams: 3 })
+    )
+
+    expect(byProvider(speech).map(({ label, streams }) => [label, streams])).toEqual([
+      ["Deepgram", 1],
+      ["constructor", 1],
+      ["zeta-made-up", 5]
+    ])
+  })
+})
+
+describe("how long something lasted, in digits", () => {
+  it.each([
+    [0, "0:00"],
+    [999, "0:00"],
+    [1_000, "0:01"],
+    [45_000, "0:45"],
+    [59_999, "0:59"],
+    [60_000, "1:00"],
+    [90_000, "1:30"],
+    [3_599_999, "59:59"]
+  ])("is minutes and seconds under an hour, with a part of a second left out: %i ms is %s", (ms, digits) => {
+    expect(durationInDigits(ms)).toBe(digits)
+  })
+
+  it.each([
+    [3_600_000, "1:00:00"],
+    [3_723_000, "1:02:03"],
+    [180_000_000, "50:00:00"]
+  ])("has the hours before them from an hour on, however many they are: %i ms is %s", (ms, digits) => {
+    expect(durationInDigits(ms)).toBe(digits)
+  })
+
+  // The audio a stream was sent and the time it was open differ by seconds, which whole minutes would not show.
+  it("tells apart two lengths that in words would read as 59 minutes and as 1 hour", () => {
+    expect([3_598_000, 3_603_000].map(durationInDigits)).toEqual(["59:58", "1:00:03"])
+  })
+})
+
 describe("a cost in words", () => {
   it("is in dollars, to a hundredth of a cent", () => {
     expect(costInWords(0.0042)).toBe("$0.0042")
@@ -177,6 +280,36 @@ describe("what the Usage section has of its two calls", () => {
       week: [
         { role: "answer.fast", label: "Fast answers", calls: 6, inputTokens: 2_900, cachedTokens: 0, outputTokens: 0, costUsd: 0.007 },
         { role: "embed", label: "Embedding", calls: 9, inputTokens: 40_000, cachedTokens: 0, outputTokens: 0, costUsd: null }
+      ],
+      speech: { today: [], week: [] }
+    })
+  })
+
+  it("has what speech-to-text came to in each period, by provider, once both are answered", async () => {
+    const today = call()
+    const week = call()
+    const read = () => usageRead(today.query.answer(), week.query.answer())
+
+    await today.answer({
+      ok: true,
+      result: heard(streamed("2026-12-05", "deepgram", { streams: 2, openMs: 120_000, audioMs: 90_000, costUsd: 0.0072 }))
+    })
+    expect(read().data).toBeNull()
+
+    await week.answer({
+      ok: true,
+      result: heard(
+        streamed("2026-12-01", "deepgram", { streams: 4, openMs: 7_200_000, audioMs: 7_080_000, costUsd: 0.5664 }),
+        streamed("2026-12-02", "assemblyai", { streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: 0.005 }),
+        streamed("2026-12-05", "deepgram", { streams: 2, openMs: 120_000, audioMs: 90_000, costUsd: 0.0072 })
+      )
+    })
+    expect(unreadOf(RUNNING, read())).toBeNull()
+    expect(read().data?.speech).toEqual({
+      today: [{ provider: "deepgram", label: "Deepgram", streams: 2, openMs: 120_000, audioMs: 90_000, costUsd: 0.0072 }],
+      week: [
+        { provider: "assemblyai", label: "AssemblyAI", streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: 0.005 },
+        { provider: "deepgram", label: "Deepgram", streams: 6, openMs: 7_320_000, audioMs: 7_170_000, costUsd: expect.closeTo(0.5736, 10) }
       ]
     })
   })
