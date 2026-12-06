@@ -44,7 +44,14 @@ const WORKSPACE_TEXT = [
   "Whitlock",
   "tallybrook.example",
   "tbrandt",
+  // The people's handles, all but "sam", too short for a sample, and "ines", which a record that counts lines would hold.
+  "maya",
+  "theo",
+  "jonas",
+  "whit",
   "Migrate billing to the new ledger service",
+  // The project's title, which the title of the design document begins with: that sample would not find this one alone.
+  "Billing migration",
   "Billing migration design",
   "Invoice PDF export",
   "Add the ledger write path",
