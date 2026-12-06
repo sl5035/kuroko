@@ -114,12 +114,28 @@ export class Vault {
   private async opened(name: SecretName, sealed: string | undefined): Promise<string | null> {
     if (sealed === undefined) return null
     try {
-      const { plain } = await this.deps.box.decrypt(sealed)
+      const { plain, reseal } = await this.deps.box.decrypt(sealed)
+      if (reseal) await this.sealAgain(name, sealed, plain)
       return plain
     } catch {
       // Why it would not open is the box's to say to a user. The log gets which key it was, and nothing of the key.
       this.deps.logger.warn(SCOPE, "key not opened", { name })
       return null
+    }
+  }
+
+  /**
+   * Seals a key again, which the Keychain asks for once its own key has changed, and puts the new seal in the file unless
+   * the file no longer holds the one that was opened. It never rejects: the old seal still opens, so a failure is only reported.
+   */
+  private async sealAgain(name: SecretName, sealed: string, plain: string): Promise<void> {
+    try {
+      const again = await this.deps.box.encrypt(plain)
+      // Read only now, and written in the same turn: a key that was replaced or removed meanwhile stays as the user left it.
+      const held = this.read()
+      if (held[name] === sealed) this.replace({ ...held, [name]: again })
+    } catch (err) {
+      this.deps.logger.warn(SCOPE, "key not sealed again", { name, error: errorLabel(err) })
     }
   }
 
@@ -136,19 +152,24 @@ export class Vault {
     return sealed ?? {}
   }
 
-  /**
-   * Replaces the file with one that holds these keys: written beside it and renamed, so the file is whole at every
-   * moment. Throws VaultError when it cannot, with the words `failed` has for the code of what went wrong.
-   */
+  /** Replaces the file. Throws VaultError when it cannot, with the words `failed` has for the code of what went wrong. */
   private write(sealed: SealedKeys, failed: (code: string) => string): void {
-    const beside = `${this.file}.tmp`
     try {
-      fs.writeFileSync(beside, `${JSON.stringify(sealed, null, 2)}\n`, { mode: 0o600 })
-      // A file takes that mode only when it is made: one a cut-short write left behind keeps the mode it had.
-      fs.chmodSync(beside, 0o600)
-      fs.renameSync(beside, this.file)
+      this.replace(sealed)
     } catch (err) {
       throw new VaultError(failed(errorLabel(err)), { cause: err })
     }
+  }
+
+  /**
+   * Replaces the file with one that holds these keys: written beside it and renamed, so the file is whole at every
+   * moment. Throws what the file system threw, whose code is all a log may hold of it.
+   */
+  private replace(sealed: SealedKeys): void {
+    const beside = `${this.file}.tmp`
+    fs.writeFileSync(beside, `${JSON.stringify(sealed, null, 2)}\n`, { mode: 0o600 })
+    // A file takes that mode only when it is made: one a cut-short write left behind keeps the mode it had.
+    fs.chmodSync(beside, 0o600)
+    fs.renameSync(beside, this.file)
   }
 }

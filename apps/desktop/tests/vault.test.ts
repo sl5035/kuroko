@@ -20,6 +20,52 @@ function standInStorage(overrides: Partial<KeychainStorage> = {}): KeychainStora
   }
 }
 
+/**
+ * A Keychain whose own key changes when the test says so: what it sealed before opens with `shouldReEncrypt: true`
+ * from then on. `holdSealOf(text)` makes the next seal of that text wait for `release()`, and resolves once it was asked for.
+ */
+function changingKeychain() {
+  const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
+  let generation = "a"
+  let held: { text: string; asked(): void; gate: Promise<void> } | null = null
+  let release = (): void => {}
+  const keychain = {
+    seals: 0,
+    fails: false,
+    isAsyncEncryptionAvailable: () => Promise.resolve(true),
+    async encryptStringAsync(text: string): Promise<Buffer> {
+      keychain.seals += 1
+      if (held?.text === text) {
+        const { asked, gate } = held
+        held = null
+        asked()
+        await gate
+      }
+      if (keychain.fails) throw new Error("made-up failure of the Keychain")
+      return Buffer.concat([Buffer.from(generation), flipped(Buffer.from(text))])
+    },
+    decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }> {
+      return Promise.resolve({
+        result: flipped(sealed.subarray(1)).toString(),
+        shouldReEncrypt: sealed.subarray(0, 1).toString() !== generation
+      })
+    },
+    changeOwnKey(): void {
+      generation = "b"
+    },
+    holdSealOf(text: string): Promise<void> {
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return new Promise((resolve) => {
+        held = { text, asked: resolve, gate }
+      })
+    },
+    release: (): void => release()
+  }
+  return keychain
+}
+
 /** A vault on a file of the test's own, with what it reported and each change it told its listeners of. */
 function vaultOn(storage: KeychainStorage = standInStorage(), file = path.join(ownTempHome().home, "vault.json")) {
   const warn = vi.fn((_scope: string, _message: string, _data?: unknown) => {})
@@ -32,6 +78,11 @@ function vaultOn(storage: KeychainStorage = standInStorage(), file = path.join(o
 /** The names the file holds a value under, as they are written in it. */
 function namesIn(file: string): string[] {
   return Object.keys(JSON.parse(fs.readFileSync(file, "utf8")) as object)
+}
+
+/** The sealed text the file holds under a name, as it is written in it. */
+function sealedIn(file: string, name: string): string | undefined {
+  return (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string | undefined>)[name]
 }
 
 describe("the vault", () => {
@@ -241,6 +292,101 @@ describe("a key the vault cannot open", () => {
     expect(await vault.open("openai.apiKey")).toBeNull()
     expect(warn.mock.calls).toEqual([["vault", "key not opened", { name: "openai.apiKey" }]])
     expect(await vault.names()).toEqual([])
+  })
+})
+
+describe("a key the Keychain asks to have sealed again", () => {
+  /**
+   * A vault on a file whose one key the Keychain sealed before its own key changed. What it reported and told its
+   * listeners holds nothing of that save, which an earlier vault made. `sealed()` is what the file holds as the key.
+   */
+  async function withOldSeal() {
+    const keychain = changingKeychain()
+    const { vault: earlier, file } = vaultOn(keychain)
+    await earlier.set("openai.apiKey", OPENAI_KEY)
+    keychain.changeOwnKey()
+    return { keychain, ...vaultOn(keychain, file), sealed: () => sealedIn(file, "openai.apiKey") }
+  }
+
+  it("is sealed again as it is opened, and the file rewritten with the new seal", async () => {
+    const { keychain, vault, file, warn, told, sealed } = await withOldSeal()
+    const before = sealed()
+    const seals = keychain.seals
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).not.toBe(before)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(keychain.seals - seals).toBe(1)
+    // The key is the one it was, so nobody is told of a change.
+    expect(told).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("is not sealed a second time", async () => {
+    const { keychain, vault, sealed } = await withOldSeal()
+    const seals = keychain.seals
+    await vault.open("openai.apiKey")
+    const after = sealed()
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    // One seal over the two openings: the first one's.
+    expect(keychain.seals - seals).toBe(1)
+    expect(sealed()).toBe(after)
+  })
+
+  it("is not written over the key that replaced it meanwhile", async () => {
+    const { keychain, vault, sealed } = await withOldSeal()
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const opening = vault.open("openai.apiKey")
+    await sealing
+
+    await vault.set("openai.apiKey", "sk-another-made-up-key")
+    const replaced = sealed()
+    keychain.release()
+
+    expect(await opening).toBe(OPENAI_KEY)
+    expect(sealed()).toBe(replaced)
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+  })
+
+  it("stays removed when it was removed meanwhile", async () => {
+    const { keychain, vault, file } = await withOldSeal()
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const opening = vault.open("openai.apiKey")
+    await sealing
+
+    vault.remove("openai.apiKey")
+    keychain.release()
+
+    expect(await opening).toBe(OPENAI_KEY)
+    expect(namesIn(file)).toEqual([])
+    expect(await vault.open("openai.apiKey")).toBeNull()
+  })
+
+  it("still opens when it cannot be sealed again, and keeps the seal it had", async () => {
+    const { keychain, vault, warn, sealed } = await withOldSeal()
+    const before = sealed()
+    keychain.fails = true
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).toBe(before)
+    expect(warn.mock.calls).toEqual([["vault", "key not sealed again", { name: "openai.apiKey", error: "Error" }]])
+  })
+
+  it("still opens when the file cannot be written, which is reported by the file system's code", async () => {
+    const { vault, file, warn, sealed } = await withOldSeal()
+    const before = sealed()
+    // A folder lies where the vault writes beside its file.
+    fs.mkdirSync(`${file}.tmp`)
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).toBe(before)
+    expect(warn.mock.calls).toEqual([["vault", "key not sealed again", { name: "openai.apiKey", error: "EISDIR" }]])
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(OPENAI_KEY)
   })
 })
 
