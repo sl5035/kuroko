@@ -4,6 +4,8 @@ import {
   countJobs,
   deleteAccountJobs,
   deleteJobs,
+  dueJobs,
+  dueJobsOfKinds,
   finishJob,
   hasOwedJob,
   leaseJob,
@@ -347,5 +349,98 @@ describe("openStreamRunTimes", () => {
     expect(plan.map((step) => step.detail)).toEqual([
       expect.stringMatching(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\? AND key>\? AND key<\?\)/)
     ])
+  })
+})
+
+describe("dueJobsOfKinds", () => {
+  const KINDS = ["check", "disconnect"]
+
+  /** What both looks name of the kinds looked for, having failed the test unless the look by kind names what the look by time does. */
+  function named(bench: Bench, now: string, more: { ignoreDelays?: boolean; limit?: number } = {}): string[] {
+    const due = { kinds: KINDS, now, ignoreDelays: false, limit: 10, ...more }
+    const byKind = dueJobsOfKinds(bench.db, due)
+    expect(byKind).toEqual(dueJobs(bench.db, due))
+    return byKind.map((job) => job.key)
+  }
+
+  test("names the jobs the look by time names: a due one, and neither a held, a waiting nor a failed one", () => {
+    const bench = openBench()
+    for (let unit = 0; unit < 50; unit++) ask(bench, `unit-${unit}`, 0, "derive")
+    // Each a millisecond after the one before, so that both looks name them in one order.
+    const asked = (key: string, delayMs = 0, kind = "check"): string => {
+      bench.clock.advance(1)
+      return ask(bench, key, delayMs, kind)
+    }
+    asked("due")
+    asked("out", 0, "disconnect")
+    asked("waits", MINUTE)
+    leaseJob(bench.db, asked("held"), { until: at(5), at: at(0) })
+    // Asked for again while its runner holds it: pending, and still not to be taken.
+    leaseJob(bench.db, asked("again"), { until: at(5), at: at(0) })
+    ask(bench, "again", 0, "check")
+    recordJobFailure(bench.db, asked("failed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+
+    expect(named(bench, at(0, 1))).toEqual(["due", "out"])
+    expect(named(bench, at(0, 1), { ignoreDelays: true })).toEqual(["due", "out", "waits"])
+    expect(dueJobs(bench.db, { kinds: ["derive"], now: at(0, 1), ignoreDelays: false, limit: 100 })).toHaveLength(50)
+  })
+
+  test("names a job from the millisecond its time comes, and one a dead runner held from the millisecond that hold ends", () => {
+    const bench = openBench()
+    ask(bench, "waits", 5_000, "check")
+    leaseJob(bench.db, ask(bench, "left", 0, "disconnect"), { until: afterMs(3_000), at: at(0) })
+
+    expect([2_999, 3_000, 4_999, 5_000].map((ms) => named(bench, afterMs(ms)))).toEqual([[], ["left"], ["left"], ["left", "waits"]])
+  })
+
+  test("names the oldest first, and no more than its limit", () => {
+    const bench = openBench()
+    ask(bench, "third", 3_000, "check")
+    ask(bench, "first", 1_000, "disconnect")
+    ask(bench, "second", 2_000, "check")
+
+    expect(named(bench, at(1))).toEqual(["first", "second", "third"])
+    expect(named(bench, at(1), { limit: 2 })).toEqual(["first", "second"])
+    expect(named(bench, at(0), { ignoreDelays: true, limit: 1 })).toEqual(["first"])
+  })
+
+  test("names none for no kind", () => {
+    const bench = openBench()
+    ask(bench, "due", 0, "check")
+
+    expect(dueJobsOfKinds(bench.db, { kinds: [], now: at(0), ignoreDelays: true, limit: 10 })).toEqual([])
+  })
+
+  // The plan is of a search of the test's own, in the words of the function's: it holds the index and what the index serves.
+  test("is answered from the index of open jobs, and reads no due job of another kind", () => {
+    const bench = openBench()
+
+    const plan = bench.db.all<{ detail: string }>(
+      `EXPLAIN QUERY PLAN SELECT id FROM job INDEXED BY job_one_open_per_key
+       WHERE kind IN (?, ?) AND status IN ('pending', 'running')
+         AND run_at <= ? AND (locked_until IS NULL OR locked_until <= ?)
+       ORDER BY run_at LIMIT ?`,
+      ...KINDS,
+      at(0),
+      at(0),
+      1
+    )
+
+    // By kind alone: the index of due jobs, which holds every kind's in the order of their time, is not walked.
+    expect(plan.map((step) => step.detail)).toEqual([
+      expect.stringMatching(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\?\)/),
+      "USE TEMP B-TREE FOR ORDER BY"
+    ])
+  })
+
+  // Only a statement that names an index is refused where that index is gone: one left to choose would read by time.
+  test("names that index itself: without it the look is refused, where the look by time goes on", () => {
+    const bench = openBench()
+    ask(bench, "due", 0, "check")
+    const due = { kinds: KINDS, now: at(0), ignoreDelays: false, limit: 10 }
+    bench.db.exec("DROP INDEX job_one_open_per_key")
+
+    expect(() => dueJobsOfKinds(bench.db, due)).toThrow("no such index: job_one_open_per_key")
+    expect(dueJobs(bench.db, due).map((job) => job.key)).toEqual(["due"])
   })
 })

@@ -287,6 +287,66 @@ describe("runDue", () => {
     expect(jobs(bench)).toMatchObject([{ kind: "paint", key: "fence", status: "pending", attempts: 0 }])
   })
 
+  test("with byKind runs the due job of its handlers' kinds and leaves every other", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    bench.clock.advance(SECOND)
+    ask(bench, "fence", 0, "paint")
+    ask(bench, "gate", 10 * SECOND, "paint")
+    ask(bench, "shed", 0, "polish")
+    const { ran, handler } = recording()
+
+    expect(await runDue(bench, { paint: handler, varnish: handler }, { limit: 10, byKind: true })).toEqual({ done: 1, failed: 0 })
+
+    expect(ran).toEqual([{ key: "fence" }])
+    // The older job of another kind, the one of its own kind whose time has not come, and one of a kind it has no handler for.
+    expect(jobs(bench).map((job) => [job.kind, job.key, job.status])).toEqual([
+      ["tidy", "attic", "pending"],
+      ["paint", "gate", "pending"],
+      ["polish", "shed", "pending"]
+    ])
+  })
+
+  test("with byKind keeps to its limit, hands on its signal and ignores delays when told to, as without it", async () => {
+    const bench = openBench()
+    for (const [index, key] of ["a", "b", "c"].entries()) ask(bench, key, index * SECOND)
+    const handed: (AbortSignal | undefined)[] = []
+    const ran: unknown[] = []
+    const handlers: JobHandlers = {
+      tidy: (payload, signal) => {
+        ran.push(payload)
+        handed.push(signal)
+      }
+    }
+    const stopping = new AbortController()
+
+    const first = await runDue(bench, handlers, { limit: 1, byKind: true, signal: stopping.signal })
+    const none = await runDue(bench, handlers, { limit: 10, byKind: true })
+    const hurried = await runDue(bench, handlers, { limit: 1, byKind: true, ignoreDelays: true })
+
+    expect([first, none, hurried]).toEqual([
+      { done: 1, failed: 0 },
+      { done: 0, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    expect(ran).toEqual([{ key: "a" }, { key: "b" }])
+    expect(handed).toEqual([stopping.signal, undefined])
+    expect(jobs(bench).map((job) => job.key)).toEqual(["c"])
+  })
+
+  // Only the look by kind names the index of open jobs, so only it is refused where that index is gone.
+  test("with byKind finds its jobs by their kind and not by their time: without the index of open jobs it is refused", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { ran, handler } = recording()
+    bench.db.exec("DROP INDEX job_one_open_per_key")
+
+    await expect(runDue(bench, { tidy: handler }, { limit: 1, byKind: true })).rejects.toThrow("no such index: job_one_open_per_key")
+    const byTime = await runDue(bench, { tidy: handler }, { limit: 1 })
+
+    expect([byTime, ran]).toEqual([{ done: 1, failed: 0 }, [{ key: "attic" }]])
+  })
+
   test("holds a job while its handler runs: running, and locked for five minutes", async () => {
     const bench = openBench()
     ask(bench, "attic")

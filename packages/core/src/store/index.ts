@@ -118,6 +118,7 @@ export {
   deleteAccountJobs,
   deleteJobs,
   dueJobs,
+  dueJobsOfKinds,
   finishJob,
   hasOwedJob,
   insertJob,

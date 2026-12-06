@@ -89,6 +89,27 @@ export function dueJobs(db: Db, due: { kinds: string[]; now: string; ignoreDelay
     .map(toJob)
 }
 
+/**
+ * What `dueJobs` answers, found by kind and not by time: no job of another kind is read on the way. For a few kinds that
+ * hold a handful of jobs each, in a queue where other kinds may hold many thousands that are due.
+ */
+export function dueJobsOfKinds(db: Db, due: { kinds: string[]; now: string; ignoreDelays: boolean; limit: number }): Job[] {
+  if (due.kinds.length === 0) return []
+  return db
+    .all<JobRow>(
+      // The index is named: left to choose, SQLite walks every due job in the order of its time and looks at each one's kind.
+      `SELECT ${JOB_COLUMNS} FROM job INDEXED BY job_one_open_per_key
+       WHERE kind IN (${due.kinds.map(() => "?").join(", ")}) AND status IN ('pending', 'running')
+         AND run_at <= ? AND (locked_until IS NULL OR locked_until <= ?)
+       ORDER BY run_at LIMIT ?`,
+      ...due.kinds,
+      due.ignoreDelays ? LAST_MOMENT : due.now,
+      due.now,
+      due.limit
+    )
+    .map(toJob)
+}
+
 /** Takes hold of an open job until `until`, and says whether it did: false when it is gone or another runner holds it. */
 export function leaseJob(db: Db, id: string, lease: { until: string; at: string }): boolean {
   const taken = db.run(
