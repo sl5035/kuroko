@@ -68,7 +68,7 @@ export interface FastPathProgress {
   droppedStale: number
   /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
   droppedHeld: number
-  /** Lines that passed their checks and were never shown: the line they stand with was withdrawn before they passed, or as they waited. */
+  /** Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against. */
   droppedWithdrawn: number
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
@@ -343,9 +343,9 @@ function checkedReply(
     hooks.settled(n, settled)
   }
 
-  /** Takes away what cannot stand without a withdrawn line: the lines under a headline, and every other side of a conflict. */
-  function withdrawWith(gone: Passed): void {
-    if (gone.line.kind === "bullet") return
+  /** Takes away what cannot stand without a line the check found against: the lines under a headline, every other side of a conflict. */
+  function withdrawWith(gone: ReplyLine): void {
+    if (gone.kind === "bullet") return
     closed = true
     for (const other of passed) {
       if (other.n !== undefined && other.state !== "withdrawn") settle(other, other.n, { state: "withdrawn", reason: "other_withdrawn" })
@@ -358,7 +358,7 @@ function checkedReply(
     // Nor of one whose line went with another while it was checked: that line stays as it went.
     if (signal.aborted || entry.state !== "checking") return
     settle(entry, n, settled)
-    if (settled.state === "withdrawn") withdrawWith(entry)
+    if (settled.state === "withdrawn") withdrawWith(entry.line)
   }
 
   /** Waits for the check of a line that rests on meaning alone, which was started as the line passed the checks in code. */
@@ -374,7 +374,11 @@ function checkedReply(
       const { line, held, settled } = next
       if (closed) progress.droppedWithdrawn += 1
       // A held line is shown only once it is confirmed, and as what it then is. After anything else, a late check too, it never is.
-      else if (held && settled?.state !== "confirmed") progress.droppedHeld += 1
+      else if (held && settled?.state !== "confirmed") {
+        progress.droppedHeld += 1
+        // One the check finds against takes along what a shown one would: the same reply and verdict end an answer the same way.
+        if (settled?.state === "withdrawn") withdrawWith(line)
+      }
       // A line that waited is read against its sources again, as one that completes at this moment is.
       else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
       else pass(line, settled)
