@@ -10,7 +10,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 
 ## The store and the event log
 
-- **The event log is the truth.** Connectors yield events and a cursor, and ingest stores both in one transaction. What is read outside a sync, by id or as a pushed event, is stored the same way and leaves the cursor alone. Chunks and vectors are derived from the log and can be rebuilt. What is live and what the chunks say never depend on the order the events arrived in.
+- **The event log is the truth.** Connectors yield events and a cursor, and ingest stores both in one transaction. What is read outside a sync, by id or as a pushed event, is stored the same way and leaves the cursor alone. Chunks and vectors are derived from the log and can be rebuilt. What is live and what the chunks say never depend on the order the events arrived in, with one exception: what a reading removes and what it brings back are worked out from the log as it stands when the reading is stored.
 - **Write before you act.** An event is stored before it is acknowledged, and a transcript line before any client is told that it is final. The removal of an account is marked and queued before anything of it goes, and one that is cut short goes on after the next start.
 - **Nothing runs a rebuild by itself.** Only the command line's `rebuild index` calls `index.rebuild`, so chunks cut by an older chunker stay until then, or until a new event has their unit cut again.
 - **Live work never waits for background work.** Background work gives the event loop its turn after every job and every batch it stores, and no job is longer for a larger account. A core that stops calls off the job in flight by the signal every job is handed.
