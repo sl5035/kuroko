@@ -278,7 +278,7 @@ describe("the migration that brings the timeline's tables", () => {
     expect(db.get("PRAGMA foreign_keys")).toEqual({ foreign_keys: 1 })
     expect(db.all("PRAGMA foreign_key_check")).toEqual([])
     expect(db.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
-    expect(() => insert(db, "fact_claim", { fact_id: 1, claim_id: "claim-none", role: "basis" })).toThrow(/FOREIGN KEY constraint failed/)
+    expect(() => insert(db, "fact_claim", { fact_id: 1, claim_id: "claim-none", role: "basis" })).toThrow(/^FOREIGN KEY constraint failed$/)
   })
 
   test("gives each table these columns, each with its type, whether it may be empty, its default and its place in the key", () => {

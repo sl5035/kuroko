@@ -3,10 +3,11 @@ import type { Db, SqlValue } from "../../../src/store/database"
 import { insert } from "../migrations/support"
 import { believed, CHANGED, CREATED, insertFact, ISSUE, plainChange, RECORDED, retract, timelineDatabase } from "./support"
 
-// What the table's three rules say when they refuse a row.
-const APPEND_ONLY = "fact is append-only: an update may only retract a believed row, once"
-const OVERLAP = "fact overlaps a believed stretch of the same single-valued predicate"
-const CLOSED_BY = "fact.closed_by must name a believed stretch of the same key that starts when this one ends"
+// What the table's three rules say when they refuse a row, word for word. Each is held at both ends, because `toThrow`
+// takes a string as a part of the message, and a rule that said more would pass.
+const APPEND_ONLY = /^fact is append-only: an update may only retract a believed row, once$/
+const OVERLAP = /^fact overlaps a believed stretch of the same single-valued predicate$/
+const CLOSED_BY = /^fact\.closed_by must name a believed stretch of the same key that starts when this one ends$/
 // Sam as a second current owner of the issue, from ten days after Theo.
 const SAM = { episode: "sam-1", value: "sam", from: "2026-10-20T00:00:00.000Z" }
 // An open stretch that names a closer. It is proposed, so that the rule on overlapping stretches has no say on it.
@@ -112,7 +113,7 @@ describe("a key of the timeline that holds one value at a time", () => {
     plainChange(db)
     db.exec("DROP TRIGGER fact_no_overlap")
 
-    expect(() => insertFact(db, SAM)).toThrow("UNIQUE constraint failed: fact.subject_id, fact.predicate")
+    expect(() => insertFact(db, SAM)).toThrow(/^UNIQUE constraint failed: fact\.subject_id, fact\.predicate$/)
   })
 
   test("each key has a current value of its own: another subject's owner and the issue's status stand beside the issue's owner", () => {
@@ -243,10 +244,10 @@ describe("a row of the timeline's facts", () => {
       expect(() => retract(db, stretch(`maya-${reason}`), RECORDED, reason), reason).not.toThrow()
     }
     expect(() => retract(db, id, RECORDED, "mistake")).toThrow(
-      "CHECK constraint failed: retract_reason IN ('closed', 'rebounded', 'restated', 'gone')"
+      /^CHECK constraint failed: retract_reason IN \('closed', 'rebounded', 'restated', 'gone'\)$/
     )
     expect(() => retract(db, id, "2026-10-01T09:30:59.999Z", "closed")).toThrow(
-      "CHECK constraint failed: retracted_at IS NULL OR retracted_at >= recorded_at"
+      /^CHECK constraint failed: retracted_at IS NULL OR retracted_at >= recorded_at$/
     )
     expect(() => retract(db, id, "2026-10-01T09:31:00.000Z", "closed")).not.toThrow()
   })
@@ -254,7 +255,7 @@ describe("a row of the timeline's facts", () => {
   // On an update the rule against changes answers first, so only a row written this way reaches the check behind it.
   test("a row written already retracted needs both its time and its reason too", () => {
     const db = timelineDatabase()
-    const both = "CHECK constraint failed: (retracted_at IS NULL) = (retract_reason IS NULL)"
+    const both = /^CHECK constraint failed: \(retracted_at IS NULL\) = \(retract_reason IS NULL\)$/
 
     expect(() => row(db, "maya-1", { retracted_at: RECORDED })).toThrow(both)
     expect(() => row(db, "maya-1", { retract_reason: "closed" })).toThrow(both)
@@ -270,14 +271,16 @@ describe("a row of the timeline's facts", () => {
     for (const value of values) expect(() => row(db, `stretch-${value}`, { [column]: value }), value).not.toThrow()
     // The engine names the check as the table writes it: the column, then its list in order.
     const list = values.map((value) => `'${value}'`).join(", ")
-    expect(() => row(db, `stretch-${other}`, { [column]: other })).toThrow(`CHECK constraint failed: ${column} IN (${list})`)
+    expect(() => row(db, `stretch-${other}`, { [column]: other })).toThrow(
+      new RegExp(`^CHECK constraint failed: ${column} IN \\(${list}\\)$`)
+    )
   })
 
   test("a fact says whether its key holds one value at a time or several", () => {
     const db = timelineDatabase()
 
     for (const single of [0, 1]) expect(() => row(db, `stretch-${single}`, { single }), `single ${single}`).not.toThrow()
-    expect(() => row(db, "stretch-2", { single: 2 })).toThrow("CHECK constraint failed: single IN (0, 1)")
+    expect(() => row(db, "stretch-2", { single: 2 })).toThrow(/^CHECK constraint failed: single IN \(0, 1\)$/)
   })
 
   test("a fact's tier is 0, 1, 2 or 3", () => {
@@ -285,13 +288,13 @@ describe("a row of the timeline's facts", () => {
     const tiered = (tier: number): void => row(db, `stretch-${tier}`, { tier })
 
     for (const tier of [0, 1, 2, 3]) expect(() => tiered(tier), `tier ${tier}`).not.toThrow()
-    for (const tier of [-1, 4]) expect(() => tiered(tier), `tier ${tier}`).toThrow("CHECK constraint failed: tier BETWEEN 0 AND 3")
+    for (const tier of [-1, 4]) expect(() => tiered(tier), `tier ${tier}`).toThrow(/^CHECK constraint failed: tier BETWEEN 0 AND 3$/)
   })
 
   test("a fact about no entity is refused", () => {
     const db = timelineDatabase()
 
-    expect(() => row(db, "maya-1", { subject_id: "entity-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => row(db, "maya-1", { subject_id: "entity-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
     expect(() => row(db, "maya-1")).not.toThrow()
   })
 })
@@ -338,15 +341,15 @@ describe("a stretch of the timeline", () => {
     insertFact(db, { episode: "theo-1", value: "theo", from: CHANGED })
     db.exec("DROP TRIGGER fact_closed_by_later")
 
-    expect(() => insertFact(db, OPEN_WITH_A_CLOSER)).toThrow("CHECK constraint failed: closed_by IS NULL OR valid_to IS NOT NULL")
+    expect(() => insertFact(db, OPEN_WITH_A_CLOSER)).toThrow(/^CHECK constraint failed: closed_by IS NULL OR valid_to IS NOT NULL$/)
   })
 
   test("a stretch has a length", () => {
     const db = timelineDatabase()
     const until = (to: string): number => insertFact(db, { episode: "maya-1", value: "maya", from: "2026-10-01T09:30:00.000Z", to })
 
-    expect(() => until("2026-10-01T09:30:00.000Z")).toThrow("CHECK constraint failed: valid_to IS NULL OR valid_to > valid_from")
-    expect(() => until("2026-10-01T09:29:59.999Z")).toThrow("CHECK constraint failed: valid_to IS NULL OR valid_to > valid_from")
+    expect(() => until("2026-10-01T09:30:00.000Z")).toThrow(/^CHECK constraint failed: valid_to IS NULL OR valid_to > valid_from$/)
+    expect(() => until("2026-10-01T09:29:59.999Z")).toThrow(/^CHECK constraint failed: valid_to IS NULL OR valid_to > valid_from$/)
     expect(() => until("2026-10-01T09:30:00.001Z")).not.toThrow()
   })
 
@@ -355,7 +358,7 @@ describe("a stretch of the timeline", () => {
     const proposed = { ...SAM, status: "proposed", tier: 2 }
     const first = insertFact(db, proposed)
 
-    expect(() => insertFact(db, proposed)).toThrow("UNIQUE constraint failed: fact.episode_id")
+    expect(() => insertFact(db, proposed)).toThrow(/^UNIQUE constraint failed: fact\.episode_id$/)
     retract(db, first, "2026-10-21T00:00:00.000Z", "restated")
     expect(() => insertFact(db, proposed)).not.toThrow()
   })

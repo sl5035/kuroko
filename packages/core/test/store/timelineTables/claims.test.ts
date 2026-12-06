@@ -8,7 +8,7 @@ const THEO = "principal-theo"
 // A claim as a model makes one: with what kind of statement its quote is, and where in the stored text the quote lies.
 const QUOTED = { method: "llm", tier: 2, speech_act: "states", quote_start: 0, quote_end: 10 }
 const QUOTE_RULE =
-  "CHECK constraint failed: (method = 'llm') = (quote_start IS NOT NULL AND quote_end IS NOT NULL AND speech_act IS NOT NULL)"
+  /^CHECK constraint failed: \(method = 'llm'\) = \(quote_start IS NOT NULL AND quote_end IS NOT NULL AND speech_act IS NOT NULL\)$/
 
 type Row = Record<string, SqlValue>
 
@@ -106,7 +106,7 @@ describe("the timeline's tables of claims and of evidence", () => {
     const tiered = (tier: number): void => claim(db, `claim-tier-${tier}`, { tier })
 
     for (const tier of [0, 1, 2, 3]) expect(() => tiered(tier), `tier ${tier}`).not.toThrow()
-    for (const tier of [-1, 4]) expect(() => tiered(tier), `tier ${tier}`).toThrow("CHECK constraint failed: tier BETWEEN 0 AND 3")
+    for (const tier of [-1, 4]) expect(() => tiered(tier), `tier ${tier}`).toThrow(/^CHECK constraint failed: tier BETWEEN 0 AND 3$/)
   })
 
   test.each([
@@ -123,14 +123,16 @@ describe("the timeline's tables of claims and of evidence", () => {
     }
     // The engine names the check as the table writes it: the column, then its list in order.
     const list = values.map((value) => `'${value}'`).join(", ")
-    expect(() => claim(db, `claim-${other}`, { [column]: other })).toThrow(`CHECK constraint failed: ${column} IN (${list})`)
+    expect(() => claim(db, `claim-${other}`, { [column]: other })).toThrow(
+      new RegExp(`^CHECK constraint failed: ${column} IN \\(${list}\\)$`)
+    )
   })
 
   test("a claim about no entity, or of no account, is refused", () => {
     const db = timelineDatabase()
 
-    expect(() => claim(db, "claim-maya", { subject_id: "entity-none" })).toThrow("FOREIGN KEY constraint failed")
-    expect(() => claim(db, "claim-maya", { account_id: "acct-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => claim(db, "claim-maya", { subject_id: "entity-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
+    expect(() => claim(db, "claim-maya", { account_id: "acct-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
     expect(() => claim(db, "claim-maya")).not.toThrow()
   })
 
@@ -138,9 +140,9 @@ describe("the timeline's tables of claims and of evidence", () => {
   test("a column refuses a value of another kind", () => {
     const db = timelineDatabase()
 
-    expect(() => claim(db, "claim-maya", { event_seq: "first" })).toThrow("cannot store TEXT value in INTEGER column claim.event_seq")
+    expect(() => claim(db, "claim-maya", { event_seq: "first" })).toThrow(/^cannot store TEXT value in INTEGER column claim\.event_seq$/)
     expect(() => insert(db, "principal", { id: THEO, display_name: new Uint8Array([1, 2]), created_at: CREATED })).toThrow(
-      "cannot store BLOB value in TEXT column principal.display_name"
+      /^cannot store BLOB value in TEXT column principal\.display_name$/
     )
   })
 
@@ -148,8 +150,8 @@ describe("the timeline's tables of claims and of evidence", () => {
     const db = timelineDatabase()
     extraction(db, "derivation-1")
 
-    expect(() => extraction(db, "derivation-1")).toThrow("UNIQUE constraint failed: extraction_run.derivation_id")
-    expect(() => extraction(db, "derivation-2", { account_id: "acct-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => extraction(db, "derivation-1")).toThrow(/^UNIQUE constraint failed: extraction_run\.derivation_id$/)
+    expect(() => extraction(db, "derivation-2", { account_id: "acct-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
     expect(() => extraction(db, "derivation-2")).not.toThrow()
   })
 
@@ -160,10 +162,10 @@ describe("the timeline's tables of claims and of evidence", () => {
     const link = (more: Row = {}): void => insert(db, "fact_claim", { fact_id: fact, claim_id: "claim-maya", role: "basis", ...more })
 
     for (const role of ["basis", "corroborates", "closes", "disputes"]) expect(() => link({ role }), role).not.toThrow()
-    expect(() => link({ role: "proof" })).toThrow("CHECK constraint failed: role IN ('basis', 'corroborates', 'closes', 'disputes')")
-    expect(() => link()).toThrow("UNIQUE constraint failed: fact_claim.fact_id, fact_claim.claim_id, fact_claim.role")
-    expect(() => link({ fact_id: fact + 1 })).toThrow("FOREIGN KEY constraint failed")
-    expect(() => link({ claim_id: "claim-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => link({ role: "proof" })).toThrow(/^CHECK constraint failed: role IN \('basis', 'corroborates', 'closes', 'disputes'\)$/)
+    expect(() => link()).toThrow(/^UNIQUE constraint failed: fact_claim\.fact_id, fact_claim\.claim_id, fact_claim\.role$/)
+    expect(() => link({ fact_id: fact + 1 })).toThrow(/^FOREIGN KEY constraint failed$/)
+    expect(() => link({ claim_id: "claim-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
   })
 })
 

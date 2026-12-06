@@ -56,14 +56,16 @@ describe("the timeline's tables of what a name refers to", () => {
     for (const value of values) expect(() => store(db, value, { [column]: value }), value).not.toThrow()
     // The engine names the check as the table writes it: the column, then its list in order.
     const list = values.map((value) => `'${value}'`).join(", ")
-    expect(() => store(db, other, { [column]: other })).toThrow(`CHECK constraint failed: ${column} IN (${list})`)
+    expect(() => store(db, other, { [column]: other })).toThrow(new RegExp(`^CHECK constraint failed: ${column} IN \\(${list}\\)$`))
   })
 
   test("one entity per object of an account, and topics side by side", () => {
     const db = timelineDatabase()
     const issue = { type: "issue", account_id: ACCOUNT, source: "linear", object_id: "issue:ENG-101", label: "ENG-101" }
 
-    expect(() => entity(db, "entity-again", issue)).toThrow("UNIQUE constraint failed: entity.account_id, entity.source, entity.object_id")
+    expect(() => entity(db, "entity-again", issue)).toThrow(
+      /^UNIQUE constraint failed: entity\.account_id, entity\.source, entity\.object_id$/
+    )
     expect(() => entity(db, "topic-billing")).not.toThrow()
     expect(() => entity(db, "topic-webhooks", { label: "Webhook retries" })).not.toThrow()
   })
@@ -72,7 +74,7 @@ describe("the timeline's tables of what a name refers to", () => {
     const db = timelineDatabase()
     const issue = { type: "issue", source: "linear", object_id: "issue:ENG-102", label: "ENG-102" }
 
-    expect(() => entity(db, "entity-eng-102", { ...issue, account_id: "acct-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => entity(db, "entity-eng-102", { ...issue, account_id: "acct-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
     expect(() => entity(db, "entity-eng-102", { ...issue, account_id: ACCOUNT })).not.toThrow()
   })
 
@@ -80,7 +82,7 @@ describe("the timeline's tables of what a name refers to", () => {
     const db = timelineDatabase()
     name(db, "maya okafor")
 
-    expect(() => name(db, "maya okafor")).toThrow("UNIQUE constraint failed: alias.target_kind, alias.target_id, alias.alias_norm")
+    expect(() => name(db, "maya okafor")).toThrow(/^UNIQUE constraint failed: alias\.target_kind, alias\.target_id, alias\.alias_norm$/)
     expect(() => name(db, "maya okafor", { target_id: "identity-maya-chat" })).not.toThrow()
   })
 })

@@ -41,7 +41,7 @@ describe("the timeline's tables of people", () => {
       { id: THEO, is_self: 1 }
     ])
     expect(() => person(db, "principal-sam", { display_name: "Sam Whitlock", is_self: 2 })).toThrow(
-      "CHECK constraint failed: is_self IN (0, 1)"
+      /^CHECK constraint failed: is_self IN \(0, 1\)$/
     )
   })
 
@@ -60,7 +60,7 @@ describe("the timeline's tables of people", () => {
     identity(db, "tracker", user)
 
     expect(() => identity(db, "again", user)).toThrow(
-      "UNIQUE constraint failed: identity.account_id, identity.source, identity.external_id"
+      /^UNIQUE constraint failed: identity\.account_id, identity\.source, identity\.external_id$/
     )
     expect(() => identity(db, "code", { ...user, source: "github" })).not.toThrow()
   })
@@ -69,8 +69,8 @@ describe("the timeline's tables of people", () => {
     const db = timelineDatabase()
     person(db, MAYA)
 
-    expect(() => identity(db, "maya", { account_id: "acct-none" })).toThrow("FOREIGN KEY constraint failed")
-    expect(() => identity(db, "maya", { principal_id: "principal-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => identity(db, "maya", { account_id: "acct-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
+    expect(() => identity(db, "maya", { principal_id: "principal-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
     expect(() => identity(db, "maya")).not.toThrow()
   })
 
@@ -84,7 +84,7 @@ describe("the timeline's tables of people", () => {
     for (const value of values) expect(() => identity(db, value, { [column]: value }), value).not.toThrow()
     // The engine names the check as the table writes it: the column, then its list in order.
     const list = values.map((value) => `'${value}'`).join(", ")
-    expect(() => identity(db, other, { [column]: other })).toThrow(`CHECK constraint failed: ${column} IN (${list})`)
+    expect(() => identity(db, other, { [column]: other })).toThrow(new RegExp(`^CHECK constraint failed: ${column} IN \\(${list}\\)$`))
   })
 
   test("an identity is pinned or not", () => {
@@ -98,7 +98,7 @@ describe("the timeline's tables of people", () => {
       { id: "identity-maya", pinned: 0 },
       { id: "identity-theo", pinned: 1 }
     ])
-    expect(() => identity(db, "sam", { pinned: 2 })).toThrow("CHECK constraint failed: pinned IN (0, 1)")
+    expect(() => identity(db, "sam", { pinned: 2 })).toThrow(/^CHECK constraint failed: pinned IN \(0, 1\)$/)
   })
 
   test("a person an identity names cannot be deleted, and can once none does", () => {
@@ -106,7 +106,7 @@ describe("the timeline's tables of people", () => {
     person(db, MAYA)
     identity(db, "maya")
 
-    expect(() => db.run("DELETE FROM principal WHERE id = ?", MAYA)).toThrow("FOREIGN KEY constraint failed")
+    expect(() => db.run("DELETE FROM principal WHERE id = ?", MAYA)).toThrow(/^FOREIGN KEY constraint failed$/)
     db.run("DELETE FROM identity WHERE id = ?", "identity-maya")
     expect(db.run("DELETE FROM principal WHERE id = ?", MAYA).changes).toBe(1)
   })
@@ -132,6 +132,6 @@ describe("the timeline's tables of people", () => {
       { seq: 2, action: "split" },
       { seq: 4, action: "merge" }
     ])
-    expect(() => decide("join")).toThrow("CHECK constraint failed: action IN ('merge', 'split', 'undo')")
+    expect(() => decide("join")).toThrow(/^CHECK constraint failed: action IN \('merge', 'split', 'undo'\)$/)
   })
 })

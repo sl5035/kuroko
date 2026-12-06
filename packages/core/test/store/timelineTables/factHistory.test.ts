@@ -15,9 +15,10 @@ import {
   timelineDatabase
 } from "./support"
 
-// What two of the table's rules say when they refuse a row.
-const OVERLAP = "fact overlaps a believed stretch of the same single-valued predicate"
-const CLOSED_BY = "fact.closed_by must name a believed stretch of the same key that starts when this one ends"
+// What two of the table's rules say when they refuse a row, word for word. Each is held at both ends, because `toThrow`
+// takes a string as a part of the message, and a rule that said more would pass.
+const OVERLAP = /^fact overlaps a believed stretch of the same single-valued predicate$/
+const CLOSED_BY = /^fact\.closed_by must name a believed stretch of the same key that starts when this one ends$/
 
 /** Stores a claim that code read from the tracker's own record of the issue: who owns it, and from when. */
 function claim(db: Db, id: string, owner: string, from: string): void {
