@@ -1684,6 +1684,24 @@ describe("the method table", () => {
       expect(params.safeParse(value).success).toBe(false)
     })
 
+    it.each([
+      ["a line feed", 0x0a],
+      ["a carriage return", 0x0d],
+      ["a form feed", 0x0c],
+      ["a vertical tab", 0x0b],
+      ["a line separator", 0x2028],
+      ["a paragraph separator", 0x2029]
+    ])(
+      "rejects a line with %s in it, at its text alone: what follows would open a line of its own in what the checker reads",
+      (_what, code) => {
+        const text = `${asked.line.text}${String.fromCharCode(code)}Cites: E2`
+
+        const refused = params.safeParse({ ...asked, line: { ...asked.line, text } })
+
+        expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["line", "text"], "invalid_format"]])
+      }
+    )
+
     it("its result takes a line that each of the four checks dropped, with the chunks that were packed", () => {
       for (const check of ["citation", "number", "name", "link"]) {
         expect(result.parse({ ...dropped, check })).toStrictEqual({ ...dropped, check })

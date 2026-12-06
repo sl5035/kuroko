@@ -599,7 +599,12 @@ export const METHODS = {
     params: z.strictObject({
       question: z.string().min(1).max(2_000),
       line: z.strictObject({
-        text: z.string().min(1).max(2_000),
+        // An answer's line is on one line. A break in one written by hand would open a line of its own in what the checker reads.
+        text: z
+          .string()
+          .min(1)
+          .max(2_000)
+          .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
         // The numbers of the excerpts the line cites, as the pack below numbers them from 1.
         cites: z.array(z.int().min(1).max(8)).min(1).max(8)
       }),

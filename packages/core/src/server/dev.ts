@@ -50,8 +50,6 @@ const SOURCE = "fixture"
 const END_OF_TIME = "9999-12-31T23:59:59.999Z"
 // Who the record of what was read names for the excerpts of a line's check.
 const READ_ACTOR = "dev.checkLine"
-// What ends a line for whoever reads it.
-const LINE_END = /[\n\r\f\v\u2028\u2029]/
 
 /** An entry of the pack a line is checked over: an object, with a title where several chunks hold it. */
 type PackEntry = MethodParams<"dev.checkLine">["pack"][number]
@@ -90,8 +88,6 @@ export function devHandlers({
     },
     "dev.embedQuestion": ({ text }) => timedEmbedding({ clock, models }, text),
     async "dev.checkLine"({ question, line: { text, cites }, pack: entries }) {
-      // An answer's line is on one line. A break in one written by hand would open a line of its own in what the checker reads.
-      if (LINE_END.test(text)) throw new RpcError("invalid_params", "dev.checkLine was given a line with a line break in it")
       const chunks = packedChunks(db, entries)
       const chunkIds = chunks.map((chunk) => chunk.id)
       const pack = buildEvidencePack(chunks)
