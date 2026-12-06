@@ -108,14 +108,17 @@ function replying(scripted: readonly Scripted[] = []): Reply {
   }
 }
 
-/** A stand-in's replies when the first calls about one line fail, so many of them: every other call is answered not stated. */
-function failing(id: string, times: number, failure: ProviderError["failure"]): Reply {
+/**
+ * A stand-in's replies when the first calls about one line fail, so many of them: every other call is answered not stated.
+ * `retryAfterMs` is the wait the provider asks for with each failure, when it asks for one.
+ */
+function failing(id: string, times: number, failure: ProviderError["failure"], { retryAfterMs }: { retryAfterMs?: number } = {}): Reply {
   const message = messageOf(labelled(id))
   let failed = 0
   return (request) => {
     if (request.messages[0]?.text !== message || failed === times) return [NOT_STATED]
     failed += 1
-    return [{ fail: new ProviderError("openai", failure) }]
+    return [{ fail: new ProviderError("openai", failure, undefined, retryAfterMs) }]
   }
 }
 
@@ -138,7 +141,25 @@ function standIns(replies: Reply | null = replying(), workspaceDir: string = SMA
     resultDir: path.join(folder, "results"),
     core: { platform, adapters: { openai: () => openai, anthropic: () => anthropic } }
   }
-  return { openai, anthropic, seams, log: platform.logger }
+  return { openai, anthropic, seams, log: platform.logger, clock }
+}
+
+/**
+ * What a run resolves to, awaited while its clock is moved by nothing at each turn of the event loop: no time passes, and a retry
+ * whose provider asked for no wait goes out. The moving ends with the run, or with the test when the run does not end.
+ */
+async function withoutPassingTime<T>(clock: FakeClock, run: Promise<T>): Promise<T> {
+  let over = false
+  const end = (): void => {
+    over = true
+  }
+  onTestFinished(end)
+  void run.then(end, end)
+  while (!over) {
+    clock.advance(0)
+    await clock.turn()
+  }
+  return run
 }
 
 type Folders = Pick<LineCheckSeams, "recordingDir" | "resultDir">
@@ -373,6 +394,21 @@ describe("recordLineChecks", () => {
 
     expect(openai.requests).toHaveLength(120)
     expect(stderr()).toBe(`${NOT_KEPT}  left with no verdict: owner-good-2\n  a call that failed: owner-good-2 (bad_request)\n`)
+    expect(keptNothing(seams)).toBe(true)
+  })
+
+  // Every line has its verdict here: what voids the run is the failed call alone, which a replay would not go through as the run did.
+  test("keeps nothing of a run in which a call failed and the core's second try at it was answered: it names the line and the failure, and exits with 1", async () => {
+    // The provider asks for no wait before another try, so the core's second try goes out once the clock is moved by nothing.
+    const { openai, seams, clock } = standIns(failing("owner-good-2", 1, "rate_limited", { retryAfterMs: 0 }))
+    const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+
+    expect(await withoutPassingTime(clock, recordLineChecks(host, seams))).toBe(1)
+
+    expect(openai.requests).toHaveLength(121)
+    expect(stderr()).toBe(`${NOT_KEPT}  a call that failed: owner-good-2 (rate_limited)\n`)
+    expect(stdout()).toContain("\n  lines with no verdict    0\n")
+    expect(stdout()).not.toContain("wrote")
     expect(keptNothing(seams)).toBe(true)
   })
 
