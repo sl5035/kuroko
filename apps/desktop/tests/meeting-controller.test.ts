@@ -511,6 +511,29 @@ describe("starting a meeting", () => {
     expect(core.methods()).toEqual(["events.subscribe", "session.start"])
   })
 
+  // Nothing but the start itself ends a start: one left standing here would have every later one refused as a conflict.
+  it("is refused as unavailable when its core went while the keys were on their way, and leaves nothing running", async () => {
+    const keys = heldKeys()
+    const { core, supervisor, controller, capture, coreGoes } = setup({ keys })
+
+    const starting = controller.start({ keep: true })
+    await settle()
+    coreGoes()
+    keys.sent(core.client)
+
+    expect(await starting).toEqual(refusedWith("unavailable"))
+    expect(core.methods()).toEqual(["events.subscribe"])
+    expect(capture.starts).toEqual([])
+    expect(controller.standing).toBe("idle")
+
+    // And the next start, in the core that is started in its place, is a start like any other.
+    const next = scriptedCore()
+    supervisor.becomes("ready", next.client)
+    keys.sent(next.client)
+    expect(await controller.start({ keep: true })).toEqual(DONE)
+    expect(next.methods()).toEqual(["events.subscribe", "session.start"])
+  })
+
   // No key for speech-to-text, or a provider that is named and not set up: the core says which, and nothing runs.
   it("answers a start the core refuses with the core's code and message key, and leaves nothing running", async () => {
     const { core, controller, capture, notices } = setup()
