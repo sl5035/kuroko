@@ -4,6 +4,7 @@ import {
   countJobs,
   deleteAccountJobs,
   deleteJobs,
+  finishJob,
   hasOwedJob,
   leaseJob,
   nextRunAt,
@@ -11,7 +12,7 @@ import {
   recordJobFailure,
   releaseJobs
 } from "../../src/store/index"
-import { at, HOUR, MINUTE, openBench, type Bench } from "../ingest/support"
+import { afterMs, at, HOUR, MINUTE, openBench, type Bench } from "../ingest/support"
 
 /** Asks for a job of the made-up kind "tidy" unless another kind is named, and returns its id. */
 function ask(bench: Bench, key: string, delayMs = 0, kind = "tidy"): string {
@@ -126,6 +127,23 @@ describe("hasOwedJob", () => {
     expect(hasOwedJob(bench.db, "tidy", at(5))).toBe(false)
     expect(hasOwedJob(bench.db, "polish", at(5))).toBe(true)
   })
+
+  test("says no for a job that ran well and waits out the delay it asked for itself with", () => {
+    const bench = openBench()
+    const id = ask(bench, "attic")
+    recordJobFailure(bench.db, id, { attempts: 1, error: "TypeError", runAt: at(1), at: at(0) })
+    const afterItFailed = hasOwedJob(bench.db, "tidy", at(0))
+    leaseJob(bench.db, id, { until: at(6), at: at(1) })
+    bench.clock.advance(MINUTE)
+    // The run asks for its own job again an hour on, and ends well.
+    ask(bench, "attic", HOUR)
+
+    finishJob(bench.db, id, at(1))
+
+    expect(afterItFailed).toBe(true)
+    expect([at(1), afterMs(61 * MINUTE - 1)].map((now) => hasOwedJob(bench.db, "tidy", now))).toEqual([false, false])
+    expect(hasOwedJob(bench.db, "tidy", at(61))).toBe(true)
+  })
 })
 
 describe("releaseJobs", () => {
@@ -158,6 +176,32 @@ describe("releaseJobs", () => {
     releaseJobs(bench.db, at(5))
 
     expect(openJob(bench.db, "tidy", "cellar")).toMatchObject({ status: "pending", attempts: 2, runAt: at(3), lastError: "TypeError" })
+  })
+})
+
+describe("finishJob", () => {
+  test("leaves a job that was asked for again pending and unheld, with no failed try to its name", () => {
+    const bench = openBench()
+    const id = ask(bench, "cellar")
+    recordJobFailure(bench.db, id, { attempts: 2, error: "TypeError", runAt: at(3), at: at(0) })
+    leaseJob(bench.db, id, { until: at(8), at: at(3) })
+    bench.clock.advance(4 * MINUTE)
+    // Asked for again while it runs: the request keeps what the job had counted, and its runner's hold.
+    ask(bench, "cellar", MINUTE)
+    const whileItRan = openJob(bench.db, "tidy", "cellar")
+
+    finishJob(bench.db, id, at(4))
+
+    expect(whileItRan).toMatchObject({ status: "pending", attempts: 2, runAt: at(5), lockedUntil: at(8) })
+    expect(openJob(bench.db, "tidy", "cellar")).toMatchObject({
+      id,
+      status: "pending",
+      attempts: 0,
+      runAt: at(5),
+      lockedUntil: null,
+      lastError: "TypeError",
+      updatedAt: at(4)
+    })
   })
 })
 

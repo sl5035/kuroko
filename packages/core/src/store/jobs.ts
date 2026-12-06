@@ -102,10 +102,11 @@ export function leaseJob(db: Db, id: string, lease: { until: string; at: string 
   return taken.changes === 1
 }
 
-/** Removes a job whose work is done. One that was asked for again while it ran stays, pending and no longer held. */
+/** Removes a job whose work is done. One that was asked for again while it ran stays: pending, unheld, its failed tries forgotten. */
 export function finishJob(db: Db, id: string, at: string): void {
   const removed = db.run("DELETE FROM job WHERE id = ? AND status = 'running'", id)
-  if (removed.changes === 0) db.run("UPDATE job SET locked_until = NULL, updated_at = ? WHERE id = ?", at, id)
+  // The run ended without a throw: the tries that failed before it are a row that has ended.
+  if (removed.changes === 0) db.run("UPDATE job SET locked_until = NULL, attempts = 0, updated_at = ? WHERE id = ?", at, id)
 }
 
 /** Deletes every job of a kind and key, whatever its state: for work that is done in the transaction that deletes them. */
