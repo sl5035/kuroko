@@ -11,7 +11,14 @@ export { FakeClock } from "./fakeClock"
 export { fakeLoopDelay, type FakeLoopDelay } from "./fakeLoopDelay"
 export { HashEmbedder, hashEmbedding } from "./hashEmbedder"
 export { MemoryLogger, type LogRecord } from "./memoryLogger"
-export { RecordedHttp, UnrecordedRequestError, type RecordedExchange, type SeenRequest } from "./recordedHttp"
+export {
+  RecordedHttp,
+  UnrecordedRequestError,
+  type RecordedExchange,
+  type RecordedResponse,
+  type SeenRequest,
+  type UnreachableExchange
+} from "./recordedHttp"
 export { ScriptedLlm, UnscriptedCallError, type EmbedStep, type ReplyStep, type ScriptedReply } from "./scriptedLlm"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
