@@ -1,5 +1,5 @@
-// The address, parameters, messages and close codes here are the ones Deepgram's documentation gave on 2026-12-04
-// (developers.deepgram.com: the live audio reference, and the pages on its control messages and its errors).
+// The address, parameters, messages and close codes here are the ones Deepgram's documentation gave on 2026-12-04 (developers.deepgram.com:
+// the live audio reference, the pages on control messages and errors); its Error message was read on the page on Configure on 2026-12-06.
 import { AUDIO_SAMPLE_RATE_HZ } from "@kuroko/protocol"
 import { z } from "zod"
 import { openStream, type CloudSttOptions, type CloudSttProvider, type Dialect, type Wire } from "./stream"
@@ -52,7 +52,8 @@ const MESSAGE_SCHEMA = z.discriminatedUnion("type", [
   z.object({ type: z.literal("UtteranceEnd") }),
   z.object({ type: z.literal("Metadata") }),
   z.object({ type: z.literal("ConfigureSuccess") }),
-  z.object({ type: z.literal("ConfigureFailure"), code: z.string() })
+  z.object({ type: z.literal("ConfigureFailure"), code: z.string() }),
+  z.object({ type: z.literal("Error") })
 ])
 
 type Message = z.output<typeof MESSAGE_SCHEMA>
@@ -88,6 +89,13 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
       wanted = refused.slice(0, Math.floor(refused.length / 2))
     }
     ask()
+  }
+
+  function hearError(): void {
+    // The provider's words quote the message it could not read, key terms and all: the log says only that it refused one.
+    options.logger.warn("stt", "provider_error", { provider: "deepgram", configuring: asked !== undefined })
+    // The stream goes on with the settings it had, so a change that awaited its answer has it, and is not asked again.
+    answered()
   }
 
   function endTurn(): void {
@@ -126,7 +134,8 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
       else if (message.type === "UtteranceEnd") endTurn()
       else if (message.type === "Metadata") wire.finished()
       else if (message.type === "ConfigureSuccess") answered()
-      else answered(message.code)
+      else if (message.type === "ConfigureFailure") answered(message.code)
+      else hearError()
     },
     updateKeyterms(terms) {
       wanted = allowed(terms)
