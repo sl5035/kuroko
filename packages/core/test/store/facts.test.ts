@@ -372,6 +372,7 @@ describe("writeKey", () => {
     const maya = stretch(db, "maya", CREATED)
     const theo = stretch(db, "theo", CHANGED)
     const sam = stretch(db, "sam", NEXT_DAY)
+    const nobody = stretch(db, "", CHANGED, { valueKind: "none" })
     writeKey(db, OWNER, true, [maya], FIRST)
     // Theo's stretch with its one claim as support only: it has evidence, and none that it began with.
     const unfounded: Stretch = { ...theo, claims: theo.claims.map((link) => ({ ...link, role: "corroborates" })) }
@@ -381,9 +382,13 @@ describe("writeKey", () => {
     expect(() => writeKey(db, OWNER, true, [endedBy(maya, unfounded), unfounded], RECORDED)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [unfounded, endedBy(maya, unfounded)], RECORDED)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [{ ...theo, claims: [] }], RECORDED)).toThrow(NO_BASIS)
-    // Whatever the stretch is: a proposal beside the value that stands, and a stretch that has ended, between two sound ones.
+    // Whatever the stretch is: a proposal or a dispute beside the value that stands, and one that has ended, between two sound ones.
     expect(() => writeKey(db, OWNER, true, [maya, { ...theo, status: "proposed", tier: 2, claims: [] }], RECORDED)).toThrow(NO_BASIS)
+    expect(() => writeKey(db, OWNER, true, [maya, { ...theo, status: "disputed", tier: 2, claims: [] }], RECORDED)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [endedBy(maya, theo), { ...endedBy(theo, sam), claims: [] }, sam], NEXT_DAY)).toThrow(NO_BASIS)
+    // Whatever it is of: no value at all, and one of two values of a key that holds several at once.
+    expect(() => writeKey(db, OWNER, true, [endedBy(maya, nobody), { ...nobody, claims: [] }], RECORDED)).toThrow(NO_BASIS)
+    expect(() => writeKey(db, OWNER, false, [maya, { ...theo, claims: [] }], RECORDED)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [unfounded], RECORDED)).toThrow(KurokoError)
     expect(changes(db) - before).toBe(0)
   })
