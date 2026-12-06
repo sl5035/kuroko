@@ -27,7 +27,8 @@ import {
   type FastPathSeams,
   type HandedLine,
   type LineReason,
-  type LineState
+  type LineState,
+  type SettledLine
 } from "./fastPath"
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
 import { CHECK_PROMPT } from "./prompts/check"
@@ -86,13 +87,14 @@ export interface AnswerEnd {
 }
 
 /**
- * What the engine tells of an answer: its stages, each line as it passes, and its end. Before a line that cites an
- * excerpt no line cited yet, it tells every excerpt cited so far, so a line's numbers can be shown for what they are at once.
+ * What the engine tells of an answer: its stages, each line as it passes, what a line's check came to, and its end. Before a
+ * line that cites an excerpt no line cited yet, it tells every excerpt cited so far, so that its numbers can be shown at once.
  */
 export type AnswerEvent =
   | { type: "state"; answerId: string; state: "retrieving"; question: string }
-  | { type: "state"; answerId: string; state: "generating" }
+  | { type: "state"; answerId: string; state: "generating" | "checking" }
   | { type: "line"; answerId: string; line: AnswerLine }
+  | ({ type: "check"; answerId: string; n: number } & SettledLine)
   | { type: "citations"; answerId: string; citations: CitedExcerpt[] }
   | AnswerEnd
 
@@ -179,6 +181,8 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       })
       logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run) })
     } finally {
+      // No line is left as checking: one whose check the end cut short is told as it is kept, as one nothing checked.
+      for (const line of lines) if (line.state === "checking") sink({ type: "check", answerId, n: line.n, ...CLAIM_UNAVAILABLE })
       // Whoever follows the answer hears of its end even when the end could not be stored.
       sink({ type: "end", answerId, outcome: state, reason, timings, legs: progress.legs })
     }
@@ -210,6 +214,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       settled(n, { state, reason }) {
         if (!runs.has(answerId)) return
         run.lines = run.lines.map((line) => (line.n === n ? { ...line, state, reason } : line))
+        sink({ type: "check", answerId, n, state, reason })
       }
     }
     let ending: Ending
@@ -349,7 +354,7 @@ function shown({ n, kind, text, excerpts, screen, state, reason }: HandedLine): 
 
 /**
  * What is kept of a line's check, a side of a conflict as the bullet it is written as. A check still under way when its
- * answer ends will never be told: its line is kept as one nothing checked.
+ * answer ends is cut short: its line is kept as one nothing checked.
  */
 function kept({ n, kind, state, reason }: HandedLine): LineCheck {
   const settled = state === "checking" || reason === null ? CLAIM_UNAVAILABLE : { state, reason }

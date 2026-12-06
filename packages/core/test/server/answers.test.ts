@@ -10,7 +10,7 @@ import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seeded
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"]
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"]
 const HEADLINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 const BULLET = "ENG-101 is In Review"
 // On a clock that stands still, every stage of an answer takes no time at all.
@@ -112,11 +112,39 @@ describe("answer.ask", () => {
       },
       { method: "answer.line", params: { answerId, line: { n: 1, kind: "headline", text: HEADLINE, ...line } } },
       { method: "answer.line", params: { answerId, line: { n: 2, kind: "bullet", text: BULLET, ...line } } },
+      { method: "answer.state", params: { answerId, state: "checking" } },
+      { method: "answer.check", params: { answerId, n: 1, ...NOT_STATED } },
+      { method: "answer.check", params: { answerId, n: 2, ...NOT_STATED } },
       { method: "answer.done", params: { answerId, outcome: "cited", timings: NO_TIME, legs: KEYWORD_LEGS } }
     ])
     expect(answerId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/)
     // The question was put once, and each of the two lines to the checker.
     expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
+  })
+
+  test("tells that the answer waits for its lines' checks when the reply has ended before them, and then what each check came to, before the end", async () => {
+    const { bench, llm, peer } = await answering()
+    llm.reply(ownerReply).checkReplyAlways((request) => [{ pauseMs: 1_000 }, ...confirming(request)])
+
+    const answerId = await ask(peer)
+    const whileChecked: Told[] = []
+    while (whileChecked.at(-1)?.params.state !== "checking") whileChecked.push((await peer.nextJson()) as Told)
+    bench.clock.advance(1_000)
+    const afterwards = await toldUntilDone(peer)
+
+    expect(whileChecked.map((event) => event.method)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.line",
+      "answer.state"
+    ])
+    expect(afterwards).toEqual([
+      { method: "answer.check", params: { answerId, n: 1, state: "confirmed", reason: "supported" } },
+      { method: "answer.check", params: { answerId, n: 2, state: "confirmed", reason: "supported" } },
+      { method: "answer.done", params: { answerId, outcome: "cited", timings: { ...NO_TIME, totalMs: 1_000 }, legs: KEYWORD_LEGS } }
+    ])
   })
 
   test("stores the question as typed by the user, under the id it answered with", async () => {
@@ -361,12 +389,18 @@ describe("answer.cancel", () => {
     const { bench, llm, peer } = await answering()
     llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
     const answerId = await ask(peer)
-    const shown = [await peer.nextJson(), await peer.nextJson(), await peer.nextJson(), await peer.nextJson()]
+    const shown = [await peer.nextJson(), await peer.nextJson(), await peer.nextJson(), await peer.nextJson(), await peer.nextJson()]
 
     peer.sendJson(requestOf(2, "answer.cancel", { answerId }))
     const [end, answer] = [await peer.nextJson(), await peer.nextJson()]
 
-    expect(shown.map((event) => (event as Told).method)).toEqual(["answer.state", "answer.state", "answer.citations", "answer.line"])
+    expect(shown.map((event) => (event as Told).method)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.check"
+    ])
     expect(end).toMatchObject({ method: "answer.done", params: { answerId, outcome: "cancelled", legs: KEYWORD_LEGS } })
     expect(answer).toEqual(successOf(2, { cancelled: true }))
     expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cancelled", text: `${HEADLINE} [E${numberOf(llm, OWNER_TITLE)}]` })
@@ -390,8 +424,8 @@ describe("a core's answers", () => {
     llm.replyAlways((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
     const first = answers.ask({ question: QUESTION, trigger: "typed" })
     const second = answers.ask({ question: QUESTION, trigger: "typed" })
-    // Each is told of four times before its reply pauses: its two stages, its source and its first line.
-    for (let events = 0; events < 8; events++) await peer.nextJson()
+    // Each is told of five times while its reply pauses: its two stages, its source, its first line and what that line's check came to.
+    for (let events = 0; events < 10; events++) await peer.nextJson()
 
     answers.cancelAll()
     const ends = [await peer.nextJson(), await peer.nextJson()]
@@ -502,7 +536,7 @@ describe("answer.get", () => {
     const { llm, peer } = await answering()
     llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
     const answerId = await ask(peer)
-    for (let events = 0; events < 4; events++) await peer.nextJson()
+    for (let events = 0; events < 5; events++) await peer.nextJson()
 
     expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
       result: { state: "running", reason: null, error: null, lines: [], citations: [], timings: null, verdict: null }

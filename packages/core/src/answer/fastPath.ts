@@ -90,8 +90,8 @@ export interface HandedLine extends ReplyLine {
 }
 
 export interface FastPathHooks {
-  /** Told of each stage as it begins. */
-  state(state: "retrieving" | "generating"): void
+  /** Told of each stage as it begins; of `checking` only when a check is still under way once the reply has ended. */
+  state(state: "retrieving" | "generating" | "checking"): void
   /** Handed each line that passed the checks in code, as it passes: nothing else of a reply leaves the run. */
   line(line: HandedLine): void
   /** Told what the check of a line came to, by the line's number: once for each line that was handed on as checking. */
@@ -345,6 +345,7 @@ function checkedReply(
     },
     /** Resolves once no check is under way. Throws what telling of a check threw. */
     async checked(): Promise<void> {
+      if (checks.size > 0) hooks.state("checking")
       while (checks.size > 0) await Promise.all(checks)
       if (failures.length > 0) throw failures[0]
     },

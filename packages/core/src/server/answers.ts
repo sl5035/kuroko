@@ -112,6 +112,10 @@ function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): 
     }
     case "line":
       return publish("answer.line", { answerId, line: lineOf(event.line) })
+    case "check": {
+      const { n, state, reason } = event
+      return publish("answer.check", { answerId, n, state, reason })
+    }
     case "citations": {
       const citations = event.citations.map(({ n, chunkId, source, title, url, ts }) => ({ n, chunkId, source, title, url, ts }))
       return publish("answer.citations", { answerId, citations })

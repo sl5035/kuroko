@@ -32,7 +32,7 @@ interface Followed {
   done: EventParams<"answer.done">
 }
 
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 // What a line of a recording says in the open: which kind of call it answers, and the model that was asked.
 const RECORDED_CALL_SCHEMA = z.object({ kind: z.string(), model: z.string() })
 // The key a line of a recording is kept under, which is the same for the same request.
@@ -410,6 +410,9 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       "answer.line",
       "answer.citations",
       "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.check",
       "answer.done"
     ])
     expect(answer.lines).toEqual([
@@ -451,7 +454,15 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([...cited].sort((a, b) => a - b))
-    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.citations", "answer.line", "answer.done"])
+    expect(answer.events).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.done"
+    ])
   })
 
   // What the search brings and what no check can see are held here as they are: the test fails on the day either changes.
