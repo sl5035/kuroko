@@ -17,7 +17,7 @@ function used(day: string, role: string, more: Partial<DayUsage> = {}): DayUsage
 
 /** An answer of the core's, which has to be one the protocol takes. */
 function summary(...usage: DayUsage[]): Summary {
-  return METHODS["usage.summary"].result.parse({ usage })
+  return METHODS["usage.summary"].result.parse({ usage, speech: [] })
 }
 
 describe("since when the Usage section counts", () => {

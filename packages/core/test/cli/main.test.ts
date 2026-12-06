@@ -1404,7 +1404,7 @@ describe("kuroko usage", () => {
   ]
 
   test("prints what the model calls used, a line for each day and role: their number, their tokens and their cost", async () => {
-    const standIn = await answeringCore({ "usage.summary": { usage: USED } })
+    const standIn = await answeringCore({ "usage.summary": { usage: USED, speech: [] } })
     const host = ownHost()
 
     expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)

@@ -179,6 +179,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       usage: [
         { day: "2026-03-02", role: "answer.fast", calls: 3, inputTokens: 2_700, cachedTokens: 900, outputTokens: 120, costUsd: 0.0049 },
         { day: "2026-03-02", role: "embed", calls: 2, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: null }
+      ],
+      speech: [
+        { day: "2026-03-02", provider: "assemblyai", streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: null },
+        { day: "2026-03-02", provider: "deepgram", streams: 2, openMs: 3_600_000, audioMs: 3_540_000, costUsd: 0.2832 }
       ]
     }
   },
@@ -237,6 +241,7 @@ const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as
 const ALL_LEGS_OK = { exact: "ok", keyword: "ok", vector: "ok" }
 const STORED_ANSWER = SAMPLES["answer.get"].result
 const USED = SAMPLES["usage.summary"].result.usage[0]
+const STREAMED = SAMPLES["usage.summary"].result.speech[1]
 
 const NOT_OBJECTS = [
   ["nothing", undefined],
@@ -935,22 +940,57 @@ describe("the method table", () => {
       expect(params.safeParse(value).success).toBe(false)
     })
 
-    it("accepts a result for a core that has called no model", () => {
-      expect(result.parse({ usage: [] })).toStrictEqual({ usage: [] })
+    it("accepts a result for a core that has called no model and opened no stream", () => {
+      expect(result.parse({ usage: [], speech: [] })).toStrictEqual({ usage: [], speech: [] })
     })
 
+    // Each of these is a result the schema would take but for the one thing its name says.
     it.each([
       ["a list in place of the object that holds the rows", [USED]],
-      ["a day with its time", { usage: [{ ...USED, day: TIME }] }],
-      ["a row without its role", { usage: [{ ...USED, role: undefined }] }],
-      ["a negative count of calls", { usage: [{ ...USED, calls: -1 }] }],
-      ["a fractional count of tokens", { usage: [{ ...USED, inputTokens: 2_700.5 }] }],
-      ["a negative cost", { usage: [{ ...USED, costUsd: -0.01 }] }],
-      ["a cost left out, which is null when it is not known", { usage: [{ ...USED, costUsd: undefined }] }],
-      ["a cost written as text", { usage: [{ ...USED, costUsd: "$0.0049" }] }],
-      ["a row with the model's name: a row is a day and a role", { usage: [{ ...USED, model: "made-up-model" }] }]
+      ["a day with its time", { usage: [{ ...USED, day: TIME }], speech: [] }],
+      ["a row without its role", { usage: [{ ...USED, role: undefined }], speech: [] }],
+      ["a negative count of calls", { usage: [{ ...USED, calls: -1 }], speech: [] }],
+      ["a fractional count of tokens", { usage: [{ ...USED, inputTokens: 2_700.5 }], speech: [] }],
+      ["a negative cost", { usage: [{ ...USED, costUsd: -0.01 }], speech: [] }],
+      ["a cost left out, which is null when it is not known", { usage: [{ ...USED, costUsd: undefined }], speech: [] }],
+      ["a cost written as text", { usage: [{ ...USED, costUsd: "$0.0049" }], speech: [] }],
+      ["a row with the model's name: a row is a day and a role", { usage: [{ ...USED, model: "made-up-model" }], speech: [] }],
+      ["no list of streams, which is what a core built before streams were counted sends", { usage: [] }],
+      ["one stream row in place of the list of them", { usage: [], speech: STREAMED }],
+      ["a stream row without its provider", { usage: [], speech: [{ ...STREAMED, provider: undefined }] }],
+      ["a stream row whose day has its time", { usage: [], speech: [{ ...STREAMED, day: TIME }] }],
+      ["a negative count of streams", { usage: [], speech: [{ ...STREAMED, streams: -1 }] }],
+      ["a fraction of a millisecond open", { usage: [], speech: [{ ...STREAMED, openMs: 60_000.5 }] }],
+      ["a negative length of audio", { usage: [], speech: [{ ...STREAMED, audioMs: -1 }] }],
+      ["a negative cost of streams", { usage: [], speech: [{ ...STREAMED, costUsd: -0.01 }] }],
+      ["a stream row without its cost, which is null when it is not known", { usage: [], speech: [{ ...STREAMED, costUsd: undefined }] }],
+      ["a stream row whose cost is written as text", { usage: [], speech: [{ ...STREAMED, costUsd: "$0.2832" }] }],
+      ["a stream row with the model's name: a row is a day and a provider", { usage: [], speech: [{ ...STREAMED, model: "nova-3" }] }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
+    })
+
+    // A refusal above proves the one fault it names only while the rest of its result would be taken.
+    it("accepts those results once the row in them is as a core sends it", () => {
+      for (const taken of [
+        { usage: [USED], speech: [] },
+        { usage: [], speech: [STREAMED] }
+      ]) {
+        expect(result.parse(taken)).toStrictEqual(taken)
+      }
+    })
+
+    it("accepts the row of a stream that was just opened: no time open, nothing sent, and a cost of nothing", () => {
+      const opened = { usage: [], speech: [{ ...STREAMED, streams: 1, openMs: 0, audioMs: 0, costUsd: 0 }] }
+
+      expect(result.parse(opened)).toStrictEqual(opened)
+    })
+
+    // A row is kept for as long as its database is, so it can name a provider that a later build has no client for.
+    it("accepts a stream row of a provider this build does not know", () => {
+      const kept = { usage: [], speech: [{ ...STREAMED, provider: "made-up-provider" }] }
+
+      expect(result.parse(kept)).toStrictEqual(kept)
     })
   })
 
@@ -1419,6 +1459,14 @@ describe("the method table", () => {
       inputTokens: number
       cachedTokens: number
       outputTokens: number
+      costUsd: number | null
+    }>()
+    expectTypeOf<MethodResult<"usage.summary">["speech"][number]>().toEqualTypeOf<{
+      day: string
+      provider: string
+      streams: number
+      openMs: number
+      audioMs: number
       costUsd: number | null
     }>()
   })

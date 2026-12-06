@@ -590,7 +590,7 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     ])
     // The stand-in counts a token for every word, and the catalog asks two cents for a million of them.
     expect(usage[1]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
-    expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [] })
+    expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [], speech: [] })
   })
 
   test("writes none of the questions, of the replies or of the workspace's text to its log", async () => {

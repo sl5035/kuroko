@@ -310,7 +310,8 @@ export const METHODS = {
     window: true,
     dev: false
   },
-  // What the model calls made at `since` or later used, by day and by role, the earliest day first; every call when omitted.
+  // What the model calls made at `since` or later used, by day and by role, and what the speech-to-text streams opened
+  // at `since` or later came to, by day and by provider; the earliest day first, and every call and stream when omitted.
   "usage.summary": {
     params: z.strictObject({ since: TIME_SCHEMA.optional() }),
     result: z.strictObject({
@@ -325,6 +326,20 @@ export const METHODS = {
           cachedTokens: COUNT_SCHEMA,
           outputTokens: COUNT_SCHEMA,
           // In US dollars, of the calls whose price is known; null when none of them has one.
+          costUsd: z.number().nonnegative().nullable()
+        })
+      ),
+      // What the speech-to-text streams opened at `since` or later came to, by day and by provider, the earliest day first.
+      speech: z.array(
+        z.strictObject({
+          // The day in UTC on which the streams were opened.
+          day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          provider: z.string(),
+          streams: COUNT_SCHEMA,
+          // How long the streams were open, and how much audio they were sent, in milliseconds: a provider bills one or the other.
+          openMs: COUNT_SCHEMA,
+          audioMs: COUNT_SCHEMA,
+          // In US dollars, of the streams whose price is known; null when none of them has one.
           costUsd: z.number().nonnegative().nullable()
         })
       )
