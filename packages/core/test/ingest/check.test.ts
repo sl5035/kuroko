@@ -46,6 +46,8 @@ const PASSED: CheckAnswer = {
 }
 
 const PRIYA: AccountIdentity = { ref: "linear:user:u-priya", name: "Priya Raman" }
+/** Another person who goes by the name of the tracker's own: the id says who somebody is, and a name does not. */
+const NAMESAKE: AccountIdentity = { ref: PRIYA.ref, name: SCRIPTED.name }
 /** An answer that names another person than the tracker's own, for a credential that lacks a permission and runs out. */
 const LACKING: CheckResult = {
   problem: "forbidden",
@@ -430,6 +432,17 @@ describe("the check job", () => {
     expect(OTHER_IDENTITY).toBe("other_identity")
   })
 
+  test("records it as other_identity too when the somebody else goes by the name of the account's own person", async () => {
+    const desk = withOwnAccount()
+    await check(desk)
+    desk.tracker.checks((_secrets, passed) => ({ ...passed, identity: NAMESAKE }))
+    desk.bench.clock.advance(MINUTE)
+
+    await check(desk)
+
+    expect(stateOf(desk)).toEqual({ ...AS_CONNECTED, identity: SCRIPTED, check: { at: at(1), error: "other_identity", answer: PASSED } })
+  })
+
   test("an account whose credential acts as somebody else stays so recorded after a check its source could not be asked for", async () => {
     const desk = withOwnAccount()
     await check(desk)
@@ -702,6 +715,7 @@ describe("the check job, for a credential offered in the account's place", () =>
 
   test.each<[string, ScriptedCheck | null, string]>([
     ["that acts as somebody else", (_secrets, passed) => ({ ...passed, identity: PRIYA }), "other_identity"],
+    ["that acts as somebody else of the same name", (_secrets, passed) => ({ ...passed, identity: NAMESAKE }), "other_identity"],
     ["whose check names nobody", (_secrets, passed) => ({ ...passed, identity: null }), "other_identity"],
     ["that the source refuses", { problem: "auth_failed", identity: null, missing: [], containers: [], expiresAt: null }, "auth_failed"],
     ["that lacks a permission and names nobody", { ...LACKING, identity: null }, "forbidden"],
