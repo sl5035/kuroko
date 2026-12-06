@@ -2754,6 +2754,22 @@ describe("an answer in a store whose setting lets a checked line be withdrawn", 
     ])
   })
 
+  test("ends as partial, not as cited, when the line it withdraws was the only one that cited a source, under a headline that rests on the screen alone: what stands was held against no source, and no citation is stored", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said(`The dialog shows error 502 [S]\n${CAP_LINE}\n`), ended())
+    runner.check(...contradictedBy("E3.2"))
+
+    const id = engine.ask({ question: "What is this error on my screen?", image: SCREEN, trigger: "manual" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "partial", reason: null })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "partial", text: "The dialog shows error 502 [S]", citations: [] })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...UNAVAILABLE },
+      { n: 2, kind: "bullet", ...WITHDRAWN }
+    ])
+  })
+
   test("is worked out under the setting as it stood when the question was asked: turned on while a line is checked and before the next has passed, it lets neither line be withdrawn", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
