@@ -26,7 +26,7 @@ A data folder has one core.
 ## Exit status and signals
 
 - **0**: the command worked. **1**: it failed.
-- **2**, with the usage: an unknown command or option, a missing argument, or a value that does not fit its setting.
+- **2**, with the usage: an unknown command or option, a missing argument, or a value that its option or its setting does not take.
 - **130** after Ctrl-C and **143** after SIGTERM, once the core the command had started has stopped. So an interrupted replay leaves no meeting behind that was not to be kept.
 - `serve` differs: either signal stops its core, and it exits with 0.
 
@@ -36,6 +36,8 @@ A key is never typed on the command line. A core the app did not start takes its
 
 - `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`.
 - White space around a value is dropped. A value that is then empty, or not 1 to 500 visible ASCII characters, spaces or tabs, counts as not set. So a key pasted with an invisible character, or copied from where it is shown masked, is not taken.
+
+A source's credential is read by `sources connect` alone, and by no core. Its variable is `KUROKO_SOURCE_<SOURCE>_<SLOT>`, in capitals with an underscore before each capital letter of the slot: `KUROKO_SOURCE_FIXTURE_TOKEN` for the fixture source's `token`. Its value is held to the rule for a key. The command hands it to the core that serves the folder, which holds it until it stops. Nothing saves it, so a core the command started for itself is handed none: with a credential set and no core serving the folder, the command makes no account, says to run `kuroko serve --dev` first and exits with 1.
 
 ## Commands
 
@@ -49,7 +51,12 @@ A key is never typed on the command line. A core the app did not start takes its
   - `--meeting <id>` asks in that meeting, with its last lines as context. Alone, it answers the last thing the other side said there and prints that question first, or exits with 1 when they said nothing in the meeting's last two minutes.
   - An answer that is not recorded or cancelled exits with 0. One that failed exits with 1, and with no model key set it names the keys that are not set.
 - `usage [--json]` prints what the model calls used by day and by role: their number, tokens and cost. It also prints what the speech-to-text streams came to by day and by provider: their number, the audio they were sent, how long they were open, and the cost of those whose price is known.
-- `sources [--json]` lists the connected sources and what each holds.
+- `sources [--json]` lists the connected sources and what each holds. With `--json` an account also says who runs it, how it is set up, what its last check said and which of its secrets the core holds.
+- `sources connect` makes an account the core runs itself, and `sources check`, `configure`, `pause`, `resume`, `sync` and `remove` act on one, named by its id. **They are for development:** a credential handed over this way is saved nowhere, the fixture source is the only one to connect, and nothing reads an account yet, so the reads they queue wait. Each takes `--json`, and exits with 1 and the core's own words when the core refuses.
+  - `sources connect <source> [--label <text>] [--options <json>]` prints the new account's id, then whether the core was handed its credential or which variable held none. `--options` is the source's own options as a JSON object. The fixture source takes `{"path": "<folder>"}` with an absolute path, needs no credential, and connects only on a core that serves the development methods. If the core is lost while the credential is handed over, the command exits with 1 and names the account: run again, it would connect a second one.
+  - `sources check <account>` asks the source about the account's credential and waits for the check to end. It prints when the check ended, who the credential acts as and what the source's last answer offers to read, or with `--json` the account as the list has it. It exits with 1 when the source refused the credential, when the credential lacks a permission, when the check could not be made, and when it stored nothing, as a check does that needs a credential the core does not hold: the account is then printed as `not checked`. If the core goes once the check was asked for, the command says so in one line and asks nothing again.
+  - `sources configure <account> [--container <id>] [--since <date>]` chooses what the account reads, and prints how many containers that is. Each call replaces the choice before it. `--container` names one the last check offered and may be repeated; with none the account reads nothing. `--since` is a day such as `2026-01-31`, taken as its first moment in UTC, or a time such as `2026-01-31T09:00:00.000Z`: nothing older is read, and without it everything is. A day or a time that does not exist, such as 30 February, is refused with the usage.
+  - `sources pause <account>` has an account rest and deletes its queued reads, `sources resume <account>` queues them again, `sources sync <account>` queues a read at once, and `sources remove <account>` takes the account away with everything read through it. Each prints one line.
 - `rebuild index` derives the search index again from the event log, in place. It exits with 1 when a unit could not be derived.
 - `settings [--json]` prints every setting: `answer.notes` (notes an answer may draw on), `stt.provider`, `stt.endpoints` (addresses used in place of the providers' own), `models.roles`, `models.embedding`, `models.endpoints` and `sources.endpoints` (an address on this Mac used in place of a source's own, for a stand-in server).
 - `settings set <key> <value> [--json]` changes one, then prints them all. The value is JSON, and text that is not JSON is taken as a string. `settings set stt.provider null` leaves the choice to the keys again.
