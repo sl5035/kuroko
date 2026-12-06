@@ -1,13 +1,17 @@
 import { describe, expect, test } from "vitest"
-import { foldSingle, LEAD_MS } from "../../src/ledger/fold"
+import { foldMany, foldSingle, LEAD_MS } from "../../src/ledger/fold"
 import { episodeIdOf } from "../../src/ledger/ids"
 import type { FactKey, KeyClaim } from "../../src/store/claims"
+import type { ObjectRef } from "../../src/store/events"
 import type { Stretch } from "../../src/store/facts"
 import { ACCOUNT, CHANGED, CREATED, ISSUE } from "../store/timelineTables/support"
 import { heard, OWNER, type Said } from "./support"
 
 /** What was decided on a topic: the one key here that written text decides, and no tracker. */
 const DECISION: FactKey = { subjectId: "topic-1", predicate: "decision" }
+/** A pull request on github, and who is assigned to it: there an owner is one of several at once. */
+const PULL_REQUEST: ObjectRef = { accountId: "acct-code", source: "github", objectId: "pull_request:tallybrook/ledger-service#214" }
+const ASSIGNEES: FactKey = { subjectId: "entity-pr-214", predicate: "owner" }
 
 /** Stretches in the order the fold gave them: "maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,open) ines[11-02T08:00,open):proposed". */
 function shown(stretches: readonly Stretch[]): string {
@@ -39,6 +43,16 @@ function spoken(value: string, at: string, line = "transcript_segment:meeting-1/
 /** A claim about what was decided on the topic. */
 function decided(claim: Said): KeyClaim {
   return heard({ ...claim, kind: "text", key: DECISION })
+}
+
+/** What the pull request's own record says when somebody is assigned to it. */
+function assigned(value: string, at: string, ordinal = 0): KeyClaim {
+  return heard({ value, at, op: "add", ordinal, key: ASSIGNEES, object: PULL_REQUEST })
+}
+
+/** What it says when somebody is taken off it. */
+function unassigned(value: string, at: string, ordinal = 0): KeyClaim {
+  return heard({ value, at, op: "remove", ordinal, key: ASSIGNEES, object: PULL_REQUEST })
 }
 
 // The issue's owner as its tracker recorded it, five changes, and what three messages said of it: one agrees with the
@@ -334,5 +348,93 @@ describe("the timeline of a key that holds one value", () => {
 
     expect(stretches.map((stretch) => stretch.claims.filter((link) => link.role === "basis").length)).toEqual([1, 1, 1, 1, 1, 1, 1])
     for (const { claims } of stretches) expect(new Set(claims.map((link) => `${link.claimId} ${link.role}`)).size).toBe(claims.length)
+  })
+})
+
+describe("the timeline of a key that holds several values", () => {
+  const AT = "2026-10-27T11:00:00.000Z"
+
+  test("gives each value stretches of its own: two stand at once, and one that returns starts a new stretch", () => {
+    const claims = [
+      assigned("theo", AT),
+      assigned("maya", "2026-10-28T09:00:00.000Z"),
+      unassigned("theo", "2026-10-30T09:00:00.000Z"),
+      assigned("theo", "2026-11-01T09:00:00.000Z")
+    ]
+
+    const stretches = foldMany(ASSIGNEES, claims, 1)
+
+    expect(shown(stretches)).toBe("theo[10-27T11:00,10-30T09:00) maya[10-28T09:00,open) theo[11-01T09:00,open)")
+    expect(stretches.map((stretch) => stretch.closedBy)).toEqual([null, null, null])
+    expect(evidence(stretches, claims)).toEqual(["1:basis 3:closes", "2:basis", "4:basis"])
+    // Given newest first, in a list that takes no change: the fold puts the claims in order itself, in a list of its own.
+    expect(foldMany(ASSIGNEES, Object.freeze([...claims].reverse()), 1)).toEqual(stretches)
+  })
+
+  test("a value added while it stands is more evidence, not a second stretch of it", () => {
+    const claims = [assigned("theo", AT), assigned("theo", "2026-10-28T09:00:00.000Z")]
+
+    const stretches = foldMany(ASSIGNEES, claims, 1)
+
+    expect(shown(stretches)).toBe("theo[10-27T11:00,open)")
+    expect(evidence(stretches, claims)).toEqual(["1:basis 2:corroborates"])
+  })
+
+  test("a value taken away that does not stand changes nothing", () => {
+    expect(foldMany(ASSIGNEES, [unassigned("theo", AT)], 1)).toEqual([])
+  })
+
+  test("a value added and taken away at one instant leaves no stretch", () => {
+    // Between two others that stand, one from before and one of the same instant: it is that value's stretch that goes.
+    const amongOthers = [assigned("maya", CREATED), assigned("theo", AT, 0), assigned("sam", AT, 1), unassigned("theo", AT, 2)]
+
+    expect(foldMany(ASSIGNEES, [assigned("theo", AT, 0), unassigned("theo", AT, 1)], 1)).toEqual([])
+    expect(shown(foldMany(ASSIGNEES, amongOthers, 1))).toBe("maya[10-01T09:30,open) sam[10-27T11:00,open)")
+  })
+
+  test("an add and a remove that share an instant and a place in their sources give the same stretches whichever is given first", () => {
+    for (const value of ["theo", "maya", "sam", "ines"]) {
+      const claims = [assigned(value, AT), unassigned(value, AT)]
+
+      expect(foldMany(ASSIGNEES, [...claims].reverse(), 1)).toEqual(foldMany(ASSIGNEES, claims, 1))
+    }
+  })
+
+  test("a value taken away a millisecond after it was added leaves a stretch of that millisecond", () => {
+    const stretches = foldMany(ASSIGNEES, [assigned("theo", AT), unassigned("theo", "2026-10-27T11:00:00.001Z")], 1)
+
+    expect(stretches.map((stretch) => [stretch.validFrom, stretch.validTo])).toEqual([[AT, "2026-10-27T11:00:00.001Z"]])
+  })
+
+  test("added, taken away and added again at one instant, a value stands from that instant on the last claim", () => {
+    const claims = [assigned("theo", AT, 0), unassigned("theo", AT, 1), assigned("theo", AT, 2)]
+
+    const stretches = foldMany(ASSIGNEES, claims, 1)
+
+    expect(shown(stretches)).toBe("theo[10-27T11:00,open)")
+    expect(evidence(stretches, claims)).toEqual(["3:basis"])
+  })
+
+  test("taken away and added again at one instant, a value ends one stretch there and starts the next", () => {
+    const claims = [assigned("theo", CREATED), unassigned("theo", AT, 0), assigned("theo", AT, 1)]
+
+    expect(shown(foldMany(ASSIGNEES, claims, 1))).toBe("theo[10-01T09:30,10-27T11:00) theo[10-27T11:00,open)")
+  })
+
+  test("leaves out a claim weaker than the tier that decides the key, and one that names no value", () => {
+    const message = heard({ ...written("theo", AT), op: "add", key: ASSIGNEES })
+    const nobody = heard({ value: "", at: AT, key: ASSIGNEES, object: PULL_REQUEST })
+
+    expect(foldMany(ASSIGNEES, [message], 1)).toEqual([])
+    expect(shown(foldMany(ASSIGNEES, [message], 2))).toBe("theo[10-27T11:00,open)")
+    expect(foldMany(ASSIGNEES, [nobody], 1)).toEqual([])
+  })
+
+  test("reads a claim that sets a value as one that adds it", () => {
+    const theo = heard({ value: "theo", at: AT, ordinal: 0, key: ASSIGNEES, object: PULL_REQUEST })
+    const maya = heard({ value: "maya", at: AT, ordinal: 1, key: ASSIGNEES, object: PULL_REQUEST })
+
+    // Given in the other order than their places in the source, which is the order they come out in.
+    expect(shown(foldMany(ASSIGNEES, [maya, theo], 1))).toBe("theo[10-27T11:00,open) maya[10-27T11:00,open)")
   })
 })

@@ -118,3 +118,34 @@ function placeWeaker(key: FactKey, claim: KeyClaim, asserted: readonly Stretch[]
   if (twin === undefined) beside.push(disputed)
   else twin.claims.push({ claimId: claim.id, role: "corroborates" })
 }
+
+/**
+ * The timeline of a key that holds several values at once: each value has stretches of its own, begun when it is added and
+ * ended when it is removed. Only claims as strong as `authoritativeTier` count, and one that names no value adds nothing.
+ */
+export function foldMany(key: FactKey, claims: readonly KeyClaim[], authoritativeTier: number): Stretch[] {
+  const stretches: Stretch[] = []
+  const current = new Map<string, Stretch>()
+  for (const claim of strongEnough(claims, authoritativeTier).sort(byTime)) {
+    if (claim.valueKind === "none") continue
+    const held = current.get(claim.valueKey)
+    if (claim.op === "remove") {
+      if (held === undefined) continue
+      current.delete(claim.valueKey)
+      if (held.validFrom === claim.effectiveFrom) {
+        // Added and removed at one instant, which for a source that keeps whole seconds is within one second: no stretch.
+        stretches.splice(stretches.indexOf(held), 1)
+        continue
+      }
+      held.validTo = claim.effectiveFrom
+      held.claims.push({ claimId: claim.id, role: "closes" })
+    } else if (held !== undefined) {
+      held.claims.push({ claimId: claim.id, role: "corroborates" })
+    } else {
+      const stretch = open(key, claim, "asserted")
+      stretches.push(stretch)
+      current.set(claim.valueKey, stretch)
+    }
+  }
+  return stretches
+}
