@@ -376,10 +376,15 @@ describe("the statements of an erasure and of a removal", () => {
       "sqlite_autoindex_entity_2 (account_id=? AND source=? AND object_id=?)"
     ],
     ["every version of a key", (db) => deleteKeyFacts(db, OWNER), "fact_key (subject_id=? AND predicate=?)"],
+    ["an entity's own row", (db) => deleteEntity(db, ISSUE), "sqlite_autoindex_entity_1 (id=?)"],
+    ["a topic nothing speaks of", (db) => deleteUnspokenTopic(db, TOPIC), "claim_key (subject_id=?)"],
     ["an account's entities", (db) => accountEntityIds(db, ACCOUNT, 2), "sqlite_autoindex_entity_2 (account_id=?)"],
     ["the objects of an account's claims", (db) => accountClaimObjects(db, ACCOUNT, 2), "claim_object (account_id=?)"],
     ["an account's identities", (db) => accountIdentities(db, ACCOUNT, 4), "sqlite_autoindex_identity_2 (account_id=?)"],
     ["whether a person is known", (db) => hasIdentity(db, "principal-theo"), "identity_principal (principal_id=?)"],
+    ["an identity's own row", (db) => deleteIdentity(db, "identity-theo"), "sqlite_autoindex_identity_1 (id=?)"],
+    ["a person's own row", (db) => deletePrincipal(db, "principal-theo"), "sqlite_autoindex_principal_1 (id=?)"],
+    ["a person's name that no identity carries", (db) => forgetUnsharedName(db, "principal-theo"), "identity_principal (principal_id=?)"],
     ["an account's extraction runs", (db) => deleteAccountExtractionRuns(db, ACCOUNT, 100), "extraction_run_unit (account_id=?)"]
   ]
 
