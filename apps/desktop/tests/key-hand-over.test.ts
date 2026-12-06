@@ -12,8 +12,8 @@ const OPENAI_KEY = "sk-made-up-openai-key-to-hand-over"
 const DEEPGRAM_KEY = "made-up-deepgram-key-to-hand-over"
 
 /**
- * Stands in for Electron's safeStorage. `opens` is the test's to turn off. `holdOpening(n)` makes the nth opening
- * asked for from then on wait for `release()`, and resolves once that opening was asked for.
+ * Stands in for Electron's safeStorage. `opens` is the test's to turn off, and `openings` counts the openings asked for.
+ * `holdOpening(n)` makes the nth opening asked for from then on wait for `release()`, and resolves once it was asked for.
  */
 function standInStorage() {
   const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
@@ -23,9 +23,11 @@ function standInStorage() {
   let gate: Promise<void> | null = null
   const storage = {
     opens: true,
+    openings: 0,
     isAsyncEncryptionAvailable: () => Promise.resolve(true),
     encryptStringAsync: (value: string) => Promise.resolve(flipped(Buffer.from(value))),
     async decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }> {
+      storage.openings += 1
       if (gate !== null && --untilHeld <= 0) {
         asked()
         await gate
@@ -415,6 +417,8 @@ describe("a hand-over that is under way", () => {
 
     expect(sent).toEqual([])
     expect(logged).toEqual([])
+    // The opening that was held is the last one asked for: no key is opened for a connection that has gone.
+    expect(storage.openings).toBe(nth)
   })
 
   // The vault answers null where it cannot open, so nothing is known to fail: a meeting waits on this all the same.
