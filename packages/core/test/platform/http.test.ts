@@ -15,7 +15,7 @@ import {
   type Http,
   type RateProfile
 } from "../../src/platform/http"
-import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { FakeClock, MemoryLogger, RecordedHttp } from "../../src/testing/index"
 import { portOf } from "./support"
 
 // Two budgets of fixed names that refill all the time: their resets are in milliseconds, and are never waited for.
@@ -187,6 +187,13 @@ async function readingAsAnSdk(http: Http, url: string, signal: AbortSignal): Pro
   if (reader === undefined) throw new Error("the reply has no body")
   await reader.read()
   return { kept: reader, ended: outcomeOf(reader.read()) }
+}
+
+// A caller that hands over a request of its own, which carries the signal, and keeps that request.
+async function readingWithItsRequest(http: Http, url: string, signal: AbortSignal): Promise<Reading> {
+  const carrying = new Request(url, { signal })
+  const response = await http.fetch(carrying)
+  return { kept: carrying, ended: outcomeOf(response.text()) }
 }
 
 /** Has the runtime collect in full: whatever nothing holds any more is gone when this resolves. */
@@ -618,6 +625,31 @@ describe.each([
 
     expect(justBefore).toBe("pending")
     expect(ending).toBeInstanceOf(UnavailableError)
+  })
+})
+
+// The double waits on the signal its caller named, not on its own request's, which hears that signal only until the
+// runtime collects the request. It is held to that here: no test outside this folder may have the runtime collect.
+describe("the recorded double, once the runtime has collected in full", () => {
+  const ITEMS = "https://api.example.com/v1/items"
+
+  test.each([
+    ["in the options", readingWithTheResponse],
+    ["on a request that it keeps", readingWithItsRequest]
+  ])("fails a body on its way when it is called off by a signal its caller named %s, with the signal's reason", async (_named, begin) => {
+    const clock = new FakeClock()
+    const late = { request: { method: "GET", url: ITEMS }, response: { status: 200, body: "whole", bodyAfterMs: 1_000 } }
+    const http = new RecordedHttp([late], { allowList: createAllowList(["api.example.com"]), clock, logger: new MemoryLogger() })
+    const caller = new AbortController()
+    const reason = new Error("paused")
+
+    const reading = await begin(http, ITEMS, caller.signal)
+    await collectInFull()
+    caller.abort(reason)
+    // A body that the call-off did not reach arrives whole now, so no read is left pending.
+    clock.advance(1_000)
+
+    expect(await reading.ended).toBe(reason)
   })
 })
 
