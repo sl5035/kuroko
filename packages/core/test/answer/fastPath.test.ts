@@ -1,4 +1,6 @@
+import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
 import {
   newProgress,
   runFastPath,
@@ -1231,6 +1233,11 @@ describe("the check of a line that was handed on", () => {
     expect(meanwhile).toEqual([1])
     expect(plan.lines).toEqual([HEADLINE_LINE, BULLET_LINE])
     expect(plan.settled.map(([n]) => n)).toEqual([1, 2])
+  })
+
+  test("comes to nothing a client could not be told: its states are the protocol's after the one for a check under way, and its reasons the protocol's first eight", () => {
+    expect(ANSWER_LINE_STATES.slice(1)).toEqual(CLAIM_STATES)
+    expect(ANSWER_LINE_REASONS.slice(0, 8)).toEqual(CLAIM_REASONS)
   })
 })
 

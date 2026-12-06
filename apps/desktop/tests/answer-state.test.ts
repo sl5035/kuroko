@@ -16,8 +16,26 @@ import {
 import type { CoreState } from "../src/shared/types"
 
 const QUESTION = "What is the status of ENG-101?"
-const HEADLINE: AnswerLine = { kind: "headline", text: "ENG-101 is In Review", citations: [1], screenOnly: false, confirmed: false }
-const BULLET: AnswerLine = { kind: "bullet", text: "It was In Progress before", citations: [1, 2], screenOnly: false, confirmed: false }
+const HEADLINE: AnswerLine = {
+  n: 1,
+  kind: "headline",
+  text: "ENG-101 is In Review",
+  citations: [1],
+  screenOnly: false,
+  state: "checking",
+  reason: null,
+  confirmed: false
+}
+const BULLET: AnswerLine = {
+  n: 2,
+  kind: "bullet",
+  text: "It was In Progress before",
+  citations: [1, 2],
+  screenOnly: false,
+  state: "checking",
+  reason: null,
+  confirmed: false
+}
 const TIMINGS = { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, totalMs: 900 }
 const LEGS = { exact: "ok", keyword: "ok", vector: "off" } as const
 const TICKET = {

@@ -5,7 +5,7 @@ import type { LlmRequest, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
 import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
-import { isLineCheck } from "../../src/testing/index"
+import { confirming, isLineCheck } from "../../src/testing/index"
 import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench } from "../answer/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
@@ -16,6 +16,10 @@ const BULLET = "ENG-101 is In Review"
 // On a clock that stands still, every stage of an answer takes no time at all.
 const NO_TIME = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 }
 const NO_ANSWER = "no answer has that id"
+// What a line says of its check as it is told, while the check is under way, and what it says of a check that found it not
+// stated, which is what the stand-in answers a check nobody scripted.
+const CHECKING = { state: "checking", reason: null }
+const NOT_STATED = { state: "not_confirmed", reason: "not_stated" }
 
 interface Told {
   method: string
@@ -86,7 +90,7 @@ describe("answer.ask", () => {
     const told = await toldUntilDone(peer)
 
     const n = numberOf(llm, OWNER_TITLE)
-    const line = { citations: [n], screenOnly: false, confirmed: false }
+    const line = { citations: [n], screenOnly: false, ...CHECKING, confirmed: false }
     expect(told).toEqual([
       { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },
       { method: "answer.state", params: { answerId, state: "generating" } },
@@ -106,8 +110,8 @@ describe("answer.ask", () => {
           ]
         }
       },
-      { method: "answer.line", params: { answerId, line: { kind: "headline", text: HEADLINE, ...line } } },
-      { method: "answer.line", params: { answerId, line: { kind: "bullet", text: BULLET, ...line } } },
+      { method: "answer.line", params: { answerId, line: { n: 1, kind: "headline", text: HEADLINE, ...line } } },
+      { method: "answer.line", params: { answerId, line: { n: 2, kind: "bullet", text: BULLET, ...line } } },
       { method: "answer.done", params: { answerId, outcome: "cited", timings: NO_TIME, legs: KEYWORD_LEGS } }
     ])
     expect(answerId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/)
@@ -137,8 +141,8 @@ describe("answer.ask", () => {
 
     const citations = [numberOf(llm, DESIGN_TITLE)]
     expect(told.filter((event) => event.method === "answer.line").map((event) => event.params.line)).toEqual([
-      { kind: "bullet", text: "Dual-write runs for two weeks", citations, screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "The cap on webhook retries is 3", citations, screenOnly: false, confirmed: false }
+      { n: 1, kind: "bullet", text: "Dual-write runs for two weeks", citations, screenOnly: false, ...CHECKING, confirmed: false },
+      { n: 2, kind: "bullet", text: "The cap on webhook retries is 3", citations, screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(told.at(-1)?.params).toMatchObject({ outcome: "conflicting" })
   })
@@ -449,14 +453,33 @@ describe("answer.get", () => {
         reason: null,
         error: null,
         lines: [
-          { kind: "headline", text: HEADLINE, citations: [n], screenOnly: false, confirmed: false },
-          { kind: "bullet", text: BULLET, citations: [n], screenOnly: false, confirmed: false }
+          { n: 1, kind: "headline", text: HEADLINE, citations: [n], screenOnly: false, ...NOT_STATED, confirmed: false },
+          { n: 2, kind: "bullet", text: BULLET, citations: [n], screenOnly: false, ...NOT_STATED, confirmed: false }
         ],
         citations: [{ n, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }],
         timings: NO_TIME,
         verdict: "right"
       })
     )
+  })
+
+  test("answers with what the check of each line came to, under the line's number: a line the checker found stated is confirmed", async () => {
+    const { llm, peer } = await answering()
+    llm.reply(ownerReply).checkReplyAlways(confirming)
+    const answerId = await ask(peer)
+    await toldUntilDone(peer)
+    const n = numberOf(llm, OWNER_TITLE)
+
+    const confirmed = { citations: [n], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
+    expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
+      result: {
+        state: "cited",
+        lines: [
+          { n: 1, kind: "headline", text: HEADLINE, ...confirmed },
+          { n: 2, kind: "bullet", text: BULLET, ...confirmed }
+        ]
+      }
+    })
   })
 
   test("answers with the reason of an answer that found nothing, and with the error of one that failed", async () => {

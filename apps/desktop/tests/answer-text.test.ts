@@ -27,8 +27,26 @@ const ERRORS = ANSWER_ERROR_SCHEMA.options
 const LEG_STATUSES = LEG_STATUS_SCHEMA.options
 const STATES = ["retrieving", "generating", ...ANSWER_OUTCOMES] as const
 
-const CITING: AnswerLine = { kind: "headline", text: "ENG-101 is In Review", citations: [1], screenOnly: false, confirmed: false }
-const OF_THE_SCREEN: AnswerLine = { kind: "bullet", text: "The dialog asks for a token", citations: [], screenOnly: true, confirmed: false }
+const CITING: AnswerLine = {
+  n: 1,
+  kind: "headline",
+  text: "ENG-101 is In Review",
+  citations: [1],
+  screenOnly: false,
+  state: "checking",
+  reason: null,
+  confirmed: false
+}
+const OF_THE_SCREEN: AnswerLine = {
+  n: 2,
+  kind: "bullet",
+  text: "The dialog asks for a token",
+  citations: [],
+  screenOnly: true,
+  state: "not_confirmed",
+  reason: "unavailable",
+  confirmed: false
+}
 
 // Written out for each value the protocol's types allow: a value the protocol gains leaves a table short, which the
 // compiler refuses, and the lists it exports are held to the same tables below.

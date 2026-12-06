@@ -40,23 +40,58 @@ export const ANSWER_ERROR_SCHEMA = z.enum(["not_configured", "rate_limited", "pr
 export const ANSWER_VERDICT_SCHEMA = z.enum(["right", "wrong"])
 
 /**
- * A line of an answer as it is shown. It passed every check before it was sent. The checks compare its words with the
- * excerpts it cites: whether it says of them what they say is another check, which `confirmed` tells of.
+ * Where the check of what a line claims stands: `checking` from the moment it is shown until a second model's verdict has
+ * been held to the excerpts in code. A `withdrawn` line was taken back: it keeps its number and loses its text.
  */
-export const ANSWER_LINE_SCHEMA = z.strictObject({
-  // A side of a conflict is a bullet: the outcome says that the bullets disagree.
-  kind: z.enum(["headline", "bullet"]),
-  // What the line says, without its citation marks.
-  text: z.string(),
-  // The numbers of the excerpts the line rests on.
-  citations: z.array(z.int().positive()),
-  // Whether it rests on the image sent with the question alone: the core cannot read an image, so the line's names and
-  // numbers were held against nothing.
-  screenOnly: z.boolean(),
-  // Whether a check of what the line claims found that the excerpts it cites say it. No core tells what that check came
-  // to yet, so none sends true: show a line as unconfirmed, since it can say the opposite of an excerpt in the excerpt's own words.
-  confirmed: z.boolean()
-})
+export const ANSWER_LINE_STATES = ["checking", "confirmed", "not_confirmed", "withdrawn"] as const
+
+export const ANSWER_LINE_STATE_SCHEMA = z.enum(ANSWER_LINE_STATES)
+
+/**
+ * Why a line is in its state. The first eight are what a check came to: `unavailable` is one that came late, failed or was never made.
+ * `other_withdrawn` went with its headline or with another side of its conflict. No model checks a `record`: code composed that line.
+ */
+export const ANSWER_LINE_REASONS = [
+  "supported",
+  "not_stated",
+  "contradicted",
+  "superseded",
+  "unordered",
+  "bad_pointer",
+  "pointer_mismatch",
+  "unavailable",
+  "other_withdrawn",
+  "record"
+] as const
+
+export const ANSWER_LINE_REASON_SCHEMA = z.enum(ANSWER_LINE_REASONS)
+
+/**
+ * A line of an answer as it is shown. It passed every check in code before it was sent. Those compare its words with the
+ * excerpts it cites: whether it says of them what they say is another check, a second model's, which `state` tells of.
+ */
+export const ANSWER_LINE_SCHEMA = z
+  .strictObject({
+    // The line's number in its answer: its place among the lines shown, from 1. A line keeps its number for good.
+    n: z.int().positive(),
+    // A side of a conflict is a bullet: the outcome says that the bullets disagree.
+    kind: z.enum(["headline", "bullet"]),
+    // What the line says, without its citation marks; empty for a line that was withdrawn.
+    text: z.string(),
+    // The numbers of the excerpts the line rests on; none for a line that was withdrawn.
+    citations: z.array(z.int().positive()),
+    // Whether it rests on the image sent with the question alone: the core cannot read an image, so the line's names and
+    // numbers were held against nothing, and nothing checks what it claims.
+    screenOnly: z.boolean(),
+    state: ANSWER_LINE_STATE_SCHEMA,
+    // Why the line is in that state; null while its check is under way, and then only.
+    reason: ANSWER_LINE_REASON_SCHEMA.nullable(),
+    // Whether the check found that the excerpts the line cites say it: true for the state `confirmed`, and for no other.
+    confirmed: z.boolean()
+  })
+  .refine(({ state, reason }) => (state === "checking") === (reason === null))
+  .refine(({ state, confirmed }) => (state === "confirmed") === confirmed)
+  .refine(({ state, text, citations, screenOnly }) => state !== "withdrawn" || (text === "" && citations.length === 0 && !screenOnly))
 
 /** An excerpt an answer cites, with what it takes to show it; search.open opens it by its chunk. */
 export const ANSWER_CITATION_SCHEMA = z.strictObject({

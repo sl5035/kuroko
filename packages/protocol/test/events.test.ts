@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import { EVENT_NAME_SCHEMA, EVENT_NAMES, type EventName, type EventParams, EVENTS, isEventName, WINDOW_EVENTS } from "../src/events"
 import type { MeetingChannel, SessionState } from "../src/session"
 import { SETTING_KEYS, type SettingKey } from "../src/settings"
+import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "../src/shapes"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
 
@@ -37,7 +38,16 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "answer.state": { answerId: "01JE0ANSWER", state: "retrieving", question: "When does the rollout start?" },
   "answer.line": {
     answerId: "01JE0ANSWER",
-    line: { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false }
+    line: {
+      n: 1,
+      kind: "headline",
+      text: "The rollout starts on Monday.",
+      citations: [1],
+      screenOnly: false,
+      state: "checking",
+      reason: null,
+      confirmed: false
+    }
   },
   "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
   "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
@@ -245,18 +255,38 @@ describe("the event table", () => {
     const { params } = EVENTS["answer.line"]
     const lines = [
       { ...ANSWER_LINE, kind: "bullet", citations: [2, 5] },
-      { ...ANSWER_LINE, citations: [], screenOnly: true }
+      { ...ANSWER_LINE, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }
     ]
 
     for (const line of lines) expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
   })
 
-  it("answer.line says of a line whether what it claims was confirmed, as no line is until something checks that", () => {
+  it("answer.line says where the check of a line stands: under way with no reason yet, or what it came to and why", () => {
     const { params } = EVENTS["answer.line"]
+    const lines = [
+      ANSWER_LINE,
+      { ...ANSWER_LINE, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" },
+      { ...ANSWER_LINE, state: "confirmed", reason: "supported", confirmed: true },
+      { ...ANSWER_LINE, state: "confirmed", reason: "record", confirmed: true }
+    ]
 
-    for (const line of [ANSWER_LINE, { ...ANSWER_LINE, confirmed: true }]) {
-      expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
-    }
+    for (const line of lines) expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
+  })
+
+  it("answer.line knows four states of a line's check and ten reasons for them, the eight a check comes to first", () => {
+    expect(ANSWER_LINE_STATES).toEqual(["checking", "confirmed", "not_confirmed", "withdrawn"])
+    expect(ANSWER_LINE_REASONS).toEqual([
+      "supported",
+      "not_stated",
+      "contradicted",
+      "superseded",
+      "unordered",
+      "bad_pointer",
+      "pointer_mismatch",
+      "unavailable",
+      "other_withdrawn",
+      "record"
+    ])
   })
 
   it.each([
@@ -267,7 +297,21 @@ describe("the event table", () => {
     ["a line that does not say whether it rests on the screen", { ...ANSWER_LINE, screenOnly: undefined }],
     ["a line that does not say whether what it claims was confirmed", { ...ANSWER_LINE, confirmed: undefined }],
     ["a line with a link beside its text", { ...ANSWER_LINE, url: "https://made-up.example.test" }],
-    ["the text alone in place of the line", ANSWER_LINE.text]
+    ["the text alone in place of the line", ANSWER_LINE.text],
+    ["a line without its number", { ...ANSWER_LINE, n: undefined }],
+    ["a line numbered 0: the lines of an answer are numbered from 1", { ...ANSWER_LINE, n: 0 }],
+    ["a line numbered between two lines", { ...ANSWER_LINE, n: 1.5 }],
+    ["a line that does not say where its check stands", { ...ANSWER_LINE, state: undefined, reason: "not_stated" }],
+    ["a line in a state no check has", { ...ANSWER_LINE, state: "pending", reason: "not_stated" }],
+    ["a line that leaves its reason out", { ...ANSWER_LINE, state: "not_confirmed", reason: undefined }],
+    ["a line that is still checked and has a reason", { ...ANSWER_LINE, reason: "supported" }],
+    ["a line whose check is over and has no reason", { ...ANSWER_LINE, state: "confirmed", confirmed: true }],
+    ["a line with a reason no check gives", { ...ANSWER_LINE, state: "not_confirmed", reason: "late" }],
+    [
+      "a line told as confirmed that is in another state",
+      { ...ANSWER_LINE, state: "not_confirmed", reason: "not_stated", confirmed: true }
+    ],
+    ["a confirmed line that is not told as confirmed", { ...ANSWER_LINE, state: "confirmed", reason: "supported" }]
   ])("answer.line rejects %s", (_label, line) => {
     expect(EVENTS["answer.line"].params.safeParse({ answerId: "01JE0ANSWER", line }).success).toBe(false)
   })
@@ -404,7 +448,27 @@ describe("the event table", () => {
     }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
       answerId: string
-      line: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }
+      line: {
+        n: number
+        kind: "headline" | "bullet"
+        text: string
+        citations: number[]
+        screenOnly: boolean
+        state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
+        reason:
+          | "supported"
+          | "not_stated"
+          | "contradicted"
+          | "superseded"
+          | "unordered"
+          | "bad_pointer"
+          | "pointer_mismatch"
+          | "unavailable"
+          | "other_withdrawn"
+          | "record"
+          | null
+        confirmed: boolean
+      }
     }>()
     expectTypeOf<EventParams<"answer.citations">["citations"][number]>().toEqualTypeOf<{
       n: number

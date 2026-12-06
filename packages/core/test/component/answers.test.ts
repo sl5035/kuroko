@@ -75,6 +75,9 @@ const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 const NOT_EVERY_CHUNK = { exact: "ok", keyword: "ok", vector: "partial" }
 // What the stand-in says each reply used: enough for the meter to have something to price.
 const USED = { inputTokens: 1_000, outputTokens: 50 }
+// What a line says of its check as it is told, while the check is under way, and what it says when no verdict was held to it.
+const CHECKING = { state: "checking", reason: null }
+const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
 // Words of the questions, of the replies and of the workspace's own text, none of which is in an identifier or a model's name.
 const CONTENT = [
   "billing",
@@ -410,8 +413,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       "answer.done"
     ])
     expect(answer.lines).toEqual([
-      { kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, ...CHECKING, confirmed: false },
+      { n: 2, kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([1, 2])
     expect(answer.citations[0]).toMatchObject({ source: "linear", title: TICKET_TITLE, url: "https://linear.example/issue/ENG-101" })
@@ -444,7 +447,9 @@ describe("a core that holds a key and has loaded the small workspace", () => {
 
     const cited = ownerExcerpts(db)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
-    expect(answer.lines).toEqual([{ kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, confirmed: false }])
+    expect(answer.lines).toEqual([
+      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, ...CHECKING, confirmed: false }
+    ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([...cited].sort((a, b) => a - b))
     expect(answer.events).toEqual(["answer.state", "answer.state", "answer.citations", "answer.line", "answer.done"])
   })
@@ -465,7 +470,7 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(excerptsCutFrom(db, OWNER_EVIDENCE.evidence)).toEqual([])
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
-      { kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, ...CHECKING, confirmed: false }
     ])
   })
 
@@ -533,7 +538,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       state: "cited",
       reason: null,
       error: null,
-      lines: answer.lines,
+      // A line is told while it is checked and read back as what the check came to: the stand-in finds nothing stated.
+      lines: answer.lines.map((line) => ({ ...line, state: "not_confirmed", reason: "not_stated" })),
       citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
       timings: answer.done.timings,
       verdict: null
@@ -701,7 +707,7 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
 
       expect(answer.done).toMatchObject({ outcome: "cited", legs: { exact: "ok", keyword: "ok", vector } })
       expect(answer.lines).toEqual([
-        { kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, confirmed: false }
+        { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
       ])
       expect(core.llm.embedRequests.at(-1)).toMatchObject({ purpose: "query", texts: [TICKET_OWNER_QUESTION] })
     }
@@ -748,13 +754,15 @@ describe("a question that comes with an image of the screen", () => {
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
       {
+        n: 1,
         kind: "headline",
         text: STATUS_HEADLINE,
         citations: [excerptTitled(firstRequest(core), TICKET_TITLE)],
         screenOnly: false,
+        ...CHECKING,
         confirmed: false
       },
-      { kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, confirmed: false }
+      { n: 2, kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     ])
   })
 
@@ -766,7 +774,7 @@ describe("a question that comes with an image of the screen", () => {
     const served = await core.client.call("answer.get", { answerId: answer.answerId })
 
     const [message] = firstRequest(core).messages
-    const line = { kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, confirmed: false }
+    const line = { n: 1, kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     expect(core.llm.requests).toHaveLength(1)
     expect(message?.images).toEqual([SCREEN])
     expect(message?.text).toContain(NOTHING_SENT)
@@ -1541,7 +1549,7 @@ describe("a core that runs without the vector extension", () => {
     expect(found.hits.flatMap((hit) => hit.legs)).not.toContain("vector")
     expect(answer.done).toMatchObject({ outcome: "cited", legs: KEYWORD_LEGS })
     expect(answer.lines).toEqual([
-      { kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(core.llm.embedRequests).toEqual([])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])

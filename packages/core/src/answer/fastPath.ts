@@ -1,4 +1,4 @@
-import { RpcError } from "@kuroko/protocol"
+import { RpcError, type ANSWER_LINE_REASONS, type ANSWER_LINE_STATES } from "@kuroko/protocol"
 import type { Retrieval, RetrievedChunk, Retrieve } from "../index/types"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
@@ -11,7 +11,7 @@ import { eventTimes, readHead } from "../store/events"
 import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
 import { failedCheck, type CheckName } from "./checks"
-import { CLAIM_UNAVAILABLE, type ClaimReason, type ClaimState, type SettledClaim } from "./claimCheck"
+import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
@@ -69,10 +69,10 @@ export interface FastPathProgress {
 }
 
 /** Where the check of what a line claims stands: under way, or what it came to. */
-export type LineState = "checking" | ClaimState
+export type LineState = (typeof ANSWER_LINE_STATES)[number]
 
 /** Why a line is in the state it is in: what its check came to, or why it had none of its own. */
-export type LineReason = ClaimReason
+export type LineReason = (typeof ANSWER_LINE_REASONS)[number]
 
 /** What a line's check came to. */
 export interface SettledLine {

@@ -218,8 +218,26 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       reason: null,
       error: null,
       lines: [
-        { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false },
-        { kind: "bullet", text: "The deploy follows on Tuesday.", citations: [1, 2], screenOnly: false, confirmed: false }
+        {
+          n: 1,
+          kind: "headline",
+          text: "The rollout starts on Monday.",
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        },
+        {
+          n: 2,
+          kind: "bullet",
+          text: "The deploy follows on Tuesday.",
+          citations: [1, 2],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
       ],
       citations: [
         { n: 1, chunkId: "c0ffee", source: "slack" },
@@ -1401,6 +1419,8 @@ describe("the method table", () => {
   describe("answer.get", () => {
     const { result } = METHODS["answer.get"]
     const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null }
+    // The second line of the stored answer, taken back: it keeps its number and its kind, and loses what it said.
+    const withdrawn = { ...STORED_ANSWER.lines[1], text: "", citations: [], state: "withdrawn", reason: "contradicted" }
 
     it("accepts an answer in every state it can be stored in", () => {
       const ended = [
@@ -1417,15 +1437,44 @@ describe("the method table", () => {
     })
 
     it("accepts a line that rests on the screen alone, and so cites no excerpt", () => {
-      const lines = [{ kind: "headline", text: "The dashboard shows two failed jobs.", citations: [], screenOnly: true, confirmed: false }]
+      const lines = [
+        {
+          n: 1,
+          kind: "headline",
+          text: "The dashboard shows two failed jobs.",
+          citations: [],
+          screenOnly: true,
+          state: "not_confirmed",
+          reason: "unavailable",
+          confirmed: false
+        }
+      ]
 
       expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
     })
 
     it("accepts a line whose claim was confirmed, beside one whose claim was not", () => {
-      const lines = [{ ...STORED_ANSWER.lines[0], confirmed: true }, STORED_ANSWER.lines[1]]
+      const lines = [{ ...STORED_ANSWER.lines[0], state: "confirmed", reason: "supported", confirmed: true }, STORED_ANSWER.lines[1]]
 
       expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it("accepts a line that was withdrawn, under its number and with nothing of what it said: no text and no citation", () => {
+      for (const line of [withdrawn, { ...withdrawn, reason: "other_withdrawn" }]) {
+        const lines = [STORED_ANSWER.lines[0], line]
+
+        expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+      }
+    })
+
+    it.each([
+      ["its text", { text: "The deploy follows on Tuesday." }],
+      ["a citation", { citations: [2] }],
+      ["the word that it rests on the screen alone", { screenOnly: true }]
+    ])("rejects a line that was withdrawn and still has %s", (_what, kept) => {
+      const lines = [STORED_ANSWER.lines[0], { ...withdrawn, ...kept }]
+
+      expect(result.safeParse({ ...STORED_ANSWER, lines }).success).toBe(false)
     })
 
     it.each([
@@ -2240,7 +2289,27 @@ describe("the method table", () => {
       state: "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
       reason: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | null
       error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
-      lines: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }[]
+      lines: {
+        n: number
+        kind: "headline" | "bullet"
+        text: string
+        citations: number[]
+        screenOnly: boolean
+        state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
+        reason:
+          | "supported"
+          | "not_stated"
+          | "contradicted"
+          | "superseded"
+          | "unordered"
+          | "bad_pointer"
+          | "pointer_mismatch"
+          | "unavailable"
+          | "other_withdrawn"
+          | "record"
+          | null
+        confirmed: boolean
+      }[]
       citations: { n: number; chunkId: string; source: string }[]
       timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number } | null
       verdict: "right" | "wrong" | null

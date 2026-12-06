@@ -1,4 +1,4 @@
-import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
+import { ANSWER_LINE_REASON_SCHEMA, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import type { Retrieval } from "../index/types"
 import { ProviderError, type LlmImage } from "../models/types"
 import { errorFields, type LogFields } from "../platform/logger"
@@ -25,7 +25,9 @@ import {
   type FastPathProgress,
   type FastPathRequest,
   type FastPathSeams,
-  type HandedLine
+  type HandedLine,
+  type LineReason,
+  type LineState
 } from "./fastPath"
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
 import { CHECK_PROMPT } from "./prompts/check"
@@ -48,6 +50,8 @@ export interface AskRequest {
 
 /** A line of an answer as it is shown. It passed every check in code. */
 export interface AnswerLine {
+  /** Its place among the lines shown, from 1. */
+  n: number
   kind: LineKind
   /** What the line says, without its citation marks. */
   text: string
@@ -55,7 +59,11 @@ export interface AnswerLine {
   cites: number[]
   /** Whether it rests on the screen alone: code cannot read the image, so its names and numbers went unchecked. */
   screenOnly: boolean
-  /** Whether the check of what it claims found that its excerpts say it. What a check came to is stored and not told yet, so no line is. */
+  /** Where the check of what it claims stands. */
+  state: LineState
+  /** Why; null while the check is under way. */
+  reason: LineReason | null
+  /** Whether the check found that its excerpts say it. */
   confirmed: boolean
 }
 
@@ -317,15 +325,26 @@ function sentObjects(pack: EvidencePack | null): ObjectRef[] {
   })
 }
 
-/** The lines of an answer as they were shown, read back from the text it is stored as. A side of a conflict comes back as a bullet. */
-export function shownLines(text: string | null): AnswerLine[] {
-  if (text === null) return []
-  return text.split("\n").map((line) => shown(lineOf(line, line.startsWith("- ") ? "bullet" : "headline")))
+/**
+ * The lines of an answer as they were shown, read back from the text it is stored as and from what is kept of each line's
+ * check. A side of a conflict comes back as a bullet, and a withdrawn line under its number, with no text.
+ */
+export function shownLines(text: string | null, checks: readonly LineCheck[] | null): AnswerLine[] {
+  const written = text === null ? [] : text.split("\n").map((line) => lineOf(line, line.startsWith("- ") ? "bullet" : "headline"))
+  // An answer stored before lines were checked: each line by its place, as one nothing checked.
+  if (checks === null) return written.map((line, index) => shown({ ...line, n: index + 1, ...CLAIM_UNAVAILABLE }))
+  // The text holds the lines that stand, in the order of their numbers: the store writes both together.
+  const standing = written[Symbol.iterator]()
+  return checks.flatMap(({ n, kind, state, reason }): AnswerLine[] => {
+    const settled = { n, state, reason: ANSWER_LINE_REASON_SCHEMA.parse(reason) }
+    if (state === "withdrawn") return [{ ...settled, kind, text: "", cites: [], screenOnly: false, confirmed: false }]
+    const line = standing.next()
+    return line.done === true ? [] : [shown({ ...line.value, ...settled })]
+  })
 }
 
-function shown({ kind, text, excerpts, screen }: ReplyLine): AnswerLine {
-  // A line is told as it passes, before its check has come to anything, and what the check came to is not read back yet.
-  return { kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, confirmed: false }
+function shown({ n, kind, text, excerpts, screen, state, reason }: HandedLine): AnswerLine {
+  return { n, kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, state, reason, confirmed: state === "confirmed" }
 }
 
 /**

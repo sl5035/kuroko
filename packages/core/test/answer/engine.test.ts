@@ -1,10 +1,10 @@
 import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { shownLines, type AnswerEvent } from "../../src/answer/engine"
+import { shownLines, type AnswerEvent, type AnswerLine } from "../../src/answer/engine"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { Retrieval } from "../../src/index/types"
 import { ProviderError, type LlmImage } from "../../src/models/types"
-import { readAnswer } from "../../src/store/answers"
+import { readAnswer, type LineCheck } from "../../src/store/answers"
 import { readChunk } from "../../src/store/chunks"
 import { newestVersion } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
@@ -38,19 +38,35 @@ const ALL_TITLES = [OWNER_TITLE, KICKOFF_TITLE, DESIGN_TITLE]
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
 const HEADLINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E2]"
 const BULLET = "- ENG-101 is In Review and due on 2026-11-21 [E1]"
+/** What a line says of its check while that is under way, which is how a line that cites an excerpt is told. */
+const CHECKING = { state: "checking", reason: null }
+/** What a line says of a check that found it not stated, which is what a checker nobody scripted answers. */
+const NOT_STATED = { state: "not_confirmed", reason: "not_stated" }
+/** What a line says of its check when no verdict was held to it. */
+const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
 const HEADLINE_TOLD = {
   type: "line",
   line: {
+    n: 1,
     kind: "headline",
     text: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)",
     cites: [1, 2],
     screenOnly: false,
+    ...CHECKING,
     confirmed: false
   }
 }
 const BULLET_TOLD = {
   type: "line",
-  line: { kind: "bullet", text: "ENG-101 is In Review and due on 2026-11-21", cites: [1], screenOnly: false, confirmed: false }
+  line: {
+    n: 2,
+    kind: "bullet",
+    text: "ENG-101 is In Review and due on 2026-11-21",
+    cites: [1],
+    screenOnly: false,
+    ...CHECKING,
+    confirmed: false
+  }
 }
 const NO_TIMINGS = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 }
 const SCREEN: LlmImage = { mediaType: "image/png", base64: "bWFkZS11cCBwaXhlbHM=" }
@@ -70,6 +86,17 @@ function citations(bench: Bench) {
 
 function reads(bench: Bench): unknown[] {
   return bench.db.all("SELECT at, actor, purpose_ref AS purposeRef, chunk_id AS chunkId FROM read_audit ORDER BY seq")
+}
+
+/** The lines of a stored answer as they are read back: from its text, and from what is kept of each line's check. */
+function readBack(bench: Bench, id: string): AnswerLine[] {
+  const stored = readAnswer(bench.db, id)
+  return shownLines(stored?.text ?? null, stored?.lines ?? null)
+}
+
+/** A line without what it says of its check: a line is told while that is under way, and read back as what it came to. */
+function withoutItsCheck({ state: _state, reason: _reason, confirmed: _confirmed, ...line }: AnswerLine): Partial<AnswerLine> {
+  return line
 }
 
 describe("ask", () => {
@@ -143,18 +170,18 @@ describe("ask", () => {
     await told.end(id)
 
     const [owner, kickoff] = citations(bench).told
-    const line = (kind: string, text: string, cites: number[]) => ({
+    const line = (n: number, kind: string, text: string, cites: number[]) => ({
       type: "line",
-      line: { kind, text, cites, screenOnly: false, confirmed: false }
+      line: { n, kind, text, cites, screenOnly: false, ...CHECKING, confirmed: false }
     })
     expect(beforeTheEnd).toEqual([
       { type: "citations", citations: [owner] },
-      line("headline", "Theo Brandt owns the billing migration", [1])
+      line(1, "headline", "Theo Brandt owns the billing migration", [1])
     ])
     expect(told.of(id).slice(4)).toEqual([
       { type: "citations", citations: [owner, kickoff] },
-      line("bullet", "Maya Okafor led it before", [2]),
-      line("bullet", "ENG-101 is In Review", [1]),
+      line(2, "bullet", "Maya Okafor led it before", [2]),
+      line(3, "bullet", "ENG-101 is In Review", [1]),
       { type: "end", outcome: "cited", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
     ])
   })
@@ -747,7 +774,7 @@ describe("an answer of another kind than cited", () => {
 
     expect(told.of(id).slice(2)).toEqual([
       { type: "citations", citations: citations(bench).told.slice(0, 1) },
-      BULLET_TOLD,
+      { type: "line", line: { ...BULLET_TOLD.line, n: 1 } },
       { type: "end", outcome: "partial", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
     ])
     expect(readAnswer(bench.db, id)).toMatchObject({
@@ -770,10 +797,21 @@ describe("an answer of another kind than cited", () => {
       { type: "citations", citations: citations(bench).told.slice(0, 1) },
       {
         type: "line",
-        line: { kind: "side", text: "Theo Brandt has it since 2026-10-10", cites: [1], screenOnly: false, confirmed: false }
+        line: {
+          n: 1,
+          kind: "side",
+          text: "Theo Brandt has it since 2026-10-10",
+          cites: [1],
+          screenOnly: false,
+          ...CHECKING,
+          confirmed: false
+        }
       },
       { type: "citations", citations: citations(bench).told },
-      { type: "line", line: { kind: "side", text: "Maya Okafor is leading it", cites: [2], screenOnly: false, confirmed: false } },
+      {
+        type: "line",
+        line: { n: 2, kind: "side", text: "Maya Okafor is leading it", cites: [2], screenOnly: false, ...CHECKING, confirmed: false }
+      },
       { type: "end", outcome: "conflicting", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
     ])
     expect(readAnswer(bench.db, id)).toMatchObject({
@@ -794,12 +832,28 @@ describe("an answer of another kind than cited", () => {
     expect(told.of(id).slice(2)).toEqual([
       {
         type: "line",
-        line: { kind: "headline", text: "The dialog shows error 502 for Priya Raman", cites: [], screenOnly: true, confirmed: false }
+        line: {
+          n: 1,
+          kind: "headline",
+          text: "The dialog shows error 502 for Priya Raman",
+          cites: [],
+          screenOnly: true,
+          ...UNAVAILABLE,
+          confirmed: false
+        }
       },
       { type: "citations", citations: citations(bench).told.slice(0, 1) },
       {
         type: "line",
-        line: { kind: "bullet", text: "Theo Brandt owns the billing migration", cites: [1], screenOnly: false, confirmed: false }
+        line: {
+          n: 2,
+          kind: "bullet",
+          text: "Theo Brandt owns the billing migration",
+          cites: [1],
+          screenOnly: false,
+          ...CHECKING,
+          confirmed: false
+        }
       },
       { type: "end", outcome: "cited", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
     ])
@@ -819,9 +873,20 @@ describe("an answer of another kind than cited", () => {
     expect(told.of(id).slice(2)).toEqual([
       {
         type: "line",
-        line: { kind: "headline", text: "The dialog shows error 502 for Priya Raman", cites: [], screenOnly: true, confirmed: false }
+        line: {
+          n: 1,
+          kind: "headline",
+          text: "The dialog shows error 502 for Priya Raman",
+          cites: [],
+          screenOnly: true,
+          ...UNAVAILABLE,
+          confirmed: false
+        }
       },
-      { type: "line", line: { kind: "bullet", text: "It asks for a retry", cites: [], screenOnly: true, confirmed: false } },
+      {
+        type: "line",
+        line: { n: 2, kind: "bullet", text: "It asks for a retry", cites: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
+      },
       { type: "end", outcome: "partial", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
     ])
     expect(readAnswer(bench.db, id)).toMatchObject({
@@ -1627,7 +1692,7 @@ describe("the end of an answer", () => {
 })
 
 describe("what a line says of its excerpts", () => {
-  test("is confirmed by nothing: a line that turns round what its excerpt says is shown, in a cited answer, as unconfirmed", async () => {
+  test("is not held to its excerpts by the checks in code: a line that turns round what its excerpt says passes them, is shown in a cited answer, and stays not confirmed", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
     runner.reply(
@@ -1639,17 +1704,20 @@ describe("what a line says of its excerpts", () => {
 
     const shown = [
       {
+        n: 1,
         kind: "headline",
         text: "Theo Brandt handed the migration to Maya Okafor on 2026-10-10",
         cites: [1],
         screenOnly: false,
         confirmed: false
       },
-      { kind: "bullet", text: "The cap on webhook retries is not 3", cites: [3], screenOnly: false, confirmed: false }
+      { n: 2, kind: "bullet", text: "The cap on webhook retries is not 3", cites: [3], screenOnly: false, confirmed: false }
     ]
-    expect(told.events.flatMap((event) => (event.type === "line" ? [event.line] : []))).toEqual(shown)
+    expect(told.events.flatMap((event) => (event.type === "line" ? [event.line] : []))).toEqual(
+      shown.map((line) => ({ ...line, ...CHECKING }))
+    )
     expect(told.of(id).at(-1)).toMatchObject({ type: "end", outcome: "cited" })
-    expect(shownLines(readAnswer(bench.db, id)?.text ?? null)).toEqual(shown)
+    expect(readBack(bench, id)).toEqual(shown.map((line) => ({ ...line, ...NOT_STATED })))
   })
 })
 
@@ -1657,9 +1725,6 @@ describe("the check of what a line claims", () => {
   const OWNER_LINE = "Theo Brandt owns the billing migration [E1]"
   /** A checker's reply that the issue's third segment, its line of fields, states the line above. */
   const STATED = [said(verdict("SUPPORTED", ["E1.3"])), ended()]
-  const NOT_STATED = { state: "not_confirmed", reason: "not_stated" }
-  /** What is kept of a line that no verdict was held to. */
-  const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
   /** The three made-up sources as a checker is sent them: every excerpt of the answer's pack, cut into numbered segments. */
   const SEGMENTS = [
     CHECK_PROMPT.notice,
@@ -1728,6 +1793,54 @@ describe("the check of what a line claims", () => {
     expect(checks.map((request) => [request.system, request.jsonSchema])).toEqual([
       [CHECK_PROMPT.instructions, CHECK_PROMPT.schema],
       [CHECK_PROMPT.instructions, CHECK_PROMPT.schema]
+    ])
+  })
+
+  test("is told with its line as under way, under the line's number and with no reason yet: a line that cites the screen alone is told as one nothing checked", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${OWNER_LINE}\n${BULLET}\n- The dialog shows error 502 [S]\n`), ended())
+
+    const id = engine.ask({ question: "What is this error on my screen?", image: SCREEN, trigger: "manual" })
+    await told.end(id)
+
+    expect(told.events.flatMap((event) => (event.type === "line" ? [event.line] : []))).toEqual([
+      {
+        n: 1,
+        kind: "headline",
+        text: "Theo Brandt owns the billing migration",
+        cites: [1],
+        screenOnly: false,
+        ...CHECKING,
+        confirmed: false
+      },
+      BULLET_TOLD.line,
+      { n: 3, kind: "bullet", text: "The dialog shows error 502", cites: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
+    ])
+  })
+
+  test("is read back with the stored answer, line by line: a line that was told as under way comes back as what its check came to, and only one found stated as confirmed", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${OWNER_LINE}\n${BULLET}\n- The dialog shows error 502 [S]\n`), ended())
+    runner.check(...STATED)
+
+    const id = engine.ask({ question: "What is this error on my screen?", image: SCREEN, trigger: "manual" })
+    await told.end(id)
+
+    expect(readBack(bench, id)).toEqual([
+      {
+        n: 1,
+        kind: "headline",
+        text: "Theo Brandt owns the billing migration",
+        cites: [1],
+        screenOnly: false,
+        state: "confirmed",
+        reason: "supported",
+        confirmed: true
+      },
+      { ...BULLET_TOLD.line, ...NOT_STATED },
+      { n: 3, kind: "bullet", text: "The dialog shows error 502", cites: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     ])
   })
 
@@ -2044,14 +2157,14 @@ describe("the lines of a stored answer", () => {
     const id = engine.ask({ question: QUESTION, image: SCREEN, trigger: "typed" })
     await told.end(id)
 
-    const lines = shownLines(readAnswer(bench.db, id)?.text ?? null)
+    const lines = readBack(bench, id)
 
     expect(lines).toEqual([
-      HEADLINE_TOLD.line,
-      BULLET_TOLD.line,
-      { kind: "bullet", text: "The dashboard shows two failed jobs", cites: [], screenOnly: true, confirmed: false }
+      { ...HEADLINE_TOLD.line, ...NOT_STATED },
+      { ...BULLET_TOLD.line, ...NOT_STATED },
+      { n: 3, kind: "bullet", text: "The dashboard shows two failed jobs", cites: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     ])
-    expect(lines).toEqual(told.events.flatMap((event) => (event.type === "line" ? [event.line] : [])))
+    expect(lines.map(withoutItsCheck)).toEqual(told.events.flatMap((event) => (event.type === "line" ? [withoutItsCheck(event.line)] : [])))
   })
 
   test("are read back as they were shown when a reply writes a mark around a mark, or a dash behind a dash", async () => {
@@ -2066,11 +2179,19 @@ describe("the lines of a stored answer", () => {
     const shown = told.events.flatMap((event) => (event.type === "line" ? [event.line] : []))
 
     expect(shown).toEqual([
-      { kind: "headline", text: "Theo Brandt owns the billing migration", cites: [1, 2], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "The cap on webhook retries is 3.", cites: [3], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "The dialog shows error 502", cites: [], screenOnly: true, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: "Theo Brandt owns the billing migration",
+        cites: [1, 2],
+        screenOnly: false,
+        ...CHECKING,
+        confirmed: false
+      },
+      { n: 2, kind: "bullet", text: "The cap on webhook retries is 3.", cites: [3], screenOnly: false, ...CHECKING, confirmed: false },
+      { n: 3, kind: "bullet", text: "The dialog shows error 502", cites: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     ])
-    expect(shownLines(readAnswer(bench.db, id)?.text ?? null)).toEqual(shown)
+    expect(readBack(bench, id).map(withoutItsCheck)).toEqual(shown.map(withoutItsCheck))
   })
 
   test("come back as bullets for the sides of a conflict, and as none for an answer that showed no line", async () => {
@@ -2080,10 +2201,59 @@ describe("the lines of a stored answer", () => {
     const id = engine.ask({ question: QUESTION, trigger: "typed" })
     await told.end(id)
 
-    expect(shownLines(readAnswer(bench.db, id)?.text ?? null)).toEqual([
-      { kind: "bullet", text: "The cap on webhook retries is 3", cites: [3], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "Dual-write runs for two weeks", cites: [3], screenOnly: false, confirmed: false }
+    expect(readBack(bench, id)).toEqual([
+      { n: 1, kind: "bullet", text: "The cap on webhook retries is 3", cites: [3], screenOnly: false, ...NOT_STATED, confirmed: false },
+      { n: 2, kind: "bullet", text: "Dual-write runs for two weeks", cites: [3], screenOnly: false, ...NOT_STATED, confirmed: false }
     ])
-    expect(shownLines(null)).toEqual([])
+    expect(shownLines(null, null)).toEqual([])
+  })
+
+  test("that was stored before lines were checked are read back by their place, each as one nothing checked", () => {
+    expect(shownLines(`${HEADLINE}\n${BULLET}\n- The dashboard shows two failed jobs [S]`, null)).toEqual([
+      { ...HEADLINE_TOLD.line, ...UNAVAILABLE },
+      { ...BULLET_TOLD.line, ...UNAVAILABLE },
+      { n: 3, kind: "bullet", text: "The dashboard shows two failed jobs", cites: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
+    ])
+  })
+
+  test("keep the number of a line that was withdrawn and nothing of what it said: the line kept after it takes the next line of the text", () => {
+    const checks: LineCheck[] = [
+      { n: 1, kind: "headline", state: "confirmed", reason: "supported" },
+      { n: 2, kind: "bullet", state: "withdrawn", reason: "contradicted" },
+      { n: 3, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
+    ]
+    const allWithdrawn: LineCheck[] = [
+      { n: 1, kind: "headline", state: "withdrawn", reason: "contradicted" },
+      { n: 2, kind: "bullet", state: "withdrawn", reason: "other_withdrawn" }
+    ]
+    const withdrawn = { text: "", cites: [], screenOnly: false, state: "withdrawn", confirmed: false }
+
+    expect(shownLines(`${HEADLINE}\n${BULLET}`, checks)).toEqual([
+      { ...HEADLINE_TOLD.line, state: "confirmed", reason: "supported", confirmed: true },
+      { n: 2, kind: "bullet", ...withdrawn, reason: "contradicted" },
+      { ...BULLET_TOLD.line, n: 3, ...NOT_STATED }
+    ])
+    // An answer whose every line was withdrawn has no text left, and still says which lines it showed.
+    expect(shownLines(null, allWithdrawn)).toEqual([
+      { n: 1, kind: "headline", ...withdrawn, reason: "contradicted" },
+      { n: 2, kind: "bullet", ...withdrawn, reason: "other_withdrawn" }
+    ])
+  })
+
+  test("are those that both a line of the text and a kept check stand for: neither is read back without the other", () => {
+    const checks: LineCheck[] = [
+      { n: 1, kind: "headline", state: "not_confirmed", reason: "not_stated" },
+      { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
+    ]
+
+    expect(shownLines(HEADLINE, checks)).toEqual([{ ...HEADLINE_TOLD.line, ...NOT_STATED }])
+    expect(shownLines(`${HEADLINE}\n${BULLET}`, checks.slice(0, 1))).toEqual([{ ...HEADLINE_TOLD.line, ...NOT_STATED }])
+    expect(shownLines(HEADLINE, [])).toEqual([])
+  })
+
+  test("are refused when one is kept under a reason the protocol has no word for, instead of being handed on", () => {
+    const checks: LineCheck[] = [{ n: 1, kind: "headline", state: "not_confirmed", reason: "late" }]
+
+    expect(() => shownLines(HEADLINE, checks)).toThrow(/Invalid option/)
   })
 })

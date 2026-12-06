@@ -160,10 +160,13 @@ const SEEDED_ONE = { accountId: "fixture-stand-in", streams: 1, events: 1, chunk
 // command prints of such an answer.
 const SOURCE_TOLD = { n: 1, chunkId: "c0ffee", source: "gdrive", title: "Quarterly plan", url: null, ts: "2026-11-01T09:00:00.000Z" }
 const LINE_TOLD: EventParams<"answer.line">["line"] = {
+  n: 1,
   kind: "headline",
   text: "The plan is ready.",
   citations: [1],
   screenOnly: false,
+  state: "checking",
+  reason: null,
   confirmed: false
 }
 const END_TOLD = {
@@ -945,15 +948,17 @@ describe("what is printed after an answer's lines", () => {
     expect(end([LINE_TOLD])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
     expect(
       end([
-        { ...LINE_TOLD, confirmed: true },
-        { ...LINE_TOLD, kind: "bullet" }
+        { ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true },
+        { ...LINE_TOLD, n: 2, kind: "bullet" }
       ])
     ).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
-    expect(end([{ ...LINE_TOLD, citations: [], screenOnly: true }])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
+    expect(end([{ ...LINE_TOLD, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }])).toBe(
+      `${UNCONFIRMED}\n${TIMINGS_PRINTED}`
+    )
   })
 
   test("says nothing of it when every line was confirmed, and when no line was shown", () => {
-    expect(end([{ ...LINE_TOLD, confirmed: true }])).toBe(TIMINGS_PRINTED)
+    expect(end([{ ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true }])).toBe(TIMINGS_PRINTED)
     expect(end([])).toBe(TIMINGS_PRINTED)
   })
 })
@@ -1249,7 +1254,9 @@ describe("kuroko ask", () => {
       outcome: "cited",
       timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 },
       legs: { exact: "ok", keyword: "ok", vector: "ok" },
-      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }],
+      lines: [
+        { n: 1, kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, state: "checking", reason: null, confirmed: false }
+      ],
       citations: [
         {
           n: 1,
@@ -1396,7 +1403,9 @@ describe("kuroko ask", () => {
     expect(JSON.parse(host.stdout())).toMatchObject({
       outcome: "cited",
       question: STATUS_QUESTION,
-      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }]
+      lines: [
+        { n: 1, kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, state: "checking", reason: null, confirmed: false }
+      ]
     })
   })
 
