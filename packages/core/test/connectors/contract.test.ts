@@ -1,5 +1,5 @@
 import { describeIssues } from "@kuroko/protocol"
-import { describe, expect, test } from "vitest"
+import { describe, expect, expectTypeOf, test } from "vitest"
 import type { z } from "zod"
 import {
   EVENT_KINDS,
@@ -7,7 +7,14 @@ import {
   PAYLOAD_SCHEMAS,
   personRef,
   sourceEventSchema,
-  STATUS_CATEGORIES
+  STATUS_CATEGORIES,
+  type Batch,
+  type CheckResult,
+  type Connector,
+  type Cursor,
+  type IdPage,
+  type ItemRef,
+  type Reading
 } from "../../src/connectors/contract"
 
 const AT = "2026-10-10T09:00:00.000Z"
@@ -66,6 +73,12 @@ const PERSON_EVENT = {
 function faultOf(schema: z.ZodType, value: unknown): string {
   const parsed = schema.safeParse(value)
   return parsed.success ? "" : describeIssues(parsed.error)
+}
+
+async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
+  const collected: T[] = []
+  for await (const item of items) collected.push(item)
+  return collected
 }
 
 describe("the kinds of event", () => {
@@ -205,5 +218,57 @@ describe("an event of a person", () => {
 
     expect(sourceEventSchema.parse({ ...document, objectId: "doc-1" })).toEqual({ ...document, objectId: "doc-1" })
     expect(sourceEventSchema.parse(document)).toEqual(document)
+  })
+})
+
+describe("a connector", () => {
+  const STREAM = "team-platform"
+  const ITEM: ItemRef = { objectId: "issue-2", kind: "issue" }
+  /** What a source says of a credential that lacks a permission: who it acts as and what it can read all the same. */
+  const CHECKED: CheckResult = {
+    problem: "forbidden",
+    identity: { ref: personRef("tracker", "u-maya"), name: "Maya Okafor" },
+    missing: ["comments:read"],
+    containers: [{ id: STREAM, name: "Platform", visibility: "private" }],
+    expiresAt: AT
+  }
+  const BATCH: Batch = { events: [], cursor: { page: 1 }, failures: [], resumeAt: AT }
+  const PAGE: IdPage = { ids: [ITEM], cursor: { page: 1 } }
+  const READING: Reading = { events: [], gone: [{ ...ITEM, how: "deleted" }], failures: [], at: AT }
+
+  /** A made-up tracker that has every member the contract allows, the three a connector may leave out among them. */
+  const TRACKER: Required<Connector> = {
+    source: "tracker",
+    capabilities: { incremental: true, fidelity: "upsert", push: true, listed: ["issue", "comment"], pollSeconds: 30 },
+    check: () => Promise.resolve(CHECKED),
+    streams: () => Promise.resolve([STREAM]),
+    async *sync() {
+      yield BATCH
+    },
+    fetch: () => Promise.resolve(READING),
+    async *listIds() {
+      yield PAGE
+    },
+    subscribe: () => ({ close: () => Promise.resolve() })
+  }
+
+  test("with every member the contract allows answers a check, its streams, a sync, a listing of ids, a read by id and a subscription", async () => {
+    const signal = new AbortController().signal
+    const subscription = TRACKER.subscribe({ onEvents: () => Promise.resolve(), onGap: () => {} })
+
+    expect(await TRACKER.check(signal)).toEqual(CHECKED)
+    expect(await TRACKER.streams()).toEqual([STREAM])
+    expect(await collect(TRACKER.sync(STREAM, null, { end: AT }))).toEqual([BATCH])
+    expect(await collect(TRACKER.listIds(STREAM, null, signal))).toEqual([PAGE])
+    // An entry of a listing is what a read by id takes, as it is.
+    expect(await TRACKER.fetch(STREAM, PAGE.ids, signal)).toEqual(READING)
+    await expect(subscription.close()).resolves.toBeUndefined()
+  })
+
+  // An implementation may leave a signal out. A caller may not: the compiler holds every caller to hand one down.
+  test("takes a signal with a check, a read by id and a listing, and none of them as optional", () => {
+    expectTypeOf<Parameters<Connector["check"]>>().toEqualTypeOf<[signal: AbortSignal]>()
+    expectTypeOf<Parameters<Required<Connector>["fetch"]>>().toEqualTypeOf<[stream: string, items: ItemRef[], signal: AbortSignal]>()
+    expectTypeOf<Parameters<Required<Connector>["listIds"]>>().toEqualTypeOf<[stream: string, cursor: Cursor | null, signal: AbortSignal]>()
   })
 })

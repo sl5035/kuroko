@@ -1,6 +1,7 @@
 import {
   personRef,
   type Batch,
+  type CheckResult,
   type Connector,
   type Cursor,
   type ItemFailure,
@@ -26,6 +27,11 @@ export const HOUR = 60 * MINUTE
 export const ACCOUNT = "acct-work"
 export const OTHER_ACCOUNT = "acct-side"
 export const STREAM = "channel:launch"
+
+/** What a made-up connector says of a credential when it takes none: nothing is wrong, and there is nothing to choose. */
+export const NOTHING_TO_CHECK: CheckResult = { problem: null, identity: null, missing: [], containers: [], expiresAt: null }
+/** A signal nothing aborts. */
+export const NEVER = new AbortController().signal
 
 /** A migrated database in a temporary folder of the current test's own, with the seams ingest is handed. */
 export interface Bench {
@@ -239,7 +245,8 @@ export function pagedConnector(pages: SourceEvent[][], failure: { after: number;
   const state = { failure }
   const connector: Connector = {
     source: "fixture",
-    capabilities: { incremental: true, fidelity: "upsert", push: false },
+    capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+    check: () => Promise.resolve(NOTHING_TO_CHECK),
     streams: () => Promise.resolve([STREAM]),
     async *sync(stream, cursor, window) {
       calls.push({ stream, cursor, window })

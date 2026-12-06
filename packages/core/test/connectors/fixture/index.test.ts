@@ -12,6 +12,8 @@ import { ownTempHome } from "../../platform/support"
 
 /** A window that holds nothing back. */
 const OPEN: SyncWindow = { end: "9999-12-31T23:59:59.999Z" }
+/** A signal nothing aborts. */
+const NEVER = new AbortController().signal
 
 /** The time `minutes` after nine on a made-up morning, in the form events carry. */
 function at(minutes: number): string {
@@ -112,11 +114,12 @@ function unnamed(lineNumber: number): ItemFailure {
 }
 
 describe("createFixtureConnector", () => {
-  test("is the fixture source: it resumes from a cursor, its objects change, and it neither pushes nor lists ids", () => {
+  test("is the fixture source: it resumes from a cursor, its objects change, and it neither pushes, lists ids nor reads an item by id", () => {
     const connector = connectorOn(workspace({}))
 
     expect(connector.source).toBe("fixture")
-    expect(connector.capabilities).toEqual({ incremental: true, fidelity: "upsert", push: false })
+    expect(connector.capabilities).toEqual({ incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 })
+    expect(connector.fetch).toBeUndefined()
     expect(connector.listIds).toBeUndefined()
     expect(connector.subscribe).toBeUndefined()
   })
@@ -148,6 +151,53 @@ describe("createFixtureConnector", () => {
 
   test("a folder with no .jsonl file has no streams", async () => {
     expect(await connectorOn(workspace({ "readme.md": "made-up" })).streams()).toEqual([])
+  })
+
+  test("its check finds nothing wrong, names nobody, and offers every stream of the folder as a container, named as the stream is", async () => {
+    // Sorted as files, the archive would come first: the containers come in the order of the streams' own names.
+    const connector = connectorOn(
+      workspace({
+        "tracker.jsonl": "",
+        "chat.jsonl": lines(message("m0", 0)),
+        "chat-archive.jsonl": "",
+        ".chat.jsonl": "",
+        "notes.txt": ""
+      })
+    )
+
+    const checked = await connector.check(NEVER)
+
+    expect(checked).toEqual({
+      problem: null,
+      identity: null,
+      missing: [],
+      containers: [
+        { id: "chat", name: "chat", visibility: "public" },
+        { id: "chat-archive", name: "chat-archive", visibility: "public" },
+        { id: "tracker", name: "tracker", visibility: "public" }
+      ],
+      expiresAt: null
+    })
+    expect(checked.containers.map((container) => container.id)).toEqual(await connector.streams())
+  })
+
+  test("its check offers no container in a folder with no .jsonl file, and still finds nothing wrong", async () => {
+    expect(await connectorOn(workspace({ "readme.md": "made-up" })).check(NEVER)).toEqual({
+      problem: null,
+      identity: null,
+      missing: [],
+      containers: [],
+      expiresAt: null
+    })
+  })
+
+  test("its check fails as the file system does once the folder is gone, as the listing of its streams does", async () => {
+    const folder = workspace({ "chat.jsonl": "" })
+    const connector = connectorOn(folder)
+    fs.rmSync(folder, { recursive: true })
+
+    await expect(connector.check(NEVER)).rejects.toMatchObject({ code: "ENOENT" })
+    await expect(connector.streams()).rejects.toMatchObject({ code: "ENOENT" })
   })
 
   test("yields a stream's events in file order, in batches of its batch size, each with the cursor after its last line", async () => {

@@ -161,6 +161,23 @@ describe("syncStream", () => {
     expect(await sync(bench, connector)).toEqual({ batches: 1, inserted: 1, duplicates: 0, failures: 2 })
   })
 
+  test("stores a batch that asks for its stream not to be read again before a time like any other, and goes on to the next", async () => {
+    const bench = openBench()
+    const paced: Batch = { events: [message("m1")], cursor: 1, failures: [], resumeAt: at(30) }
+    const pacing: Connector = {
+      ...pagedConnector([]).connector,
+      async *sync() {
+        yield paced
+        yield { events: [message("m2", { createdAt: at(1) })], cursor: 2, failures: [] }
+      }
+    }
+
+    expect(await sync(bench, pacing)).toEqual({ batches: 2, inserted: 2, duplicates: 0, failures: 0 })
+
+    expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["m1", "m2"])
+    expect(readStream(bench.db, STREAM_REF)).toEqual({ cursor: 2, windowEnd: at(0), lastOkAt: at(0), lastError: null, updatedAt: at(0) })
+  })
+
   test("logs how the run went in counts and identifiers, never in content", async () => {
     const bench = openBench()
     bench.clock.advance(MINUTE)
