@@ -600,6 +600,13 @@ function reads(bench: Bench): unknown[] {
   return bench.db.all("SELECT at, actor, purpose_ref AS purposeRef, chunk_id AS chunkId FROM read_audit ORDER BY seq")
 }
 
+/** How each call the meter kept ended, oldest first: its outcome, and the code of what went wrong. */
+function callsMetered(bench: Bench): unknown[] {
+  return bench.db
+    .all<{ outcome: string; errorCode: string | null }>("SELECT outcome, error_code AS errorCode FROM model_call ORDER BY rowid")
+    .map(({ outcome, errorCode }) => [outcome, errorCode])
+}
+
 describe("dev.checkLine", () => {
   test("answers what the check of a line came to, with the ids of the chunks it packed in the pack's order", async () => {
     const { bench, llm, check } = await checking()
@@ -692,6 +699,54 @@ describe("dev.checkLine", () => {
     expect(answer).toMatchObject({ result: { outcome: "settled", state: "not_confirmed", reason: "unavailable" } })
     // A request the provider refused as a bad one is not sent again, so no clock has to move.
     expect(llm.requests).toHaveLength(1)
+  })
+
+  test("puts a line to the checker once: a call that failed as a second try could have mended is not made again", async () => {
+    const { bench, llm, check } = await checking()
+    llm.checkReply([{ fail: new ProviderError("openai", "unavailable", 503) }]).checkReply([SUPPORTED])
+
+    // No clock is moved: a second try would wait on it, and then be answered that the line is supported.
+    const answer = await check(ASSIGNED)
+
+    expect(answer).toMatchObject({ result: { outcome: "settled", state: "not_confirmed", reason: "unavailable" } })
+    expect(llm.requests).toHaveLength(1)
+    expect(callsMetered(bench)).toEqual([["error", "unavailable"]])
+  })
+
+  test("holds a check to its role's 2,500 ms and to its role's breaker: after three late checks, a line asked again at once is put to no model", async () => {
+    const { bench, llm, check } = await checking()
+    const endedJustBefore: number[] = []
+    /** A check whose checker takes 2,500 ms: once the checker has been asked, the clock is moved 2,499 ms, and then 1. */
+    const lateCheck = async (): Promise<unknown> => {
+      const asked = new Promise<void>((resolve) => {
+        llm.checkReply(() => {
+          resolve()
+          return [{ pauseMs: 2_500 }, SUPPORTED]
+        })
+      })
+      const answer = check(ASSIGNED)
+      await asked
+      bench.clock.advance(2_499)
+      await bench.clock.turn()
+      endedJustBefore.push(callsMetered(bench).length)
+      bench.clock.advance(1)
+      return answer
+    }
+
+    const late = [await lateCheck(), await lateCheck(), await lateCheck()]
+    // From here on the checker would confirm at once.
+    llm.checkReplyAlways([SUPPORTED])
+    const again = [await check(ASSIGNED), await check(ASSIGNED), await check(ASSIGNED)]
+
+    const noVerdict = { result: { outcome: "settled", state: "not_confirmed", reason: "unavailable" } }
+    expect(late).toMatchObject([noVerdict, noVerdict, noVerdict])
+    // A millisecond before its limit, no call but those before it had ended.
+    expect(endedJustBefore).toEqual([0, 1, 2])
+    expect(again).toMatchObject([noVerdict, noVerdict, noVerdict])
+    expect(llm.requests).toHaveLength(3)
+    const cut = ["timeout", "overall"]
+    const turnedAway = ["error", "breaker_open"]
+    expect(callsMetered(bench)).toEqual([cut, cut, cut, turnedAway, turnedAway, turnedAway])
   })
 
   test("is refused with not_configured while the core holds no key for the role that checks", async () => {
