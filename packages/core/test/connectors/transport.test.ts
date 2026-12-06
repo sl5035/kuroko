@@ -1,3 +1,4 @@
+import { inspect } from "node:util"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import {
@@ -19,8 +20,10 @@ import {
   send,
   serverDate,
   type Reply,
+  type SourceRequest,
   type StatusMeanings
 } from "../../src/connectors/transport"
+import { KurokoError } from "../../src/platform/errors"
 import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
 import {
   FakeClock,
@@ -284,10 +287,35 @@ describe("send", () => {
     const clock = new TimerCountingClock(START)
     const seams = answering([{ status: 200, body: "[]" }], null, clock)
 
-    await expect(send(seams, { url: ITEMS, headers: { authorization: "made-up\ntoken" } }, NEVER)).rejects.toThrow(TypeError)
-    await expect(send(seams, { url: "no address" }, NEVER)).rejects.toThrow(TypeError)
+    await expect(send(seams, { url: ITEMS, headers: { authorization: "made-up\ntoken" } }, NEVER)).rejects.toThrow(KurokoError)
+    await expect(send(seams, { url: "no address" }, NEVER)).rejects.toThrow(KurokoError)
     expect(seams.http.requests).toEqual([])
     expect(clock.pendingTimers).toBe(0)
+  })
+
+  // What the runtime says of such a request quotes the header's value, which may be the credential, or the whole address.
+  test.each<[string, SourceRequest, string]>([
+    [
+      "a header's value holds a line break",
+      { url: ITEMS, headers: { authorization: "Bearer made-up-token\n0123456789" } },
+      "made-up-token"
+    ],
+    ["its address is none", { url: "made-up words in place of an address" }, "made-up words"],
+    [
+      "its address holds a user name and a password",
+      { url: "https://someone:made-up-password@api.example.com/v1/items" },
+      "made-up-password"
+    ]
+  ])("quotes nothing of a request that cannot be written because %s", async (_label, request, planted) => {
+    const failure = await failureOf(send(answering([]), request, NEVER))
+
+    expect(failure).toBeInstanceOf(KurokoError)
+    expect(failure instanceof Error ? [failure.message, failure.cause] : failure).toEqual([
+      "the request cannot be written: its address, its method, a header or its body is not what a request can hold",
+      undefined
+    ])
+    // Everything the error would show a log or a terminal: its message, where it was thrown, its cause and what else it carries.
+    expect(inspect(failure)).not.toContain(planted)
   })
 
   test("times a limit from the arrival of the reply's status and headers, not from the end of its body", async () => {

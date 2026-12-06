@@ -58,9 +58,8 @@ export interface Misfit {
 export async function send(seams: { http: Http; clock: Clock }, request: SourceRequest, signal: AbortSignal): Promise<Reply> {
   signal.throwIfAborted()
   const { http, clock } = seams
-  const { url, method = "GET", headers, body } = request
   // Built before anything is sent: a request that cannot be written is the connector's mistake, never the source's failure.
-  const asked = new Request(url, { method, headers, body })
+  const asked = requestOf(request)
   const limit = new AbortController()
   const cancelLimit = clock.setTimeout(() => limit.abort(), REQUEST_LIMIT_MS)
   try {
@@ -124,6 +123,16 @@ export function serverDate(reply: Reply): string {
   const sentAt = httpDate(reply.headers.get("date"))
   if (sentAt === null) throw new SchemaDriftError("headers.date")
   return new Date(sentAt).toISOString()
+}
+
+/** The request as the runtime writes it; KurokoError, in words that quote nothing of it, for one the runtime cannot write. */
+function requestOf({ url, method = "GET", headers, body }: SourceRequest): Request {
+  try {
+    return new Request(url, { method, headers, body })
+  } catch {
+    // The runtime's message quotes a header's value, which may be the credential, or the address: it is not kept as the cause.
+    throw new KurokoError("the request cannot be written: its address, its method, a header or its body is not what a request can hold")
+  }
 }
 
 /** The body as JSON; SchemaDriftError at the root for a body that is none, whatever the schema would take. */
