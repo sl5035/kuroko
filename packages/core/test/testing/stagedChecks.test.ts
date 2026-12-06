@@ -1083,6 +1083,19 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
     expect(await outcomeOf(quotingInAReason("walrus-gazebo", capitals), PLANTED)).toBe(`${LEAKED} "Walrus-Gazebo"`)
   })
 
+  test("fails a recorded source that plants a text of three characters, which a log is not searched for: one of four is", async () => {
+    // Both texts are in the example's first message, "The rollout starts on Monday.", which this connector writes to its log whole.
+    const logging = (planted: string[]): ConnectorSubject => ({ ...loggingPayloads("read"), recorded: { ...EXAMPLE, planted } })
+    const tooShort = (count: string, first: string): string =>
+      `${count} planted texts have fewer than 4 characters, among them "${first}": no log is searched for one that short`
+
+    expect(await outcomeOf(logging(["Mon"]), PLANTED)).toBe(tooShort("1 of the 1", "Mon"))
+    expect(await outcomeOf(logging(["Mond"]), PLANTED)).toBe('the log record example/read contains the sample "Mond"')
+    // The example connector logs neither: its recorded source is held to the length all the same, wherever in its list a short text stands.
+    expect(await outcomeOf(unbroken({ planted: ["okapi-harbor", "rol", "Mon"] }), PLANTED)).toBe(tooShort("2 of the 3", "rol"))
+    expect(await outcomeOf(unbroken({ planted: ["Mond"] }), PLANTED)).toBe(PASSED)
+  })
+
   test("fails a recorded source that plants a text none of its responses holds: nothing could leak it", async () => {
     expect(await outcomeOf(unbroken({ planted: ["okapi-harbor", "walrus-gazebo"] }), PLANTED)).toBe(
       "1 of the 2 planted texts are in no recorded response, so nothing could leak them"

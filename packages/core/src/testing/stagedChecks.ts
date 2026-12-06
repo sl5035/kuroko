@@ -2,6 +2,7 @@ import { RateLimitedError, SchemaDriftError } from "../connectors/errors"
 import { isoTime } from "../ingest/encoding"
 import { readHead } from "../store/index"
 import type { ConnectorSubject, RecordedFailure, RegisterTest } from "./connectorSuite"
+import { SHORTEST_SAMPLE } from "./memoryLogger"
 import {
   askById,
   BETWEEN_SYNCS_MS,
@@ -146,6 +147,13 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
 
   if (planted.length > 0) {
     test("keeps what the source said out of every log record, error message and stored reason", async () => {
+      // A text the log double does not look for would pass this test whatever a connector logged of it.
+      const short = planted.filter((text) => text.length < SHORTEST_SAMPLE)
+      const among = `fewer than ${SHORTEST_SAMPLE} characters, among them ${JSON.stringify(short[0])}`
+      check(
+        short.length === 0,
+        `${short.length} of the ${planted.length} planted texts have ${among}: no log is searched for one that short`
+      )
       const bodies = sections(subject.recorded).flatMap(({ exchanges = [] }) => exchanges.map(({ response }) => response.body ?? ""))
       // A source that is read without a request, such as a folder, has no response to hold a text: there each is taken as planted.
       const absent = bodies.length === 0 ? [] : planted.filter((text) => !bodies.some((body) => body.includes(text)))

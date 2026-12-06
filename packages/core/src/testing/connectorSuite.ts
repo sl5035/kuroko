@@ -89,7 +89,10 @@ export interface RecordedSource {
   wrongItem?: StagedReplies & { failures: RecordedFailure[]; unstored: RecordedVersion[] }
   /** One page of a shape the connector cannot read, and the versions that page would have brought: none of them is stored. */
   wrongPage?: StagedReplies & { unstored: RecordedVersion[] }
-  /** Distinctive made-up texts the recorded responses hold: none may reach a log record, an error's message or a stored reason. */
+  /**
+   * Distinctive made-up texts the recorded responses hold, each of four characters or more: none may reach a log record, an
+   * error's message or a stored reason.
+   */
   planted?: string[]
   /** The source listing what each stream holds once the removals that only asking by id shows are made, for a connector with `listIds`. */
   listing?: StagedReplies
