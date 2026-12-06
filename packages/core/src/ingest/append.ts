@@ -55,7 +55,10 @@ export interface ReadingRequest {
 }
 
 export interface AppendResult {
-  /** Events the log did not hold yet. */
+  /**
+   * Events the log did not hold yet. A removal is counted also where it was stored behind a newer version, which stays the newest:
+   * a caller that must know whether an object is gone reads its newest version afterwards (`newestVersion`).
+   */
   inserted: number
   /** Events the log already held; they changed nothing. */
   duplicates: number
