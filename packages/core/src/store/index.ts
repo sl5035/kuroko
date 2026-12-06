@@ -89,6 +89,19 @@ export {
   type ChunkSpan,
   type UnitRef
 } from "./chunks"
+export {
+  deleteObjectClaims,
+  insertClaim,
+  keyClaims,
+  type ClaimMethod,
+  type ClaimOp,
+  type ClaimQuote,
+  type EffectiveBasis,
+  type FactKey,
+  type KeyClaim,
+  type NewClaim,
+  type ValueKind
+} from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
 export {
   erasePayloadsBefore,
