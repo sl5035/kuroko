@@ -135,7 +135,8 @@ describe("appendReading", () => {
         window_end: at(0),
         last_ok_at: at(1),
         last_error: null,
-        updated_at: at(1)
+        updated_at: at(1),
+        reconcile: 0
       }
     ])
     expect(rows(bench.db, "sync_stream")).toEqual(before)
