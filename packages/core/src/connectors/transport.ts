@@ -1,7 +1,16 @@
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Http, RateLimited } from "../platform/http"
-import { UnavailableError } from "./errors"
+import {
+  AuthFailedError,
+  CursorExpiredError,
+  ForbiddenError,
+  RateLimitedError,
+  SchemaDriftError,
+  StreamGoneError,
+  UnavailableError,
+  type ConnectorError
+} from "./errors"
 
 /** The longest one request to a source may take from its start to the end of its reply's body, in milliseconds. */
 export const REQUEST_LIMIT_MS = 30_000
@@ -26,6 +35,9 @@ export interface Reply {
   limited: RateLimited | null
 }
 
+/** What a connector says a status means for the request it made, where no status says so by itself. */
+export type StatusMeanings = Readonly<Partial<Record<number, "cursor_expired" | "stream_gone">>>
+
 /**
  * Sends one request and resolves with its reply once the body is read, whatever its status. Rejects with the signal's reason
  * when the read is called off, and with UnavailableError when the source is not reached or its reply is not whole in time.
@@ -49,4 +61,22 @@ export async function send(seams: { http: Http; clock: Clock }, request: SourceR
   } finally {
     cancelLimit()
   }
+}
+
+/**
+ * The typed error a reply stands for, or null for a 2xx. `meanings` is the connector's word on which status means that its
+ * cursor or its stream is gone; a status nobody has a reading of is SchemaDriftError at `status`.
+ */
+export function replyError(reply: Reply, meanings: StatusMeanings = {}): ConnectorError | null {
+  const { status, limited } = reply
+  if (limited !== null) return new RateLimitedError(limited.retryAt, limited.resource)
+  if (status === 429) return new RateLimitedError(null)
+  const meaning = meanings[status]
+  if (meaning === "cursor_expired") return new CursorExpiredError()
+  if (meaning === "stream_gone") return new StreamGoneError()
+  if (status === 401) return new AuthFailedError()
+  if (status === 403) return new ForbiddenError()
+  if (status >= 500) return new UnavailableError()
+  if (status >= 200 && status < 300) return null
+  return new SchemaDriftError("status")
 }

@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest"
-import { UnavailableError } from "../../src/connectors/errors"
-import { REQUEST_LIMIT_MS, send } from "../../src/connectors/transport"
+import {
+  AuthFailedError,
+  CONNECTOR_ERROR_CODES,
+  CursorExpiredError,
+  ForbiddenError,
+  RateLimitedError,
+  SchemaDriftError,
+  StreamGoneError,
+  UnavailableError,
+  type ConnectorError
+} from "../../src/connectors/errors"
+import { replyError, REQUEST_LIMIT_MS, send, type Reply, type StatusMeanings } from "../../src/connectors/transport"
 import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
 import {
   FakeClock,
@@ -19,6 +29,13 @@ const GRAPHQL = "http://localhost:4010/graphql"
 const START = 1_796_540_000_000
 /** A signal nothing aborts. */
 const NEVER = new AbortController().signal
+// One budget for each resource a response names, whole again when its window ends: a reset in seconds, which is waited for.
+const WINDOWED: RateProfile = {
+  budgets: [{ resource: null, remainingHeader: "x-ratelimit-remaining", resetHeader: "x-ratelimit-reset" }],
+  resourceHeader: "x-ratelimit-resource",
+  resetUnit: "seconds",
+  limitedUntilReset: true
+}
 // No header tells of a budget: only what a refusal says of its own wait tells when to ask again.
 const UNCOUNTED: RateProfile = { budgets: [], resourceHeader: null, resetUnit: "seconds", limitedUntilReset: false }
 
@@ -40,6 +57,21 @@ function playing(
 function answering(responses: Array<RecordedResponse | "unreachable">, profile: RateProfile | null = null, clock = new FakeClock(START)) {
   const exchanges = responses.map((response) => ({ request: { method: "GET", url: ITEMS }, response }))
   return playing(exchanges, profile, clock)
+}
+
+/** The headers of a reply that leaves `remaining` of the budget `core`, which is whole again 2,102 seconds after START. */
+function coreLeft(remaining: string): Record<string, string> {
+  return { "x-ratelimit-remaining": remaining, "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }
+}
+
+/** A reply written out, as `send` returns one that the seam did not tell as a limit. */
+function reply(status: number, headers: Record<string, string> = {}, body = ""): Reply {
+  return { status, headers: new Headers(headers), body, limited: null }
+}
+
+/** The typed error a scripted response stands for once `send` has brought it back from a host read by `profile`. */
+async function errorOf(response: RecordedResponse, profile: RateProfile | null, meanings?: StatusMeanings): Promise<ConnectorError | null> {
+  return replyError(await send(answering([response], profile), { url: ITEMS }, NEVER), meanings)
 }
 
 /** What a promise rejects with, or undefined when it resolves. */
@@ -270,5 +302,93 @@ describe("send", () => {
     await sending
 
     expect([onTheWay, clock.pendingTimers]).toEqual([timers, 0])
+  })
+})
+
+describe("replyError", () => {
+  test("tells each of the seven from a scripted reply", async () => {
+    const refused = await errorOf({ status: 401 }, UNCOUNTED)
+    const forbidden = await errorOf({ status: 403, headers: coreLeft("41") }, WINDOWED)
+    const limited = await errorOf({ status: 429 }, UNCOUNTED)
+    const down = await errorOf({ status: 500 }, UNCOUNTED)
+    const expired = await errorOf({ status: 410 }, UNCOUNTED, { 410: "cursor_expired" })
+    const drifted = await errorOf({ status: 404 }, UNCOUNTED)
+    const gone = await errorOf({ status: 404 }, UNCOUNTED, { 404: "stream_gone" })
+
+    expect([refused, forbidden, limited, down, expired, drifted, gone].map((error) => error?.code)).toEqual(CONNECTOR_ERROR_CODES)
+    expect(refused).toBeInstanceOf(AuthFailedError)
+    expect(forbidden).toBeInstanceOf(ForbiddenError)
+    expect(limited).toBeInstanceOf(RateLimitedError)
+    expect(limited).toMatchObject({ retryAt: null, resource: null })
+    expect(down).toBeInstanceOf(UnavailableError)
+    expect(expired).toBeInstanceOf(CursorExpiredError)
+    expect(drifted).toBeInstanceOf(SchemaDriftError)
+    expect(drifted).toMatchObject({ path: "status" })
+    expect(gone).toBeInstanceOf(StreamGoneError)
+  })
+
+  test("tells a 403 that asks for a wait as rate_limited and not as forbidden", async () => {
+    const error = await errorOf({ status: 403, headers: { ...coreLeft("41"), "retry-after": "60" } }, WINDOWED)
+
+    expect(error).toMatchObject({ code: "rate_limited", retryAt: START + 60_000, resource: null })
+  })
+
+  test.each([403, 429])("carries the budget and the time of a %i that left nothing", async (status) => {
+    const error = await errorOf({ status, headers: coreLeft("0") }, WINDOWED)
+
+    expect(error).toMatchObject({ code: "rate_limited", retryAt: 1_796_542_102_000, resource: "core" })
+  })
+
+  // The seam gives no word on a reply of a host without a profile, and the transport reads no header for itself.
+  test("tells a 429 of a host with no profile as rate_limited that names no time", async () => {
+    const error = await errorOf({ status: 429, headers: { "retry-after": "30" } }, null)
+
+    expect(error).toMatchObject({ code: "rate_limited", retryAt: null, resource: null })
+  })
+
+  test("holds a limit above what the connector says a status means", async () => {
+    const meanings: StatusMeanings = { 403: "stream_gone" }
+
+    const limiting = await errorOf({ status: 403, headers: coreLeft("0") }, WINDOWED, meanings)
+    const leftSome = await errorOf({ status: 403, headers: coreLeft("41") }, WINDOWED, meanings)
+
+    expect([limiting?.code, leftSome?.code]).toEqual(["rate_limited", "stream_gone"])
+  })
+
+  test.each([401, 403, 404, 500])("takes what the connector says a %i means before what the status says by itself", (status) => {
+    expect(replyError(reply(status), { [status]: "cursor_expired" })).toBeInstanceOf(CursorExpiredError)
+    expect(replyError(reply(status), { [status]: "stream_gone" })).toBeInstanceOf(StreamGoneError)
+  })
+
+  test("tells a 429 as rate_limited whatever the connector says it means", () => {
+    expect(replyError(reply(429), { 429: "stream_gone" })).toMatchObject({ code: "rate_limited", retryAt: null, resource: null })
+  })
+
+  test.each([200, 204, 299])("answers null for a %i, as for every 2xx", (status) => {
+    expect(replyError(reply(status))).toBeNull()
+  })
+
+  test.each([199, 300, 302, 304, 400, 404, 410, 422, 499])(
+    "tells a %i that nobody has a reading of as schema_drift at status",
+    (status) => {
+      expect(replyError(reply(status))).toMatchObject({ code: "schema_drift", path: "status" })
+    }
+  )
+
+  test.each([500, 503, 599])("tells a %i as unavailable", (status) => {
+    expect(replyError(reply(status))).toMatchObject({ code: "unavailable" })
+  })
+
+  test("says nothing of what the source sent", async () => {
+    const phrase = "Tallybrook slips to March"
+    const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-resource": phrase, "retry-after": phrase, "x-note": phrase }
+    const meanings: StatusMeanings = { 404: "stream_gone", 410: "cursor_expired" }
+
+    const errors = await Promise.all(
+      [301, 400, 401, 403, 404, 410, 429, 500].map((status) => errorOf({ status, headers, body: phrase }, WINDOWED, meanings))
+    )
+
+    expect(errors).not.toContain(null)
+    expect(JSON.stringify(errors.map((error) => ({ ...error, message: error?.message })))).not.toContain("Tallybrook")
   })
 })
