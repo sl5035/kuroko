@@ -312,6 +312,22 @@ describe("allowSource", () => {
     expect(platform.allowList.hosts()).toEqual([])
   })
 
+  // Only its caller knows where the source was reached before: a stand-in's host is in no entry.
+  test("takes no host off the list when it is asked again: its caller first revokes the hosts it was answered", () => {
+    const entry = { hosts: ["tracker.example.test"], rateProfile: WINDOWED }
+    const askedTwice = createAllowList()
+    const revokedBetween = createAllowList()
+
+    allowSource(askedTwice, entry, undefined)
+    allowSource(askedTwice, entry, "http://localhost:4010")
+    const before = allowSource(revokedBetween, entry, undefined)
+    for (const host of before.hosts) revokedBetween.revoke(host)
+    allowSource(revokedBetween, entry, "http://localhost:4010")
+
+    expect(askedTwice.hosts()).toEqual(["localhost:4010", "tracker.example.test"])
+    expect(revokedBetween.hosts()).toEqual(["localhost:4010"])
+  })
+
   test("a source with no profile has its hosts allowed with none", () => {
     const allowList = createAllowList()
 
