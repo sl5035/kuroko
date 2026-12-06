@@ -14,7 +14,8 @@ import {
   type Cursor,
   type IdPage,
   type ItemRef,
-  type Reading
+  type Reading,
+  type SyncWindow
 } from "../../src/connectors/contract"
 
 const AT = "2026-10-10T09:00:00.000Z"
@@ -258,7 +259,7 @@ describe("a connector", () => {
 
     expect(await TRACKER.check(signal)).toEqual(CHECKED)
     expect(await TRACKER.streams()).toEqual([STREAM])
-    expect(await collect(TRACKER.sync(STREAM, null, { end: AT }))).toEqual([BATCH])
+    expect(await collect(TRACKER.sync(STREAM, null, { end: AT }, signal))).toEqual([BATCH])
     expect(await collect(TRACKER.listIds(STREAM, null, signal))).toEqual([PAGE])
     // An entry of a listing is what a read by id takes, as it is.
     expect(await TRACKER.fetch(STREAM, PAGE.ids, signal)).toEqual(READING)
@@ -266,8 +267,11 @@ describe("a connector", () => {
   })
 
   // An implementation may leave a signal out. A caller may not: the compiler holds every caller to hand one down.
-  test("takes a signal with a check, a read by id and a listing, and none of them as optional", () => {
+  test("takes a signal with a check, a sync, a read by id and a listing, and none of them as optional", () => {
     expectTypeOf<Parameters<Connector["check"]>>().toEqualTypeOf<[signal: AbortSignal]>()
+    expectTypeOf<Parameters<Connector["sync"]>>().toEqualTypeOf<
+      [stream: string, cursor: Cursor | null, window: SyncWindow, signal: AbortSignal]
+    >()
     expectTypeOf<Parameters<Required<Connector>["fetch"]>>().toEqualTypeOf<[stream: string, items: ItemRef[], signal: AbortSignal]>()
     expectTypeOf<Parameters<Required<Connector>["listIds"]>>().toEqualTypeOf<[stream: string, cursor: Cursor | null, signal: AbortSignal]>()
   })

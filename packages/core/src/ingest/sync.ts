@@ -11,6 +11,8 @@ export interface SyncRequest {
   account: Pick<SourceAccount, "id">
   connector: Connector
   stream: string
+  /** Calls the read off: the connector is handed this very signal, and the run itself does not look at it. */
+  signal: AbortSignal
 }
 
 export interface SyncSeams {
@@ -35,7 +37,7 @@ export interface SyncResult {
  */
 export async function syncStream(
   { db, clock, random, logger, onAnswersErased }: SyncSeams,
-  { account, connector, stream }: SyncRequest
+  { account, connector, stream, signal }: SyncRequest
 ): Promise<SyncResult> {
   const ref = { accountId: account.id, stream }
   const startedAt = clock.monotonic()
@@ -44,7 +46,7 @@ export async function syncStream(
   const cursor = cursorSchema.parse(readStream(db, ref)?.cursor ?? null)
   const result = { batches: 0, inserted: 0, duplicates: 0, failures: 0 }
   try {
-    for await (const batch of connector.sync(stream, cursor, { end: windowEnd })) {
+    for await (const batch of connector.sync(stream, cursor, { end: windowEnd }, signal)) {
       const appended = appendBatch({ db, clock, random }, { ...ref, batch, windowEnd })
       result.batches += 1
       result.inserted += appended.inserted

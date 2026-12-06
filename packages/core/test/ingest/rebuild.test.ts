@@ -18,6 +18,7 @@ import {
   deriveQueued,
   issue,
   message,
+  NEVER,
   openBench,
   OTHER_ACCOUNT,
   person,
@@ -34,7 +35,7 @@ const CHUNK = `id, account_id, source, unit_key, ordinal, unit_kind, title, text
 /** Loads what the small workspace holds by the bench's clock into the bench's account, and derives what that leaves stale. */
 async function load(bench: Bench): Promise<void> {
   const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
-  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream })
+  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
   await deriveQueued(bench)
 }
 

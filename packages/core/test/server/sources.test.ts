@@ -4,7 +4,19 @@ import { syncStream } from "../../src/ingest/sync"
 import { KurokoError } from "../../src/platform/errors"
 import { sourcesHandlers } from "../../src/server/sources"
 import { insertAccount } from "../../src/store/index"
-import { ACCOUNT, append, at, deriveQueued, document, message, MINUTE, openBench, pagedConnector, type Bench } from "../ingest/support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  deriveQueued,
+  document,
+  message,
+  MINUTE,
+  NEVER,
+  openBench,
+  pagedConnector,
+  type Bench
+} from "../ingest/support"
 import { greetedPeer, serveRpc, successOf } from "./support"
 
 const WORK = { accountId: ACCOUNT, source: "fixture", label: "A made-up workspace", status: "connected" }
@@ -46,13 +58,13 @@ describe("sources.list", () => {
     const bench = openBench()
     const account = { id: ACCOUNT }
     const quiet = pagedConnector([[message("m1")]])
-    await syncStream(bench, { account, connector: quiet.connector, stream: "channel:random" })
+    await syncStream(bench, { account, connector: quiet.connector, stream: "channel:random", signal: NEVER })
     bench.clock.advance(MINUTE)
     const broken = pagedConnector([[message("m2")], [message("m3")]], { after: 1, error: new KurokoError("the made-up source went away") })
-    await syncStream(bench, { account, connector: broken.connector, stream: "channel:launch" }).catch(() => {})
+    await syncStream(bench, { account, connector: broken.connector, stream: "channel:launch", signal: NEVER }).catch(() => {})
     const reset = Object.assign(new Error("reset by okapi-word"), { code: "ECONNRESET" })
     const stuck = pagedConnector([[message("m4")]], { after: 0, error: reset })
-    await syncStream(bench, { account, connector: stuck.connector, stream: "channel:alerts" }).catch(() => {})
+    await syncStream(bench, { account, connector: stuck.connector, stream: "channel:alerts", signal: NEVER }).catch(() => {})
 
     const { list, logger } = await listing(bench)
 

@@ -205,7 +205,7 @@ describe("createFixtureConnector", () => {
     const text = lines(first, second, third, fourth, fifth)
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
 
-    expect(await collect(connector.sync("chat", null, OPEN))).toEqual([
+    expect(await collect(connector.sync("chat", null, OPEN, NEVER))).toEqual([
       { events: [first, second], cursor: cursorAfter(text, 2), failures: [] },
       { events: [third, fourth], cursor: cursorAfter(text, 4), failures: [] },
       { events: [fifth], cursor: cursorAfter(text, 5), failures: [] }
@@ -217,7 +217,7 @@ describe("createFixtureConnector", () => {
     const connector = connectorOn(workspace({ "chat.jsonl": lines(first, second) }), 1)
     const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex")
 
-    const batches = await collect(connector.sync("chat", null, OPEN))
+    const batches = await collect(connector.sync("chat", null, OPEN, NEVER))
 
     expect(batches.map((batch) => batch.cursor)).toEqual([
       { line: 1, hash: hashOf(JSON.stringify(first)) },
@@ -228,7 +228,7 @@ describe("createFixtureConnector", () => {
   test("holds 50 events in a batch unless it is given another size", async () => {
     const connector = connectorOn(workspace({ "chat.jsonl": lines(...messages(120)) }))
 
-    const batches = await collect(connector.sync("chat", null, OPEN))
+    const batches = await collect(connector.sync("chat", null, OPEN, NEVER))
 
     expect(batches.map((batch) => batch.events.length)).toEqual([50, 50, 20])
     expect(byLine(batches).map((batch) => batch.cursor)).toEqual([{ line: 50 }, { line: 100 }, { line: 120 }])
@@ -238,8 +238,8 @@ describe("createFixtureConnector", () => {
     const bad = Array.from({ length: 120 }, (_, n) => `not an event ${n}`)
     const mixed = lines(message("a", 0), "not an event", message("b", 1), message("c", 2))
 
-    const allBad = await collect(connectorOn(workspace({ "chat.jsonl": lines(...bad) })).sync("chat", null, OPEN))
-    const some = await collect(connectorOn(workspace({ "chat.jsonl": mixed }), 2).sync("chat", null, OPEN))
+    const allBad = await collect(connectorOn(workspace({ "chat.jsonl": lines(...bad) })).sync("chat", null, OPEN, NEVER))
+    const some = await collect(connectorOn(workspace({ "chat.jsonl": mixed }), 2).sync("chat", null, OPEN, NEVER))
 
     expect(allBad.map((batch) => batch.failures.length)).toEqual([50, 50, 20])
     expect(byLine(allBad).map((batch) => batch.cursor)).toEqual([{ line: 50 }, { line: 100 }, { line: 120 }])
@@ -255,8 +255,10 @@ describe("createFixtureConnector", () => {
     const connector = connectorOn(workspace({ "chat.jsonl": lines(...chat), "tracker.jsonl": lines(...tracker) }))
 
     expect(await connector.streams()).toEqual(["chat", "tracker"])
-    expect(byLine(await collect(connector.sync("chat", null, OPEN)))).toEqual([{ events: chat, cursor: { line: 2 }, failures: [] }])
-    expect(byLine(await collect(connector.sync("tracker", null, OPEN)))).toEqual([{ events: tracker, cursor: { line: 3 }, failures: [] }])
+    expect(byLine(await collect(connector.sync("chat", null, OPEN, NEVER)))).toEqual([{ events: chat, cursor: { line: 2 }, failures: [] }])
+    expect(byLine(await collect(connector.sync("tracker", null, OPEN, NEVER)))).toEqual([
+      { events: tracker, cursor: { line: 3 }, failures: [] }
+    ])
   })
 
   test("resumed from any cursor it yielded, it gives exactly what followed that cursor", async () => {
@@ -264,12 +266,12 @@ describe("createFixtureConnector", () => {
     const text = lines(...events.slice(0, 2), "", "not an event", ...events.slice(2, 5), "   ", ...events.slice(5), "also not an event")
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
 
-    const whole = await collect(connector.sync("chat", null, OPEN))
+    const whole = await collect(connector.sync("chat", null, OPEN, NEVER))
 
     expect(whole.flatMap((batch) => batch.events)).toEqual(events)
     expect(whole.map((batch) => batch.cursor)).toEqual([2, 5, 7, 10, 11].map((count) => cursorAfter(text, count)))
     for (const [index, batch] of whole.entries()) {
-      const rest = await collect(connector.sync("chat", batch.cursor, OPEN))
+      const rest = await collect(connector.sync("chat", batch.cursor, OPEN, NEVER))
       expect(rest, `resumed from the cursor of batch ${index}`).toEqual(whole.slice(index + 1))
     }
   })
@@ -280,24 +282,26 @@ describe("createFixtureConnector", () => {
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 4)
 
     for (let consumed = 0; consumed <= events.length + 1; consumed++) {
-      const rest = await collect(connector.sync("chat", cursorAfter(text, consumed), OPEN))
+      const rest = await collect(connector.sync("chat", cursorAfter(text, consumed), OPEN, NEVER))
       expect(
         rest.flatMap((batch) => batch.events),
         `after ${consumed} lines`
       ).toEqual(events.slice(consumed))
     }
-    expect(await collect(connector.sync("chat", null, OPEN))).toEqual(await collect(connector.sync("chat", cursorAfter(text, 0), OPEN)))
+    expect(await collect(connector.sync("chat", null, OPEN, NEVER))).toEqual(
+      await collect(connector.sync("chat", cursorAfter(text, 0), OPEN, NEVER))
+    )
   })
 
   test("picks up the lines added to a file since its cursor was taken", async () => {
     const [first, second, third] = [message("a", 0), message("b", 1), message("c", 2)]
     const folder = workspace({ "chat.jsonl": lines(first) })
     const connector = connectorOn(folder)
-    const [before] = await collect(connector.sync("chat", null, OPEN))
+    const [before] = await collect(connector.sync("chat", null, OPEN, NEVER))
     fs.appendFileSync(path.join(folder, "chat.jsonl"), lines(second, third))
 
     expect(before).toEqual({ events: [first], cursor: cursorAfter(lines(first), 1), failures: [] })
-    expect(await collect(connector.sync("chat", before?.cursor ?? null, OPEN))).toEqual([
+    expect(await collect(connector.sync("chat", before?.cursor ?? null, OPEN, NEVER))).toEqual([
       { events: [second, third], cursor: cursorAfter(lines(first, second, third), 3), failures: [] }
     ])
   })
@@ -311,14 +315,14 @@ describe("createFixtureConnector", () => {
     const first = messages(3)
     const folder = workspace({ "chat.jsonl": lines(...first) })
     const connector = connectorOn(folder)
-    const cursor = (await collect(connector.sync("chat", null, OPEN))).at(-1)?.cursor ?? null
+    const cursor = (await collect(connector.sync("chat", null, OPEN, NEVER))).at(-1)?.cursor ?? null
     const now = rewritten(first).flatMap((event) => (event === undefined ? [] : [event]))
     fs.writeFileSync(path.join(folder, "chat.jsonl"), lines(...now))
 
-    const again = await collect(connector.sync("chat", cursor, OPEN))
+    const again = await collect(connector.sync("chat", cursor, OPEN, NEVER))
 
     expect(again).toEqual([{ events: now, cursor: cursorAfter(lines(...now), now.length), failures: [] }])
-    expect(await collect(connector.sync("chat", again.at(-1)?.cursor ?? null, OPEN))).toEqual([])
+    expect(await collect(connector.sync("chat", again.at(-1)?.cursor ?? null, OPEN, NEVER))).toEqual([])
   })
 
   test("a last line that is cut short, as one still being written is, is left for a later run and not reported", async () => {
@@ -327,11 +331,11 @@ describe("createFixtureConnector", () => {
     const folder = workspace({ "chat.jsonl": whole.slice(0, -40) })
     const connector = connectorOn(folder)
 
-    const early = await collect(connector.sync("chat", null, OPEN))
+    const early = await collect(connector.sync("chat", null, OPEN, NEVER))
     fs.writeFileSync(path.join(folder, "chat.jsonl"), whole)
 
     expect(early).toEqual([{ events: [first, second], cursor: cursorAfter(whole, 2), failures: [] }])
-    expect(await collect(connector.sync("chat", early[0]?.cursor ?? null, OPEN))).toEqual([
+    expect(await collect(connector.sync("chat", early[0]?.cursor ?? null, OPEN, NEVER))).toEqual([
       { events: [third], cursor: cursorAfter(whole, 3), failures: [] }
     ])
   })
@@ -341,11 +345,11 @@ describe("createFixtureConnector", () => {
     const folder = workspace({ "chat.jsonl": `${lines(first)}not an event` })
     const connector = connectorOn(folder)
 
-    const unfinished = await collect(connector.sync("chat", null, OPEN))
+    const unfinished = await collect(connector.sync("chat", null, OPEN, NEVER))
     fs.appendFileSync(path.join(folder, "chat.jsonl"), "\n")
 
     expect(byLine(unfinished)).toEqual([{ events: [first], cursor: { line: 1 }, failures: [] }])
-    expect(byLine(await collect(connector.sync("chat", unfinished[0]?.cursor ?? null, OPEN)))).toEqual([
+    expect(byLine(await collect(connector.sync("chat", unfinished[0]?.cursor ?? null, OPEN, NEVER)))).toEqual([
       { events: [], cursor: { line: 2 }, failures: [unnamed(2)] }
     ])
   })
@@ -367,7 +371,7 @@ describe("createFixtureConnector", () => {
     )
     const connector = connectorOn(workspace({ "chat.jsonl": text }))
 
-    expect(byLine(await collect(connector.sync("chat", null, OPEN)))).toEqual([
+    expect(byLine(await collect(connector.sync("chat", null, OPEN, NEVER)))).toEqual([
       {
         events: [first, last],
         cursor: { line: 11 },
@@ -390,7 +394,7 @@ describe("createFixtureConnector", () => {
     const [first, second] = [message("a", 0), message("b", 1)]
     const connector = connectorOn(workspace({ "chat.jsonl": lines(first, "not an event", second, "nor is this", "nor this") }), 1)
 
-    const batches = await collect(connector.sync("chat", null, OPEN))
+    const batches = await collect(connector.sync("chat", null, OPEN, NEVER))
 
     expect(byLine(batches)).toEqual([
       { events: [first], cursor: { line: 1 }, failures: [] },
@@ -400,7 +404,7 @@ describe("createFixtureConnector", () => {
       { events: [], cursor: { line: 5 }, failures: [unnamed(5)] }
     ])
     for (const [index, batch] of batches.entries()) {
-      const rest = await collect(connector.sync("chat", batch.cursor, OPEN))
+      const rest = await collect(connector.sync("chat", batch.cursor, OPEN, NEVER))
       expect(rest, `resumed from the cursor of batch ${index}`).toEqual(batches.slice(index + 1))
     }
   })
@@ -410,14 +414,14 @@ describe("createFixtureConnector", () => {
     const text = lines(...events)
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
 
-    const early = await collect(connector.sync("chat", null, { end: at(2) }))
+    const early = await collect(connector.sync("chat", null, { end: at(2) }, NEVER))
 
     expect(early).toEqual([
       { events: events.slice(0, 2), cursor: cursorAfter(text, 2), failures: [] },
       { events: events.slice(2, 3), cursor: cursorAfter(text, 3), failures: [] }
     ])
-    expect(await collect(connector.sync("chat", cursorAfter(text, 3), { end: at(2) }))).toEqual([])
-    expect(await collect(connector.sync("chat", cursorAfter(text, 3), { end: at(4) }))).toEqual([
+    expect(await collect(connector.sync("chat", cursorAfter(text, 3), { end: at(2) }, NEVER))).toEqual([])
+    expect(await collect(connector.sync("chat", cursorAfter(text, 3), { end: at(4) }, NEVER))).toEqual([
       { events: events.slice(3), cursor: cursorAfter(text, 5), failures: [] }
     ])
   })
@@ -426,8 +430,8 @@ describe("createFixtureConnector", () => {
     const event = message("m0", 3)
     const connector = connectorOn(workspace({ "chat.jsonl": lines(event) }))
 
-    expect(await collect(connector.sync("chat", null, { end: "2026-03-02T09:02:59.999Z" }))).toEqual([])
-    expect(byLine(await collect(connector.sync("chat", null, { end: "2026-03-02T09:03:00.000Z" })))).toEqual([
+    expect(await collect(connector.sync("chat", null, { end: "2026-03-02T09:02:59.999Z" }, NEVER))).toEqual([])
+    expect(byLine(await collect(connector.sync("chat", null, { end: "2026-03-02T09:03:00.000Z" }, NEVER)))).toEqual([
       { events: [event], cursor: { line: 1 }, failures: [] }
     ])
   })
@@ -437,10 +441,10 @@ describe("createFixtureConnector", () => {
     const text = lines("not an event", early, late, earlier, "nor is this")
     const connector = connectorOn(workspace({ "chat.jsonl": text }))
 
-    expect(await collect(connector.sync("chat", null, { end: at(5) }))).toEqual([
+    expect(await collect(connector.sync("chat", null, { end: at(5) }, NEVER))).toEqual([
       { events: [early], cursor: cursorAfter(text, 2), failures: [unnamed(1)] }
     ])
-    expect(await collect(connector.sync("chat", cursorAfter(text, 2), { end: at(8) }))).toEqual([
+    expect(await collect(connector.sync("chat", cursorAfter(text, 2), { end: at(8) }, NEVER))).toEqual([
       { events: [late, earlier], cursor: cursorAfter(text, 5), failures: [unnamed(5)] }
     ])
   })
@@ -448,8 +452,8 @@ describe("createFixtureConnector", () => {
   test("an empty file yields nothing", async () => {
     const connector = connectorOn(workspace({ "chat.jsonl": "", "blank.jsonl": "\n\n  \n\r\n" }))
 
-    expect(await collect(connector.sync("chat", null, OPEN))).toEqual([])
-    expect(await collect(connector.sync("blank", null, OPEN))).toEqual([])
+    expect(await collect(connector.sync("chat", null, OPEN, NEVER))).toEqual([])
+    expect(await collect(connector.sync("blank", null, OPEN, NEVER))).toEqual([])
   })
 
   test("skips blank lines, which still count as lines, and reads a file whose lines end as Windows ends them", async () => {
@@ -457,7 +461,7 @@ describe("createFixtureConnector", () => {
     const text = `\n${JSON.stringify(first)}\n\n   \n${JSON.stringify(second)}\r\n\r\n${JSON.stringify(third)}`
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
 
-    expect(byLine(await collect(connector.sync("chat", null, OPEN)))).toEqual([
+    expect(byLine(await collect(connector.sync("chat", null, OPEN, NEVER)))).toEqual([
       { events: [first, second], cursor: { line: 5 }, failures: [] },
       { events: [third], cursor: { line: 7 }, failures: [] }
     ])
@@ -477,7 +481,7 @@ describe("createFixtureConnector", () => {
   ])("refuses the cursor %j, which is not a count of lines with their hash", async (cursor, fault) => {
     const connector = connectorOn(workspace({ "okapi-chat.jsonl": lines(message("m0", 0)) }))
 
-    const refusal = await collect(connector.sync("okapi-chat", cursor, OPEN)).catch((err: unknown) => err)
+    const refusal = await collect(connector.sync("okapi-chat", cursor, OPEN, NEVER)).catch((err: unknown) => err)
 
     expect(refusal).toBeInstanceOf(KurokoError)
     // The stream is not named: its name is a file's, and the message may be logged.
@@ -487,13 +491,13 @@ describe("createFixtureConnector", () => {
   test("a stream with no file fails as the file system does", async () => {
     const connector = connectorOn(workspace({ "chat.jsonl": lines(message("m0", 0)) }))
 
-    await expect(collect(connector.sync("absent", null, OPEN))).rejects.toMatchObject({ code: "ENOENT" })
+    await expect(collect(connector.sync("absent", null, OPEN, NEVER))).rejects.toMatchObject({ code: "ENOENT" })
   })
 
   test("cannot be led out of its folder by a stream's name", async () => {
     const folder = workspace({ "chat.jsonl": lines(message("m0", 0)) })
     fs.writeFileSync(path.join(path.dirname(folder), "elsewhere.jsonl"), lines(message("m1", 1)))
 
-    await expect(collect(connectorOn(folder).sync("../elsewhere", null, OPEN))).rejects.toThrow(FileOutsideRootError)
+    await expect(collect(connectorOn(folder).sync("../elsewhere", null, OPEN, NEVER))).rejects.toThrow(FileOutsideRootError)
   })
 })

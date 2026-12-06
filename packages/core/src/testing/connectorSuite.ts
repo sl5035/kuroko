@@ -246,7 +246,10 @@ async function syncAll({ db, accountId, clock, random }: Bench, subject: Connect
   let inserted = 0
   const read: Outcome["read"] = []
   for (const stream of await connector.streams()) {
-    const result = await syncStream({ db, clock, random, logger: platform.logger }, { account: { id: accountId }, connector, stream })
+    const result = await syncStream(
+      { db, clock, random, logger: platform.logger },
+      { account: { id: accountId }, connector, stream, signal: unaborted() }
+    )
     inserted += result.inserted
     read.push({ stream, batches: result.batches, events: result.inserted + result.duplicates })
   }
@@ -263,7 +266,7 @@ async function syncPart(
   const { connector } = fresh(subject, { clock, random })
   const windowEnd = isoTime(clock.now())
   let stored = 0
-  for await (const batch of connector.sync(stream, null, { end: windowEnd })) {
+  for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
     appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd })
     stored += 1
     if (stored === batches) break
@@ -276,7 +279,7 @@ async function replay({ db, accountId, clock, random }: Bench, subject: Connecto
   const windowEnd = isoTime(clock.now())
   let inserted = 0
   for (const stream of await connector.streams()) {
-    for await (const batch of connector.sync(stream, null, { end: windowEnd })) {
+    for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
       inserted += appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd }).inserted
     }
   }
@@ -290,7 +293,7 @@ async function read(subject: ConnectorSubject): Promise<{ stream: string; batche
   const streams: { stream: string; batches: Batch[] }[] = []
   for (const stream of await connector.streams()) {
     const batches: Batch[] = []
-    for await (const batch of connector.sync(stream, null, window)) batches.push(batch)
+    for await (const batch of connector.sync(stream, null, window, unaborted())) batches.push(batch)
     streams.push({ stream, batches })
   }
   return streams
@@ -362,6 +365,11 @@ function checkHeads(subject: ConnectorSubject, objects: RecordedObject[], op: Ev
       check(found === op, `the newest version of ${source} object ${objectId} is ${found}, not ${op}`)
     }
   })
+}
+
+/** A signal nothing aborts, made afresh for each read: the suite calls no read off. */
+function unaborted(): AbortSignal {
+  return new AbortController().signal
 }
 
 function checkSame(actual: unknown[], expected: unknown[], what: string, reference: string): void {

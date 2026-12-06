@@ -38,14 +38,14 @@ const END_OF_TIME = "9999-12-31T23:59:59.999Z"
 export function devHandlers({ db, clock, random, logger, models, files, wake }: DevDependencies): Pick<ServiceHandlers, "dev.seed"> {
   const seams = { db, clock, random, logger }
   return {
-    async "dev.seed"(params, { publish }) {
+    async "dev.seed"(params, { publish, signal }) {
       const folder = await workspaceFolder(files, params.path)
       const connector = createConnector(SOURCE, { files, config: { path: folder } })
       const streams = await workspaceStreams(connector)
       const account = fixtureAccount(db, clock, folder)
       const onAnswersErased = (answerIds: string[]): void => tellAnswersChanged(publish, answerIds)
       try {
-        for (const stream of streams) await syncStream({ ...seams, onAnswersErased }, { account, connector, stream })
+        for (const stream of streams) await syncStream({ ...seams, onAnswersErased }, { account, connector, stream, signal })
         // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
         await drain(seams, derivationHandlers({ db, clock, models }), { ignoreDelays: true })
       } finally {
@@ -53,7 +53,7 @@ export function devHandlers({ db, clock, random, logger, models, files, wake }: 
         wake()
       }
       const { events, chunks } = countAccountRows(db, account.id)
-      const { rejected, heldBack } = await settleLeftOut(seams, connector, account.id, streams)
+      const { rejected, heldBack } = await settleLeftOut(seams, connector, account.id, streams, signal)
       await forgetGoneStreams(seams, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
     }
@@ -85,7 +85,8 @@ async function settleLeftOut(
   { db, clock }: { db: Db; clock: Clock },
   connector: Connector,
   accountId: string,
-  streams: string[]
+  streams: string[],
+  signal: AbortSignal
 ): Promise<{ rejected: number; heldBack: number }> {
   const left = { rejected: 0, heldBack: 0 }
   for (const stream of streams) {
@@ -93,7 +94,7 @@ async function settleLeftOut(
     // What a load has read of a stream runs from its start to the end of the load's window: there a line that is no event was left out.
     const rejected = new Set<string>()
     if (windowEnd !== null) {
-      for await (const { failures } of givingWay(clock, connector.sync(stream, null, { end: windowEnd }))) {
+      for await (const { failures } of givingWay(clock, connector.sync(stream, null, { end: windowEnd }, signal))) {
         for (const failure of failures) rejected.add(itemKey(failure))
       }
       // A failure recorded for a line that has gone, moved or been put right is over, and no event of its object would ever end it.
@@ -101,7 +102,7 @@ async function settleLeftOut(
     }
     left.rejected += rejected.size
     // What it held back runs on from the cursor: from the stream's first event dated after now.
-    for await (const { events } of givingWay(clock, connector.sync(stream, cursorSchema.parse(cursor), { end: END_OF_TIME }))) {
+    for await (const { events } of givingWay(clock, connector.sync(stream, cursorSchema.parse(cursor), { end: END_OF_TIME }, signal))) {
       left.heldBack += events.length
     }
   }

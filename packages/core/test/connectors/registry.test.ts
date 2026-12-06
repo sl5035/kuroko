@@ -9,6 +9,8 @@ import { createTestPlatform } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 
 const WINDOW = { end: "9999-12-31T23:59:59.999Z" }
+/** A signal nothing aborts. */
+const NEVER = new AbortController().signal
 
 /** A made-up document, tombstoned at the given second of a made-up minute. */
 function removal(objectId: string, second: number): SourceEvent {
@@ -76,7 +78,7 @@ describe("createConnector", () => {
     expect(connector.source).toBe("fixture")
     expect(opened).toEqual([folder])
     expect(await connector.streams()).toEqual(["drive"])
-    expect(await collect(connector.sync("drive", null, WINDOW))).toEqual([
+    expect(await collect(connector.sync("drive", null, WINDOW, NEVER))).toEqual([
       { events: EVENTS, cursor: { line: 3, hash: expect.stringMatching(/^[0-9a-f]{64}$/) }, failures: [] }
     ])
   })
@@ -84,7 +86,7 @@ describe("createConnector", () => {
   test("hands the fixture connector the batch size its config gives", async () => {
     const connector = createConnector("fixture", { files: notedFiles().files, config: { path: workspace(), batchSize: 2 } })
 
-    const batches = await collect(connector.sync("drive", null, WINDOW))
+    const batches = await collect(connector.sync("drive", null, WINDOW, NEVER))
 
     expect(batches.map((batch) => batch.events.length)).toEqual([2, 1])
   })

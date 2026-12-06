@@ -293,7 +293,7 @@ export interface Connector {
   /** The streams this account reads, each with its own cursor, mapped from the containers it chose: no request is made for them. */
   streams(): Promise<string[]>
   /** Yields events and checkpoints from where the cursor left off, and stops at the window's end. */
-  sync(stream: string, cursor: Cursor | null, window: SyncWindow): AsyncIterable<Batch>
+  sync(stream: string, cursor: Cursor | null, window: SyncWindow, signal: AbortSignal): AsyncIterable<Batch>
   /**
    * The items as they are now: an event for one the source shows, an entry of `gone` for one it does not, and a failure for
    * one it cannot read.

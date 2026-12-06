@@ -9,6 +9,7 @@ import {
   at,
   message,
   MINUTE,
+  NEVER,
   openBench,
   pagedConnector,
   refuseObject,
@@ -34,8 +35,8 @@ function account(bench: Bench): SourceAccount {
   return stored
 }
 
-function sync(bench: Bench, connector: Connector) {
-  return syncStream(bench, { account: account(bench), connector, stream: STREAM })
+function sync(bench: Bench, connector: Connector, signal = NEVER) {
+  return syncStream(bench, { account: account(bench), connector, stream: STREAM, signal })
 }
 
 /** Returns what the promise rejects with, or undefined when it resolves. */
@@ -72,6 +73,17 @@ describe("syncStream", () => {
       [STREAM, 3]
     ])
     expect(second).toEqual({ batches: 0, inserted: 0, duplicates: 0, failures: 0 })
+  })
+
+  test("hands the connector the very signal it was given, so that whoever calls the run off calls the read off", async () => {
+    const bench = openBench()
+    const { connector, calls } = pagedConnector(PAGES)
+    const signal = new AbortController().signal
+
+    await sync(bench, connector, signal)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.signal).toBe(signal)
   })
 
   test("fixes the window's end when the run starts, however long the run takes", async () => {

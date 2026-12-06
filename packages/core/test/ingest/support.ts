@@ -241,15 +241,15 @@ export function deriveQueued(bench: Bench): Promise<RunSummary> {
  * While `state.failure` is set, a run throws its error once it has yielded that many pages.
  */
 export function pagedConnector(pages: SourceEvent[][], failure: { after: number; error: Error } | null = null) {
-  const calls: { stream: string; cursor: Cursor | null; window: SyncWindow }[] = []
+  const calls: { stream: string; cursor: Cursor | null; window: SyncWindow; signal: AbortSignal }[] = []
   const state = { failure }
   const connector: Connector = {
     source: "fixture",
     capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
     check: () => Promise.resolve(NOTHING_TO_CHECK),
     streams: () => Promise.resolve([STREAM]),
-    async *sync(stream, cursor, window) {
-      calls.push({ stream, cursor, window })
+    async *sync(stream, cursor, window, signal) {
+      calls.push({ stream, cursor, window, signal })
       let read = 0
       for (let page = typeof cursor === "number" ? cursor : 0; page < pages.length; page++) {
         if (state.failure !== null && read === state.failure.after) throw state.failure.error
