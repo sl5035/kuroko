@@ -189,7 +189,7 @@ const SOURCE_FLAGS = { home: TEXT, json: SWITCH } as const
 const CONNECT_FLAGS = { ...SOURCE_FLAGS, label: TEXT, options: TEXT } as const
 const CONFIGURE_FLAGS = { ...SOURCE_FLAGS, container: { ...TEXT, multiple: true }, since: TEXT } as const
 const DAY = /^\d{4}-\d{2}-\d{2}$/
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 
 /**
  * Runs one `kuroko` command to its exit status: 0 when it worked, 1 when it failed, 2 when it was not understood, 130 or 143 on a signal.
@@ -577,8 +577,8 @@ async function seed(folder: string, client: Client): Promise<Answer> {
 }
 
 /**
- * Asks a question and follows its answer to its end. Each line is printed as it arrives, unless JSON was asked for; what
- * is returned comes after them: the sources, how the answer ended, and how long it took.
+ * Asks a question and follows its answer to its end. Each line is printed as it arrives, unless JSON was asked for; what is
+ * returned comes after them: how the answer ended, what each line's check came to, the sources, and how long it took.
  */
 async function ask(
   { question, meetingId, json: asJson }: Extract<Question, { name: "ask" }>,
@@ -616,6 +616,17 @@ async function ask(
       })
     )
     client.on(
+      "answer.check",
+      ofThisAnswer(({ n, state, reason }) => {
+        const at = lines.findIndex((line) => line.n === n)
+        const line = lines[at]
+        if (line === undefined) return
+        // A line that is withdrawn keeps its number and nothing else, as the core hands it back when it is read later.
+        const withdrawn = state === "withdrawn" ? { text: "", citations: [], screenOnly: false } : {}
+        lines[at] = { ...line, ...withdrawn, state, reason, confirmed: state === "confirmed" }
+      })
+    )
+    client.on(
       "answer.citations",
       ofThisAnswer((told) => {
         citations = told.citations
@@ -634,7 +645,9 @@ async function ask(
     throw new RpcError("unavailable", "the connection to the core closed before the answer had ended")
   })
   const end = await Promise.race([ended, cutOff])
-  const text = asJson ? json({ ...end, question: taken, lines, citations }) : describeAnswerEnd(end, citations, lines)
+  // A source that only a withdrawn line cited is no source of the answer any more.
+  const cited = citations.filter(({ n }) => lines.some((line) => line.citations.includes(n)))
+  const text = asJson ? json({ ...end, question: taken, lines, citations: cited }) : describeAnswerEnd(end, cited, lines)
   if (end.error === undefined) return { text }
   // Which key is missing is the first thing to know of a model that is not set up.
   const keysNotSet = end.error === "not_configured" ? await modelKeysNotSet(client) : []

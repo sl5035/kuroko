@@ -43,8 +43,18 @@ const ENDED_AS: Readonly<Partial<Record<AnswerEnd["outcome"], string>>> = {
   conflicting: "conflicting: the sources disagree, and nothing says which of them holds",
   cancelled: "cancelled"
 }
+// A line's state as it is printed. `confirmed` is what a second model found, and is called nothing more than that.
+const CHECKED_AS: Readonly<Record<AnswerLine["state"], string>> = {
+  checking: "checking",
+  confirmed: "confirmed",
+  not_confirmed: "not confirmed",
+  withdrawn: "withdrawn"
+}
 // What is said under lines of which one is not confirmed: its words were checked, and it can still say what its source does not.
-const UNCONFIRMED = "unconfirmed: nothing checked what a line says of the sources it cites, so read each line with its source"
+const NOT_CONFIRMED =
+  "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
+// What is said under lines of which one was taken back after it was printed.
+const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
 
 /**
  * Text that came from a source, a file's name or another process, as it may be printed: every control character is
@@ -126,11 +136,12 @@ export function describeAnswerLine({ kind, text, citations, screenOnly }: Answer
 }
 
 /**
- * What is printed once an answer has ended, after its lines: how it ended where they do not tell, why nothing is recorded, that
- * their claims went unchecked, each source by its number, a search that went without meaning or with it in part, and how long it took.
+ * What is printed once an answer has ended, after its lines: how it ended where they do not tell, why nothing is recorded, what
+ * the check of each line came to, each source by its number, a search that went without meaning or with it in part, and how long it took.
  */
 export function describeAnswerEnd({ outcome, reason, timings, legs }: AnswerEnd, citations: AnswerCitation[], shown: AnswerLine[]): string {
   const ended = reason === undefined ? ENDED_AS[outcome] : `not recorded: ${NOT_RECORDED[reason]}`
+  const checks = shown.map((line) => `  line ${line.n}: ${CHECKED_AS[line.state]}${line.reason === null ? "" : ` (${line.reason})`}`)
   const sources = citations.map(({ n, title, source, ts, url }) => {
     return `  [${n}] ${printable(title)} (${printable(source)}, ${ts.slice(0, 10)})${url === null ? "" : ` ${printable(url)}`}`
   })
@@ -142,7 +153,9 @@ export function describeAnswerEnd({ outcome, reason, timings, legs }: AnswerEnd,
   ]
   return lines([
     ...(ended === undefined ? [] : [ended]),
-    ...(shown.some((line) => !line.confirmed) ? [UNCONFIRMED] : []),
+    ...(checks.length === 0 ? [] : ["checks:", ...checks]),
+    ...(shown.some((line) => line.state === "not_confirmed") ? [NOT_CONFIRMED] : []),
+    ...(shown.some((line) => line.state === "withdrawn") ? [WITHDRAWN] : []),
     ...(sources.length === 0 ? [] : ["sources:", ...sources]),
     // Said whenever search by meaning took no part or reached only some chunks: the answer may have missed what it would find.
     ...(legs === null || legs.vector === "ok" ? [] : [describeLegs(legs)]),
