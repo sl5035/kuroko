@@ -1,10 +1,16 @@
 import type { Happening } from "./timeline"
 
+/** The sources that know a person by an id of their own. A meeting knows none: its channel is the speaker. */
+export const PEOPLE_SOURCES = ["slack", "linear", "github", "gdrive"] as const
+export type PeopleSource = (typeof PEOPLE_SOURCES)[number]
+
 export interface Person {
   id: string
   name: string
   /** The other names the text calls this person by. */
   aliases: string[]
+  /** The id each source that knows the person has for them. Every source hands out its own, so no two are alike. */
+  ids: Partial<Record<PeopleSource, string>>
 }
 
 /** A place where chat messages are posted. */

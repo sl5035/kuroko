@@ -40,6 +40,11 @@ const CUTOVER: Section = {
   text: "Reads switch to the ledger once the totals have matched three nights in a row. Rolling back is a flag flip to the legacy tables."
 }
 
+/** An id as the tracker hands them out, shaped like a random one and told from the others by its last digits. */
+function trackerId(number: number): string {
+  return `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`
+}
+
 /** A moment of a day in UTC, the one time zone the world keeps. */
 function at(day: string, time: string): string {
   return `${day}T${time}:00.000Z`
@@ -52,11 +57,11 @@ export const SMALL_WORLD: World = {
   start: "2026-10-01T00:00:00.000Z",
   end: "2026-11-06T23:59:59.999Z",
   people: [
-    { id: MAYA, name: "Maya Okafor", aliases: ["Maya"] },
-    { id: THEO, name: "Theo Brandt", aliases: ["Theo"] },
-    { id: SAM, name: "Sam Whitlock", aliases: ["Sam", "Whit"] },
-    { id: INES, name: "Ines Calder", aliases: ["Ines"] },
-    { id: JONAS, name: "Jonas Reiter", aliases: ["Jonas"] }
+    { id: MAYA, name: "Maya Okafor", aliases: ["Maya"], ids: { slack: "U01", linear: trackerId(101), github: "4101", gdrive: "7001" } },
+    { id: THEO, name: "Theo Brandt", aliases: ["Theo"], ids: { slack: "U02", linear: trackerId(102), github: "4102", gdrive: "7002" } },
+    { id: SAM, name: "Sam Whitlock", aliases: ["Sam", "Whit"], ids: { slack: "U03", linear: trackerId(103) } },
+    { id: INES, name: "Ines Calder", aliases: ["Ines"], ids: { slack: "U04", linear: trackerId(104) } },
+    { id: JONAS, name: "Jonas Reiter", aliases: ["Jonas"], ids: { slack: "U05", linear: trackerId(105) } }
   ],
   channels: [
     { id: MIGRATION_CHANNEL, name: "billing-migration", visibility: "public" },

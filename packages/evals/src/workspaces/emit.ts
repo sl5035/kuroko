@@ -1,4 +1,4 @@
-import { type EventKind, type PayloadOf, type SourceEvent, sourceEventSchema, type Visibility } from "@kuroko/core/events"
+import { type EventKind, type PayloadOf, personRef, type SourceEvent, sourceEventSchema, type Visibility } from "@kuroko/core/events"
 import type {
   DocumentEdited,
   DocumentWritten,
@@ -14,7 +14,7 @@ import type {
   TaskChanged,
   TaskCreated
 } from "../world/timeline"
-import type { Channel, Person, Question, World } from "../world/world"
+import type { Channel, PeopleSource, Person, Question, World } from "../world/world"
 
 export const SOURCES = ["slack", "linear", "github", "gdrive", "meeting"] as const
 export type Source = (typeof SOURCES)[number]
@@ -119,7 +119,7 @@ export function emitWorkspace(world: World): EmittedWorkspace {
       description: world.description,
       start: world.start,
       end: world.end,
-      people: world.people.map(({ id, name, aliases }) => ({ id, name, aliases }))
+      people: world.people.map(({ id, name, aliases, ids }) => ({ id, name, aliases, ids }))
     },
     questions: world.questions.map((question) => emittedQuestion(state, question))
   }
@@ -177,7 +177,8 @@ function taskCreated(state: State, happening: TaskCreated): SourceEvent[] {
 function taskChanged(state: State, happening: TaskChanged): SourceEvent[] {
   const before = known(state.tasks, happening.task, "task")
   const to = happening.field === "assignee" ? nameOf(state, happening.to) : happening.to
-  const change = { field: happening.field, from: before.fields[happening.field], to, at: happening.at, actorRef: happening.by }
+  const actorRef = refOf(state, "linear", happening.by)
+  const change = { field: happening.field, from: before.fields[happening.field], to, at: happening.at, actorRef }
   const task: Task = { ...before, fields: { ...before.fields, [happening.field]: to }, changes: [...before.changes, change] }
   state.tasks.set(happening.task, task)
   return [issueVersion(state, task, happening)]
@@ -186,7 +187,7 @@ function taskChanged(state: State, happening: TaskChanged): SourceEvent[] {
 /** The task as the tracker reports it after `cause`: every version carries the whole record of changes so far. */
 function issueVersion(state: State, task: Task, cause: TaskCreated | TaskChanged): SourceEvent {
   const { created, fields, changes } = task
-  return upsert(envelope("linear", issueId(created.task), cause, "public"), "issue", {
+  return upsert(envelope(state, "linear", issueId(created.task), cause, "public"), "issue", {
     url: `https://linear.example/issue/${created.task}`,
     createdAt: created.at,
     authorName: nameOf(state, created.by),
@@ -208,7 +209,8 @@ function pullRequestOpened(state: State, happening: PullRequestOpened): SourceEv
 
 function pullRequestMerged(state: State, happening: PullRequestMerged): SourceEvent[] {
   const before = known(state.pullRequests, happening.number, "pull request")
-  const change = { field: "state", from: before.state, to: "merged", at: happening.at, actorRef: happening.by }
+  const actorRef = refOf(state, "github", happening.by)
+  const change = { field: "state", from: before.state, to: "merged", at: happening.at, actorRef }
   const pullRequest: PullRequest = { ...before, state: "merged", changes: [...before.changes, change] }
   state.pullRequests.set(happening.number, pullRequest)
   return [pullRequestVersion(state, pullRequest, happening)]
@@ -216,7 +218,7 @@ function pullRequestMerged(state: State, happening: PullRequestMerged): SourceEv
 
 function pullRequestVersion(state: State, pullRequest: PullRequest, cause: PullRequestOpened | PullRequestMerged): SourceEvent {
   const { opened } = pullRequest
-  return upsert(envelope("github", pullRequestId(opened), cause, "public"), "pull_request", {
+  return upsert(envelope(state, "github", pullRequestId(opened), cause, "public"), "pull_request", {
     url: pullRequestUrl(opened),
     createdAt: opened.at,
     authorName: nameOf(state, opened.by),
@@ -234,7 +236,7 @@ function pullRequestComment(state: State, happening: PullRequestReviewed | PullR
   const objectId = `comment:${happening.id}`
   place(state, happening.id, { source: "github", objectId })
   return [
-    upsert(envelope("github", objectId, happening, "public"), "comment", {
+    upsert(envelope(state, "github", objectId, happening, "public"), "comment", {
       url: `${pullRequestUrl(opened)}#${happening.id}`,
       createdAt: happening.at,
       authorName: nameOf(state, happening.by),
@@ -258,7 +260,7 @@ function documentEdited(state: State, happening: DocumentEdited): SourceEvent[] 
 function documentVersion(state: State, written: DocumentWritten, cause: DocumentWritten | DocumentEdited): SourceEvent {
   const author = nameOf(state, written.by)
   const sections = cause.sections.map((section) => `## ${section.heading}\n\n${section.text}`)
-  return upsert(envelope("gdrive", documentId(written), cause, "public"), "document", {
+  return upsert(envelope(state, "gdrive", documentId(written), cause, "public"), "document", {
     url: `https://gdrive.example/document/${written.id}`,
     createdAt: written.at,
     authorName: author,
@@ -286,19 +288,19 @@ function messagePosted(state: State, happening: MessagePosted): SourceEvent[] {
   }
   place(state, happening.id, { source: "slack", objectId: message.objectId })
   state.messages.set(happening.id, message)
-  return [upsert(envelope("slack", message.objectId, happening, message.visibility), "message", message.payload)]
+  return [upsert(envelope(state, "slack", message.objectId, happening, message.visibility), "message", message.payload)]
 }
 
 function messageEdited(state: State, happening: MessageEdited): SourceEvent[] {
   const before = known(state.messages, happening.message, "message")
   const message: Message = { ...before, payload: { ...before.payload, text: happening.text } }
   state.messages.set(happening.message, message)
-  return [upsert(envelope("slack", message.objectId, happening, message.visibility), "message", message.payload)]
+  return [upsert(envelope(state, "slack", message.objectId, happening, message.visibility), "message", message.payload)]
 }
 
 function messageDeleted(state: State, happening: MessageDeleted): SourceEvent[] {
   const { objectId, visibility } = known(state.messages, happening.message, "message")
-  return [{ ...envelope("slack", objectId, happening, visibility), kind: "message", op: "tombstone", payload: null }]
+  return [{ ...envelope(state, "slack", objectId, happening, visibility), kind: "message", op: "tombstone", payload: null }]
 }
 
 function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
@@ -307,7 +309,7 @@ function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
     // A line exists from the moment it is final, which is when its last word has been said.
     const spoken = { at: new Date(Date.parse(happening.at) + line.endMs).toISOString(), by: line.speaker }
     place(state, `${happening.id}/${seq}`, { source: "meeting", objectId })
-    return upsert(envelope("meeting", objectId, spoken, "private"), "transcript_segment", {
+    return upsert(envelope(state, "meeting", objectId, spoken, "private"), "transcript_segment", {
       url: null,
       createdAt: spoken.at,
       authorName: nameOf(state, line.speaker),
@@ -322,9 +324,13 @@ function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
   })
 }
 
-/** What every event says of the version it reports: the time it happened names the version, so later ones sort after earlier ones. */
-function envelope(source: Source, objectId: string, cause: { at: string; by: string }, visibility: Visibility): Envelope {
-  return { source, objectId, sourceVersion: cause.at, via: "backfill", occurredAt: cause.at, actorRef: cause.by, visibility }
+/**
+ * What every event says of the version it reports: the time it happened names the version, so later ones sort after earlier
+ * ones, and whoever did it is named by the id the source has for them. A meeting names nobody: its channel is the speaker.
+ */
+function envelope(state: State, source: Source, objectId: string, cause: { at: string; by: string }, visibility: Visibility): Envelope {
+  const actorRef = source === "meeting" ? null : refOf(state, source, cause.by)
+  return { source, objectId, sourceVersion: cause.at, via: "backfill", occurredAt: cause.at, actorRef, visibility }
 }
 
 function upsert<K extends EventKind>(common: Envelope, kind: K, payload: PayloadOf<K>): SourceEvent {
@@ -355,6 +361,13 @@ function slackTime(at: string): string {
 
 function nameOf(state: State, personId: string): string {
   return known(state.people, personId, "person").name
+}
+
+/** A person as a source names them, in the one form every event uses; throws for a person the source has no id for. */
+function refOf(state: State, source: PeopleSource, personId: string): string {
+  const id = known(state.people, personId, "person").ids[source]
+  if (id === undefined) throw new Error(`the world refers to the person ${JSON.stringify(personId)} in ${source}, which has no id for them`)
+  return personRef(source, id)
 }
 
 /**

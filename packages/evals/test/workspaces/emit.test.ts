@@ -1,9 +1,9 @@
-import { type SourceEvent, sourceEventSchema } from "@kuroko/core/events"
+import { personRef, type SourceEvent, sourceEventSchema } from "@kuroko/core/events"
 import { describe, expect, test } from "vitest"
 import { emitWorkspace, type ObjectRef, SOURCES, STREAM_FILES, workspaceFiles } from "../../src/workspaces/emit"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import type { Happening, MessagePosted } from "../../src/world/timeline"
-import type { Question, World } from "../../src/world/world"
+import { PEOPLE_SOURCES, type PeopleSource, type Question, type World } from "../../src/world/world"
 import { happenings, holds, only, searchableText } from "../support"
 
 const EMITTED = emitWorkspace(SMALL_WORLD)
@@ -52,6 +52,13 @@ function key(event: Pick<SourceEvent, "source" | "objectId">): string {
   return `${event.source} ${event.objectId}`
 }
 
+/** A person of the small world as a source names them. */
+function refIn(source: PeopleSource, personId: string): string {
+  const id = only(SMALL_WORLD.people.filter((person) => person.id === personId)).ids[source]
+  if (id === undefined) throw new Error(`${source} has no id for ${personId}`)
+  return personRef(source, id)
+}
+
 describe("the files of the small world", () => {
   test("are one stream for each source, the workspace and its questions", () => {
     expect(Object.keys(FILES).sort()).toEqual([
@@ -92,7 +99,9 @@ describe("the files of the small world", () => {
       people: SMALL_WORLD.people
     })
     expect(Object.keys(EMITTED.workspace)).toEqual(["name", "description", "start", "end", "people"])
-    expect(EMITTED.workspace.people.map((person) => Object.keys(person))).toEqual(SMALL_WORLD.people.map(() => ["id", "name", "aliases"]))
+    expect(EMITTED.workspace.people.map((person) => Object.keys(person))).toEqual(
+      SMALL_WORLD.people.map(() => ["id", "name", "aliases", "ids"])
+    )
   })
 
   test("questions.json holds every question, with its evidence named as objects of the streams", () => {
@@ -106,7 +115,7 @@ describe("the files of the small world", () => {
   })
 
   test("the two JSON files are laid out as the formatter lays them out, so formatting the repository leaves them alone", () => {
-    expect(FILES["workspace.json"]).toContain('\n      "aliases": ["Sam", "Whit"]\n')
+    expect(FILES["workspace.json"]).toContain('\n      "aliases": ["Sam", "Whit"],\n      "ids": {\n        "slack": "U03",\n')
     expect(FILES["questions.json"]).toContain('\n    "evidence": [],\n    "previousEvidence": [],\n    "terms": ["budget"]\n  },\n')
     expect(FILES["questions.json"]).toContain('\n      {\n        "source": "linear",\n        "objectId": "issue:ENG-102"\n      },\n')
     expect(FILES["workspace.json"]?.endsWith("\n  ]\n}\n")).toBe(true)
@@ -179,10 +188,23 @@ describe("the events of the small world", () => {
     expect(dates.filter((date) => date === null || date < SMALL_WORLD.start || date > SMALL_WORLD.end)).toEqual([])
   })
 
-  test("were all read in one backfill, by the people the world names", () => {
-    const ids = SMALL_WORLD.people.map((person) => person.id)
+  test("were all read in one backfill, and name whoever did a thing by the id their source has for a person of the world", () => {
+    expect(ALL_EVENTS.filter((event) => event.via !== "backfill")).toEqual([])
+    expect(PEOPLE_SOURCES).toHaveLength(4)
+    for (const source of PEOPLE_SOURCES) {
+      const known = SMALL_WORLD.people.flatMap((person) => (person.ids[source] === undefined ? [] : [refIn(source, person.id)]))
 
-    expect(ALL_EVENTS.filter((event) => event.via !== "backfill" || event.actorRef === null || !ids.includes(event.actorRef))).toEqual([])
+      expect(EMITTED.events[source].length, source).toBeGreaterThan(0)
+      expect(
+        EMITTED.events[source].filter((event) => event.actorRef === null || !known.includes(event.actorRef)),
+        source
+      ).toEqual([])
+    }
+  })
+
+  test("name nobody in a meeting, whose channel is the speaker", () => {
+    expect(EMITTED.events.meeting).toHaveLength(10)
+    expect(EMITTED.events.meeting.filter((event) => event.actorRef !== null)).toEqual([])
   })
 })
 
@@ -195,7 +217,7 @@ describe("chat messages", () => {
         sourceVersion: "2026-10-10T10:07:00.000Z",
         via: "backfill",
         occurredAt: "2026-10-10T10:07:00.000Z",
-        actorRef: "maya",
+        actorRef: "slack:user:U01",
         visibility: "public",
         kind: "message",
         op: "upsert",
@@ -239,6 +261,7 @@ describe("chat messages", () => {
       ["upsert", posted.at, posted.at, posted.text],
       ["upsert", edit.at, edit.at, edit.text]
     ])
+    expect(versions.map((version) => version.actorRef)).toEqual([refIn("slack", posted.by), refIn("slack", edit.by)])
     expect(payloadsOf(objectOf(edit.message)).map((payload) => payload.createdAt)).toEqual([posted.at, posted.at])
   })
 
@@ -250,7 +273,12 @@ describe("chat messages", () => {
       ["upsert", false],
       ["tombstone", true]
     ])
-    expect(headOf(objectOf(deletion.message))).toMatchObject({ kind: "message", occurredAt: deletion.at, sourceVersion: deletion.at })
+    expect(headOf(objectOf(deletion.message))).toMatchObject({
+      kind: "message",
+      occurredAt: deletion.at,
+      sourceVersion: deletion.at,
+      actorRef: "slack:user:U03"
+    })
   })
 
   test("nothing else is ever removed", () => {
@@ -273,14 +301,35 @@ describe("tasks", () => {
 
   test("each version of ENG-101 carries every change the tracker has recorded up to then", () => {
     const changes = payloadsOf(objectOf("ENG-101")).map((payload) => ("changes" in payload ? payload.changes : undefined))
+    const [maya, theo, ines] = ["101", "102", "104"].map((digits) => `linear:user:00000000-0000-4000-8000-000000000${digits}`)
     const recorded = [
-      { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T10:05:00.000Z", actorRef: "maya" },
-      { field: "status", from: "Todo", to: "In Progress", at: "2026-10-12T09:20:00.000Z", actorRef: "theo" },
-      { field: "status", from: "In Progress", to: "In Review", at: "2026-11-03T10:00:00.000Z", actorRef: "theo" },
-      { field: "dueDate", from: "2026-11-14", to: "2026-11-21", at: "2026-11-05T09:10:00.000Z", actorRef: "ines" }
+      { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T10:05:00.000Z", actorRef: maya },
+      { field: "status", from: "Todo", to: "In Progress", at: "2026-10-12T09:20:00.000Z", actorRef: theo },
+      { field: "status", from: "In Progress", to: "In Review", at: "2026-11-03T10:00:00.000Z", actorRef: theo },
+      { field: "dueDate", from: "2026-11-14", to: "2026-11-21", at: "2026-11-05T09:10:00.000Z", actorRef: ines }
     ]
 
     expect(changes).toEqual([0, 1, 2, 3, 4].map((count) => recorded.slice(0, count)))
+  })
+
+  test("each version of a task names whoever created or changed it, by the tracker's id for them", () => {
+    const made = (task: string) => versionsOf(objectOf(task)).map((version) => [version.occurredAt, version.actorRef])
+    const [maya, theo, sam, ines, jonas] = ["101", "102", "103", "104", "105"].map(
+      (digits) => `linear:user:00000000-0000-4000-8000-000000000${digits}`
+    )
+
+    expect(made("ENG-101")).toEqual([
+      ["2026-10-01T09:30:00.000Z", jonas],
+      ["2026-10-10T10:05:00.000Z", maya],
+      ["2026-10-12T09:20:00.000Z", theo],
+      ["2026-11-03T10:00:00.000Z", theo],
+      ["2026-11-05T09:10:00.000Z", ines]
+    ])
+    expect(made("ENG-102")).toEqual([
+      ["2026-10-02T10:00:00.000Z", ines],
+      ["2026-10-06T09:15:00.000Z", sam],
+      ["2026-10-30T16:00:00.000Z", sam]
+    ])
   })
 
   test("a task keeps its key, title, author and link through every version", () => {
@@ -307,8 +356,12 @@ describe("the pull request", () => {
       [{ state: "open", reviewer: "Maya Okafor" }, []],
       [
         { state: "merged", reviewer: "Maya Okafor" },
-        [{ field: "state", from: "open", to: "merged", at: "2026-11-02T09:45:00.000Z", actorRef: "theo" }]
+        [{ field: "state", from: "open", to: "merged", at: "2026-11-02T09:45:00.000Z", actorRef: "github:user:4102" }]
       ]
+    ])
+    expect(versionsOf(objectOf("#214")).map((version) => [version.occurredAt, version.actorRef])).toEqual([
+      ["2026-10-27T11:00:00.000Z", "github:user:4102"],
+      ["2026-11-02T09:45:00.000Z", "github:user:4102"]
     ])
     expect(headOf(objectOf("#214"))).toMatchObject({
       objectId: "pull_request:tallybrook/ledger-service#214",
@@ -325,7 +378,7 @@ describe("the pull request", () => {
         {
           objectId: `comment:${comment.id}`,
           kind: "comment",
-          actorRef: comment.by,
+          actorRef: refIn("github", comment.by),
           payload: { parentId: objectOf("#214").objectId, text: comment.text, createdAt: comment.at }
         }
       ])
@@ -357,7 +410,10 @@ describe("the document", () => {
       payload.createdAt
     ])
 
-    expect(versionsOf(objectOf("billing-migration-design")).map((version) => version.actorRef)).toEqual(["maya", "theo"])
+    expect(versionsOf(objectOf("billing-migration-design")).map((version) => version.actorRef)).toEqual([
+      "gdrive:user:7001",
+      "gdrive:user:7002"
+    ])
     expect(written).toEqual([
       ["Maya Okafor", "2026-10-05T14:00:00.000Z"],
       ["Maya Okafor", "2026-10-05T14:00:00.000Z"]
@@ -508,7 +564,7 @@ describe("emitting any world", () => {
     description: "One person and one channel.",
     start: "2026-10-01T00:00:00.000Z",
     end: "2026-10-01T23:59:59.999Z",
-    people: [{ id: "ada", name: "Ada Quill", aliases: [] }],
+    people: [{ id: "ada", name: "Ada Quill", aliases: [], ids: { slack: "U09", linear: "L09" } }],
     channels: [{ id: "C09", name: "general", visibility: "public" }],
     timeline: [HELLO],
     questions: []
@@ -547,6 +603,24 @@ describe("emitting any world", () => {
     expect(() => emitWorkspace({ ...TINY, timeline: [happening] })).toThrow(
       `the world refers to ${named}, which does not exist at that point`
     )
+  })
+
+  test("refuses a timeline in which a person does a thing in a source that has no id for them", () => {
+    const opened: Happening = {
+      type: "pull_request.opened",
+      at: HELLO.at,
+      by: "ada",
+      number: 9,
+      repository: "made-up/wombats",
+      title: "Count the wombats",
+      description: "A made-up pull request.",
+      reviewer: "ada"
+    }
+
+    expect(() => emitWorkspace({ ...TINY, timeline: [opened] })).toThrow(
+      'the world refers to the person "ada" in github, which has no id for them'
+    )
+    expect(emitWorkspace(TINY).events.slack.map((event) => event.actorRef)).toEqual(["slack:user:U09"])
   })
 
   test("refuses a question whose evidence is nothing the world has", () => {

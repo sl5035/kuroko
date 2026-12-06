@@ -7,27 +7,51 @@
     {
       "id": "maya",
       "name": "Maya Okafor",
-      "aliases": ["Maya"]
+      "aliases": ["Maya"],
+      "ids": {
+        "slack": "U01",
+        "linear": "00000000-0000-4000-8000-000000000101",
+        "github": "4101",
+        "gdrive": "7001"
+      }
     },
     {
       "id": "theo",
       "name": "Theo Brandt",
-      "aliases": ["Theo"]
+      "aliases": ["Theo"],
+      "ids": {
+        "slack": "U02",
+        "linear": "00000000-0000-4000-8000-000000000102",
+        "github": "4102",
+        "gdrive": "7002"
+      }
     },
     {
       "id": "sam",
       "name": "Sam Whitlock",
-      "aliases": ["Sam", "Whit"]
+      "aliases": ["Sam", "Whit"],
+      "ids": {
+        "slack": "U03",
+        "linear": "00000000-0000-4000-8000-000000000103"
+      }
     },
     {
       "id": "ines",
       "name": "Ines Calder",
-      "aliases": ["Ines"]
+      "aliases": ["Ines"],
+      "ids": {
+        "slack": "U04",
+        "linear": "00000000-0000-4000-8000-000000000104"
+      }
     },
     {
       "id": "jonas",
       "name": "Jonas Reiter",
-      "aliases": ["Jonas"]
+      "aliases": ["Jonas"],
+      "ids": {
+        "slack": "U05",
+        "linear": "00000000-0000-4000-8000-000000000105"
+      }
     }
   ]
 }

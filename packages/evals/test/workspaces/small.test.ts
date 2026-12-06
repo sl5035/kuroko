@@ -86,6 +86,17 @@ describe("the small world", () => {
     expect(named.filter((id) => !people.some((person) => person.id === id))).toEqual([])
   })
 
+  test("knows each person by an id of each source they act in: all five in the chat and the tracker, two on GitHub and in the documents", () => {
+    // Every source hands out ids of its own shape, so no id of a person is like another: nothing joins two of them by accident.
+    expect(Object.fromEntries(people.map((person) => [person.id, person.ids]))).toEqual({
+      maya: { slack: "U01", linear: "00000000-0000-4000-8000-000000000101", github: "4101", gdrive: "7001" },
+      theo: { slack: "U02", linear: "00000000-0000-4000-8000-000000000102", github: "4102", gdrive: "7002" },
+      sam: { slack: "U03", linear: "00000000-0000-4000-8000-000000000103" },
+      ines: { slack: "U04", linear: "00000000-0000-4000-8000-000000000104" },
+      jonas: { slack: "U05", linear: "00000000-0000-4000-8000-000000000105" }
+    })
+  })
+
   test("posts every message in a channel it has", () => {
     expect(new Set(channels.map((channel) => channel.id)).size).toBe(channels.length)
     expect(MESSAGES.filter((posted) => !channels.some((channel) => channel.id === posted.channel))).toEqual([])
