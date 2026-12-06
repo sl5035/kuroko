@@ -1,15 +1,8 @@
 import { createHash } from "node:crypto"
-import fs from "node:fs"
-import path from "node:path"
 import { describe, expect, test } from "vitest"
-import { z } from "zod"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "../../../src/answer/prompts/fast"
-
-const WORKSPACES = path.resolve(import.meta.dirname, "../../../../../fixtures/workspaces")
-const PEOPLE_SCHEMA = z.object({ people: z.array(z.object({ name: z.string(), aliases: z.array(z.string()) })) })
-const ANSWERS_SCHEMA = z.array(z.object({ answer: z.string().nullable(), previous: z.string().nullable() }))
-const DAY = /\d{4}-\d{2}-\d{2}/g
+import { holds, workspaceAnswers } from "./support"
 
 /** Every text of the prompt as one, with made-up values where a request puts its own. */
 function everyText(): string {
@@ -23,27 +16,6 @@ function everyText(): string {
     fastMessage({ ...inMeeting, screen: false }),
     fastMessage({ ...inMeeting, screen: true })
   ].join("\n---\n")
-}
-
-/**
- * What the made-up workspaces answer a question with: their people under every name, each answer of their question sets
- * with the one it replaced, and every day their files date.
- */
-function workspaceAnswers(): string[] {
-  return fs.readdirSync(WORKSPACES).flatMap((workspace) => {
-    const read = (file: string): string => fs.readFileSync(path.join(WORKSPACES, workspace, file), "utf8")
-    const { people } = PEOPLE_SCHEMA.parse(JSON.parse(read("workspace.json")))
-    const answers = ANSWERS_SCHEMA.parse(JSON.parse(read("questions.json"))).flatMap(({ answer, previous }) => [answer, previous])
-    const days = fs.readdirSync(path.join(WORKSPACES, workspace)).flatMap((file) => read(file).match(DAY) ?? [])
-    const all = [...people.flatMap(({ name, aliases }) => [name, ...aliases]), ...answers.flatMap((answer) => answer ?? []), ...days]
-    return [...new Set(all)]
-  })
-}
-
-/** Whether a text holds a phrase as whole words, in any case. */
-function holds(text: string, phrase: string): boolean {
-  const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, "iu").test(text)
 }
 
 describe("the fast path's prompt", () => {
