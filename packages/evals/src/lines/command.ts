@@ -69,9 +69,8 @@ const EXIT_KEPT = 0
 const EXIT_NOT_KEPT = 1
 
 /**
- * Puts every labelled line of the small world to the checker of a core of its own, with the key the environment holds, and
- * prints the score. Keeps the model's replies and the score, as `line-check-<provider>` in the two folders, unless a line got
- * no verdict or a call failed. Resolves to the exit status: 0 when the recording and its result were kept, 1 when nothing was.
+ * Puts every labelled line to the checker of a core of its own, with the key the environment holds, prints the score, and keeps the
+ * replies and the score unless a line got no verdict or a call failed. Resolves to the exit status: 0 when they were kept, 1 when not.
  */
 export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): Promise<number> {
   const keys = secretsFromEnv(host.env)
@@ -107,9 +106,8 @@ export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): P
 }
 
 /**
- * Puts every labelled line of the small world once to the checker of a core that answers from a recording made with a provider,
- * and reaches none. Resolves to the score and to what each line came to. Rejects at the first line the recording does not
- * answer, naming it and saying what a recording rests on and what to do without a key.
+ * Puts every labelled line once to the checker of a core that answers from a recording made with a provider, and reaches none.
+ * Rejects at the first line the recording does not answer, naming it and saying what a recording rests on and what to do without a key.
  */
 export async function replayLineChecks(
   recording: readonly string[],
@@ -205,9 +203,8 @@ function failureOf(call: string): string[] {
 }
 
 /**
- * What keeps a run from being kept, a sentence for each cause with the lines concerned, and none for a run to keep. The score
- * is read against every line, so each needs a verdict. A call that failed is replayed otherwise than it ran: tried again it
- * waits on the clock, and failures can open a breaker.
+ * What keeps a run from being kept, a sentence for each cause with its lines. The score is read against every line, so each needs a
+ * verdict, and a call that failed is replayed otherwise than it ran: tried again it waits on the clock, and failures can open a breaker.
  */
 function faultsOf(checked: readonly Asked[]): string[] {
   const ids = (lines: readonly Asked[]): string => lines.map(({ line }) => line.id).join(", ")

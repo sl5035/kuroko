@@ -1,7 +1,6 @@
 /**
- * What the evaluation takes of the core's own parts, under the package's name: the store a benchmark fills, the embedding work
- * it runs, the searches it times, how far a search looks, the rule a command reads its keys from the environment by, and the
- * failure a test scripts a provider with. It only hands them on, and nothing inside the core imports it.
+ * What the evaluation takes of the core's own parts, under the package's name: a benchmark's store, embedding work and searches, how far
+ * a search looks, the reader of the environment's keys and a provider's failure. It only hands them on; nothing in the core imports it.
  */
 export { searchKeyword, STOP_WORD_COUNT } from "./index/keyword"
 export { createRetriever, LEG_DEPTH, searchDepths } from "./index/retrieval"

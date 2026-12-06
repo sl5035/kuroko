@@ -118,9 +118,8 @@ function failing(id: string, times: number, failure: ProviderError["failure"]): 
 }
 
 /**
- * What a test runs the command with in place of the providers: a stand-in for each, which makes its reply to every call
- * from the request, a clock set after the workspace's end, and two folders of the test's own that do not exist yet.
- * With `replies` null no reply is scripted, and a call that reached a stand-in would fail.
+ * What a test runs the command with in place of the providers: a stand-in for each, which makes every reply from its request, a clock
+ * set after the workspace's end, and two folders that do not exist yet. With `replies` null, a call that reached a stand-in would fail.
  */
 function standIns(replies: Reply | null = replying(), workspaceDir: string = SMALL_WORKSPACE_DIR) {
   const clock = new FakeClock(Date.parse(SMALL_WORLD.end) + 1)
@@ -171,9 +170,8 @@ async function keptRun(provider: Provider = "openai", into?: Folders): Promise<F
 }
 
 /**
- * Replays each recording a folder holds, as `line-check-<provider>.jsonl`, on a core that reaches no provider, and holds it to
- * the result kept for it in the other folder: the same score, and every line as it came. Resolves to the names of the
- * recordings it replayed, which are none for a folder that is not there.
+ * Replays each recording a folder holds on a core that reaches no provider, and holds it to the result kept for it in the other folder:
+ * the same score, and every line as it came. Resolves to the names of the recordings it replayed: none for a folder that is not there.
  */
 async function replayKept({ recordingDir, resultDir }: Folders): Promise<string[]> {
   const replayed: string[] = []
