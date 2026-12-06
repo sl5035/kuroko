@@ -9,6 +9,7 @@ import {
   leaseJob,
   nextRunAt,
   openJob,
+  openStreamRunTimes,
   recordJobFailure,
   releaseJobs
 } from "../../src/store/index"
@@ -299,6 +300,52 @@ describe("deleteAccountJobs", () => {
     expect(left(bench)).toEqual([
       { kind: "sync", key: "A:issues", status: "pending" },
       { kind: "sync", key: "AB:issues", status: "pending" }
+    ])
+  })
+})
+
+describe("openStreamRunTimes", () => {
+  test("names the open jobs of an account's streams, one whose name holds a colon among them, and no job of an account whose id begins with it", () => {
+    const bench = openBench()
+    ask(bench, "A1:issues", 0, "sync")
+    ask(bench, "A1:channel:launch", 5_000, "sync")
+    leaseJob(bench.db, ask(bench, "A1:comments", MINUTE, "sync"), { until: at(6), at: at(1) })
+    // A digit sorts before the colon and a letter after it: an id that goes on with either is another account's.
+    ask(bench, "A10:issues", 0, "sync")
+    ask(bench, "A1B:issues", 0, "sync")
+    ask(bench, "A1", 0, "check")
+    ask(bench, "A1:issues", HOUR, "tidy")
+    recordJobFailure(bench.db, ask(bench, "A1:cycles", 0, "sync"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+
+    expect(openStreamRunTimes(bench.db, "sync", "A1")).toEqual(
+      new Map([
+        ["A1:channel:launch", at(0, 5)],
+        ["A1:comments", at(1)],
+        ["A1:issues", at(0)]
+      ])
+    )
+    expect(["A10", "A1B"].map((accountId) => [...openStreamRunTimes(bench.db, "sync", accountId)])).toEqual([
+      [["A10:issues", at(0)]],
+      [["A1B:issues", at(0)]]
+    ])
+    expect(openStreamRunTimes(bench.db, "sync", "A")).toEqual(new Map())
+    // The check's key is the account's id alone, and names no stream.
+    expect(openStreamRunTimes(bench.db, "check", "A1")).toEqual(new Map())
+  })
+
+  // The plan is of a search of the test's own, in the words of the function's: it holds the index and what the index serves.
+  test("is answered from the index of open jobs", () => {
+    const bench = openBench()
+
+    const plan = bench.db.all<{ detail: string }>(
+      "EXPLAIN QUERY PLAN SELECT key, run_at FROM job WHERE kind = ? AND status IN ('pending', 'running') AND key >= ? AND key < ?",
+      "sync",
+      "A1:",
+      "A1;"
+    )
+
+    expect(plan.map((step) => step.detail)).toEqual([
+      expect.stringMatching(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\? AND key>\? AND key<\?\)/)
     ])
   })
 })

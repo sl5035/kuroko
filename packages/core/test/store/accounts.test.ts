@@ -25,6 +25,7 @@ import {
   saveCheckError,
   saveCursor,
   saveFailure,
+  saveLimit,
   setAccountPaused,
   setAccountStatus,
   type AccountIdentity,
@@ -105,7 +106,7 @@ describe("isBeingRemoved", () => {
 })
 
 describe("deleteAccountRows", () => {
-  const TABLES: AccountTable[] = ["chunk", "object_head", "source_event", "sync_failure", "sync_stream"]
+  const TABLES: AccountTable[] = ["chunk", "object_head", "source_event", "sync_failure", "sync_limit", "sync_stream"]
 
   /** How many rows each of the tables holds for an account. */
   function held({ db }: Bench, accountId: string): number[] {
@@ -114,7 +115,10 @@ describe("deleteAccountRows", () => {
     )
   }
 
-  /** A bench whose two accounts each hold six short notes, their chunks, a cursor and two failures, the first marked for removal. */
+  /**
+   * A bench whose two accounts each hold six short notes, their chunks, a cursor, two failures and two limits, the first
+   * marked for removal.
+   */
   async function twoAccounts(): Promise<Bench> {
     const bench = openBench()
     connect(bench.db, OTHER_ACCOUNT)
@@ -122,6 +126,7 @@ describe("deleteAccountRows", () => {
       const notes = Array.from({ length: 6 }, (_, n) => document(`note-${n}`, { text: `Note ${n} on herons.` }))
       const failures = ["m8", "m9"].map((objectId) => ({ source: "slack", kind: "message", objectId, reason: "unreadable_item" }))
       append(bench, notes, { accountId, cursor: "page-2", failures })
+      for (const resource of ["core", "search"]) saveLimit(bench.db, { accountId, resource, until: at(60), at: at(0) })
     }
     await deriveQueued(bench)
     setAccountStatus(bench.db, ACCOUNT, "disconnected")
@@ -208,7 +213,7 @@ describe("deleteAccountRows", () => {
     expect(() => deleteAccountRows(bench.db, OTHER_ACCOUNT, "source_event", { rows: 50, bytes: 1_000_000 })).toThrow(
       "source_event is append-only: rows are removed only with a disconnected account"
     )
-    expect(held(bench, OTHER_ACCOUNT)).toEqual([6, 6, 6, 2, 1])
+    expect(held(bench, OTHER_ACCOUNT)).toEqual([6, 6, 6, 2, 2, 1])
   })
 
   test("takes the notes of which objects answers were cut from, and with each what its answer said: another account's answer keeps it", async () => {

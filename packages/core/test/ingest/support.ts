@@ -13,7 +13,7 @@ import { appendBatch, type AppendResult } from "../../src/ingest/append"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
 import { seededRandom, type Random } from "../../src/platform/random"
-import { insertAccount, openStore, type Db, type SourceAccount } from "../../src/store"
+import { insertAccount, openStore, type AccountTable, type Db, type SourceAccount } from "../../src/store"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { closing } from "../store/support"
@@ -335,9 +335,6 @@ export function queuedUnits(db: Db): QueuedJob[] {
 }
 
 /** Every row of a table, for comparing what a call left behind. */
-export function rows(
-  db: Db,
-  table: "source_event" | "object_head" | "chunk" | "job" | "sync_stream" | "sync_failure" | "source_account" | "answer_object"
-) {
+export function rows(db: Db, table: AccountTable | "job" | "source_account") {
   return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
 }

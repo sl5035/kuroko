@@ -157,6 +157,7 @@ const CONTENT_OF = {
   object_head: null,
   source_event: "payload_json",
   sync_failure: null,
+  sync_limit: null,
   sync_stream: null
 } as const
 const ACCOUNT_COLUMNS = "id, source, label, config_json AS configJson, status, created_at AS createdAt"

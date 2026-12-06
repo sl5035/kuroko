@@ -171,6 +171,18 @@ export function nextRunAt(db: Db, kinds: string[]): string | undefined {
   return row?.runAt ?? undefined
 }
 
+/** When each open job of a kind that is about one of an account's streams may run, by the job's key. */
+export function openStreamRunTimes(db: Db, kind: string, accountId: string): Map<string, string> {
+  const rows = db.all<{ key: string; runAt: string }>(
+    "SELECT key, run_at AS runAt FROM job WHERE kind = ? AND status IN ('pending', 'running') AND key >= ? AND key < ?",
+    kind,
+    `${accountId}:`,
+    // The character after the colon: the range holds every key that begins with the id and a colon, and no other account's.
+    `${accountId};`
+  )
+  return new Map(rows.map(({ key, runAt }) => [key, runAt]))
+}
+
 /**
  * Whether a job of the kind is owed a run: one whose time has come, or one that failed and waits to be tried again.
  * A job that waits out a delay it was asked for with is not.

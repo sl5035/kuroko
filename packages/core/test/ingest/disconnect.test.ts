@@ -6,7 +6,7 @@ import { embedBatch, vectorIndexInUse } from "../../src/ingest/embed"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB, truncationHandlers } from "../../src/ingest/truncate"
 import { searchKeyword } from "../../src/index/keyword"
-import { finishAnswer, insertAnswer, listAccounts, readAccount, removeOrphanVectors } from "../../src/store"
+import { finishAnswer, insertAnswer, listAccounts, readAccount, removeOrphanVectors, saveLimit } from "../../src/store"
 import { embeddings, fullVectorRows, openVectorBench, storedVectors } from "../index/support"
 import { modelsOver } from "../server/support"
 import {
@@ -60,7 +60,7 @@ function refuseDeletes(bench: Bench, table: (typeof EVERY_TABLE)[number] | "job"
   return { allow: () => bench.db.exec("DROP TRIGGER refuse_deletes") }
 }
 
-/** Fills two accounts with events, chunks, a cursor and a failure each. */
+/** Fills two accounts with events, chunks, a cursor, a failure and a limit each. */
 async function twoAccounts(): Promise<Bench> {
   const bench = openBench()
   connect(bench.db, OTHER_ACCOUNT)
@@ -68,6 +68,7 @@ async function twoAccounts(): Promise<Bench> {
     const failures = [{ source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }]
     append(bench, [message("m1"), issue("issue-1"), document("doc-1")], { accountId, cursor: "page-2", failures })
     append(bench, [removal("tombstone", message("m1"), at(5))], { accountId })
+    saveLimit(bench.db, { accountId, resource: "core", until: at(60), at: at(0) })
   }
   await deriveQueued(bench)
   // The two deletions left the database's log file to be emptied: done here, so that a test begins with nothing queued.
@@ -195,12 +196,13 @@ describe("the removal of an account, run to its end by the background work", () 
 
   test("removes each of them itself, without leaning on the database to follow a deleted account", async () => {
     const bench = await twoAccounts()
+    const withLimits = [...ACCOUNT_TABLES, "sync_limit"]
     bench.db.exec("PRAGMA foreign_keys = OFF")
 
     await removed(bench, ACCOUNT)
 
-    expect(held(bench, ACCOUNT)).toEqual([0, 0, 0, 0, 0])
-    expect(held(bench, OTHER_ACCOUNT)).toEqual([4, 3, 2, 1, 1])
+    expect(held(bench, ACCOUNT, withLimits)).toEqual([0, 0, 0, 0, 0, 0])
+    expect(held(bench, OTHER_ACCOUNT, withLimits)).toEqual([4, 3, 2, 1, 1, 1])
   })
 
   test("takes the account's text out of the full-text index, and leaves the index in step", async () => {
@@ -293,7 +295,7 @@ describe("the removal of an account, run to its end by the background work", () 
 describe("the steps of a removal", () => {
   const NOTES = 30
 
-  /** A bench whose account holds thirty short notes, each a chunk, and whose other account holds one. */
+  /** A bench whose account holds thirty short notes, each a chunk, and whose other account holds one; each has a limit. */
   async function withNotes(): Promise<Bench> {
     const bench = openBench()
     connect(bench.db, OTHER_ACCOUNT)
@@ -302,6 +304,7 @@ describe("the steps of a removal", () => {
     )
     append(bench, notes, { cursor: "page-2", failures: [{ source: "gdrive", kind: "document", objectId: "note-x", reason: "too_large" }] })
     append(bench, [document("note-kept", { text: "The quokka census is kept." })], { accountId: OTHER_ACCOUNT })
+    for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) saveLimit(bench.db, { accountId, resource: "core", until: at(60), at: at(0) })
     await deriveQueued(bench)
     return bench
   }
@@ -341,8 +344,8 @@ describe("the steps of a removal", () => {
   test("each run takes rows of one table and no more than a step may, the tables in turn, and the last run the account and its request", async () => {
     const bench = await withNotes()
     const handlers = disconnectHandlers(bench)
-    // An answer that was cut from one of the notes: the note of that is a row of the account too.
-    const everyTable = [...ACCOUNT_TABLES, "answer_object"]
+    // An answer that was cut from one of the notes: the note of that is a row of the account too, as its limit is.
+    const everyTable = [...ACCOUNT_TABLES, "answer_object", "sync_limit"]
     insertAnswer(bench.db, {
       id: "answer-1",
       meetingId: null,
@@ -376,7 +379,7 @@ describe("the steps of a removal", () => {
       return tables.filter((table) => table.rows !== 0)
     })
     const most = new Map(REMOVAL_STEPS.map((step) => [step.table as string, step.rows]))
-    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1])
+    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1, 1])
     expect(taken.filter((tables) => tables.length > 1)).toEqual([])
     expect(taken.flat().filter(({ table, rows: count }) => count < 1 || count > (most.get(table) ?? 0))).toEqual([])
     expect([...new Set(taken.flat().map(({ table }) => table))]).toEqual(REMOVAL_STEPS.map((step) => step.table))

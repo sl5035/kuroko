@@ -124,6 +124,7 @@ export {
   leaseJob,
   nextRunAt,
   openJob,
+  openStreamRunTimes,
   recordJobFailure,
   releaseJobs,
   requeueJob,
@@ -154,6 +155,18 @@ export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./m
 export { MIGRATIONS } from "./migrations"
 export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
+export {
+  clearUnavailableRuns,
+  countUnavailableRun,
+  dropPassedLimits,
+  endReconcile,
+  limitedUntil,
+  readStreamRun,
+  restartUnavailableWaits,
+  saveLimit,
+  setAsideCounts,
+  type StreamRun
+} from "./streamRuns"
 export {
   closeSttUsageLeftOpen,
   insertSttUsage,
