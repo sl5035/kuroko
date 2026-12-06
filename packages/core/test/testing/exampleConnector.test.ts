@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { Connector, Cursor, ItemRef, SourceEvent, SyncWindow } from "../../src/connectors/contract"
 import { ConnectorError, RateLimitedError, SchemaDriftError, SecretNotHeldError } from "../../src/connectors/errors"
 import { CONNECTORS, createConnector } from "../../src/connectors/registry"
-import { createAllowList, type Http } from "../../src/platform/http"
+import { createAllowList } from "../../src/platform/http"
 import {
   connectorSuite,
   createExampleConnector,
@@ -113,19 +113,9 @@ function isWhole(connector: Connector): connector is WholeConnector {
  */
 function setup(recordings: RecordedExchange[] = [], options: Partial<ExampleConnectorOptions> = {}, hosts = EXAMPLE_HOSTS) {
   const { http } = createTestPlatform({ clock: new FakeClock(START), allowList: createAllowList([...hosts]), recordings })
-  const signals: unknown[] = []
-  // The double keeps no signal, so the one each request is handed is noted on its way to the double.
-  const noting: Http = {
-    fetch(input, init) {
-      signals.push(init?.signal)
-      return http.fetch(input, init)
-    },
-    rateLimit: (host) => http.rateLimit(host),
-    limited: (response) => http.limited(response)
-  }
-  const connector = createExampleConnector({ http: noting, token: () => Promise.resolve(TOKEN), streams: ["chat"], ...options })
+  const connector = createExampleConnector({ http, token: () => Promise.resolve(TOKEN), streams: ["chat"], ...options })
   if (!isWhole(connector)) throw new Error("the example connector lacks fetch or listIds")
-  return { connector, http, signals }
+  return { connector, http }
 }
 
 async function collect<Page>(pages: AsyncIterable<Page>): Promise<Page[]> {
@@ -219,7 +209,13 @@ describe("createExampleConnector", () => {
     await collect(connector.listIds("chat", null, NEVER))
 
     expect(http.requests).toEqual(
-      paths.map((path) => ({ method: "GET", url: `${BASE}${path}`, headers: { authorization: "Bearer made-up-token" }, body: "" }))
+      paths.map((path) => ({
+        method: "GET",
+        url: `${BASE}${path}`,
+        headers: { authorization: "Bearer made-up-token" },
+        body: "",
+        signal: NEVER
+      }))
     )
   })
 
@@ -250,13 +246,13 @@ describe("createExampleConnector", () => {
   test.each(READS)(
     "hands the signal of a %s on to its request, so that calling the read off calls the request off",
     async (_name, path, read) => {
-      const { connector, signals } = setup([get(path, 500)])
+      const { connector, http } = setup([get(path, 500)])
       const caller = new AbortController()
 
       await failureOf(read(connector, caller.signal))
 
-      expect(signals).toHaveLength(1)
-      expect(signals[0]).toBe(caller.signal)
+      expect(http.requests).toHaveLength(1)
+      expect(http.requests[0]?.signal).toBe(caller.signal)
     }
   )
 

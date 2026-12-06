@@ -20,7 +20,7 @@ import {
   UnavailableError
 } from "../connectors/errors"
 import type { ConnectorEntry } from "../connectors/registry"
-import type { Http } from "../platform/http"
+import { httpDate, type Http } from "../platform/http"
 
 export interface ExampleConnectorOptions {
   http: Http
@@ -63,12 +63,6 @@ const missingSchema = z.object({ missing: z.array(z.string()) })
 // What an item of the wrong shape still says of itself, to name its failure by; one that is no object at all says nothing.
 const labelSchema = z.string().min(1).catch(UNKNOWN)
 const labelsSchema = z.object({ id: labelSchema, kind: labelSchema }).catch({ id: UNKNOWN, kind: UNKNOWN })
-// When a reply says it was sent, in the one form HTTP writes today. A text of that form that names no time is refused too.
-const sentAtSchema = z
-  .string()
-  .regex(/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/)
-  .transform((text) => Date.parse(text))
-  .pipe(z.number())
 
 const OPS = { live: "upsert", deleted: "tombstone", hidden: "absent" } as const
 
@@ -162,9 +156,9 @@ export function createExampleConnector({ http, token, streams, baseUrl }: Exampl
       let at = 0
       for (const { objectId, kind } of items) {
         const response = await get(`/v1/items/${encodeURIComponent(objectId)}`, signal, [200, 404, 410])
-        const sentAt = sentAtSchema.safeParse(response.headers.get("date"))
-        if (!sentAt.success) throw new SchemaDriftError("headers.date")
-        at = Math.max(at, sentAt.data)
+        const sentAt = httpDate(response.headers.get("date"))
+        if (sentAt === null) throw new SchemaDriftError("headers.date")
+        at = Math.max(at, sentAt)
         if (response.status !== 200) gone.push({ objectId, kind, how: response.status === 410 ? "deleted" : "hidden" })
         else {
           const one = eventOf(await jsonOf(response), "poll")

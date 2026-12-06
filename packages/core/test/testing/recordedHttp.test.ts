@@ -147,10 +147,30 @@ describe("RecordedHttp", () => {
         method: "POST",
         url: ITEMS,
         headers: expect.objectContaining({ authorization: "Bearer made-up", "x-trace": "t_1" }),
-        body: '{"a":1}'
+        body: '{"a":1}',
+        signal: null
       },
-      { method: "GET", url: `${ITEMS}?page=2`, headers: {}, body: "" }
+      { method: "GET", url: `${ITEMS}?page=2`, headers: {}, body: "", signal: null }
     ])
+  })
+
+  test("keeps the signal each call names: the one in its options, else the one of a request it hands over, and null for none", async () => {
+    const http = recorded([get(ITEMS, "one"), get(ITEMS, "two"), get(ITEMS, "three"), get(ITEMS, "four"), get(ITEMS, "five")])
+    const named = new AbortController().signal
+    // A request's signal is one of its own, which follows the one it was built with: that is the one the call hands over.
+    const carrying = new Request(ITEMS, { signal: new AbortController().signal })
+
+    await http.fetch(ITEMS, { signal: named })
+    await http.fetch(carrying)
+    await http.fetch(carrying, { signal: named })
+    await http.fetch(carrying, { signal: null })
+    await http.fetch(ITEMS)
+
+    const [inOptions, carried, inBoth, takenAway, inNeither] = http.requests.map(({ signal }) => signal)
+    expect(inOptions).toBe(named)
+    expect(carried).toBe(carrying.signal)
+    expect(inBoth).toBe(named)
+    expect([takenAway, inNeither]).toEqual([null, null])
   })
 
   test("assertAllUsed passes once every recording has been requested", async () => {
@@ -511,7 +531,7 @@ describe("RecordedHttp", () => {
 
     expect(failure).toBeInstanceOf(TypeError)
     expect(failure).toMatchObject({ message: "fetch failed" })
-    expect(http.requests).toEqual([{ method: "GET", url: ITEMS, headers: {}, body: "" }])
+    expect(http.requests).toEqual([{ method: "GET", url: ITEMS, headers: {}, body: "", signal: null }])
     expect(() => http.assertAllUsed()).not.toThrow()
   })
 

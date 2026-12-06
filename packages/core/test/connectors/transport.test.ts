@@ -146,9 +146,10 @@ describe("send", () => {
 
     expect([got.status, got.headers.get("etag"), got.body, got.limited]).toEqual([200, '"v7"', '{"items":[1,2]}', null])
     expect([posted.status, posted.body, posted.limited]).toEqual([200, '{"data":{"viewer":{"id":"u1"}}}', null])
+    const signal = expect.any(AbortSignal)
     expect(seams.http.requests).toEqual([
-      { method: "GET", url: ITEMS, headers: { accept: "application/json" }, body: "" },
-      { method: "POST", url: GRAPHQL, headers: { "content-type": "application/json", authorization: "made-up-token" }, body: query }
+      { method: "GET", url: ITEMS, headers: { accept: "application/json" }, body: "", signal },
+      { method: "POST", url: GRAPHQL, headers: { "content-type": "application/json", authorization: "made-up-token" }, body: query, signal }
     ])
   })
 
@@ -180,7 +181,8 @@ describe("send", () => {
     const reply = await send(seams, { url: ITEMS, headers: { "if-none-match": 'W/"a"' } }, NEVER)
 
     expect([reply.status, reply.body, reply.headers.get("etag"), reply.limited]).toEqual([304, "", 'W/"a"', null])
-    expect(seams.http.requests).toEqual([{ method: "GET", url: ITEMS, headers: { "if-none-match": 'W/"a"' }, body: "" }])
+    const signal = expect.any(AbortSignal)
+    expect(seams.http.requests).toEqual([{ method: "GET", url: ITEMS, headers: { "if-none-match": 'W/"a"' }, body: "", signal }])
   })
 
   test("returns a reply that is whole 29,999 ms after the request began", async () => {
