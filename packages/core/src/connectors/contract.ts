@@ -8,14 +8,43 @@ export type Visibility = (typeof VISIBILITIES)[number]
 
 const fieldValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null()])
 
-/** One structured change the source itself recorded, such as an issue's assignee going from one person to another. */
+/** What state an item is in, the same five for every source: a connector maps its source's own states onto them. */
+export const STATUS_CATEGORIES = ["backlog", "todo", "started", "done", "canceled"] as const
+export type StatusCategory = (typeof STATUS_CATEGORIES)[number]
+const statusCategorySchema = z.enum(STATUS_CATEGORIES)
+
+/**
+ * One change the source itself recorded. `changes` keeps the source's order and holds the whole history or only what is new:
+ * a reader takes the union over the stored versions, and an item's text shows those of its newest version alone.
+ */
 export const fieldChangeSchema = z.strictObject({
   field: z.string().min(1),
+  /** Each side of an owner change names one person at most: one change for a reassignment, or one for each person who joins or leaves. */
   from: z.string().nullable(),
   to: z.string().nullable(),
   at: isoTimeSchema,
-  actorRef: z.string().nullable()
+  actorRef: z.string().nullable(),
+  /** The source's own id for the value on each side: a person's id for an assignee, the state's id for a status. */
+  fromRef: z.string().min(1).nullable().optional(),
+  toRef: z.string().min(1).nullable().optional(),
+  /** For a change of status, the category of the state on each side. */
+  fromCategory: statusCategorySchema.nullable().optional(),
+  toCategory: statusCategorySchema.nullable().optional()
 })
+
+/** The source's own ids for the current values in `fields`. They are never printed into the item's text. */
+const refsSchema = z.strictObject({
+  /** The ids of the people the item is assigned to. */
+  assignee: z.array(z.string().min(1)).optional(),
+  /** The id of the state the item is in. */
+  status: z.string().min(1).optional()
+})
+
+/** What an item that has fields may carry beside them. */
+const besideFields = {
+  refs: refsSchema.optional(),
+  statusCategory: statusCategorySchema.nullable().optional()
+}
 
 /** What every object carries: where it lives, who wrote it and when it first appeared. */
 const objectBase = {
@@ -40,7 +69,8 @@ export const PAYLOAD_SCHEMAS = {
     text: z.string(),
     containerId: z.string().nullable(),
     fields: z.record(z.string(), fieldValueSchema),
-    changes: z.array(fieldChangeSchema)
+    changes: z.array(fieldChangeSchema),
+    ...besideFields
   }),
   pull_request: z.strictObject({
     ...objectBase,
@@ -49,7 +79,8 @@ export const PAYLOAD_SCHEMAS = {
     text: z.string(),
     containerId: z.string().nullable(),
     fields: z.record(z.string(), fieldValueSchema),
-    changes: z.array(fieldChangeSchema)
+    changes: z.array(fieldChangeSchema),
+    ...besideFields
   }),
   comment: z.strictObject({
     ...objectBase,
@@ -60,7 +91,9 @@ export const PAYLOAD_SCHEMAS = {
     ...objectBase,
     title: z.string(),
     text: z.string(),
-    containerId: z.string().nullable()
+    containerId: z.string().nullable(),
+    fields: z.record(z.string(), fieldValueSchema).optional(),
+    ...besideFields
   }),
   transcript_segment: z.strictObject({
     ...objectBase,

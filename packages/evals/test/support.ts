@@ -71,6 +71,6 @@ export function holds(text: string, phrase: string): boolean {
 export function searchableText(event: SourceEvent): string {
   if (event.op !== "upsert") return ""
   const title = "title" in event.payload ? [event.payload.title] : []
-  const fields = "fields" in event.payload ? Object.entries(event.payload.fields).map(([name, value]) => `${name}: ${value}`) : []
+  const fields = "fields" in event.payload ? Object.entries(event.payload.fields ?? {}).map(([name, value]) => `${name}: ${value}`) : []
   return [...title, event.payload.text, ...fields].join("\n")
 }

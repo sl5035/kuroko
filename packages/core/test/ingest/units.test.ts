@@ -356,6 +356,36 @@ describe("buildUnit for issues, pull requests and comments", () => {
     })
   })
 
+  test("an issue that carries the source's ids and categories reads as one that does not: none of them reaches its text", () => {
+    const status = { field: "status", from: "Todo", to: "In Progress", at: "2026-10-11T08:00:00.000Z", actorRef: null }
+    const owner = { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T16:30:00.000Z", actorRef: null }
+    const fields = { status: "In Progress", assignee: "Theo Brandt" }
+    const plain = tracked("issue", "issue-1", { fields, changes: [status, owner] })
+    const withIds = tracked("issue", "issue-1", {
+      fields,
+      refs: { assignee: ["linear:user:u-theo"], status: "state-started" },
+      statusCategory: "started",
+      changes: [
+        { ...status, fromRef: "state-todo", toRef: "state-started", fromCategory: "todo", toCategory: "started" },
+        { ...owner, fromRef: "linear:user:u-maya", toRef: "linear:user:u-theo" }
+      ]
+    })
+
+    const unit = buildUnit({ key: "object:issue-1", source: "linear", members: [withIds] })
+
+    expect(unit).toEqual(buildUnit({ key: "object:issue-1", source: "linear", members: [plain] }))
+    expect(unit?.parts.map((part) => part.text)).toEqual([
+      [
+        "Rotate the signing keys",
+        "The keys expire at the end of the quarter.",
+        "Status: In Progress · Assignee: Theo Brandt",
+        "History:",
+        "2026-10-10: assignee Maya Okafor → Theo Brandt",
+        "2026-10-11: status Todo → In Progress"
+      ].join("\n")
+    ])
+  })
+
   test("a comment is a unit of its own, titled by the key and title of what it was made on", () => {
     const unit = buildUnit({
       key: "object:c1",
@@ -406,6 +436,29 @@ describe("buildUnit for documents and meetings", () => {
       ts: at(0),
       parts: [{ objectId: "doc-1", eventSeq: 3, text: "# Goals\n\nWe launch in two steps." }]
     })
+  })
+
+  test("a document that has fields shows them on one line after its text, and nothing of what it carries beside them", () => {
+    const project = written("project:p1", {
+      text: "We launch in two steps.",
+      fields: { status: "In Progress", lead: "Maya Okafor", targetDate: "2026-11-14" },
+      refs: { status: "state-started" },
+      statusCategory: "started"
+    })
+
+    expect(buildUnit({ key: "doc:project:p1", source: "linear", members: [project] })?.parts.map((part) => part.text)).toEqual([
+      "We launch in two steps.\nStatus: In Progress · Lead: Maya Okafor · Target date: 2026-11-14"
+    ])
+  })
+
+  test("a document with no fields reads as its text alone, to the letter, and one with fields and no text as their line alone", () => {
+    const textOf = (payload: Partial<PayloadOf<"document">>) =>
+      buildUnit({ key: "doc:doc-1", source: "gdrive", members: [written("doc-1", payload)] })?.parts.map((part) => part.text)
+
+    expect(textOf({ text: "\n# Goals\n\nWe launch in two steps.\n" })).toEqual(["\n# Goals\n\nWe launch in two steps.\n"])
+    expect(textOf({ text: "\n# Goals\n\nWe launch in two steps.\n", fields: {} })).toEqual(["\n# Goals\n\nWe launch in two steps.\n"])
+    expect(textOf({ text: "" })).toEqual([""])
+    expect(textOf({ text: "", fields: { status: "Planned", lead: null } })).toEqual(["Status: Planned · Lead: none"])
   })
 
   test("a meeting window holds its lines by number, each with its speaker and how far into the meeting it began", () => {

@@ -228,23 +228,33 @@ function partText(member: Member): string {
     case "pull_request":
       return issueText(member.payload)
     case "document":
-      return member.payload.text
+      return documentText(member.payload)
     case "transcript_segment":
       // The channel is the speaker: the microphone is the user, system audio is everyone else.
       return `${member.payload.channel === "microphone" ? "You" : "Them"} (${elapsed(member.payload.startMs)}): ${member.payload.text}`
   }
 }
 
+/** A document as text: what it says, and one line of its fields when it has any. */
+function documentText(document: PayloadOf<"document">): string {
+  return [document.text, fieldsLine(document.fields ?? {})].filter((line) => line !== "").join("\n")
+}
+
 /** An issue as text: its title, its description, one line of its fields, and what the source recorded of its history. */
 function issueText(issue: PayloadOf<"issue" | "pull_request">): string {
-  const fields = Object.entries(issue.fields)
-    .map(([name, value]) => `${readable(name)}: ${shown(value)}`)
-    .join(" · ")
+  const fields = fieldsLine(issue.fields)
   const changes = issue.changes
     .toSorted((a, b) => compare(a.at, b.at))
     .map((change) => `${change.at.slice(0, 10)}: ${readable(change.field).toLowerCase()} ${change.from ?? "none"} → ${change.to ?? "none"}`)
   const history = changes.length === 0 ? [] : ["History:", ...changes]
   return [issue.title, issue.text, fields, ...history].filter((line) => line !== "").join("\n")
+}
+
+/** Fields as one line, each by its readable name: "Status: Todo · Due date: 2026-11-14". */
+function fieldsLine(fields: PayloadOf<"issue">["fields"]): string {
+  return Object.entries(fields)
+    .map(([name, value]) => `${readable(name)}: ${shown(value)}`)
+    .join(" · ")
 }
 
 function ofKind<K extends EventKind>(members: readonly Member[], ...kinds: K[]): MemberOf<K>[] {

@@ -38,7 +38,7 @@ function payloadsOf(ref: ObjectRef) {
 /** Whether a version says `value` is the case now: in its title or text, or as one of the fields it shows. */
 function says(event: SourceEvent, value: string): boolean {
   if (event.op !== "upsert") return false
-  return holds(searchableText(event), value) || ("fields" in event.payload && Object.values(event.payload.fields).includes(value))
+  return holds(searchableText(event), value) || ("fields" in event.payload && Object.values(event.payload.fields ?? {}).includes(value))
 }
 
 /** Whether a version says `earlier` was the case before `now`: in its title or text, or as a change it recorded from one to the other. */
@@ -301,7 +301,7 @@ describe("tasks", () => {
 
 describe("the pull request", () => {
   test("is open with its reviewer named, and then merged with that change recorded", () => {
-    const versions = payloadsOf(objectOf("#214")).map((payload) => ("fields" in payload ? [payload.fields, payload.changes] : undefined))
+    const versions = payloadsOf(objectOf("#214")).map((payload) => ("changes" in payload ? [payload.fields, payload.changes] : undefined))
 
     expect(versions).toEqual([
       [{ state: "open", reviewer: "Maya Okafor" }, []],
@@ -444,7 +444,7 @@ describe("the questions of the small world", () => {
     for (const [id, field] of Object.entries(fields)) {
       const question = only(EMITTED.questions.filter((asked) => asked.id === id))
       const newest = question.evidence.flatMap((ref) => payloadsOf(ref).slice(-1))
-      const tracked = only(newest.flatMap((payload) => ("fields" in payload ? [payload] : [])))
+      const tracked = only(newest.flatMap((payload) => ("changes" in payload ? [payload] : [])))
       const replaced = tracked.changes.filter((change) => change.field === field).at(-1)?.from
 
       expect({ shown: tracked.fields[field], replaced: replaced ?? null }, id).toEqual({
