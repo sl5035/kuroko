@@ -299,6 +299,33 @@ describe("deleteAccountRows", () => {
     expect(readAnswer(bench.db, "answer-1")).toMatchObject({ text: null, lines: null, checkVersion: "made-up-check-1" })
   })
 
+  test("leaves an answer whose every line was taken away what the checks came to: it stored no text, and names no object of the account to lose that with", async () => {
+    const bench = await twoAccounts()
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
+    const objects = [{ accountId: ACCOUNT, source: "gdrive", objectId: "note-0" }]
+    const ended = { checkVersion: "made-up-check-1", timings, citations: [], objects }
+    const shown = [{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }] as const
+    const withdrawn = [{ n: 1, kind: "headline", state: "withdrawn", reason: "contradicted" }] as const
+    setAccountStatus(bench.db, ACCOUNT, "connected")
+    for (const id of ["answer-shown", "answer-withdrawn"]) {
+      insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
+    }
+    // The first answer is the contrast: it was sent the same note, stored a line, and loses it.
+    finishAnswer(bench.db, "answer-shown", { ...ended, state: "cited", reason: null, text: "Note 0 is on herons [E1]", lines: shown })
+    finishAnswer(bench.db, "answer-withdrawn", { ...ended, state: "not_recorded", reason: "unsupported", text: null, lines: withdrawn })
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    const named: string[] = []
+
+    const taken = deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 }, (answerId) => void named.push(answerId))
+
+    expect([taken, named]).toEqual([1, ["answer-shown"]])
+    expect(bench.db.all("SELECT id, text, lines_json, check_version FROM answer ORDER BY id")).toEqual([
+      { id: "answer-shown", text: null, lines_json: null, check_version: "made-up-check-1" },
+      { id: "answer-withdrawn", text: null, lines_json: JSON.stringify(withdrawn), check_version: "made-up-check-1" }
+    ])
+    expect(readAnswer(bench.db, "answer-withdrawn")).toMatchObject({ state: "not_recorded", text: null, lines: withdrawn })
+  })
+
   test("names each answer that lost what it said with those notes, once: not one that had nothing left to lose, and none with another table's rows", async () => {
     const bench = await twoAccounts()
     const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
