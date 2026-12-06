@@ -5,7 +5,7 @@ import { isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
 import { createAllowList } from "../platform/http"
 import { type Random, seededRandom } from "../platform/random"
-import { insertAccount, openStore, readHead, type Db, type EventOp } from "../store/index"
+import { insertAccount, openStore, readHead, readStream, type Db, type EventOp } from "../store/index"
 import type { ConnectorSubject, RecordedObject, RecordedVersion, StagedReplies } from "./connectorSuite"
 import { FakeClock } from "./fakeClock"
 import { MemoryLogger } from "./memoryLogger"
@@ -35,6 +35,14 @@ export interface Outcome {
 export interface Snapshot {
   events: unknown[]
   cursors: unknown[]
+}
+
+/** What a sync that may fail came to: the read that threw, if one did, and what the store then holds of failures. */
+export interface Cut {
+  /** The first read that threw: what it threw, and the stream it was reading. Absent when every stream was read to its end. */
+  failed?: { thrown: unknown; stream: string }
+  /** The reason of every failed item and the error of every stream, as the store holds them. */
+  reasons: string[]
 }
 
 /** Everything the suite had the connector do, to judge it by as a whole: the platforms it ran on, and what it threw and left. */
@@ -161,6 +169,29 @@ export async function checked(subject: ConnectorSubject, staged: StagedReplies):
   return connector.check(unaborted())
 }
 
+/**
+ * Syncs one stream after another through the real ingest, on the responses staged for it, and stops at the first read that
+ * throws: what it threw is kept and not thrown on, for a test that asks how a read ended.
+ */
+export async function syncUntilFailure(
+  { db, accountId, clock, random }: Bench,
+  subject: ConnectorSubject,
+  staged: StagedReplies
+): Promise<Cut> {
+  const { platform, connector } = fresh(subject, { clock, random }, staged)
+  for (const stream of await connector.streams()) {
+    try {
+      await syncStream(
+        { db, clock, random, logger: platform.logger },
+        { account: { id: accountId }, connector, stream, signal: unaborted() }
+      )
+    } catch (err) {
+      return { failed: { thrown: err, stream }, reasons: reasonsOf({ db }) }
+    }
+  }
+  return { reasons: reasonsOf({ db }) }
+}
+
 /** The reason of every failed item and the error of every stream, as the store holds them. */
 function reasonsOf({ db }: Pick<Bench, "db">): string[] {
   const reasons = db.all<{ reason: string | null }>("SELECT reason FROM sync_failure UNION ALL SELECT last_error FROM sync_stream")
@@ -169,10 +200,10 @@ function reasonsOf({ db }: Pick<Bench, "db">): string[] {
 
 /**
  * Has the connector make every kind of read the suite has it make: a whole sync and the one that follows from its cursors, a sync
- * that ends inside the recording and the one that goes on from there, and a check of each credential, whose failure is kept.
+ * that ends inside the recording and the one that goes on from there, and each check and staged sync, whose failures are kept.
  */
 export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
-  const { at, during, credential, refused, underPermitted } = subject.recorded
+  const { at, during, credential, refused, underPermitted, rateLimited, wrongItem, wrongPage } = subject.recorded
   const trail: Trail = { platforms: [], thrown: [], reasons: [] }
   const keep = (err: unknown): void => void trail.thrown.push(err)
   const watched: ConnectorSubject = {
@@ -199,6 +230,13 @@ export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
   // The credential the source takes is checked on the recording alone where no section stages its responses.
   for (const staged of [credential ?? {}, refused, underPermitted]) {
     if (staged !== undefined) await checked(watched, staged).catch(keep)
+  }
+  // Each staged failure is met by a first read on a store of its own, as the test of it meets it.
+  for (const staged of [rateLimited, wrongItem, wrongPage]) {
+    if (staged === undefined) continue
+    const cut = await onBench(at, (bench) => syncUntilFailure(bench, watched, staged))
+    if (cut.failed !== undefined) keep(cut.failed.thrown)
+    trail.reasons.push(...cut.reasons)
   }
   return trail
 }
@@ -236,6 +274,11 @@ function decoded(form: string): string {
   }
 }
 
+/** Whether a batch of the stream is stored, and with it the cursor the next read goes on from. */
+export function hasCursor({ db, accountId }: Bench, stream: string): boolean {
+  return (readStream(db, { accountId, stream })?.cursor ?? null) !== null
+}
+
 export function versionName({ source, objectId, sourceVersion }: RecordedVersion): string {
   return `version ${sourceVersion} of ${source} object ${objectId}`
 }
@@ -263,10 +306,14 @@ export function storedEvents({ db }: Bench): (RecordedVersion & { occurredAt: st
   return db.all("SELECT source, object_id AS objectId, source_version AS sourceVersion, occurred_at AS occurredAt FROM source_event")
 }
 
-/** Fails unless the log holds exactly the versions the recorded source is said to hold: none lost, and none made up. */
-export function checkHolds(bench: Bench, subject: ConnectorSubject, when: string): void {
+/**
+ * Fails unless the log holds exactly the versions the recorded source is said to hold, less those said to stay unstored:
+ * none lost, and none made up.
+ */
+export function checkHolds(bench: Bench, subject: ConnectorSubject, when: string, unstored: RecordedVersion[] = []): void {
+  const left = new Set(unstored.map(versionName))
   const stored = new Set(storedEvents(bench).map(versionName))
-  const recorded = new Set(subject.recorded.holds.map(versionName))
+  const recorded = new Set(subject.recorded.holds.map(versionName).filter((version) => !left.has(version)))
   const lost = [...recorded].filter((version) => !stored.has(version))
   const madeUp = [...stored].filter((version) => !recorded.has(version))
   check(
