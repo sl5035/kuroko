@@ -63,7 +63,8 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "answer.check": { answerId: "01JE0ANSWER", n: 1, state: "confirmed", reason: "supported" },
   "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
   "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
-  "answers.changed": { answerIds: ["01JE0ANSWER"] }
+  "answers.changed": { answerIds: ["01JE0ANSWER"] },
+  "facts.changed": { subjectIds: ["made-up-subject"] }
 }
 const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 const ANSWER_LINE = SAMPLES["answer.line"].line
@@ -81,17 +82,23 @@ const ALL_EVENTS = [
   "meetings.changed",
   "sources.changed",
   ...ANSWER_EVENTS,
-  "answers.changed"
+  "answers.changed",
+  "facts.changed"
 ]
+// No window can ask for a fact, so no window is told that one changed.
+const KEPT_FROM_WINDOWS = ["facts.changed"]
 
 describe("the event table", () => {
   it("lists every event the core emits", () => {
     expect(EVENT_NAMES).toEqual(ALL_EVENTS)
   })
 
-  it("lets a window hear every one of them: none says more than a window may ask for", () => {
-    expect(WINDOW_EVENTS).toEqual(ALL_EVENTS)
-    expect(EVENT_NAMES.filter((name) => EVENTS[name].window)).toEqual(ALL_EVENTS)
+  it("lets a window hear every one of them but the one about facts: none says more than a window may ask for", () => {
+    const heard = ALL_EVENTS.filter((name) => !KEPT_FROM_WINDOWS.includes(name))
+
+    expect(WINDOW_EVENTS).toEqual(heard)
+    expect(EVENT_NAMES.filter((name) => EVENTS[name].window)).toEqual(heard)
+    expect(EVENT_NAMES.filter((name) => !EVENTS[name].window)).toEqual(KEPT_FROM_WINDOWS)
   })
 
   describe.each(EVENT_NAMES)("%s", (event) => {
@@ -448,6 +455,26 @@ describe("the event table", () => {
     expect(EVENTS["answers.changed"].params.safeParse(params).success).toBe(false)
   })
 
+  it("facts.changed names the subjects whose facts are no longer what a client read, one at least", () => {
+    const params = { subjectIds: ["made-up-subject", "another-subject"] }
+
+    expect(EVENTS["facts.changed"].params.parse(params)).toStrictEqual(params)
+  })
+
+  it.each([
+    ["no subject: an event is sent only for a subject whose facts changed", { subjectIds: [] }],
+    ["a subject named by nothing", { subjectIds: ["made-up-subject", ""] }],
+    ["a subject that is not named by a string", { subjectIds: [7] }],
+    ["one id in place of the list", { subjectIds: "made-up-subject" }],
+    ["no ids", {}],
+    ["which property changed: a client asks for the facts", { subjectIds: ["made-up-subject"], predicates: ["owner"] }],
+    ["the value a fact has now, which is what a source said", { subjectIds: ["made-up-subject"], value: "Theo Brandt" }],
+    ["why they changed, which would name a source", { subjectIds: ["made-up-subject"], accountId: "acct-work" }],
+    ["the facts themselves in place of their subjects' ids", { subjectIds: [{ subjectId: "made-up-subject", facts: [] }] }]
+  ])("facts.changed rejects %s", (_label, params) => {
+    expect(EVENTS["facts.changed"].params.safeParse(params).success).toBe(false)
+  })
+
   it.each(EVENT_NAMES)("isEventName and the name schema know %s", (name) => {
     expect(isEventName(name)).toBe(true)
     expect(EVENT_NAME_SCHEMA.parse(name)).toBe(name)
@@ -476,6 +503,7 @@ describe("the event table", () => {
       | "answer.citations"
       | "answer.done"
       | "answers.changed"
+      | "facts.changed"
     >()
     expectTypeOf<EventParams<"core.status">>().toEqualTypeOf<{ status: "stopping" }>()
     expectTypeOf<EventParams<"settings.changed">>().toEqualTypeOf<{ keys: SettingKey[] }>()
@@ -547,5 +575,6 @@ describe("the event table", () => {
       legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus } | null
     }>()
     expectTypeOf<EventParams<"answers.changed">>().toEqualTypeOf<{ answerIds: string[] }>()
+    expectTypeOf<EventParams<"facts.changed">>().toEqualTypeOf<{ subjectIds: string[] }>()
   })
 })

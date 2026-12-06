@@ -27,6 +27,7 @@ import { chunksHolding, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { eventTimes } from "../store/events"
 import { tellAnswersChanged } from "./answers"
+import { tellFactsChanged } from "./facts"
 import type { ServiceHandlers } from "./rpc"
 
 export interface DevDependencies {
@@ -73,8 +74,10 @@ export function devHandlers({
       const streams = await workspaceStreams(connector)
       const account = fixtureAccount(db, clock, folder)
       const onAnswersErased = (answerIds: string[]): void => tellAnswersChanged(publish, answerIds)
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
       try {
-        for (const stream of streams) await syncStream({ ...seams, onAnswersErased }, { account, connector, stream, signal })
+        for (const stream of streams)
+          await syncStream({ ...seams, onAnswersErased, onFactsChanged }, { account, connector, stream, signal })
         // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
         await drain(seams, derivationHandlers({ db, clock, models }), { ignoreDelays: true })
       } finally {
