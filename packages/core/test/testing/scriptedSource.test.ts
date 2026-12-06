@@ -489,24 +489,29 @@ describe("ScriptedSource, a listing", () => {
 describe("ScriptedSource, a read by id", () => {
   test("answers each item as the stream was told to: with its event, with how it is gone, or with why it cannot be read", async () => {
     const source = new ScriptedSource({ source: "linear" })
-    source.stream("issues").answers("a", ISSUE_A).answers("b", "deleted").answers("c", "hidden").answers("d", { failure: "invalid_item" })
+    const other = issue("e")
+    const issues = source.stream("issues").answers("a", ISSUE_A).answers("b", "deleted").answers("c", "hidden")
+    issues.answers("d", { failure: "invalid_item" }).answers("e", other).answers("f", { failure: "too_large" })
     const { connector } = connect(source, { clock: new FakeClock(START + HOUR) })
-    // Asked in an order that is neither the ids' nor the one the answers were told in: a reading keeps the order of the asking.
-    const items: ItemRef[] = [{ objectId: "c", kind: "comment" }, ...refs("a"), { objectId: "d", kind: "document" }, ...refs("b")]
+    // Two for each list of a reading, asked in an order that is neither the ids' nor the one they were told in: each list keeps that order.
+    const items: ItemRef[] = [{ objectId: "c", kind: "comment" }, ...refs("e", "f", "a"), { objectId: "d", kind: "document" }, ...refs("b")]
 
     const read = await connector.fetch("issues", items, NEVER)
 
     // An answer names no kind: what is gone or cannot be read is of the kind its item was asked for as.
     expect(read).toStrictEqual({
-      events: [ISSUE_A],
+      events: [other, ISSUE_A],
       gone: [
         { objectId: "c", kind: "comment", how: "hidden" },
         { objectId: "b", kind: "issue", how: "deleted" }
       ],
-      failures: [{ source: "linear", kind: "document", objectId: "d", reason: "invalid_item" }],
+      failures: [
+        { source: "linear", kind: "issue", objectId: "f", reason: "too_large" },
+        { source: "linear", kind: "document", objectId: "d", reason: "invalid_item" }
+      ],
       at: at(60)
     })
-    expect(read.events[0]).toBe(ISSUE_A)
+    expect(read.events[1]).toBe(ISSUE_A)
   })
 
   test("answers an item as the stream was last told to, and a read that asks for nothing with nothing", async () => {
@@ -1100,12 +1105,14 @@ describe("ScriptedSource", () => {
     await connector.streams()
     await collect(connector.sync("issues", 1, WINDOW, read))
     await failureOf(collect(connector.sync("comments", null, { end: at(90) }, NEVER)))
+    await connector.fetch("issues", [], NEVER)
 
     expect(source.calls).toEqual([
       { method: "check", signal: checked },
       { method: "streams" },
       { method: "sync", stream: "issues", cursor: 1, window: WINDOW, signal: read },
-      { method: "sync", stream: "comments", cursor: null, window: { end: at(90) }, signal: NEVER }
+      { method: "sync", stream: "comments", cursor: null, window: { end: at(90) }, signal: NEVER },
+      { method: "fetch", stream: "issues", items: [], signal: NEVER }
     ])
     // Held to identity apart: how a deep comparison tells one signal from another is the test runner's own affair.
     const signals = source.calls.map((call) => (call.method === "streams" ? undefined : call.signal))
