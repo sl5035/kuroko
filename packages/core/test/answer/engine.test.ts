@@ -1217,6 +1217,67 @@ describe("cancel", () => {
       expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", text })
     }
   )
+
+  test("by the sink itself, as it is told that a headline was withdrawn, leaves untold that the line under it goes with it: that line is told as one nothing checked, and then the end", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const told = new Told()
+    let cancel = (): void => {}
+    const sink = (event: AnswerEvent): void => {
+      told.sink(event)
+      if (event.type === "check" && event.state === "withdrawn") cancel()
+    }
+    const { engine, runner } = engineOver(bench, ALL_TITLES, { sink })
+    const whileTheBulletIsChecked = pause()
+    runner.reply(said(TWO_LINES), ended())
+    runner.check(...contradictedBy("E1.3"))
+    runner.check(whileTheBulletIsChecked.step, ...STATED_BY_THE_DESIGN)
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    cancel = () => engine.cancel(id)
+
+    await told.end(id)
+    await eventLoopTurn()
+
+    expect(checksTold(told, id)).toEqual([
+      { n: 1, ...WITHDRAWN },
+      { n: 2, ...UNAVAILABLE }
+    ])
+    expect(told.kinds(id).at(-1)).toBe("end")
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", text: CAP_LINE })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...WITHDRAWN },
+      { n: 2, kind: "bullet", ...UNAVAILABLE }
+    ])
+  })
+
+  test("by the sink itself, as it is told the last line of a reply whose first line is still checked, leaves untold that the answer waits for its checks: the end is the last thing told", async () => {
+    const bench = await seededBench()
+    const told = new Told()
+    let cancel = (): void => {}
+    const sink = (event: AnswerEvent): void => {
+      told.sink(event)
+      if (event.type === "line" && event.line.n === 2) cancel()
+    }
+    // A check that goes on regardless of the cancellation is under way for certain when the reply has ended.
+    const runner = new ScriptedRunner(bench.clock, { ignoresAbort: true })
+    const { engine } = engineOver(bench, ALL_TITLES, { runner, sink })
+    const whileTheHeadlineIsChecked = pause()
+    // The second line has no line end: it is whole, and told, only as the reply ends.
+    runner.reply(said(`${OWNER_LINE}\n${CAP_LINE}`), ended())
+    runner.check(whileTheHeadlineIsChecked.step, ...STATED)
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    cancel = () => engine.cancel(id)
+
+    await told.end(id)
+    await eventLoopTurn()
+    const atItsEnd = told.kinds(id)
+    whileTheHeadlineIsChecked.resume()
+    await eventLoopTurn()
+
+    expect(atItsEnd).toEqual(["state", "state", "citations", "line", "citations", "line", "check", "check", "end"])
+    expect(told.kinds(id)).toEqual(atItsEnd)
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", text: `${OWNER_LINE}\n${CAP_LINE}` })
+  })
 })
 
 describe("an answer asked in a meeting", () => {
