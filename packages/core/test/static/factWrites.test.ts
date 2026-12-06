@@ -4,7 +4,7 @@ import { expect, test } from "vitest"
 
 const SOURCE = path.resolve(import.meta.dirname, "../../src")
 // A REPLACE deletes the row in its way and stores the new one in its place, and the table's rule on updates never sees it.
-// No test of behaviour can show it either: the writer retracts before it inserts, so its inserts meet no row.
+// The writer's tests show a REPLACE in its own two inserts only: this test reads every file, for a statement written anywhere else.
 const REPLACES = /\bREPLACE\s+INTO\s+fact(_claim)?\b/i
 
 /** The core's source files that hold a match of the pattern, by their paths from the source folder. */
