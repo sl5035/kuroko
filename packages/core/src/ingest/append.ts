@@ -135,8 +135,8 @@ export function appendBatch(
 }
 
 /**
- * Stores what was read outside a sync run in one transaction, as a batch is stored, and leaves the stream's cursor and window
- * alone. Once the reading's own events are stored, it writes the removal of each object the reading says is gone.
+ * Stores what was read outside a sync run in one transaction, as a batch is stored, and leaves the stream's cursor and window alone.
+ * An object that was out of sight can come back through it. Once its own events are stored, each object it says is gone gets a removal.
  */
 export function appendReading(
   seams: { db: Db; clock: Clock; random: Random },
@@ -159,7 +159,8 @@ export function appendReading(
         failures: reading.failures,
         holdAtFirstFailure,
         // An object that is gone is failing no longer, whether or not the store held it.
-        settled: reading.gone.map(({ kind, objectId }) => ({ source, kind, objectId }))
+        settled: reading.gone.map(({ kind, objectId }) => ({ source, kind, objectId })),
+        placed: (event) => broughtBack(db, accountId, event, reading.at)
       },
       now
     )
@@ -174,6 +175,8 @@ interface Items {
   holdAtFirstFailure: boolean
   /** Items that count as read whether or not an event of them is stored. */
   settled?: Item[]
+  /** Gives an event the time and the name it is stored under. */
+  placed?(event: SourceEvent): SourceEvent
 }
 
 /** Stores events and failures inside the caller's transaction, as received at `now`; throws for an account that is being removed. */
@@ -200,9 +203,10 @@ function store(
       invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
       continue
     }
-    const { source, kind, objectId, op } = parsed.data
-    read.set(itemKey(parsed.data), { source, kind, objectId })
-    const appended = appendEvent(db, { accountId, stream }, parsed.data, receivedAt)
+    const event = items.placed?.(parsed.data) ?? parsed.data
+    const { source, kind, objectId, op } = event
+    read.set(itemKey(event), { source, kind, objectId })
+    const appended = appendEvent(db, { accountId, stream }, event, receivedAt)
     if (appended === undefined) counts.duplicates += 1
     else counts.inserted += 1
     erased ||= appended?.erased === true
@@ -246,6 +250,21 @@ function removalOf(db: Db, ref: ObjectRef, how: GoneItem["how"], at: string): un
       payload: null
     }
   ]
+}
+
+/**
+ * An event as a reading stores it. The log orders versions by time first, so an object that is shown again as it was would stay
+ * behind its own absence: such a version is stored anew, timed at the reading that shows it and named after that time.
+ */
+function broughtBack(db: Db, accountId: string, event: SourceEvent, at: string): SourceEvent {
+  if (event.op !== "upsert") return event
+  const ref = { accountId, source: event.source, objectId: event.objectId }
+  const head = readHead(db, ref)
+  // A version newer than the absence becomes the newest by itself: under its own name, the feed's copy of it is a duplicate.
+  if (head === undefined || head.op !== "absent" || head.occurredAt >= at || isNewer(event, head)) return event
+  // A version from before a deletion stays behind it, also where an absence followed the deletion: the deletion stands.
+  if (hasLaterVersion(db, ref, event, "tombstone")) return event
+  return { ...event, occurredAt: at, sourceVersion: `${event.sourceVersion}+back@${at}` }
 }
 
 /**

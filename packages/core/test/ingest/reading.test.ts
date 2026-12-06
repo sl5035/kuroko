@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { GoneItem, ItemFailure, Reading, SourceEvent } from "../../src/connectors/contract"
-import { AccountBeingRemovedError, appendReading, eventIdOf, type AppendResult } from "../../src/ingest/append"
+import { AccountBeingRemovedError, appendBatch, appendReading, eventIdOf, type AppendResult } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { KurokoError } from "../../src/platform/errors"
 import { finishAnswer, insertAnswer, markStreamOk, readAnswer, readHead, readPlacement } from "../../src/store"
@@ -11,7 +11,9 @@ import {
   at,
   comment,
   connect,
+  deriveQueued,
   document,
+  HOUR,
   issue,
   line,
   message,
@@ -79,6 +81,22 @@ function jobs(bench: Bench) {
 
 function written(bench: Bench) {
   return WRITTEN_TABLES.map((table) => rows(bench.db, table))
+}
+
+/** A bench in which the tracker's `issue-1`, stored as it was at the start, went out of sight at `since`. */
+function outOfSightSince(since: string): Bench {
+  const bench = openBench()
+  append(bench, [issue("issue-1")])
+  read(bench, { gone: [gone("hidden")], at: since })
+  return bench
+}
+
+/** A bench in which `issue-1` went out of sight at minute 3, and a reading timed at minute 2 then said it was deleted. */
+function deletedBehindItsAbsence(): Bench {
+  const bench = outOfSightSince(at(3))
+  // The reading's time is earlier than the absence, so the tombstone is stored behind it and the head stays the absence.
+  read(bench, { gone: [gone("deleted")], at: at(2) })
+  return bench
 }
 
 describe("appendReading", () => {
@@ -596,5 +614,250 @@ describe("appendReading and the objects a reading says are gone", () => {
 
     expect(stored).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: ["answer-1"] })
     expect(["answer-1", "answer-2"].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, "Theo Brandt rotates the keys [E1]"])
+  })
+})
+
+describe("appendReading and an object that went out of sight", () => {
+  test("an upsert in a reading after an absence becomes the newest again: stored anew, timed at the reading and named after it", () => {
+    const bench = openBench()
+    const unchanged = issue("issue-1", {}, { actorRef: "linear:user:u-theo", via: "push", visibility: "private" })
+    append(bench, [unchanged])
+    read(bench, { gone: [gone("hidden")], at: at(3) })
+    bench.db.exec("DELETE FROM job")
+    bench.clock.advance(30 * SECOND)
+
+    expect(read(bench, { events: [unchanged], at: at(9) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+
+    const name = `${at(0)}+back@${at(9)}`
+    const [first, , back] = rows(bench.db, "source_event")
+    expect(first).toMatchObject({
+      source_version: at(0),
+      via: "push",
+      occurred_at: at(0),
+      actor_ref: "linear:user:u-theo",
+      visibility: "private"
+    })
+    // But for its time and its name, it is the version the log held: its content, who made it and how it was come by.
+    expect(back).toEqual({
+      ...first,
+      seq: 3,
+      event_id: eventIdOf(ACCOUNT, { source: TRACKER, kind: "issue", objectId: "issue-1", sourceVersion: name }),
+      source_version: name,
+      occurred_at: at(9),
+      received_at: at(0, 30)
+    })
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op: "upsert", occurredAt: at(9), sourceVersion: name, stream: STREAM })
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), true],
+      ["absent", `${at(0)}+gone@${at(3)}`, false],
+      ["upsert", name, true]
+    ])
+    expect(isLive(bench, "issue-1")).toBe(true)
+    expect(queuedUnits(bench.db)).toEqual([{ kind: "derive", unitKey: "object:issue-1", status: "pending", runAt: at(0, 30) }])
+  })
+
+  test("the same upsert in a batch does not, whenever the batch arrives and wherever its window ends: the head stays the absence", () => {
+    const bench = outOfSightSince(at(3))
+    bench.clock.advance(9 * MINUTE)
+    const batch = { events: [issue("issue-1")], cursor: null, failures: [] }
+
+    const stored = appendBatch(bench, { accountId: ACCOUNT, stream: STREAM, batch, windowEnd: at(9) })
+
+    expect(stored).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "absent", occurredAt: at(3), sourceVersion: `${at(0)}+gone@${at(3)}` })
+    expect(isLive(bench, "issue-1")).toBe(false)
+    expect(storedEvents(bench.db)).toHaveLength(2)
+  })
+
+  test("an object out of sight since 1 ms before the reading's time comes back; out of sight since that very time, it does not", () => {
+    const [justBefore, atTheMoment] = [outOfSightSince(afterMs(9 * MINUTE - 1)), outOfSightSince(at(9))]
+    const part = { events: [issue("issue-1")], at: at(9) }
+
+    expect(read(justBefore, part)).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(read(atTheMoment, part)).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+
+    const back = `${at(0)}+back@${at(9)}`
+    expect(head(justBefore, "issue-1")).toMatchObject({ latestSeq: 3, op: "upsert", occurredAt: at(9), sourceVersion: back })
+    expect(head(atTheMoment, "issue-1")).toMatchObject({ latestSeq: 2, op: "absent", occurredAt: at(9) })
+  })
+
+  test("a version 1 ms newer than the absence comes back under its own time and name, so its copy in a later batch is a duplicate", () => {
+    const bench = outOfSightSince(at(3))
+    const later = afterMs(3 * MINUTE + 1)
+    const newer = issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: later })
+
+    expect(read(bench, { events: [newer], at: at(9) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(append(bench, [newer])).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op: "upsert", occurredAt: later, sourceVersion: later })
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), true],
+      ["absent", `${at(0)}+gone@${at(3)}`, false],
+      ["upsert", later, true]
+    ])
+  })
+
+  test("a version 1 ms older than the absence is stored anew, and the same reading once more adds it under its own name, behind", () => {
+    const bench = outOfSightSince(at(3))
+    const earlier = afterMs(3 * MINUTE - 1)
+    const part = { events: [issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: earlier })], at: at(9) }
+
+    const counts = [read(bench, part), read(bench, part), read(bench, part)]
+
+    // The log did not hold the version: with the object back, the reading's copy of it is an older version like any other.
+    expect(counts.map(({ inserted, duplicates }) => [inserted, duplicates])).toEqual([
+      [1, 0],
+      [1, 0],
+      [0, 1]
+    ])
+    const back = `${earlier}+back@${at(9)}`
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op: "upsert", occurredAt: at(9), sourceVersion: back })
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), true],
+      ["absent", `${at(0)}+gone@${at(3)}`, false],
+      ["upsert", back, true],
+      ["upsert", earlier, true]
+    ])
+  })
+
+  test("of the versions of the absence's very time, one whose name sorts after the absence's is newer, as the log orders them", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1", {}, { occurredAt: at(5) }), issue("issue-2", {}, { occurredAt: at(5) })])
+    read(bench, { gone: [gone("hidden", "issue-1"), gone("hidden", "issue-2")], at: at(5) })
+    // A second version of the same moment: "-" sorts after the "+" that an absence's name goes on with.
+    const second = issue("issue-2", { title: "Rotate every signing key" }, { occurredAt: at(5), sourceVersion: `${at(5)}-2` })
+
+    const stored = read(bench, { events: [issue("issue-1", {}, { occurredAt: at(5) }), second], at: at(9) })
+
+    expect(stored).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 5, op: "upsert", occurredAt: at(9), sourceVersion: `${at(5)}+back@${at(9)}` })
+    expect(head(bench, "issue-2")).toMatchObject({ latestSeq: 6, op: "upsert", occurredAt: at(5), sourceVersion: `${at(5)}-2` })
+  })
+
+  test("the reading that brought an object back inserts nothing when it is appended again: the object has come back", () => {
+    const bench = outOfSightSince(at(3))
+    const part = { events: [issue("issue-1")], at: at(9) }
+
+    const first = read(bench, part)
+    const second = read(bench, part)
+
+    expect(first).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(second).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+    expect(storedEvents(bench.db)).toHaveLength(3)
+  })
+
+  test("an object that is live is not stored anew: a later reading that shows it unchanged is a duplicate", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+
+    expect(read(bench, { events: [issue("issue-1")], at: at(9) })).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 1, op: "upsert", occurredAt: at(0), sourceVersion: at(0) })
+  })
+
+  test("a deleted object is not brought back: its tombstone stays the newest, and a version a reading shows keeps no content", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+    read(bench, { gone: [gone("deleted")], at: at(3) })
+    const edited = issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: at(2) })
+
+    expect(read(bench, { events: [issue("issue-1")], at: at(9) })).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+    expect(read(bench, { events: [edited], at: at(9) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+
+    const tombstone = `${at(0)}+gone@${at(3)}`
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "tombstone", occurredAt: at(3), sourceVersion: tombstone })
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), false],
+      ["tombstone", tombstone, false],
+      ["upsert", at(2), false]
+    ])
+  })
+
+  test("a version that bears the very time and name of its object's tombstone brings nothing back: the log holds that event", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), removal("tombstone", issue("issue-1"), at(3))])
+
+    const stored = read(bench, { events: [issue("issue-1", {}, { occurredAt: at(3) })], at: at(9) })
+
+    expect(stored).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "tombstone", occurredAt: at(3), sourceVersion: at(3) })
+  })
+
+  test("a version from before a deletion is not brought back where an absence followed the deletion either: the deletion stands", () => {
+    const bench = deletedBehindItsAbsence()
+
+    expect(read(bench, { events: [issue("issue-1")], at: at(9) })).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
+
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "absent", occurredAt: at(3) })
+    expect(isLive(bench, "issue-1")).toBe(false)
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), false],
+      ["absent", `${at(0)}+gone@${at(3)}`, false],
+      ["tombstone", `${at(0)}+gone@${at(3)}+gone@${at(2)}`, false]
+    ])
+  })
+
+  test("behind an absence, a version 1 ms older than a deletion stays there without content, and one 1 ms newer comes back", () => {
+    const [older, newer] = [deletedBehindItsAbsence(), deletedBehindItsAbsence()]
+    const [justBefore, justAfter] = [afterMs(2 * MINUTE - 1), afterMs(2 * MINUTE + 1)]
+    const edited = (time: string): SourceEvent => issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: time })
+
+    read(older, { events: [edited(justBefore)], at: at(9) })
+    read(newer, { events: [edited(justAfter)], at: at(9) })
+
+    expect(head(older, "issue-1")).toMatchObject({ latestSeq: 2, op: "absent", occurredAt: at(3) })
+    expect(log(older).at(-1)).toEqual(["upsert", justBefore, false])
+    expect(head(newer, "issue-1")).toMatchObject({ latestSeq: 4, op: "upsert", occurredAt: at(9) })
+    expect(log(newer).at(-1)).toEqual(["upsert", `${justAfter}+back@${at(9)}`, true])
+  })
+
+  test("the excerpt of an object that came back is dated the day it came back", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+    await deriveQueued(bench)
+    const before = bench.db.all("SELECT ts FROM chunk")
+    read(bench, { gone: [gone("hidden")], at: at(3) })
+    await deriveQueued(bench)
+    const outOfSight = bench.db.all("SELECT ts FROM chunk")
+    const twoDaysOn = afterMs(48 * HOUR)
+
+    read(bench, { events: [issue("issue-1")], at: twoDaysOn })
+    await deriveQueued(bench)
+
+    expect(before).toEqual([{ ts: at(0) }])
+    expect(outOfSight).toEqual([])
+    expect(bench.db.all("SELECT ts FROM chunk")).toEqual([{ ts: twoDaysOn }])
+  })
+
+  test.each(["tombstone", "absent"] as const)("a removal among a reading's events is stored as it is: %s", (op) => {
+    const bench = outOfSightSince(at(3))
+
+    expect(read(bench, { events: [removal(op, issue("issue-1"), at(2))], at: at(9) })).toMatchObject({ inserted: 1, duplicates: 0 })
+
+    expect(rows(bench.db, "source_event")[2]).toMatchObject({ seq: 3, source_version: at(2), op, via: "poll", occurred_at: at(2) })
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "absent", occurredAt: at(3), sourceVersion: `${at(0)}+gone@${at(3)}` })
+  })
+
+  test.each([
+    ["hidden", "out of sight", "absent", true],
+    ["deleted", "deleted", "tombstone", false]
+  ] as const)("an object out of sight that one reading shows again and names as %s ends %s", (how, _ending, op, content) => {
+    const bench = outOfSightSince(at(3))
+
+    expect(read(bench, { events: [issue("issue-1")], gone: [gone(how)], at: at(9) })).toEqual({
+      inserted: 2,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+
+    const back = `${at(0)}+back@${at(9)}`
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 4, op, occurredAt: at(9), sourceVersion: `${back}+gone@${at(9)}` })
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), content],
+      ["absent", `${at(0)}+gone@${at(3)}`, false],
+      ["upsert", back, content],
+      [op, `${back}+gone@${at(9)}`, false]
+    ])
   })
 })
