@@ -413,3 +413,48 @@ describe("a stretch of the timeline", () => {
     expect(plan).not.toContain("TEMP B-TREE")
   })
 })
+
+// A rule that refuses a row undoes the statement the row came in, the whole of it and nothing else: a writer keeps
+// its transaction and what it wrote before, and no half of a refused statement is left behind.
+describe("a statement that one of the rules of the timeline's facts refuses", () => {
+  // A change of owner in one statement: Theo from the change, then Maya before him, with the end and the closer given.
+  const changeOfOwner = `INSERT INTO fact (episode_id, subject_id, predicate, single, value_kind, value_key, value_text, valid_from,
+       valid_to, closed_by, status, tier, recorded_at)
+     VALUES ('theo-1', ?1, 'owner', 1, 'identity', 'theo', 'theo', ?2, NULL, NULL, 'asserted', 1, ?2),
+            ('maya-1', ?1, 'owner', 1, 'identity', 'maya', 'maya', ?3, ?4, ?5, 'asserted', 1, ?2)`
+
+  test.each([
+    ["left open beside Theo", OVERLAP, null, null],
+    ["closed by a stretch that is not there", CLOSED_BY, CHANGED, "sam-1"]
+  ])("a change of owner in one statement, Maya %s, is refused whole, and its transaction goes on", (_how, rule, to, closedBy) => {
+    const db = timelineDatabase()
+
+    db.transaction(() => {
+      insertFact(db, { episode: "ines-1", value: "ines", from: "2026-11-02T08:00:00.000Z", status: "proposed", tier: 2 })
+      expect(() => db.run(changeOfOwner, ISSUE, CHANGED, CREATED, to, closedBy)).toThrow(rule)
+      expect(believed(db)).toBe("ines[11-02T08:00,open):proposed")
+      db.run(changeOfOwner, ISSUE, CHANGED, CREATED, CHANGED, "theo-1")
+    })
+
+    expect(believed(db)).toBe("maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,open) ines[11-02T08:00,open):proposed")
+  })
+
+  test("a retraction of several rows at once, one of them retracted already, is refused whole, and its transaction goes on", () => {
+    const db = timelineDatabase()
+    const proposed = (value: string): number => insertFact(db, { episode: `${value}-1`, value, from: CREATED, status: "proposed", tier: 2 })
+
+    db.transaction(() => {
+      const ines = proposed("ines")
+      // The retracted row lies between the two others, so that one of them is met first whichever way the rows are read.
+      retract(db, proposed("jonas"), RECORDED, "gone")
+      proposed("sam")
+      expect(() => db.run("UPDATE fact SET retracted_at = ?, retract_reason = 'restated' WHERE predicate = 'owner'", RECORDED)).toThrow(
+        APPEND_ONLY
+      )
+      expect(believed(db)).toBe("ines[10-01T09:30,open):proposed sam[10-01T09:30,open):proposed")
+      retract(db, ines, RECORDED, "restated")
+    })
+
+    expect(believed(db)).toBe("sam[10-01T09:30,open):proposed")
+  })
+})
