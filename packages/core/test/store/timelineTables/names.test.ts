@@ -16,12 +16,18 @@ function entity(db: Db, id: string, more: Row = {}): void {
   insert(db, "entity", { id, type: "topic", label: "Billing migration", created_at: CREATED, ...more })
 }
 
-/** Stores a name in its folded form, as it is looked up, which code read for the identity unless the test says otherwise. */
+// As written, a name here shares no three letters in a row with its folded form. The index folds case itself: were
+// the two forms to differ in case alone, a lookup would find the name whichever of them a trigger had handed the index.
+function spelledOut(folded: string): string {
+  return folded.split("").join("-")
+}
+
+/** Stores a name, given as it is folded and looked up, which code read for the identity unless the test says otherwise. */
 function name(db: Db, folded: string, more: Row = {}): void {
   insert(db, "alias", {
     target_kind: "identity",
     target_id: IDENTITY,
-    alias: folded,
+    alias: spelledOut(folded),
     alias_norm: folded,
     kind: "name",
     origin: "code",
@@ -159,13 +165,13 @@ describe("the timeline's index of name parts", () => {
 
     db.run(
       `INSERT OR REPLACE INTO alias (target_kind, target_id, alias, alias_norm, kind, origin)
-       VALUES ('identity', ?, 'Maya Okafor', 'maya okafor', 'name', 'user')`,
+       VALUES ('identity', ?, 'Maya O.', 'maya okafor', 'name', 'user')`,
       IDENTITY
     )
 
     expect(db.all("SELECT rowid, alias FROM alias ORDER BY rowid")).toEqual([
-      { rowid: 2, alias: "theo brandt" },
-      { rowid: 3, alias: "Maya Okafor" }
+      { rowid: 2, alias: spelledOut("theo brandt") },
+      { rowid: 3, alias: "Maya O." }
     ])
     expect(found(db, "oka")).toEqual([3])
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
@@ -177,12 +183,12 @@ describe("the timeline's index of name parts", () => {
 
     db.run(
       `INSERT INTO alias (target_kind, target_id, alias, alias_norm, kind, origin)
-       VALUES ('identity', ?, 'Maya Okafor', 'maya okafor', 'name', 'code')
+       VALUES ('identity', ?, 'Maya O.', 'maya okafor', 'name', 'code')
        ON CONFLICT (target_kind, target_id, alias_norm) DO UPDATE SET alias = excluded.alias`,
       IDENTITY
     )
 
-    expect(db.all("SELECT rowid, alias FROM alias")).toEqual([{ rowid: 1, alias: "Maya Okafor" }])
+    expect(db.all("SELECT rowid, alias FROM alias")).toEqual([{ rowid: 1, alias: "Maya O." }])
     expect(found(db, "oka")).toEqual([1])
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
   })
@@ -193,13 +199,15 @@ describe("the timeline's index of name parts", () => {
     name(db, "qzxjv")
     name(db, "wkqpf")
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-    const before = fileHolds(db, ["zxj", "kqp"])
+    // Three letters of each name as it is folded, which the index holds too, and then as it is written.
+    const runs = ["zxj", "kqp", spelledOut("zxj"), spelledOut("kqp")]
+    const before = fileHolds(db, runs)
 
     db.run("DELETE FROM alias WHERE alias_norm = ?", "qzxjv")
     db.run("UPDATE alias SET alias = 'renamed', alias_norm = 'renamed' WHERE alias_norm = ?", "wkqpf")
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
 
-    expect(before).toEqual([true, true])
-    expect(fileHolds(db, ["zxj", "kqp"])).toEqual([false, false])
+    expect(before).toEqual([true, true, true, true])
+    expect(fileHolds(db, runs)).toEqual([false, false, false, false])
   })
 })
