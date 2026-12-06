@@ -796,8 +796,8 @@ describe("emitting any world", () => {
     ],
     channels: [{ id: "C09", name: "general", visibility: "public" }],
     states: [
-      { id: "S1", name: "Todo", category: "todo" },
-      { id: "S2", name: "In Progress", category: "started" }
+      { id: "made-up-todo", name: "Todo", category: "todo" },
+      { id: "made-up-started", name: "In Progress", category: "started" }
     ],
     timeline: [HELLO],
     questions: []
