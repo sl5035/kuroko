@@ -38,7 +38,7 @@ export const STREAM_FILES: Readonly<Record<Source, string>> = {
   meeting: "meetings.jsonl"
 }
 
-/** The file that holds the people: one stream for every source that knows people, with each person once for each such source. */
+/** The file that holds the people: one stream for every source that knows people. */
 export const PEOPLE_FILE = "people.jsonl"
 
 /** An object in one source's stream of events. */
