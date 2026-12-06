@@ -54,6 +54,11 @@ export function objectEntityId(db: Db, { accountId, source, objectId }: ObjectRe
     ?.id
 }
 
+/** The ids of some of an account's entities, at most `limit`, in no order: for a removal, which takes them a few at a time. */
+export function accountEntityIds(db: Db, accountId: string, limit: number): string[] {
+  return db.all<{ id: string }>("SELECT id FROM entity WHERE account_id = ? LIMIT ?", accountId, limit).map((entity) => entity.id)
+}
+
 /**
  * Deletes an entity's own row, and with it every claim and fact about it and their links, but not its names, which refer
  * to nothing and go first, by the caller.
