@@ -1,7 +1,9 @@
+import { personRef } from "@kuroko/core/events"
 import { describe, expect, test } from "vitest"
 import { emitWorkspace } from "../../src/workspaces/emit"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import type { TaskChanged } from "../../src/world/timeline"
+import { PEOPLE_SOURCES } from "../../src/world/world"
 import { both, dayOf, happenings, holds, only } from "../support"
 
 const { timeline, people, channels, states, questions } = SMALL_WORLD
@@ -87,6 +89,10 @@ describe("the small world", () => {
   })
 
   test("knows each person by an id of each source they act in: all five in the chat and the tracker, two on GitHub and in the documents", () => {
+    const { events } = emitWorkspace(SMALL_WORLD)
+    const actors = PEOPLE_SOURCES.flatMap((source) => events[source].map((event) => event.actorRef))
+    const identities = people.flatMap((person) => Object.entries(person.ids).map(([source, id]) => personRef(source, id)))
+
     // Every source hands out ids of its own shape, so no id of a person is like another: nothing joins two of them by accident.
     expect(Object.fromEntries(people.map((person) => [person.id, person.ids]))).toEqual({
       maya: { slack: "U01", linear: "00000000-0000-4000-8000-000000000101", github: "4101", gdrive: "7001" },
@@ -95,6 +101,9 @@ describe("the small world", () => {
       ines: { slack: "U04", linear: "00000000-0000-4000-8000-000000000104" },
       jonas: { slack: "U05", linear: "00000000-0000-4000-8000-000000000105" }
     })
+    // A source has an id for nobody who does nothing there: each of the fourteen is the actor of some event of its source.
+    expect(identities).toHaveLength(14)
+    expect([...new Set(actors)].sort()).toEqual([...identities].sort())
   })
 
   test("gives everyone a handle and an address of their own, and the two GitHub knows a login that is no name of anyone elsewhere", () => {
