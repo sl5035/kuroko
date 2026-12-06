@@ -1,4 +1,4 @@
-import type { z } from "zod"
+import { z } from "zod"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { httpDate, type Http, type RateLimited } from "../platform/http"
@@ -15,7 +15,7 @@ import {
 
 /** The longest one request to a source may take from its start to the end of its reply's body, in milliseconds. */
 export const REQUEST_LIMIT_MS = 30_000
-// A key that is not a plain name could be a source's own text, as the key of a map is: it is told as a mark.
+// Of the keys a schema names, a path tells only a plain name: its parts are joined by dots, and it is logged.
 const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 /** One request to a source. Every request is a read, so there is no method that writes. */
@@ -94,21 +94,27 @@ export function replyError(reply: Reply, meanings: StatusMeanings = {}): Connect
   return new SchemaDriftError("status")
 }
 
-/** The reply's body as the schema reads it; SchemaDriftError, with the path that did not fit, for one that is no JSON or does not fit. */
+/**
+ * The reply's body as the schema reads it; SchemaDriftError, with the path that did not fit, for one that is no JSON or does not fit.
+ * The path tells a key only where the schema itself names it, and a position in a list: the key of a map is told as `?`.
+ */
 export function readBody<T>(reply: Reply, schema: z.ZodType<T>): T {
   const parsed = schema.safeParse(jsonOf(reply.body))
-  if (!parsed.success) throw new SchemaDriftError(pathOf(parsed.error))
+  if (!parsed.success) throw new SchemaDriftError(pathOf(schema, parsed.error))
   return parsed.data
 }
 
-/** Each item of a page read by its own schema: those that fit, in their order, and apart from them each one that did not. */
+/**
+ * Each item of a page read by its own schema: those that fit, in their order, and apart from them each one that did not.
+ * A misfit's path is told as `readBody` tells one: the key of a map, which is a source's own text, is never in it.
+ */
 export function readItems<T>(items: readonly unknown[], schema: z.ZodType<T>): { items: T[]; misfits: Misfit[] } {
   const fits: T[] = []
   const misfits: Misfit[] = []
   items.forEach((item, index) => {
     const parsed = schema.safeParse(item)
     if (parsed.success) fits.push(parsed.data)
-    else misfits.push({ index, item, path: pathOf(parsed.error) })
+    else misfits.push({ index, item, path: pathOf(schema, parsed.error) })
   })
   return { items: fits, misfits }
 }
@@ -130,11 +136,51 @@ function jsonOf(text: string): unknown {
   }
 }
 
-/** Where a value first broke its schema, from the schema's keys and positions only: `(root)` for the value itself. */
-function pathOf(error: z.ZodError): string {
-  const path = error.issues[0]?.path ?? []
-  return (
-    path.map((part) => (typeof part === "number" || (typeof part === "string" && PLAIN_KEY.test(part)) ? String(part) : "?")).join(".") ||
-    "(root)"
-  )
+/** A schema that reads one member of a value, and whether the schema of that value names the member itself. */
+interface Member {
+  named: boolean
+  schema: z.core.$ZodType
+}
+
+/**
+ * Where a value first broke its schema: a key where the schema itself names it, a position in a list, and `?` for any
+ * other part, which may be a source's own text. `(root)` for the value itself.
+ */
+function pathOf(schema: z.core.$ZodType, error: z.ZodError): string {
+  const told: string[] = []
+  let readers = [schema]
+  for (const part of error.issues[0]?.path ?? []) {
+    const members = readers.flatMap((reader) => membersOf(reader, part))
+    const plain = typeof part === "number" || (typeof part === "string" && PLAIN_KEY.test(part))
+    told.push(plain && members.some((member) => member.named) ? String(part) : "?")
+    readers = members.map((member) => member.schema)
+  }
+  return told.join(".") || "(root)"
+}
+
+/** What reads the member that `part` names of the value a schema reads; nothing where the schema says nothing of such a member. */
+function membersOf(schema: z.core.$ZodType, part: PropertyKey): Member[] {
+  if (schema instanceof z.core.$ZodObject) {
+    const { shape, catchall } = schema._zod.def
+    const own = typeof part === "string" && Object.hasOwn(shape, part) ? shape[part] : undefined
+    if (own !== undefined) return [{ named: true, schema: own }]
+    return catchall === undefined ? [] : [{ named: false, schema: catchall }]
+  }
+  if (schema instanceof z.core.$ZodRecord) return [{ named: false, schema: schema._zod.def.valueType }]
+  if (schema instanceof z.core.$ZodArray) return typeof part === "number" ? [{ named: true, schema: schema._zod.def.element }] : []
+  if (schema instanceof z.core.$ZodTuple) {
+    const item = typeof part === "number" ? (schema._zod.def.items[part] ?? schema._zod.def.rest) : null
+    return item === null ? [] : [{ named: true, schema: item }]
+  }
+  return innerOf(schema).flatMap((inner) => membersOf(inner, part))
+}
+
+/** The schemas that read the very value a schema reads: what it wraps, joins or chooses among. */
+function innerOf(schema: z.core.$ZodType): readonly z.core.$ZodType[] {
+  if (schema instanceof z.core.$ZodUnion) return schema._zod.def.options
+  if (schema instanceof z.core.$ZodIntersection) return [schema._zod.def.left, schema._zod.def.right]
+  if (schema instanceof z.core.$ZodPipe) return [schema._zod.def.in, schema._zod.def.out]
+  if (schema instanceof z.core.$ZodLazy) return [schema._zod.def.getter()]
+  const { def } = schema._zod
+  return "innerType" in def && def.innerType instanceof z.core.$ZodType ? [def.innerType] : []
 }

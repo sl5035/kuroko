@@ -503,7 +503,13 @@ describe("readBody and readItems", () => {
     ]
 
     const drifts = bodies.map((body) => thrownBy(() => readBody(reply(200, {}, body), PAGE)))
-    const { misfits } = readItems([{ id: "a", title: "one", labels: { [phrase]: phrase } }], ITEM)
+    const { misfits } = readItems(
+      [
+        { id: "a", title: "one", labels: { [phrase]: phrase } },
+        { id: "b", title: "two", labels: { Tallybrook: phrase } }
+      ],
+      ITEM
+    )
 
     expect(drifts.map((drift) => (drift instanceof SchemaDriftError ? drift.path : drift))).toEqual([
       "(root)",
@@ -511,14 +517,136 @@ describe("readBody and readItems", () => {
       "data.pageInfo.hasNextPage"
     ])
     expect(drifts.map((drift) => (drift instanceof Error ? drift.message : drift)).join(" ")).not.toContain("Tallybrook")
-    expect(misfits.map((misfit) => misfit.path)).toEqual(["labels.?"])
+    expect(misfits.map((misfit) => misfit.path)).toEqual(["labels.?", "labels.?"])
   })
 
-  // The key of a map can be a source's own text, and a path is logged: only a plain name of 64 characters at most is told.
-  test("tells the key of a map by its name only where that is a plain name, and else by a mark", () => {
+  // The key of a map is a source's own text, and a path is logged: no key of a map is told, whatever word it is.
+  test("tells every key of a map by a mark", () => {
     const longest = `k${"e".repeat(63)}`
+    const keys = ["owner", "__typename", "r2", longest, "Q3 budget", "code-search", "2fast", "7", "", "a.b", `${longest}e`, "owner\n"]
     const counts = z.record(z.string(), z.number())
-    const pathFor = (key: string): string | undefined => readItems([{ [key]: "many" }], counts).misfits[0]?.path
+
+    expect(keys.map((key) => readItems([{ [key]: "many" }], counts).misfits[0]?.path)).toEqual(keys.map(() => "?"))
+  })
+
+  test.each<[string, z.ZodType, unknown, string]>([
+    ["a map of numbers", z.object({ labels: z.record(z.string(), z.number()) }), { labels: { Tallybrook: "many" } }, "labels.?"],
+    [
+      "a map of objects",
+      z.object({ fields: z.record(z.string(), z.object({ type: z.string() })) }),
+      { fields: { Tallybrook: { type: 7 } } },
+      "fields.?.type"
+    ],
+    [
+      "a map of maps",
+      z.record(z.string(), z.record(z.string(), z.object({ count: z.number() }))),
+      { Tallybrook: { slips: { count: "many" } } },
+      "?.?.count"
+    ],
+    [
+      "a map whose keys are held to a form",
+      z.object({ byId: z.record(z.string().regex(/^\d+$/), z.number()) }),
+      { byId: { Tallybrook: 1 } },
+      "byId.?"
+    ],
+    ["a map whose keys are of a list", z.record(z.enum(["open", "closed"]), z.number()), { open: "many", closed: 1 }, "?"],
+    [
+      "an object that takes other keys than its own",
+      z.object({ id: z.string() }).catchall(z.object({ count: z.number() })),
+      { id: "a", Tallybrook: { count: "many" } },
+      "?.count"
+    ],
+    [
+      "an object that takes other keys, among them a name every object answers to",
+      z.object({ id: z.string() }).catchall(z.number()),
+      { id: "a", toLocaleString: "many" },
+      "?"
+    ],
+    [
+      "a check of an object that names a key the object has not, and a place below it",
+      z.object({ list: z.object({ nodes: z.array(z.string()) }).refine(() => false, { path: ["Tallybrook", 0] }) }),
+      { list: { nodes: [] } },
+      "list.?.?"
+    ],
+    [
+      "a check of a list that names a key",
+      z.object({ nodes: z.array(z.string()).refine(() => false, { path: ["Tallybrook"] }) }),
+      { nodes: [] },
+      "nodes.?"
+    ]
+  ])("tells no key but the schema's own: %s", (_label, schema, value, path) => {
+    const drift = thrownBy(() => readBody(reply(200, {}, JSON.stringify(value)), schema))
+
+    expect(drift).toMatchObject({ code: "schema_drift", path, message: `a reply did not fit its schema at ${path}` })
+    expect(readItems([value], schema).misfits).toEqual([{ index: 0, item: value, path }])
+  })
+
+  // Whatever a schema wraps, joins or chooses among reads the same value, so the keys it names there are the schema's own.
+  test.each<[string, z.ZodType, unknown, string]>([
+    ["may be absent or null", z.object({ a: z.object({ b: z.string() }).nullish() }), { a: { b: 7 } }, "a.b"],
+    ["has a default", z.object({ a: z.object({ b: z.string() }).default({ b: "none" }) }), { a: { b: 7 } }, "a.b"],
+    [
+      "is made into another value once it is read",
+      z.object({ data: z.object({ comments: z.object({ nodes: z.array(z.unknown()) }) }).transform((data) => data.comments) }),
+      { data: { comments: { nodes: "none" } } },
+      "data.comments.nodes"
+    ],
+    [
+      "is made ready before it is read",
+      z.object({ a: z.preprocess((value) => value, z.object({ b: z.string() })) }),
+      { a: { b: 7 } },
+      "a.b"
+    ],
+    [
+      "is one of several kinds, told apart by a key",
+      z.object({
+        who: z.discriminatedUnion("kind", [
+          z.object({ kind: z.literal("user"), name: z.string() }),
+          z.object({ kind: z.literal("team"), size: z.number() })
+        ])
+      }),
+      { who: { kind: "user", name: 7 } },
+      "who.name"
+    ],
+    [
+      "is read by two schemas at once, in what the first names",
+      z.object({ who: z.intersection(z.object({ name: z.string() }), z.object({ size: z.number() })) }),
+      { who: { name: 7, size: 3 } },
+      "who.name"
+    ],
+    [
+      "is read by two schemas at once, in what the second names",
+      z.object({ who: z.intersection(z.object({ name: z.string() }), z.object({ size: z.number() })) }),
+      { who: { name: "made-up", size: "big" } },
+      "who.size"
+    ],
+    [
+      "is a list with a schema for each place",
+      z.object({ pair: z.tuple([z.string(), z.object({ size: z.number() })]) }),
+      { pair: ["made-up", { size: "big" }] },
+      "pair.1.size"
+    ],
+    [
+      "is a list with one schema for every place after the first",
+      z.object({ sizes: z.tuple([z.string()], z.object({ size: z.number() })) }),
+      { sizes: ["made-up", { size: 3 }, { size: "big" }] },
+      "sizes.2.size"
+    ],
+    [
+      "is read by a schema that is made when first needed",
+      z.object({ tree: z.lazy(() => z.object({ leaf: z.string() })) }),
+      { tree: { leaf: 7 } },
+      "tree.leaf"
+    ]
+  ])("tells a key the schema names where its value %s", (_label, schema, value, path) => {
+    expect(thrownBy(() => readBody(reply(200, {}, JSON.stringify(value)), schema))).toMatchObject({ code: "schema_drift", path })
+    expect(readItems([value], schema).misfits.map((misfit) => misfit.path)).toEqual([path])
+  })
+
+  // A path's parts are joined by dots and it is logged: of the schema's own keys, only a plain name of 64 characters at most is told.
+  test("tells a key the schema names by its name only where that is a plain name, and else by a mark", () => {
+    const longest = `k${"e".repeat(63)}`
+    const pathFor = (key: string): string | undefined => readItems([{}], z.object({ [key]: z.number() })).misfits[0]?.path
 
     expect(["owner", "__typename", "r2", longest].map(pathFor)).toEqual(["owner", "__typename", "r2", longest])
     expect(["Q3 budget", "code-search", "2fast", "7", "", "a.b", `${longest}e`, "owner\n"].map(pathFor)).toEqual(Array(8).fill("?"))
