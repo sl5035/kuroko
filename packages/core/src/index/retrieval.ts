@@ -36,10 +36,10 @@ interface Asked {
   signal: AbortSignal | undefined
 }
 
-// How long the embedding model has to turn the question into a vector, from the moment its request has left, and how
-// long a whole search may take, from the moment it is asked for.
-const EMBEDDING_CAP_MS = 400
-const SEARCH_CAP_MS = 800
+// How long the embedding model has to turn the question into a vector, from the moment its request has left: one sent
+// 25 seconds or more after the last was measured at up to 870 ms. A whole search has 400 ms more, from when it is asked for.
+const EMBEDDING_CAP_MS = 900
+const SEARCH_CAP_MS = 1_300
 // A request reaches the HTTP client some microtasks after it is asked for, and that client writes to a connection it
 // has used before only after a turn of the event loop of its own: one turn for each, and the request has left.
 const TURNS_TO_SEND = 2
