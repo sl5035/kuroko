@@ -526,4 +526,20 @@ describe("pnpm eval record-checks", () => {
     expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: "", stderr: NO_KEY })
     expect(fs.readdirSync(folder)).toEqual([])
   })
+
+  // What `run` hands the command is read only by a run with a key: the stand-ins are what keeps such a run from a provider.
+  test("loads the workspace a test names, and keeps the recording in the one folder it names and the score in the other", async () => {
+    // A copy under another name: an account is named after its folder, and a load says in the core's log which account it filled.
+    const workspace = path.join(ownTempFolder(), "another")
+    fs.cpSync(SMALL_WORKSPACE_DIR, workspace, { recursive: true })
+    const { seams, log } = standIns(replying(), workspace)
+    const { recordingDir, resultDir, core } = seams
+    const { host } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+
+    expect(await run(["record-checks"], host, workspace, { recordingDir, resultDir, core })).toBe(0)
+
+    expect([fs.readdirSync(recordingDir), fs.readdirSync(resultDir)]).toEqual([["line-check-openai.jsonl"], ["line-check-openai.json"]])
+    const loaded = log.records.filter(({ event }) => event === "sync_finished").map(({ fields }) => fields.accountId)
+    expect(new Set(loaded)).toEqual(new Set(["fixture-another"]))
+  })
 })

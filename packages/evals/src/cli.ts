@@ -4,7 +4,7 @@ import { systemClock, type Clock } from "@kuroko/core/clock"
 import { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder } from "@kuroko/core/testing"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
-import { recordLineChecks, RECORDINGS_DIR } from "./lines/command"
+import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { workspaceFiles } from "./workspaces/emit"
 import { SMALL_WORLD } from "./workspaces/small"
@@ -21,8 +21,8 @@ export interface EvalHost {
 }
 
 /**
- * What a test hands a command in place of the real clock, which a benchmark times its work on, and of where a result or a
- * recording is kept.
+ * What a test hands a command in place of the real clock, which a benchmark times its work on, of where a result or a
+ * recording is kept, and of the real seams and adapters of the core that a recording is made on.
  */
 export interface RunSeams {
   clock?: Clock
@@ -36,6 +36,8 @@ export interface RunSeams {
   timingCore?: () => Promise<TimingCore>
   /** The folder a recording of the checker is written into. */
   recordingDir?: string
+  /** What a recording of the checker starts its core with in place of the real seams and adapters. */
+  core?: LineCheckSeams["core"]
 }
 
 /** Where the small workspace is kept: fixtures/workspaces/small at the repository's root. */
@@ -94,7 +96,8 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
     return recordLineChecks(host, {
       workspaceDir: dir,
       recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
-      resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR
+      resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
+      core: seams.core
     })
   }
   const check = argv.length === 2 && argv[1] === "--check"
