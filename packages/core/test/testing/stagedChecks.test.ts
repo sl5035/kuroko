@@ -1005,14 +1005,15 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
     )
   }
 
-  /** The example connector on a network that logs what the source says in each reply of that status, as a careless one would. */
-  function loggingRepliesOf(status: number): ConnectorSubject {
+  /** The example connector on a network that logs what the source says in each reply `which` picks, as a careless one would. */
+  function loggingReplies(which: (reply: Response, asked: string) => boolean): ConnectorSubject {
     const build: ConnectorSubject["build"] = ({ http, logger }) =>
       correct({
         http: {
           async fetch(input, init) {
             const reply = await http.fetch(input, init)
-            if (reply.status === status) logger.warn("example", "reply", { said: await reply.clone().text() })
+            // The example connector asks by an address written as a text.
+            if (which(reply, String(input))) logger.warn("example", "reply", { said: await reply.clone().text() })
             return reply
           },
           rateLimit: (host) => http.rateLimit(host),
@@ -1020,6 +1021,17 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
         }
       })
     return { ...unbroken(), build }
+  }
+
+  /** The example connector with what `pick` takes of each payload it yields written to its log, where it takes anything. */
+  function loggingOf(pick: (payload: NonNullable<SourceEvent["payload"]>) => string | undefined): ConnectorSubject {
+    return yielding((batch, { logger }) => {
+      for (const { payload } of batch.events) {
+        const said = payload === null ? undefined : pick(payload)
+        if (said !== undefined) logger.debug("example", "item", { said })
+      }
+      return batch
+    })
   }
 
   test("passes the example connector, which logs, throws and stores nothing of what its source said", async () => {
@@ -1032,7 +1044,22 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
     ["finds a credential short of a permission", 403],
     ["limits a read", 429]
   ])("fails a connector that logs what its source says when it %s", async (_when, status) => {
-    expect(await outcomeOf(loggingRepliesOf(status), PLANTED)).toBe('the log record example/reply contains the sample "quince-lantern"')
+    const careless = loggingReplies((reply) => reply.status === status)
+
+    expect(await outcomeOf(careless, PLANTED)).toBe('the log record example/reply contains the sample "quince-lantern"')
+  })
+
+  // A name, a title and the first words of a text are what a log record written in a hurry holds: the example's file plants a text in each.
+  test.each<[string, ConnectorSubject, string]>([
+    [
+      "what its source says of the account, its containers' names among it",
+      loggingReplies((reply, asked) => asked === ME && reply.ok),
+      "reply"
+    ],
+    ["the title of every item that has one", loggingOf((payload) => ("title" in payload ? payload.title : undefined)), "item"],
+    ["the first 30 characters of every text", loggingOf((payload) => ("text" in payload ? payload.text.slice(0, 30) : undefined)), "item"]
+  ])("fails a connector that logs %s", async (_what, careless, event) => {
+    expect(await outcomeOf(careless, PLANTED)).toBe(`the log record example/${event} contains the sample "okapi-harbor"`)
   })
 
   test("fails a connector that logs an event's payload", async () => {

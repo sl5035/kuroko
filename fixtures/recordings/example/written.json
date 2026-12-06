@@ -163,7 +163,7 @@
                 "containerId": "C-launch",
                 "containerName": "launch",
                 "parentId": null,
-                "text": "The rollout went out."
+                "text": "Okapi-harbor went out with the rollout."
               }
             }
           ],
@@ -246,7 +246,7 @@
                 "createdAt": "2026-10-10T09:09:00.000Z",
                 "authorName": "Theo Brandt",
                 "key": "ISSUE-3",
-                "title": "Archive the old dashboards",
+                "title": "Archive the okapi-harbor dashboards",
                 "text": "The keys expire at the end of the quarter.",
                 "containerId": "team-platform",
                 "fields": {
@@ -352,7 +352,7 @@
               },
               {
                 "id": "tracker",
-                "name": "Platform",
+                "name": "The okapi-harbor platform",
                 "private": true
               }
             ]
