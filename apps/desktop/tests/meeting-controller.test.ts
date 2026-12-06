@@ -1348,7 +1348,8 @@ describe("a core that goes away in a meeting", () => {
     const second = scriptedCore()
     supervisor.becomes("ready", second.client)
     await settle()
-    coreGoes(second)
+    // The supervisor lets go of it, and its connection stays open: a closed one would keep no call, whoever made it.
+    supervisor.becomes("restarting")
 
     const third = scriptedCore()
     supervisor.becomes("ready", third.client)
