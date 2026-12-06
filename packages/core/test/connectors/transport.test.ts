@@ -388,6 +388,11 @@ describe("replyError", () => {
     expect(replyError(reply(status))).toBeNull()
   })
 
+  test.each([200, 204, 299])("answers null for a %i whatever the connector says it means", (status) => {
+    expect(replyError(reply(status), { [status]: "cursor_expired" })).toBeNull()
+    expect(replyError(reply(status), { [status]: "stream_gone" })).toBeNull()
+  })
+
   test.each([199, 300, 302, 304, 400, 404, 410, 422, 499])(
     "tells a %i that nobody has a reading of as schema_drift at status",
     (status) => {

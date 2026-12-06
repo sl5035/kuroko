@@ -84,13 +84,13 @@ export function replyError(reply: Reply, meanings: StatusMeanings = {}): Connect
   const { status, limited } = reply
   if (limited !== null) return new RateLimitedError(limited.retryAt, limited.resource)
   if (status === 429) return new RateLimitedError(null)
+  if (status >= 200 && status < 300) return null
   const meaning = meanings[status]
   if (meaning === "cursor_expired") return new CursorExpiredError()
   if (meaning === "stream_gone") return new StreamGoneError()
   if (status === 401) return new AuthFailedError()
   if (status === 403) return new ForbiddenError()
   if (status >= 500) return new UnavailableError()
-  if (status >= 200 && status < 300) return null
   return new SchemaDriftError("status")
 }
 
