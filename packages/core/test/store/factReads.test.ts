@@ -423,34 +423,29 @@ describe("factEvidence", () => {
 })
 
 describe("the reads of the timeline", () => {
-  // Each read's statement, whole but for its columns: a read that changes takes its copy here with it.
-  const HISTORY = `SELECT * FROM fact WHERE subject_id = ? AND predicate = ? AND retracted_at IS NULL
-    ORDER BY valid_from DESC, status, value_key LIMIT ?`
-  const AS_OF = `SELECT * FROM fact
-    WHERE subject_id = ?1 AND predicate = ?2 AND status = 'asserted' AND valid_from <= ?3 AND (valid_to IS NULL OR ?3 < valid_to)`
-  const CURRENT = `SELECT * FROM fact WHERE subject_id = ? AND retracted_at IS NULL AND valid_to IS NULL
-    ORDER BY predicate, status, tier, valid_from DESC, value_key`
-  const EVIDENCE = `SELECT link.role
-    FROM fact CROSS JOIN fact_claim AS link ON link.fact_id = fact.id CROSS JOIN claim ON claim.id = link.claim_id
-    WHERE fact.episode_id = ? AND fact.retracted_at IS NULL
-    ORDER BY link.role, claim.asserted_at, claim.id`
   // What the plan of a statement holds when every row it found is sorted, and not only those that tie on what an index orders.
   const SORT_OF_EVERY_ROW = "USE TEMP B-TREE FOR ORDER BY"
 
+  /** The steps the engine takes for the statement a read runs: the read's own, noted as the read hands it to the connection. */
+  function planOf(db: Db, read: (noting: Db) => unknown): string {
+    const ran: { sql: string; params: SqlValue[] }[] = []
+    const noting: Db = {
+      ...db,
+      all<T extends object>(sql: string, ...params: SqlValue[]): T[] {
+        ran.push({ sql, params })
+        return db.all<T>(sql, ...params)
+      }
+    }
+    read(noting)
+    return ran.map(({ sql, params }) => plan(db, sql, ...params)).join(" || ")
+  }
+
   test("find a key's stretches through the index of the key, and sort no more than those that start at one instant", () => {
     const db = timelineDatabase()
-    const order = "ORDER BY valid_from DESC, value_key"
 
-    const history = plan(db, HISTORY, ISSUE, "owner", 4)
-    const asOfNow = plan(db, `${AS_OF} AND retracted_at IS NULL ${order}`, ISSUE, "owner", CHANGED)
-    const asOfThen = plan(
-      db,
-      `${AS_OF} AND recorded_at <= ?4 AND (retracted_at IS NULL OR ?4 < retracted_at) ${order}`,
-      ISSUE,
-      "owner",
-      CHANGED,
-      RECORDED
-    )
+    const history = planOf(db, (noting) => factHistory(noting, OWNER, 4))
+    const asOfNow = planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED }))
+    const asOfThen = planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED, believedAt: RECORDED }))
 
     expect(history).toContain("USING INDEX fact_key (subject_id=? AND predicate=?)")
     expect(history).not.toContain(SORT_OF_EVERY_ROW)
@@ -463,8 +458,8 @@ describe("the reads of the timeline", () => {
   test("find a subject's open stretches through the same index, and the evidence of a stretch without reading a whole table", () => {
     const db = timelineDatabase()
 
-    const current = plan(db, CURRENT, ISSUE)
-    const evidence = plan(db, EVIDENCE, episodeIdOf(OWNER, "maya", CREATED))
+    const current = planOf(db, (noting) => currentFacts(noting, ISSUE))
+    const evidence = planOf(db, (noting) => factEvidence(noting, episodeIdOf(OWNER, "maya", CREATED)))
 
     expect(current).toContain("USING INDEX fact_key (subject_id=?)")
     expect(current).not.toContain(SORT_OF_EVERY_ROW)
