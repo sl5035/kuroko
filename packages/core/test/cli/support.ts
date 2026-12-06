@@ -1,11 +1,14 @@
 import path from "node:path"
-import { buildSuccessResponse, type JsonRpcRequest, PROTOCOL_VERSION } from "@kuroko/protocol"
+import { buildErrorResponse, buildSuccessResponse, type JsonRpcRequest, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import { type CliIo, run } from "../../src/cli/main"
 import { createTestPlatform, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { ownTempHome, temporary } from "../platform/support"
 
 type StopSignal = "SIGINT" | "SIGTERM"
+
+/** What a command line is told whose word after `sources` is no verb of it. */
+export const SOURCES_WHAT = "sources takes one of: connect, configure, pause, resume, sync, remove"
 
 /** A stand-in for the process a command runs in: its output is kept, and its signals arrive when the test sends them. */
 export interface FakeProcess {
@@ -66,13 +69,17 @@ export function runCommand(argv: string[], host: FakeProcess, platform: TestPlat
 }
 
 /**
- * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method.
- * `calls` are the calls it got besides hello, oldest first.
+ * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method: an
+ * RpcError there is the refusal it answers with. Once it has answered a call of `hangsUpAfter` it closes the connection, as
+ * a core that stops then does. `calls` are the calls it got besides hello, oldest first.
  */
-export async function answeringCore(results: Record<string, unknown>) {
+export async function answeringCore(results: Record<string, unknown>, { hangsUpAfter }: { hangsUpAfter?: string } = {}) {
   const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
   const standIn = await standInCore((request, connection) => {
-    connection.send(JSON.stringify(buildSuccessResponse(request.id, request.method === "hello" ? greeting : results[request.method])))
+    const result = request.method === "hello" ? greeting : results[request.method]
+    const answer = result instanceof RpcError ? buildErrorResponse(request.id, result) : buildSuccessResponse(request.id, result)
+    connection.send(JSON.stringify(answer))
+    if (request.method === hangsUpAfter) connection.close()
   })
   const calls = (): Pick<JsonRpcRequest, "method" | "params">[] =>
     standIn.requests.filter((request) => request.method !== "hello").map(({ method, params }) => ({ method, params }))

@@ -29,7 +29,7 @@ import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPl
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
-import { answeringCore, homeFlag, ownHost, runCommand } from "./support"
+import { answeringCore, homeFlag, ownHost, runCommand, SOURCES_WHAT } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
 
@@ -48,6 +48,13 @@ const USAGE = `usage: kuroko <command> [options]
       print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
       list the connected sources
+  sources connect <source> [--label <text>] [--options <json>] [--home <dir>] [--json]
+      connect an account of a source, for development: its credential is read from KUROKO_SOURCE_<SOURCE>_<SLOT>, as
+      KUROKO_SOURCE_FIXTURE_TOKEN, and handed to the core that serves the folder, which holds it until it stops and saves it nowhere
+  sources configure <account> [--container <id>] [--since <date>] [--home <dir>] [--json]
+      choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
+  sources pause | resume | sync | remove <account> [--home <dir>] [--json]
+      stop reading an account, read it again, read it now, or take it away with everything read through it
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
   settings [--home <dir>] [--json]
@@ -421,7 +428,7 @@ describe("parseCommand", () => {
     [["status", "--home="], "--home needs a folder"],
     [["serve", "--home", ""], "--home needs a folder"],
     [["serve", "--dev=wombat-value"], "an option is missing its value, or was given one it does not take"],
-    [["sources", "wombat-value"], "unexpected argument"],
+    [["sources", "wombat-value"], SOURCES_WHAT],
     [["sources", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["seed", "--home", "/data/kuroko"], "seed needs a folder"],
@@ -2480,7 +2487,7 @@ describe("a command line that is not understood", () => {
     [["serve", "--json"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
-    [["sources", "wombat-value"], "unexpected argument"],
+    [["sources", "wombat-value"], SOURCES_WHAT],
     [["rebuild"], REBUILD_WHAT],
     [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["settings", "wombat-value"], "unexpected argument"],

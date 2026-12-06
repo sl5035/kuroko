@@ -1,6 +1,6 @@
-import { METHODS, SECRET_NAMES } from "@kuroko/protocol"
+import { METHODS, SECRET_NAMES, SOURCE_NAMES, SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { memorySecrets, SECRET_VARIABLES, secretsFromEnv } from "../../src/platform/secrets"
+import { memorySecrets, SECRET_VARIABLES, secretsFromEnv, sourceSecretFromEnv, sourceSecretVariable } from "../../src/platform/secrets"
 
 describe("memorySecrets", () => {
   test("starts empty unless given values", () => {
@@ -166,5 +166,83 @@ describe("the table of the keys' variables", () => {
     expect(secretsFromEnv(everyVariable)).toEqual(
       Object.fromEntries(SECRET_NAMES.map((name) => [name, `key of ${SECRET_VARIABLES[name]}`]))
     )
+  })
+})
+
+describe("the variable a source's secret is read from", () => {
+  test("is named after the source and the slot, in capitals, with an underscore before each capital letter of the slot", () => {
+    expect(sourceSecretVariable("fixture", "token")).toBe("KUROKO_SOURCE_FIXTURE_TOKEN")
+    expect(sourceSecretVariable("linear", "apiKey")).toBe("KUROKO_SOURCE_LINEAR_API_KEY")
+    expect(sourceSecretVariable("github", "token")).toBe("KUROKO_SOURCE_GITHUB_TOKEN")
+    expect(sourceSecretVariable("quollbase", "appUserToken")).toBe("KUROKO_SOURCE_QUOLLBASE_APP_USER_TOKEN")
+  })
+
+  // Two sources may keep a slot of one name: a variable of both would hand one vendor's credential to an account of the other.
+  test("is each slot's own, whichever source keeps it, and neither a key's variable nor another of Kuroko's", () => {
+    const variables = SOURCE_NAMES.flatMap((source) => SOURCE_SECRET_SLOTS[source].map((slot) => sourceSecretVariable(source, slot)))
+
+    expect(new Set(variables).size).toBe(variables.length)
+    for (const variable of variables) expect(variable).toMatch(/^KUROKO_SOURCE_[A-Z]+(_[A-Z]+)+$/)
+    expect(variables.filter((variable) => Object.values(SECRET_VARIABLES).includes(variable))).toEqual([])
+  })
+
+  // A file of variables whose lines end as another system ends them leaves a carriage return on every value it sets.
+  test("holds a secret that is taken without the white space around it", () => {
+    expect(sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: " tok-a\r" }, "fixture", "token")).toBe("tok-a")
+    expect(sourceSecretFromEnv({ KUROKO_SOURCE_LINEAR_API_KEY: "\tmade-up quoll-token\r\n" }, "linear", "apiKey")).toBe(
+      "made-up quoll-token"
+    )
+  })
+
+  test.each([
+    ["is missing", {}],
+    ["is set to nothing", { KUROKO_SOURCE_FIXTURE_TOKEN: undefined }],
+    ["is empty", { KUROKO_SOURCE_FIXTURE_TOKEN: "" }],
+    ["holds nothing but spaces and line ends", { KUROKO_SOURCE_FIXTURE_TOKEN: " \t\r\n" }],
+    ["holds a line feed inside its value", { KUROKO_SOURCE_FIXTURE_TOKEN: "made-up\ntoken" }],
+    ["holds an escape character", { KUROKO_SOURCE_FIXTURE_TOKEN: `made-up${String.fromCharCode(0x1b)}token` }],
+    ["holds 501 characters", { KUROKO_SOURCE_FIXTURE_TOKEN: "k".repeat(501) }]
+  ])("counts a variable that %s as unset", (_label, env) => {
+    expect(sourceSecretFromEnv(env, "fixture", "token")).toBeUndefined()
+  })
+
+  test("holds a secret of 500 characters, and one that is 500 once the white space around it is dropped", () => {
+    const longest = "k".repeat(500)
+
+    expect(sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: longest }, "fixture", "token")).toBe(longest)
+    expect(sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: ` ${longest}\r\n` }, "fixture", "token")).toBe(longest)
+  })
+
+  test("is read for its own source and slot alone: not another source's, a key's or the slot's bare name", () => {
+    const env = {
+      KUROKO_SOURCE_GITHUB_TOKEN: "tok-a",
+      KUROKO_SOURCE_FIXTURE_API_KEY: "tok-b",
+      KUROKO_SOURCE_TOKEN: "tok-c",
+      KUROKO_FIXTURE_TOKEN: "tok-d",
+      OPENAI_API_KEY: "tok-e",
+      token: "tok-f",
+      "source.fixture.token": "tok-g"
+    }
+
+    expect(sourceSecretFromEnv(env, "fixture", "token")).toBeUndefined()
+    expect(sourceSecretFromEnv(env, "github", "token")).toBe("tok-a")
+  })
+
+  // A command must not hand a core from its environment what the core would refuse over its socket.
+  test("holds nothing that sources.setSecret would refuse", () => {
+    const ellipsis = String.fromCharCode(0x2026)
+    const values = ["tok-a", "tok-a\r", " ", "\r", "\n", "", "made-up\ntoken", "k".repeat(500), "k".repeat(501), " \t ", ellipsis]
+    const taken = values.flatMap((value) => sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: value }, "fixture", "token") ?? [])
+
+    expect(taken).toEqual(["tok-a", "tok-a", "k".repeat(500)])
+    for (const value of taken) {
+      expect(METHODS["sources.setSecret"].params.safeParse({ accountId: "acct-own", slot: "token", value }).success).toBe(true)
+    }
+  })
+
+  test("is read by no core at its start: the keys' variables are all a core takes from its environment", () => {
+    expect(secretsFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: "made-up-quoll-token", DEEPGRAM_API_KEY: "d" })).toEqual({
+      "deepgram.apiKey": "d"
+    })
   })
 })

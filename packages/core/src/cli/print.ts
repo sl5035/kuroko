@@ -80,6 +80,13 @@ export function describeSources(accounts: Account[]): string {
   return lines(accounts.length === 0 ? ["no sources are connected"] : accounts.flatMap(accountLines))
 }
 
+/** The account `sources connect` made, and whether the core was handed its credential: if not, each variable that held none. */
+export function describeConnected(accountId: string, notSet: string[]): string {
+  const handed = "the core holds its credential until it stops: check it with `kuroko sources check`"
+  const missing = `no credential was handed over: ${notSet.join(", ")} ${notSet.length === 1 ? "is" : "are"} not set`
+  return lines([`connected account ${printable(accountId)}`, notSet.length === 0 ? handed : missing])
+}
+
 /** Each hit by rank with its title, source, date and the legs that found it, and under it the stretch of text that matched. */
 export function describeSearch({ hits, legs }: Search): string {
   const found = hits.flatMap(({ title, source, ts, snippet, legs: foundBy }, index) => {

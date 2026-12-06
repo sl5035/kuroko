@@ -3,14 +3,20 @@ import {
   type Client,
   type EventParams,
   isSettingKey,
+  isSourceName,
   type MethodResult,
   RpcError,
   saysSomething,
   SETTING_CHANGES_SCHEMA,
   SETTING_KEYS,
-  type SettingChanges
+  type SettingChanges,
+  SOURCE_NAMES,
+  SOURCE_SECRET_SLOTS,
+  type SourceName,
+  TIME_SCHEMA
 } from "@kuroko/protocol"
 import { describeFailure, type EntryHost, runCore } from "../entry"
+import { isoTime } from "../ingest/encoding"
 import { withCore } from "../main"
 import { keyNameOf } from "../models/config"
 import { PROVIDER_NAMES } from "../models/types"
@@ -19,12 +25,14 @@ import { KurokoError } from "../platform/errors"
 import { type Files, nodeFiles } from "../platform/files"
 import type { Platform } from "../platform/index"
 import { defaultHome } from "../platform/paths"
-import { memorySecrets, SECRET_VARIABLES, secretsFromEnv } from "../platform/secrets"
+import { memorySecrets, SECRET_VARIABLES, secretsFromEnv, sourceSecretFromEnv, sourceSecretVariable } from "../platform/secrets"
 import { homeFlag, parseFlags, parseFlagsAndArgument, parseFlagsAndArguments, UNEXPECTED_ARGUMENT, UsageError } from "./flags"
 import {
+  counted,
   describeAnswerEnd,
   describeAnswerFailure,
   describeAnswerLine,
+  describeConnected,
   describeMeeting,
   describeMeetings,
   describeNotDerived,
@@ -51,7 +59,8 @@ export interface CliIo extends EntryHost {
 }
 
 export type Command =
-  | { name: "status" | "sources" | "secrets" | "usage"; home: string; json: boolean }
+  | { name: "status" | "secrets" | "usage"; home: string; json: boolean }
+  | { name: "sources"; home: string; json: boolean; action?: SourceAction }
   | { name: "settings"; home: string; json: boolean; changes?: SettingChanges }
   | { name: "serve"; home: string; dev: boolean }
   | { name: "seed"; home: string; folder: string }
@@ -61,15 +70,25 @@ export type Command =
   | { name: "replay"; home: string; file: string; fast: boolean; keep: boolean }
   | { name: "meetings"; home: string; json: boolean; action?: { verb: "show" | "delete"; meetingId: string } }
 
+/** What `kuroko sources <verb>` asks for of an account, or of a source to connect one of. */
+export type SourceAction =
+  | { verb: "connect"; source: SourceName; label?: string; options?: unknown }
+  | { verb: "pause" | "resume" | "sync" | "remove"; accountId: string }
+  | { verb: "configure"; accountId: string; containers: string[]; since: string | null }
+
 /** A command that asks a core something and prints the answer. */
 type Question = Exclude<Command, { name: "serve" }>
 
 /**
- * What a command has of its own process besides a client: a clock to time by, files to read, where its lines go, and
- * the signal that aborts when the process is told to end.
+ * What a command has of its own process besides a client: a clock to time by, its environment, files to read, where its
+ * lines go, and the signal that aborts when the process is told to end.
  */
 interface Means {
   clock: Clock
+  /** Whether the core the command asks was started for it, and so stops when the command ends. */
+  ownCore: boolean
+  /** The environment of the command's process, which `sources connect` reads a credential from. */
+  env: CliIo["env"]
   files(root: string): Files
   stdout: CliIo["stdout"]
   signal: AbortSignal
@@ -100,6 +119,13 @@ const USAGE = `usage: kuroko <command> [options]
       print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
       list the connected sources
+  sources connect <source> [--label <text>] [--options <json>] [--home <dir>] [--json]
+      connect an account of a source, for development: its credential is read from KUROKO_SOURCE_<SOURCE>_<SLOT>, as
+      KUROKO_SOURCE_FIXTURE_TOKEN, and handed to the core that serves the folder, which holds it until it stops and saves it nowhere
+  sources configure <account> [--container <id>] [--since <date>] [--home <dir>] [--json]
+      choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
+  sources pause | resume | sync | remove <account> [--home <dir>] [--json]
+      stop reading an account, read it again, read it now, or take it away with everything read through it
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
   settings [--home <dir>] [--json]
@@ -134,6 +160,20 @@ const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 const MEETINGS_A_PAGE = 200
+// The verbs of `sources` that take an account and nothing more, with the method each calls and what it says once that answered.
+const SOURCE_VERBS = ["pause", "resume", "sync", "remove"] as const
+const SOURCE_CALLS = { pause: "sources.pause", resume: "sources.resume", sync: "sources.syncNow", remove: "sources.remove" } as const
+const SOURCE_DONE = { pause: "paused", resume: "resumed", sync: "queued a read of", remove: "removed" } as const
+const SOURCES_WHAT = `sources takes one of: connect, configure, ${SOURCE_VERBS.join(", ")}`
+const CONNECT_WHAT = `sources connect needs a source: ${SOURCE_NAMES.join(", ")}`
+const SINCE_WHAT = "--since needs a date, as 2026-01-31, or a time, as 2026-01-31T09:00:00.000Z"
+const NO_LASTING_CORE =
+  "no core serves this data folder, and one started for this command forgets the credential as it stops: run `kuroko serve --dev` first"
+// The flags each verb of `sources` takes: those of the listing, and beside them its own.
+const SOURCE_FLAGS = { home: TEXT, json: SWITCH } as const
+const CONNECT_FLAGS = { ...SOURCE_FLAGS, label: TEXT, options: TEXT } as const
+const CONFIGURE_FLAGS = { ...SOURCE_FLAGS, container: { ...TEXT, multiple: true }, since: TEXT } as const
+const DAY = /^\d{4}-\d{2}-\d{2}$/
 const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
 
 /**
@@ -158,8 +198,8 @@ export async function run(argv: string[], io: CliIo, platform?: Partial<Platform
     // `serve` runs it takes its keys from the environment.
     const seams = { ...platform, secrets: memorySecrets(secretsFromEnv(io.env)) }
     const core = { home: command.home, platform: seams, devMethods: true, client: CLIENT_NAME, signal: interrupt.signal }
-    const means = { files: platform?.files ?? nodeFiles, stdout: io.stdout, signal: interrupt.signal }
-    const { text, problem } = await withCore(core, (client, clock) => answer(command, client, { clock, ...means }))
+    const means = { env: io.env, files: platform?.files ?? nodeFiles, stdout: io.stdout, signal: interrupt.signal }
+    const { text, problem } = await withCore(core, (client, clock, ownCore) => answer(command, client, { clock, ownCore, ...means }))
     io.stdout.write(text)
     if (problem === undefined) return EXIT_OK
     io.stderr.write(`kuroko: ${problem}\n`)
@@ -184,11 +224,17 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
     flag === undefined ? defaultHome({ env: io.env, homedir: io.homedir, development: true }) : homeFlag(flag)
   switch (name) {
     case "status":
-    case "sources":
     case "secrets":
     case "usage": {
       const flags = parseFlags(rest, { home: TEXT, json: SWITCH })
       return { name, home: homeOf(flags.home), json: flags.json ?? false }
+    }
+    case "sources": {
+      // Read once with every flag a verb takes, to find the verb, and then with that verb's own: another verb's flag is unknown.
+      const [verb] = parseFlagsAndArguments(rest, { ...CONNECT_FLAGS, ...CONFIGURE_FLAGS }).positionals
+      const { flags, action } = sourceAction(verb, rest)
+      const sources = { name, home: homeOf(flags.home), json: flags.json ?? false }
+      return action === undefined ? sources : { ...sources, action }
     }
     case "ask": {
       const { flags, positionals } = parseFlagsAndArguments(rest, { home: TEXT, json: SWITCH, meeting: TEXT })
@@ -251,6 +297,55 @@ function sourceFlags(values: string[] | undefined): { sources?: string[] } {
   return { sources: values }
 }
 
+/** What a verb of `sources` asks for, read with the flags that verb takes, or throws UsageError; no verb at all lists the sources. */
+function sourceAction(verb: string | undefined, rest: string[]): { flags: { home?: string; json?: boolean }; action?: SourceAction } {
+  if (verb === undefined) return { flags: parseFlags(rest, SOURCE_FLAGS) }
+  if (verb === "connect") {
+    const { flags, positionals } = parseFlagsAndArguments(rest, CONNECT_FLAGS)
+    const [, source, ...surplus] = positionals
+    if (surplus.length > 0) throw new UsageError(UNEXPECTED_ARGUMENT)
+    if (source === undefined || !isSourceName(source)) throw new UsageError(CONNECT_WHAT)
+    if (flags.label === "") throw new UsageError("--label needs a name for the account")
+    const options = flags.options === undefined ? undefined : jsonObject(flags.options)
+    return { flags, action: { verb, source, label: flags.label, options } }
+  }
+  if (verb === "configure") {
+    const { flags, positionals } = parseFlagsAndArguments(rest, CONFIGURE_FLAGS)
+    const accountId = accountArgument(verb, positionals)
+    const { container: containers = [] } = flags
+    if (containers.includes("")) throw new UsageError("--container needs the id of something the last check offered")
+    return { flags, action: { verb, accountId, containers, since: sinceFlag(flags.since) } }
+  }
+  const known = SOURCE_VERBS.find((other) => other === verb)
+  if (known === undefined) throw new UsageError(SOURCES_WHAT)
+  const { flags, positionals } = parseFlagsAndArguments(rest, SOURCE_FLAGS)
+  return { flags, action: { verb: known, accountId: accountArgument(known, positionals) } }
+}
+
+/** The account that a verb of `sources` is followed by, or throws UsageError. */
+function accountArgument(verb: SourceAction["verb"], [, accountId, ...surplus]: string[]): string {
+  if (surplus.length > 0) throw new UsageError(UNEXPECTED_ARGUMENT)
+  if (accountId === undefined || accountId === "") throw new UsageError(`sources ${verb} needs the id of an account`)
+  return accountId
+}
+
+/** The time `--since` names, a date being its first moment in UTC; null, which reads everything, when the flag is left out. */
+function sinceFlag(value: string | undefined): string | null {
+  if (value === undefined) return null
+  const time = DAY.test(value) ? `${value}T00:00:00.000Z` : value
+  const read = Date.parse(time)
+  // A day its month lacks is read as a day of the month after: only a time that reads back as it was written is taken.
+  if (!TIME_SCHEMA.safeParse(time).success || Number.isNaN(read) || isoTime(read) !== time) throw new UsageError(SINCE_WHAT)
+  return time
+}
+
+/** The object `--options` holds as JSON, or throws UsageError. */
+function jsonObject(text: string): unknown {
+  const value = jsonOrText(text)
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new UsageError("--options needs a JSON object")
+  return value
+}
+
 /** The change `set <key> <value>` asks for, or throws UsageError. The value is JSON, and text that is not JSON is the string it is. */
 function settingChange([verb, key, text, ...surplus]: string[]): SettingChanges {
   if (verb !== "set" || surplus.length > 0) throw new UsageError(UNEXPECTED_ARGUMENT)
@@ -286,10 +381,8 @@ async function answer(command: Question, client: Client, means: Means): Promise<
       const { accounts } = await client.call("sources.list", {})
       return { text: command.json ? json({ health, sources: accounts }) : describeStatus(health, accounts) }
     }
-    case "sources": {
-      const listed = await client.call("sources.list", {})
-      return { text: command.json ? json(listed) : describeSources(listed.accounts) }
-    }
+    case "sources":
+      return sources(command, client, means)
     case "seed":
       return seed(command.folder, client)
     case "search": {
@@ -327,6 +420,54 @@ async function answer(command: Question, client: Client, means: Means): Promise<
     case "meetings":
       return meetings(command, client)
   }
+}
+
+async function sources({ json: asJson, action }: Extract<Command, { name: "sources" }>, client: Client, means: Means): Promise<Answer> {
+  if (action === undefined) {
+    const listed = await client.call("sources.list", {})
+    return { text: asJson ? json(listed) : describeSources(listed.accounts) }
+  }
+  if (action.verb === "connect") return connect(action, asJson, client, means)
+  const { accountId } = action
+  if (action.verb === "configure") {
+    const { containers, since } = action
+    const chosen = await client.call("sources.configure", { accountId, containers, since })
+    // The core reads a container that is named twice once.
+    const reads = `account ${printable(accountId)} reads ${counted(new Set(containers).size, "container")}\n`
+    return { text: asJson ? json(chosen) : reads }
+  }
+  const done = await client.call(SOURCE_CALLS[action.verb], { accountId })
+  return { text: asJson ? json(done) : `${SOURCE_DONE[action.verb]} account ${printable(accountId)}\n` }
+}
+
+/**
+ * Connects an account of a source and hands the core each secret of it that the environment holds. A core that was started
+ * for the command is handed none: it would forget the secret as the command ends, and nothing hands one to an account later.
+ */
+async function connect(
+  { source, label, options }: Extract<SourceAction, { verb: "connect" }>,
+  asJson: boolean,
+  client: Client,
+  { env, ownCore }: Pick<Means, "env" | "ownCore">
+): Promise<Answer> {
+  const found = SOURCE_SECRET_SLOTS[source].map((slot) => ({ slot, value: sourceSecretFromEnv(env, source, slot) }))
+  // Refused before an account is made: one that can never be handed its credential would be left in the folder.
+  if (ownCore && found.some(({ value }) => value !== undefined)) throw new KurokoError(NO_LASTING_CORE)
+  const { accountId } = await client.call("sources.connect", { source, label, options })
+  const notSet: string[] = []
+  try {
+    for (const { slot, value } of found) {
+      if (value === undefined) notSet.push(sourceSecretVariable(source, slot))
+      else await client.call("sources.setSecret", { accountId, slot, value })
+    }
+  } catch (err) {
+    if (!(err instanceof RpcError) || err.code !== "unavailable") throw err
+    // Not let out as it is: a command that only lost its core is run again from its start, and would connect a second account.
+    const lost = `the connection to the core was lost after account ${accountId} was connected`
+    const mend = `remove the account with \`kuroko sources remove ${accountId}\` before you connect again`
+    throw new KurokoError(`${lost}, and its credential may not have been handed over: ${mend}`, { cause: err })
+  }
+  return { text: asJson ? json({ accountId, notSet }) : describeConnected(accountId, notSet) }
 }
 
 async function meetings({ json: asJson, action }: Extract<Command, { name: "meetings" }>, client: Client): Promise<Answer> {
