@@ -172,7 +172,7 @@ describe("ScriptedSource, a sync", () => {
   })
 
   // Each cursor stands in a row of its own: a row is spread, so a bare [2] would be handed in as the count 2.
-  test.each([["what"], [-1], [1.5], [{ page: 1 }], [[2]]])(
+  test.each([["what"], ["2"], [-1], [1.5], [{ page: 1 }], [[2]]])(
     "reads from the first step for the cursor %j, which is no count of steps",
     async (cursor) => {
       const source = new ScriptedSource()
@@ -448,6 +448,26 @@ describe("ScriptedSource, a listing", () => {
     expect(await listing.ended).toBe(reason)
     expect(listing.yielded).toEqual([{ ids: refs("a"), cursor: 1 }])
   })
+
+  test("spends the failure of a listing for the source, whichever of its connectors met it", async () => {
+    const source = new ScriptedSource()
+    const limited = new RateLimitedError(null)
+    source.stream("issues").lists({ fail: limited }, refs("a"))
+    const [first, second] = [connect(source).connector, connect(source).connector]
+
+    expect(await failureOf(collect(first.listIds("issues", null, NEVER)))).toBe(limited)
+    expect(await collect(second.listIds("issues", null, NEVER))).toEqual([{ ids: refs("a"), cursor: 2 }])
+  })
+
+  test("lists a stream that was scripted only after the call, as the script stands when the listing begins", async () => {
+    const source = new ScriptedSource()
+    const { connector } = connect(source)
+
+    const called = connector.listIds("issues", null, NEVER)
+    source.stream("issues").lists(refs("a"))
+
+    expect(await collect(called)).toEqual([{ ids: refs("a"), cursor: 1 }])
+  })
 })
 
 describe("ScriptedSource, a read by id", () => {
@@ -455,7 +475,8 @@ describe("ScriptedSource, a read by id", () => {
     const source = new ScriptedSource({ source: "linear" })
     source.stream("issues").answers("a", ISSUE_A).answers("b", "deleted").answers("c", "hidden").answers("d", { failure: "invalid_item" })
     const { connector } = connect(source, { clock: new FakeClock(START + HOUR) })
-    const items: ItemRef[] = [...refs("a", "b"), { objectId: "c", kind: "comment" }, { objectId: "d", kind: "document" }]
+    // Asked in an order that is neither the ids' nor the one the answers were told in: a reading keeps the order of the asking.
+    const items: ItemRef[] = [{ objectId: "c", kind: "comment" }, ...refs("a"), { objectId: "d", kind: "document" }, ...refs("b")]
 
     const read = await connector.fetch("issues", items, NEVER)
 
@@ -463,8 +484,8 @@ describe("ScriptedSource, a read by id", () => {
     expect(read).toStrictEqual({
       events: [ISSUE_A],
       gone: [
-        { objectId: "b", kind: "issue", how: "deleted" },
-        { objectId: "c", kind: "comment", how: "hidden" }
+        { objectId: "c", kind: "comment", how: "hidden" },
+        { objectId: "b", kind: "issue", how: "deleted" }
       ],
       failures: [{ source: "linear", kind: "document", objectId: "d", reason: "invalid_item" }],
       at: at(60)
@@ -490,34 +511,44 @@ describe("ScriptedSource, a read by id", () => {
     const issues = source.stream("issues").answers("a", "deleted")
     const { connector, clock } = connect(source)
     const timeOf = async (...objectIds: string[]): Promise<string> => (await connector.fetch("issues", refs(...objectIds), NEVER)).at
+    const told = "2025-01-01T00:00:10.000Z"
 
     const atTheStart = await timeOf("a")
     clock.advance(90_250)
     const later = await timeOf("a")
-    issues.answers("b", ISSUE_B).answers("c", ISSUE_C)
+    issues.answers("b", ISSUE_B).answers("c", ISSUE_C).answers("d", { failure: "invalid_item" })
     const byItsNewestEvent = [await timeOf("a", "c", "b"), await timeOf("b", "c")]
-    issues.readingAt = "2025-01-01T00:00:10.000Z"
+    issues.readingAt = told
+    const asTold = [await timeOf("a"), await timeOf("b", "c"), await timeOf("c", "a", "d"), await timeOf("d"), await timeOf()]
 
     expect([atTheStart, later]).toEqual(["2025-01-01T00:00:00.000Z", "2025-01-01T00:01:30.250Z"])
     expect(byItsNewestEvent).toEqual([ISSUE_C.occurredAt, ISSUE_C.occurredAt])
-    // A time the stream was told is taken as it is, be it before the clock's.
-    expect(await timeOf("a")).toBe("2025-01-01T00:00:10.000Z")
+    // A time the stream was told is taken as it is, be it before the clock's and before the reading's events, and whatever the
+    // reading holds: a removal, events alone, an event beside a removal and a failure, a failure alone, nothing.
+    expect(asTold).toEqual([told, told, told, told, told])
   })
 
   test("refuses to time a removal before the newest event the stream's sync is scripted to yield for the object", async () => {
     const source = new ScriptedSource({ source: "linear" })
     const issues = source.stream("issues").yields([ISSUE_A], [ISSUE_B], [issue("d")])
     issues.answers("a", "deleted").answers("b", "hidden").answers("c", ISSUE_C).answers("d", { failure: "invalid_item" })
+    // e's event is of the start, a minute before b's newest version. z is gone as well, and no step of the sync yields it.
+    issues.answers("e", issue("e")).answers("z", "hidden")
     const { connector } = connect(source)
     const failureOfReading = (...objectIds: string[]): Promise<unknown> => failureOf(connector.fetch("issues", refs(...objectIds), NEVER))
     const tooEarly = (place: number): string =>
       `item ${place} of a fetch is gone before its newest scripted event: start the clock at or after the events, or set readingAt`
 
     const [deleted, second, hidden] = [await failureOfReading("a"), await failureOfReading("d", "a"), await failureOfReading("b")]
+    const besideAnEvent = await failureOfReading("e", "b")
+    const besideARemoval = [await failureOfReading("z", "a"), await failureOfReading("a", "z")]
 
     for (const refusal of [deleted, second, hidden]) expect(refusal).toBeInstanceOf(UnscriptedCallError)
     // Named by its place among the items asked for, never by its id. Only what is gone is refused: d, which is yielded too, is not.
     expect([deleted, second, hidden]).toMatchObject([{ message: tooEarly(1) }, { message: tooEarly(2) }, { message: tooEarly(1) }])
+    // An event that times its reading too early for the removal beside it saves nothing, and every removal of a reading is judged.
+    expect(besideAnEvent).toMatchObject({ message: tooEarly(2) })
+    expect(besideARemoval).toMatchObject([{ message: tooEarly(2) }, { message: tooEarly(1) }])
     // A reading that one of its own events times late enough is taken: the removal is stored after the object's newest version.
     expect(await connector.fetch("issues", refs("c", "a"), NEVER)).toMatchObject({
       gone: [{ objectId: "a", how: "deleted" }],
@@ -630,6 +661,20 @@ describe("ScriptedSource, a read by id", () => {
     expect(await underWay).toBe(down)
   })
 
+  test("answers a read by id that is under way as the stream stands when it answers, not as it stood when it was asked", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    const issues = source.stream("issues").answers("a", "hidden").fetches({ pauseMs: 5_000 })
+    const { connector, clock } = connect(source)
+
+    const underWay = calling(connector.fetch("issues", refs("a"), NEVER))
+    await clock.turn()
+    issues.answers("a", ISSUE_A)
+    issues.readingAt = "2025-06-01T00:00:00.000Z"
+    clock.advance(5_000)
+
+    expect(await underWay.call).toEqual({ events: [ISSUE_A], gone: [], failures: [], at: "2025-06-01T00:00:00.000Z" })
+  })
+
   test("ends a read by id that is called off with the signal's own reason, inside its wait and with no step to play", async () => {
     const source = new ScriptedSource({ source: "linear" })
     const issues = source.stream("issues").answers("a", ISSUE_A).fetches({ pauseMs: 5_000 })
@@ -646,6 +691,22 @@ describe("ScriptedSource, a read by id", () => {
     expect(insideItsWait).toBe(reason)
     // The signal is looked at once more before the answer, so a read that was called off never answers.
     await expect(connector.fetch("issues", refs("a"), AbortSignal.abort(reason))).rejects.toBe(reason)
+  })
+
+  test("never answers a read by id that is called off once its last wait is over: it looks at its signal once more first", async () => {
+    const source = new ScriptedSource({ source: "linear" })
+    source.stream("issues").answers("a", ISSUE_A).fetches({ pauseMs: 5_000 })
+    const { connector, clock } = connect(source)
+    const caller = new AbortController()
+    const reason = new Error("the account was paused")
+
+    const underWay = failureOf(connector.fetch("issues", refs("a"), caller.signal))
+    await clock.turn()
+    clock.advance(5_000)
+    // The wait has ended and the read has not gone on yet: only a look at the signal after the last step can end it now.
+    caller.abort(reason)
+
+    expect(await underWay).toBe(reason)
   })
 
   test("looks at its signal before each step of a read by id: one that was called off before spends no failure", async () => {
@@ -665,9 +726,12 @@ describe("ScriptedSource, a read by id", () => {
     const { connector } = connect(source)
 
     const failure = await failureOf(connector.fetch("issues", refs("a", "quoll-71"), NEVER))
+    const askedFirst = await failureOf(connector.fetch("issues", refs("quoll-71", "a"), NEVER))
 
     expect(failure).toBeInstanceOf(UnscriptedCallError)
     expect(failure).toMatchObject({ name: "UnscriptedCallError", message: "no answer is scripted for item 2 of a fetch" })
+    // The place is the item's own among those asked for: not where its id sorts, and not behind the items that have an answer.
+    expect(askedFirst).toMatchObject({ message: "no answer is scripted for item 1 of a fetch" })
   })
 })
 
@@ -770,6 +834,21 @@ describe("ScriptedSource, a check", () => {
     expect(await underWay).toBe(reason)
   })
 
+  test("never answers a check that is called off once its last wait is over: it looks at its signal once more first", async () => {
+    const source = new ScriptedSource().checking({ pauseMs: 3_000 })
+    const { connector, clock } = connect(source)
+    const caller = new AbortController()
+    const reason = new Error("the account was removed")
+
+    const underWay = failureOf(connector.check(caller.signal))
+    await clock.turn()
+    clock.advance(3_000)
+    // The wait has ended and the check has not gone on yet: only a look at the signal after the last step can end it now.
+    caller.abort(reason)
+
+    expect(await underWay).toBe(reason)
+  })
+
   test("fails a check once with the very error a step holds, and answers the next", async () => {
     const down = new UnavailableError()
     const source = new ScriptedSource().checking({ fail: down })
@@ -777,6 +856,15 @@ describe("ScriptedSource, a check", () => {
 
     await expect(connector.check(NEVER)).rejects.toBe(down)
     expect(await connector.check(NEVER)).toMatchObject({ problem: null })
+  })
+
+  test("spends the failure of a check for the source, whichever of its connectors met it", async () => {
+    const down = new UnavailableError()
+    const source = new ScriptedSource().checking({ fail: down })
+    const [first, second] = [connect(source).connector, connect(source).connector]
+
+    await expect(first.check(NEVER)).rejects.toBe(down)
+    expect(await second.check(NEVER)).toMatchObject({ problem: null })
   })
 
   test("plays its steps at every call: a check told to wait and then to fail for good does both each time", async () => {
@@ -799,7 +887,8 @@ describe("ScriptedSource, a check", () => {
 
   test("still rejects at every call with the error it was told to answer with, once its steps are taken away", async () => {
     const down = new UnavailableError()
-    const source = new ScriptedSource().checking({ fail: new AuthFailedError(), times: Infinity })
+    // Two steps to take away: either one, left behind, would fail a check with an error of its own.
+    const source = new ScriptedSource().checking({ fail: new RateLimitedError(null) }, { fail: new AuthFailedError(), times: Infinity })
     const { connector } = connect(source)
 
     source.checking().checks(down)
@@ -816,6 +905,19 @@ describe("ScriptedSource, a check", () => {
     const underWay = failureOf(connector.check(NEVER))
     await clock.turn()
     source.checking({ pauseMs: 3_000 }, { fail: down })
+    clock.advance(3_000)
+
+    expect(await underWay).toBe(down)
+  })
+
+  test("answers a check that is under way with what it was told while it waited, not with what it had been told before", async () => {
+    const down = new UnavailableError()
+    const source = new ScriptedSource().checks(REFUSED).checking({ pauseMs: 3_000 })
+    const { connector, clock } = connect(source)
+
+    const underWay = failureOf(connector.check(NEVER))
+    await clock.turn()
+    source.checks(down)
     clock.advance(3_000)
 
     expect(await underWay).toBe(down)
@@ -953,10 +1055,23 @@ describe("ScriptedSource", () => {
     const source = new ScriptedSource()
     source.stream("issues")
     source.stream("comments")
+    // Asked for once more: a stream keeps the place it had when it was first asked for.
+    source.stream("issues")
 
     expect(await connect(source, { containers: ["issues", "gone"] }).connector.streams()).toEqual(["issues"])
     expect(await connect(source, { containers: ["comments", "issues"] }).connector.streams()).toEqual(["issues", "comments"])
     expect(await connect(source, { containers: [] }).connector.streams()).toEqual([])
+  })
+
+  test("offers a stream that was scripted only after the connector was built, in a check and among its account's streams", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues")
+    const { connector } = connect(source, { containers: ["issues", "comments"] })
+
+    source.stream("comments")
+
+    expect((await connector.check(NEVER)).containers.map((container) => container.id)).toEqual(["issues", "comments"])
+    expect(await connector.streams()).toEqual(["issues", "comments"])
   })
 
   test("keeps every call with what it was handed, in the order of the calls, the unscripted ones too", async () => {
@@ -981,6 +1096,33 @@ describe("ScriptedSource", () => {
     expect(signals[0]).toBe(checked)
     expect(signals[2]).toBe(read)
     expect(signals[3]).toBe(NEVER)
+  })
+
+  test("keeps a sync and a listing among its calls when they are called, whether or not either is ever read", () => {
+    const source = new ScriptedSource()
+    const { connector } = connect(source)
+
+    connector.sync("issues", null, WINDOW, NEVER)
+    connector.listIds("issues", null, NEVER)
+
+    expect(source.calls.map((call) => call.method)).toEqual(["sync", "listIds"])
+  })
+
+  test("keeps its calls and how often each failure was thrown for a connector it builds later, as for the ones before", async () => {
+    const source = new ScriptedSource()
+    const limited = new RateLimitedError(null)
+    source.stream("issues").yields({ fail: limited }, [ISSUE_A])
+    const first = connect(source).connector
+    const failure = await failureOf(collect(first.sync("issues", null, WINDOW, NEVER)))
+
+    const later = connect(source).connector
+    const batches = await collect(later.sync("issues", null, WINDOW, NEVER))
+    await first.streams()
+
+    expect(failure).toBe(limited)
+    // What a second core that is started on the same source finds: the failure stays spent, and the calls go on in the one list.
+    expect(batches).toEqual([{ events: [ISSUE_A], cursor: 2, failures: [] }])
+    expect(source.calls.map((call) => call.method)).toEqual(["sync", "sync", "streams"])
   })
 
   test("keeps what each connector was built from, in order", () => {
