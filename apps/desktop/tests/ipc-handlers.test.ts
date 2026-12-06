@@ -31,9 +31,9 @@ function standInKeychain() {
   const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
   const keychain = {
     available: true,
-    isEncryptionAvailable: () => keychain.available,
-    encryptString: (value: string) => flipped(Buffer.from(value)),
-    decryptString: (sealed: Buffer) => flipped(sealed).toString()
+    isAsyncEncryptionAvailable: () => Promise.resolve(keychain.available),
+    encryptStringAsync: (value: string) => Promise.resolve(flipped(Buffer.from(value))),
+    decryptStringAsync: (sealed: Buffer) => Promise.resolve({ result: flipped(sealed).toString(), shouldReEncrypt: false })
   }
   return keychain
 }
@@ -369,7 +369,7 @@ describe("a key a window sends", () => {
 
     expect(await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })).toStrictEqual({ ok: true })
 
-    expect(vault.open("openai.apiKey")).toBe(MADE_UP_KEY)
+    expect(await vault.open("openai.apiKey")).toBe(MADE_UP_KEY)
     expect(fs.readFileSync(vaultFile, "utf8")).not.toContain(MADE_UP_KEY)
   })
 
@@ -380,7 +380,7 @@ describe("a key a window sends", () => {
 
     expect(await invoke("vault:remove", { name: "openai.apiKey" })).toStrictEqual({ ok: true })
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
   })
 
   // The protocol's own schemas of a key's name and of a key: the core would refuse the same.
@@ -412,7 +412,7 @@ describe("a key a window sends", () => {
 
     expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(500) })).toStrictEqual({ ok: true })
 
-    expect(vault.open("anthropic.apiKey")).toBe("k".repeat(500))
+    expect(await vault.open("anthropic.apiKey")).toBe("k".repeat(500))
   })
 
   const NOT_A_NAME: Array<[string, unknown]> = [
@@ -429,7 +429,7 @@ describe("a key a window sends", () => {
     const reply = await invoke("vault:remove", input)
 
     expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^Kuroko can't tell which key to remove\./) })
-    expect(vault.names()).toEqual(["openai.apiKey"])
+    expect(await vault.names()).toEqual(["openai.apiKey"])
   })
 
   it("is not saved when the Keychain cannot seal it, and the window is answered with the vault's own words for that", async () => {
@@ -453,7 +453,7 @@ describe("a key a window sends", () => {
     )
     await expect(fake.handlers.get("vault:remove")?.(stranger, { name: "deepgram.apiKey" })).rejects.toThrow("Untrusted IPC sender")
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
   })
 
   // A window is told whether a key exists by the core, which the shell hands each one: no channel of the shell's says.

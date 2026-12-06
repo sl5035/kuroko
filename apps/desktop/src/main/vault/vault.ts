@@ -35,23 +35,29 @@ export interface VaultDeps {
   logger: Pick<Logger, "warn">
 }
 
+/** A key that was saved under a name, or removed from it: `value` is the key, or null once none is saved. */
+export interface VaultChange {
+  name: SecretName
+  value: string | null
+}
+
 /**
  * The keys the user saved: one file of the data folder, each key in it sealed with the Keychain under its name. It
  * fails closed: a key that cannot be sealed is not saved, and one that cannot be opened is as good as not set.
  */
 export class Vault {
-  private readonly listeners: Array<(name: SecretName) => void> = []
+  private readonly listeners: Array<(change: VaultChange) => void> = []
 
   constructor(
     private readonly file: string,
     private readonly deps: VaultDeps
   ) {}
 
-  /** Seals a key and saves it under a name. Throws VaultError, with nothing written, when it cannot be sealed or saved. */
-  set(name: SecretName, value: string): void {
+  /** Seals a key and saves it under a name. Rejects with VaultError, with nothing written, when it cannot be sealed or saved. */
+  async set(name: SecretName, value: string): Promise<void> {
     let sealed: string
     try {
-      sealed = this.deps.box.encrypt(value)
+      sealed = await this.deps.box.encrypt(value)
     } catch (err) {
       this.deps.logger.warn(SCOPE, "key not sealed", { name, error: errorLabel(err) })
       throw new VaultError(
@@ -61,12 +67,13 @@ export class Vault {
         { cause: err }
       )
     }
+    // The file is read only once the key is sealed, and written in the same turn: of two saves at once neither is lost.
     this.write({ ...this.read(), [name]: sealed }, (code) =>
       t("The key was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then save it again.", {
         code
       })
     )
-    this.changed(name)
+    this.changed({ name, value })
   }
 
   /** Removes the key saved under a name, if one is. Throws VaultError when the file cannot be written. */
@@ -80,33 +87,35 @@ export class Vault {
         }
       )
     )
-    this.changed(name)
+    this.changed({ name, value: null })
   }
 
   /** The names a key is saved under that opens, in the protocol's order: what the core holds once it was handed them. */
-  names(): SecretName[] {
+  async names(): Promise<SecretName[]> {
     const sealed = this.read()
-    return SECRET_NAMES.filter((name) => this.opened(name, sealed[name]) !== null)
+    const opened = await Promise.all(SECRET_NAMES.map((name) => this.opened(name, sealed[name])))
+    return SECRET_NAMES.filter((_name, index) => opened[index] !== null)
   }
 
   /** The key saved under a name, or null when none is, and when it cannot be opened: that is reported, by its name alone. */
-  open(name: SecretName): string | null {
+  open(name: SecretName): Promise<string | null> {
     return this.opened(name, this.read()[name])
   }
 
-  /** Hears of each key that was saved or removed, once the file holds the change. */
-  onChange(listener: (name: SecretName) => void): void {
+  /** Hears of each key that was saved or removed, once the file holds the change, with the key that was saved. */
+  onChange(listener: (change: VaultChange) => void): void {
     this.listeners.push(listener)
   }
 
-  private changed(name: SecretName): void {
-    for (const listener of this.listeners) listener(name)
+  private changed(change: VaultChange): void {
+    for (const listener of this.listeners) listener(change)
   }
 
-  private opened(name: SecretName, sealed: string | undefined): string | null {
+  private async opened(name: SecretName, sealed: string | undefined): Promise<string | null> {
     if (sealed === undefined) return null
     try {
-      return this.deps.box.decrypt(sealed)
+      const { plain } = await this.deps.box.decrypt(sealed)
+      return plain
     } catch {
       // Why it would not open is the box's to say to a user. The log gets which key it was, and nothing of the key.
       this.deps.logger.warn(SCOPE, "key not opened", { name })

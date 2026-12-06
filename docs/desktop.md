@@ -66,11 +66,11 @@ The code is in `src/main/windows`.
 
 The code is in `src/main/vault`.
 
-- **Keys live in the vault:** `vault.json` in the data folder, mode `0600`, written beside itself and renamed into place. Each key is sealed with `safeStorage`, whose own key macOS keeps in the Keychain (`secretBox.ts`), under one of the protocol's `SECRET_NAMES` and no other name.
+- **Keys live in the vault:** `vault.json` in the data folder, mode `0600`, written beside itself and renamed into place. Each key is sealed with `safeStorage`, whose own key macOS keeps in the Keychain (`secretBox.ts`), under one of the protocol's `SECRET_NAMES` and no other name. It is sealed and opened through `safeStorage`'s asynchronous calls, which do not hold the shell while the Keychain answers.
 - **`Vault` fails closed.** A key that cannot be sealed is not saved and nothing is written: the failure is a `VaultError`, whose message is for the user. A file that cannot be read holds no key, and a key that cannot be opened is not set. Each is logged as the error's code or the key's name and nothing more.
 - The shell's settings file holds no key. Whatever a settings file holds that this build does not keep is written out of it on load (`services/settings.ts`).
-- **The shell hands the keys to the core** (`handOver.ts`) with `secrets.set` on the supervisor's connection: every key each time the core is ready, and each change as the vault makes it. A change is sent before the vault's `set` or `remove` returns, so a window that asks the core next sees it. A core that outlived its connection is also told to forget each key removed since the app started.
-- Nothing else in the shell opens a key. `handedOver(connection)` resolves once that connection was sent every key, and the meeting's controller waits for it before it asks the connection for a session, so a restarted core has its keys before a meeting is carried on in it.
+- **The shell hands the keys to the core** (`handOver.ts`) with `secrets.set` on the supervisor's connection: every key each time the core is ready, and each change as the vault makes it. A change is sent, with the key the vault was just given, before the vault's `set` resolves or its `remove` returns, so a window that asks the core next sees it. A core that outlived its connection is also told to forget each key removed since the app started.
+- Nothing else in the shell opens a key. Opening one takes a turn of the Keychain, so a core can be ready before its keys were sent. `handedOver(connection)` resolves once that connection was sent every key, and the meeting's controller waits for it before it asks the connection for a session, so a restarted core has its keys before a meeting is carried on in it. Nothing but the controller waits: a window that asks in that moment is told what the core holds then.
 - **A window hands the shell a key and never gets one back.** `vault:set { name, value }` and `vault:remove { name }` (`src/main/bridge/vault.ts`) hold what a window sends to the protocol's schemas and answer `{ ok: true }` or `{ ok: false, message }`, in words for the user. No channel answers with a key or says which exist: a window asks the core, with `secrets.status`.
 
 ## Audio capture
@@ -170,4 +170,4 @@ The installed, signed app was run by hand with real keys on 2026-12-05 and 2026-
 - The microphone and system audio both opened: system audio through the CoreAudio tap with AirPods as the output, and the built-in microphone in place of the AirPods' own.
 - The question about the screen worked once the Screen Recording permission was granted and the app was started again.
 - Not yet tried: echo with loudspeakers, and a real call.
-- Not yet run by hand: the app on Electron 44.12.1. The runs above were on 44.8.0.
+- Not yet run by hand: the app on Electron 44.12.1, and the vault's sealing through the asynchronous calls on the real Keychain, where a key saved before must still open. The runs above were on 44.8.0, with the synchronous calls.
