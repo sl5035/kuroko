@@ -127,7 +127,7 @@ export function emitWorkspace(world: World): EmittedWorkspace {
     documents: new Map(),
     messages: new Map()
   }
-  const everyone = world.people.flatMap((person) => accountsOf(person).map((source) => personVersion(state, person, source)))
+  const everyone = world.people.flatMap((person) => sourcesOf(person).map((source) => personVersion(state, person, source)))
   const all = [...everyone, ...world.timeline.flatMap((happening) => eventsOf(state, happening))]
   all.forEach(assertFitsSchema)
   assertDistinctVersions(all)
@@ -479,7 +479,7 @@ function nameOf(state: State, personId: string): string {
 }
 
 /** The sources that know a person, in the order the people's stream lists them. */
-function accountsOf(person: Person): PeopleSource[] {
+function sourcesOf(person: Person): PeopleSource[] {
   return PEOPLE_SOURCES.filter((source) => person.ids[source] !== undefined)
 }
 
