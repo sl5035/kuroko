@@ -230,6 +230,51 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     expect(readEntity(db, owner.subjectId)?.label).toBe("ENG-101")
   })
 
+  test("with two accounts on their way out at once, nothing is read of either: not its issue, a key of that issue that an account in use alone spoke of, or a topic it alone decided", () => {
+    const db = twoAccounts()
+    const side = "acct-side"
+    insertAccount(db, { id: side, source: "linear", label: "A second workspace", config: {}, status: "connected", createdAt: CREATED })
+    const sideIssue: ObjectRef = { accountId: side, source: "linear", objectId: "issue:OPS-1" }
+    const sideIssueId = ensureEntity(db, { ...sideIssue, type: "issue", label: "OPS-1" }, CREATED)
+    const workDate: FactKey = { subjectId: ISSUE, predicate: "due_date" }
+    const sideDate: FactKey = { subjectId: sideIssueId, predicate: "due_date" }
+    const workTopic: FactKey = { subjectId: "topic-work", predicate: "decision" }
+    const sideTopic: FactKey = { subjectId: "topic-side", predicate: "decision" }
+    topic(db, workTopic.subjectId, "Who reviews?")
+    topic(db, sideTopic.subjectId, "Who deploys?")
+    // What one workspace's mark alone stops the reads of, each by another part of the condition: a date that only the chat,
+    // which stays, gives its issue, as a tracker's word so that every read gives it, and a topic that it alone decided.
+    insertClaim(db, said({ value: "2026-11-14", at: CREATED, kind: "date", key: workDate, object: message("6") }))
+    insertClaim(db, said({ value: "2026-11-21", at: CREATED, kind: "date", key: sideDate, object: message("7") }))
+    insertClaim(db, said(decided("theo", CREATED, comment("c-3"), workTopic)))
+    insertClaim(db, said(decided("wren", CREATED, { ...sideIssue, objectId: "comment:c-4" }, sideTopic)))
+    const spoken: [key: FactKey, value: string][] = [
+      [workDate, "2026-11-14"],
+      [sideDate, "2026-11-21"],
+      [workTopic, "theo"],
+      [sideTopic, "wren"]
+    ]
+    for (const [key] of spoken) recomputeKey(db, key, RECORDED)
+    const read = () =>
+      spoken.map(([key, value]) => ({
+        entity: readEntity(db, key.subjectId)?.label,
+        facts: everyRead(db, key),
+        evidence: factEvidence(db, episodeIdOf(key, value, CREATED)).length
+      }))
+    const before = read()
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    setAccountStatus(db, side, "disconnected")
+
+    expect(before).toEqual([
+      { entity: "ENG-101", facts: fourTimes("due_date:2026-11-14"), evidence: 1 },
+      { entity: "OPS-1", facts: fourTimes("due_date:2026-11-21"), evidence: 1 },
+      { entity: "Who reviews?", facts: fourTimes("decision:theo"), evidence: 1 },
+      { entity: "Who deploys?", facts: fourTimes("decision:wren"), evidence: 1 }
+    ])
+    expect(read()).toEqual(spoken.map(() => ({ entity: undefined, facts: fourTimes(), evidence: 0 })))
+  })
+
   test("the fold writes no version for a subject whose account is on its way out, and folds a topic's key as before", () => {
     const db = twoAccounts()
     const later = "2026-10-20T08:00:00.000Z"
