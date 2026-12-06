@@ -733,6 +733,18 @@ describe("dev.checkLine", () => {
     )
   })
 
+  test("is refused with not_found for an entry whose title is not the whole title of a chunk, letter for letter: what opens the titles of both sections of a document, what ends one of them, and one of them in capitals each name no chunk", async () => {
+    const { llm, check } = await checking()
+    const titled = (title: string): Promise<unknown> =>
+      check({ ...ASSIGNED, pack: [THREAD, ISSUE, { source: "gdrive", objectId: "doc-plan", title }] })
+    const noChunk = errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 3 names no chunk")
+
+    expect(await titled("Launch plan")).toEqual(noChunk)
+    expect(await titled("Steps")).toEqual(noChunk)
+    expect(await titled(STEPS_TITLE.toUpperCase())).toEqual(noChunk)
+    expect(llm.requests).toEqual([])
+  })
+
   test("is refused with invalid_params for a pack whose two entries are two messages of one thread: sent twice, their chunk would be two excerpts with one text", async () => {
     const { llm, check } = await checking()
 
