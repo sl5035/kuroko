@@ -162,6 +162,15 @@ describe("a search that found nothing", () => {
     expect(plan.runner.calls).toEqual([])
     expect(plan.progress).toMatchObject({ legs, hits: 0 })
   })
+
+  test("is taken at its word too where the setting lets a checked line be withdrawn, which has whatever a search found asked about: nothing was found, and no model is asked", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const plan = planOver(bench, [])
+
+    expect(await plan.start()).toEqual({ state: "not_recorded", reason: "nothing_found" })
+    expect(plan.runner.calls).toEqual([])
+  })
 })
 
 describe("hits that search by meaning alone found, which brings its nearest chunks however far they lie", () => {
@@ -1238,6 +1247,28 @@ describe("the check of a line that was handed on", () => {
   test("comes to nothing a client could not be told: its states are the protocol's after the one for a check under way, and its reasons the protocol's first eight", () => {
     expect(ANSWER_LINE_STATES.slice(1)).toEqual(CLAIM_STATES)
     expect(ANSWER_LINE_REASONS.slice(0, 8)).toEqual(CLAIM_REASONS)
+  })
+})
+
+describe("a line that is held for its check, where the setting lets a checked line be withdrawn", () => {
+  test("is handed on to nobody when its check comes back after the signal has aborted, and neither is the line that waited behind it", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const runner = new ScriptedRunner(bench.clock, { ignoresAbort: true })
+    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { runner, foundBy: [["vector"], ["keyword"], ["keyword"]] })
+    const whileHeld = pause()
+    runner.reply(said("Theo Brandt owns the billing migration [E1]\n- The cap on webhook retries is 3 [E3]\n"), ended())
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+
+    const run = plan.start()
+    await whileHeld.reached
+    await eventLoopTurn()
+    plan.controller.abort()
+    whileHeld.resume()
+    await Promise.allSettled([run])
+
+    expect(plan.handed).toEqual([])
+    expect(runner.callsTo("classify")).toHaveLength(1)
   })
 })
 

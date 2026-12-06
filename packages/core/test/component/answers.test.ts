@@ -1802,9 +1802,12 @@ describe("a core that checks what the lines of its answers claim", () => {
     return [`${STATUS_HEADLINE} ${ticket}\n`, ...under.map((line) => `${line} ${ticket}\n`), { end: USED }]
   }
 
-  /** Asks how the ticket stands, and returns the answer's id once the core has said that the answer waits for its lines' checks. */
-  async function askedAndChecking(core: AnsweringCore): Promise<string> {
-    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+  /**
+   * Asks a question, how the ticket stands unless another is given, and returns the answer's id once the core has said that
+   * the answer waits for its lines' checks.
+   */
+  async function askedAndChecking(core: AnsweringCore, question: string = STATUS_QUESTION): Promise<string> {
+    const { answerId } = await core.client.call("answer.ask", { question })
     const waits = (event: Heard): boolean => event.name === "answer.state" && event.params.state === "checking"
     await until(core, () => core.heard.some((event) => event.params.answerId === answerId && waits(event)))
     return answerId
@@ -1967,6 +1970,89 @@ describe("a core that checks what the lines of its answers claim", () => {
     expect(Object.values(core.providers).map((provider) => provider.requests.filter(isLineCheck).length)).toEqual([0, 0])
     expect(checksMetered(ownConnection(core))).toEqual([])
     expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
+
+  describe("once settings.set has turned on what lets a checked line be withdrawn, asked what only search by meaning finds chunks for", () => {
+    // Three lines in small letters that hold no name and no number, so each passes the checks in code whatever its excerpt says.
+    const THREE_LINES = ["the first excerpt holds it [E1]\n", "- the second says more [E2]\n", "- the third agrees [E3]\n"]
+
+    /**
+     * Asks for the budget in a core that holds lines back: its model replies with the three lines, and its checker takes so
+     * long over each. Returns the core and the answer's id once the core has said that the answer waits for its lines' checks.
+     */
+    async function askedAndHolding(checkMs: number) {
+      const core = await answeringCore()
+      await core.client.call("settings.set", { changes: { "answer.withdraw": true } })
+      core.llm.reply(THREE_LINES).checkReplyAlways(confirmingAfter(checkMs))
+      return { core, answerId: await askedAndChecking(core, BUDGET_QUESTION) }
+    }
+
+    /** What a client was told of an answer by now, beside its checks: the stages, and the numbers of the lines. */
+    async function toldOf(core: AnsweringCore, answerId: string) {
+      const known = await knownOf(core, answerId)
+      const mine = core.heard.filter((event) => event.params.answerId === answerId)
+      const stages = mine.flatMap((event) => (event.name === "answer.state" ? [event.params.state] : []))
+      return { ...known, stages, lines: mine.flatMap((event) => (event.name === "answer.line" ? [event.params.line.n] : [])) }
+    }
+
+    /** The fields of the log line the core wrote of its one answer. */
+    function logged({ platform }: AnsweringCore) {
+      return platform.logger.records.find((record) => record.scope === "answer" && record.event === "timing")?.fields
+    }
+
+    test("holds each line that rests on search by meaning alone until its check has confirmed it: three whose checks each take 2,499 ms are all told then, in the reply's order, and not a millisecond sooner", async () => {
+      const { core, answerId } = await askedAndHolding(2_499)
+      const sentAtOnce = checksSent(core)
+      core.platform.clock.advance(2_498)
+      const justBefore = await toldOf(core, answerId)
+      core.platform.clock.advance(1)
+      const answer = await followed(core, answerId)
+
+      expect(sentAtOnce).toBe(3)
+      expect(justBefore).toEqual({
+        state: "running",
+        checks: [],
+        ended: false,
+        stages: ["retrieving", "generating", "checking"],
+        lines: []
+      })
+      expect(answer.lines.map(({ n, state, reason, confirmed }) => ({ n, state, reason, confirmed }))).toEqual(
+        [1, 2, 3].map((n) => ({ n, ...CONFIRMED, confirmed: true }))
+      )
+      expect(checksTold(core, answerId)).toEqual([])
+      expect(answer.done).toMatchObject({ outcome: "cited" })
+      expect(checksMetered(ownConnection(core))).toEqual([answeredIn(2_499), answeredIn(2_499), answeredIn(2_499)])
+      // The third line waited one check's time, not three.
+      expect(logged(core)).toMatchObject({
+        lines: 3,
+        confirmed: 3,
+        droppedHeld: 0,
+        firstLineMs: 2_499,
+        firstConfirmedMs: 2_499,
+        totalMs: 2_499
+      })
+    })
+
+    test("never shows such a line when its check takes 2,500 ms: with all three dropped so, the answer ends as not recorded, unsupported, and each call is kept as one that was cut", async () => {
+      const { core, answerId } = await askedAndHolding(2_500)
+      core.platform.clock.advance(2_499)
+      const justBefore = await toldOf(core, answerId)
+      core.platform.clock.advance(1)
+      const answer = await followed(core, answerId)
+
+      expect(justBefore).toEqual({
+        state: "running",
+        checks: [],
+        ended: false,
+        stages: ["retrieving", "generating", "checking"],
+        lines: []
+      })
+      expect(answer.lines).toEqual([])
+      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+      expect(await core.client.call("answer.get", { answerId })).toMatchObject({ state: "not_recorded", reason: "unsupported", lines: [] })
+      expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT])
+      expect(logged(core)).toMatchObject({ lines: 0, droppedHeld: 3 })
+    })
   })
 })
 

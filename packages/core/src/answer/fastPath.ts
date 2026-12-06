@@ -96,7 +96,10 @@ export interface HandedLine extends ReplyLine {
 export interface FastPathHooks {
   /** Told of each stage as it begins; of `checking` only when a check is still under way once the reply has ended. */
   state(state: "retrieving" | "generating" | "checking"): void
-  /** Handed each line that passed the checks in code, as it passes: nothing else of a reply leaves the run. */
+  /**
+   * Handed each line that passed the checks in code, as it passes: nothing else of a reply leaves the run. Only a line that
+   * waits for a check, its own or that of a line before it, is handed on later, in the turn its wait ends.
+   */
   line(line: HandedLine): void
   /**
    * Told what the check of a line came to, by the line's number: once for each line that was handed on as checking. A line
@@ -155,7 +158,8 @@ export async function runFastPath(
   }
   const current = currentChunks(db, retrieval.hits)
   progress.stale = retrieval.hits.length - current.length
-  const found = grounded(retrieval.hits, retrieval.legs)
+  // Once a line that rests on meaning alone waits for its check, what search by meaning alone found can be asked about.
+  const found = withdraw ? retrieval.hits.length > 0 : grounded(retrieval.hits, retrieval.legs)
   // A hit that has changed since it was cut is not answered around: what is left may be the older word on the very same thing.
   const chunks = found && progress.stale === 0 ? current : []
   // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
@@ -168,7 +172,8 @@ export async function runFastPath(
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
   recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: request.answerId, chunkIds })
   hooks.state("generating")
-  const ending = await generate(seams, request, pack, withdraw, progress, hooks)
+  const checking = { withdraw, byMeaning: withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>() }
+  const ending = await generate(seams, request, pack, checking, progress, hooks)
   // When the screen does not answer either, why nothing is recorded is still what the search came to.
   return nothing !== undefined && ending.state === "not_recorded" ? { state: "not_recorded", reason: nothing } : ending
 }
@@ -180,6 +185,12 @@ export async function runFastPath(
 function grounded(hits: readonly RetrievedChunk[], legs: Retrieval["legs"]): boolean {
   if (hits.some((hit) => hit.legs.includes("exact") || hit.legs.includes("keyword"))) return true
   return hits.length > 0 && legs.keyword !== "ok"
+}
+
+/** The numbers of the excerpts whose chunk no leg but the search by meaning found. */
+function byMeaningAlone({ hits }: Retrieval, pack: EvidencePack): Set<number> {
+  const chunkIds = new Set(hits.filter((hit) => hit.legs.every((leg) => leg === "vector")).map((hit) => hit.chunkId))
+  return new Set(pack.excerpts.filter(({ chunk }) => chunkIds.has(chunk.id)).map(({ n }) => n))
 }
 
 /** Whether a search that found nothing can be taken at its word: a leg ended well, or none had anything to search with. */
@@ -207,12 +218,12 @@ function unchanged(db: Db, read: ChunkRow): boolean {
   return stored !== undefined && stored.textHash === read.textHash && stored.metaHash === read.metaHash && cutFromLive(db, read)
 }
 
-/** Asks the model once, reads its reply as it arrives, and waits for the checks of the lines it handed on. */
+/** Asks the model once, reads its reply as it arrives, and waits for the checks of its lines. */
 async function generate(
   seams: FastPathSeams,
   asked: FastPathRequest,
   pack: EvidencePack,
-  withdraw: boolean,
+  checking: Checking,
   progress: FastPathProgress,
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
@@ -230,7 +241,7 @@ async function generate(
     signal
   }
   const reader = createReplyReader()
-  const reply = checkedReply(seams, asked, pack, withdraw, progress, hooks)
+  const reply = checkedReply(seams, asked, pack, checking, progress, hooks)
   let stop: Extract<LlmEvent, { type: "end" }>["stop"] | undefined
   const sentAt = clock.monotonic()
   for await (const event of runner.stream("answer.fast", request, answerId)) {
@@ -249,6 +260,14 @@ async function generate(
   return reply.ending(stop === "complete")
 }
 
+/** How the lines of one answer are checked. */
+interface Checking {
+  /** Whether a line the check finds against is taken away. */
+  withdraw: boolean
+  /** The numbers of the excerpts that only search by meaning found: a line that cites no other waits for its check. */
+  byMeaning: ReadonlySet<number>
+}
+
 /** A line that passed the checks in code, and where its own check stands. */
 interface Passed {
   line: ReplyLine
@@ -258,15 +277,24 @@ interface Passed {
   reason: LineReason | null
 }
 
+/** A line that passed the checks in code and waits to be shown: for its own check, or behind a line that waits for one. */
+interface Waiting {
+  line: ReplyLine
+  /** Whether the line rests on meaning alone: its check is under way, and it is shown only once that has confirmed it. */
+  held: boolean
+  /** What the check of a held line came to, once it has. */
+  settled?: SettledClaim
+}
+
 /**
  * Checks what a reply's reader completes, hands on what passes and has its claim checked, and says in the end what the
- * reply came to. A line is shown first and checked after: nothing waits for a check before it is handed on.
+ * reply came to. A line is shown first and checked after: only one that rests on search by meaning alone waits for its check.
  */
 function checkedReply(
   { db, logger, runner }: FastPathSeams,
   { answerId, question, image, signal }: FastPathRequest,
   pack: EvidencePack,
-  withdraw: boolean,
+  { withdraw, byMeaning }: Checking,
   progress: FastPathProgress,
   hooks: FastPathHooks
 ) {
@@ -274,6 +302,10 @@ function checkedReply(
   let word: ReplyWord | undefined
   const passed: Passed[] = []
   let handedOn = 0
+  /** How many lines passed the checks in code, one that waits for its check included: a word below one takes nothing back. */
+  let admitted = 0
+  /** The lines that wait to be shown, in the reply's order. Its first is always one whose own check is still under way. */
+  const waiting: Waiting[] = []
   /** Whether the headline, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
   let closed = false
   const checks = new Set<Promise<void>>()
@@ -326,10 +358,43 @@ function checkedReply(
     if (settled.state === "withdrawn") withdrawWith(entry)
   }
 
+  /** Waits for the check of a line that rests on meaning alone, which was started as the line passed the checks in code. */
+  async function hold(entry: Waiting): Promise<void> {
+    entry.settled = await verdictOn(entry.line)
+    if (!signal.aborted) release()
+  }
+
+  /** Lets the lines that wait go on in the reply's order, up to the first whose own check is still under way. */
+  function release(): void {
+    for (let next = waiting[0]; next !== undefined && !(next.held && next.settled === undefined); next = waiting[0]) {
+      waiting.shift()
+      const { line, held, settled } = next
+      if (closed) progress.droppedWithdrawn += 1
+      // A held line is shown only once it is confirmed, and as what it then is. After anything else, a late check too, it never is.
+      else if (held && settled?.state !== "confirmed") progress.droppedHeld += 1
+      // A line that waited is read against its sources again, as one that completes at this moment is.
+      else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
+      else pass(line, settled)
+    }
+  }
+
   /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
   function track(work: Promise<void>): void {
     const tracked = work.catch((err: unknown) => void failures.push(err)).finally(() => checks.delete(tracked))
     checks.add(tracked)
+  }
+
+  /** Takes a line that passed the checks in code, in the reply's order: lines are shown in that order or not at all. */
+  function admit(line: ReplyLine): void {
+    if (closed) progress.droppedWithdrawn += 1
+    else if (line.excerpts.length > 0 && line.excerpts.every((n) => byMeaning.has(n))) {
+      const entry: Waiting = { line, held: true }
+      waiting.push(entry)
+      // Its check starts now, whatever waits before it: the lines of an answer are held for one check's time, not for one each.
+      // Unless whoever was told a line before it cancelled the answer as it was told: nothing is then asked for this one.
+      if (!signal.aborted) track(hold(entry))
+    } else if (waiting.length > 0) waiting.push({ line, held: false })
+    else pass(line)
   }
 
   function handOn(entry: Passed): void {
@@ -341,9 +406,10 @@ function checkedReply(
     if (entry.state === "checking" && !signal.aborted) track(check(entry, n))
   }
 
-  function pass(line: ReplyLine): void {
+  function pass(line: ReplyLine, settled?: SettledLine): void {
     // Neither code nor checker is sent the image, so a line that cites nothing else has no check to wait for.
-    const entry: Passed = line.excerpts.length === 0 ? { line, ...CLAIM_UNAVAILABLE } : { line, state: "checking", reason: null }
+    const known = settled ?? (line.excerpts.length === 0 ? CLAIM_UNAVAILABLE : undefined)
+    const entry: Passed = known === undefined ? { line, state: "checking", reason: null } : { line, ...known }
     passed.push(entry)
     // One side of a conflict shown alone would read as the answer, so the first waits until a second has passed.
     if (line.kind !== "side" || passed.length > 2) handOn(entry)
@@ -357,7 +423,7 @@ function checkedReply(
         if (word === "NOT_RECORDED" || word === "NEEDS_DEEP") return
         if (part.type === "word") {
           // Before a line has passed, a word is the reply's own wherever it stands. Below one that has, it takes nothing back.
-          if (passed.length === 0) word = part.word
+          if (admitted === 0) word = part.word
           continue
         }
         // What follows a word that was said below a line that did not pass is read as what follows that word.
@@ -366,8 +432,10 @@ function checkedReply(
         if (failed !== undefined) progress.dropped[failed] += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
         else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
-        else if (closed) progress.droppedWithdrawn += 1
-        else pass(line)
+        else {
+          admitted += 1
+          admit(line)
+        }
       }
     },
     /** Resolves once no check is under way. Throws what telling of a check threw. */
@@ -384,8 +452,9 @@ function checkedReply(
       if (shown.length === 0 && !complete) return { state: "failed", reason: "provider_error" }
       const standing = shown.filter((entry) => entry.state !== "withdrawn").map((entry) => entry.line)
       if (standing.length === 0) {
-        // Lines that were taken away were not supported: that says more than that a source changed.
-        return { state: "not_recorded", reason: shown.length === 0 && progress.droppedStale > 0 ? "source_stale" : "unsupported" }
+        // Lines that were taken away, or never confirmed, were not supported: that says more than that a source changed.
+        const taken = shown.length > 0 || progress.droppedHeld > 0
+        return { state: "not_recorded", reason: !taken && progress.droppedStale > 0 ? "source_stale" : "unsupported" }
       }
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
       if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
