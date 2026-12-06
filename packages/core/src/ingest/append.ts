@@ -104,51 +104,69 @@ export function failureRetryDelayMs(attempts: number, holdAtFirstFailure = false
  * cursor. If anything throws, nothing of the batch is stored, the cursor included; it throws for an account that is being removed.
  */
 export function appendBatch(
-  { db, clock, random }: { db: Db; clock: Clock; random: Random },
+  seams: { db: Db; clock: Clock; random: Random },
   { accountId, stream, batch, windowEnd, holdAtFirstFailure = false }: AppendRequest
 ): AppendResult {
-  const now = clock.now()
-  const receivedAt = isoTime(now)
-  return db.transaction(() => {
-    // What a run still brings for an account on its way out would be stored only to be taken away again.
-    if (isBeingRemoved(db, accountId)) {
-      throw new AccountBeingRemovedError(`account ${accountId} is being removed: nothing more is stored for it`)
-    }
-    const counts = { inserted: 0, duplicates: 0 }
-    const invalid: ItemFailure[] = []
-    const read = new Map<string, Item>()
-    const stale = new Map<string, StaleUnit>()
-    let erased = false
-    const erasedAnswers: string[] = []
-    for (const candidate of batch.events) {
-      const parsed = sourceEventSchema.safeParse(candidate)
-      if (!parsed.success) {
-        invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
-        continue
-      }
-      const { source, kind, objectId, op } = parsed.data
-      read.set(itemKey(parsed.data), { source, kind, objectId })
-      const appended = appendEvent(db, { accountId, stream }, parsed.data, receivedAt)
-      if (appended === undefined) counts.duplicates += 1
-      else counts.inserted += 1
-      erased ||= appended?.erased === true
-      erasedAnswers.push(...(appended?.erasedAnswers ?? []))
-      for (const unitKey of appended?.staleKeys ?? []) {
-        const key = JSON.stringify([source, unitKey])
-        stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
-      }
-    }
-    const failures = distinctItems([...batch.failures, ...invalid])
-    // An item that was read is failing no longer, unless this very batch says that something of it still is.
-    for (const failure of failures) read.delete(itemKey(failure))
-    for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
-    for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now, holdAtFirstFailure)
-    for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
-    // What was erased is overwritten in the database, and its log file still holds the pages as they were.
-    if (erased) truncateLogSoon({ db, clock, random })
-    saveCursor(db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: receivedAt })
-    return { ...counts, failures: failures.length, erasedAnswers }
+  const now = seams.clock.now()
+  return seams.db.transaction(() => {
+    const result = store(seams, { accountId, stream }, { events: batch.events, failures: batch.failures, holdAtFirstFailure }, now)
+    saveCursor(seams.db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: isoTime(now) })
+    return result
   })
+}
+
+/** What is stored for a stream in one go. */
+interface Items {
+  events: SourceEvent[]
+  failures: ItemFailure[]
+  holdAtFirstFailure: boolean
+}
+
+/** Stores events and failures inside the caller's transaction, as received at `now`; throws for an account that is being removed. */
+function store(
+  { db, clock, random }: { db: Db; clock: Clock; random: Random },
+  { accountId, stream }: StreamRef,
+  items: Items,
+  now: number
+): AppendResult {
+  const receivedAt = isoTime(now)
+  // What a run still brings for an account on its way out would be stored only to be taken away again.
+  if (isBeingRemoved(db, accountId)) {
+    throw new AccountBeingRemovedError(`account ${accountId} is being removed: nothing more is stored for it`)
+  }
+  const counts = { inserted: 0, duplicates: 0 }
+  const invalid: ItemFailure[] = []
+  const read = new Map<string, Item>()
+  const stale = new Map<string, StaleUnit>()
+  let erased = false
+  const erasedAnswers: string[] = []
+  for (const candidate of items.events) {
+    const parsed = sourceEventSchema.safeParse(candidate)
+    if (!parsed.success) {
+      invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
+      continue
+    }
+    const { source, kind, objectId, op } = parsed.data
+    read.set(itemKey(parsed.data), { source, kind, objectId })
+    const appended = appendEvent(db, { accountId, stream }, parsed.data, receivedAt)
+    if (appended === undefined) counts.duplicates += 1
+    else counts.inserted += 1
+    erased ||= appended?.erased === true
+    erasedAnswers.push(...(appended?.erasedAnswers ?? []))
+    for (const unitKey of appended?.staleKeys ?? []) {
+      const key = JSON.stringify([source, unitKey])
+      stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
+    }
+  }
+  const failures = distinctItems([...items.failures, ...invalid])
+  // An item that was read is failing no longer, unless this very batch says that something of it still is.
+  for (const failure of failures) read.delete(itemKey(failure))
+  for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
+  for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now, items.holdAtFirstFailure)
+  for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
+  // What was erased is overwritten in the database, and its log file still holds the pages as they were.
+  if (erased) truncateLogSoon({ db, clock, random })
+  return { ...counts, failures: failures.length, erasedAnswers }
 }
 
 /**
