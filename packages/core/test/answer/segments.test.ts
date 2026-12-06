@@ -507,11 +507,14 @@ describe("the time of a segment", () => {
       "2026-10-03 assignee none → Priya Raman",
       "On 2026-10-03: assignee none → Priya Raman",
       "2026-10-03: → Priya Raman",
+      // The blank behind the day and the one before the arrow, with no field between them.
+      "2026-10-03:  → Priya Raman",
       "2026-10-03: assignee none →"
     ]
 
     expect(segmentsOf(chunkOf([lines.join("\n")], { unitKind: "issue" })).map((segment) => [segment.at, segment.ownTime])).toEqual([
       ["2026-10-03", true],
+      [EVENT_AT, false],
       [EVENT_AT, false],
       [EVENT_AT, false],
       [EVENT_AT, false],
