@@ -268,6 +268,37 @@ describe("settings.set", () => {
       expect(readSettings(bench.db, bench.logger)["models.endpoints"]).toEqual({ openai: address })
     }
   )
+
+  // A source's credential goes with its requests, so no address on another machine is stored, encrypted or not.
+  test("refuses an address for a source that is not on this Mac, and stores nothing", async () => {
+    const { bench, peer, told } = await serving()
+
+    const refusal = await peer.request(1, "settings.set", {
+      changes: { "sources.endpoints": { fixture: "https://stand-in.example.test/v1" } }
+    })
+
+    expect(refusal).toEqual(
+      errorOf(1, "invalid_params", "settings.set params are invalid: changes.sources.endpoints.fixture: custom", {
+        details: { issues: [{ path: ["changes", "sources.endpoints", "fixture"], code: "custom" }] }
+      })
+    )
+    expect(storedRows(bench)).toEqual([])
+    expect(told).toEqual([])
+  })
+
+  test("stores an address on this Mac for a source, which is not a window's to change", async () => {
+    const { bench, peer } = await serving()
+
+    await peer.request(1, "settings.set", { changes: { "sources.endpoints": { fixture: "http://localhost:4010" } } })
+    const refusal = await peer.request(2, "settings.update", { changes: { "sources.endpoints": {} } })
+
+    expect(refusal).toEqual(
+      errorOf(2, "invalid_params", "settings.update params are invalid: changes: unrecognized_keys", {
+        details: { issues: [{ path: ["changes"], code: "unrecognized_keys" }] }
+      })
+    )
+    expect(readSettings(bench.db, bench.logger)["sources.endpoints"]).toEqual({ fixture: "http://localhost:4010" })
+  })
 })
 
 describe("the two methods that change settings", () => {

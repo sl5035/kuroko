@@ -14,6 +14,7 @@ import {
   WINDOW_SETTING_KEYS,
   type WindowSettingKey
 } from "../src/settings"
+import { SOURCE_NAMES, type SourceName } from "../src/sources"
 
 const DEFAULTS = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
 
@@ -22,7 +23,15 @@ const WOMBAT = { provider: "openai", model: "made-up-wombat-2", effort: "low" }
 
 describe("the settings table", () => {
   it("lists the product settings the core owns", () => {
-    expect(SETTING_KEYS).toEqual(["answer.notes", "stt.provider", "stt.endpoints", "models.roles", "models.embedding", "models.endpoints"])
+    expect(SETTING_KEYS).toEqual([
+      "answer.notes",
+      "stt.provider",
+      "stt.endpoints",
+      "models.roles",
+      "models.embedding",
+      "models.endpoints",
+      "sources.endpoints"
+    ])
   })
 
   // The addresses decide where a meeting's audio is sent, so they are the shell's and the command line's to set.
@@ -309,6 +318,65 @@ describe("the providers' endpoints", () => {
   })
 })
 
+describe("the sources' endpoints", () => {
+  const { schema } = SETTINGS["sources.endpoints"]
+
+  it("start with none, so that each source is reached at its own address, and have a place for every source the protocol names and for no other", () => {
+    expect(SETTINGS["sources.endpoints"].default).toEqual({})
+    expect(schema.keyType.options).toEqual(SOURCE_NAMES)
+    expect(schema.safeParse({ "made-up-source": "http://localhost:4010" }).success).toBe(false)
+  })
+
+  // Where a source's requests go decides who is handed its credential, so that is not a window's to change.
+  it("are kept from every window", () => {
+    expect(SETTINGS["sources.endpoints"].window).toBe(false)
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "sources.endpoints": {} }).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.safeParse({ "sources.endpoints": {} }).success).toBe(true)
+  })
+
+  it.each([
+    "http://localhost:4010",
+    "http://127.0.0.1:4010/graphql",
+    "http://[::1]:4010",
+    "https://localhost:4443/v1",
+    "http://LOCALHOST:4010",
+    "http://localhost"
+  ])("take %s, which is on this Mac", (address) => {
+    expect(schema.parse({ fixture: address })).toStrictEqual({ fixture: address })
+  })
+
+  // A source's credential goes with its requests, so an address on another machine is refused though it is encrypted.
+  it.each([
+    "https://api.example.test",
+    "http://192.168.1.20:4010",
+    "https://192.168.1.20:4443",
+    "http://localhost.example.test:4010",
+    "https://localhost.example.test:4443",
+    "http://0.0.0.0:4010",
+    "https://0.0.0.0:4443",
+    "http://[::ffff:127.0.0.1]:4010",
+    "https://[::ffff:127.0.0.1]:4443"
+  ])("refuse %s, which is not this Mac's own", (address) => {
+    expect(schema.safeParse({ fixture: address }).success).toBe(false)
+  })
+
+  it.each([
+    ["an address on this Mac with a user name and a password in it", { fixture: "http://made-up-user:made-up-key@localhost:4010" }],
+    ["a socket's address", { fixture: "ws://localhost:4010" }],
+    ["a host with no scheme", { fixture: "localhost:4010" }],
+    ["an empty address", { fixture: "" }],
+    ["null in place of an address", { fixture: null }],
+    ["one address in the place of the whole setting", "http://localhost:4010"]
+  ])("refuse %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+
+  it("take an address of 500 characters and refuse one of 501", () => {
+    expect(schema.safeParse({ fixture: `http://localhost:4010/${"p".repeat(478)}` }).success).toBe(true)
+    expect(schema.safeParse({ fixture: `http://localhost:4010/${"p".repeat(479)}` }).success).toBe(false)
+  })
+})
+
 describe("the schema of every setting with its value", () => {
   it("takes the defaults, which are every setting", () => {
     expect(SETTINGS_SCHEMA.parse(DEFAULTS)).toStrictEqual(DEFAULTS)
@@ -377,6 +445,7 @@ it("gives the settings, the changes to them and their keys their types", () => {
     "models.roles": { "answer.fast": RoleModel; "answer.deep": RoleModel; classify: RoleModel; extract: RoleModel }
     "models.embedding": { provider: Provider; model: string; dimensions: number } | null
     "models.endpoints": { openai?: string; anthropic?: string }
+    "sources.endpoints": Partial<Record<SourceName, string>>
   }
 
   expectTypeOf<SettingKey>().toEqualTypeOf<keyof Expected>()
