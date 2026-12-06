@@ -1,10 +1,17 @@
 import { describe, expect, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
-import { createAllowList, HostNotAllowedError } from "../../src/platform/http"
+import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
 import { FakeClock, MemoryLogger, RecordedHttp, UnrecordedRequestError, type RecordedExchange } from "../../src/testing/index"
 
 const ITEMS = "https://api.example.com/v1/items"
 const ALLOWED = ["api.example.com", "other.example.com", "localhost:11434"]
+// One budget for each resource a response names, whole again when its window ends: a reset in seconds, which is waited for.
+const WINDOWED: RateProfile = {
+  budgets: [{ resource: null, remainingHeader: "x-ratelimit-remaining", resetHeader: "x-ratelimit-reset" }],
+  resourceHeader: "x-ratelimit-resource",
+  resetUnit: "seconds",
+  limitedUntilReset: true
+}
 
 /** The double with the two hosts these tests talk to allowed, and a loopback port. */
 function recorded(exchanges: RecordedExchange[], clock = new FakeClock()): RecordedHttp {
@@ -264,5 +271,18 @@ describe("RecordedHttp", () => {
     await http.fetch(ITEMS)
     expect(http.rateLimit("api.example.com")).toEqual({ remaining: 0, resetAt: null, retryAt: 1_700_000_035_000 })
     expect(http.rateLimit("other.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: null })
+  })
+
+  test("reads a profiled host's budgets as the real seam does", async () => {
+    const allowList = createAllowList()
+    allowList.allow("api.example.com", WINDOWED)
+    const headers = { "x-ratelimit-remaining": "4999", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }
+    const recording = { request: { method: "GET", url: ITEMS }, response: { status: 200, headers } }
+    const http = new RecordedHttp([recording], { allowList, clock: new FakeClock(), logger: new MemoryLogger() })
+
+    await http.fetch(ITEMS)
+
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4999, resetAt: 1_796_542_102_000, retryAt: null })
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: null })
   })
 })

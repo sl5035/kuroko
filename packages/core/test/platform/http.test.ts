@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { createAllowList, createHttp, HostNotAllowedError, type Fetch, type RateProfile } from "../../src/platform/http"
+import { createAllowList, createHttp, HostNotAllowedError, keptResource, type Fetch, type RateProfile } from "../../src/platform/http"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 
 // Two budgets of fixed names that refill all the time: their resets are in milliseconds, and are never waited for.
@@ -19,6 +19,8 @@ const WINDOWED: RateProfile = {
   resetUnit: "seconds",
   limitedUntilReset: true
 }
+// What the seam says of a host, or of a budget, that no response has told it anything of.
+const UNKNOWN = { remaining: null, resetAt: null, retryAt: null }
 
 type Respond = (request: Request) => Response
 
@@ -50,6 +52,15 @@ function failureOf(fetching: Promise<Response>): Promise<unknown> {
 
 function withHeaders(headers: Record<string, string>, status = 200): Respond {
   return () => new Response(null, { status, headers })
+}
+
+/** Answers each request the way the next of `replies` does, and fails the test when none is left. */
+function inTurn(...replies: Respond[]): Respond {
+  return (request) => {
+    const respond = replies.shift()
+    if (respond === undefined) throw new Error("the stand-in network has no reply left")
+    return respond(request)
+  }
 }
 
 describe("createAllowList", () => {
@@ -510,5 +521,205 @@ describe("rate limits", () => {
 
     expect(state.resetAt).toBeNull()
     expect(http.rateLimit("api.example.com").remaining).toBe(42)
+  })
+})
+
+describe("the rate limits of a host with a profile", () => {
+  const START = 1_796_540_000_000
+
+  test("reads each budget of a fixed name under that name, and a reset in milliseconds as that moment", async () => {
+    const { http, allowList } = setup({
+      respond: withHeaders({
+        "x-ratelimit-requests-remaining": "1197",
+        "x-ratelimit-requests-reset": "1796543504745",
+        "x-ratelimit-complexity-remaining": "2994323",
+        "x-ratelimit-complexity-reset": "1796543504800"
+      })
+    })
+    allowList.allow("api.example.com", REFILLING)
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com", "requests")).toEqual({ remaining: 1197, resetAt: 1_796_543_504_745, retryAt: null })
+    expect(http.rateLimit("api.example.com", "complexity")).toEqual({ remaining: 2_994_323, resetAt: 1_796_543_504_800, retryAt: null })
+  })
+
+  test("reads a budget under the name its response gives, and a reset in seconds as that second", async () => {
+    const { http, allowList } = setup({
+      respond: withHeaders({ "x-ratelimit-remaining": "4999", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" })
+    })
+    allowList.allow("api.example.com", WINDOWED)
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4999, resetAt: 1_796_542_102_000, retryAt: null })
+    expect(http.rateLimit("api.example.com")).toEqual(UNKNOWN)
+  })
+
+  test("keeps the budgets of one host apart", async () => {
+    const { http, allowList } = setup({
+      respond: inTurn(
+        withHeaders({ "x-ratelimit-remaining": "4999", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }),
+        withHeaders({ "x-ratelimit-remaining": "29", "x-ratelimit-reset": "1796540060", "x-ratelimit-resource": "search" })
+      )
+    })
+    allowList.allow("api.example.com", WINDOWED)
+
+    await http.fetch("https://api.example.com/v1")
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4999, resetAt: 1_796_542_102_000, retryAt: null })
+    expect(http.rateLimit("api.example.com", "search")).toEqual({ remaining: 29, resetAt: 1_796_540_060_000, retryAt: null })
+    expect(http.rateLimit("api.example.com", "graphql")).toEqual(UNKNOWN)
+  })
+
+  test("knows nothing of the host itself, and nothing by the headers a host without a profile is read by", async () => {
+    const { http, allowList } = setup({
+      respond: withHeaders({ "x-ratelimit-remaining": "5", "x-ratelimit-reset": "1796542102", "retry-after": "30" })
+    })
+    allowList.allow("api.example.com", REFILLING)
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com")).toEqual(UNKNOWN)
+    expect(http.rateLimit("api.example.com", "requests")).toEqual(UNKNOWN)
+  })
+
+  test("keeps what it knew of a budget when a later response says nothing of it, and takes what a later one does say", async () => {
+    const { http, allowList } = setup({
+      respond: inTurn(
+        withHeaders({ "x-ratelimit-remaining": "42", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }),
+        withHeaders({ "x-ratelimit-resource": "core" }),
+        withHeaders({ "x-ratelimit-remaining": "0", "x-ratelimit-resource": "core" })
+      )
+    })
+    allowList.allow("api.example.com", WINDOWED)
+    const first = { remaining: 42, resetAt: 1_796_542_102_000, retryAt: null }
+
+    await http.fetch("https://api.example.com/v1")
+    expect(http.rateLimit("api.example.com", "core")).toEqual(first)
+    await http.fetch("https://api.example.com/v1")
+    expect(http.rateLimit("api.example.com", "core")).toEqual(first)
+    await http.fetch("https://api.example.com/v1")
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ ...first, remaining: 0 })
+  })
+
+  test("stores nothing of a budget its response does not name, or names in a form that is no plain name", async () => {
+    const longest = `c${"o".repeat(63)}`
+    const names = ["Core", "core budget", `${longest}o`, longest, "code_search"]
+    const { http, allowList } = setup({
+      respond: inTurn(
+        withHeaders({ "x-ratelimit-remaining": "7" }),
+        ...names.map((name) => withHeaders({ "x-ratelimit-remaining": "7", "x-ratelimit-resource": name }))
+      )
+    })
+    allowList.allow("api.example.com", WINDOWED)
+    const remainingOf = (resource?: string): number | null => http.rateLimit("api.example.com", resource).remaining
+
+    await http.fetch("https://api.example.com/v1")
+    for (const _name of names) await http.fetch("https://api.example.com/v1")
+
+    expect([undefined, "Core", "core", "core budget", `${longest}o`].map(remainingOf)).toEqual([null, null, null, null, null])
+    expect([longest, "code_search"].map(remainingOf)).toEqual([7, 7])
+  })
+
+  const UNREADABLE: Array<[string, Record<string, string>]> = [
+    ["words", { "x-ratelimit-requests-remaining": "many", "x-ratelimit-requests-reset": "tomorrow" }],
+    ["negative numbers", { "x-ratelimit-requests-remaining": "-1", "x-ratelimit-requests-reset": "-1796543504745" }],
+    ["fractions", { "x-ratelimit-requests-remaining": "4.5", "x-ratelimit-requests-reset": "1796543504745.5" }],
+    ["empty values", { "x-ratelimit-requests-remaining": "", "x-ratelimit-requests-reset": "" }]
+  ]
+
+  test.each(UNREADABLE)("ignores %s it cannot read", async (_label, headers) => {
+    const { http, allowList } = setup({
+      respond: inTurn(
+        withHeaders({ "x-ratelimit-requests-remaining": "1197", "x-ratelimit-requests-reset": "1796543504745" }),
+        withHeaders(headers)
+      )
+    })
+    allowList.allow("api.example.com", REFILLING)
+
+    await http.fetch("https://api.example.com/v1")
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com", "requests")).toEqual({ remaining: 1197, resetAt: 1_796_543_504_745, retryAt: null })
+    expect(http.rateLimit("api.example.com", "complexity")).toEqual(UNKNOWN)
+  })
+
+  test("stores no reset for a budget whose profile names no reset header", async () => {
+    const { http, allowList } = setup({
+      respond: withHeaders({ "x-ratelimit-left": "1197", "x-ratelimit-reset": "1796542102", "x-ratelimit-left-reset": "1796542102" })
+    })
+    allowList.allow("api.example.com", {
+      budgets: [{ resource: "requests", remainingHeader: "x-ratelimit-left", resetHeader: null }],
+      resourceHeader: null,
+      resetUnit: "seconds",
+      limitedUntilReset: false
+    })
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com", "requests")).toEqual({ remaining: 1197, resetAt: null, retryAt: null })
+  })
+
+  test("asks for the host's profile at each response", async () => {
+    const { http, allowList } = setup({
+      respond: inTurn(
+        withHeaders({ "x-ratelimit-remaining": "42", "x-ratelimit-resource": "core" }),
+        withHeaders({ "x-ratelimit-remaining": "41", "x-ratelimit-resource": "core" }),
+        withHeaders({ "x-ratelimit-remaining": "40", "x-ratelimit-resource": "core" })
+      )
+    })
+    const remaining = (): Array<number | null> =>
+      [undefined, "core"].map((resource) => http.rateLimit("api.example.com", resource).remaining)
+
+    await http.fetch("https://api.example.com/v1")
+    expect(remaining()).toEqual([42, null])
+    allowList.allow("api.example.com", WINDOWED)
+    await http.fetch("https://api.example.com/v1")
+    expect(remaining()).toEqual([42, 41])
+    allowList.allow("api.example.com")
+    await http.fetch("https://api.example.com/v1")
+    expect(remaining()).toEqual([40, 41])
+  })
+
+  test("a host with no profile knows no resource", async () => {
+    const { http } = setup({
+      start: START,
+      respond: withHeaders({ "retry-after": "30", "x-ratelimit-remaining": "0", "x-ratelimit-resource": "core" }, 429)
+    })
+
+    await http.fetch("https://api.example.com/v1")
+
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: 0, resetAt: null, retryAt: START + 30_000 })
+    expect(http.rateLimit("api.example.com", "core")).toEqual(UNKNOWN)
+  })
+
+  test("finds a budget whatever case the host is asked for in, and hands out a copy", async () => {
+    const { http, allowList } = setup({ respond: withHeaders({ "x-ratelimit-remaining": "42", "x-ratelimit-resource": "core" }) })
+    allowList.allow("api.example.com", WINDOWED)
+    await http.fetch("https://api.example.com/v1")
+
+    const state = http.rateLimit("API.Example.COM", "core")
+    state.remaining = 0
+
+    expect(state.resetAt).toBeNull()
+    expect(http.rateLimit("api.example.com", "core").remaining).toBe(42)
+  })
+})
+
+describe("keptResource", () => {
+  const LONGEST = `c${"o".repeat(63)}`
+
+  test.each(["core", "code_search", "a", "r2", LONGEST])("keeps the plain name %s", (name) => {
+    expect(keptResource(name)).toBe(name)
+  })
+
+  test.each(["Core", "code-search", "core budget", "2fast", "_core", "", `${LONGEST}o`, "core\n"])("answers null for %j", (name) => {
+    expect(keptResource(name)).toBeNull()
+  })
+
+  test("answers null for no name", () => {
+    expect(keptResource(null)).toBeNull()
   })
 })

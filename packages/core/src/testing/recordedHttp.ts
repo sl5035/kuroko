@@ -45,7 +45,7 @@ export class RecordedHttp implements Http {
       request: { ...exchange.request, method: exchange.request.method.toUpperCase(), url: new URL(exchange.request.url).href },
       response: exchange.response
     }))
-    this.limits = createRateLimits(seams.clock)
+    this.limits = createRateLimits(seams.clock, (host) => seams.allowList.profile(host))
     this.allowList = seams.allowList
     this.logger = seams.logger
   }
@@ -66,12 +66,12 @@ export class RecordedHttp implements Http {
     const [exchange] = index === -1 ? [] : this.unused.splice(index, 1)
     if (exchange === undefined) throw new UnrecordedRequestError(`no unused recording answers ${asked.method} ${host}`)
     const response = new Response(exchange.response.body ?? null, { status: exchange.response.status, headers: exchange.response.headers })
-    this.limits.record(host, response.headers)
+    this.limits.record(host, response)
     return response
   }
 
-  rateLimit(host: string): RateLimitState {
-    return this.limits.read(host)
+  rateLimit(host: string, resource?: string): RateLimitState {
+    return this.limits.read(host, resource)
   }
 
   /** Every request made so far that was not refused, in order. */

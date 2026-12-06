@@ -56,15 +56,19 @@ export interface RateProfile {
 export interface Http {
   /** A standard fetch that refuses hosts off the allow-list and logs host, status and duration, never content. */
   readonly fetch: Fetch
-  rateLimit(host: string): RateLimitState
+  /**
+   * What the host's responses last said of the budget `resource` names, as its profile names its budgets, or with none
+   * named of the host itself. A host with no profile has no budgets.
+   */
+  rateLimit(host: string, resource?: string): RateLimitState
 }
 
-/** Rate-limit bookkeeping per host, shared by the real seam and its recorded double so both read headers alike. */
+/** Rate-limit bookkeeping per host, shared by the real seam and its recorded double so both read responses alike. */
 export interface RateLimits {
-  /** Takes in one response's headers; a header that is absent or unreadable leaves what was known before. */
-  record(host: string, headers: Headers): void
-  /** The last known state, with every member null for a host never seen. */
-  read(host: string): RateLimitState
+  /** Takes in one response of a host; a header that is absent or unreadable leaves what was known before. */
+  record(host: string, response: Response): void
+  /** The last known state, with every member null for a host or a budget never seen. */
+  read(host: string, resource?: string): RateLimitState
 }
 
 /** Thrown when a URL may not be contacted: wrong scheme, credentials in it, or a host off the allow-list. Nothing was sent. */
@@ -72,6 +76,8 @@ export class HostNotAllowedError extends KurokoError {}
 
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"])
 const UNKNOWN_RATE_LIMIT: RateLimitState = { remaining: null, resetAt: null, retryAt: null }
+// A budget's name is kept only in this form: it is stored and shown, and is never content.
+const RESOURCE_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const WHOLE_NUMBER = z.string().regex(/^\d+$/).transform(Number)
 const HTTP_DATE = z
   .string()
@@ -148,21 +154,55 @@ export function allowedRequest(
   return { request: new Request(address, options), host }
 }
 
-export function createRateLimits(clock: Clock): RateLimits {
+/**
+ * `profileOf` gives the profile a host's responses are read by, and is asked at each response. A host with none is read
+ * by the two `x-ratelimit-` headers and by `retry-after` on any status, as every host was before there were profiles.
+ */
+export function createRateLimits(clock: Clock, profileOf: (host: string) => RateProfile | null): RateLimits {
   const states = new Map<string, RateLimitState>()
-  const read = (host: string): RateLimitState => ({ ...(states.get(host.toLowerCase()) ?? UNKNOWN_RATE_LIMIT) })
+  // A host holds no space and a budget's name none either, so the two never run together.
+  const keyOf = (host: string, resource?: string): string =>
+    resource === undefined ? host.toLowerCase() : `${host.toLowerCase()} ${resource}`
+  const read = (host: string, resource?: string): RateLimitState => ({ ...(states.get(keyOf(host, resource)) ?? UNKNOWN_RATE_LIMIT) })
+  // Keeps what a response said and, of what it did not say, what was known before.
+  const learn = (host: string, resource: string | undefined, said: Partial<RateLimitState>): void => {
+    const known = read(host, resource)
+    states.set(keyOf(host, resource), {
+      remaining: said.remaining ?? known.remaining,
+      resetAt: said.resetAt ?? known.resetAt,
+      retryAt: said.retryAt ?? known.retryAt
+    })
+  }
+
+  function recordWithoutProfile(host: string, headers: Headers): void {
+    const retryAfter = headers.get("retry-after")
+    const delaySeconds = headerValue(WHOLE_NUMBER, retryAfter)
+    const resetSeconds = headerValue(WHOLE_NUMBER, headers.get("x-ratelimit-reset"))
+    learn(host, undefined, {
+      remaining: headerValue(WHOLE_NUMBER, headers.get("x-ratelimit-remaining")),
+      resetAt: resetSeconds === null ? null : resetSeconds * 1000,
+      retryAt: delaySeconds === null ? headerValue(HTTP_DATE, retryAfter) : clock.now() + delaySeconds * 1000
+    })
+  }
+
+  function recordByProfile(host: string, profile: RateProfile, response: Response): void {
+    const { headers } = response
+    for (const budget of profile.budgets) {
+      const resource = budget.resource ?? keptResource(profile.resourceHeader === null ? null : headers.get(profile.resourceHeader))
+      const remaining = headerValue(WHOLE_NUMBER, headers.get(budget.remainingHeader))
+      const reset = budget.resetHeader === null ? null : headerValue(WHOLE_NUMBER, headers.get(budget.resetHeader))
+      const resetAt = reset === null ? null : reset * (profile.resetUnit === "seconds" ? 1000 : 1)
+      // A budget its response does not name is stored nowhere.
+      if (resource !== null) learn(host, resource, { remaining, resetAt })
+    }
+  }
+
   return {
     read,
-    record(host, headers) {
-      const known = read(host)
-      const retryAfter = headers.get("retry-after")
-      const delaySeconds = headerValue(WHOLE_NUMBER, retryAfter)
-      const resetSeconds = headerValue(WHOLE_NUMBER, headers.get("x-ratelimit-reset"))
-      states.set(host.toLowerCase(), {
-        remaining: headerValue(WHOLE_NUMBER, headers.get("x-ratelimit-remaining")) ?? known.remaining,
-        resetAt: resetSeconds === null ? known.resetAt : resetSeconds * 1000,
-        retryAt: delaySeconds === null ? (headerValue(HTTP_DATE, retryAfter) ?? known.retryAt) : clock.now() + delaySeconds * 1000
-      })
+    record(host, response) {
+      const profile = profileOf(host)
+      if (profile === null) recordWithoutProfile(host, response.headers)
+      else recordByProfile(host, profile, response)
     }
   }
 }
@@ -171,7 +211,7 @@ export function createRateLimits(clock: Clock): RateLimits {
 export function createHttp(options: { allowList: AllowList; clock: Clock; logger: Logger; fetch?: Fetch }): Http {
   const { allowList, clock, logger } = options
   const send = options.fetch ?? globalThis.fetch
-  const limits = createRateLimits(clock)
+  const limits = createRateLimits(clock, (host) => allowList.profile(host))
   return {
     async fetch(input, init) {
       const { request, host } = allowedRequest(input, init, allowList, logger)
@@ -179,11 +219,16 @@ export function createHttp(options: { allowList: AllowList; clock: Clock; logger
       const response = await send(request)
       const durationMs = Math.round(clock.monotonic() - startedAt)
       logger.info("http", "request", { host, method: request.method.toUpperCase(), status: response.status, durationMs })
-      limits.record(host, response.headers)
+      limits.record(host, response)
       return response
     },
     rateLimit: limits.read
   }
+}
+
+/** `name` when it is a budget's name in the one form that is stored and shown; else null. */
+export function keptResource(name: string | null): string | null {
+  return name !== null && RESOURCE_NAME.test(name) ? name : null
 }
 
 function headerValue(schema: z.ZodType<number>, value: string | null): number | null {
