@@ -211,6 +211,91 @@ describe("the vault", () => {
   })
 })
 
+// A removal is made at once and a save once the Keychain has answered, so one asked for later can be made first.
+describe("a key whose name is changed again while the Keychain seals it", () => {
+  /** A vault with a save of `OPENAI_KEY` under way: its seal was asked for, and the Keychain holds it until `release()`. */
+  async function withSaveUnderWay() {
+    const keychain = changingKeychain()
+    const on = vaultOn(keychain)
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const saving = on.vault.set("openai.apiKey", OPENAI_KEY)
+    await sealing
+    return { keychain, ...on, saving }
+  }
+
+  it("is not saved once its name was removed, and nobody is told of it: the removal was asked for last", async () => {
+    const { keychain, vault, file, told, saving } = await withSaveUnderWay()
+
+    vault.remove("openai.apiKey")
+    keychain.release()
+    // To whoever asked for it the save went well: the key was removed after it, as it was asked.
+    await expect(saving).resolves.toBeUndefined()
+
+    expect(namesIn(file)).toEqual([])
+    expect(await vault.open("openai.apiKey")).toBeNull()
+    expect(told).toEqual([{ name: "openai.apiKey", value: null }])
+  })
+
+  it("is not saved over the key that was saved under its name after it", async () => {
+    const { keychain, vault, told, saving } = await withSaveUnderWay()
+
+    await vault.set("openai.apiKey", "sk-another-made-up-key")
+    keychain.release()
+    await expect(saving).resolves.toBeUndefined()
+
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+    expect(told).toEqual([{ name: "openai.apiKey", value: "sk-another-made-up-key" }])
+  })
+
+  it("is saved over the key that was asked for before it, though that one reached the file meanwhile", async () => {
+    const keychain = changingKeychain()
+    const { vault, told } = vaultOn(keychain)
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const earlier = vault.set("openai.apiKey", "sk-another-made-up-key")
+    const saving = vault.set("openai.apiKey", OPENAI_KEY)
+    await sealing
+    await earlier
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([
+      { name: "openai.apiKey", value: "sk-another-made-up-key" },
+      { name: "openai.apiKey", value: OPENAI_KEY }
+    ])
+  })
+
+  // Only a change that was made counts: one that failed left the file as it was, and its failure was told to whoever asked.
+  it("is saved all the same when the key that was to replace it could not be sealed", async () => {
+    const { keychain, vault, told, saving } = await withSaveUnderWay()
+
+    keychain.fails = true
+    await expect(vault.set("openai.apiKey", "sk-another-made-up-key")).rejects.toThrow(VaultError)
+    keychain.fails = false
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
+  })
+
+  it("is saved all the same when the removal of its name could not be written", async () => {
+    const { keychain, vault, file, told, saving } = await withSaveUnderWay()
+
+    // A folder lies where the vault writes beside its file, for as long as the removal is tried.
+    fs.mkdirSync(`${file}.tmp`)
+    expect(() => vault.remove("openai.apiKey")).toThrow(VaultError)
+    fs.rmdirSync(`${file}.tmp`)
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
+  })
+})
+
 describe("a vault whose Keychain cannot seal", () => {
   const CANNOT_SEAL: Array<[string, Partial<KeychainStorage>]> = [
     ["says that it is unavailable", { isAsyncEncryptionAvailable: () => Promise.resolve(false) }],

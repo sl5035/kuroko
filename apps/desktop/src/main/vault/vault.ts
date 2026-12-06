@@ -47,6 +47,10 @@ export interface VaultChange {
  */
 export class Vault {
   private readonly listeners: Array<(change: VaultChange) => void> = []
+  // A save takes a turn of the Keychain and a removal none, so each change is numbered as it is asked for. `made` is
+  // the number of the newest one the file holds under a name: a save that was asked for before it writes nothing.
+  private asked = 0
+  private readonly made = new Map<SecretName, number>()
 
   constructor(
     private readonly file: string,
@@ -55,6 +59,8 @@ export class Vault {
 
   /** Seals a key and saves it under a name. Rejects with VaultError, with nothing written, when it cannot be sealed or saved. */
   async set(name: SecretName, value: string): Promise<void> {
+    this.asked += 1
+    const turn = this.asked
     let sealed: string
     try {
       sealed = await this.deps.box.encrypt(value)
@@ -67,12 +73,16 @@ export class Vault {
         { cause: err }
       )
     }
+    // The file already holds a change of this name that was asked for after this save, and keeps it. To whoever asked
+    // for this one it went well: the key was saved first and then replaced or removed, in the order that was asked.
+    if ((this.made.get(name) ?? 0) > turn) return
     // The file is read only once the key is sealed, and written in the same turn: of two saves at once neither is lost.
     this.write({ ...this.read(), [name]: sealed }, (code) =>
       t("The key was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then save it again.", {
         code
       })
     )
+    this.made.set(name, turn)
     this.changed({ name, value })
   }
 
@@ -87,6 +97,8 @@ export class Vault {
         }
       )
     )
+    this.asked += 1
+    this.made.set(name, this.asked)
     this.changed({ name, value: null })
   }
 
