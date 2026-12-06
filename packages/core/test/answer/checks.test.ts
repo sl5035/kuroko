@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { CHECK_NAMES, failedCheck, type CheckName } from "../../src/answer/checks"
+import { CHECK_NAMES, failedCheck, failedWords, type CheckName } from "../../src/answer/checks"
 import { buildEvidencePack, type EvidencePack } from "../../src/answer/evidence"
 import { createReplyReader } from "../../src/answer/parse"
 import { chunkRow } from "./support"
@@ -249,5 +249,33 @@ describe("a line that cites the screen", () => {
 
   test("and nothing else is still refused a link", () => {
     expect(failed("Open https://tracker.example.test [S]", { image: true })).toBe("link")
+  })
+})
+
+describe("failedWords", () => {
+  test("names the number check for a number that no source writes", () => {
+    expect(failedWords("The cap is 4.", ["The cap is 3."])).toBe("number")
+  })
+
+  test("holds a name to one source: it fails when each source holds only a part of it, and passes when one holds it whole", () => {
+    expect(failedWords("Theo Brandt owns it.", ["Theo", "Brandt owns it"])).toBe("name")
+    expect(failedWords("Theo Brandt owns it.", ["Assignee: Theo Brandt"])).toBeUndefined()
+  })
+
+  test("holds a key to a source that writes it as a key: one that holds its letters and its number as two words holds no key", () => {
+    expect(failedWords("ENG-101 is late.", ["title: ENG-101 Billing"])).toBeUndefined()
+    expect(failedWords("ENG-101 is late.", ["ENG 101 is late"])).toBe("name")
+  })
+
+  test("names the number check for a text that fails both: the numbers are held before the names", () => {
+    const sources = ["Theo moved it to 3."]
+
+    expect(failedWords("Theo moved it to 9.", sources)).toBe("number")
+    expect(failedWords("Priya moved it to 3.", sources)).toBe("name")
+    expect(failedWords("Priya moved it to 9.", sources)).toBe("number")
+  })
+
+  test("passes a text that holds neither a number nor a name against no source at all", () => {
+    expect(failedWords("It is late.", [])).toBeUndefined()
   })
 })
