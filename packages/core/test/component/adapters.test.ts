@@ -11,7 +11,7 @@ import { clockAfter, eventLoopTurn, SMALL_WORKSPACE } from "../server/support"
 type Line = EventParams<"answer.line">["line"]
 
 const KEY = "made-up-key-0123456789"
-const CHUNKS = 33
+const CHUNKS = 34
 const DIMENSIONS = 512
 const QUESTION = "What is the status of ENG-101?"
 const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"

@@ -16,6 +16,7 @@ import type {
   MessageEdited,
   MessagePosted,
   PersonRenamed,
+  ProjectCreated,
   PullRequestCommented,
   PullRequestMerged,
   PullRequestOpened,
@@ -182,6 +183,8 @@ function eventsOf(state: State, happening: Happening): SourceEvent[] {
   switch (happening.type) {
     case "person.renamed":
       return [personVersion(state, known(state.people, happening.by, "person"), happening.source, happening)]
+    case "project.created":
+      return projectCreated(state, happening)
     case "task.created":
       return taskCreated(state, happening)
     case "task.changed":
@@ -237,6 +240,24 @@ function personVersion(state: State, person: Person, source: PeopleSource, renam
       bot: false
     }
   }
+}
+
+/** The project as the tracker reports it: a document whose one field is its state, under an id that begins "project:". */
+function projectCreated(state: State, happening: ProjectCreated): SourceEvent[] {
+  const objectId = `project:${happening.trackerId}`
+  place(state, happening.id, { source: "linear", objectId })
+  return [
+    upsert(envelope(state, "linear", objectId, happening, "public"), "document", {
+      url: `https://linear.example/project/${happening.id}`,
+      createdAt: happening.at,
+      authorName: nameOf(state, happening.by),
+      title: happening.name,
+      text: happening.description,
+      containerId: null,
+      fields: { status: happening.status },
+      statusCategory: happening.statusCategory
+    })
+  ]
 }
 
 function taskCreated(state: State, happening: TaskCreated): SourceEvent[] {

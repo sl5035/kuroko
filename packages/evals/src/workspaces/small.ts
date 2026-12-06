@@ -11,6 +11,7 @@ const MIGRATION_CHANNEL = "C01"
 const TEAM_CHANNEL = "C02"
 const THEO_AND_SAM = "D01"
 
+const PROJECT = "billing-migration"
 const DESIGN = "billing-migration-design"
 const BILLING_SYNC = "billing-sync-2026-11-04"
 const LEDGER_WRITE_PATH = 214
@@ -117,6 +118,19 @@ export const SMALL_WORLD: World = {
   ],
   states: [TODO, IN_PROGRESS, IN_REVIEW, DONE],
   timeline: [
+    {
+      type: "project.created",
+      at: at("2026-10-01", "09:00"),
+      by: JONAS,
+      id: PROJECT,
+      trackerId: trackerId(301),
+      name: "Billing migration",
+      // Written with words the rest of the workspace holds, so that no search which found nothing finds this.
+      description:
+        "Invoice and payment writes move off the legacy tables and onto the ledger service. First every write goes to both, then the historical invoices are copied into the ledger, then reads switch over. It should not change anything a customer sees.",
+      status: "Started",
+      statusCategory: "started"
+    },
     {
       type: "task.created",
       at: at("2026-10-01", "09:30"),

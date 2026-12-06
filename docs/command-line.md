@@ -70,7 +70,7 @@ A key is never typed on the command line. A core the app did not start takes its
 - It loads the workspace into a test core and asks the ten of its twelve questions that have an answer, through search in each question's own words. The other two are only counted.
 - It calls no model. Its vectors are made from word hashes, so the numbers say how the search behaves, not how a real embedding model would do.
 - `packages/evals/gates.json` gives each number a floor. `pnpm check` fails when one falls below it, or when the kept result is no longer what the suite measures.
-- The workspace has 33 chunks. The first pass of a search by meaning keeps a hundred, and each leg brings fifty hits to the fusion. So no number moves for a change to the first pass. In the search by all legs every hit of keyword search counts as found by meaning too, so its numbers show how the fusion orders what keyword search found, not what fusing two searches is worth. The result lists both limits as `cannotShow`.
+- The workspace has 34 chunks. The first pass of a search by meaning keeps a hundred, and each leg brings fifty hits to the fusion. So no number moves for a change to the first pass. In the search by all legs every hit of keyword search counts as found by meaning too, so its numbers show how the fusion orders what keyword search found, not what fusing two searches is worth. The result lists both limits as `cannotShow`.
 
 `pnpm eval bench-search [--chunks <n>]` times keyword search, search by meaning and both together over a temporary database of 300,000 made-up chunks, and writes `packages/evals/results/bench-search.json`. It takes several minutes and is run by hand.
 

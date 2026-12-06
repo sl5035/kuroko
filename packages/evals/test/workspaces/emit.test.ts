@@ -142,15 +142,17 @@ describe("the events of the small world", () => {
 
     expect(Object.fromEntries(SOURCES.map((source) => [source, EMITTED.events[source].length]))).toEqual({
       slack: count("message.posted", "message.edited", "message.deleted"),
-      linear: count("task.created", "task.changed"),
+      linear: count("project.created", "task.created", "task.changed"),
       github: count("pull_request.opened", "pull_request.reviewed", "pull_request.commented", "pull_request.merged"),
       gdrive: count("document.written", "document.edited"),
       meeting: lines.length
     })
   })
 
-  test("name each object by an id that begins with its kind, and never use one id for two kinds", () => {
-    expect(ALL_EVENTS.filter((event) => !event.objectId.startsWith(`${event.kind}:`))).toEqual([])
+  test("name each object by an id that begins with its kind, but for the project, and never use one id for two kinds", () => {
+    const otherwise = ALL_EVENTS.filter((event) => !event.objectId.startsWith(`${event.kind}:`))
+
+    expect(otherwise.map((event) => `${event.kind} ${event.objectId}`)).toEqual(["document project:00000000-0000-4000-8000-000000000301"])
     for (const ref of EMITTED.objects.values()) expect(new Set(versionsOf(ref).map((event) => event.kind)).size, ref.objectId).toBe(1)
   })
 
@@ -511,6 +513,62 @@ describe("tasks", () => {
       title: "Invoice PDF export",
       containerId: null
     })
+  })
+})
+
+describe("the project", () => {
+  test("is a document of the tracker under an id that begins with project, with its state as its one field and that state's category", () => {
+    expect(versionsOf(objectOf("billing-migration"))).toEqual([
+      {
+        source: "linear",
+        objectId: "project:00000000-0000-4000-8000-000000000301",
+        sourceVersion: "2026-10-01T09:00:00.000Z",
+        via: "backfill",
+        occurredAt: "2026-10-01T09:00:00.000Z",
+        actorRef: "linear:user:00000000-0000-4000-8000-000000000105",
+        visibility: "public",
+        kind: "document",
+        op: "upsert",
+        payload: {
+          url: "https://linear.example/project/billing-migration",
+          createdAt: "2026-10-01T09:00:00.000Z",
+          authorName: "Jonas Reiter",
+          title: "Billing migration",
+          text: "Invoice and payment writes move off the legacy tables and onto the ledger service. First every write goes to both, then the historical invoices are copied into the ledger, then reads switch over. It should not change anything a customer sees.",
+          containerId: null,
+          fields: { status: "Started" },
+          statusCategory: "started"
+        }
+      }
+    ])
+  })
+
+  test("says nothing a question asks about: it names no person and no day, and its state is none a task is ever in", () => {
+    const project = objectOf("billing-migration")
+    const said = searchableText(headOf(project))
+    const names = SMALL_WORLD.people.flatMap((person) => [person.name, ...person.name.split(" "), ...person.aliases])
+    const { status } = only(happenings(SMALL_WORLD, "project.created"))
+    const leanedOn = EMITTED.questions.flatMap((question) => [...question.evidence, ...question.previousEvidence])
+
+    expect(SMALL_WORLD.people).toHaveLength(5)
+    expect(names.filter((name) => holds(said, name))).toEqual([])
+    expect(said).not.toMatch(/\d/)
+    expect(SMALL_WORLD.states).toHaveLength(4)
+    expect(SMALL_WORLD.states.map((state) => state.name)).not.toContain(status)
+    expect(leanedOn.map(key)).not.toContain(key(project))
+  })
+
+  test("is described in words the rest of the workspace holds, so that a search which found nothing before finds nothing now", () => {
+    const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/g) ?? []
+    const project = objectOf("billing-migration")
+    const page = headOf(project)
+    // What was replaced or removed is in no chunk, so of every other thing only its newest version counts.
+    const others = [...EMITTED.objects.values()].filter((ref) => key(ref) !== key(project))
+    const elsewhere = new Set(others.flatMap((ref) => wordsOf(searchableText(headOf(ref)))))
+    const described = page.op === "upsert" && "text" in page.payload ? wordsOf(page.payload.text) : []
+
+    expect(described.length).toBeGreaterThan(30)
+    expect(described.filter((word) => !elsewhere.has(word))).toEqual([])
   })
 })
 

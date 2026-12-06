@@ -42,7 +42,7 @@ const QUESTION_SCHEMA = z.object({ question: z.string(), evidence: z.array(OBJEC
 const SPANS_SCHEMA = z.array(z.object({ objectId: z.string() }))
 const KEY = "made-up-openai-key-0123456789"
 const SLOW_EMBEDDING_MS = 10 * SECOND
-const CHUNKS = 33
+const CHUNKS = 34
 const VECTOR_INDEX = "vec_text_embedding_3_small_512"
 // A minute after one of the workspace's messages was posted, and a minute before it was deleted.
 const WHILE_THE_MESSAGE_STOOD = Date.parse("2026-10-21T13:03:00.000Z")
@@ -1756,7 +1756,7 @@ describe("a core whose embedding model is set to one whose name differs from the
 
     expect(settings["models.embedding"]).toEqual(renamed)
     expect(told).toEqual([["models.embedding"]])
-    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 28, chunks: CHUNKS, failed: 0 }] })
+    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 29, chunks: CHUNKS, failed: 0 }] })
     expect(keyTaken).toEqual({})
     expect(await second.client.call("health", {})).toMatchObject({ status: "ok", vectors: { embedded: CHUNKS, waiting: 0 } })
     // The renamed model's index was made beside the first one, under a name no index had: the first went once this one lacked nothing.
@@ -1985,7 +1985,7 @@ describe("a core that holds a key, of the chunks that are cut outside a load", (
     const rebuilt = await core.client.call("index.rebuild", {})
     await untilEmbedded(core)
 
-    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 28, chunks: CHUNKS, failed: 0 }] })
+    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 29, chunks: CHUNKS, failed: 0 }] })
     expect(db.get("SELECT text_hash AS textHash FROM chunk WHERE rowid = ?", stale.rowid)).toEqual({ textHash: stale.textHash })
     expect(db.all("SELECT text_hash AS textHash FROM chunk_embedding WHERE chunk_rowid = ?", stale.rowid)).toEqual([
       { textHash: stale.textHash }

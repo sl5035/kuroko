@@ -1,3 +1,4 @@
+import type { StatusCategory } from "@kuroko/core/events"
 import type { PeopleSource } from "./world"
 
 /** What every entry of a timeline says: when it happened and who did it. */
@@ -13,6 +14,19 @@ export interface PersonRenamed extends Entry {
   type: "person.renamed"
   source: PeopleSource
   handle: string
+}
+
+/** The tracker's page for what the tasks work towards. It names no owner and no date: the tasks do. */
+export interface ProjectCreated extends Entry {
+  type: "project.created"
+  id: string
+  /** The tracker's own id for the project. */
+  trackerId: string
+  name: string
+  description: string
+  /** The tracker's name for the state the project is in, and the one of the five categories that state counts as. */
+  status: string
+  statusCategory: StatusCategory
 }
 
 export interface TaskCreated extends Entry {
@@ -140,6 +154,7 @@ export interface MeetingHeld extends Entry {
 /** One thing that happened in a world. */
 export type Happening =
   | PersonRenamed
+  | ProjectCreated
   | TaskCreated
   | TaskChanged
   | DecisionMade
