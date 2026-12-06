@@ -1,0 +1,205 @@
+import type { Batch, Connector, SourceEvent } from "../connectors/contract"
+import { appendBatch } from "../ingest/append"
+import { isoTime } from "../ingest/encoding"
+import { syncStream } from "../ingest/sync"
+import { createAllowList } from "../platform/http"
+import { type Random, seededRandom } from "../platform/random"
+import { insertAccount, openStore, readHead, type Db, type EventOp } from "../store/index"
+import type { ConnectorSubject, RecordedObject, RecordedVersion } from "./connectorSuite"
+import { FakeClock } from "./fakeClock"
+import { MemoryLogger } from "./memoryLogger"
+import { tempHome } from "./tempHome"
+import { createTestPlatform, type TestPlatform } from "./testPlatform"
+
+/** A store in a temporary folder with one account in it, and the clock and random source every sync into it shares. */
+export interface Bench {
+  db: Db
+  accountId: string
+  clock: FakeClock
+  random: Random
+}
+
+/** What a sync of every stream came to. */
+export interface Outcome {
+  inserted: number
+  platform: TestPlatform
+  /** Whether the connector says it resumes from a cursor. */
+  incremental: boolean
+  /** Each stream with how many batches and events the sync read of it, the events the log already held among them. */
+  read: { stream: string; batches: number; events: number }[]
+}
+
+/** What a sync leaves behind: the events the log holds, and where each stream's cursor stands. */
+export interface Snapshot {
+  events: unknown[]
+  cursors: unknown[]
+}
+
+export const ACCOUNT = "acct-suite"
+
+/**
+ * The time that passes between two syncs into one store: whatever a connector names after its clock or its window then
+ * gets another name, and shows up as an event too many.
+ */
+export const BETWEEN_SYNCS_MS = 60_000
+
+/** Runs `use` on a store of its own whose clock stands at `start`, and removes the store's folder afterwards. */
+export async function onBench<T>(start: string, use: (bench: Bench) => Promise<T>): Promise<T> {
+  const temp = tempHome()
+  try {
+    const clock = new FakeClock(Date.parse(start))
+    const db = openStore({ paths: temp.paths, clock, logger: new MemoryLogger(), vecExtensionPath: null })
+    try {
+      const account = { id: ACCOUNT, source: "suite", label: "The shared connector suite", config: {}, status: "connected" as const }
+      insertAccount(db, { ...account, createdAt: isoTime(clock.now()) })
+      return await use({ db, accountId: ACCOUNT, clock, random: seededRandom(1) })
+    } finally {
+      db.close()
+    }
+  } finally {
+    temp.remove()
+  }
+}
+
+/**
+ * A connector as a process that has just started has it: on a platform of its own, with every recorded response unused.
+ * The clock and the random source are the ones given, so that the ids a later sync draws do not repeat an earlier one's.
+ */
+export function fresh(
+  subject: ConnectorSubject,
+  shared: { clock: FakeClock; random?: Random }
+): { platform: TestPlatform; connector: Connector } {
+  const platform = createTestPlatform({ ...shared, allowList: createAllowList(subject.hosts), recordings: subject.recorded.exchanges })
+  return { platform, connector: subject.build(platform) }
+}
+
+/** Syncs every stream as the core does: from its stored cursor, through the real ingest. */
+export async function syncAll({ db, accountId, clock, random }: Bench, subject: ConnectorSubject): Promise<Outcome> {
+  const { platform, connector } = fresh(subject, { clock, random })
+  let inserted = 0
+  const read: Outcome["read"] = []
+  for (const stream of await connector.streams()) {
+    const result = await syncStream(
+      { db, clock, random, logger: platform.logger },
+      { account: { id: accountId }, connector, stream, signal: unaborted() }
+    )
+    inserted += result.inserted
+    read.push({ stream, batches: result.batches, events: result.inserted + result.duplicates })
+  }
+  return { inserted, platform, incremental: connector.capabilities.incremental, read }
+}
+
+/** Stores the first batches of one stream and then abandons the connector's iterator, as a process that dies there would. */
+export async function syncPart(
+  { db, accountId, clock, random }: Bench,
+  subject: ConnectorSubject,
+  stream: string,
+  batches: number
+): Promise<void> {
+  const { connector } = fresh(subject, { clock, random })
+  const windowEnd = isoTime(clock.now())
+  let stored = 0
+  for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
+    appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd })
+    stored += 1
+    if (stored === batches) break
+  }
+}
+
+/** Reads every stream again from no cursor into a store that holds it already, and returns how many events that added. */
+export async function replay({ db, accountId, clock, random }: Bench, subject: ConnectorSubject): Promise<number> {
+  const { connector } = fresh(subject, { clock, random })
+  const windowEnd = isoTime(clock.now())
+  let inserted = 0
+  for (const stream of await connector.streams()) {
+    for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
+      inserted += appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd }).inserted
+    }
+  }
+  return inserted
+}
+
+/** Every batch of every stream, read from no cursor and stored nowhere. */
+export async function read(subject: ConnectorSubject): Promise<{ stream: string; batches: Batch[] }[]> {
+  const { platform, connector } = fresh(subject, { clock: new FakeClock(Date.parse(subject.recorded.at)) })
+  const window = { end: isoTime(platform.clock.now()) }
+  const streams: { stream: string; batches: Batch[] }[] = []
+  for (const stream of await connector.streams()) {
+    const batches: Batch[] = []
+    for await (const batch of connector.sync(stream, null, window, unaborted())) batches.push(batch)
+    streams.push({ stream, batches })
+  }
+  return streams
+}
+
+export async function batchCounts(subject: ConnectorSubject): Promise<{ stream: string; count: number }[]> {
+  return (await read(subject)).map(({ stream, batches }) => ({ stream, count: batches.length }))
+}
+
+export async function yielded(subject: ConnectorSubject): Promise<SourceEvent[]> {
+  return (await read(subject)).flatMap(({ batches }) => batches.flatMap((batch) => batch.events))
+}
+
+export function snapshot({ db }: Bench): Snapshot {
+  return {
+    // By identity, not by place: a sync that was stopped and resumed stores the same events in another order.
+    events: db.all("SELECT event_id, op, occurred_at, payload_json IS NULL AS erased FROM source_event ORDER BY event_id"),
+    cursors: db.all("SELECT stream, cursor_json FROM sync_stream ORDER BY stream")
+  }
+}
+
+export function upsertsOf({ db, accountId }: Bench, { source, objectId }: RecordedObject): number {
+  const row = db.get<{ versions: number }>(
+    "SELECT count(*) AS versions FROM source_event WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'upsert'",
+    accountId,
+    source,
+    objectId
+  )
+  return row?.versions ?? 0
+}
+
+/** What the log holds: each event by what names it, with when it happened. */
+export function storedEvents({ db }: Bench): (RecordedVersion & { occurredAt: string })[] {
+  return db.all("SELECT source, object_id AS objectId, source_version AS sourceVersion, occurred_at AS occurredAt FROM source_event")
+}
+
+/** Fails unless the log holds exactly the versions the recorded source is said to hold: none lost, and none made up. */
+export function checkHolds(bench: Bench, subject: ConnectorSubject, when: string): void {
+  const name = ({ source, objectId, sourceVersion }: RecordedVersion): string => `version ${sourceVersion} of ${source} object ${objectId}`
+  const stored = new Set(storedEvents(bench).map(name))
+  const recorded = new Set(subject.recorded.holds.map(name))
+  const lost = [...recorded].filter((version) => !stored.has(version))
+  const madeUp = [...stored].filter((version) => !recorded.has(version))
+  check(
+    lost.length === 0,
+    `${when}, the log lacks ${lost.length} of the ${recorded.size} events the recorded source holds, among them ${lost[0]}`
+  )
+  check(madeUp.length === 0, `${when}, the log holds ${madeUp.length} events the recorded source does not, among them ${madeUp[0]}`)
+}
+
+/** Syncs the recorded source and checks that the newest version of each object is a removal of the given kind. */
+export function checkHeads(subject: ConnectorSubject, objects: RecordedObject[], op: EventOp): Promise<void> {
+  return onBench(subject.recorded.at, async (bench) => {
+    await syncAll(bench, subject)
+    for (const { source, objectId } of objects) {
+      const found = readHead(bench.db, { accountId: bench.accountId, source, objectId })?.op ?? "nothing"
+      check(found === op, `the newest version of ${source} object ${objectId} is ${found}, not ${op}`)
+    }
+  })
+}
+
+/** A signal nothing aborts, made afresh for each read: the suite calls no read off. */
+export function unaborted(): AbortSignal {
+  return new AbortController().signal
+}
+
+export function checkSame(actual: unknown[], expected: unknown[], what: string, reference: string): void {
+  check(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${what} (${actual.length} rows) is not ${reference} (${expected.length} rows)`
+  )
+}
+
+export function check(holds: boolean, problem: string): asserts holds {
+  if (!holds) throw new Error(problem)
+}
