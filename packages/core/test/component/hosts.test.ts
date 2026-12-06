@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import { CONNECTORS } from "../../src/connectors/registry"
 import { CATALOG } from "../../src/models/catalog"
 import { memorySecrets } from "../../src/platform/secrets"
 import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
@@ -7,6 +8,9 @@ import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../serv
 // list by hand, on purpose, and in no other way: the test below fails for one the catalog names and this list does not.
 const HOSTS = ["api.anthropic.com", "api.openai.com"]
 const KEYS = { "openai.apiKey": "made-up-openai-key-0123456789", "anthropic.apiKey": "made-up-anthropic-key-0123456789" }
+// Every host the core can ever reach a source at of its own accord: the sources' own addresses. It grows as HOSTS does, by
+// hand: the test of the sources' hosts fails for one a connector declares and this list does not.
+const SOURCE_HOSTS: string[] = []
 
 /** A core that has loaded the small workspace, holding the keys it is given. */
 async function loadedCore(secrets: Record<string, string>) {
@@ -110,5 +114,16 @@ describe("the hosts the core may reach a model provider at", () => {
 
     expect(testCore.platform.sockets.sockets.map((socket) => new URL(socket.url).host)).toEqual(["gateway.example.test"])
     expect(testCore.platform.allowList.hosts()).toEqual(["gateway.example.test"])
+  })
+})
+
+describe("the hosts the core may reach a source at", () => {
+  test("are the ones written out here, and each source's are its own", () => {
+    const declared = Object.values(CONNECTORS).flatMap((entry) => entry.hosts)
+
+    expect([...declared].sort()).toEqual(SOURCE_HOSTS)
+    expect(new Set(declared).size).toBe(declared.length)
+    // The fixture reads a folder.
+    expect(CONNECTORS.fixture.hosts).toEqual([])
   })
 })

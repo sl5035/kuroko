@@ -1,7 +1,7 @@
 import path from "node:path"
 import { RpcError } from "@kuroko/protocol"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
-import { createConnector } from "../connectors/registry"
+import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
@@ -40,7 +40,8 @@ export function devHandlers({ db, clock, random, logger, models, files, wake }: 
   return {
     async "dev.seed"(params, { publish, signal }) {
       const folder = await workspaceFolder(files, params.path)
-      const connector = createConnector(SOURCE, { files, config: { path: folder } })
+      // Built here and not from the registry: a load reads every stream the folder holds, whatever an account would have chosen.
+      const connector = createFixtureConnector({ files: files(folder) })
       const streams = await workspaceStreams(connector)
       const account = fixtureAccount(db, clock, folder)
       const onAnswersErased = (answerIds: string[]): void => tellAnswersChanged(publish, answerIds)

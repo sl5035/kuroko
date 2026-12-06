@@ -200,6 +200,23 @@ describe("createFixtureConnector", () => {
     await expect(connector.streams()).rejects.toMatchObject({ code: "ENOENT" })
   })
 
+  test("told which streams to read, it reads those of them the folder holds and no other, in the order of their names", async () => {
+    const files = createTestPlatform().files(workspace({ "tracker.jsonl": "", "chat.jsonl": "", "docs.jsonl": "" }))
+
+    const connector = createFixtureConnector({ files, containers: ["tracker", "chat", "gone"] })
+
+    expect(await connector.streams()).toEqual(["chat", "tracker"])
+  })
+
+  test("told to read no stream it has none, and its check still offers every stream of the folder", async () => {
+    const files = createTestPlatform().files(workspace({ "tracker.jsonl": "", "chat.jsonl": "" }))
+
+    const connector = createFixtureConnector({ files, containers: [] })
+
+    expect(await connector.streams()).toEqual([])
+    expect((await connector.check(NEVER)).containers.map((container) => container.id)).toEqual(["chat", "tracker"])
+  })
+
   test("yields a stream's events in file order, in batches of its batch size, each with the cursor after its last line", async () => {
     const [first, second, third, fourth, fifth] = [message("a", 0), message("b", 1), message("c", 2), message("d", 3), message("e", 4)]
     const text = lines(first, second, third, fourth, fifth)

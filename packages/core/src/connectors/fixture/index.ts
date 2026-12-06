@@ -11,10 +11,12 @@ export interface FixtureConnectorOptions {
   files: Files
   /** The most lines a batch takes in, events and lines that are not events alike; 50 when omitted. */
   batchSize?: number
+  /** The streams an account chose to read, by name; every stream the folder holds when omitted. */
+  containers?: readonly string[]
 }
 
-/** What an account of the fixture source is configured with: the workspace folder, and the batch size if not the default. */
-export const fixtureConfigSchema = z.strictObject({
+/** The fixture source's own options: the workspace folder, and the batch size if not the default. */
+export const fixtureOptionsSchema = z.strictObject({
   path: z.string().refine((folder) => path.isAbsolute(folder)),
   batchSize: z.int().positive().optional()
 })
@@ -39,7 +41,7 @@ const identitySchema = z.object({ source: nameSchema, kind: nameSchema, objectId
  * Reads a workspace folder as a source, so that made-up workspaces enter through the same ingest path as real ones.
  * A line that is not an event is reported as a failure and passed over; an event later than the window ends the run.
  */
-export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE }: FixtureConnectorOptions): Connector {
+export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE, containers }: FixtureConnectorOptions): Connector {
   return {
     source: SOURCE,
     capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: POLL_SECONDS },
@@ -54,7 +56,10 @@ export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE }
         expiresAt: null
       }
     },
-    streams: () => streamsOf(files),
+    async streams() {
+      const held = await streamsOf(files)
+      return containers === undefined ? held : held.filter((stream) => containers.includes(stream))
+    },
     async *sync(stream, cursor, window) {
       const consumed = consumedLines(cursor)
       const lines = (await files.readText(`${stream}${EXTENSION}`)).split("\n")
