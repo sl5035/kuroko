@@ -369,6 +369,11 @@ describe("the statements of an erasure and of a removal", () => {
   const STATEMENTS: [what: string, work: (db: Db) => unknown, index: string][] = [
     ["the names of a target", (db) => deleteAliases(db, "entity", ISSUE), "sqlite_autoindex_alias_1 (target_kind=? AND target_id=?)"],
     ["the names read from an object", (db) => deleteAliasesReadFrom(db, ISSUE_OBJECT), "alias_claim (claim_id=?)"],
+    [
+      "the claims of an object, for the names read from them",
+      (db) => deleteAliasesReadFrom(db, ISSUE_OBJECT),
+      "claim_object (account_id=? AND source=? AND object_id=?)"
+    ],
     ["the names read about a subject", (db) => deleteAliasesReadAbout(db, ISSUE), "alias_claim (claim_id=?)"],
     [
       "the entity of an object",
