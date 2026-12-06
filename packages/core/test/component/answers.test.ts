@@ -11,7 +11,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
-import { FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { confirming, FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
 import { filesHolding, ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
@@ -1780,6 +1780,193 @@ describe("a core whose answer model has failed three tries in a row", () => {
       { outcome: "error", errorCode: "unavailable", calls: 3 },
       { outcome: "ok", errorCode: null, calls: 1 }
     ])
+  })
+})
+
+describe("a core that checks what the lines of its answers claim", () => {
+  const CONFIRMED = { state: "confirmed", reason: "supported" }
+  // How the meter keeps a check: one that was cut at the role's limit, one that the open breaker turned away, and one that was answered.
+  const CUT = { outcome: "timeout", errorCode: "overall", totalMs: 2_500 }
+  const TURNED_AWAY = { outcome: "error", errorCode: "breaker_open", totalMs: 0 }
+  const answeredIn = (totalMs: number) => ({ outcome: "ok", errorCode: null, totalMs })
+
+  /** A checker that takes so long over a line, and then says that the excerpts the line cites state it. */
+  const confirmingAfter =
+    (pauseMs: number) =>
+    (request: LlmRequest): ReplyStep[] => [{ pauseMs }, ...confirming(request)]
+
+  /** A reply of so many lines that each cite the ticket: how it stands, and under it lines that hold no name and no number. */
+  const linesOnTheTicket = (lines: 2 | 3) => (request: LlmRequest) => {
+    const ticket = `[E${excerptTitled(request, TICKET_TITLE)}]`
+    const under = ["- it was in progress before", "- its review is under way"].slice(0, lines - 1)
+    return [`${STATUS_HEADLINE} ${ticket}\n`, ...under.map((line) => `${line} ${ticket}\n`), { end: USED }]
+  }
+
+  /** Asks how the ticket stands, and returns the answer's id once the core has said that the answer waits for its lines' checks. */
+  async function askedAndChecking(core: AnsweringCore): Promise<string> {
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    const waits = (event: Heard): boolean => event.name === "answer.state" && event.params.state === "checking"
+    await until(core, () => core.heard.some((event) => event.params.answerId === answerId && waits(event)))
+    return answerId
+  }
+
+  /** What the core told of the checks of an answer's lines: each line's number with what its check came to, in the order told. */
+  function checksTold(core: AnsweringCore, answerId: string): unknown[] {
+    const told = core.heard.flatMap((event) => (event.name === "answer.check" && event.params.answerId === answerId ? [event.params] : []))
+    return told.map(({ n, state, reason }) => ({ n, state, reason }))
+  }
+
+  /** What a client knows of an answer by now: how the core reads it back, what it was told of its lines' checks, and whether of its end. */
+  async function knownOf(core: AnsweringCore, answerId: string) {
+    // Had a check been told, or the end, it would have arrived before this answer.
+    const { state } = await core.client.call("answer.get", { answerId })
+    const ended = core.heard.some((event) => event.name === "answer.done" && event.params.answerId === answerId)
+    return { state, checks: checksTold(core, answerId), ended }
+  }
+
+  /** What the check of each line of a stored answer came to, in the order of the lines. */
+  async function checksStored(core: AnsweringCore, answerId: string): Promise<unknown[]> {
+    const { lines } = await core.client.call("answer.get", { answerId })
+    return lines.map(({ state, reason }) => ({ state, reason }))
+  }
+
+  /** How many line checks the provider's stand-in was sent. */
+  function checksSent({ llm }: AnsweringCore): number {
+    return llm.requests.filter(isLineCheck).length
+  }
+
+  /** How each call for the role that checks ended, oldest first, as the meter kept it. */
+  function checksMetered(db: Db): unknown[] {
+    return db.all("SELECT outcome, error_code AS errorCode, total_ms AS totalMs FROM model_call WHERE role = 'classify' ORDER BY rowid")
+  }
+
+  test("counts a check that takes 2,499 ms: its line is told as confirmed and read back so, and the answer ends with it and not a millisecond sooner", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReplyAlways(confirmingAfter(2_499))
+
+    const answerId = await askedAndChecking(core)
+    core.platform.clock.advance(2_498)
+    const justBefore = await knownOf(core, answerId)
+    core.platform.clock.advance(1)
+    const answer = await followed(core, answerId)
+
+    expect(justBefore).toEqual({ state: "running", checks: [], ended: false })
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(answer.done).toMatchObject({ outcome: "cited", timings: { totalMs: 2_499 } })
+    expect((await core.client.call("answer.get", { answerId })).lines).toEqual([{ ...answer.lines[0], ...CONFIRMED, confirmed: true }])
+    expect(checksMetered(ownConnection(core))).toEqual([answeredIn(2_499)])
+  })
+
+  test("does not count a check that takes 2,500 ms, and does not send it again: its line stays not confirmed, and the call is kept as one that was cut, with no count and no cost", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReplyAlways(confirmingAfter(2_500))
+
+    const answerId = await askedAndChecking(core)
+    core.platform.clock.advance(2_499)
+    const justBefore = await knownOf(core, answerId)
+    core.platform.clock.advance(1)
+    const answer = await followed(core, answerId)
+    core.platform.clock.advance(10_000)
+    // Had the check been sent a second time, the stand-in would have been asked before this answer.
+    await core.client.call("health", {})
+
+    expect(justBefore).toEqual({ state: "running", checks: [], ended: false })
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...UNAVAILABLE }])
+    expect(answer.done).toMatchObject({ outcome: "cited", timings: { totalMs: 2_500 } })
+    expect(await checksStored(core, answerId)).toEqual([UNAVAILABLE])
+    expect(checksSent(core)).toBe(1)
+    // The provider was reached and gave no count: the call used nothing that is known, and what it cost cannot be told.
+    const kept = "SELECT outcome, error_code AS errorCode, total_ms AS totalMs, input_tokens AS inputTokens, cost_usd AS costUsd"
+    expect(ownConnection(core).all(`${kept} FROM model_call WHERE role = 'classify'`)).toEqual([{ ...CUT, inputTokens: 0, costUsd: null }])
+  })
+
+  test("sends no check for the next line after three late checks, which the three lines of one slow answer make: not a millisecond short of a minute later, and again a minute later", async () => {
+    const core = await answeringCore()
+    const late = confirmingAfter(2_500)
+    core.llm.reply(linesOnTheTicket(3)).replyAlways(statusReply)
+    core.llm.checkReply(late).checkReply(late).checkReply(late).checkReplyAlways(confirming)
+
+    const slow = await askedAndChecking(core)
+    core.platform.clock.advance(2_500)
+    await followed(core, slow)
+    const next = await ask(core, STATUS_QUESTION)
+    const afterTheNext = checksSent(core)
+    core.platform.clock.advance(59_999)
+    const beforeTheMinuteIsOver = await ask(core, STATUS_QUESTION)
+    const afterAlmostAMinute = checksSent(core)
+    core.platform.clock.advance(1)
+    const afterTheMinute = await ask(core, STATUS_QUESTION)
+
+    const unchecked = [{ n: 1, ...UNAVAILABLE }]
+    expect(checksTold(core, slow)).toEqual([1, 2, 3].map((n) => ({ n, ...UNAVAILABLE })))
+    expect([checksTold(core, next.answerId), checksTold(core, beforeTheMinuteIsOver.answerId)]).toEqual([unchecked, unchecked])
+    expect([afterTheNext, afterAlmostAMinute, checksSent(core)]).toEqual([3, 3, 4])
+    expect(checksTold(core, afterTheMinute.answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT, TURNED_AWAY, TURNED_AWAY, answeredIn(0)])
+    // One slow answer opened the breaker by itself, and nothing else was worth a warning.
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([
+      { level: "warn", scope: "models", event: "breaker_opened", fields: { role: "classify", provider: "openai", model: "gpt-6-luna" } }
+    ])
+  })
+
+  test("checks only the first line of the first answer after a minute without checks, turning the others away while that check is under way, and every line of the answer after it", async () => {
+    const core = await answeringCore()
+    const late = confirmingAfter(2_500)
+    core.llm.replyAlways(linesOnTheTicket(3))
+    core.llm.checkReply(late).checkReply(late).checkReply(late).checkReply(confirmingAfter(1_500)).checkReplyAlways(confirming)
+    const db = ownConnection(core)
+
+    const slow = await askedAndChecking(core)
+    core.platform.clock.advance(2_500)
+    await followed(core, slow)
+    core.platform.clock.advance(60_000)
+    const afterTheMinute = await askedAndChecking(core)
+    const whileTheFirstIsChecked = checksSent(core)
+    core.platform.clock.advance(1_500)
+    await followed(core, afterTheMinute)
+    const meteredByThen = checksMetered(db)
+    const afterThat = await ask(core, STATUS_QUESTION)
+
+    expect(whileTheFirstIsChecked).toBe(4)
+    expect(await checksStored(core, afterTheMinute)).toEqual([CONFIRMED, UNAVAILABLE, UNAVAILABLE])
+    expect(meteredByThen).toEqual([CUT, CUT, CUT, TURNED_AWAY, TURNED_AWAY, answeredIn(1_500)])
+    expect(await checksStored(core, afterThat.answerId)).toEqual([CONFIRMED, CONFIRMED, CONFIRMED])
+    expect(checksSent(core)).toBe(7)
+  })
+
+  // The row a core that dies in the middle of such an answer leaves behind: the next start ends it as interrupted, with no line.
+  test("holds nothing of an answer in its store while a check is under way, also once the check of another line has settled: the answer is running, with no text and no line", async () => {
+    const core = await answeringCore()
+    core.llm
+      .reply(linesOnTheTicket(2))
+      .checkReply(confirming)
+      .checkReply([{ pauseMs: 60 * SECOND }])
+
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    await until(core, () => checksTold(core, answerId).length > 0)
+    const stored = ownConnection(core).all("SELECT state, text, lines_json FROM answer WHERE id = ?", answerId)
+    const read = await core.client.call("answer.get", { answerId })
+
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(stored).toEqual([{ state: "running", text: null, lines_json: null }])
+    expect(read).toMatchObject({ state: "running", lines: [], citations: [], timings: null })
+  })
+
+  test("sends no check when no key serves the role that checks, and logs nothing for it: the line is told as one nothing checked, and the answer ends as it would have", async () => {
+    const core = await answeringCore()
+    const haiku = { provider: "anthropic", model: "claude-haiku-5-5", effort: "none" } as const
+    const roles = { "answer.fast": null, "answer.deep": null, classify: haiku, extract: null }
+    await core.client.call("settings.update", { changes: { "models.roles": roles } })
+    core.llm.reply(statusReply)
+
+    const answer = await ask(core, STATUS_QUESTION)
+
+    expect(answer.done).toMatchObject({ outcome: "cited" })
+    expect(answer.lines).toMatchObject([{ n: 1, ...CHECKING }])
+    expect(checksTold(core, answer.answerId)).toEqual([{ n: 1, ...UNAVAILABLE }])
+    expect(Object.values(core.providers).map((provider) => provider.requests.filter(isLineCheck).length)).toEqual([0, 0])
+    expect(checksMetered(ownConnection(core))).toEqual([])
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
   })
 })
 
