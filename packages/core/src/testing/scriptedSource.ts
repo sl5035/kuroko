@@ -71,7 +71,6 @@ export interface ScriptedSourceOptions {
   rateProfile?: RateProfile | null
 }
 
-const DEFAULT_CAPABILITIES: ConnectorCapabilities = { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 }
 const GONE_TOO_EARLY = "is gone before its newest scripted event: start the clock at or after the events, or set readingAt"
 // A cursor is the number of steps a read got through. One that is no such number was not written here, and counts as none.
 const cursorSchema = z.int().nonnegative()
@@ -132,7 +131,7 @@ export class ScriptedSource {
 
   constructor({ source = "scripted", capabilities = {}, hosts = [], rateProfile = null }: ScriptedSourceOptions = {}) {
     this.source = source
-    this.capabilities = { ...DEFAULT_CAPABILITIES, ...capabilities }
+    this.capabilities = { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60, ...capabilities }
     this.entry = { hosts, rateProfile, optionsSchema: z.strictObject({}), build: (options) => this.build(options) }
   }
 

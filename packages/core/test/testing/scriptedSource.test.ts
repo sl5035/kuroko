@@ -1010,13 +1010,23 @@ describe("ScriptedSource", () => {
 
   test("says of itself that it resumes, upserts, is not pushed and lists nothing, unless told otherwise", () => {
     const plain = connect(new ScriptedSource()).connector
-    const told = connect(new ScriptedSource({ source: "linear", capabilities: { pollSeconds: 120 } })).connector
+    const told = connect(new ScriptedSource({ source: "linear", capabilities: { listed: ["issue"], pollSeconds: 120 } })).connector
 
     expect(plain.source).toBe("scripted")
     expect(plain.capabilities).toEqual({ incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 })
     expect(told.source).toBe("linear")
-    expect(told.capabilities).toEqual({ incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 120 })
+    expect(told.capabilities).toEqual({ incremental: true, fidelity: "upsert", push: false, listed: ["issue"], pollSeconds: 120 })
     expect(plain.subscribe).toBeUndefined()
+  })
+
+  test("has a list of its own of the kinds it lists: what is written into one source's list shows in no source built later", () => {
+    const first = connect(new ScriptedSource()).connector
+
+    first.capabilities.listed.push("issue")
+    const later = connect(new ScriptedSource()).connector
+
+    expect(first.capabilities.listed).toEqual(["issue"])
+    expect(later.capabilities.listed).toEqual([])
   })
 
   test("builds a connector that lacks its listing through an entry that wraps the source's own: the member is there and undefined", () => {
