@@ -31,6 +31,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - **A fact's row is never changed, only retracted.** A version that is no longer so is retracted with its reason, and the new one is stored beside it. The table judges each statement, so the writer retracts first and inserts the newest stretch first. No statement may `REPLACE` a row of `fact`: it would rewrite a proposed row in place, which no trigger stops, and a test reads the source for it. A retracted version keeps its row and not always its evidence: a link goes with the claim it names, when the object that claim was read from is read again.
 - **Two clocks.** `valid_from` and `valid_to` say when a value held; `recorded_at` and `retracted_at` say when this installation believed it. The second cannot be rebuilt from the log: an erasure or a rebuild writes a key's rows again, so nothing may promise what was believed before one.
 - **An id is a hash of what names the thing** (`ledger/ids.ts`), never random, and an entity's row is made by `ensureEntity` alone. A stretch's id and a claim's id include the value, so neither is stored outside the timeline's tables.
+- **A predicate is a name that code writes**, one of those in `PREDICATES` (`ledger/predicates.ts`). The tables take any text for it, and the refusals of `recomputeKey` and of the writer repeat the name they were given in a message the logger may write. So a name that comes from a model's reply is checked against `PREDICATES` before it reaches the timeline.
 
 ## Accounts
 
