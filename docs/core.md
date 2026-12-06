@@ -14,6 +14,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - **Write before you act.** An event is stored before it is acknowledged, and a transcript line before any client is told that it is final. The removal of an account is marked and queued before anything of it goes, and one that is cut short goes on after the next start.
 - **Nothing runs a rebuild by itself.** Only the command line's `rebuild index` calls `index.rebuild`, so chunks cut by an older chunker stay until then, or until a new event has their unit cut again.
 - **Live work never waits for background work.** Background work gives the event loop its turn after every job and every batch it stores, and no job is longer for a larger account. A core that stops calls off the job in flight by the signal every job is handed.
+- **On a move to another Electron, the store's tests are run once under it.** The unit tests run on the developer's Node and the app's core on Electron's, each with the SQLite built into it. From the repository's root, `node node_modules/electron/install.js` fetches the binary, and `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron node_modules/vitest/vitest.mjs run --project core packages/core/test/store` runs the tests, with the output sent to a file.
 
 ## Deletion
 

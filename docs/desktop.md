@@ -170,3 +170,4 @@ The installed, signed app was run by hand with real keys on 2026-12-05 and 2026-
 - The microphone and system audio both opened: system audio through the CoreAudio tap with AirPods as the output, and the built-in microphone in place of the AirPods' own.
 - The question about the screen worked once the Screen Recording permission was granted and the app was started again.
 - Not yet tried: echo with loudspeakers, and a real call.
+- Not yet run by hand: the app on Electron 44.12.1. The runs above were on 44.8.0.
