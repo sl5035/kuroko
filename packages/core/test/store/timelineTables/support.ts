@@ -47,3 +47,55 @@ export function timelineDatabase(): Db {
   })
   return db
 }
+
+/** Stores one version of a stretch of the issue's timeline, and returns its row id. */
+export function insertFact(db: Db, stretch: Stretch): number {
+  const row = { to: null, closedBy: null, predicate: "owner", single: 1, kind: "identity", status: "asserted", tier: 1, ...stretch }
+  return db.run(
+    `INSERT INTO fact (episode_id, subject_id, predicate, single, value_kind, value_key, value_text, valid_from, valid_to,
+       closed_by, status, tier, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    row.episode,
+    ISSUE,
+    row.predicate,
+    row.single,
+    row.kind,
+    row.value,
+    row.value,
+    row.from,
+    row.to,
+    row.closedBy,
+    row.status,
+    row.tier,
+    row.recordedAt ?? row.from
+  ).lastInsertRowid
+}
+
+/** Retracts one version, as the only update the table takes. */
+export function retract(db: Db, id: number, at: string, reason: string): void {
+  db.run("UPDATE fact SET retracted_at = ?, retract_reason = ? WHERE id = ?", at, reason, id)
+}
+
+/** The believed stretches of one of the issue's keys, oldest first: "maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,open)". */
+export function believed(db: Db, predicate = "owner"): string {
+  return db
+    .all<{ value: string; start: string; end: string | null; status: string }>(
+      `SELECT value_key AS value, valid_from AS start, valid_to AS "end", status FROM fact
+       WHERE subject_id = ? AND predicate = ? AND retracted_at IS NULL ORDER BY valid_from, status, value_key`,
+      ISSUE,
+      predicate
+    )
+    .map(({ value, start, end, status }) => {
+      const until = end === null ? "open" : end.slice(5, 16)
+      return `${value}[${start.slice(5, 16)},${until})${status === "asserted" ? "" : `:${status}`}`
+    })
+    .join(" ")
+}
+
+/** The three versions a change of owner leaves, written in the order the table takes them: Maya from the start, then Theo. */
+export function plainChange(db: Db): { first: number; theo: number; maya: number } {
+  const first = insertFact(db, { episode: "maya-1", value: "maya", from: CREATED, recordedAt: "2026-10-01T09:31:00.000Z" })
+  retract(db, first, RECORDED, "closed")
+  const theo = insertFact(db, { episode: "theo-1", value: "theo", from: CHANGED, recordedAt: RECORDED })
+  const maya = insertFact(db, { episode: "maya-1", value: "maya", from: CREATED, to: CHANGED, closedBy: "theo-1", recordedAt: RECORDED })
+  return { first, theo, maya }
+}
