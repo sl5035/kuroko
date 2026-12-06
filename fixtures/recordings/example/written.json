@@ -379,7 +379,7 @@
         "response": {
           "status": 401,
           "json": {
-            "message": "The token was revoked."
+            "message": "The token was revoked, says quince-lantern."
           }
         }
       }
@@ -395,6 +395,7 @@
         "response": {
           "status": 403,
           "json": {
+            "message": "A permission is missing, says quince-lantern.",
             "missing": [
               "items:read"
             ]
@@ -418,6 +419,9 @@
           "status": 429,
           "headers": {
             "retry-after": "60"
+          },
+          "json": {
+            "message": "Too many requests, says quince-lantern."
           }
         }
       }

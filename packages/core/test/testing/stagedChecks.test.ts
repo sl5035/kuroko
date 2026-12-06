@@ -966,8 +966,34 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
     )
   }
 
+  /** The example connector on a network that logs what the source says in each reply of that status, as a careless one would. */
+  function loggingRepliesOf(status: number): ConnectorSubject {
+    const build: ConnectorSubject["build"] = ({ http, logger }) =>
+      correct({
+        http: {
+          async fetch(input, init) {
+            const reply = await http.fetch(input, init)
+            if (reply.status === status) logger.warn("example", "reply", { said: await reply.clone().text() })
+            return reply
+          },
+          rateLimit: (host) => http.rateLimit(host),
+          limited: (response) => http.limited(response)
+        }
+      })
+    return { ...unbroken(), build }
+  }
+
   test("passes the example connector, which logs, throws and stores nothing of what its source said", async () => {
     expect(await outcomeOf(unbroken(), PLANTED)).toBe(PASSED)
+  })
+
+  // What a source says as it turns a connector away is what a careless one logs first: the example's file plants a text in each such reply.
+  test.each([
+    ["refuses a credential", 401],
+    ["finds a credential short of a permission", 403],
+    ["limits a read", 429]
+  ])("fails a connector that logs what its source says when it %s", async (_when, status) => {
+    expect(await outcomeOf(loggingRepliesOf(status), PLANTED)).toBe('the log record example/reply contains the sample "quince-lantern"')
   })
 
   test("fails a connector that logs an event's payload", async () => {

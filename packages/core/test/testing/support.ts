@@ -1,4 +1,5 @@
 import type { Connector } from "../../src/connectors/contract"
+import type { Http } from "../../src/platform/http"
 import {
   type ConnectorSubject,
   connectorSuite,
@@ -31,10 +32,11 @@ export const PASSED = "passed"
 /** The example source as the file written for it holds it, every section declared. */
 export const EXAMPLE = loadRecordedSource("example", "written")
 
-/** Builds the example connector from its file's configuration: a connector that keeps the contract. */
-export const correct: ConnectorSubject["build"] = ({ http }) =>
+/** Builds the example connector from its file's configuration on the network it is handed: a connector that keeps the contract. */
+export function correct({ http }: { http: Http }): Connector {
   // The token is made up, and of no vendor's form: a scanner for secrets must not take it for one.
-  createExampleConnector({ http, token: () => Promise.resolve("made-up-token"), streams: EXAMPLE.config.containers })
+  return createExampleConnector({ http, token: () => Promise.resolve("made-up-token"), streams: EXAMPLE.config.containers })
+}
 
 /** Runs every test the suite registers for a subject, and returns how each ended: "passed", or what it threw. */
 export async function outcomes(of: ConnectorSubject): Promise<Record<string, string>> {
