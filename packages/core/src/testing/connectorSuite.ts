@@ -34,6 +34,16 @@ export interface RecordedVersion extends RecordedObject {
   sourceVersion: string
 }
 
+/** Names one item of a recorded source that cannot be read, as the failure recorded for it names it. */
+export interface RecordedFailure extends RecordedObject {
+  kind: string
+}
+
+/** Responses staged for one check. They are tried before the recording's own, which answer every request these do not. */
+export interface StagedReplies {
+  exchanges?: RecordedExchange[]
+}
+
 /**
  * What a connector's recorded source contains, written down from the recording and not from what the connector makes of
  * it: the suite checks the log against this, since a connector's own run cannot show what the connector leaves out.
@@ -59,6 +69,33 @@ export interface RecordedSource {
   deleted?: RecordedObject[]
   /** Objects the recording shows going out of sight without being deleted. */
   missing?: RecordedObject[]
+  /** What the source says of the credential the recording was made with: who it acts as, and the ids of what it offers to read. */
+  credential?: StagedReplies & { identity: { ref: string; name: string } | null; containers: string[] }
+  /** The source refusing the credential. */
+  refused?: StagedReplies
+  /** The source taking a credential that lacks permissions the connector needs, named as the source names them. */
+  underPermitted?: StagedReplies & { missing: string[] }
+  /**
+   * The source limiting the connector in the middle of a stream, and when it may be asked again, in the form events carry;
+   * null when it names no time. A time later than a minute after `at` needs recorded responses for a sync at that time.
+   */
+  rateLimited?: StagedReplies & { retryAt: string | null }
+  /**
+   * One item of a shape the connector cannot read: the failure it becomes, and the versions the log then lacks. It is the
+   * last the recording brings of its object: a later version that is stored would end the failure.
+   */
+  wrongItem?: StagedReplies & { failures: RecordedFailure[]; unstored: RecordedVersion[] }
+  /** One page of a shape the connector cannot read, and the versions that page would have brought: none of them is stored. */
+  wrongPage?: StagedReplies & { unstored: RecordedVersion[] }
+  /** Distinctive made-up texts the recorded responses hold: none may reach a log record, an error's message or a stored reason. */
+  planted?: string[]
+  /** The source listing what each stream holds once the removals that only asking by id shows are made, for a connector with `listIds`. */
+  listing?: StagedReplies
+  /**
+   * What asking the source by id shows after those removals, for a connector that has `fetch`: objects still there with the
+   * version each has last, objects it says are deleted, and objects it no longer shows. A whole sync stores each of them live.
+   */
+  fetched?: StagedReplies & { live: RecordedVersion[]; deleted: RecordedObject[]; hidden: RecordedObject[] }
 }
 
 export interface ConnectorSubject {

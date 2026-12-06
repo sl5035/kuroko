@@ -1,10 +1,12 @@
 export {
   connectorSuite,
   type ConnectorSubject,
+  type RecordedFailure,
   type RecordedObject,
   type RecordedSource,
   type RecordedVersion,
-  type RegisterTest
+  type RegisterTest,
+  type StagedReplies
 } from "./connectorSuite"
 export { startTestCore, type TestCore, type TestCoreOptions } from "./core"
 export { FakeClock } from "./fakeClock"
@@ -19,6 +21,13 @@ export {
   type SeenRequest,
   type UnreachableExchange
 } from "./recordedHttp"
+export {
+  loadRecordedSource,
+  recordedSourceFileSchema,
+  recordedSourcePath,
+  type LoadedRecordedSource,
+  type RecordedSourceFile
+} from "./recordedSource"
 export { ScriptedLlm, UnscriptedCallError, type EmbedStep, type ReplyStep, type ScriptedReply } from "./scriptedLlm"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
