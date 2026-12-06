@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils"
 import { Dot } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 
-type Outcome = Exclude<AnswerView["state"], "retrieving" | "generating">
+type Outcome = Exclude<AnswerView["state"], "retrieving" | "generating" | "checking">
 
 /**
  * How each way an answer can end is drawn: a plain mark beside the words, never a number, and whether the user can
@@ -170,7 +170,7 @@ type StandingProps = Pick<PanelAnswerProps, "answer" | "asking" | "onStop" | "on
 function Standing({ answer, asking, onStop, onJudge, onAskAgain }: StandingProps) {
   const { answerId, state, error, verdict } = answer
   const words = standingInWords(answer)
-  if (state === "retrieving" || state === "generating") {
+  if (state === "retrieving" || state === "generating" || state === "checking") {
     return (
       <div className="mt-2 flex items-center gap-2 text-ui text-fg-3">
         <Dot className="h-1.5 w-1.5 shrink-0 bg-accent motion-safe:animate-pulse" />

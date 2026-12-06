@@ -43,8 +43,8 @@ export interface AnswerView {
   aboutScreen: boolean
   /** Whether the core took the question from what the other side said in a meeting, as far as this window knows. */
   heard: boolean
-  /** Where it stands: the search runs, the model is awaited, or how it ended. */
-  state: "retrieving" | "generating" | AnswerEnd["outcome"]
+  /** Where it stands: the search runs, the model is awaited, the checks of its lines are, or how it ended. */
+  state: "retrieving" | "generating" | "checking" | AnswerEnd["outcome"]
   /** Why nothing is recorded, for an answer that ended so. */
   reason: StoredAnswer["reason"]
   /** What failed, for an answer that failed. */
@@ -92,7 +92,7 @@ const MOST_SHOWN = 100
 const MOST_HEARD = 20
 
 function running({ state }: AnswerView): boolean {
-  return state === "retrieving" || state === "generating"
+  return state === "retrieving" || state === "generating" || state === "checking"
 }
 
 /** Whether a core in this state has lost its process, and with it whatever it was working out. */
@@ -155,8 +155,10 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
       // The first thing said of an answer names its question: one the core took from a meeting is known from there.
       return running(answer) ? { ...answer, state: params.state, question: params.question ?? answer.question } : answer
     case "answer.line":
-      // A line is the model's, so the search is over: a window that was made since was not told that it is.
-      return running(answer) ? { ...answer, state: "generating", lines: [...answer.lines, params.line] } : answer
+      if (!running(answer)) return answer
+      // A line is the model's, so the search is over: a window that was made since was not told that it is. One that comes
+      // while the answer waits for its checks was held back for one, and leaves the answer waiting.
+      return { ...answer, state: answer.state === "checking" ? "checking" : "generating", lines: [...answer.lines, params.line] }
     case "answer.citations": {
       const told = params.citations.map(({ n, chunkId, source, title, url, ts }): AnswerSource => ({
         n,

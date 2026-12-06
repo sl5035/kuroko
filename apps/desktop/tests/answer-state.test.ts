@@ -64,7 +64,7 @@ const asked = (answerId: string, question: string | null = QUESTION, aboutScreen
 /** The core was left to take the question from a meeting: the window that asked has no words for it. */
 const askedForWhatWasHeard = (answerId: string): AnswerAction => asked(answerId, null, false, true)
 const said = (said: AnswerEvent): AnswerAction => ({ type: "said", said })
-const state = (answerId: string, to: "retrieving" | "generating"): AnswerAction =>
+const state = (answerId: string, to: "retrieving" | "generating" | "checking"): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: to } })
 /** The first thing the core says of an answer: that its search runs, and the question it is for. */
 const began = (answerId: string, question: string): AnswerAction =>
@@ -165,6 +165,22 @@ describe("an answer a window asked for", () => {
   // A line is the model's own, so the search is over by then, whether or not the window heard the core say so.
   it("is writing once a line has come, also when the window missed being told that the search was over", () => {
     expect(shown(asked("a1"), state("a1", "retrieving"), line("a1", HEADLINE))[0].state).toBe("generating")
+  })
+
+  // The reply is over by then, and the core waits for what the checks of its lines come to: the answer still runs.
+  it("is checking once the core says that it waits for its lines' checks, and ends when the core says how", () => {
+    const checking = [asked("a1"), state("a1", "generating"), line("a1", HEADLINE), state("a1", "checking")]
+
+    expect(shown(...checking)[0]).toMatchObject({ state: "checking", lines: [HEADLINE], stored: false })
+    expect(unsettled(after(...checking))).toEqual(["a1"])
+    expect(shown(...checking, done("a1"))[0]).toMatchObject({ state: "cited", lines: [HEADLINE] })
+  })
+
+  // A line can wait for a check of its own, and then comes while the answer waits for its checks.
+  it("takes a line that comes while it is checking, and stays checking", () => {
+    const [answer] = shown(asked("a1"), state("a1", "generating"), line("a1", HEADLINE), state("a1", "checking"), line("a1", BULLET))
+
+    expect(answer).toMatchObject({ state: "checking", lines: [HEADLINE, BULLET] })
   })
 
   it("ends as the core says: with the reason when nothing is recorded, and with what failed when it failed", () => {
@@ -618,6 +634,15 @@ describe("a core whose process has gone", () => {
 
       expect(held[0]).toMatchObject({ state: "cited", error: null })
       expect(held[1]).toMatchObject({ state: "failed", error: "interrupted", lines: [HEADLINE], stored: false })
+    }
+  )
+
+  it.each(["restarting", "failed", "stopped"] as const)(
+    "ends an answer that waited for its lines' checks as interrupted too, with the lines it had (%s)",
+    (gone) => {
+      const [, answer] = shown(...midAnswer, state("a2", "checking"), coreIs(gone))
+
+      expect(answer).toMatchObject({ state: "failed", error: "interrupted", lines: [HEADLINE], stored: false })
     }
   )
 

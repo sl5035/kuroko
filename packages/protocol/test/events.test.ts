@@ -5,6 +5,17 @@ import { SETTING_KEYS, type SettingKey } from "../src/settings"
 import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "../src/shapes"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
+type LineReason =
+  | "supported"
+  | "not_stated"
+  | "contradicted"
+  | "superseded"
+  | "unordered"
+  | "bad_pointer"
+  | "pointer_mismatch"
+  | "unavailable"
+  | "other_withdrawn"
+  | "record"
 
 const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
 const LEGS = { exact: "ok", keyword: "ok", vector: "ok" } as const
@@ -49,12 +60,14 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
       confirmed: false
     }
   },
+  "answer.check": { answerId: "01JE0ANSWER", n: 1, state: "confirmed", reason: "supported" },
   "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
   "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
   "answers.changed": { answerIds: ["01JE0ANSWER"] }
 }
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 const ANSWER_LINE = SAMPLES["answer.line"].line
+const CHECK = SAMPLES["answer.check"]
 const DONE = SAMPLES["answer.done"]
 
 const STATE = SAMPLES["session.state"]
@@ -228,10 +241,12 @@ describe("the event table", () => {
     expect(EVENTS[event].params.safeParse({ ...SAMPLES[event], answerId: "" }).success).toBe(false)
   })
 
-  it("answer.state tells of the two stages before an answer's first line, and of no other", () => {
+  it("answer.state tells of the two stages before an answer's first line and of the wait for its lines' checks, and of no other", () => {
     const { params } = EVENTS["answer.state"]
 
-    expect(params.parse({ answerId: "01JE0ANSWER", state: "generating" })).toStrictEqual({ answerId: "01JE0ANSWER", state: "generating" })
+    for (const state of ["generating", "checking"]) {
+      expect(params.parse({ answerId: "01JE0ANSWER", state })).toStrictEqual({ answerId: "01JE0ANSWER", state })
+    }
     for (const state of ["running", "done", "cited", ""]) expect(params.safeParse({ answerId: "01JE0ANSWER", state }).success).toBe(false)
   })
 
@@ -245,6 +260,10 @@ describe("the event table", () => {
   it.each([
     ["the first stage without its question", { answerId: "01JE0ANSWER", state: "retrieving" }],
     ["the question over again with the second stage", { answerId: "01JE0ANSWER", state: "generating", question: "When does it start?" }],
+    [
+      "the question over again with the wait for the checks",
+      { answerId: "01JE0ANSWER", state: "checking", question: "When does it start?" }
+    ],
     ["a question that is not a string", { answerId: "01JE0ANSWER", state: "retrieving", question: ["When does it start?"] }],
     ["the meeting beside the question: the answer is asked for by its id", { ...SAMPLES["answer.state"], meetingId: "made-up-meeting" }]
   ])("answer.state rejects %s", (_label, value) => {
@@ -314,6 +333,32 @@ describe("the event table", () => {
     ["a confirmed line that is not told as confirmed", { ...ANSWER_LINE, state: "confirmed", reason: "supported" }]
   ])("answer.line rejects %s", (_label, line) => {
     expect(EVENTS["answer.line"].params.safeParse({ answerId: "01JE0ANSWER", line }).success).toBe(false)
+  })
+
+  it("answer.check tells what the check of a line came to, by the line's number: any of the three ends a check has, each with its reason", () => {
+    const { params } = EVENTS["answer.check"]
+    const settled = [
+      CHECK,
+      { ...CHECK, n: 3, state: "not_confirmed", reason: "unavailable" },
+      { ...CHECK, state: "withdrawn", reason: "contradicted" },
+      { ...CHECK, n: 2, state: "withdrawn", reason: "other_withdrawn" }
+    ]
+
+    for (const check of settled) expect(params.parse(check)).toStrictEqual(check)
+  })
+
+  it.each([
+    ["a check that is still under way: the event is sent once it is over", { ...CHECK, state: "checking" }],
+    ["a check with no state", { ...CHECK, state: undefined }],
+    ["a check with no reason", { ...CHECK, reason: undefined }],
+    ["null in place of the reason, which only a line that is still checked has", { ...CHECK, reason: null }],
+    ["a reason no check gives", { ...CHECK, reason: "late" }],
+    ["a line numbered 0: the lines of an answer are numbered from 1", { ...CHECK, n: 0 }],
+    ["a line numbered between two lines", { ...CHECK, n: 1.5 }],
+    ["a check of no line", { ...CHECK, n: undefined }],
+    ["the line's text beside its number", { ...CHECK, text: "The rollout starts on Monday." }]
+  ])("answer.check rejects %s", (_label, params) => {
+    expect(EVENTS["answer.check"].params.safeParse(params).success).toBe(false)
   })
 
   it("answer.citations carries an excerpt with no link, which is null then", () => {
@@ -414,6 +459,7 @@ describe("the event table", () => {
       | "sources.changed"
       | "answer.state"
       | "answer.line"
+      | "answer.check"
       | "answer.citations"
       | "answer.done"
       | "answers.changed"
@@ -443,7 +489,7 @@ describe("the event table", () => {
     expectTypeOf<EventParams<"sources.changed">>().toEqualTypeOf<{ accountIds: string[] }>()
     expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{
       answerId: string
-      state: "retrieving" | "generating"
+      state: "retrieving" | "generating" | "checking"
       question?: string | undefined
     }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
@@ -455,20 +501,15 @@ describe("the event table", () => {
         citations: number[]
         screenOnly: boolean
         state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
-        reason:
-          | "supported"
-          | "not_stated"
-          | "contradicted"
-          | "superseded"
-          | "unordered"
-          | "bad_pointer"
-          | "pointer_mismatch"
-          | "unavailable"
-          | "other_withdrawn"
-          | "record"
-          | null
+        reason: LineReason | null
         confirmed: boolean
       }
+    }>()
+    expectTypeOf<EventParams<"answer.check">>().toEqualTypeOf<{
+      answerId: string
+      n: number
+      state: "confirmed" | "not_confirmed" | "withdrawn"
+      reason: LineReason
     }>()
     expectTypeOf<EventParams<"answer.citations">["citations"][number]>().toEqualTypeOf<{
       n: number

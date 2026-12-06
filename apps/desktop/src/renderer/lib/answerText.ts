@@ -15,6 +15,8 @@ export function standingInWords({ state, error }: Pick<AnswerView, "state" | "er
       return t("Searching…")
     case "generating":
       return t("Writing…")
+    case "checking":
+      return t("Checking…")
     case "cited":
       return t("Cited")
     case "partial":

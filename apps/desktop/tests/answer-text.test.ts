@@ -25,7 +25,7 @@ type LegStatus = NonNullable<AnswerView["legs"]>["vector"]
 const REASONS = ABSTAIN_REASON_SCHEMA.options
 const ERRORS = ANSWER_ERROR_SCHEMA.options
 const LEG_STATUSES = LEG_STATUS_SCHEMA.options
-const STATES = ["retrieving", "generating", ...ANSWER_OUTCOMES] as const
+const STATES = ["retrieving", "generating", "checking", ...ANSWER_OUTCOMES] as const
 
 const CITING: AnswerLine = {
   n: 1,
@@ -53,6 +53,7 @@ const OF_THE_SCREEN: AnswerLine = {
 const STANDING: Record<AnswerView["state"], string> = {
   retrieving: "Searching…",
   generating: "Writing…",
+  checking: "Checking…",
   cited: "Cited",
   partial: "Partial",
   conflicting: "Sources disagree",
