@@ -69,7 +69,7 @@ export function checkHandlers(seams: CheckSeams): JobHandlers {
 }
 
 /** An account the core runs and how it stands, or undefined for one that is gone, on its way out or not the core's own. */
-function ownAccount(db: Db, accountId: string): { account: SourceAccount; state: AccountState } | undefined {
+export function ownAccount(db: Db, accountId: string): { account: SourceAccount; state: AccountState } | undefined {
   const account = readAccount(db, accountId)
   const state = readAccountState(db, accountId)
   if (account === undefined || state === undefined || account.status === "disconnected" || !state.managed) return undefined

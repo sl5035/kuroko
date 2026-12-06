@@ -8,9 +8,11 @@ import {
   PROTOCOL_VERSION
 } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { CONNECTORS } from "../../src/connectors/registry"
+import { ScriptedSource } from "../../src/testing/index"
 import { clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
 
-/** What a valid call may refer to in a core that has loaded the small workspace and held a meeting. */
+/** What a valid call may refer to in a core that has loaded the small workspace, held a meeting and connected an account. */
 interface Loaded {
   /** The id of a chunk the core holds. */
   chunkId: string
@@ -18,7 +20,12 @@ interface Loaded {
   meetingId: string
   /** The id of an answer the core holds. */
   answerId: string
+  /** The id of an account the core connected itself, which holds its secret. */
+  accountId: string
 }
+
+// The secret the loaded core's account holds. A valid call hands over this very one: another is not always taken.
+const HELD_SECRET = "made-up-quoll-token"
 
 // One valid call for every method: adding a method to the protocol's table without adding it here does not compile.
 const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } = {
@@ -40,6 +47,8 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   }),
   "search.open": ({ chunkId }) => ({ chunkId }),
   "sources.list": () => ({}),
+  "sources.connect": () => ({ source: "fixture", label: "The okapi-word tracker" }),
+  "sources.setSecret": ({ accountId }) => ({ accountId, slot: "token", value: HELD_SECRET }),
   "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
   "answer.cancel": ({ answerId }) => ({ answerId }),
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
@@ -88,11 +97,14 @@ async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
 }
 
 /**
- * A whole core that serves every method, has loaded the small workspace, has held one meeting and has been asked a
- * question, so that each method has something to answer about.
+ * A whole core that serves every method, has loaded the small workspace, has held one meeting, has been asked a question
+ * and has connected an account of a scripted source, so that each method has something to answer about.
  */
 async function loadedCore() {
-  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
+  const tracker = new ScriptedSource()
+  tracker.stream("issues")
+  const connectors = { ...CONNECTORS, fixture: tracker.entry }
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), connectors })
   const { client } = testCore
   await client.call("dev.seed", { path: SMALL_WORKSPACE })
   const { hits } = await client.call("search.query", { query: "webhook retries", limit: 1 })
@@ -102,7 +114,9 @@ async function loadedCore() {
   await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: "The heron count is in.", startMs: 0, endMs: 900 })
   const { meetingId } = await client.call("session.finish", {})
   const { answerId } = await client.call("answer.ask", { question: "What is the cap on webhook retries?" })
-  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId } }
+  const { accountId } = await client.call("sources.connect", { source: "fixture" })
+  await client.call("sources.setSecret", { accountId, slot: "token", value: HELD_SECRET })
+  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId, accountId } }
 }
 
 describe("the protocol's method table", () => {
@@ -189,8 +203,9 @@ describe.each(DEV_METHODS)("%s, called on a core that does not serve the develop
     const { core, platform } = await ownTestCore()
     const peer = await greetedPeer(core.socketPath)
     const unknown = await peer.request(7, "quokka.method", { numbatKey: "wombat-value" })
+    const nothing = { chunkId: "none", meetingId: "none", answerId: "none", accountId: "none" }
 
-    expect(await peer.request(7, method, VALID_PARAMS[method]({ chunkId: "none", meetingId: "none", answerId: "none" }))).toEqual(unknown)
+    expect(await peer.request(7, method, VALID_PARAMS[method](nothing))).toEqual(unknown)
     expect(await peer.request(7, method, { numbatKey: "wombat-value" })).toEqual(unknown)
     expect(JSON_RPC_ERROR_RESPONSE_SCHEMA.parse(unknown).error.data.code).toBe("method_not_found")
     expect(platform.logger.records.filter((record) => record.scope === "ingest")).toEqual([])

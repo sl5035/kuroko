@@ -13,6 +13,7 @@ import {
   WINDOW_SETTING_KEYS,
   type WindowSettingKey
 } from "../src/settings"
+import { SOURCE_NAMES, SOURCE_SECRET_SLOTS, type SourceName, type SourceSecretSlot } from "../src/sources"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
 
@@ -170,6 +171,14 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "sources.connect": {
+    params: { source: "fixture", label: "The sample workspace", options: { path: "/made-up/workspaces/small", batchSize: 20 } },
+    result: { accountId: "01JE0ACCT00000000000000001" }
+  },
+  "sources.setSecret": {
+    params: { accountId: "01JE0ACCT00000000000000001", slot: "token", value: "made-up-token-of-a-sample" },
+    result: {}
+  },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
@@ -291,6 +300,8 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "sources.connect",
+      "sources.setSecret",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -349,6 +360,14 @@ describe("the method table", () => {
   it("keeps the method that changes any setting from windows", () => {
     expect(METHODS["settings.set"].window).toBe(false)
   })
+
+  // The shell makes the account, seals its credential and hands that to the core: a window names neither a secret nor an account to make.
+  it.each(["sources.connect", "sources.setSecret"] as const)(
+    "keeps %s from windows, as one of the two methods that pair an account with its credential",
+    (method) => {
+      expect(METHODS[method].window).toBe(false)
+    }
+  )
 
   it("marks dev.seed as the one development method, which no window may call", () => {
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed"])
@@ -824,6 +843,95 @@ describe("the method table", () => {
       ["a stream with fewer than no items set aside", account({ streams: [{ ...STREAM, setAside: -1 }] })]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.connect", () => {
+    const { params, result } = METHODS["sources.connect"]
+
+    it.each(SOURCE_NAMES)("takes the source %s alone, and then neither a name for the account nor an option", (source) => {
+      expect(params.parse({ source })).toStrictEqual({ source })
+    })
+
+    it("takes a label of 1 to 100 characters, and options of any shape: the source's own schema judges them", () => {
+      const [source] = SOURCE_NAMES
+
+      expect(params.parse({ source, label: "W" })).toStrictEqual({ source, label: "W" })
+      expect(params.parse({ source, label: "W".repeat(100) })).toStrictEqual({ source, label: "W".repeat(100) })
+      for (const options of [{}, { path: "/made-up" }, { nested: { deep: [1, null] } }, "text", 7, null, []]) {
+        expect(params.parse({ source, options })).toStrictEqual({ source, options })
+      }
+    })
+
+    it.each([
+      ["no source", { label: "Work" }],
+      ["a source the protocol does not name", { source: "quollbase" }],
+      ["the source of kept meetings, which no account is connected to", { source: "meeting" }],
+      ["a source in other letter case", { source: "Fixture" }],
+      ["a list of sources", { source: [...SOURCE_NAMES] }],
+      ["an empty label", { source: "fixture", label: "" }],
+      ["a label of 101 characters", { source: "fixture", label: "W".repeat(101) }],
+      ["a label that is not a string", { source: "fixture", label: 7 }],
+      ["null in place of a label", { source: "fixture", label: null }],
+      ["an unknown key", { source: "fixture", secret: "made-up-token" }],
+      ["a credential beside the source: that is handed over by a method of its own", { source: "fixture", token: "made-up-token" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an account named by nothing", { accountId: "" }],
+      ["an account that is not named by a string", { accountId: 7 }],
+      ["the account itself beside its id: a client asks for the list", { accountId: "01JE0ACCT00000000000000001", label: "Work" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.setSecret", () => {
+    const { params, result } = METHODS["sources.setSecret"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const slot = "token"
+    const value = "made-up-token"
+
+    it.each(Object.values(SOURCE_SECRET_SLOTS).flat())("takes a secret for the slot %s", (named) => {
+      expect(params.parse({ accountId, slot: named, value })).toStrictEqual({ accountId, slot: named, value })
+    })
+
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+      expect(params.parse({ accountId: "a", slot, value: "k" })).toStrictEqual({ accountId: "a", slot, value: "k" })
+      expect(params.parse({ accountId: "a".repeat(100), slot, value })).toStrictEqual({ accountId: "a".repeat(100), slot, value })
+      expect(params.parse({ accountId, slot, value: "k".repeat(500) })).toStrictEqual({ accountId, slot, value: "k".repeat(500) })
+    })
+
+    it.each([
+      ["no account", { slot, value }],
+      ["an empty account id", { accountId: "", slot, value }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101), slot, value }],
+      ["an account id that is not a string", { accountId: 7, slot, value }],
+      ["no slot", { accountId, value }],
+      // Whichever slot a source takes one day, it is not this one.
+      ["a slot no source has", { accountId, slot: "madeUpSlot", value }],
+      ["a slot in other letter case", { accountId, slot: "Token", value }],
+      ["the whole name the secret is kept under in place of its slot", { accountId, slot: `source.${accountId}.token`, value }],
+      ["no value", { accountId, slot }],
+      ["null in place of the value: a secret is forgotten with its account", { accountId, slot, value: null }],
+      ["an empty value", { accountId, slot, value: "" }],
+      ["a value that is spaces alone", { accountId, slot, value: "   " }],
+      ["a value of 501 characters", { accountId, slot, value: "k".repeat(501) }],
+      ["a value with a line feed in it", { accountId, slot, value: "made-up\ntoken" }],
+      ["a value that is a number", { accountId, slot, value: 7 }],
+      ["the secrets of several slots at once", { accountId, secrets: { token: value } }],
+      ["the name of a key beside the account", { accountId, slot, value, name: "openai.apiKey" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it("answers with nothing: a result has no room for a secret", () => {
+      expect(result.safeParse({ slot, value }).success).toBe(false)
+      expect(result.safeParse({ value }).success).toBe(false)
+      expect(result.safeParse({ held: true }).success).toBe(false)
     })
   })
 
@@ -1406,6 +1514,8 @@ describe("the method table", () => {
       | "search.query"
       | "search.open"
       | "sources.list"
+      | "sources.connect"
+      | "sources.setSecret"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -1566,6 +1676,10 @@ describe("the method table", () => {
       chunks: number
       failures: number
     }>()
+    expectTypeOf<MethodParams<"sources.connect">>().toEqualTypeOf<{ source: SourceName; label?: string | undefined; options?: unknown }>()
+    expectTypeOf<MethodResult<"sources.connect">>().toEqualTypeOf<{ accountId: string }>()
+    expectTypeOf<MethodParams<"sources.setSecret">>().toEqualTypeOf<{ accountId: string; slot: SourceSecretSlot; value: string }>()
+    expectTypeOf<MethodResult<"sources.setSecret">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]

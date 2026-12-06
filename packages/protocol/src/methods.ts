@@ -1,6 +1,6 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
-import { SECRET_NAMES, SECRET_VALUE_SCHEMA } from "./secrets"
+import { SECRET_NAMES, SECRET_VALUE_SCHEMA, SOURCE_SECRET_SLOT_SCHEMA } from "./secrets"
 import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
 import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
 import {
@@ -15,6 +15,7 @@ import {
   SEARCH_LEG_SCHEMA,
   TIME_SCHEMA
 } from "./shapes"
+import { SOURCE_NAME_SCHEMA } from "./sources"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -73,6 +74,8 @@ const SPAN_SCHEMA = z.strictObject({
   current: z.boolean()
 })
 
+const ACCOUNT_ID_SCHEMA = z.string().min(1).max(100)
+const ACCOUNT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA })
 /** Something an account can be set to read, as a check of its credential offered it: a team, a repository, a channel. */
 const CONTAINER_SCHEMA = z.strictObject({ id: z.string(), name: z.string(), visibility: VISIBILITY_SCHEMA })
 
@@ -298,6 +301,28 @@ export const METHODS = {
     dev: false
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
+  // Makes an account of a source, which holds no secret and reads nothing until a check has passed and what to read is chosen.
+  // Kept from windows: the shell pairs it with its credential. A source for development alone answers `not_found` elsewhere.
+  "sources.connect": {
+    params: z.strictObject({
+      source: SOURCE_NAME_SCHEMA,
+      // What the account is called; the source's name when omitted.
+      label: z.string().min(1).max(100).optional(),
+      // The source's own options, held to the schema its connector declares; none when omitted.
+      options: z.unknown().optional()
+    }),
+    result: ACCOUNT_REF_SCHEMA,
+    window: false,
+    dev: false
+  },
+  // Hands the core one secret of an account, which it keeps in memory: from the shell or the command line, never from a window.
+  // Answers `conflict` for another value than the one held once a check has named who the account acts as.
+  "sources.setSecret": {
+    params: z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, slot: SOURCE_SECRET_SLOT_SCHEMA, value: SECRET_VALUE_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: false,
+    dev: false
+  },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
   // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {

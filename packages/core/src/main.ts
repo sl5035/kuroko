@@ -263,7 +263,8 @@ function prepareMeetings(
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters }: Parts): Promise<Core> {
+async function serve(parts: Parts): Promise<Core> {
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors } = parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -346,6 +347,10 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     retrieve,
     answers,
     files: (root) => platform.files(root),
+    connectors,
+    http: platform.http,
+    sockets: platform.sockets,
+    devMethods,
     startedAt,
     wake() {
       embedding.chunksMayWait()
