@@ -13,6 +13,7 @@ import {
   type ClaimReason,
   type ClaimReply,
   type ClaimState,
+  type ClaimVerdict,
   type SettledClaim
 } from "../../src/answer/claimCheck"
 import { buildEvidencePack } from "../../src/answer/evidence"
@@ -152,6 +153,80 @@ function lineOf(text: string, cites: number[]): ReplyLine {
 /** What a reply comes to for such a line over the two excerpts, when a line that is objected to is taken away. */
 function settle(text: string, cites: number[], reply: ClaimReply): SettledClaim {
   return settleClaim(lineOf(text, cites), SENT, reply, { withdraw: true })
+}
+
+/** A worked example of the checker's instructions, as a check of its line would meet it. */
+interface WorkedExample {
+  /** The label line and the segments of each of its excerpts, as the instructions print them: a line each. */
+  printed: string
+  /** The same excerpts as code cuts and dates them, from chunks of the texts it prints. */
+  excerpts: SegmentedExcerpt[]
+  line: ReplyLine
+  /** The reply it ends in. */
+  reply: ClaimReply
+}
+
+// What each verdict comes to when code finds its pointers in order, where a line the check objects to is taken away.
+const UPHELD: Readonly<Record<ClaimVerdict, SettledClaim>> = {
+  SUPPORTED: { state: "confirmed", reason: "supported" },
+  CONTRADICTED: { state: "withdrawn", reason: "contradicted" },
+  NOT_STATED: { state: "not_confirmed", reason: "not_stated" },
+  SUPERSEDED: { state: "withdrawn", reason: "superseded" }
+}
+// The kind of unit a source's excerpt is cut from in the worked examples: a stretch of a channel, an issue, a document.
+const EXAMPLE_KINDS: Readonly<Record<string, string>> = { slack: "window", linear: "issue", gdrive: "document" }
+const EXAMPLE_LABEL = /^\[E\d+\] source: (\w+) · title: (.+) · date: (\d{4}-\d{2}-\d{2}) · visibility: public$/
+// How a message opens in an excerpt: who said it, then the day and the minute it was said.
+const SAID_AT = /^[^(]+\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\): /
+
+/** When a message was said, by the opening of its line in an excerpt. */
+function saidAt(message: string): string {
+  const [, day, minute] = SAID_AT.exec(message) ?? []
+  if (day === undefined || minute === undefined) throw new Error("a message of a worked example does not open with who said it and when")
+  return `${day}T${minute}:00.000Z`
+}
+
+/**
+ * The excerpts a worked example prints, cut and dated by code from chunks of the same texts. A message of a channel is the span of
+ * an event of its own, at the minute its opening gives; an issue and a document are one span, of an event on their label's day.
+ */
+function cutFromChunks(printed: string): SegmentedExcerpt[] {
+  const times = new Map<number, string>()
+  const chunks = printed.split(/\n(?=\[E\d+\] )/).map((excerpt) => {
+    const [labelLine = "", ...segments] = excerpt.split("\n")
+    const [, source = "", title = "", day = ""] = EXAMPLE_LABEL.exec(labelLine) ?? []
+    const unitKind = EXAMPLE_KINDS[source]
+    if (unitKind === undefined) throw new Error(`no kind of unit is known for the excerpt of a worked example labelled "${labelLine}"`)
+    const texts = segments.map((segment) => segment.replace(/^\[E\d+\.\d+\] /, ""))
+    const lastChanged = `${day}T00:00:00.000Z`
+    const parts = unitKind === "window" ? texts : [texts.join("\n")]
+    const firstSeq = times.size + 1
+    parts.forEach((part, index) => times.set(firstSeq + index, unitKind === "window" ? saidAt(part) : lastChanged))
+    return chunkOf(parts, { source, unitKind, title, ts: lastChanged }, firstSeq)
+  })
+  return segmentPack(buildEvidencePack(chunks), times)
+}
+
+/** The worked examples of the checker's instructions, in their order. */
+function workedExamples(): WorkedExample[] {
+  return CHECK_PROMPT.instructions
+    .split("\nExample:\n")
+    .slice(1)
+    .map((example) => {
+      const lines = example.trim().split("\n")
+      const after = (opening: string): string => {
+        const line = lines.find((one) => one.startsWith(opening))
+        if (line === undefined) throw new Error(`a worked example has no line that opens with "${opening}"`)
+        return line.slice(opening.length)
+      }
+      const printed = lines.filter((line) => line.startsWith("[E")).join("\n")
+      const reply = readClaimReply(after("Reply: "))
+      if (reply === undefined) throw new Error("a worked example ends in a reply that cannot be read")
+      // An example names what its line cites as a request does: "E1, E2".
+      const cited = after("Cites: ").split(", ")
+      const cites = cited.map((cite) => Number(cite.slice(1)))
+      return { printed, excerpts: cutFromChunks(printed), line: lineOf(after("Line: "), cites), reply }
+    })
 }
 
 describe("buildClaimRequest", () => {
@@ -641,6 +716,22 @@ describe("a reply that says SUPERSEDED", () => {
       expect(settleClaim(lineOf(CURRENT_LINE, [1]), excerpts, reply, { withdraw: true })).toEqual({ state, reason })
     }
   )
+})
+
+describe("the worked examples of the checker's instructions", () => {
+  test("show their excerpts as code cuts and labels chunks of the same texts, and each end in a reply that code upholds: it settles as its verdict says", () => {
+    const examples = workedExamples()
+
+    expect(examples).toHaveLength(8)
+    // A reply names segments by their ids: those an example prints have to be those code cuts, each with the text printed for it.
+    // Code puts a blank line between two excerpts, and an example none.
+    expect(examples.map(({ excerpts }) => renderSegments(excerpts).replaceAll("\n\n", "\n"))).toEqual(
+      examples.map(({ printed }) => printed)
+    )
+    expect(examples.map(({ line, excerpts, reply }) => settleClaim(line, excerpts, reply, { withdraw: true }))).toEqual(
+      examples.map(({ reply }) => UPHELD[reply.verdict])
+    )
+  })
 })
 
 describe("what a check comes to", () => {
