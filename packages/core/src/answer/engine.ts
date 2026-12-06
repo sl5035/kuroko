@@ -10,7 +10,8 @@ import {
   type AnswerOutcome,
   type AnswerTimings,
   type AnswerTrigger,
-  type LineCheck
+  type LineCheck,
+  type LineCheckState
 } from "../store/answers"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
@@ -136,6 +137,7 @@ interface Run {
   /** How many excerpts the sink has been told of. */
   citationsTold: number
   firstLineMs: number | null
+  firstConfirmedMs: number | null
 }
 
 interface Ending {
@@ -161,6 +163,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       retrievalMs: progress.retrievalMs,
       firstTextMs: progress.firstTextMs,
       firstLineMs: run.firstLineMs,
+      firstConfirmedMs: run.firstConfirmedMs,
       totalMs: Math.round(clock.monotonic() - run.startedAt)
     }
     const text = lines.length === 0 ? null : lines.map(written).join("\n")
@@ -179,7 +182,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         citations: citedExcerpts(lines, pack),
         objects: sentObjects(pack)
       })
-      logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run) })
+      logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run, checks ?? []) })
     } finally {
       // No line is left as checking: one whose check the end cut short is told as it is kept, as one nothing checked.
       for (const line of lines) if (line.state === "checking") sink({ type: "check", answerId, n: line.n, ...CLAIM_UNAVAILABLE })
@@ -208,12 +211,16 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
           if (!runs.has(answerId)) return
         }
         run.lines.push(line)
-        run.firstLineMs ??= Math.round(clock.monotonic() - run.startedAt)
+        const sinceAsked = Math.round(clock.monotonic() - run.startedAt)
+        run.firstLineMs ??= sinceAsked
+        // A line can be handed on confirmed behind lines that were not: the time is this line's own, not the first line's.
+        if (line.state === "confirmed") run.firstConfirmedMs ??= sinceAsked
         sink({ type: "line", answerId, line: shown(line) })
       },
       settled(n, { state, reason }) {
         if (!runs.has(answerId)) return
         run.lines = run.lines.map((line) => (line.n === n ? { ...line, state, reason } : line))
+        if (state === "confirmed") run.firstConfirmedMs ??= Math.round(clock.monotonic() - run.startedAt)
         sink({ type: "check", answerId, n, state, reason })
       }
     }
@@ -259,7 +266,8 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         progress: newProgress(),
         lines: [],
         citationsTold: 0,
-        firstLineMs: null
+        firstLineMs: null,
+        firstConfirmedMs: null
       }
       runs.set(answerId, run)
       // The isolation boundary: whatever the end of an answer throws is logged by name, and the core goes on serving.
@@ -367,9 +375,13 @@ function written({ kind, text, excerpts, screen }: ReplyLine): string {
   return `${kind === "headline" ? "" : "- "}${text} ${marks}`
 }
 
-/** What the timing line says of a run beside its timings: counts and the legs' statuses, and nothing of what was asked or said. */
-function counts({ progress, lines }: Run): LogFields {
-  const { legs, hits, stale, pack, dropped, droppedStale } = progress
+/**
+ * What the timing line says of a run beside its timings: counts and the legs' statuses, and nothing of what was asked or said.
+ * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
+ */
+function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
+  const { legs, hits, stale, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
     keyword: legs?.keyword ?? null,
@@ -377,11 +389,18 @@ function counts({ progress, lines }: Run): LogFields {
     hits,
     stale,
     excerpts: pack?.excerpts.length ?? 0,
-    lines: lines.length,
+    lines: checks.length,
+    confirmed: inState("confirmed"),
+    notConfirmed: inState("not_confirmed"),
+    withdrawn: inState("withdrawn"),
+    // Of the lines not confirmed, those that no verdict was held to: the check came late, failed or was never made.
+    unavailable: checks.filter((line) => line.reason === "unavailable").length,
     droppedCitation: dropped.citation,
     droppedNumber: dropped.number,
     droppedName: dropped.name,
     droppedLink: dropped.link,
-    droppedStale
+    droppedStale,
+    droppedHeld,
+    droppedWithdrawn
   }
 }

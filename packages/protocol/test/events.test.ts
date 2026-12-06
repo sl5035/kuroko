@@ -17,7 +17,7 @@ type LineReason =
   | "other_withdrawn"
   | "record"
 
-const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null, totalMs: 1_460 }
 const LEGS = { exact: "ok", keyword: "ok", vector: "ok" } as const
 const CITATION = {
   n: 1,
@@ -381,7 +381,7 @@ describe("the event table", () => {
 
   it("answer.done carries every way an answer can end: a reason with an abstention, an error with a failure, and neither otherwise", () => {
     const { params } = EVENTS["answer.done"]
-    const unreached = { retrievalMs: null, firstTextMs: null, firstLineMs: null, totalMs: 3 }
+    const unreached = { retrievalMs: null, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 3 }
     const ends = [
       { ...DONE, outcome: "partial" },
       { ...DONE, outcome: "conflicting", legs: { ...LEGS, vector: "timed_out" } },
@@ -394,6 +394,14 @@ describe("the event table", () => {
     ]
 
     for (const end of ends) expect(params.parse(end)).toStrictEqual(end)
+  })
+
+  it("answer.done says how long it took until a line was first confirmed, which is null for an answer in which no line ended confirmed", () => {
+    const { params } = EVENTS["answer.done"]
+    const confirmed = { ...DONE, timings: { ...TIMINGS, firstConfirmedMs: 1_300 } }
+
+    expect(params.parse(confirmed)).toStrictEqual(confirmed)
+    expect(params.parse(DONE)).toStrictEqual(DONE)
   })
 
   it.each([
@@ -409,8 +417,13 @@ describe("the event table", () => {
     ["a search with a leg left out", { ...DONE, legs: { exact: "ok", keyword: "ok" } }],
     ["a leg that ended in a way no leg can", { ...DONE, legs: { ...LEGS, vector: "skipped" } }],
     ["no timings", { ...DONE, timings: undefined }],
-    ["timings without the total", { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+    ["timings without the total", { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null } }],
+    [
+      "timings without the time to the first confirmed line, which is null when there is none",
+      { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 } }
+    ],
     ["a timing that is text", { ...DONE, timings: { ...TIMINGS, totalMs: "1460" } }],
+    ["a time to the first confirmed line that is text", { ...DONE, timings: { ...TIMINGS, firstConfirmedMs: "1300" } }],
     ["the answer's lines: they came as they passed", { ...DONE, lines: [ANSWER_LINE] }]
   ])("answer.done rejects %s", (_label, params) => {
     expect(EVENTS["answer.done"].params.safeParse(params).success).toBe(false)
@@ -524,7 +537,13 @@ describe("the event table", () => {
       outcome: "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
       reason?: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | undefined
       error?: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | undefined
-      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number }
+      timings: {
+        retrievalMs: number | null
+        firstTextMs: number | null
+        firstLineMs: number | null
+        firstConfirmedMs: number | null
+        totalMs: number
+      }
       legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus } | null
     }>()
     expectTypeOf<EventParams<"answers.changed">>().toEqualTypeOf<{ answerIds: string[] }>()

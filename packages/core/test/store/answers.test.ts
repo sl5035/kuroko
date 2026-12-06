@@ -49,7 +49,7 @@ const CITED: AnswerEnd = {
   text: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E3]\n- ENG-101 is in review [E1]",
   lines: null,
   checkVersion: null,
-  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, firstConfirmedMs: null, totalMs: 650 },
   citations: [KICKOFF_CITATION, OWNER_CITATION],
   objects: []
 }
@@ -189,6 +189,16 @@ describe("finishAnswer", () => {
     expect(linesHeld(db)).toEqual({ text: CHECKED.text, lines_json: CHECKED_JSON, check_version: "made-up-check-1" })
   })
 
+  test("stores how long it took until a line was first confirmed among the timings, and reads it back as stored", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    const timings = { ...CITED.timings, firstConfirmedMs: 1_300 }
+
+    finishAnswer(db, "answer-1", { ...CHECKED, timings })
+
+    expect(readAnswer(db, "answer-1")?.timings).toEqual(timings)
+  })
+
   test("stores neither for an end that names no line: such an answer reads back without them", () => {
     const { db } = openBench()
     insertAnswer(db, ASKED)
@@ -216,7 +226,7 @@ describe("finishAnswer", () => {
       text: null,
       lines: null,
       checkVersion: null,
-      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, totalMs: 40 },
+      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 40 },
       citations: [],
       objects: []
     })
@@ -225,7 +235,7 @@ describe("finishAnswer", () => {
       ...RUNNING,
       state,
       reason,
-      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, totalMs: 40 }
+      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 40 }
     })
   })
 
@@ -554,6 +564,17 @@ describe("readAnswer", () => {
     db.run("UPDATE answer SET timings_json = ? WHERE id = ?", JSON.stringify({ totalMs: "soon" }), "answer-1")
 
     expect(() => readAnswer(db, "answer-1")).toThrow(/totalMs/)
+  })
+
+  test("reads timings stored before the time to the first confirmed line was kept as those of an answer with no line confirmed, and leaves the row as it is", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", CITED)
+    const storedBefore = '{"retrievalMs":35,"firstTextMs":480,"firstLineMs":515,"totalMs":650}'
+    db.run("UPDATE answer SET timings_json = ? WHERE id = ?", storedBefore, "answer-1")
+
+    expect(readAnswer(db, "answer-1")?.timings).toEqual({ ...CITED.timings, firstConfirmedMs: null })
+    expect(db.get("SELECT timings_json FROM answer")).toEqual({ timings_json: storedBefore })
   })
 
   const LINE = { n: 1, kind: "headline", state: "confirmed", reason: "supported" }

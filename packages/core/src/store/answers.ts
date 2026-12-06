@@ -28,6 +28,8 @@ export interface AnswerTimings {
   firstTextMs: number | null
   /** From the question to the first line that was shown. */
   firstLineMs: number | null
+  /** From the question to the moment a line was first confirmed; null when no line ended confirmed. */
+  firstConfirmedMs: number | null
   /** From the question to the end. */
   totalMs: number
 }
@@ -102,6 +104,8 @@ const TIMINGS_SCHEMA = z.strictObject({
   retrievalMs: z.number().nullable(),
   firstTextMs: z.number().nullable(),
   firstLineMs: z.number().nullable(),
+  // Timings stored before this time was kept have none: such an answer reads back as one in which no line was confirmed.
+  firstConfirmedMs: z.number().nullable().default(null),
   totalMs: z.number()
 })
 

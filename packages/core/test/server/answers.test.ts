@@ -14,7 +14,7 @@ const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.ci
 const HEADLINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 const BULLET = "ENG-101 is In Review"
 // On a clock that stands still, every stage of an answer takes no time at all.
-const NO_TIME = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 }
+const NO_TIME = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, firstConfirmedMs: null, totalMs: 0 }
 const NO_ANSWER = "no answer has that id"
 // What a line says of its check as it is told, while the check is under way, and what it says of a check that found it not
 // stated, which is what the stand-in answers a check nobody scripted.
@@ -143,7 +143,10 @@ describe("answer.ask", () => {
     expect(afterwards).toEqual([
       { method: "answer.check", params: { answerId, n: 1, state: "confirmed", reason: "supported" } },
       { method: "answer.check", params: { answerId, n: 2, state: "confirmed", reason: "supported" } },
-      { method: "answer.done", params: { answerId, outcome: "cited", timings: { ...NO_TIME, totalMs: 1_000 }, legs: KEYWORD_LEGS } }
+      {
+        method: "answer.done",
+        params: { answerId, outcome: "cited", timings: { ...NO_TIME, firstConfirmedMs: 1_000, totalMs: 1_000 }, legs: KEYWORD_LEGS }
+      }
     ])
   })
 
@@ -188,7 +191,7 @@ describe("answer.ask", () => {
           answerId,
           outcome: "not_recorded",
           reason: "nothing_found",
-          timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, totalMs: 0 },
+          timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
           legs: KEYWORD_LEGS
         }
       }
@@ -217,7 +220,7 @@ describe("answer.ask", () => {
         answerId,
         outcome: "failed",
         error: "not_configured",
-        timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, totalMs: 0 },
+        timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
         legs: KEYWORD_LEGS
       }
     })

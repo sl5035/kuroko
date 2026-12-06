@@ -121,7 +121,7 @@ describe("a core started on a data folder in which the removal of an account was
       [OTHER_ACCOUNT, notes(1)]
     ])
     const text = "The heron count stood at 0 [E1]"
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     for (const [id, accountId] of [
       ["answer-of-the-account", ACCOUNT],
       ["answer-of-the-other", OTHER_ACCOUNT]

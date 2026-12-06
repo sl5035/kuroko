@@ -243,7 +243,7 @@ describe("deleteAccountRows", () => {
   test("takes the notes of which objects answers were cut from, and with each what its answer said: another account's answer keeps it", async () => {
     const bench = await twoAccounts()
     const text = "Note 0 is on herons [E1]"
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     setAccountStatus(bench.db, ACCOUNT, "connected")
     for (const [id, accountId] of [
       ["answer-1", ACCOUNT],
@@ -270,7 +270,7 @@ describe("deleteAccountRows", () => {
   test("takes what the checks of an answer's lines came to with what it said, and leaves the version they were checked under", async () => {
     const bench = await twoAccounts()
     const lines = [{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }] as const
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     const checked = {
       state: "cited",
       reason: null,
@@ -301,7 +301,7 @@ describe("deleteAccountRows", () => {
 
   test("names each answer that lost what it said with those notes, once: not one that had nothing left to lose, and none with another table's rows", async () => {
     const bench = await twoAccounts()
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     const ofTheAccount = (objectId: string) => ({ accountId: ACCOUNT, source: "gdrive", objectId })
     setAccountStatus(bench.db, ACCOUNT, "connected")
     for (const [id, objects] of [

@@ -254,7 +254,7 @@ function answeredFrom(db: Db, objectId: string): void {
     text: "Theo Brandt rotates the keys [E1]",
     lines: null,
     checkVersion: null,
-    timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+    timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, firstConfirmedMs: null, totalMs: 650 },
     citations: [],
     objects: [{ accountId: OWN, source: SOURCE, objectId }]
   })

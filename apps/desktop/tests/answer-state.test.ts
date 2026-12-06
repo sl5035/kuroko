@@ -36,7 +36,7 @@ const BULLET: AnswerLine = {
   reason: null,
   confirmed: false
 }
-const TIMINGS = { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, totalMs: 900 }
+const TIMINGS = { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, firstConfirmedMs: null, totalMs: 900 }
 const LEGS = { exact: "ok", keyword: "ok", vector: "off" } as const
 const TICKET = {
   n: 1,

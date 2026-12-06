@@ -25,7 +25,7 @@ const JPEG_OPENING = [0xff, 0xd8, 0xff, 0xe0]
 const PNG = Buffer.from([...PNG_OPENING, 1, 2, 3, 4]).toString("base64")
 const JPEG = Buffer.from([...JPEG_OPENING, 1, 2]).toString("base64")
 const MOST_IMAGE_BYTES = 6 * 1024 * 1024
-const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null, totalMs: 1_460 }
 /** Every setting as a core that was told nothing has it. */
 const SETTINGS_AS_NEW = SETTINGS_SCHEMA.parse(Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default])))
 // Every setting as a core has it once its user has changed each of them.
@@ -1436,6 +1436,13 @@ describe("the method table", () => {
       for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
     })
 
+    it("accepts the time until a line was first confirmed, which is null for an answer in which no line ended confirmed", () => {
+      const confirmed = { ...STORED_ANSWER, timings: { ...TIMINGS, firstConfirmedMs: 1_300 } }
+
+      expect(result.parse(confirmed)).toStrictEqual(confirmed)
+      expect(result.parse(STORED_ANSWER)).toStrictEqual(STORED_ANSWER)
+    })
+
     it("accepts a line that rests on the screen alone, and so cites no excerpt", () => {
       const lines = [
         {
@@ -1500,7 +1507,14 @@ describe("the method table", () => {
       ],
       ["a citation without its chunk", { ...STORED_ANSWER, citations: [{ n: 1, source: "slack" }] }],
       ["a citation that carries the excerpt's text", { ...STORED_ANSWER, citations: [{ ...STORED_ANSWER.citations[0], text: "Monday." }] }],
-      ["timings without the total", { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+      [
+        "timings without the total",
+        { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null } }
+      ],
+      [
+        "timings without the time to the first confirmed line, which is null when there is none",
+        { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 } }
+      ],
       ["a verdict that is neither of the two", { ...STORED_ANSWER, verdict: "unsure" }],
       ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }]
     ])("its result rejects %s", (_label, value) => {
@@ -2311,7 +2325,13 @@ describe("the method table", () => {
         confirmed: boolean
       }[]
       citations: { n: number; chunkId: string; source: string }[]
-      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number } | null
+      timings: {
+        retrievalMs: number | null
+        firstTextMs: number | null
+        firstLineMs: number | null
+        firstConfirmedMs: number | null
+        totalMs: number
+      } | null
       verdict: "right" | "wrong" | null
     }>()
     expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()

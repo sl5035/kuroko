@@ -418,7 +418,7 @@ describe("the steps of a removal", () => {
       question: "How many herons?",
       promptVersion: "p"
     })
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     const objects = [{ accountId: ACCOUNT, source: "gdrive", objectId: "note-0" }]
     finishAnswer(bench.db, "answer-1", {
       state: "cited",

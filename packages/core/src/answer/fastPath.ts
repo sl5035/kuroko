@@ -63,6 +63,10 @@ export interface FastPathProgress {
   dropped: Record<CheckName, number>
   /** Lines that passed their checks and were not handed on: an excerpt had changed at its source since the model was asked. */
   droppedStale: number
+  /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
+  droppedHeld: number
+  /** Lines that passed their checks after the line they stand with had been withdrawn, and were never shown. */
+  droppedWithdrawn: number
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
   firstTextMs: number | null
@@ -114,6 +118,8 @@ export function newProgress(): FastPathProgress {
     pack: null,
     dropped: { citation: 0, number: 0, name: 0, link: 0 },
     droppedStale: 0,
+    droppedHeld: 0,
+    droppedWithdrawn: 0,
     retrievalMs: null,
     firstTextMs: null
   }

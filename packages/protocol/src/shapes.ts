@@ -111,5 +111,7 @@ export const ANSWER_TIMINGS_SCHEMA = z.strictObject({
   firstTextMs: z.number().nullable(),
   // From the question to the first line that was shown.
   firstLineMs: z.number().nullable(),
+  // From the question to the moment a line was first confirmed; null when no line ended confirmed.
+  firstConfirmedMs: z.number().nullable(),
   totalMs: z.number()
 })

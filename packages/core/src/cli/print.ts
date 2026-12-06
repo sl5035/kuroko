@@ -149,6 +149,7 @@ export function describeAnswerEnd({ outcome, reason, timings, legs }: AnswerEnd,
     ...(timings.retrievalMs === null ? [] : [`search ${timings.retrievalMs} ms`]),
     ...(timings.firstTextMs === null ? [] : [`first text ${timings.firstTextMs} ms`]),
     ...(timings.firstLineMs === null ? [] : [`first line ${timings.firstLineMs} ms`]),
+    ...(timings.firstConfirmedMs === null ? [] : [`first confirmed ${timings.firstConfirmedMs} ms`]),
     `total ${timings.totalMs} ms`
   ]
   return lines([

@@ -180,7 +180,7 @@ const LINE_TOLD: EventParams<"answer.line">["line"] = {
 const CHECK_TOLD = { n: 1, state: "not_confirmed", reason: "not_stated" } as const
 const END_TOLD = {
   outcome: "cited",
-  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, totalMs: 4 },
+  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, firstConfirmedMs: null, totalMs: 4 },
   legs: { exact: "ok", keyword: "ok", vector: "ok" }
 } as const
 const NOT_CONFIRMED =
@@ -943,7 +943,7 @@ describe("what is printed of a search by meaning", () => {
   })
 
   test("after an answer, only of one that took no part or could not reach every chunk", () => {
-    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, totalMs: 9 }
+    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 9 }
     const end = (vector: "ok" | "partial"): string =>
       describeAnswerEnd({ answerId: "01JE0ANSWER", outcome: "cited", timings, legs: { ...BY_KEY_AND_WORD, vector } }, [], [])
 
@@ -1006,6 +1006,15 @@ describe("what is printed after an answer's lines", () => {
 
   test("says of a line whose check was never told that it is still being checked, with no reason and neither sentence", () => {
     expect(printed([LINE_TOLD])).toEqual(["checks:", "  line 1: checking", TIMINGS_PRINTED, ""])
+  })
+
+  test("says how long it took until a line was first confirmed, between the time to the first line and the total, and nothing of it when no line was", () => {
+    const timings = { retrievalMs: 35, firstTextMs: 300, firstLineMs: 300, firstConfirmedMs: 1_300, totalMs: 1_300 }
+    const took = (confirmedAfter: number | null): string =>
+      describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD, timings: { ...timings, firstConfirmedMs: confirmedAfter } }, [], [])
+
+    expect(took(1_300)).toBe("timings: search 35 ms, first text 300 ms, first line 300 ms, first confirmed 1300 ms, total 1300 ms\n")
+    expect(took(null)).toBe("timings: search 35 ms, first text 300 ms, first line 300 ms, total 1300 ms\n")
   })
 })
 
@@ -1165,7 +1174,7 @@ describe("kuroko ask", () => {
       "  line 1: confirmed (supported)",
       "sources:",
       TICKET_SOURCE,
-      NO_TIME,
+      "timings: search 0 ms, first text 0 ms, first line 0 ms, first confirmed 0 ms, total 0 ms",
       ""
     ])
   })
@@ -1378,7 +1387,7 @@ describe("kuroko ask", () => {
     expect(JSON.parse(host.stdout())).toEqual({
       answerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/),
       outcome: "cited",
-      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 },
+      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, firstConfirmedMs: null, totalMs: 0 },
       legs: { exact: "ok", keyword: "ok", vector: "ok" },
       lines: [
         {
