@@ -28,6 +28,14 @@ export interface RateLimitState {
   retryAt: number | null
 }
 
+/** What a response that refuses a request for asking too often says of the refusal. */
+export interface RateLimited {
+  /** When the host may be asked again, in epoch milliseconds; null when the response named no time that is kept. */
+  retryAt: number | null
+  /** The budget the response left nothing of, as the host's profile names it; null when it told of none, or named none. */
+  resource: string | null
+}
+
 /** One budget a source counts requests against, and the response headers that tell of it. */
 export interface RateBudget {
   /** The name the budget's state is asked for by; null when each response names it itself, in the profile's `resourceHeader`. */
@@ -61,6 +69,8 @@ export interface Http {
    * named of the host itself. A host with no profile has no budgets.
    */
   rateLimit(host: string, resource?: string): RateLimitState
+  /** What a response this seam returned says when, by its host's profile, it refuses for asking too often; else null. */
+  limited(response: Response): RateLimited | null
 }
 
 /** Rate-limit bookkeeping per host, shared by the real seam and its recorded double so both read responses alike. */
@@ -69,6 +79,7 @@ export interface RateLimits {
   record(host: string, response: Response): void
   /** The last known state, with every member null for a host or a budget never seen. */
   read(host: string, resource?: string): RateLimitState
+  limited(response: Response): RateLimited | null
 }
 
 /** Thrown when a URL may not be contacted: wrong scheme, credentials in it, or a host off the allow-list. Nothing was sent. */
@@ -78,6 +89,8 @@ const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1
 const UNKNOWN_RATE_LIMIT: RateLimitState = { remaining: null, resetAt: null, retryAt: null }
 // A budget's name is kept only in this form: it is stored and shown, and is never content.
 const RESOURCE_NAME = /^[a-z][a-z0-9_]{0,63}$/
+// A limit said to end later than this after it was told is not believed: one wrong header would stop a source for good.
+const LONGEST_LIMIT_MS = 24 * 60 * 60 * 1000
 const WHOLE_NUMBER = z.string().regex(/^\d+$/).transform(Number)
 const HTTP_DATE = z
   .string()
@@ -160,6 +173,7 @@ export function allowedRequest(
  */
 export function createRateLimits(clock: Clock, profileOf: (host: string) => RateProfile | null): RateLimits {
   const states = new Map<string, RateLimitState>()
+  const refusals = new WeakMap<Response, RateLimited>()
   // A host holds no space and a budget's name none either, so the two never run together.
   const keyOf = (host: string, resource?: string): string =>
     resource === undefined ? host.toLowerCase() : `${host.toLowerCase()} ${resource}`
@@ -186,15 +200,31 @@ export function createRateLimits(clock: Clock, profileOf: (host: string) => Rate
   }
 
   function recordByProfile(host: string, profile: RateProfile, response: Response): void {
-    const { headers } = response
+    const { status, headers } = response
+    const arrivedAt = clock.now()
+    let spent: { resource: string | null; resetAt: number | null } | undefined
     for (const budget of profile.budgets) {
       const resource = budget.resource ?? keptResource(profile.resourceHeader === null ? null : headers.get(profile.resourceHeader))
       const remaining = headerValue(WHOLE_NUMBER, headers.get(budget.remainingHeader))
       const reset = budget.resetHeader === null ? null : headerValue(WHOLE_NUMBER, headers.get(budget.resetHeader))
       const resetAt = reset === null ? null : reset * (profile.resetUnit === "seconds" ? 1000 : 1)
-      // A budget its response does not name is stored nowhere.
+      // A budget its response does not name is stored nowhere, and still counts as spent when nothing of it is left.
       if (resource !== null) learn(host, resource, { remaining, resetAt })
+      if (remaining === 0) spent ??= { resource, resetAt }
     }
+    const retryAfter = headers.get("retry-after")
+    const delaySeconds = headerValue(WHOLE_NUMBER, retryAfter)
+    const waitedUntil = keptRetryAt(delaySeconds === null ? headerValue(HTTP_DATE, retryAfter) : arrivedAt + delaySeconds * 1000, arrivedAt)
+    // A budget that ran out limits until its reset only where the profile says a reset is waited for.
+    const waitedFor = profile.limitedUntilReset ? spent : undefined
+    const untilReset = waitedFor === undefined ? null : keptRetryAt(waitedFor.resetAt, arrivedAt)
+    // Only these refuse for asking too often: a 200 that spends the last of a budget still carries what was asked for.
+    if (status !== 429 && !(status === 403 && (retryAfter !== null || waitedFor !== undefined))) return
+    const retryAt = waitedUntil === null || untilReset === null ? (waitedUntil ?? untilReset) : Math.max(waitedUntil, untilReset)
+    const resource = spent?.resource ?? null
+    refusals.set(response, { retryAt, resource })
+    learn(host, undefined, { retryAt })
+    if (resource !== null) learn(host, resource, { retryAt })
   }
 
   return {
@@ -203,7 +233,8 @@ export function createRateLimits(clock: Clock, profileOf: (host: string) => Rate
       const profile = profileOf(host)
       if (profile === null) recordWithoutProfile(host, response.headers)
       else recordByProfile(host, profile, response)
-    }
+    },
+    limited: (response) => refusals.get(response) ?? null
   }
 }
 
@@ -222,8 +253,17 @@ export function createHttp(options: { allowList: AllowList; clock: Clock; logger
       limits.record(host, response)
       return response
     },
-    rateLimit: limits.read
+    rateLimit: limits.read,
+    limited: limits.limited
   }
+}
+
+/**
+ * `at` when a limit can be believed to end then: after `toldAt`, the moment it was told, and at most 24 hours after it.
+ * Else null, as for a limit that named no time. `at` is in epoch milliseconds, as `toldAt` is.
+ */
+export function keptRetryAt(at: number | null, toldAt: number): number | null {
+  return at !== null && at > toldAt && at <= toldAt + LONGEST_LIMIT_MS ? at : null
 }
 
 /** `name` when it is a budget's name in the one form that is stored and shown; else null. */

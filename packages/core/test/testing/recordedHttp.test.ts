@@ -285,4 +285,23 @@ describe("RecordedHttp", () => {
     expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4999, resetAt: 1_796_542_102_000, retryAt: null })
     expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: null })
   })
+
+  test("tells a limit as the real seam does", async () => {
+    const allowList = createAllowList()
+    allowList.allow("api.example.com", WINDOWED)
+    const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }
+    const recordings = [
+      { request: { method: "GET", url: ITEMS }, response: { status: 403, headers } },
+      { request: { method: "GET", url: ITEMS }, response: { status: 200, headers } }
+    ]
+    const http = new RecordedHttp(recordings, { allowList, clock: new FakeClock(1_796_540_000_000), logger: new MemoryLogger() })
+
+    const refusal = await http.fetch(ITEMS)
+    const next = await http.fetch(ITEMS)
+
+    expect(http.limited(refusal)).toEqual({ retryAt: 1_796_542_102_000, resource: "core" })
+    expect(http.limited(next)).toBeNull()
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 0, resetAt: 1_796_542_102_000, retryAt: 1_796_542_102_000 })
+    expect(http.rateLimit("api.example.com").retryAt).toBe(1_796_542_102_000)
+  })
 })

@@ -1,5 +1,13 @@
 import { describe, expect, test } from "vitest"
-import { createAllowList, createHttp, HostNotAllowedError, keptResource, type Fetch, type RateProfile } from "../../src/platform/http"
+import {
+  createAllowList,
+  createHttp,
+  HostNotAllowedError,
+  keptResource,
+  keptRetryAt,
+  type Fetch,
+  type RateProfile
+} from "../../src/platform/http"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 
 // Two budgets of fixed names that refill all the time: their resets are in milliseconds, and are never waited for.
@@ -19,6 +27,8 @@ const WINDOWED: RateProfile = {
   resetUnit: "seconds",
   limitedUntilReset: true
 }
+// No header tells of a budget: only what a refusal says of its own wait tells when to ask again.
+const UNCOUNTED: RateProfile = { budgets: [], resourceHeader: null, resetUnit: "seconds", limitedUntilReset: false }
 // What the seam says of a host, or of a budget, that no response has told it anything of.
 const UNKNOWN = { remaining: null, resetAt: null, retryAt: null }
 
@@ -708,6 +718,243 @@ describe("the rate limits of a host with a profile", () => {
   })
 })
 
+describe("a response that limits", () => {
+  const START = 1_796_540_000_000
+  const SPENT = coreLeft("0")
+
+  /** The headers of a reply that leaves `remaining` of the budget `core`, which is whole again 2,102 seconds after START. */
+  function coreLeft(remaining: string): Record<string, string> {
+    return { "x-ratelimit-remaining": remaining, "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }
+  }
+
+  /** A seam at START whose host is read by `profile`; `ask` sends a request, and gives what the seam says of its reply. */
+  function readBy(profile: RateProfile | null, ...replies: Respond[]) {
+    const { http, allowList, clock } = setup({ start: START, respond: inTurn(...replies) })
+    allowList.allow("api.example.com", profile)
+    return { http, clock, ask: async () => http.limited(await http.fetch("https://api.example.com/v1")) }
+  }
+
+  test("a 200 is never a limit, whatever it carries", async () => {
+    const { http, ask } = readBy(WINDOWED, withHeaders({ ...SPENT, "retry-after": "30" }))
+
+    expect(await ask()).toBeNull()
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 0, resetAt: 1_796_542_102_000, retryAt: null })
+    expect(http.rateLimit("api.example.com")).toEqual(UNKNOWN)
+  })
+
+  test("a 429 is limited until its arrival plus retry-after", async () => {
+    const seam = readBy(REFILLING, () => {
+      seam.clock.advance(250)
+      return new Response(null, { status: 429, headers: { "retry-after": "37" } })
+    })
+
+    expect(await seam.ask()).toEqual({ retryAt: 1_796_540_037_250, resource: null })
+    expect(seam.http.rateLimit("api.example.com").retryAt).toBe(1_796_540_037_250)
+    expect(seam.http.rateLimit("api.example.com", "requests").retryAt).toBeNull()
+  })
+
+  // A budget that refills all the time names a reset an hour after every response: waited for, it would idle its source.
+  test("a reset in milliseconds is stored and never waited for", async () => {
+    const { http, ask } = readBy(
+      REFILLING,
+      withHeaders({ "x-ratelimit-requests-remaining": "0", "x-ratelimit-requests-reset": "1796543504745" }, 429)
+    )
+
+    expect(await ask()).toEqual({ retryAt: null, resource: "requests" })
+    expect(http.rateLimit("api.example.com", "requests")).toEqual({ remaining: 0, resetAt: 1_796_543_504_745, retryAt: null })
+    expect(http.rateLimit("api.example.com")).toEqual(UNKNOWN)
+  })
+
+  test.each([403, 429])("a %i that leaves nothing of a budget is limited until that budget's reset in seconds", async (status) => {
+    const { http, ask } = readBy(WINDOWED, withHeaders(SPENT, status))
+
+    expect(await ask()).toEqual({ retryAt: 1_796_542_102_000, resource: "core" })
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 0, resetAt: 1_796_542_102_000, retryAt: 1_796_542_102_000 })
+    expect(http.rateLimit("api.example.com").retryAt).toBe(1_796_542_102_000)
+    expect(http.rateLimit("api.example.com", "search")).toEqual(UNKNOWN)
+  })
+
+  // A name that is no plain one names no budget, as a missing one does.
+  const UNNAMED: Array<Record<string, string>> = [{}, { "x-ratelimit-resource": "Core" }, { "x-ratelimit-resource": "code-search" }]
+
+  test.each([403, 429])(
+    "a %i that leaves nothing of a budget it does not name is limited until that reset, and names no budget",
+    async (status) => {
+      for (const naming of UNNAMED) {
+        const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796542102", ...naming }
+        const { http, ask } = readBy(WINDOWED, withHeaders(headers, status))
+
+        expect(await ask()).toEqual({ retryAt: 1_796_542_102_000, resource: null })
+        expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: 1_796_542_102_000 })
+        expect([http.rateLimit("api.example.com", "core"), http.rateLimit("api.example.com", "Core")]).toEqual([UNKNOWN, UNKNOWN])
+      }
+    }
+  )
+
+  test("a 200 that leaves nothing of a budget it does not name stores nothing and limits nothing", async () => {
+    const { http, ask } = readBy(WINDOWED, withHeaders({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796542102" }))
+
+    expect(await ask()).toBeNull()
+    expect([http.rateLimit("api.example.com"), http.rateLimit("api.example.com", "core")]).toEqual([UNKNOWN, UNKNOWN])
+  })
+
+  test("a 403 that names no budget and has budget left is no limit", async () => {
+    const { http, ask } = readBy(WINDOWED, withHeaders({ "x-ratelimit-remaining": "12", "x-ratelimit-reset": "1796542102" }, 403))
+
+    expect(await ask()).toBeNull()
+    expect(http.rateLimit("api.example.com")).toEqual(UNKNOWN)
+  })
+
+  test("a 403 that asks for a wait limits though budget is left, and a 403 that asks for none does not", async () => {
+    const { http, ask } = readBy(
+      WINDOWED,
+      withHeaders({ ...coreLeft("4999"), "retry-after": "60" }, 403),
+      withHeaders(coreLeft("4998"), 403)
+    )
+
+    expect(await ask()).toEqual({ retryAt: START + 60_000, resource: null })
+    expect(await ask()).toBeNull()
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4998, resetAt: 1_796_542_102_000, retryAt: null })
+    expect(http.rateLimit("api.example.com").retryAt).toBe(START + 60_000)
+  })
+
+  test("takes the later of a wait and a reset when a refusal names both", async () => {
+    const { ask } = readBy(
+      WINDOWED,
+      withHeaders({ ...SPENT, "retry-after": "60" }, 403),
+      withHeaders({ ...SPENT, "retry-after": "3600" }, 403)
+    )
+
+    expect(await ask()).toEqual({ retryAt: 1_796_542_102_000, resource: "core" })
+    expect(await ask()).toEqual({ retryAt: 1_796_543_600_000, resource: "core" })
+  })
+
+  test("keeps a time only when it lies after the response's arrival", async () => {
+    const windowed = readBy(
+      WINDOWED,
+      withHeaders({ ...SPENT, "x-ratelimit-reset": "1796540000" }, 429),
+      withHeaders({ ...SPENT, "x-ratelimit-reset": "1796540001" }, 429)
+    )
+    const uncounted = readBy(UNCOUNTED, withHeaders({ "retry-after": "0" }, 429), withHeaders({ "retry-after": "1" }, 429))
+
+    expect(await windowed.ask()).toEqual({ retryAt: null, resource: "core" })
+    expect(await windowed.ask()).toEqual({ retryAt: 1_796_540_001_000, resource: "core" })
+    expect(await uncounted.ask()).toEqual({ retryAt: null, resource: null })
+    expect(await uncounted.ask()).toEqual({ retryAt: START + 1_000, resource: null })
+  })
+
+  test("keeps a time only when it lies within a day of the response", async () => {
+    const uncounted = readBy(UNCOUNTED, withHeaders({ "retry-after": "86400" }, 429), withHeaders({ "retry-after": "86401" }, 429))
+    const windowed = readBy(
+      WINDOWED,
+      withHeaders({ ...SPENT, "x-ratelimit-reset": "1796626400" }, 429),
+      withHeaders({ ...SPENT, "x-ratelimit-reset": "1796626401" }, 429)
+    )
+
+    expect(await uncounted.ask()).toEqual({ retryAt: START + 86_400_000, resource: null })
+    expect(await uncounted.ask()).toEqual({ retryAt: null, resource: null })
+    expect(await windowed.ask()).toEqual({ retryAt: 1_796_626_400_000, resource: "core" })
+    expect(await windowed.ask()).toEqual({ retryAt: null, resource: "core" })
+  })
+
+  test("reads retry-after as an HTTP date, by the same two bounds", async () => {
+    const dates = [
+      "Sun, 06 Dec 2026 07:00:00 GMT",
+      "Sun, 06 Dec 2026 06:53:20 GMT",
+      "Mon, 07 Dec 2026 06:53:20 GMT",
+      "Mon, 07 Dec 2026 06:53:21 GMT"
+    ]
+    const { ask } = readBy(UNCOUNTED, ...dates.map((date) => withHeaders({ "retry-after": date }, 429)))
+
+    expect(await ask()).toEqual({ retryAt: Date.UTC(2026, 11, 6, 7, 0, 0), resource: null })
+    expect(await ask()).toEqual({ retryAt: null, resource: null })
+    expect(await ask()).toEqual({ retryAt: START + 86_400_000, resource: null })
+    expect(await ask()).toEqual({ retryAt: null, resource: null })
+  })
+
+  test.each(["soon", "-5", "1.5", "2026-12-06T07:00:00Z", ""])(
+    "a 403 whose retry-after is %j, which cannot be read, still limits, and names no time",
+    async (retryAfter) => {
+      const { http, ask } = readBy(WINDOWED, withHeaders({ ...coreLeft("12"), "retry-after": retryAfter }, 403))
+
+      expect(await ask()).toEqual({ retryAt: null, resource: null })
+      expect(http.rateLimit("api.example.com")).toEqual(UNKNOWN)
+    }
+  )
+
+  test("a spent budget makes no limit of a 403 where resets are not waited for", async () => {
+    const { http, ask } = readBy(
+      REFILLING,
+      withHeaders({ "x-ratelimit-requests-remaining": "0" }, 403),
+      withHeaders({ "retry-after": "5", "x-ratelimit-complexity-remaining": "0" }, 403)
+    )
+
+    expect(await ask()).toBeNull()
+    expect(await ask()).toEqual({ retryAt: START + 5_000, resource: "complexity" })
+    expect(http.rateLimit("api.example.com", "complexity")).toEqual({ remaining: 0, resetAt: null, retryAt: START + 5_000 })
+    expect(http.rateLimit("api.example.com", "requests")).toEqual({ remaining: 0, resetAt: null, retryAt: null })
+  })
+
+  test("of two budgets that a refusal leaves nothing of, names the first in the profile's order", async () => {
+    const { http, ask } = readBy(
+      REFILLING,
+      withHeaders({ "retry-after": "5", "x-ratelimit-complexity-remaining": "0", "x-ratelimit-requests-remaining": "0" }, 429)
+    )
+
+    expect(await ask()).toEqual({ retryAt: START + 5_000, resource: "requests" })
+    expect(http.rateLimit("api.example.com", "requests").retryAt).toBe(START + 5_000)
+    expect(http.rateLimit("api.example.com", "complexity").retryAt).toBeNull()
+  })
+
+  test("a later refusal that names no time leaves the one that was known", async () => {
+    const { http, ask } = readBy(
+      WINDOWED,
+      withHeaders(SPENT, 429),
+      withHeaders({ "x-ratelimit-remaining": "0", "x-ratelimit-resource": "core" }, 429)
+    )
+
+    await ask()
+    expect(await ask()).toEqual({ retryAt: null, resource: "core" })
+    expect(http.rateLimit("api.example.com").retryAt).toBe(1_796_542_102_000)
+    expect(http.rateLimit("api.example.com", "core").retryAt).toBe(1_796_542_102_000)
+  })
+
+  test("a source with no budgets: a 429 names its time or none, and nothing else limits", async () => {
+    const { http, ask } = readBy(
+      UNCOUNTED,
+      withHeaders({ "retry-after": "30" }, 429),
+      withHeaders({}, 429),
+      withHeaders({}, 403),
+      withHeaders({ "retry-after": "30" }, 503),
+      withHeaders({ "retry-after": "30" })
+    )
+
+    expect(await ask()).toEqual({ retryAt: START + 30_000, resource: null })
+    expect(await ask()).toEqual({ retryAt: null, resource: null })
+    expect([await ask(), await ask(), await ask()]).toEqual([null, null, null])
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: START + 30_000 })
+  })
+
+  test("answers for the very response it was asked about, and for no other", async () => {
+    const { http } = readBy(WINDOWED, withHeaders(SPENT, 403), withHeaders(coreLeft("4999")))
+
+    const refusal = await http.fetch("https://api.example.com/v1")
+    const next = await http.fetch("https://api.example.com/v1")
+
+    expect(http.limited(refusal)).toEqual({ retryAt: 1_796_542_102_000, resource: "core" })
+    expect(http.limited(next)).toBeNull()
+    expect(http.limited(refusal.clone())).toBeNull()
+    expect(http.limited(new Response(null, { status: 429 }))).toBeNull()
+  })
+
+  test("a host with no profile is never told as limiting", async () => {
+    const { http, ask } = readBy(null, withHeaders({ "retry-after": "30", "x-ratelimit-remaining": "0" }, 429))
+
+    expect(await ask()).toBeNull()
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: 0, resetAt: null, retryAt: START + 30_000 })
+  })
+})
+
 describe("keptResource", () => {
   const LONGEST = `c${"o".repeat(63)}`
 
@@ -721,5 +968,25 @@ describe("keptResource", () => {
 
   test("answers null for no name", () => {
     expect(keptResource(null)).toBeNull()
+  })
+})
+
+describe("keptRetryAt", () => {
+  const START = 1_796_540_000_000
+
+  test("keeps a time that lies after the moment it was told and at most 24 hours after it", () => {
+    expect(keptRetryAt(START + 1, START)).toBe(START + 1)
+    expect(keptRetryAt(START + 86_400_000, START)).toBe(START + 86_400_000)
+  })
+
+  test.each([
+    ["the moment it was told", START],
+    ["a moment before it", START - 1],
+    ["a millisecond more than 24 hours after it", START + 86_400_001],
+    ["a number that is none", Number.NaN],
+    ["a time with no end", Number.POSITIVE_INFINITY],
+    ["no time", null]
+  ])("answers null for %s", (_label, at) => {
+    expect(keptRetryAt(at, START)).toBeNull()
   })
 })

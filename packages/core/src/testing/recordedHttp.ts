@@ -6,6 +6,7 @@ import {
   createRateLimits,
   type Fetch,
   type Http,
+  type RateLimited,
   type RateLimits,
   type RateLimitState
 } from "../platform/http"
@@ -72,6 +73,10 @@ export class RecordedHttp implements Http {
 
   rateLimit(host: string, resource?: string): RateLimitState {
     return this.limits.read(host, resource)
+  }
+
+  limited(response: Response): RateLimited | null {
+    return this.limits.limited(response)
   }
 
   /** Every request made so far that was not refused, in order. */
