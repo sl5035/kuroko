@@ -408,7 +408,7 @@ describe("the request for the question's vector", () => {
     expect(found(bench, result)).toContainEqual(["Rollout notes", "keyword"])
   })
 
-  test("has its 400 ms from when it was sent: the turns the event loop was given before that take none of them", async () => {
+  test("has its 900 ms from when it was sent: the turns the event loop was given before that take none of them", async () => {
     const clock = new SlowTurnClock(START)
     const { bench, models, retrieve } = await searching([KEYS, ROLLOUT], { clock })
     const provider = gate()
@@ -418,7 +418,7 @@ describe("the request for the question's vector", () => {
     const search = retrieve({ query: "rollout on monday", limit: 10 })
     await untilItWaitsForTheVector()
     const sentAt = clock.monotonic()
-    clock.advance(399)
+    clock.advance(899)
     const before = await settled(search)
     provider.open()
     const result = await search
@@ -442,13 +442,13 @@ describe("the request for the question's vector", () => {
 })
 
 describe("search by meaning is cut off", () => {
-  test("when the question's vector takes more than 400 ms: the hits are keyword search's, and the provider is told to stop", async () => {
+  test("when the question's vector takes more than 900 ms: the hits are keyword search's, and the provider is told to stop", async () => {
     const { bench, models, logger, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
     models.script.push(gate().opened)
 
     const search = retrieve({ query: "rollout on monday", limit: 10 })
     await untilItWaitsForTheVector()
-    bench.clock.advance(399)
+    bench.clock.advance(899)
     const before = await settled(search)
     const signal = models.calls[0]?.signal
     const asked = signal?.aborted
@@ -468,7 +468,7 @@ describe("search by meaning is cut off", () => {
     models.script.push(provider.opened)
     const search = retrieve({ query: "rollout on monday", limit: 10 })
     await untilItWaitsForTheVector()
-    bench.clock.advance(400)
+    bench.clock.advance(900)
     const result = await search
 
     provider.open()
@@ -481,11 +481,11 @@ describe("search by meaning is cut off", () => {
     ])
   })
 
-  test("at once, when the legs before it have already used up the 400 ms", async () => {
+  test("at once, when the legs before it have already used up the 900 ms", async () => {
     const clock = new JumpingClock(START)
     const { bench, models, retrieve } = await searching([KEYS, ROLLOUT], { clock })
     models.script.push(gate().opened)
-    clock.jumps.push(0, 0, 450)
+    clock.jumps.push(0, 0, 950)
 
     const result = await retrieve({ query: "rollout on monday", limit: 10 })
 
@@ -494,11 +494,11 @@ describe("search by meaning is cut off", () => {
     expect(models.calls[0]?.signal?.aborted).toBe(true)
   })
 
-  test("when the whole search has taken 800 ms by the time the vector is there, though the vector came within its own limit", async () => {
+  test("when the whole search has taken 1,300 ms by the time the vector is there, though the vector came within its own limit", async () => {
     const clock = new JumpingClock(START)
     const { bench, retrieve } = await searching([KEYS, ROLLOUT], { clock })
-    // The search is asked at 0 and its request sent at 0; its other legs are done at 100; the turn in which the vector arrives comes at 900.
-    clock.jumps.push(0, 0, 100, 800)
+    // The search is asked at 0 and its request sent at 0; its other legs are done at 100; the turn in which the vector arrives comes at 1,300.
+    clock.jumps.push(0, 0, 100, 1_200)
 
     const result = await retrieve({ query: "rollout on monday", limit: 10 })
 
@@ -509,7 +509,7 @@ describe("search by meaning is cut off", () => {
   test("but not when all of it comes just in time", async () => {
     const clock = new JumpingClock(START)
     const { bench, retrieve } = await searching([KEYS, ROLLOUT], { clock })
-    clock.jumps.push(0, 0, 399, 400)
+    clock.jumps.push(0, 0, 899, 400)
 
     const result = await retrieve({ query: "rollout on monday", limit: 10 })
 
