@@ -315,7 +315,7 @@ export async function serveLive(options: LiveOptions = {}) {
   const { bench, meetingLog, sessionService } = parts
   const handlers = {
     ...sessionHandlers(sessionService),
-    ...meetingsHandlers({ db: bench.db, meetingLog, standing: sessionService.standing })
+    ...meetingsHandlers({ db: bench.db, meetingLog, logger: bench.logger, standing: sessionService.standing })
   }
   const { rpc, socketPath, logger } = await serveRpc(handlers, (connectionId, frame) => sessionService.session.audio(connectionId, frame))
   parts.relay.publish = rpc.publish

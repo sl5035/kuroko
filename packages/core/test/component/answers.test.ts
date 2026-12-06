@@ -1062,6 +1062,9 @@ describe("a question asked in a meeting that is in session", () => {
       expect(answer.done).toMatchObject({ outcome: "cancelled" })
       expect(core.llm.requests).toEqual([])
       expect(ownConnection(core).all("SELECT id FROM answer")).toEqual([])
+      // The one answer asked in the meeting went with it.
+      const deletions = core.platform.logger.records.filter((record) => record.event === "meeting_deleted")
+      expect(deletions.map((record) => record.fields)).toEqual([{ meetingId: core.meetingId, answers: 1 }])
     })
 
     test("leaves an answer asked outside the meeting to its end", async () => {
