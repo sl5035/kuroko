@@ -479,6 +479,23 @@ describe("a hand-over that is under way", () => {
     expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: replacement }]])
   })
 
+  // A removal counts as a change like a save: or the key that was being opened would follow the word to forget it.
+  it("sends the word to forget a key alone when one that had changed before was removed while it was being opened", async () => {
+    const { vault, storage, ready, start } = handingOver()
+    const keys = start()
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    const { sent, client } = recordingClient()
+    const opening = storage.holdOpening(2)
+    ready(client)
+    await opening
+
+    vault.remove("openai.apiKey")
+    storage.release()
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: null }]])
+  })
+
   it.each([
     ["the names were being read", 1],
     ["a key was being opened", 2]
