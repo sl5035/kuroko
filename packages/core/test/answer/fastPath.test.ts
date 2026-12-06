@@ -796,6 +796,16 @@ describe("a reply that is cut off", () => {
     expect(lines).toEqual([])
   })
 
+  test("by its length after one whole side of a conflict ends the answer as failed too: that side waits for a second, so nothing of the reply was handed on", async () => {
+    const reply = "CONFLICT\n- Theo Brandt has it since 2026-10-10 [E1]\n- Maya Okafor is"
+
+    const { ending, lines, runner } = await answered([said(reply), ended("length")])
+
+    expect(ending).toEqual({ state: "failed", reason: "provider_error" })
+    expect(lines).toEqual([])
+    expect(runner.callsTo("classify")).toEqual([])
+  })
+
   test("after it said NOT_RECORDED on a whole line still ends the answer as not recorded", async () => {
     const { ending } = await answered([said("NOT_RECORDED\nThe excerpts do not"), ended("length")])
 
