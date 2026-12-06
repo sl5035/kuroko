@@ -156,12 +156,14 @@ describe("a key of the timeline that holds one value at a time", () => {
     insertFact(db, { episode: "jonas-1", value: "jonas", from: "2026-10-05T08:00:00.000Z", to: CHANGED, status: "disputed", tier: 2 })
     insertFact(db, { episode: "jonas-watches", value: "jonas", from: CREATED, predicate: "watcher", single: 0 })
     insertFact(db, { episode: "ines-watches", value: "ines", from: CREATED, predicate: "watcher", single: 0 })
+    insertFact(db, { episode: "sam-watches", value: "sam", from: CREATED, predicate: "watcher", single: 0 })
 
     expect(believed(db)).toBe(
       "maya[10-01T09:30,10-10T10:05) jonas[10-05T08:00,10-10T10:05):disputed theo[10-10T10:05,open) sam[10-20T00:00,open):proposed"
     )
-    // Two stretches from one instant are read in the order of their values, not in the order written.
-    expect(believed(db, "watcher")).toBe("ines[10-01T09:30,open) jonas[10-01T09:30,open)")
+    // Stretches from one instant are read in the order of their values. Three are written, in neither that order nor its
+    // reverse: the engine hands over the last written first, and of two rows one of those orders is always the values'.
+    expect(believed(db, "watcher")).toBe("ines[10-01T09:30,open) jonas[10-01T09:30,open) sam[10-01T09:30,open)")
   })
 
   // Here the proposed and the disputed row are there before the asserted ones: in the test above they are the new rows,
