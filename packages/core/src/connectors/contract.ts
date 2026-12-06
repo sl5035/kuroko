@@ -127,7 +127,10 @@ const envelope = {
   source: z.string().min(1),
   /** Unique within its source and account, and stable for the object's life. */
   objectId: z.string().min(1),
-  /** The source's own name for this version. Later versions of an object must sort after earlier ones, code point by code point. */
+  /**
+   * The source's own name for this version. Later versions of an object must sort after earlier ones, code point by code point.
+   * It is never made from what the object says, a hash of it included: a name stays in the log after a deletion erased the content.
+   */
   sourceVersion: z.string().min(1),
   /**
    * How the version was come by. A connector writes `backfill` until a stream's first read reaches its window, then `poll`,
