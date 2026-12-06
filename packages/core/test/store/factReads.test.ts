@@ -4,6 +4,7 @@ import { episodeIdOf } from "../../src/ledger/ids"
 import { insertAccount } from "../../src/store/accounts"
 import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db, SqlValue } from "../../src/store/database"
+import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
 import { currentFacts, factEvidence, factHistory, factsAsOf, type Fact } from "../../src/store/facts"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
@@ -425,6 +426,8 @@ describe("factEvidence", () => {
 describe("the reads of the timeline", () => {
   // What the plan of a statement holds when every row it found is sorted, and not only those that tie on what an index orders.
   const SORT_OF_EVERY_ROW = "USE TEMP B-TREE FOR ORDER BY"
+  // The list of accounts is the one table every read reads whole, to learn which are on their way out: a handful of rows.
+  const butAccounts = (steps: string): string => steps.replaceAll("SCAN source_account", "")
 
   /** The steps the engine takes for the statement a read runs: the read's own, noted as the read hands it to the connection. */
   function planOf(db: Db, read: (noting: Db) => unknown): string {
@@ -434,6 +437,10 @@ describe("the reads of the timeline", () => {
       all<T extends object>(sql: string, ...params: SqlValue[]): T[] {
         ran.push({ sql, params })
         return db.all<T>(sql, ...params)
+      },
+      get<T extends object>(sql: string, ...params: SqlValue[]): T | undefined {
+        ran.push({ sql, params })
+        return db.get<T>(sql, ...params)
       }
     }
     read(noting)
@@ -449,13 +456,13 @@ describe("the reads of the timeline", () => {
 
     expect(history).toContain("USING INDEX fact_key (subject_id=? AND predicate=?)")
     expect(history).not.toContain(SORT_OF_EVERY_ROW)
-    for (const asOf of [asOfNow, asOfThen]) {
-      expect(asOf).toContain("USING INDEX fact_key (subject_id=? AND predicate=? AND valid_from<?)")
-      expect(asOf).not.toContain(SORT_OF_EVERY_ROW)
+    for (const steps of [asOfNow, asOfThen]) {
+      expect(steps).toContain("USING INDEX fact_key (subject_id=? AND predicate=? AND valid_from<?)")
+      expect(steps).not.toContain(SORT_OF_EVERY_ROW)
     }
   })
 
-  test("find a subject's open stretches through the same index, and the evidence of a stretch without reading a whole table", () => {
+  test("find a subject's open stretches through the same index, and the evidence of a stretch without reading a table whole but the list of accounts", () => {
     const db = timelineDatabase()
 
     const current = planOf(db, (noting) => currentFacts(noting, ISSUE))
@@ -464,6 +471,34 @@ describe("the reads of the timeline", () => {
     expect(current).toContain("USING INDEX fact_key (subject_id=?)")
     expect(current).not.toContain(SORT_OF_EVERY_ROW)
     expect(evidence).toMatch(/^SEARCH fact USING INDEX fact_one_version \(episode_id=\?\)/)
-    expect(evidence).not.toContain("SCAN")
+    expect(butAccounts(evidence)).not.toContain("SCAN")
+  })
+
+  test("ask whether an account is on its way out through the subject's id and the key's claims, once for a read of one key, and read no other table whole", () => {
+    const db = timelineDatabase()
+
+    const ofOneKey = [
+      planOf(db, (noting) => factHistory(noting, OWNER, 4)),
+      planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED })),
+      planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED, believedAt: RECORDED }))
+    ]
+    // A subject's open stretches are of several keys, and a stretch's key is known only by its row: these two ask row by row.
+    const ofEachRowsKey = [
+      planOf(db, (noting) => currentFacts(noting, ISSUE)),
+      planOf(db, (noting) => factEvidence(noting, episodeIdOf(OWNER, "maya", CREATED)))
+    ]
+    const entity = planOf(db, (noting) => readEntity(noting, ISSUE))
+
+    for (const steps of [...ofOneKey, ...ofEachRowsKey]) {
+      expect(steps).toContain("SEARCH entity USING INDEX sqlite_autoindex_entity_1 (id=?)")
+      expect(steps).toContain("SEARCH said USING INDEX claim_key (subject_id=? AND predicate=?)")
+      expect(butAccounts(steps)).not.toContain("SCAN")
+    }
+    // A plan marks so a condition that is worked out for every row the statement finds, and not once for the statement.
+    for (const steps of ofOneKey) expect(steps).not.toContain("CORRELATED")
+    expect(entity).toMatch(/^SEARCH entity USING INDEX sqlite_autoindex_entity_1 \(id=\?\)/)
+    // What speaks of a topic is found by the topic's id.
+    expect(entity).toContain("SEARCH claim USING INDEX claim_key (subject_id=?)")
+    expect(butAccounts(entity)).not.toContain("SCAN")
   })
 })

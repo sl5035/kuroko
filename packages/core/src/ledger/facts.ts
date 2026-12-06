@@ -31,7 +31,10 @@ export function ensureEntity(db: Db, entity: SourceEntity, at: string): string {
 export function recomputeKey(db: Db, key: FactKey, at: string): KeyChange {
   const { authoritativeTier } = predicateRule(key.predicate)
   return db.transaction(() => {
-    const single = holdsOneValue(key.predicate, readEntity(db, key.subjectId)?.source ?? null)
+    const subject = readEntity(db, key.subjectId)
+    // A subject of an account on its way out is folded no more: what it has goes with it.
+    if (subject === undefined) return { retracted: 0, inserted: 0, kept: 0 }
+    const single = holdsOneValue(key.predicate, subject.source)
     const claims = keyClaims(db, key)
     const stretches = single ? foldSingle(key, claims, authoritativeTier) : foldMany(key, claims, authoritativeTier)
     return writeKey(db, key, single, stretches, at)

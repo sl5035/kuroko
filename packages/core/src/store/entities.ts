@@ -15,6 +15,7 @@ export interface Entity {
 }
 
 const COLUMNS = "id, type, account_id AS accountId, source, object_id AS objectId, label, created_at AS createdAt"
+const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
 
 /** Stores an entity. One whose id is already there keeps its row and takes the label, when that differs. */
 export function upsertEntity(db: Db, entity: Entity): void {
@@ -31,6 +32,17 @@ export function upsertEntity(db: Db, entity: Entity): void {
   )
 }
 
+/** The entity with this id, unless an account on its way out is where it comes from: such an entity is read no more. */
 export function readEntity(db: Db, id: string): Entity | undefined {
-  return db.get<Entity>(`SELECT ${COLUMNS} FROM entity WHERE id = ?`, id)
+  // A topic has no account, and its label is made of what was said of it: it goes unread while accounts on their way out
+  // alone speak of it. One that nothing speaks of yet is read.
+  return db.get<Entity>(
+    `SELECT ${COLUMNS} FROM entity
+     WHERE id = ?1 AND CASE
+       WHEN account_id IS NOT NULL THEN account_id NOT IN ${BEING_REMOVED}
+       ELSE EXISTS (SELECT 1 FROM claim WHERE subject_id = ?1 AND account_id NOT IN ${BEING_REMOVED})
+         OR NOT EXISTS (SELECT 1 FROM claim WHERE subject_id = ?1 AND account_id IN ${BEING_REMOVED})
+     END`,
+    id
+  )
 }
