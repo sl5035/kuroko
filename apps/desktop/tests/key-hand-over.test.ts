@@ -251,6 +251,52 @@ describe("a key that is saved or removed in the vault", () => {
     await keys.handedOver(again)
     expect(await heldBy(again)).toEqual(["deepgram.apiKey"])
   })
+
+  // Until that core is told, it answers with the key that was removed, and the Keychain may be long over the others.
+  it("is forgotten by a core that outlived its connection before any key is opened for it, within the supervisor's own call", async () => {
+    const { vault, ready, connectionLost, start } = handingOver()
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const keys = start()
+    const earlier = recordingClient()
+    ready(earlier.client)
+    await keys.handedOver(earlier.client)
+    connectionLost()
+    vault.remove("openai.apiKey")
+    // Removed and saved again: under this name there is a key to send, and none to forget.
+    vault.remove("deepgram.apiKey")
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+
+    const { sent, client } = recordingClient()
+    ready(client)
+    // Nothing was awaited yet: no window's question can have reached the core before this.
+    expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: null }]])
+
+    await keys.handedOver(client)
+    expect(sent).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: null }],
+      ["secrets.set", { name: "deepgram.apiKey", value: DEEPGRAM_KEY }]
+    ])
+  })
+
+  // What a core holds is what the vault opens: a key that no longer opens is as good as not set, there as in a new core.
+  it("is forgotten by a core that outlived its connection when it was saved since the app started and no longer opens", async () => {
+    const { client, home } = await ownTestCore()
+    const { vault, storage, ready, connectionLost, start } = handingOver()
+    const keys = start()
+    ready(client)
+    await keys.handedOver(client)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    expect(await heldBy(client)).toEqual(["openai.apiKey"])
+    connectionLost()
+    storage.opens = false
+
+    const again = await connectedAgain(home)
+    ready(again)
+    await keys.handedOver(again)
+
+    expect(await heldBy(again)).toEqual([])
+  })
 })
 
 describe("a key that could not be handed over", () => {

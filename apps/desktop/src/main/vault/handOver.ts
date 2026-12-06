@@ -26,8 +26,11 @@ const SCOPE = "vault"
  */
 export function handOverKeys({ vault, core, logger }: KeyHandOverDeps): KeyHandOver {
   // How often each name was saved or removed since the app started. A core that outlived its connection is told of
-  // these again, also to forget a key that is gone, and a count that moved says a key changed while it was opened.
+  // these again, to forget one that no longer opens, and a count that moved says a key changed while it was opened.
   const changes = new Map<SecretName, number>()
+  // The names whose key was removed since the app started and not saved again. A core that outlived its connection
+  // holds such a key until it is told, so a hand-over begins by telling it to forget each, before any key is opened.
+  const gone = new Set<SecretName>()
   // The hand-over of every key that was begun last: the connection it is to, and when the last key has been sent.
   let pass: { client: Pick<Client, "call">; done: Promise<void> } | null = null
 
@@ -40,12 +43,15 @@ export function handOverKeys({ vault, core, logger }: KeyHandOverDeps): KeyHandO
   }
 
   /**
-   * Opens each key and sends it. It stops once the supervisor has let go of the connection, and leaves out a key that
-   * changed while it was being opened: that change was sent as it was made, and is the newer.
+   * Tells the core to forget each key that is gone, then opens each key and sends it. It stops once the supervisor has let go of the
+   * connection, and leaves out a key that changed while it was being opened: that change was sent as it was made, and is the newer.
    */
   async function sendAll(client: Pick<Client, "call">): Promise<void> {
+    for (const name of gone) send(client, name, null)
     for (const name of new Set([...(await vault.names()), ...changes.keys()])) {
       if (core.client !== client) return
+      // This connection was told to forget it: as this began, or as the key was removed.
+      if (gone.has(name)) continue
       const count = changes.get(name)
       const value = await vault.open(name)
       // The connection can only have gone, and the key only have changed, while it was being opened.
@@ -70,6 +76,8 @@ export function handOverKeys({ vault, core, logger }: KeyHandOverDeps): KeyHandO
   core.onChange(coreChanged)
   vault.onChange(({ name, value }) => {
     changes.set(name, (changes.get(name) ?? 0) + 1)
+    if (value === null) gone.add(name)
+    else gone.delete(name)
     if (core.client !== null) send(core.client, name, value)
   })
   return {
