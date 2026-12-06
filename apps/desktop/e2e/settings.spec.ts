@@ -339,7 +339,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
 })
 
-test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called", async ({
+test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called and no stream opened", async ({
   home,
   launchApp
 }) => {
@@ -378,10 +378,13 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   await expect(settings.getByText(/^No source is connected yet/)).toHaveCount(0)
   await settings.screenshot({ path: test.info().outputPath("sources.png") })
 
-  // No model was called: the core holds no key, and loading a source asks no model without one.
+  // No model was called: the core holds no key, and loading a source asks no model without one. No meeting was run either.
   await showSection(settings, "Usage")
   await expect(settings.getByText("No model was called in the last seven days.")).toBeVisible()
-  expect((await client.call("usage.summary", {})).usage).toEqual([])
+  await expect(settings.getByText("No speech-to-text stream was opened in the last seven days.")).toBeVisible()
+  const { usage, speech } = await client.call("usage.summary", {})
+  expect(usage).toEqual([])
+  expect(speech).toEqual([])
   await settings.screenshot({ path: test.info().outputPath("usage.png") })
   client.close()
 
