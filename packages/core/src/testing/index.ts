@@ -14,6 +14,17 @@ export { MemoryLogger, type LogRecord } from "./memoryLogger"
 export { RecordedHttp, UnrecordedRequestError, type RecordedExchange, type SeenRequest } from "./recordedHttp"
 export { ScriptedLlm, UnscriptedCallError, type EmbedStep, type ReplyStep, type ScriptedReply } from "./scriptedLlm"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
+export {
+  ScriptedSource,
+  ScriptedStream,
+  type ScriptedBatch,
+  type ScriptedCall,
+  type ScriptedCheck,
+  type ScriptedFailure,
+  type ScriptedPause,
+  type ScriptedSourceOptions,
+  type SyncStep
+} from "./scriptedSource"
 export { ScriptedStt, ScriptedSttStream, type ScriptedLine, type ScriptedSttOptions } from "./scriptedStt"
 export { assertTemporaryHome, tempHome, type TempHome } from "./tempHome"
 export { createTestPlatform, type TestPlatform, type TestPlatformOptions } from "./testPlatform"
