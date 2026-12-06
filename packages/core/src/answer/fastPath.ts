@@ -454,9 +454,10 @@ function checkedReply(
     ending(complete: boolean): FastPathEnding {
       if (word === "NOT_RECORDED") return { state: "not_recorded", reason: "model_said_so" }
       if (word === "NEEDS_DEEP") return { state: "not_recorded", reason: "needs_deep_search" }
+      // A reply cut off before a line passed that could be shown, one side of a conflict being none, is a failed call. A line
+      // held for its check counts as passed, whatever became of it: no check decides whether a call failed.
+      if (!complete && admitted < (word === "CONFLICT" ? 2 : 1)) return { state: "failed", reason: "provider_error" }
       const shown = passed.filter((entry) => entry.n !== undefined)
-      // A reply that was cut off before anything was shown is a failed call, not an answer that nothing is recorded.
-      if (shown.length === 0 && !complete) return { state: "failed", reason: "provider_error" }
       const standing = shown.filter((entry) => entry.state !== "withdrawn").map((entry) => entry.line)
       if (standing.length === 0) {
         // Lines that were taken away, or never confirmed, were not supported: that says more than that a source changed.

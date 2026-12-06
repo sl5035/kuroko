@@ -3265,24 +3265,30 @@ describe("a line that rests on search by meaning alone, in a store whose setting
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", text: OWNER_LINE })
   })
 
-  test("is dropped as stale when a source of its answer changed while it was held, though its check then confirms it: the answer ends as not recorded because the source is stale", async () => {
-    const { bench, engine, runner, told, logger } = await withdrawing({ foundBy: ISSUE_BY_MEANING })
-    const whileHeld = pause()
-    runner.reply(said(`${OWNER_LINE}\n`), ended())
-    runner.check(whileHeld.step, ...STATED)
+  test.each<[string, ReplyStep[]]>([
+    ["whole", [said(`${OWNER_LINE}\n`), ended()]],
+    ["cut off for its length below the line", [said(`${OWNER_LINE}\n- The cap on webhook`), ended("length")]]
+  ])(
+    "is dropped as stale when a source of its answer changed while it was held, though its check then confirms it: the answer ends as not recorded because the source is stale, its reply %s",
+    async (_how, reply) => {
+      const { bench, engine, runner, told, logger } = await withdrawing({ foundBy: ISSUE_BY_MEANING })
+      const whileHeld = pause()
+      runner.reply(...reply)
+      runner.check(whileHeld.step, ...STATED)
 
-    const id = engine.ask({ question: QUESTION, trigger: "typed" })
-    await whileHeld.reached
-    append(bench, [removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")])
-    await deriveQueued(bench)
-    whileHeld.resume()
-    const end = await told.end(id)
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await whileHeld.reached
+      append(bench, [removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")])
+      await deriveQueued(bench)
+      whileHeld.resume()
+      const end = await told.end(id)
 
-    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
-    expect(toldBesideTheStages(told, id)).toEqual(["end"])
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "source_stale", text: null, lines: null })
-    expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, droppedStale: 1 })
-  })
+      expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+      expect(toldBesideTheStages(told, id)).toEqual(["end"])
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "source_stale", text: null, lines: null })
+      expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, droppedStale: 1 })
+    }
+  )
 
   test.each<[string, string, ReplyStep[], Record<string, number>]>([
     ["confirms it", "source_stale", STATED, { droppedStale: 2 }],
@@ -3394,18 +3400,70 @@ describe("a line that rests on search by meaning alone, in a store whose setting
     expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, droppedHeld: 1 })
   })
 
-  test("ends its answer as a failed call when it was the one whole line of a reply cut off for its length, and was dropped: no line was shown", async () => {
-    const { bench, engine, runner, told, logger } = await withdrawing({ foundBy: ISSUE_BY_MEANING })
+  test.each<[string, ReplyStep[]]>([
+    ["comes late", [threw(new ProviderError("openai", "timeout"))]],
+    ["does not find it stated", [said(verdict("NOT_STATED")), ended()]],
+    ["finds against it", contradictedBy("E1.3")]
+  ])(
+    "ends its answer as not recorded, unsupported, and not as a failed call, when it was the one whole line of a reply cut off for its length and its check %s: no check ends an answer as failed",
+    async (_how, verdictOnTheHeadline) => {
+      const { bench, engine, runner, told, logger } = await withdrawing({ foundBy: ISSUE_BY_MEANING })
+      runner.reply(said(`${OWNER_LINE}\n- The cap on webhook`), ended("length"))
+      runner.check(...verdictOnTheHeadline)
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", text: null, lines: null })
+      expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, droppedHeld: 1 })
+    }
+  )
+
+  test("ends its answer as cited when it was the one whole line of a reply cut off for its length and its check confirms it", async () => {
+    const { bench, engine, runner, told } = await withdrawing({ foundBy: ISSUE_BY_MEANING })
     runner.reply(said(`${OWNER_LINE}\n- The cap on webhook`), ended("length"))
-    runner.check(threw(new ProviderError("openai", "timeout")))
+    runner.check(...STATED)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: OWNER_LINE })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...CONFIRMED }])
+  })
+
+  test("is none while its line is unfinished: a reply cut off for its length before a line of it was whole is a failed call, and no checker is asked", async () => {
+    const { bench, engine, runner, told, logger } = await withdrawing({ foundBy: ALL_BY_MEANING })
+    runner.reply(said("Theo Brandt owns the billing migration [E1]"), ended("length"))
 
     const id = engine.ask({ question: QUESTION, trigger: "typed" })
     const end = await told.end(id)
 
     expect(end).toMatchObject({ outcome: "failed", reason: "provider_error" })
+    expect(runner.callsTo("classify")).toEqual([])
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "failed", reason: "provider_error", text: null, lines: null })
-    expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, droppedHeld: 1 })
+    expect(logged(logger)).toMatchObject(NONE_COUNTED)
   })
+
+  test.each<[string, ReplyStep[]]>([
+    ["confirms it", [said(verdict("SUPPORTED", ["E1.3", "E1.5"])), ended()]],
+    ["does not find it stated", [said(verdict("NOT_STATED")), ended()]]
+  ])(
+    "is nothing that could be shown while it is the one whole side of a conflict: a reply cut off for its length after it is a failed call, also when its check %s",
+    async (_how, verdictOnTheSide) => {
+      const { bench, engine, runner, told } = await withdrawing({ foundBy: ISSUE_BY_MEANING })
+      runner.reply(said("CONFLICT\n- Theo Brandt has it since 2026-10-10 [E1]\n- Maya Okafor is"), ended("length"))
+      runner.check(...verdictOnTheSide)
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "failed", reason: "provider_error" })
+      expect(runner.callsTo("classify")).toHaveLength(1)
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "failed", reason: "provider_error", text: null, lines: null })
+    }
+  )
 
   test("can be all an answer rests on: where every hit was found by meaning alone and the search by word ended well, the model is still asked, about every one of them", async () => {
     const { engine, runner, told, logger } = await withdrawing({ foundBy: ALL_BY_MEANING })
