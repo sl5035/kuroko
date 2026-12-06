@@ -31,6 +31,7 @@ const SETTINGS_AS_NEW = SETTINGS_SCHEMA.parse(Object.fromEntries(SETTING_KEYS.ma
 // Every setting as a core has it once its user has changed each of them.
 const CHANGED: Settings = {
   "answer.notes": "I lead the billing team.\nI joined in March.",
+  "answer.withdraw": true,
   "stt.provider": "deepgram",
   "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" },
   "models.roles": {

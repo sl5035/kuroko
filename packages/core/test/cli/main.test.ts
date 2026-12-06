@@ -1898,6 +1898,17 @@ describe("kuroko settings", () => {
     expect(sent.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("stt.endpoints: {}", `stt.endpoints: ${local}`)}`)
   })
 
+  test("set turns the setting that lets a checked line be withdrawn on with true, and off again with false", async () => {
+    const { home } = await ownTestCore()
+    const [on, off] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["settings", "set", "answer.withdraw", "true", ...homeFlag(home)], on)).toBe(0)
+    expect(await runCommand(["settings", "set", "answer.withdraw", "false", ...homeFlag(home)], off)).toBe(0)
+
+    expect(on.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("answer.withdraw: false", "answer.withdraw: true")}`)
+    expect(off.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED}`)
+  })
+
   test("prints what is wrong and the usage, exits with 2 and asks no core anything when the value does not fit the setting", async () => {
     const standIn = await answeringCore({})
     const host = ownHost()
