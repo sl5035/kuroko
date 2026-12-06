@@ -1365,6 +1365,25 @@ describe("a core that goes away in a meeting", () => {
     expect(third.methods()).toEqual(["events.subscribe", "session.start"])
   })
 
+  // A connection that has closed refuses every call by itself. One left open shows that the controller makes none.
+  it("asks nothing of a connection the supervisor let go of while its keys were on their way, though it still takes calls", async () => {
+    const keys = heldKeys()
+    const { core, supervisor, controller, coreGoes } = setup({ keys })
+    keys.sent(core.client)
+    await controller.start({ keep: true })
+    coreGoes()
+    const second = scriptedCore()
+    supervisor.becomes("ready", second.client)
+    await settle()
+
+    supervisor.becomes("restarting")
+    keys.sent(second.client)
+    await settle()
+
+    expect(second.methods()).toEqual(["events.subscribe"])
+    expect(controller.standing).toBe("waiting")
+  })
+
   it("ends the meeting here when the core that is back will not carry it on, and tells the windows why, and that it was kept", async () => {
     const { supervisor, controller, capture, notices, coreGoes, logged } = setup()
     await controller.start({ keep: true })
