@@ -11,11 +11,20 @@ import {
   type Batch,
   type CheckResult,
   type Connector,
+  type ConnectorCapabilities,
+  type Container,
   type Cursor,
+  type EventKind,
+  type GoneItem,
   type IdPage,
+  type ItemFailure,
   type ItemRef,
+  type PushHandlers,
   type Reading,
-  type SyncWindow
+  type SourceEvent,
+  type Subscription,
+  type SyncWindow,
+  type Visibility
 } from "../../src/connectors/contract"
 
 const AT = "2026-10-10T09:00:00.000Z"
@@ -137,12 +146,15 @@ describe("what an item carries beside its fields", () => {
       statusCategory: "started"
     }
     const unplaced = { ...TRACKED, refs: {}, statusCategory: null }
+    // An item nobody is assigned to may say so with an empty list.
+    const unassigned = { ...TRACKED, refs: { assignee: [] } }
 
-    expect([TRACKED, whole, unplaced].map((payload) => schema.parse(payload))).toEqual([TRACKED, whole, unplaced])
+    expect([TRACKED, whole, unplaced, unassigned].map((payload) => schema.parse(payload))).toEqual([TRACKED, whole, unplaced, unassigned])
     expect(faultOf(schema, { ...TRACKED, refs: { lead: "linear:user:u-maya" } })).toBe("refs: unrecognized_keys")
     expect(faultOf(schema, { ...TRACKED, refs: { assignee: [""] } })).toBe("refs.assignee.0: too_small")
     expect(faultOf(schema, { ...TRACKED, refs: { assignee: "linear:user:u-theo" } })).toBe("refs.assignee: invalid_type")
     expect(faultOf(schema, { ...TRACKED, refs: { status: "" } })).toBe("refs.status: too_small")
+    expect(faultOf(schema, { ...TRACKED, refs: { status: ["state-started"] } })).toBe("refs.status: invalid_type")
     expect(faultOf(schema, { ...TRACKED, statusCategory: "open" })).toBe("statusCategory: invalid_value")
   })
 
@@ -176,6 +188,11 @@ describe("a person", () => {
     expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, handle: "" })).toBe("handle: too_small")
     expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, email: "" })).toBe("email: too_small")
     expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, bot: undefined })).toBe("bot: invalid_type")
+  })
+
+  test("refuses a link that is no link, and a creation time that is not of the form every time has", () => {
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, url: "not a link" })).toBe("url: invalid_format")
+    expect(faultOf(PAYLOAD_SCHEMAS.person, { ...PERSON, createdAt: "2026-10-10T09:00:00Z" })).toBe("createdAt: invalid_format")
   })
 
   test("alone may leave open when it was created: an object of every other kind must say", () => {
@@ -274,5 +291,44 @@ describe("a connector", () => {
     >()
     expectTypeOf<Parameters<Required<Connector>["fetch"]>>().toEqualTypeOf<[stream: string, items: ItemRef[], signal: AbortSignal]>()
     expectTypeOf<Parameters<Required<Connector>["listIds"]>>().toEqualTypeOf<[stream: string, cursor: Cursor | null, signal: AbortSignal]>()
+  })
+
+  // A member that is widened or made optional still compiles wherever it is used: only its exact type refuses the change.
+  test("has exactly the members the contract names, each of its exact type: so have its capabilities, handlers and subscription", () => {
+    expectTypeOf<Connector>().toEqualTypeOf<{
+      readonly source: string
+      readonly capabilities: ConnectorCapabilities
+      check(signal: AbortSignal): Promise<CheckResult>
+      streams(): Promise<string[]>
+      sync(stream: string, cursor: Cursor | null, window: SyncWindow, signal: AbortSignal): AsyncIterable<Batch>
+      fetch?(stream: string, items: ItemRef[], signal: AbortSignal): Promise<Reading>
+      listIds?(stream: string, cursor: Cursor | null, signal: AbortSignal): AsyncIterable<IdPage>
+      subscribe?(handlers: PushHandlers): Subscription
+    }>()
+    expectTypeOf<ConnectorCapabilities>().toEqualTypeOf<{
+      incremental: boolean
+      fidelity: "append" | "upsert" | "mirror"
+      push: boolean
+      listed: EventKind[]
+      pollSeconds: number
+    }>()
+    expectTypeOf<PushHandlers>().toEqualTypeOf<{ onEvents(stream: string, reading: Reading): Promise<void>; onGap(): void }>()
+    expectTypeOf<Subscription>().toEqualTypeOf<{ close(): Promise<void> }>()
+  })
+
+  test("answers a check, a sync, a read by id and a listing with exactly the shapes the contract names", () => {
+    expectTypeOf<CheckResult>().toEqualTypeOf<{
+      problem: "auth_failed" | "forbidden" | null
+      identity: { ref: string; name: string } | null
+      missing: string[]
+      containers: Container[]
+      expiresAt: string | null
+    }>()
+    expectTypeOf<Container>().toEqualTypeOf<{ id: string; name: string; visibility: Visibility }>()
+    expectTypeOf<Batch>().toEqualTypeOf<{ events: SourceEvent[]; cursor: Cursor; failures: ItemFailure[]; resumeAt?: string }>()
+    expectTypeOf<Reading>().toEqualTypeOf<{ events: SourceEvent[]; gone: GoneItem[]; failures: ItemFailure[]; at: string }>()
+    expectTypeOf<GoneItem>().toEqualTypeOf<{ objectId: string; kind: EventKind; how: "deleted" | "hidden" }>()
+    expectTypeOf<IdPage>().toEqualTypeOf<{ ids: ItemRef[]; cursor: Cursor }>()
+    expectTypeOf<ItemRef>().toEqualTypeOf<{ objectId: string; kind: EventKind }>()
   })
 })

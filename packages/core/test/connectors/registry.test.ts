@@ -109,6 +109,11 @@ describe("CONNECTORS", () => {
     expectTypeOf<Parameters<BuildOptions<"fixture">["secret"]>[0]>().toEqualTypeOf<"token">()
     expectTypeOf<Parameters<ConnectorOptions<"fixture">["secret"]>[0]>().toEqualTypeOf<"token">()
   })
+
+  // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
+  test("declares no rate profile for the fixture", () => {
+    expect(CONNECTORS.fixture.rateProfile).toBeNull()
+  })
 })
 
 describe("createConnector", () => {
