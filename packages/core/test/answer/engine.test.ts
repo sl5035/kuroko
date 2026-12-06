@@ -2554,6 +2554,32 @@ describe("an answer in a store whose setting lets a checked line be withdrawn", 
     ])
   })
 
+  test("leaves a line that its own check withdrew as it went, when its headline is withdrawn after it: the line is told once, and keeps the reason its own check gave", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    const whileTheHeadlineIsChecked = pause()
+    runner.reply(said(TWO_LINES), ended())
+    runner.check(whileTheHeadlineIsChecked.step, ...contradictedBy("E1.3"))
+    runner.check(...contradictedBy("E3.2"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileTheHeadlineIsChecked.reached
+    await eventLoopTurn()
+    const beforeTheHeadlinesVerdict = checksTold(told, id)
+    whileTheHeadlineIsChecked.resume()
+    const end = await told.end(id)
+
+    expect(beforeTheHeadlinesVerdict).toEqual([{ n: 2, ...WITHDRAWN }])
+    expect(checksTold(told, id)).toEqual([
+      { n: 2, ...WITHDRAWN },
+      { n: 1, ...WITHDRAWN }
+    ])
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...WITHDRAWN },
+      { n: 2, kind: "bullet", ...WITHDRAWN }
+    ])
+  })
+
   test("never shows a line that passes after its headline was withdrawn: the line is put to no checker, and the log line counts it as dropped", async () => {
     const { bench, engine, runner, told, logger } = await withdrawing()
     const afterTheHeadline = pause()
