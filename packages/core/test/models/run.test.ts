@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 import type { ModelCatalog, TextRole } from "../../src/models/config"
 import type { ProviderClient } from "../../src/models/registry"
 import { EMBED_BATCH, EMBED_LIMIT_MS, FIRST_RETRY_MS, LONGEST_RETRY_MS, ROLE_LIMITS, STALL_MS } from "../../src/models/run"
-import { ProviderError, type LlmEvent, type ProviderFailure } from "../../src/models/types"
+import { ProviderError, type LlmEvent, type ProviderFailure, type RoleRequest } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { hashEmbedding, type ReplyStep, type ScriptedLlm } from "../../src/testing/index"
 import {
@@ -29,6 +29,8 @@ const PLAIN_END: LlmEvent = {
   usage: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
   stop: "complete"
 }
+/** The question as a caller sends it that wants its call sent once. */
+const ONCE: RoleRequest = { ...ASK, once: true }
 
 function down(): ProviderError {
   return new ProviderError("openai", "unavailable", 503)
@@ -213,11 +215,11 @@ describe("a reply", () => {
 })
 
 describe("the limits on a reply", () => {
-  test("are 8 and 30 seconds for a fast answer, 20 and 120 for a deep one, 5 and 20 for the small jobs, and 10 seconds of silence", () => {
+  test("are 8 and 30 seconds for a fast answer, 20 and 120 for a deep one, 2.5 and 2.5 to classify, 5 and 20 to extract, and 10 seconds of silence", () => {
     expect(ROLE_LIMITS).toEqual({
       "answer.fast": { firstTokenMs: 8_000, totalMs: 30_000 },
       "answer.deep": { firstTokenMs: 20_000, totalMs: 120_000 },
-      classify: { firstTokenMs: 5_000, totalMs: 20_000 },
+      classify: { firstTokenMs: 2_500, totalMs: 2_500 },
       extract: { firstTokenMs: 5_000, totalMs: 20_000 }
     })
     expect(STALL_MS).toBe(10_000)
@@ -225,6 +227,8 @@ describe("the limits on a reply", () => {
 
   describe.each(ROLES)("for %s", (role) => {
     const { firstTokenMs, totalMs } = ROLE_LIMITS[role]
+    // Where both limits fall on one millisecond, the cut is named for the overall one.
+    const noFirstToken = firstTokenMs === totalMs ? "overall" : "first_token"
 
     test("end a call that has brought no text by the first-token deadline, to the millisecond, as timed out", async () => {
       const { runner, openai, clock, db } = openModelBench()
@@ -239,7 +243,7 @@ describe("the limits on a reply", () => {
       await clock.turn()
 
       expect(justBefore).toEqual([])
-      expect(calls(db)).toMatchObject([{ role, outcome: "timeout", errorCode: "first_token", firstTokenMs: null, totalMs: firstTokenMs }])
+      expect(calls(db)).toMatchObject([{ role, outcome: "timeout", errorCode: noFirstToken, firstTokenMs: null, totalMs: firstTokenMs }])
       expect(openai.requests[0]?.signal?.aborted).toBe(true)
       // Nothing had been handed on, so the call is tried once more, and ends the same way.
       await elapse(clock, FIRST_RETRY_MS + firstTokenMs)
@@ -248,8 +252,8 @@ describe("the limits on a reply", () => {
       expect(failure).toMatchObject({ provider: "openai", failure: "timeout" })
       expect(reply.events).toEqual([])
       expect(outcomes(db)).toEqual([
-        ["timeout", "first_token"],
-        ["timeout", "first_token"]
+        ["timeout", noFirstToken],
+        ["timeout", noFirstToken]
       ])
     })
 
@@ -447,17 +451,17 @@ describe("the limits on a reply", () => {
     openai.reply(["On ", { pauseMs: HOUR }, "Monday."])
     openai.reply([{ pauseMs: HOUR }, "Monday."])
 
-    const well = reading(runner.stream("classify", ASK))
+    const well = reading(runner.stream("extract", ASK))
     await clock.turn()
     await elapse(clock, 500)
     await well.ended
     const afterOneThatWentWell = clock.pendingTimers
-    const stalled = reading(runner.stream("classify", ASK))
+    const stalled = reading(runner.stream("extract", ASK))
     await clock.turn()
     await elapse(clock, STALL_MS)
     await stalled.ended
     const afterOneThatStalled = clock.pendingTimers
-    const cancelled = reading(runner.stream("classify", { ...ASK, signal: caller.signal }))
+    const cancelled = reading(runner.stream("extract", { ...ASK, signal: caller.signal }))
     await clock.turn()
     caller.abort()
     await cancelled.ended
@@ -792,6 +796,139 @@ describe("the wait before a reply is tried again", () => {
   })
 })
 
+describe("a call that is sent once", () => {
+  test("for classify takes a reply whose first text comes at 2,499 ms", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply([{ pauseMs: 2_499 }, "just in time"])
+
+    const reply = reading(runner.stream("classify", ONCE))
+    await clock.turn()
+    clock.advance(2_499)
+
+    expect(await reply.ended).toBeUndefined()
+    expect(textOf(reply.events)).toBe("just in time")
+    expect(calls(db)).toMatchObject([{ role: "classify", outcome: "ok", firstTokenMs: 2_499, totalMs: 2_499 }])
+  })
+
+  test("for classify is cut at 2,500 ms, to the millisecond, and is not sent again", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.replyAlways([{ pauseMs: 2_500 }, "too late"])
+    const began = clock.monotonic()
+    let endedAfterMs: number | undefined
+
+    const reply = reading(runner.stream("classify", ONCE))
+    void reply.ended.then(() => (endedAfterMs = clock.monotonic() - began))
+    await clock.turn()
+    clock.advance(2_499)
+    await clock.turn()
+    const justBefore = calls(db)
+    clock.advance(1)
+    await clock.turn()
+    await elapse(clock, 10_000)
+
+    const failure = await reply.ended
+    expect(justBefore).toEqual([])
+    expect(failure).toBeInstanceOf(ProviderError)
+    expect(failure).toMatchObject({ provider: "openai", failure: "timeout" })
+    expect(endedAfterMs).toBe(2_500)
+    expect(calls(db)).toMatchObject([{ role: "classify", outcome: "timeout", errorCode: "overall", firstTokenMs: null, totalMs: 2_500 }])
+    expect(openai.requests).toHaveLength(1)
+  })
+
+  test.each<[string, ProviderError]>([
+    ["unavailable", down()],
+    ["rate_limited, with a wait of 1,000 ms", new ProviderError("openai", "rate_limited", 429, 1_000)]
+  ])("is not tried again after a failure that a second try could mend, %s: the failure is the caller's at once", async (_what, failed) => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply([{ fail: failed }]).reply(["never asked for"])
+    const began = clock.monotonic()
+    let endedAfterMs: number | undefined
+
+    const reply = reading(runner.stream("classify", ONCE))
+    void reply.ended.then(() => (endedAfterMs = clock.monotonic() - began))
+    await clock.turn()
+    await elapse(clock, LONGEST_RETRY_MS)
+
+    expect(await reply.ended).toBe(failed)
+    expect(endedAfterMs).toBe(0)
+    expect(openai.requests).toHaveLength(1)
+    expect(outcomes(db)).toEqual([["error", failed.failure]])
+  })
+
+  test.each<[string, RoleRequest]>([
+    ["no word of it", ASK],
+    ["the word that it need not be", { ...ASK, once: false }]
+  ])("is its caller's to ask for: with %s, the same late call is sent again after a quarter of a second", async (_what, request) => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.replyAlways([{ pauseMs: 2_500 }, "too late"])
+    const began = clock.monotonic()
+    let endedAfterMs: number | undefined
+
+    const reply = reading(runner.stream("classify", request))
+    void reply.ended.then(() => (endedAfterMs = clock.monotonic() - began))
+    await clock.turn()
+    await elapse(clock, 2_500 + 250 + 2_500)
+
+    expect(await reply.ended).toMatchObject({ provider: "openai", failure: "timeout" })
+    expect(endedAfterMs).toBe(5_250)
+    expect(openai.requests).toHaveLength(2)
+    expect(outcomes(db)).toEqual([
+      ["timeout", "overall"],
+      ["timeout", "overall"]
+    ])
+  })
+
+  test("is the runner's to know: its provider is sent the request that the same call without the word sends", async () => {
+    const { runner, openai } = openModelBench()
+    openai.replyAlways(["On Monday."])
+
+    await eventsOf(runner.stream("classify", ONCE))
+    await eventsOf(runner.stream("classify", ASK))
+
+    const [sentOnce, sentAsEver] = openai.requests.map(({ signal: _signal, ...request }) => request)
+    expect(sentOnce).toStrictEqual(sentAsEver)
+    expect(sentOnce).not.toHaveProperty("once")
+  })
+
+  test("counts with its role's breaker: three that came late side by side turn the next away for 60 seconds, to the millisecond", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.replyAlways([{ pauseMs: 2_500 }, "too late"])
+
+    const late = [1, 2, 3].map(() => reading(runner.stream("classify", ONCE)))
+    await clock.turn()
+    clock.advance(2_500)
+    await clock.turn()
+    const fourth = await failureOf(eventsOf(runner.stream("classify", ONCE)))
+    const afterTheFourth = { requests: openai.requests.length, lastRow: outcomes(db).at(-1) }
+    clock.advance(59_999)
+    const fifth = await failureOf(eventsOf(runner.stream("classify", ONCE)))
+    const requestsJustBefore = openai.requests.length
+    clock.advance(1)
+    openai.reply(["Back again."])
+    const sixth = await eventsOf(runner.stream("classify", ONCE))
+
+    expect(await Promise.all(late.map((reply) => reply.ended))).toMatchObject([
+      { failure: "timeout" },
+      { failure: "timeout" },
+      { failure: "timeout" }
+    ])
+    expect(fourth).toMatchObject({ provider: "openai", failure: "unavailable" })
+    expect(afterTheFourth).toEqual({ requests: 3, lastRow: ["error", "breaker_open"] })
+    expect(fifth).toMatchObject({ provider: "openai", failure: "unavailable" })
+    expect(requestsJustBefore).toBe(3)
+    expect(textOf(sixth)).toBe("Back again.")
+    expect(openai.requests).toHaveLength(4)
+    expect(outcomes(db)).toEqual([
+      ["timeout", "overall"],
+      ["timeout", "overall"],
+      ["timeout", "overall"],
+      ["error", "breaker_open"],
+      ["error", "breaker_open"],
+      ["ok", null]
+    ])
+  })
+})
+
 describe("a role's breaker", () => {
   test("opens with the third try in a row that failed, and sends the role's calls to its backup model at that model's effort", async () => {
     const bench = openModelBench()
@@ -843,10 +980,10 @@ describe("a role's breaker", () => {
     const { runner, openai, clock, db } = openModelBench()
     openai.replyAlways([{ pauseMs: HOUR }, "too late"])
 
-    const first = reading(runner.stream("classify", ASK))
+    const first = reading(runner.stream("extract", ASK))
     await clock.turn()
     await elapse(clock, 2 * 5_000 + 250)
-    const second = reading(runner.stream("classify", ASK))
+    const second = reading(runner.stream("extract", ASK))
     await clock.turn()
     await elapse(clock, 5_000 + 500)
 
