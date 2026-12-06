@@ -390,6 +390,53 @@ describe("an excerpt the pack cut short", () => {
     expect(segments.map((segment) => segment.text)).toEqual(kept)
   })
 
+  test.each([
+    ["a carriage return", "\r"],
+    ["a line separator", "\u2028"],
+    ["a paragraph separator", "\u2029"]
+  ])(
+    "gives every line the pack kept where %s stands before each line feed: its lines are counted as the pack's before one is parted there",
+    (_what, end) => {
+      const lines = Array.from({ length: 60 }, (_, index) => `Note ${index + 1} of the ledger review`.padEnd(230, "."))
+      const excerpt = packedAlone(chunkOf([lines.join(`${end}\n`)], { unitKind: "document" }))
+      // The pack ends a line at the line feed alone: what it kept of each line but the last, which it trimmed, ends in the other character.
+      const kept = excerpt.text.split("\n").map((line) => line.trim())
+
+      const { segments } = segmentExcerpt(excerpt, ONE_EVENT)
+
+      expect(excerpt.cut).toBe(true)
+      expect(kept.length).toBeGreaterThan(3)
+      expect(kept.length).toBeLessThan(40)
+      expect(kept).toEqual(lines.slice(0, kept.length))
+      expect(segments.map((segment) => segment.text)).toEqual(kept)
+    }
+  )
+
+  // To the pack a form feed and a vertical tab each end a line, and a carriage return and the two separators end none.
+  test.each([
+    ["a form feed", "\f"],
+    ["a vertical tab", "\v"],
+    ["a carriage return and a line feed", "\r\n"],
+    ["a line separator and a line feed", "\u2028\n"],
+    ["a paragraph separator and a line feed", "\u2029\n"]
+  ])(
+    "counts the lines before the span the cut falls in as the pack does, with %s between the lines of the span before it",
+    (_what, end) => {
+      const opening = Array.from({ length: 4 }, (_, index) => `Opening note ${index + 1}`)
+      const later = Array.from({ length: 60 }, (_, index) => `Later note ${index + 1}`.padEnd(230, "."))
+      const excerpt = packedAlone(chunkOf([opening.join(end), later.join("\n")], { unitKind: "document" }))
+      const kept = excerpt.text.split("\n").map((line) => line.trim())
+
+      const { segments } = segmentExcerpt(excerpt, timesOf(2))
+
+      expect(excerpt.cut).toBe(true)
+      expect(kept.length).toBeGreaterThan(opening.length)
+      expect(kept.length).toBeLessThan(40)
+      expect(kept).toEqual([...opening, ...later].slice(0, kept.length))
+      expect(segments.map((segment) => segment.text)).toEqual(kept)
+    }
+  )
+
   test("leaves out a span that begins beyond the cut, and the lines beyond it of the span the cut falls in", () => {
     const long = Array.from({ length: 40 }, (_, index) => `Line ${index + 1} of the first document`.padEnd(230, ".")).join("\n")
     const excerpt = packedAlone(chunkOf([long, "A second part, which the pack had no room for."], { unitKind: "document" }))
