@@ -159,7 +159,7 @@ function currentChunks(db: Db, hits: readonly RetrievedChunk[]): ChunkRow[] {
 }
 
 /** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
-function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
+export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
   return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
 }
 

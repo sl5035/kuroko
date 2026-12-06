@@ -20,13 +20,16 @@ import {
   ACCOUNT,
   append,
   at,
+  connect,
   deriveQueued,
   document,
   issue,
   message,
   MINUTE,
   openBench,
+  OTHER_ACCOUNT,
   queuedUnits,
+  removal,
   rows,
   START,
   storedChunks,
@@ -743,6 +746,87 @@ describe("dev.checkLine", () => {
     expect(await titled("Steps")).toEqual(noChunk)
     expect(await titled(STEPS_TITLE.toUpperCase())).toEqual(noChunk)
     expect(llm.requests).toEqual([])
+  })
+
+  test.each([
+    ["a deletion", "tombstone"],
+    ["a disappearance", "absent"]
+  ] as const)(
+    "is refused with not_found for an entry whose object is gone from its source by %s, which takes its chunk with it, and the same once the cuts have run: no model is asked, and no read recorded",
+    async (_what, op) => {
+      const { bench, llm, check } = await checking()
+      llm.reply([SUPPORTED])
+      // The removal takes the item's chunk with it, in the transaction that stores it.
+      append(bench, [removal(op, TICKET, at(30))])
+      const stillHeld = chunksHolding(bench.db, ISSUE).map((chunk) => chunk.title)
+
+      const whileHeld = await check(ASSIGNED)
+      await deriveQueued(bench)
+      const onceGone = await check(ASSIGNED)
+
+      const noChunk = errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 2 names no chunk")
+      expect(stillHeld).toEqual([])
+      expect(whileHeld).toEqual(noChunk)
+      expect(chunksHolding(bench.db, ISSUE)).toEqual([])
+      expect(onceGone).toEqual(noChunk)
+      expect(llm.requests).toEqual([])
+      expect(reads(bench)).toEqual([])
+    }
+  )
+
+  test("is refused with not_found for an entry whose object has a newer version at its source than its chunk was cut from, and reads the chunk again once it is cut from that version: the line that the old one stated is then dropped for its name", async () => {
+    const { bench, llm, check } = await checking()
+    llm.reply([SUPPORTED])
+    // The ticket goes to someone else. Until the background work has run, its chunk still names who it was assigned to.
+    append(bench, [issue("issue-1", { fields: { status: "In Progress", assignee: "Priya Raman" } }, { occurredAt: at(30) })])
+    const stillSays = chunksHolding(bench.db, ISSUE).map((chunk) => chunk.text)
+
+    const whileOld = await check(ASSIGNED)
+    await deriveQueued(bench)
+    const onceCutAgain = await check(ASSIGNED)
+
+    expect(stillSays).toEqual([expect.stringContaining("Assignee: Theo Brandt")])
+    expect(whileOld).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 2 names no chunk"))
+    expect(chunksHolding(bench.db, ISSUE).map((chunk) => chunk.text)).toEqual([expect.stringContaining("Assignee: Priya Raman")])
+    expect(onceCutAgain).toMatchObject({ result: { outcome: "dropped", check: "name" } })
+    expect(llm.requests).toEqual([])
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("is refused with not_found for a thread one message of which is deleted, though the entry names another of its messages and the line does not cite it: every excerpt of a pack is sent, so each is held to all of its objects as they are now", async () => {
+    const { bench, llm, check } = await checking()
+    llm.reply([SUPPORTED])
+    append(bench, [removal("tombstone", KICKOFF, at(30))])
+    const stillSays = chunksHolding(bench.db, THREAD).map((chunk) => chunk.text)
+
+    // The pack names the thread by the reply that is still there, and the line cites the ticket alone.
+    const answer = await check(ASSIGNED)
+
+    // The deletion took every chunk that holds the first message's words, or is titled after it, at once.
+    expect(stillSays).toEqual([])
+    expect(answer).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 1 names no chunk"))
+    expect(llm.requests).toEqual([])
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("is refused with conflict for an object that two accounts hold, and is put to the checker over the other's chunk once one account's is deleted, which takes its own chunk with it", async () => {
+    const { bench, llm, check } = await checking()
+    llm.reply([SUPPORTED])
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+
+    const heldByBoth = await check(ASSIGNED)
+    // One account's ticket is deleted, and its chunk with it: the other account's is then the one the entry names.
+    append(bench, [removal("tombstone", TICKET, at(30))])
+    const stillHeld = chunksHolding(bench.db, ISSUE).map((chunk) => chunk.accountId)
+    const withOneLeftOver = await check(ASSIGNED)
+
+    const several = errorOf(1, "conflict", "dev.checkLine was given a pack whose entry 2 names several chunks")
+    expect(heldByBoth).toEqual(several)
+    expect(stillHeld).toEqual([OTHER_ACCOUNT])
+    expect(withOneLeftOver).toMatchObject({ result: { outcome: "settled" } })
+    expect(llm.requests).toHaveLength(1)
   })
 
   test("is refused with invalid_params for a pack whose two entries are two messages of one thread: sent twice, their chunk would be two excerpts with one text", async () => {

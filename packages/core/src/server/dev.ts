@@ -4,6 +4,7 @@ import { failedCheck } from "../answer/checks"
 import { buildClaimRequest, CLAIM_UNAVAILABLE, readClaimReply, settleClaim, type ClaimReply } from "../answer/claimCheck"
 import { failureCodeOf } from "../answer/engine"
 import { buildEvidencePack } from "../answer/evidence"
+import { cutFromLive } from "../answer/fastPath"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
@@ -248,8 +249,11 @@ function packedChunks(db: Db, entries: readonly PackEntry[]): ChunkRow[] {
   const chunks = entries.map((entry, index) => {
     const [chunk, ...others] = chunksHolding(db, entry).filter((held) => entry.title === undefined || held.title === entry.title)
     // An entry is told by its place in the pack: what it names is the caller's text, which no message repeats.
-    if (chunk === undefined) throw new RpcError("not_found", `dev.checkLine was given a pack whose entry ${index + 1} names no chunk`)
     if (others.length > 0) throw new RpcError("conflict", `dev.checkLine was given a pack whose entry ${index + 1} names several chunks`)
+    // A chunk not yet cut again still says what its source has deleted or replaced since: to a pack it is gone already, as to an answer.
+    if (chunk === undefined || !cutFromLive(db, chunk)) {
+      throw new RpcError("not_found", `dev.checkLine was given a pack whose entry ${index + 1} names no chunk`)
+    }
     return chunk
   })
   if (new Set(chunks.map((chunk) => chunk.id)).size < chunks.length) {
