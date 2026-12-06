@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { Db, SqlValue } from "../../../src/store/database"
 import { insert } from "../migrations/support"
-import { believed, CHANGED, CREATED, insertFact, ISSUE, plainChange, RECORDED, retract, timelineDatabase } from "./support"
+import { believed, CHANGED, CREATED, insertFact, ISSUE, plainChange, RECORDED, retract, timelineDatabase, type Stretch } from "./support"
 
 // What the table's three rules say when they refuse a row, word for word. Each is held at both ends, because `toThrow`
 // takes a string as a part of the message, and a rule that said more would pass.
@@ -179,6 +179,25 @@ describe("a key of the timeline that holds one value at a time", () => {
     expect(believed(db)).toBe(
       "maya[10-01T09:30,10-10T10:05) jonas[10-05T08:00,10-10T10:05):disputed theo[10-10T10:05,open) ines[11-02T08:00,open):proposed"
     )
+  })
+
+  // The rule on overlapping stretches looks twice at whether a key holds one value: at the new row, and at the rows
+  // already there. Each order below is let through by one of the two looks.
+  test("nothing in the table stops a row that says its key holds several values beside a believed row that says it holds one, in either order: a writer of facts must never make them", () => {
+    const holdsOne: Stretch = { episode: "maya-1", value: "maya", from: CREATED, single: 1 }
+    const holdsSeveral: Stretch = { episode: "theo-1", value: "theo", from: CREATED, single: 0 }
+    const orders: [Stretch, Stretch][] = [
+      [holdsOne, holdsSeveral],
+      [holdsSeveral, holdsOne]
+    ]
+
+    for (const [first, second] of orders) {
+      const db = timelineDatabase()
+      insertFact(db, first)
+
+      expect(() => insertFact(db, second), `${second.episode} written second`).not.toThrow()
+      expect(believed(db), `${second.episode} written second`).toBe("maya[10-01T09:30,open) theo[10-01T09:30,open)")
+    }
   })
 })
 
