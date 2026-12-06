@@ -9,7 +9,9 @@ import { SMALL_WORKSPACE } from "../../server/support"
 const VERSION_SCHEMA = z.object({ source: z.string(), objectId: z.string(), sourceVersion: z.string() })
 
 const STREAM_FILES = fs.readdirSync(SMALL_WORKSPACE).filter((name) => name.endsWith(".jsonl"))
-const linesOf = (name: string): string[] => fs.readFileSync(path.join(SMALL_WORKSPACE, name), "utf8").split("\n")
+function linesOf(name: string): string[] {
+  return fs.readFileSync(path.join(SMALL_WORKSPACE, name), "utf8").split("\n")
+}
 
 // What the workspace's files hold, read here line by line and not through the connector, which is what the suite judges.
 const HOLDS = STREAM_FILES.flatMap(linesOf)

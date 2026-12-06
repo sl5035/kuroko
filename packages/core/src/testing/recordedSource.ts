@@ -25,12 +25,17 @@ const UNSHOWN = {
 
 // A body is given as text or, where it is JSON, as the JSON itself, which is played back as `JSON.stringify` writes it.
 const messageShape = { body: z.string().optional(), json: z.json().optional() }
-const oneBody = (message: { body?: string; json?: unknown }): boolean => message.body === undefined || message.json === undefined
-const bodyOf = ({ body, json }: { body?: string; json?: unknown }): string | undefined => (json === undefined ? body : JSON.stringify(json))
+function oneBody(message: { body?: string; json?: unknown }): boolean {
+  return message.body === undefined || message.json === undefined
+}
+function bodyOf({ body, json }: { body?: string; json?: unknown }): string | undefined {
+  return json === undefined ? body : JSON.stringify(json)
+}
 // The statuses whose response has no body: the platform refuses to build one with any, an empty text included.
 const BODILESS: ReadonlySet<number> = new Set([204, 205, 304])
-const bodiless = (response: { status: number; body?: string; json?: unknown }): boolean =>
-  !BODILESS.has(response.status) || (response.json === undefined && (response.body ?? "") === "")
+function bodiless(response: { status: number; body?: string; json?: unknown }): boolean {
+  return !BODILESS.has(response.status) || (response.json === undefined && (response.body ?? "") === "")
+}
 const exchangeSchema = z
   .strictObject({
     /** What the exchange is there for, for whoever reads the file: it is not played back. */
