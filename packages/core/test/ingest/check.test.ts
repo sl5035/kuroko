@@ -472,6 +472,25 @@ describe("the check job", () => {
     expect(jobs(desk.bench).filter((job) => job.kind === CHECK_JOB)).toEqual([])
   })
 
+  test.each<[string, unknown]>([
+    ["names no account", { account: OWN }],
+    ["says more than which account", { accountId: OWN, candidate: true }],
+    ["names an account by no text", { accountId: 7 }]
+  ])("a request that %s fails, is kept for another try, and asks nothing", async (_what, payload) => {
+    const desk = withOwnAccount()
+    enqueue(desk.bench, { kind: CHECK_JOB, key: OWN, payload })
+
+    const summary = await drain(desk.bench, checkHandlers(desk.seams))
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    const kept = { kind: "check", key: OWN, payload: JSON.stringify(payload), status: "pending", attempts: 1 }
+    expect(jobs(desk.bench)).toEqual([{ ...kept, runAt: afterMs(30_000), lastError: "ZodError" }])
+    // The account is there and its token is held: the request alone keeps its source from being asked.
+    expect([desk.tracker.builds, desk.tracker.calls, desk.told]).toEqual([[], [], []])
+    expect(stateOf(desk)).toEqual(AS_CONNECTED)
+    expect(desk.bench.logger.records.map(({ scope, event }) => [scope, event])).toEqual([["jobs", "job_failed"]])
+  })
+
   test("throws when it is called off, so that the queue keeps the job", async () => {
     const desk = withOwnAccount()
     const stopping = new AbortController()
