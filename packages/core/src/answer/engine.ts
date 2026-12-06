@@ -9,10 +9,12 @@ import {
   type AnswerCitation,
   type AnswerOutcome,
   type AnswerTimings,
-  type AnswerTrigger
+  type AnswerTrigger,
+  type LineCheck
 } from "../store/answers"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
+import { CLAIM_UNAVAILABLE } from "./claimCheck"
 import { lineBefore, readConversation, searchQuery } from "./conversation"
 import type { EvidencePack } from "./evidence"
 import {
@@ -22,9 +24,11 @@ import {
   type FastPathHooks,
   type FastPathProgress,
   type FastPathRequest,
-  type FastPathSeams
+  type FastPathSeams,
+  type HandedLine
 } from "./fastPath"
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
+import { CHECK_PROMPT } from "./prompts/check"
 import { FAST_PROMPT } from "./prompts/fast"
 
 /** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
@@ -42,7 +46,7 @@ export interface AskRequest {
   meetingId?: string
 }
 
-/** A line of an answer as it is shown. It passed every check. */
+/** A line of an answer as it is shown. It passed every check in code. */
 export interface AnswerLine {
   kind: LineKind
   /** What the line says, without its citation marks. */
@@ -51,7 +55,7 @@ export interface AnswerLine {
   cites: number[]
   /** Whether it rests on the screen alone: code cannot read the image, so its names and numbers went unchecked. */
   screenOnly: boolean
-  /** Whether a check of what it claims found that its excerpts say it. The checks compare words, so no line is yet. */
+  /** Whether the check of what it claims found that its excerpts say it. What a check came to is stored and not told yet, so no line is. */
   confirmed: boolean
 }
 
@@ -117,8 +121,8 @@ interface Run {
   startedAt: number
   controller: AbortController
   progress: FastPathProgress
-  /** The lines handed on so far. */
-  lines: ReplyLine[]
+  /** The lines handed on so far, each as its check stands. */
+  lines: HandedLine[]
   /** How many excerpts the sink has been told of. */
   citationsTold: number
   firstLineMs: number | null
@@ -150,14 +154,17 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       totalMs: Math.round(clock.monotonic() - run.startedAt)
     }
     const text = lines.length === 0 ? null : lines.map(written).join("\n")
+    const checks = lines.length === 0 ? null : lines.map(kept)
+    // The checks that are still under way are of no use to an answer that has ended.
+    run.controller.abort()
     try {
       const { pack } = progress
       finishAnswer(db, answerId, {
         state,
         reason,
         text,
-        lines: null,
-        checkVersion: null,
+        lines: checks,
+        checkVersion: checks === null ? null : CHECK_PROMPT.version,
         timings,
         citations: citedExcerpts(lines, pack),
         objects: sentObjects(pack)
@@ -191,6 +198,10 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         run.lines.push(line)
         run.firstLineMs ??= Math.round(clock.monotonic() - run.startedAt)
         sink({ type: "line", answerId, line: shown(line) })
+      },
+      settled(n, { state, reason }) {
+        if (!runs.has(answerId)) return
+        run.lines = run.lines.map((line) => (line.n === n ? { ...line, state, reason } : line))
       }
     }
     let ending: Ending
@@ -313,8 +324,17 @@ export function shownLines(text: string | null): AnswerLine[] {
 }
 
 function shown({ kind, text, excerpts, screen }: ReplyLine): AnswerLine {
-  // Nothing checks what a line claims: one that passed can still turn round what its excerpt says, in the excerpt's words.
+  // A line is told as it passes, before its check has come to anything, and what the check came to is not read back yet.
   return { kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, confirmed: false }
+}
+
+/**
+ * What is kept of a line's check, a side of a conflict as the bullet it is written as. A check still under way when its
+ * answer ends will never be told: its line is kept as one nothing checked.
+ */
+function kept({ n, kind, state, reason }: HandedLine): LineCheck {
+  const settled = state === "checking" || reason === null ? CLAIM_UNAVAILABLE : { state, reason }
+  return { n, kind: kind === "headline" ? "headline" : "bullet", ...settled }
 }
 
 /** A line as it is stored: in the shape the model was asked for, so that what was shown can be read back with what it cites. */

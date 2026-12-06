@@ -53,8 +53,8 @@ export const ANSWER_LINE_SCHEMA = z.strictObject({
   // Whether it rests on the image sent with the question alone: the core cannot read an image, so the line's names and
   // numbers were held against nothing.
   screenOnly: z.boolean(),
-  // Whether a check of what the line claims found that the excerpts it cites say it. No core makes that check yet, so
-  // none sends true: show a line as unconfirmed, since it can say the opposite of an excerpt in the excerpt's own words.
+  // Whether a check of what the line claims found that the excerpts it cites say it. No core tells what that check came
+  // to yet, so none sends true: show a line as unconfirmed, since it can say the opposite of an excerpt in the excerpt's own words.
   confirmed: z.boolean()
 })
 

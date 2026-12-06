@@ -5,6 +5,7 @@ import type { LlmRequest, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
 import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
+import { isLineCheck } from "../../src/testing/index"
 import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench } from "../answer/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
@@ -110,7 +111,8 @@ describe("answer.ask", () => {
       { method: "answer.done", params: { answerId, outcome: "cited", timings: NO_TIME, legs: KEYWORD_LEGS } }
     ])
     expect(answerId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/)
-    expect(llm.requests).toHaveLength(1)
+    // The question was put once, and each of the two lines to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
   })
 
   test("stores the question as typed by the user, under the id it answered with", async () => {
@@ -344,7 +346,8 @@ describe("answer.ask with the meeting the question is asked in", () => {
 
     expect(refusal).toMatchObject({ error: { data: { code: "invalid_params", messageKey: NO_QUESTION_HEARD } } })
     expect(JSON.stringify(refusal)).not.toMatch(/Whitlock|billing|track/i)
-    expect(llm.requests.map((request) => request.messages[0]?.text.includes(`You: ${SAYS_SO}`))).toEqual([true, true])
+    // Each answer's own request holds the conversation. The checks of the first answer's two lines, sent between them, hold none of it.
+    expect(llm.requests.map((request) => request.messages[0]?.text.includes(`You: ${SAYS_SO}`))).toEqual([true, false, false, true])
     for (const log of logs) log.assertNoContent([...SPOKEN, QUESTION, "conversation", "Brandt", "Okafor", "ENG-101"])
   })
 })

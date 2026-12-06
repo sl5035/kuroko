@@ -1,6 +1,7 @@
 import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { shownLines, type AnswerEvent } from "../../src/answer/engine"
+import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { Retrieval } from "../../src/index/types"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { readAnswer } from "../../src/store/answers"
@@ -29,7 +30,8 @@ import {
   ScriptedRunner,
   seededBench,
   threw,
-  Told
+  Told,
+  verdict
 } from "./support"
 
 const ALL_TITLES = [OWNER_TITLE, KICKOFF_TITLE, DESIGN_TITLE]
@@ -120,7 +122,11 @@ describe("ask", () => {
       BULLET_TOLD,
       { type: "end", outcome: "cited", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
     ])
-    expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([["answer.fast", id]])
+    expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([
+      ["answer.fast", id],
+      ["classify", id],
+      ["classify", id]
+    ])
   })
 
   test("tells what a line cites before the reply has ended, and again with every excerpt so far when a line cites one more", async () => {
@@ -170,9 +176,12 @@ describe("ask", () => {
       state: "cited",
       reason: null,
       text: `${HEADLINE}\n${BULLET}`,
-      lines: null,
+      lines: [
+        { n: 1, kind: "headline", state: "not_confirmed", reason: "not_stated" },
+        { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
+      ],
       promptVersion: "fast-3",
-      checkVersion: null,
+      checkVersion: "check-1",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
       verdict: null
@@ -273,7 +282,12 @@ describe("ask", () => {
       { type: "state", state: "generating" },
       { type: "end", outcome: "not_recorded", reason: "model_said_so", timings: { ...NO_TIMINGS, firstLineMs: null }, legs: ALL_LEGS_OK }
     ])
-    expect(runner.calls.map((call) => call.purposeRef)).toEqual([first, second])
+    expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([
+      ["answer.fast", first],
+      ["classify", first],
+      ["answer.fast", second],
+      ["classify", first]
+    ])
     expect([readAnswer(bench.db, first)?.state, readAnswer(bench.db, second)?.state]).toEqual(["cited", "not_recorded"])
   })
 })
@@ -1162,8 +1176,8 @@ describe("an answer asked in a meeting", () => {
     expect(ends).toMatchObject([{ outcome: "cancelled", reason: null }, { outcome: "cited" }])
     expect(told.of(inMeeting)).toMatchObject([{ type: "state", state: "retrieving" }, { type: "end" }])
     expect(told.of(inMeeting)).toHaveLength(2)
-    // The one request that was made is the other answer's: nothing of the meeting was sent.
-    expect(runner.calls.map((call) => call.purposeRef)).toEqual([elsewhere])
+    // Both requests that were made are the other answer's, its own and its line's check: nothing of the meeting was sent.
+    expect(runner.calls.map((call) => call.purposeRef)).toEqual([elsewhere, elsewhere])
     expect(runner.calls[0]?.request.messages[0]?.text).not.toContain("<conversation>")
     expect(readAnswer(bench.db, inMeeting)).toMatchObject({ state: "cancelled", text: null })
   })
@@ -1256,6 +1270,26 @@ describe("an answer asked in a meeting", () => {
     expect(afterTheEvidence(runner).at(-1)).toBe(`Question: ${ON_TRACK}`)
     expect(asked.map((search) => search.query)).toEqual([ON_TRACK])
     expect(readAnswer(bench.db, id)).toMatchObject({ question: ON_TRACK, state: "cited" })
+  })
+
+  test("has its lines checked with the question, which is the other side's last line when none came in words, and with nothing else that was said, noted or on the screen", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.notes", "I lead QA at Tallybrook.")
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said("Theo Brandt owns the billing migration [E1][S]\n"), ended())
+    const lines: Said[] = [
+      ["system", ON_TRACK, 4_000],
+      ["microphone", SAYS_SO, 7_000],
+      ["system", WHO, 9_000]
+    ]
+
+    await told.end(engine.ask({ image: SCREEN, trigger: "manual", meetingId: meeting(bench, lines) }))
+
+    const [answer, check] = runner.calls.map((call) => call.request)
+    const unsent = [ON_TRACK, SAYS_SO, "Tallybrook", SCREEN.base64]
+    expect(unsent.filter((part) => JSON.stringify(answer).includes(part))).toEqual(unsent)
+    expect(unsent.filter((part) => JSON.stringify(check).includes(part))).toEqual([])
+    expect(check?.messages).toEqual([{ role: "user", text: `Question: ${WHO}\nLine: Theo Brandt owns the billing migration\nCites: E1` }])
   })
 
   test("takes the question as it is read, on one line, when the line that holds it was stored on several", async () => {
@@ -1616,6 +1650,389 @@ describe("what a line says of its excerpts", () => {
     expect(told.events.flatMap((event) => (event.type === "line" ? [event.line] : []))).toEqual(shown)
     expect(told.of(id).at(-1)).toMatchObject({ type: "end", outcome: "cited" })
     expect(shownLines(readAnswer(bench.db, id)?.text ?? null)).toEqual(shown)
+  })
+})
+
+describe("the check of what a line claims", () => {
+  const OWNER_LINE = "Theo Brandt owns the billing migration [E1]"
+  /** A checker's reply that the issue's third segment, its line of fields, states the line above. */
+  const STATED = [said(verdict("SUPPORTED", ["E1.3"])), ended()]
+  const NOT_STATED = { state: "not_confirmed", reason: "not_stated" }
+  /** What is kept of a line that no verdict was held to. */
+  const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
+  /** The three made-up sources as a checker is sent them: every excerpt of the answer's pack, cut into numbered segments. */
+  const SEGMENTS = [
+    CHECK_PROMPT.notice,
+    "<evidence>",
+    "[E1] source: linear · title: ENG-101 Migrate billing to the new ledger service · date: 2026-11-03 · visibility: public",
+    "[E1.1] Migrate billing to the new ledger service",
+    "[E1.2] Move invoice and payment writes onto the ledger service.",
+    "[E1.3] Status: In Review · Assignee: Theo Brandt · Due date: 2026-11-21",
+    "[E1.4] History:",
+    "[E1.5] 2026-10-10: assignee Maya Okafor → Theo Brandt",
+    "",
+    "[E2] source: slack · title: #billing-migration, 2026-10-10 09:00 · date: 2026-10-10 · visibility: public",
+    "[E2.1] Jonas Reiter (2026-10-10 09:00): Kicking off the billing migration. Maya Okafor is leading it.",
+    "",
+    "[E3] source: gdrive · title: Billing migration design · date: 2026-10-10 · visibility: public",
+    "[E3.1] Dual-write runs for two weeks before the cutover.",
+    "[E3.2] The cap on webhook retries is 3.",
+    "</evidence>"
+  ]
+
+  test("is asked for each line once the line is told: of the classify role, to be sent once, for the answer and under the answer's signal", async () => {
+    const bench = await seededBench()
+    const toldAtEachCheck: string[][] = []
+    let kinds = (): string[] => []
+    const runner = new ScriptedRunner(bench.clock, {
+      onCall: (role) => {
+        if (role === "classify") toldAtEachCheck.push(kinds())
+      }
+    })
+    const { engine, told } = engineOver(bench, ALL_TITLES, { runner })
+    runner.reply(said(`${HEADLINE}\n${BULLET}\n`), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    kinds = () => told.kinds(id)
+    await told.end(id)
+
+    const [answer, ...checks] = runner.calls
+    expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([
+      ["answer.fast", id],
+      ["classify", id],
+      ["classify", id]
+    ])
+    expect(checks.map((call) => [call.request.once, call.request.signal === answer?.request.signal])).toEqual([
+      [true, true],
+      [true, true]
+    ])
+    expect(toldAtEachCheck).toEqual([
+      ["state", "state", "citations", "line"],
+      ["state", "state", "citations", "line", "line"]
+    ])
+  })
+
+  test("is sent the question, the line, what the line cites and every excerpt of the answer cut into segments, and no line above", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${HEADLINE}\n${BULLET}\n`), ended())
+
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    const checks = runner.callsTo("classify").map((call) => call.request)
+    expect(checks.map((request) => request.messages.map((message) => message.text.split("\n")))).toEqual([
+      [[`Question: ${QUESTION}`, "Line: Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)", "Cites: E1, E2"]],
+      [[`Question: ${QUESTION}`, "Line: ENG-101 is In Review and due on 2026-11-21", "Cites: E1"]]
+    ])
+    expect(checks.map((request) => request.cachedContext?.split("\n"))).toEqual([SEGMENTS, SEGMENTS])
+    expect(checks.map((request) => [request.system, request.jsonSchema])).toEqual([
+      [CHECK_PROMPT.instructions, CHECK_PROMPT.schema],
+      [CHECK_PROMPT.instructions, CHECK_PROMPT.schema]
+    ])
+  })
+
+  test("is stored with the answer for each line, under the line's number: a line found not stated stays not confirmed, and one found stated by a segment it cites is confirmed", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${HEADLINE}\n${BULLET}\n`), ended())
+    const unscripted = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(unscripted)
+    runner.reply(said(`${OWNER_LINE}\n`), ended())
+    runner.check(...STATED)
+    const stated = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(stated)
+
+    expect(readAnswer(bench.db, unscripted)?.lines).toEqual([
+      { n: 1, kind: "headline", ...NOT_STATED },
+      { n: 2, kind: "bullet", ...NOT_STATED }
+    ])
+    expect(readAnswer(bench.db, stated)?.lines).toEqual([{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }])
+  })
+
+  test("is stored under the name of the checker's instructions with every answer that showed a line, checked or not, and with no other", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${OWNER_LINE}\n`), ended())
+    runner.reply(said("The dialog shows error 502 [S]\n"), ended())
+    runner.reply(said("NOT_RECORDED\n"), ended())
+
+    const checked = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(checked)
+    const screenAlone = engine.ask({ question: "What is this error on my screen?", image: SCREEN, trigger: "manual" })
+    await told.end(screenAlone)
+    const noLine = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(noLine)
+
+    expect([checked, screenAlone, noLine].map((id) => readAnswer(bench.db, id)?.checkVersion)).toEqual(["check-1", "check-1", null])
+  })
+
+  test("takes no line away: one the checker finds contradicted by what it cites stays in the answer, not confirmed, under that reason", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${OWNER_LINE}\n`), ended())
+    runner.check(said(verdict("CONTRADICTED", [], ["E1.3"])), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: OWNER_LINE, citations: citations(bench).stored.slice(0, 1) })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", state: "not_confirmed", reason: "contradicted" }])
+  })
+
+  test("keeps the answer running in the store until the last of its checks has settled: nothing of a line is stored before, and no end is told", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    const whileTheSecondIsChecked = pause()
+    runner.reply(said(`${OWNER_LINE}\n${BULLET}\n`), ended())
+    runner.check(...STATED)
+    runner.check(whileTheSecondIsChecked.step, said(verdict("NOT_STATED")), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileTheSecondIsChecked.reached
+    await eventLoopTurn()
+    const meanwhile = { stored: readAnswer(bench.db, id), kinds: told.kinds(id) }
+    whileTheSecondIsChecked.resume()
+    await told.end(id)
+
+    expect(meanwhile.stored).toMatchObject({ state: "running", reason: null, text: null, lines: null, checkVersion: null, timings: null })
+    expect(meanwhile.kinds).toEqual(["state", "state", "citations", "line", "line"])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: `${OWNER_LINE}\n${BULLET}`, timings: NO_TIMINGS })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", state: "confirmed", reason: "supported" },
+      { n: 2, kind: "bullet", ...NOT_STATED }
+    ])
+  })
+
+  test("does not move the time to the first line, and counts in the time of the whole: the answer ends when its last check has settled", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${OWNER_LINE}\n`, 300), ended())
+    runner.check(said(verdict("NOT_STATED"), 1_000), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    const timings = { retrievalMs: 0, firstTextMs: 300, firstLineMs: 300, totalMs: 1_300 }
+    expect(end.timings).toEqual(timings)
+    expect(readAnswer(bench.db, id)?.timings).toEqual(timings)
+  })
+
+  test("ends with an answer that is cancelled while a line is checked: the line is stored as one nothing checked, and a verdict that comes afterwards changes nothing", async () => {
+    const bench = await seededBench()
+    const runner = new ScriptedRunner(bench.clock, { ignoresAbort: true })
+    const { engine, told } = engineOver(bench, ALL_TITLES, { runner })
+    const whileChecked = pause()
+    runner.reply(said(`${OWNER_LINE}\n`), ended())
+    runner.check(whileChecked.step, ...STATED)
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileChecked.reached
+
+    const cancelled = engine.cancel(id)
+    const atOnce = {
+      kinds: told.kinds(id),
+      stored: readAnswer(bench.db, id),
+      aborted: runner.callsTo("classify")[0]?.request.signal?.aborted
+    }
+    whileChecked.resume()
+    await eventLoopTurn()
+
+    expect(cancelled).toBe(true)
+    expect(atOnce.kinds).toEqual(["state", "state", "citations", "line", "end"])
+    expect(atOnce.aborted).toBe(true)
+    expect(atOnce.stored).toMatchObject({ state: "cancelled", reason: null, text: OWNER_LINE, checkVersion: "check-1" })
+    expect(atOnce.stored?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
+    expect(told.kinds(id)).toEqual(atOnce.kinds)
+    expect(readAnswer(bench.db, id)).toEqual(atOnce.stored)
+  })
+
+  test("ends with an answer whose model fails after the line was shown: the check's call is stopped, and the line is stored as one nothing checked", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    const whileChecked = pause()
+    const afterTheHeadline = pause()
+    runner.reply(said(`${OWNER_LINE}\n`), afterTheHeadline.step, threw(new ProviderError("openai", "unavailable", 503)))
+    runner.check(whileChecked.step, ...STATED)
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileChecked.reached
+
+    afterTheHeadline.resume()
+    const end = await told.end(id)
+    const atItsEnd = { stored: readAnswer(bench.db, id), aborted: runner.callsTo("classify")[0]?.request.signal?.aborted }
+    whileChecked.resume()
+    await eventLoopTurn()
+
+    expect(end).toMatchObject({ outcome: "failed", reason: "provider_error" })
+    expect(atItsEnd.aborted).toBe(true)
+    expect(atItsEnd.stored).toMatchObject({ state: "failed", reason: "provider_error", text: OWNER_LINE })
+    expect(atItsEnd.stored?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
+    expect(readAnswer(bench.db, id)).toEqual(atItsEnd.stored)
+  })
+
+  test("never fails an answer: one that came late leaves its line not confirmed in an answer that ends as it would have, and nothing is logged for it", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told, logger } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${OWNER_LINE}\n`), ended())
+    runner.check(threw(new ProviderError("openai", "timeout")))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
+    expect(logger.records.map((record) => [record.level, record.event])).toEqual([["info", "timing"]])
+  })
+
+  test.each<[string, Error, string]>([
+    [
+      "a fault of the core's own code",
+      new TypeError(`could not check "Theo Brandt owns the billing migration" for "${QUESTION}"`),
+      "TypeError"
+    ],
+    ["a refusal that is not for want of a key", new RpcError("internal", "a made-up refusal"), "RpcError"]
+  ])(
+    "that throws %s is logged by the error's name, and leaves its line not confirmed in an answer that ends as it would have",
+    async (_what, fault, name) => {
+      const bench = await seededBench()
+      const { engine, runner, told, logger } = engineOver(bench, ALL_TITLES)
+      runner.reply(said(`${OWNER_LINE}\n`), ended())
+      runner.check(threw(fault))
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
+      expect(logger.records.map((record) => [record.level, record.scope, record.event])).toEqual([
+        ["warn", "answer", "check_failed"],
+        ["info", "answer", "timing"]
+      ])
+      expect(logger.records[0]?.fields).toMatchObject({ answerId: id, error: name })
+      logger.assertNoContent([QUESTION, "Theo Brandt", "billing migration"])
+    }
+  )
+
+  test("that was never sent because no key serves the role is no fault to log: each line stays not confirmed, and the answer ends as it would have", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told, logger } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${HEADLINE}\n${BULLET}\n`), ended())
+    runner.check(threw(new RpcError("not_configured", "a made-up message")))
+    runner.check(threw(new RpcError("not_configured", "a made-up message")))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...UNAVAILABLE },
+      { n: 2, kind: "bullet", ...UNAVAILABLE }
+    ])
+    expect(logger.records.map((record) => record.event)).toEqual(["timing"])
+  })
+
+  test("is not asked for a line that cites the screen alone: neither code nor a checker can read the image, so the line is stored as one nothing checked", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said("The dialog shows error 502 [S]\n- Theo Brandt owns the billing migration [E1][S]\n"), ended())
+
+    const id = engine.ask({ question: "What is this error on my screen?", image: SCREEN, trigger: "manual" })
+    await told.end(id)
+
+    const checks = runner.callsTo("classify").map((call) => call.request.messages)
+    expect(checks).toEqual([
+      [{ role: "user", text: "Question: What is this error on my screen?\nLine: Theo Brandt owns the billing migration\nCites: E1" }]
+    ])
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...UNAVAILABLE },
+      { n: 2, kind: "bullet", ...NOT_STATED }
+    ])
+  })
+
+  test("goes by a line's place among the lines shown: a line that was dropped takes no number, and is put to no checker", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${HEADLINE}\n- ENG-101 is due on 2026-11-28 [E1]\n${BULLET}\n`), ended())
+    runner.check(said(verdict("NOT_STATED")), ended())
+    runner.check(...STATED)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(runner.callsTo("classify").map((call) => call.request.messages[0]?.text.split("\n")[1])).toEqual([
+      "Line: Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)",
+      "Line: ENG-101 is In Review and due on 2026-11-21"
+    ])
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...NOT_STATED },
+      { n: 2, kind: "bullet", state: "confirmed", reason: "supported" }
+    ])
+  })
+
+  test("is asked for neither side of a conflict before a second has passed, and then for both: they are lines 1 and 2, stored as the bullets they are written as", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    const afterTheFirstSide = pause()
+    runner.reply(
+      said("CONFLICT\n- Theo Brandt has it since 2026-10-10 [E1]\n"),
+      afterTheFirstSide.step,
+      said("- Maya Okafor is leading it [E2]\n"),
+      ended()
+    )
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await afterTheFirstSide.reached
+    const afterOneSide = runner.callsTo("classify").length
+    afterTheFirstSide.resume()
+    await told.end(id)
+
+    expect(afterOneSide).toBe(0)
+    expect(runner.callsTo("classify").map((call) => call.request.messages[0]?.text.split("\n").slice(1))).toEqual([
+      ["Line: Theo Brandt has it since 2026-10-10", "Cites: E1"],
+      ["Line: Maya Okafor is leading it", "Cites: E2"]
+    ])
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "bullet", ...NOT_STATED },
+      { n: 2, kind: "bullet", ...NOT_STATED }
+    ])
+  })
+
+  test("is asked for nothing when no line is shown, and nothing of it is stored: a reply that says nothing is recorded, and a search that found nothing", async () => {
+    const bench = await seededBench()
+    const saidSo = engineOver(bench, ALL_TITLES)
+    saidSo.runner.reply(said("NOT_RECORDED\n"), ended())
+    const nothingFound = engineOver(bench, [])
+
+    const saidSoId = saidSo.engine.ask({ question: QUESTION, trigger: "typed" })
+    await saidSo.told.end(saidSoId)
+    const nothingFoundId = nothingFound.engine.ask({ question: QUESTION, trigger: "typed" })
+    await nothingFound.told.end(nothingFoundId)
+
+    expect([saidSo.runner.callsTo("classify"), nothingFound.runner.callsTo("classify")]).toEqual([[], []])
+    expect([readAnswer(bench.db, saidSoId), readAnswer(bench.db, nothingFoundId)]).toMatchObject([
+      { state: "not_recorded", reason: "model_said_so", lines: null, checkVersion: null },
+      { state: "not_recorded", reason: "nothing_found", lines: null, checkVersion: null }
+    ])
+  })
+
+  test("is not asked for a line whose telling cancelled the answer: the line is stored as it was told, and as one nothing checked", async () => {
+    const bench = await seededBench()
+    const told = new Told()
+    let cancel = (): void => {}
+    const sink = (event: AnswerEvent): void => {
+      told.sink(event)
+      if (event.type === "line") cancel()
+    }
+    const { engine, runner } = engineOver(bench, ALL_TITLES, { sink })
+    runner.reply(said(`${HEADLINE}\n${BULLET}\n`), ended())
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    cancel = () => engine.cancel(id)
+
+    await told.end(id)
+    await eventLoopTurn()
+
+    expect(runner.callsTo("classify")).toEqual([])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", text: HEADLINE })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
   })
 })
 

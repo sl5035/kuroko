@@ -1,17 +1,21 @@
+import { RpcError } from "@kuroko/protocol"
 import type { Retrieval, RetrievedChunk, Retrieve } from "../index/types"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
-import type { Logger } from "../platform/logger"
+import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
 import { readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { readHead } from "../store/events"
+import { eventTimes, readHead } from "../store/events"
 import { readSettings } from "../store/settings"
+import { checkLine } from "./checkLine"
 import { failedCheck, type CheckName } from "./checks"
+import { CLAIM_UNAVAILABLE, type ClaimReason, type ClaimState, type SettledClaim } from "./claimCheck"
 import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
+import { segmentPack, type SegmentedExcerpt } from "./segments"
 
 /** Why an answer says that nothing is recorded. */
 export type AbstainReason = "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported"
@@ -42,7 +46,7 @@ export interface FastPathRequest {
   meetingId?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
-  /** Aborts when the answer is cancelled: the run then hands nothing more on. */
+  /** Aborts as the answer ends, cancelled or not: the run then hands nothing more on, and tells nothing of a check still under way. */
   signal: AbortSignal
 }
 
@@ -64,11 +68,34 @@ export interface FastPathProgress {
   firstTextMs: number | null
 }
 
+/** Where the check of what a line claims stands: under way, or what it came to. */
+export type LineState = "checking" | ClaimState
+
+/** Why a line is in the state it is in: what its check came to, or why it had none of its own. */
+export type LineReason = ClaimReason
+
+/** What a line's check came to. */
+export interface SettledLine {
+  state: ClaimState
+  reason: LineReason
+}
+
+/** A line as a run hands it on: under its number, and as its check stands at that moment. */
+export interface HandedLine extends ReplyLine {
+  /** Its place among the lines handed on, from 1. A line keeps it. */
+  n: number
+  state: LineState
+  /** Null while the check is under way. */
+  reason: LineReason | null
+}
+
 export interface FastPathHooks {
   /** Told of each stage as it begins. */
   state(state: "retrieving" | "generating"): void
-  /** Handed each line that passed its checks, as it passes: nothing else of a reply leaves the run. */
-  line(line: ReplyLine): void
+  /** Handed each line that passed the checks in code, as it passes: nothing else of a reply leaves the run. */
+  line(line: HandedLine): void
+  /** Told what the check of a line came to, by the line's number: once for each line that was handed on as checking. */
+  settled(n: number, line: SettledLine): void
 }
 
 /** Raised when a search found nothing and none of its legs ended well: it has not looked, so nothing can be said of what is recorded. */
@@ -169,14 +196,16 @@ function unchanged(db: Db, read: ChunkRow): boolean {
   return stored !== undefined && stored.textHash === read.textHash && stored.metaHash === read.metaHash && cutFromLive(db, read)
 }
 
-/** Asks the model once and reads its reply as it arrives. */
+/** Asks the model once, reads its reply as it arrives, and waits for the checks of the lines it handed on. */
 async function generate(
-  { db, clock, logger, runner }: FastPathSeams,
-  { answerId, question, conversation, image, signal }: FastPathRequest,
+  seams: FastPathSeams,
+  asked: FastPathRequest,
   pack: EvidencePack,
   progress: FastPathProgress,
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
+  const { db, clock, logger, runner } = seams
+  const { answerId, question, conversation, image, signal } = asked
   const screen = image !== undefined
   const notes = readSettings(db, logger)["answer.notes"].trim()
   const today = new Date(clock.now()).toISOString().slice(0, 10)
@@ -189,7 +218,7 @@ async function generate(
     signal
   }
   const reader = createReplyReader()
-  const reply = checkedReply(db, pack, screen, progress, hooks)
+  const reply = checkedReply(seams, asked, pack, progress, hooks)
   let stop: Extract<LlmEvent, { type: "end" }>["stop"] | undefined
   const sentAt = clock.monotonic()
   for await (const event of runner.stream("answer.fast", request, answerId)) {
@@ -204,19 +233,95 @@ async function generate(
       if (stop === "complete") reply.take(reader.end())
     }
   }
+  await reply.checked()
   return reply.ending(stop === "complete")
 }
 
-/** Checks what a reply's reader completes, hands on what passes, and says in the end what the reply came to. */
-function checkedReply(db: Db, pack: EvidencePack, screen: boolean, progress: FastPathProgress, hooks: FastPathHooks) {
+/** A line that passed the checks in code, and where its own check stands. */
+interface Passed {
+  line: ReplyLine
+  /** Its number, once it is handed on: the first side of a conflict waits for a second. */
+  n?: number
+  state: LineState
+  reason: LineReason | null
+}
+
+/**
+ * Checks what a reply's reader completes, hands on what passes and has its claim checked, and says in the end what the
+ * reply came to. A line is shown first and checked after: nothing waits for a check before it is handed on.
+ */
+function checkedReply(
+  { db, logger, runner }: FastPathSeams,
+  { answerId, question, image, signal }: FastPathRequest,
+  pack: EvidencePack,
+  progress: FastPathProgress,
+  hooks: FastPathHooks
+) {
+  const screen = image !== undefined
   let word: ReplyWord | undefined
-  const passed: ReplyLine[] = []
+  const passed: Passed[] = []
+  let handedOn = 0
+  const checks = new Set<Promise<void>>()
+  const failures: unknown[] = []
+  let segments: SegmentedExcerpt[] | undefined
+
+  /** The pack as the checker is sent it, cut once for the answer: every check of the answer is sent the same excerpts. */
+  function checkerExcerpts(): SegmentedExcerpt[] {
+    if (segments === undefined) {
+      const seqs = pack.excerpts.flatMap(({ chunk }) => chunk.spans.map((span) => span.eventSeq))
+      segments = segmentPack(pack, eventTimes(db, seqs))
+    }
+    return segments
+  }
+
+  async function verdictOn(line: ReplyLine): Promise<SettledClaim> {
+    try {
+      const input = { question, above: [], line, excerpts: checkerExcerpts() }
+      return await checkLine(runner, input, { withdraw: false, signal, purposeRef: answerId })
+    } catch (err) {
+      // With no key for the role the check was never sent. That is how the role is set up, and no fault to log for every line.
+      if (err instanceof RpcError && err.code === "not_configured") return CLAIM_UNAVAILABLE
+      // The isolation boundary of a check: whatever else it throws is logged by name, and its line stays as one nothing checked.
+      logger.warn("answer", "check_failed", { answerId, ...errorFields(err) })
+      return CLAIM_UNAVAILABLE
+    }
+  }
+
+  function settle(entry: Passed, n: number, settled: SettledLine): void {
+    entry.state = settled.state
+    entry.reason = settled.reason
+    hooks.settled(n, settled)
+  }
+
+  async function check(entry: Passed, n: number): Promise<void> {
+    const settled = await verdictOn(entry.line)
+    // The signal aborts as the answer ends, cancelled or failed: of a check that comes back after that, nothing is told.
+    if (signal.aborted) return
+    settle(entry, n, settled)
+  }
+
+  /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
+  function track(work: Promise<void>): void {
+    const tracked = work.catch((err: unknown) => void failures.push(err)).finally(() => checks.delete(tracked))
+    checks.add(tracked)
+  }
+
+  function handOn(entry: Passed): void {
+    handedOn += 1
+    const n = handedOn
+    entry.n = n
+    hooks.line({ ...entry.line, n, state: entry.state, reason: entry.reason })
+    // Whoever was told the line can have cancelled the answer as it was told: nothing is then asked for it.
+    if (entry.state === "checking" && !signal.aborted) track(check(entry, n))
+  }
 
   function pass(line: ReplyLine): void {
-    passed.push(line)
+    // Neither code nor checker is sent the image, so a line that cites nothing else has no check to wait for.
+    const entry: Passed = line.excerpts.length === 0 ? { line, ...CLAIM_UNAVAILABLE } : { line, state: "checking", reason: null }
+    passed.push(entry)
     // One side of a conflict shown alone would read as the answer, so the first waits until a second has passed.
-    if (line.kind !== "side" || passed.length > 2) hooks.line(line)
-    else if (passed.length === 2) passed.forEach((side) => hooks.line(side))
+    if (line.kind !== "side" || passed.length > 2) handOn(entry)
+    else if (passed.length === 2) passed.forEach(handOn)
   }
 
   return {
@@ -238,17 +343,22 @@ function checkedReply(db: Db, pack: EvidencePack, screen: boolean, progress: Fas
         else pass(line)
       }
     },
+    /** Resolves once no check is under way. Throws what telling of a check threw. */
+    async checked(): Promise<void> {
+      while (checks.size > 0) await Promise.all(checks)
+      if (failures.length > 0) throw failures[0]
+    },
     ending(complete: boolean): FastPathEnding {
       if (word === "NOT_RECORDED") return { state: "not_recorded", reason: "model_said_so" }
       if (word === "NEEDS_DEEP") return { state: "not_recorded", reason: "needs_deep_search" }
-      const handedOn = word === "CONFLICT" ? passed.length >= 2 : passed.length > 0
+      const shown = passed.filter((entry) => entry.n !== undefined).map((entry) => entry.line)
       // A reply that was cut off before anything passed is a failed call, not an answer that nothing is recorded.
-      if (!handedOn && !complete) return { state: "failed", reason: "provider_error" }
-      if (!handedOn) return { state: "not_recorded", reason: progress.droppedStale > 0 ? "source_stale" : "unsupported" }
+      if (shown.length === 0 && !complete) return { state: "failed", reason: "provider_error" }
+      if (shown.length === 0) return { state: "not_recorded", reason: progress.droppedStale > 0 ? "source_stale" : "unsupported" }
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
-      if (!passed.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
+      if (!shown.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
-      return { state: passed.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
+      return { state: shown.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
     }
   }
 }

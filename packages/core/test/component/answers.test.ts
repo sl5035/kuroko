@@ -11,7 +11,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
-import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
 import { filesHolding, ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
@@ -610,10 +610,12 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(usage).toEqual([
       // Two replies of 1,000 tokens in and 50 out, at two dollars and ten dollars a million.
       { day: "2026-11-07", role: "answer.fast", calls: 2, inputTokens: 2_000, cachedTokens: 0, outputTokens: 100, costUsd: 0.005 },
+      // The check of each answer's one line, to which the stand-in replies without a token to count.
+      { day: "2026-11-07", role: "classify", calls: 2, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 },
       { day: "2026-11-07", role: "embed", calls: 3, inputTokens: words, cachedTokens: 0, outputTokens: 0, costUsd: expect.any(Number) }
     ])
     // The stand-in counts a token for every word, and the catalog asks two cents for a million of them.
-    expect(usage[1]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
+    expect(usage[2]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
     expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [], speech: [] })
   })
 
@@ -1371,7 +1373,8 @@ describe("a question asked in a meeting that is in session", () => {
 
       expect(again.done).toMatchObject({ outcome: "cited" })
       expect(searchedBy(core)).toEqual([[STATUS_QUESTION], [STATUS_QUESTION]])
-      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false])
+      // Each answer's own request, and the check of its line after it: none holds a conversation.
+      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false, false, false])
       const outside = { meetingId: null, trigger: "typed", question: STATUS_QUESTION }
       expect(askedAs(core)).toEqual([outside, outside])
     })
@@ -1573,6 +1576,29 @@ describe("a core that stops while an answer is being worked out", () => {
     ])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
   })
+
+  test("ends an answer whose reply is over and whose line is still being checked the same way, and stores the line as one nothing checked", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReply([{ pauseMs: 60 * SECOND }])
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    await until(core, () => core.llm.requests.some(isLineCheck))
+    const whileChecked = ownConnection(core).all("SELECT state, lines_json AS lines FROM answer")
+
+    await core.core.stop()
+    await core.client.closed
+
+    const db = ownConnection(core)
+    const unchecked = '[{"n":1,"kind":"headline","state":"not_confirmed","reason":"unavailable"}]'
+    expect(whileChecked).toEqual([{ state: "running", lines: null }])
+    expect(core.heard.at(-1)).toMatchObject({ name: "answer.done", params: { answerId, outcome: "cancelled" } })
+    expect(db.all("SELECT state, lines_json AS lines FROM answer")).toEqual([{ state: "cancelled", lines: unchecked }])
+    // The reply had ended, and the check that was cut short is on the meter as cancelled: nothing was written after the store had closed.
+    expect(db.all("SELECT role, outcome FROM model_call WHERE role <> 'embed' ORDER BY role")).toEqual([
+      { role: "answer.fast", outcome: "ok" },
+      { role: "classify", outcome: "cancelled" }
+    ])
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
 })
 
 describe("a core that is started to record its model calls, and one started on what it recorded", () => {
@@ -1585,11 +1611,13 @@ describe("a core that is started to record its model calls, and one started on w
     const replaying = await answeringCore({ cassette: { replay: lines } })
     const replayed = await ask(replaying, STATUS_QUESTION)
 
-    // The chunks' vectors, the question's vector and the reply: every call the first core made is a line, under its request's key.
+    // The chunks' vectors, the question's vector, the reply and the check of its line: every call the first core made is a line,
+    // under its request's key.
     expect(lines.map((line) => RECORDED_CALL_SCHEMA.parse(JSON.parse(line)))).toEqual([
       { kind: "embed", model: "text-embedding-3-small" },
       { kind: "embed", model: "text-embedding-3-small" },
-      { kind: "stream", model: "gpt-6.2-sol" }
+      { kind: "stream", model: "gpt-6.2-sol" },
+      { kind: "stream", model: "gpt-6-luna" }
     ])
     expect(recorded.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(replayed.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
@@ -1615,9 +1643,10 @@ describe("a core that is started to record its model calls, and one started on w
     await replaying.client.call("secrets.set", { name: "openai.apiKey", value: `${KEY}-another` })
     const second = await ask(replaying, STATUS_QUESTION)
 
+    // Each reply is followed by the check of its line: the two replies answer one request, and the two checks, of different lines, do not.
     const replies = lines.map((line) => RECORDED_KEY_SCHEMA.parse(JSON.parse(line))).filter((line) => line.kind === "stream")
-    expect(replies).toHaveLength(2)
-    expect(replies[0]?.key).toBe(replies[1]?.key)
+    expect(replies).toHaveLength(4)
+    expect(replies[0]?.key).toBe(replies[2]?.key)
     expect(recorded.map((answer) => answer.lines.map((line) => line.text))).toEqual([[STATUS_HEADLINE], [shorter]])
     expect([first.lines, second.lines]).toEqual(recorded.map((answer) => answer.lines))
     expect(replaying.platform.logger.records.filter((record) => record.event === "provider_built")).toHaveLength(2)
@@ -1690,14 +1719,18 @@ describe("a core whose answer model has failed three tries in a row", () => {
 
     expect(failed.done).toMatchObject({ outcome: "failed", error: "provider_error" })
     expect([rescued, fromTheBackup, fromItsOwn].map((answer) => answer.done.outcome)).toEqual(["cited", "cited", "cited"])
+    // A line's check goes to the model that is the answers' backup too, and reads as a call sent there: the checks are left out.
+    const answers = core.llm.requests.filter((request) => !isLineCheck(request))
     // The first answer used up two tries. The second answer's first try was the third, and its retry already went to the backup.
-    expect(core.llm.requests.map(({ model, effort }) => [model, effort])).toEqual([OWN, OWN, OWN, BACKUP, BACKUP, OWN])
+    expect(answers.map(({ model, effort }) => [model, effort])).toEqual([OWN, OWN, OWN, BACKUP, BACKUP, OWN])
     const breaker = { role: "answer.fast", provider: "openai", model: "gpt-6.2-sol" }
     expect(core.platform.logger.records.filter((record) => record.event.startsWith("breaker_"))).toEqual([
       { level: "warn", scope: "models", event: "breaker_opened", fields: breaker },
       { level: "info", scope: "models", event: "breaker_closed", fields: breaker }
     ])
-    expect(await core.client.call("usage.summary", {})).toMatchObject({ usage: [{ role: "answer.fast", calls: 6 }, { role: "embed" }] })
+    expect(await core.client.call("usage.summary", {})).toMatchObject({
+      usage: [{ role: "answer.fast", calls: 6 }, { role: "classify", calls: 3 }, { role: "embed" }]
+    })
   })
 
   test("fails the answers fast for that minute when the role has no other model to go to, and counts as its calls only those that were sent", async () => {

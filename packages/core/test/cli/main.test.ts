@@ -26,7 +26,7 @@ import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
 import { memorySecrets } from "../../src/platform/secrets"
-import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPlatform } from "../../src/testing/index"
+import { createTestPlatform, FakeClock, fakeLoopDelay, isLineCheck, MemoryLogger, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
@@ -1094,7 +1094,8 @@ describe("kuroko ask", () => {
       ""
     ])
     expect(host.stderr()).toBe("")
-    expect(llm.requests).toHaveLength(1)
+    // The question was put once, and each of the two lines to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
   })
 
   test("says of a partial answer how it fell short, after the lines that passed", async () => {
