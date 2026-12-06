@@ -90,7 +90,8 @@ export const EVENTS = {
       .refine(({ state, question }) => (state === "retrieving") === (question !== undefined)),
     window: true
   },
-  // One line of an answer, sent the moment it has passed its checks. Nothing else of a model's reply is ever sent.
+  // One line of an answer, sent the moment it has passed its checks in code, or, where it was held for the check of what it
+  // claims, once that check has confirmed it. Nothing else of a model's reply is ever sent.
   "answer.line": {
     params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, line: ANSWER_LINE_SCHEMA }),
     window: true
