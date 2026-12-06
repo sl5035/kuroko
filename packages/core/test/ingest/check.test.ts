@@ -301,7 +301,7 @@ describe("the check job", () => {
 
   // An account's source may lose its connector, or come to take other options, with a release: the check says so and goes on.
   test.each<[string, Partial<SourceAccount>, string]>([
-    ["whose source has no connector", { source: "slack" }, "not_found"],
+    ["whose source has no connector", { source: "quollbase" }, "not_found"],
     ["whose stored configuration its source does not take", { config: { path: "/made-up" } }, "invalid_params"]
   ])("stores why no connector could be built for an account %s, and asks nothing", async (_what, stored, code) => {
     const desk = withOwnAccount(stored)

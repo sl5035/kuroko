@@ -121,8 +121,7 @@ it.each([
 })
 
 it.each([
-  // No source keeps a secret under `apiKey` yet: the day one does, this case takes another slot that no source has.
-  ["a slot no source has", `source.${ID}.apiKey`],
+  ["a slot no source has", `source.${ID}.madeUpSlot`],
   ["no slot", `source.${ID}`],
   ["an empty slot", `source.${ID}.`],
   ["text after the slot", `source.${ID}.token.more`],
