@@ -68,7 +68,7 @@ export interface FastPathProgress {
   droppedStale: number
   /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
   droppedHeld: number
-  /** Lines that passed their checks after the line they stand with had been withdrawn, and were never shown. */
+  /** Lines that passed their checks and were never shown: the line they stand with was withdrawn before they passed, or as they waited. */
   droppedWithdrawn: number
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
