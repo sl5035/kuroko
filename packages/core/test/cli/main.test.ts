@@ -45,7 +45,7 @@ const USAGE = `usage: kuroko <command> [options]
       answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
   usage [--home <dir>] [--json]
-      print what the model calls used, by day and by role: their number, their tokens and their cost
+      print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
       list the connected sources
   rebuild index [--home <dir>]
@@ -1402,6 +1402,10 @@ describe("kuroko usage", () => {
     { day: "2026-12-04", role: "embed", calls: 1, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: 0.0000082 },
     { day: "2026-12-05", role: "classify", calls: 3, inputTokens: 90, cachedTokens: 0, outputTokens: 6, costUsd: null }
   ]
+  const STREAMED = [
+    { day: "2026-12-05", provider: "assemblyai", streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: null },
+    { day: "2026-12-05", provider: "deepgram", streams: 2, openMs: 7_200_000, audioMs: 5_400_000, costUsd: 0.432 }
+  ]
 
   test("prints what the model calls used, a line for each day and role: their number, their tokens and their cost", async () => {
     const standIn = await answeringCore({ "usage.summary": { usage: USED, speech: [] } })
@@ -1430,6 +1434,48 @@ describe("kuroko usage", () => {
     expect(host.stdout()).toBe("no model call is recorded\n")
   })
 
+  test("prints after the model lines what the speech-to-text streams came to, a line for each day and provider: their number, the audio they were sent, how long they were open and their cost", async () => {
+    const standIn = await answeringCore({ "usage.summary": { usage: USED.slice(0, 1), speech: STREAMED } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      [
+        "2026-12-04  answer.fast: 2 calls, 2700 tokens in, 900 of them cached, 120 out, $0.0049",
+        "2026-12-05  speech-to-text (assemblyai): 1 stream, 0:45 of audio sent, 1:00 open, cost unknown",
+        "2026-12-05  speech-to-text (deepgram): 2 streams, 90:00 of audio sent, 120:00 open, $0.4320",
+        ""
+      ].join("\n")
+    )
+    expect(host.stderr()).toBe("")
+  })
+
+  test("prints the streams after every model line, those of an earlier day too: the two lists are not sorted into one", async () => {
+    const earlier = [{ ...STREAMED[1], day: "2026-12-03" }]
+    const standIn = await answeringCore({ "usage.summary": { usage: USED, speech: earlier } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n").slice(2)).toEqual([
+      "2026-12-05  classify: 3 calls, 90 tokens in, 0 of them cached, 6 out, cost unknown",
+      "2026-12-03  speech-to-text (deepgram): 2 streams, 90:00 of audio sent, 120:00 open, $0.4320",
+      ""
+    ])
+  })
+
+  test("says that no model call is recorded and then prints the stream, for a core that heard a meeting and called no model", async () => {
+    const standIn = await answeringCore({ "usage.summary": { usage: [], speech: STREAMED.slice(0, 1) } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      "no model call is recorded\n2026-12-05  speech-to-text (assemblyai): 1 stream, 0:45 of audio sent, 1:00 open, cost unknown\n"
+    )
+  })
+
   test("--json prints the summary as one line of JSON that fits the method's schema, after the calls an answer made", async () => {
     const { home, llm } = await coreWithModels()
     llm.reply(["NOT_RECORDED\n", { end: { inputTokens: 1_000, outputTokens: 50 } }])
@@ -1445,6 +1491,16 @@ describe("kuroko usage", () => {
         { day: "2026-11-07", role: "embed", calls: 2 }
       ]
     })
+  })
+
+  test("--json prints the streams with the calls, exactly as the core answered", async () => {
+    const answered = { usage: USED, speech: STREAMED }
+    const standIn = await answeringCore({ "usage.summary": answered })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(JSON.parse(host.stdout())).toEqual(answered)
   })
 })
 
@@ -2241,6 +2297,29 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(await runCommand(["rebuild", "index", ...homeFlag(standIn.home)], host)).toBe(0)
 
     expect(host.stdout()).toBe(`rebuilt the index of fixture-${SHOWN}\\u007f\\u009b31m: 1 unit, 1 chunk\n`)
+  })
+
+  test("usage prints a role and a speech-to-text provider the same way", async () => {
+    const used = { day: "2026-12-04", role: `answer${ESCAPE}`, calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: null }
+    const streamed = {
+      day: "2026-12-05",
+      provider: `deep${ESCAPE}gram${UPPER}`,
+      streams: 1,
+      openMs: 60_000,
+      audioMs: 45_000,
+      costUsd: null
+    }
+    const standIn = await answeringCore({ "usage.summary": { usage: [used], speech: [streamed] } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `2026-12-04  answer${SHOWN}: 1 call, 0 tokens in, 0 of them cached, 0 out, cost unknown`,
+      `2026-12-05  speech-to-text (deep${SHOWN}gram\\u007f\\u009b31m): 1 stream, 0:45 of audio sent, 1:00 open, cost unknown`,
+      ""
+    ])
+    expect(controls(host.stdout())).toEqual(["\n", "\n"])
   })
 
   test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {

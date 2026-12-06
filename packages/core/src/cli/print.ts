@@ -9,7 +9,7 @@ type Settings = MethodResult<"settings.get">["settings"]
 type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
 type Meeting = MethodResult<"meetings.list">["meetings"][number]
 type Line = Pick<MethodResult<"meetings.get">["lines"][number], "channel" | "startMs" | "text" | "echo">
-type Usage = MethodResult<"usage.summary">["usage"]
+type Usage = MethodResult<"usage.summary">
 type AnswerLine = EventParams<"answer.line">["line"]
 type AnswerCitation = EventParams<"answer.citations">["citations"][number]
 type AnswerEnd = EventParams<"answer.done">
@@ -135,13 +135,20 @@ export function describeAnswerFailure(error: NonNullable<AnswerEnd["error"]>, ke
   return `the answer failed: ${FAILED[error]}${keys}`
 }
 
-/** What the model calls used, a line for each day and role: its calls, its tokens and its cost. */
-export function describeUsage(usage: Usage): string {
+/**
+ * What the model calls used, a line for each day and role with its calls, tokens and cost, and after them what the
+ * speech-to-text streams came to, a line for each day and provider with its streams, audio sent, time open and cost.
+ */
+export function describeUsage({ usage, speech }: Usage): string {
   const rows = usage.map(({ day, role, calls, inputTokens, cachedTokens, outputTokens, costUsd }) => {
     const tokens = `${inputTokens} tokens in, ${cachedTokens} of them cached, ${outputTokens} out`
-    return `${day}  ${printable(role)}: ${counted(calls, "call")}, ${tokens}, ${costUsd === null ? "cost unknown" : `$${costUsd.toFixed(4)}`}`
+    return `${day}  ${printable(role)}: ${counted(calls, "call")}, ${tokens}, ${describeCost(costUsd)}`
   })
-  return lines(usage.length === 0 ? ["no model call is recorded"] : rows)
+  const streamed = speech.map(({ day, provider, streams, openMs, audioMs, costUsd }) => {
+    const lengths = `${elapsed(audioMs)} of audio sent, ${elapsed(openMs)} open`
+    return `${day}  speech-to-text (${printable(provider)}): ${counted(streams, "stream")}, ${lengths}, ${describeCost(costUsd)}`
+  })
+  return lines([...(usage.length === 0 ? ["no model call is recorded"] : rows), ...streamed])
 }
 
 /** What an account holds after a load, and how many events the load left for a later one. */
@@ -231,9 +238,13 @@ function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Mee
   return `${printable(meetingId)}: ${began}, ${status}, ${counted(stored, "line")}, ${named}`
 }
 
-/** Milliseconds into a meeting as minutes and seconds, such as "12:05". */
+/** Milliseconds as minutes and seconds, such as "12:05": a moment of a meeting, or how long a stream lasted. */
 function elapsed(ms: number): string {
   return `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
+}
+
+function describeCost(costUsd: number | null): string {
+  return costUsd === null ? "cost unknown" : `$${costUsd.toFixed(4)}`
 }
 
 function describeLegs(legs: Legs): string {
