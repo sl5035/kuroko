@@ -247,6 +247,20 @@ describe("eraseTimelineOf", () => {
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
   })
 
+  test("a topic goes with its names too when the object that was the last to speak of it is itself an entity", () => {
+    const db = withTopic()
+    name(db, "entity", TOPIC, "retry cap")
+    // Only the issue decided the question: once its claims are gone, nothing speaks of the topic.
+    insertClaim(db, said(decided("5", CREATED, ISSUE_OBJECT)))
+    recomputeKey(db, DECISION, RECORDED)
+    expect([count(db, "entity"), count(db, "alias"), found(db, "retry cap")]).toEqual([2, 1, 1])
+
+    expect(eraseTimelineOf(db, ISSUE_OBJECT, AFTER)).toEqual([ISSUE, TOPIC])
+
+    expect([count(db, "entity"), count(db, "alias"), found(db, "retry cap")]).toEqual([0, 0, 0])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
   test("takes the names a model proposed from the object's claims, and leaves a name read from another object's", () => {
     const db = withTopic()
     const first = said(decided("5", CREATED, message("A")))
