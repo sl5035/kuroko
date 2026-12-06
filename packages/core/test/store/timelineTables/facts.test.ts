@@ -231,6 +231,40 @@ describe("a row of the timeline's facts", () => {
     expect(() => db.run("UPDATE fact SET value_key = value_key WHERE id = ?", maya)).toThrow(APPEND_ONLY)
   })
 
+  // Between two values a comparison by = and one by IS agree. Beside no value only IS can say that a row changed, so
+  // each such column is filled from empty and emptied, on a believed stretch whose checks would take the change.
+  test("a column that may be empty cannot be filled, nor emptied, in the statement that retracts its row", () => {
+    const db = timelineDatabase()
+    plainChange(db)
+    // A closed stretch with a category and no closer: it holds what Maya's closed stretch leaves empty, and the reverse.
+    row(db, "doing-1", {
+      predicate: "status",
+      value_kind: "category",
+      value_key: "doing",
+      value_text: "doing",
+      value_category: "started",
+      valid_to: CHANGED
+    })
+    // For each such column: the believed stretch that has it empty, a value for it there, and the stretch that holds one.
+    const tried: Record<string, { emptyIn: string; value: string; heldIn: string }> = {
+      value_category: { emptyIn: "maya-1", value: "started", heldIn: "doing-1" },
+      valid_to: { emptyIn: "theo-1", value: "2026-11-01T00:00:00.000Z", heldIn: "doing-1" },
+      closed_by: { emptyIn: "doing-1", value: "theo-1", heldIn: "maya-1" }
+    }
+    const retracting = (column: string): string =>
+      `UPDATE fact SET ${column} = ?, retracted_at = '2026-12-01T00:00:00.000Z', retract_reason = 'restated'
+       WHERE episode_id = ? AND retracted_at IS NULL`
+    const mayBeEmpty = db
+      .all<{ name: string }>(`SELECT name FROM pragma_table_info('fact') WHERE "notnull" = 0 AND pk = 0`)
+      .map((column) => column.name)
+
+    expect(mayBeEmpty).toEqual([...Object.keys(tried), "retracted_at", "retract_reason"])
+    for (const [column, { emptyIn, value, heldIn }] of Object.entries(tried)) {
+      expect(() => db.run(retracting(column), value, emptyIn), `${column} filled`).toThrow(APPEND_ONLY)
+      expect(() => db.run(retracting(column), null, heldIn), `${column} emptied`).toThrow(APPEND_ONLY)
+    }
+  })
+
   test("a retraction needs its time and its reason, one of four, and cannot lie before the row was recorded", () => {
     const db = timelineDatabase()
     // A proposed stretch for each retraction, so that the rules on a key's current value have no say.
