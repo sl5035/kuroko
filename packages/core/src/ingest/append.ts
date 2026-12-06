@@ -125,7 +125,7 @@ export function appendBatch(
       }
       const { source, kind, objectId, op } = parsed.data
       read.set(itemKey(parsed.data), { source, kind, objectId })
-      const appended = appendEvent(db, accountId, parsed.data, receivedAt)
+      const appended = appendEvent(db, { accountId, stream }, parsed.data, receivedAt)
       if (appended === undefined) counts.duplicates += 1
       else counts.inserted += 1
       erased ||= appended?.erased === true
@@ -169,7 +169,7 @@ export async function forgetOtherFailures(
 }
 
 /** Stores one event, and returns what that did beside adding it; undefined when the log already holds it. */
-function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: string): Appended | undefined {
+function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEvent, receivedAt: string): Appended | undefined {
   const ref = { accountId, source: event.source, objectId: event.objectId }
   const head = readHead(db, ref)
   const newest = head === undefined || isNewer(event, head)
@@ -191,7 +191,7 @@ function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: 
     payloadJson: withoutContent ? null : JSON.stringify(event.payload)
   })
   if (seq === undefined) return undefined
-  const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
+  const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq, stream) : keepHead(db, ref, head, event)
   if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
@@ -210,8 +210,8 @@ function keepHead(db: Db, ref: ObjectRef, head: ObjectHead, event: SourceEvent):
 }
 
 /** Makes an event its object's newest version, and returns the keys of the units that are stale because of it. */
-function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number): string[] {
-  const next = headAfter(ref, head, event, seq)
+function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number, stream: string): string[] {
+  const next = headAfter(ref, head, event, seq, stream)
   // A message that gains its first reply leaves its channel's window for its own thread, and goes back when it loses the last.
   const parents = event.kind === "message" ? [head?.parentId, next.parentId] : []
   const watched = new Set([ref.objectId, ...parents].filter((id) => typeof id === "string"))
@@ -224,14 +224,15 @@ function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: S
   return [...stale]
 }
 
-function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number): ObjectHead {
+function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number, stream: string): ObjectHead {
   const version = {
     ...ref,
     kind: event.kind,
     latestSeq: seq,
     op: event.op,
     occurredAt: event.occurredAt,
-    sourceVersion: event.sourceVersion
+    sourceVersion: event.sourceVersion,
+    stream
   }
   if (event.payload !== null) return { ...version, ...placementOf(event.payload) }
   // A removal says nothing of where the object was, so the head keeps what it knew: the unit it was in can still be found.

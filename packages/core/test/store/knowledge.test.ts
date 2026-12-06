@@ -112,9 +112,10 @@ describe("the live set", () => {
     accountId?: string
   }
 
+  // The store's functions are today's, and write what later migrations added: they run on today's schema.
   function knowledgeDatabase(): Db {
     const db = settingsOnlyDatabase()
-    migrate(db, WITH_KNOWLEDGE, { logger: new MemoryLogger() })
+    migrate(db, MIGRATIONS, { logger: new MemoryLogger() })
     insertAccount(db, {
       id: ACCOUNT,
       source: "fixture",
@@ -144,7 +145,7 @@ describe("the live set", () => {
     }
     const latestSeq = insertEvent(db, { ...event, visibility: "public", payloadJson })
     if (latestSeq === undefined) throw new Error("the log already held the event")
-    writeHead(db, { ...ref, ...version, latestSeq, createdAt, parentId, containerId, key: null })
+    writeHead(db, { ...ref, ...version, latestSeq, createdAt, parentId, containerId, key: null, stream: null })
   }
 
   function minute(minutes: number): string {

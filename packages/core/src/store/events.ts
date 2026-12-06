@@ -44,6 +44,8 @@ export interface ObjectHead extends ObjectRef {
   parentId: string | null
   containerId: string | null
   key: string | null
+  /** The stream the newest version was read in; null for an object stored before streams were recorded. */
+  stream: string | null
 }
 
 /** Where a live object sits among the others: everything that decides which unit it belongs to. */
@@ -85,7 +87,7 @@ export interface ObjectName {
 type Flagged<T extends Placement> = Omit<T, "hasReplies"> & { hasReplies: number }
 
 const HEAD_COLUMNS = `account_id AS accountId, source, object_id AS objectId, kind, latest_seq AS latestSeq, op, occurred_at AS occurredAt,
-  source_version AS sourceVersion, created_at AS createdAt, parent_id AS parentId, container_id AS containerId, key`
+  source_version AS sourceVersion, created_at AS createdAt, parent_id AS parentId, container_id AS containerId, key, stream`
 
 // The sequence number is read only for transcript lines, so a large document's content is never parsed to place it.
 const PLACEMENT_COLUMNS = `h.kind, h.object_id AS objectId, h.parent_id AS parentId, h.container_id AS containerId,
@@ -198,8 +200,8 @@ export function readHead(db: Db, { accountId, source, objectId }: ObjectRef): Ob
 export function writeHead(db: Db, head: ObjectHead): void {
   db.run(
     `INSERT OR REPLACE INTO object_head (account_id, source, object_id, kind, latest_seq, op, occurred_at, source_version,
-       created_at, parent_id, container_id, key)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       created_at, parent_id, container_id, key, stream)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     head.accountId,
     head.source,
     head.objectId,
@@ -211,7 +213,8 @@ export function writeHead(db: Db, head: ObjectHead): void {
     head.createdAt,
     head.parentId,
     head.containerId,
-    head.key
+    head.key,
+    head.stream
   )
 }
 

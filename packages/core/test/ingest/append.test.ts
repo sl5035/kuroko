@@ -390,7 +390,8 @@ describe("appendBatch", () => {
       createdAt: at(0),
       parentId: null,
       containerId: "team-platform",
-      key: "ENG-142"
+      key: "ENG-142",
+      stream: STREAM
     })
     expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "linear", objectId: "issue-1" })).toBeUndefined()
   })
@@ -1025,6 +1026,66 @@ describe("appendBatch and the units an event leaves stale", () => {
     append(bench, [comment("c1", { parentId: "issue-1" })])
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:c1"])
+  })
+})
+
+describe("appendBatch and the stream an object was read in", () => {
+  const OTHER_STREAM = "channel:general"
+
+  test("a new object's head records the stream its batch was read in", () => {
+    const bench = openBench()
+
+    append(bench, [message("m1")])
+    append(bench, [message("m2")], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, stream: STREAM })
+    expect(head(bench, "slack", "m2")).toMatchObject({ latestSeq: 2, stream: OTHER_STREAM })
+  })
+
+  test("a newer version read in another stream moves the head's stream there", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })])
+
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(4) })], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, occurredAt: at(4), stream: OTHER_STREAM })
+  })
+
+  test("an older version read in another stream leaves the head's stream where it was", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(4) })])
+
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })], { stream: OTHER_STREAM })
+
+    expect(storedEvents(bench.db)).toHaveLength(2)
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, occurredAt: at(4), stream: STREAM })
+  })
+
+  test.each(["tombstone", "absent"] as const)("the head of a removal records the stream that brought the removal: %s", (op) => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    append(bench, [removal(op, message("m1"), at(3))], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, op, stream: OTHER_STREAM })
+  })
+
+  test("an older version that gives a removal's head what placed the object leaves the head's stream where it was", () => {
+    const bench = openBench()
+    append(bench, [removal("absent", message("m1"), at(3))])
+
+    append(bench, [message("m1", { containerId: "C-random" })], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, op: "absent", containerId: "C-random", stream: STREAM })
+  })
+
+  test("a duplicate changes no stream", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    expect(append(bench, [message("m1")], { stream: OTHER_STREAM })).toMatchObject({ inserted: 0, duplicates: 1 })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, stream: STREAM })
   })
 })
 
