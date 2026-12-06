@@ -80,7 +80,9 @@ function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): Con
       capabilities: { incremental: quirks.incremental ?? true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
       check: () => Promise.resolve(NOTHING_TO_CHECK),
       streams: () => Promise.resolve(Object.keys(pages)),
-      async *sync(stream, cursor, window) {
+      async *sync(stream, cursor, window, signal) {
+        // As a connector that makes requests does, it reads nothing once its signal has aborted: the suite calls no read off.
+        signal.throwIfAborted()
         const streamPages = pages[stream] ?? []
         const from = typeof cursor === "number" && quirks.ignoresCursor !== true ? cursor : 0
         const cursorAt = (pagesRead: number): number => quirks.cursorAfter?.(pagesRead, pagesRead - from) ?? pagesRead
