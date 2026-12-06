@@ -113,10 +113,8 @@ const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
 
 /**
- * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
- * A core that is just starting or stopping there is waited for: `use` then runs again from its start, so once it has done what
- * cannot be done twice it must let no `unavailable` out. `use` is handed the caller's own clock beside the client, to time by,
- * and whether the core was started here, and so stops when `use` ends.
+ * Runs `use` against the core serving a data folder or one started here for the call, handing it the caller's clock and which of the two.
+ * A core starting or stopping there is waited for and `use` runs again: past what cannot be done twice it must let no `unavailable` out.
  */
 export async function withCore<T>(
   options: UseCoreOptions,

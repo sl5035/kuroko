@@ -114,9 +114,8 @@ export function deleteJobs(db: Db, kind: string, key: string): void {
 }
 
 /**
- * Deletes every job of the given kinds that is an account's own, whatever its state, and returns how many: one whose key
- * is the account's id, or begins with that id and a colon, as the key of a job about one of its streams does. A job whose
- * key is among `keep` stays.
+ * Deletes every job of the given kinds whose key is the account's id, or begins with it and a colon as the key of a job about one
+ * of its streams does, whatever its state, and returns how many. A job whose key is among `keep` stays.
  */
 export function deleteAccountJobs(db: Db, kinds: readonly string[], accountId: string, keep: readonly string[] = []): number {
   if (kinds.length === 0) return 0

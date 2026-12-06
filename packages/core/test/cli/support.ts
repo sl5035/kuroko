@@ -81,9 +81,8 @@ export async function settled<T>(clock: FakeClock, commands: Promise<T>): Promis
 }
 
 /**
- * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method: an
- * RpcError there is the refusal it answers with. Once it has answered a call of `hangsUpAfter` it closes the connection, as
- * a core that stops then does. `calls` are the calls it got besides hello, oldest first.
+ * A stand-in for a running core that answers hello, and every other call with what `results` holds for its method, an RpcError there
+ * as a refusal. Having answered `hangsUpAfter` it hangs up, as a core that stops does. `calls` are the calls besides hello, oldest first.
  */
 export async function answeringCore(results: Record<string, unknown>, { hangsUpAfter }: { hangsUpAfter?: string } = {}) {
   const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }

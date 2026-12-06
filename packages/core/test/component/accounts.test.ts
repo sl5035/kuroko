@@ -521,9 +521,8 @@ describe("a core that is offered a credential in an account's place", () => {
   }
 
   /**
-   * A core with one account of a tracker that answers by the token it is shown: the offered one acts as `actsAs`, and any
-   * other as the tracker's own person. The account holds its own token, and a check of it has passed. `shown` are the tokens
-   * the tracker was shown from then on, in order.
+   * A core with one account of a tracker that answers by the token it is shown: the offered one acts as `actsAs`, and any other as the
+   * tracker's own person. The account's own token has passed a check; `shown` are the tokens the tracker was shown since, in order.
    */
   async function withCheckedAccount(actsAs: { ref: string; name: string }, temp?: TempHome) {
     const tracker = new ScriptedSource({ source: "linear" })

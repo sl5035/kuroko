@@ -153,9 +153,8 @@ const CHANGED_SCHEMA = z.strictObject({
 })
 
 /**
- * The sources methods on a socket, over the bench's store, with a tracker in the fixture's place and the secrets the test
- * brings. The handlers' clock, random source and log are the bench's; `logs` are theirs and the server's, and `candidates`
- * is how the credentials offered in accounts' places stand, which the checks that `check` runs share.
+ * The sources methods on a socket, over the bench's store, clock, random source and log, with a tracker in the fixture's place and
+ * the test's secrets. `logs` are the bench's and the server's; `candidates` is how offered credentials stand, for `check`'s checks too.
  */
 async function serving(bench: Bench = openBench(), served: Partial<Served> = {}) {
   const { secrets = memorySecrets(), devMethods = true, entry = (scripted) => scripted.entry } = served
