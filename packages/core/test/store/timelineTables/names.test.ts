@@ -31,8 +31,9 @@ function name(db: Db, folded: string, more: Row = {}): void {
 
 /** The row ids of the names that hold these letters in a row, as the index of name parts finds them. */
 function found(db: Db, letters: string): number[] {
+  // Left single, a double quote among the letters breaks the term, and the engine's refusal can repeat a part of the name.
   return db
-    .all<{ rowid: number }>("SELECT rowid FROM alias_tri WHERE alias_tri MATCH ? ORDER BY rowid", `"${letters}"`)
+    .all<{ rowid: number }>("SELECT rowid FROM alias_tri WHERE alias_tri MATCH ? ORDER BY rowid", `"${letters.replaceAll('"', '""')}"`)
     .map((row) => row.rowid)
 }
 
@@ -95,6 +96,15 @@ describe("the timeline's index of name parts", () => {
 
     expect(found(db, "oka")).toEqual([1])
     expect(found(db, "ok")).toEqual([])
+  })
+
+  test("a name with a double quote in it is found by three letters that include the quote", () => {
+    const db = timelineDatabase()
+
+    name(db, 'maya "mo" okafor')
+
+    expect(found(db, '"mo')).toEqual([1])
+    expect(found(db, 'mo"')).toEqual([1])
   })
 
   test("a deleted name is found no more", () => {
