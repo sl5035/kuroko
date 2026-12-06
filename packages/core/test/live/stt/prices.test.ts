@@ -74,6 +74,13 @@ describe("sttCostOf", () => {
     expect(sttCostOf("deepgram", stream({ openedAt: "2027-02-14T00:00:00.000Z", ...NOTHING }))).toBeNull()
   })
 
+  // A date is compared whole. By the day of the month alone all three would come out wrong, and by the month and the day two.
+  test("prices a Deepgram stream opened as the year before that day ends, and none opened as the next month or year begins", () => {
+    expect(sttCostOf("deepgram", stream({ openedAt: "2026-12-31T23:59:59.999Z" }))).toBeCloseTo(0.0036, 12)
+    expect(sttCostOf("deepgram", stream({ openedAt: "2027-03-01T00:00:00.000Z" }))).toBeNull()
+    expect(sttCostOf("deepgram", stream({ openedAt: "2028-01-01T00:00:00.000Z" }))).toBeNull()
+  })
+
   test("prices an AssemblyAI stream opened the day after Deepgram's price ends as on any other day: its own has no end in sight", () => {
     expect(sttCostOf("assemblyai", stream({ openedAt: "2027-02-14T00:00:00.000Z" }))).toBeCloseTo(0.005, 12)
   })
