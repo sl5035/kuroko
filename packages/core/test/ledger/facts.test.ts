@@ -425,8 +425,18 @@ describe("replaceObjectClaims", () => {
 
   test("a claim that names another object is stored under the object being replaced, where the next reading of it finds the claim", () => {
     const db = timelineDatabase()
+    // The other object shares none of its three names with the issue, and its account is stored, so the table would take
+    // the claim under it.
+    insertAccount(db, {
+      id: "acct-code",
+      source: "github",
+      label: "A made-up organisation",
+      config: {},
+      status: "connected",
+      createdAt: CREATED
+    })
     // A whole claim, as whoever derived its id has it in hand: the type takes one, since it only leaves the object's names out.
-    const whole = said({ value: "maya", at: CREATED, object: MESSAGE })
+    const whole = said({ value: "maya", at: CREATED, object: PULL_REQUEST })
 
     expect(replaceObjectClaims(db, ISSUE_OBJECT, [whole], RECORDED)).toEqual([OWNER])
 
