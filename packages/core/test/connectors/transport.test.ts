@@ -628,6 +628,12 @@ describe("readBody and readItems", () => {
       z.object({ nodes: z.array(z.string()).refine(() => false, { path: ["Tallybrook"] }) }),
       { nodes: [] },
       "nodes.?"
+    ],
+    [
+      "a check of a list with one schema for every place after the first, that names a key",
+      z.object({ pair: z.tuple([z.string()], z.string()).refine(() => false, { path: ["Tallybrook"] }) }),
+      { pair: ["made-up", "words"] },
+      "pair.?"
     ]
   ])("tells no key but the schema's own: %s", (_label, schema, value, path) => {
     const drift = thrownBy(() => readBody(reply(200, {}, JSON.stringify(value)), schema))
@@ -664,6 +670,41 @@ describe("readBody and readItems", () => {
       "who.name"
     ],
     [
+      "is one of several kinds, told apart by a key, and not the first of them",
+      z.object({
+        who: z.discriminatedUnion("kind", [
+          z.object({ kind: z.literal("user"), name: z.string() }),
+          z.object({ kind: z.literal("team"), size: z.number() })
+        ])
+      }),
+      { who: { kind: "team", size: "big" } },
+      "who.size"
+    ],
+    [
+      "is one of several kinds, in a member that each kind reads by a schema of its own",
+      z.object({
+        event: z.discriminatedUnion("kind", [
+          z.object({ kind: z.literal("issue"), data: z.object({ title: z.string() }) }),
+          z.object({ kind: z.literal("comment"), data: z.object({ body: z.string() }) }),
+          z.object({ kind: z.literal("label"), data: z.object({ name: z.string() }) })
+        ])
+      }),
+      { event: { kind: "comment", data: { body: 7 } } },
+      "event.data.body"
+    ],
+    [
+      "is one of several kinds, of which the others take any key",
+      z.object({
+        who: z.discriminatedUnion("kind", [
+          z.looseObject({ kind: z.literal("bot") }),
+          z.object({ kind: z.literal("user"), name: z.string() }),
+          z.looseObject({ kind: z.literal("team") })
+        ])
+      }),
+      { who: { kind: "user", name: 7 } },
+      "who.name"
+    ],
+    [
       "is read by two schemas at once, in what the first names",
       z.object({ who: z.intersection(z.object({ name: z.string() }), z.object({ size: z.number() })) }),
       { who: { name: 7, size: 3 } },
@@ -686,6 +727,12 @@ describe("readBody and readItems", () => {
       z.object({ sizes: z.tuple([z.string()], z.object({ size: z.number() })) }),
       { sizes: ["made-up", { size: 3 }, { size: "big" }] },
       "sizes.2.size"
+    ],
+    [
+      "is in the first place of a list with one schema for every place after it",
+      z.object({ sizes: z.tuple([z.object({ name: z.string() })], z.object({ size: z.number() })) }),
+      { sizes: [{ name: 7 }, { size: 3 }] },
+      "sizes.0.name"
     ],
     [
       "is read by a schema that is made when first needed",
