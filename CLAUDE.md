@@ -30,7 +30,7 @@ Every client of a running core speaks one protocol: JSON-RPC 2.0 over a WebSocke
 apps/desktop/        the Electron app: shell and interface
 packages/protocol/   the contract: schemas, the method table, a typed client
 packages/core/       the core; imports no Electron
-packages/evals/      the sample workspace's generator, the retrieval suite, the benchmarks, the recorder's commands
+packages/evals/      the sample workspace's generator, the retrieval suite, the benchmarks, the recorder's commands, labelled lines and their scorer
 fixtures/            made-up test data shared by the packages
 docs/                the architecture, and a page for each part
 ```
@@ -53,9 +53,9 @@ Inside `packages/core/src`:
 | `client/` | What another process imports to reach a core (`connectCore`, `@kuroko/core/client`) |
 | `bin/` | The files a process starts from: `core.ts` and `kuroko.ts` |
 
-Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the search benchmark the store and the searches (`@kuroko/core/bench`).
+Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation the store and the searches for its benchmark, the reader of the environment's keys and a provider's failure (`@kuroko/core/bench`).
 
-**Built:** everything in the table; of the sources, the `fixture` connector, and Linear's and GitHub's, which Settings connects and which have read no real workspace or repository. **Not built:** the fact timeline (`ledger/`), the slow path of the answer engine, the connectors to Slack, Notion, Google and local folders, triggers, the meeting brief, key terms for speech-to-text, and the evaluation's simulator and scorers.
+**Built:** everything in the table; of the sources, the `fixture` connector, and Linear's and GitHub's, which Settings connects and which have read no real workspace or repository. **Not built:** the fact timeline (`ledger/`), the slow path of the answer engine, the connectors to Slack, Notion, Google and local folders, triggers, the meeting brief, key terms for speech-to-text, and the evaluation's simulator and scorers of whole answers.
 
 **Run against the real services, by hand, as of 2026-12-06:** the OpenAI adapter and the Deepgram client. The Anthropic adapter and the AssemblyAI client are written from the providers' documentation and have not been.
 
@@ -126,7 +126,7 @@ For the evaluation code:
 - `pnpm e2e` builds the app and runs it under Playwright (`apps/desktop/e2e`) on a temporary data folder, with a stand-in for the Keychain. A run that skipped a test is not a full run.
 - `pnpm build:local` builds, packages and signs the app with the Mac's Apple Development certificate, and replaces `/Applications/Kuroko.app`. It refuses to run while Kuroko is running.
 - `pnpm kuroko <command>` is the command line. Every command but `serve` uses the core running on the data folder, or starts one for the length of the call. `--home <dir>` names the data folder; without it the command uses the folder `KUROKO_HOME` names, else the development folder (`~/Library/Application Support/Kuroko-dev`). It uses the installed app's folder only when one of the two names it.
-- `pnpm eval fixtures [--check]` writes the sample workspace from its generator, or checks it. `pnpm eval retrieval` measures search on it and writes `packages/evals/results/retrieval-small.json`, whose numbers `packages/evals/gates.json` holds to a floor. `bench-search`, `time-embeddings`, `record` and `probe` are run by hand.
+- `pnpm eval fixtures [--check]` writes the sample workspace from its generator, or checks it. `pnpm eval retrieval` measures search on it and writes `packages/evals/results/retrieval-small.json`, whose numbers `packages/evals/gates.json` holds to a floor. `bench-search`, `time-embeddings`, `record`, `probe` and `record-checks` are run by hand.
 
 ## Testing
 

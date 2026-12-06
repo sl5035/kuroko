@@ -23,11 +23,11 @@ export interface FakeHost {
   stderr(): string
 }
 
-export function fakeHost(): FakeHost {
+export function fakeHost(env: Record<string, string | undefined> = {}): FakeHost {
   const stdout: string[] = []
   const stderr: string[] = []
   return {
-    host: { stdout: { write: (text) => stdout.push(text) }, stderr: { write: (text) => stderr.push(text) } },
+    host: { stdout: { write: (text) => stdout.push(text) }, stderr: { write: (text) => stderr.push(text) }, env },
     stdout: () => stdout.join(""),
     stderr: () => stderr.join("")
   }

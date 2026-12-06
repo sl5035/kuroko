@@ -161,7 +161,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 | Unit | Pure logic |
 | Contract | Every protocol method over a real socket; every connector through the shared suite; every model adapter and speech-to-text client against scripted replies |
 | Component | A whole core on a temporary folder with its seams replaced; crash tests that kill a real core process during a load and during a meeting |
-| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check |
+| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check; the labelled lines for scoring the model that checks a line, each label held to the sample world |
 | End to end | Playwright starts the built app on a temporary folder, with scripted providers |
 
 `pnpm check` runs every layer but the last, and `pnpm e2e` the last. A run in which an end-to-end test skipped itself, behind a locked screen or a closed lid, is not a full run.
@@ -172,10 +172,10 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 |---|---|---|
 | **Real sources** | Connectors for Slack, Google, Notion and local folders | Kept meetings, and Linear and GitHub, which Settings connects; for development, the command line's `seed` loads made-up events |
 | **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact. The timeline's tables are in the store and stay empty: nothing writes or reads them yet |
-| **A check of meaning** | A model that checks whether each line says what its excerpt says | The checking code is written; no answer runs it, and every line is shown as unconfirmed |
+| **A check of meaning** | A model that checks whether each line says what its excerpt says | The checking code is written and can be measured on labelled lines; no answer runs it, and every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |
 | **The meeting loop** | Noticing a question in the transcript, answers prepared ahead, a brief from the calendar, key terms for the speech provider | The user asks |
-| **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed only |
+| **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed, and scores the model that checks a line on labelled lines, which takes a key: no score is kept yet |
 | **MCP** | Kuroko's memory for other agents | The command line |
 | **Operating comfort** | A diagnostics export, a daily cost cap, a view of the read record | Two rotated logs; the Usage and Sources sections of Settings |
 | **Distribution** | Developer ID signing, notarization, a setup wizard, updates | The app is built and signed on the Mac that runs it |

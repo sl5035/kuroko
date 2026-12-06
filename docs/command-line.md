@@ -1,6 +1,6 @@
 # The command line
 
-`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it, times search at size and a model's embedding of a question, and records a source's responses from a throwaway account.
+`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it, times search at size and a model's embedding of a question, records the model that checks an answer's lines on labelled lines, and records a source's responses from a throwaway account.
 
 ```bash
 pnpm kuroko seed fixtures/workspaces/small          # load the sample workspace as a source
@@ -79,6 +79,15 @@ A source's credential is read by `sources connect` alone, and by no core. Its va
 - It calls no model. Its vectors are made from word hashes, so the numbers say how the search behaves, not how a real embedding model would do.
 - `packages/evals/gates.json` gives each number a floor. `pnpm check` fails when one falls below it, or when the kept result is no longer what the suite measures.
 - The workspace has 34 chunks. The first pass of a search by meaning keeps a hundred, and each leg brings fifty hits to the fusion. So no number moves for a change to the first pass. In the search by all legs every hit of keyword search counts as found by meaning too, so its numbers show how the fusion orders what keyword search found, not what fusing two searches is worth. The result lists both limits as `cannotShow`.
+
+`pnpm eval record-checks` puts 120 labelled lines over the sample workspace to the model that checks an answer's lines, the `classify` role, and scores what it made of them. It needs a model key and is run by hand. No answer runs that check yet.
+
+- The lines are written by hand (`packages/evals/src/lines/small.ts`). 60 state the answer to a question of the workspace from the excerpts they cite. 60 were made from those to be wrong: another name or value, an inserted "not" or "no longer", the value the answer replaced, or a citation of an excerpt that does not say it. A test redoes each making from the sample world, so no label is a model's.
+- The key is read from `OPENAI_API_KEY`, or from `ANTHROPIC_API_KEY` when that holds none, as "Keys without the app" above says. With neither, the command exits with 1.
+- It starts a core of its own on a temporary data folder, which is removed when the command ends, loads the workspace there and asks the model once for each line. A call that was cut before it left a reply, because it came late or the role's breaker was open, is asked again, at most twice more.
+- It prints two numbers with what the owner's rule makes of each, for the day answers run the check. A line the check objects to may be taken off the screen only if at most 2 of the 60 good lines were withdrawn. The mark on a line the check agrees with may be called confirmed only if at most 6 of the 60 wrong lines were confirmed.
+- It writes the model's replies to `packages/evals/recordings/line-check-<provider>.jsonl`, and their score with what each line came to, to `packages/evals/results/line-check-<provider>.json`. A recording holds each reply whole, and of each request only a hash and the model's name.
+- It keeps nothing, names the lines concerned and exits with 1 when a line got no verdict or a call failed: the two numbers are read against every line, and a call that failed would not replay as it ran.
 
 `pnpm eval bench-search [--chunks <n>]` times keyword search, search by meaning and both together over a temporary database of 300,000 made-up chunks, and writes `packages/evals/results/bench-search.json`. It takes several minutes and is run by hand.
 
