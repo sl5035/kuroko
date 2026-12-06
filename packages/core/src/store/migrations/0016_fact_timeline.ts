@@ -27,7 +27,7 @@ CREATE TABLE identity (
 CREATE INDEX identity_principal ON identity(principal_id);
 CREATE INDEX identity_email ON identity(email_norm) WHERE email_norm IS NOT NULL;
 
--- What the user decided about who is who. Append-only, so that each decision can be undone by its inverse.
+-- What the user decided about who is who. The code only ever adds a row, so that each decision can be undone by its inverse.
 CREATE TABLE identity_decision (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL,
@@ -83,7 +83,8 @@ CREATE TRIGGER alias_tri_after_update AFTER UPDATE ON alias BEGIN
   INSERT INTO alias_tri(rowid, alias_norm) VALUES (NEW.rowid, NEW.alias_norm);
 END;
 
--- One assertion read from one stored version of one object: the unit of evidence. Derived; a row never changes.
+-- One assertion read from one stored version of one object: the unit of evidence.
+-- Derived; the code that writes claims replaces a row and never changes one.
 CREATE TABLE claim (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES source_account(id) ON DELETE CASCADE,
