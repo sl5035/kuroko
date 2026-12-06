@@ -234,6 +234,19 @@ describe("createExampleConnector", () => {
     }
   )
 
+  test("asks for its token anew at each read: once it is no longer held, the read that follows ends before any request", async () => {
+    const notHeld = new SecretNotHeldError("token")
+    let held = true
+    const token = (): Promise<string> => (held ? Promise.resolve(TOKEN) : Promise.reject(notHeld))
+    const { connector, http } = setup([get("/v1/me", 401)], { token })
+
+    await connector.check(NEVER)
+    held = false
+
+    await expect(collect(connector.sync("chat", null, OPEN, NEVER))).rejects.toBe(notHeld)
+    expect(asked(http)).toEqual(["/v1/me"])
+  })
+
   test.each(READS)(
     "hands the signal of a %s on to its request, so that calling the read off calls the request off",
     async (_name, path, read) => {

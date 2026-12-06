@@ -188,6 +188,13 @@ describe("loadRecordedSource", () => {
 
   test.each<[what: string, file: unknown, fault: string]>([
     ["a member the format does not know", { ...GOOD, rateLimitted: {} }, "(root): unrecognized_keys"],
+    ["no source", { ...GOOD, source: undefined }, "source: invalid_type"],
+    ["a source named with a capital letter", { ...GOOD, source: "Example" }, "source: invalid_format"],
+    [
+      "an exchange with a member the format does not know",
+      { ...GOOD, exchanges: [{ ...get(ME, 200), remark: "the poll a minute later" }] },
+      "exchanges.0: unrecognized_keys"
+    ],
     [
       "a request whose body is given both as text and as JSON",
       playing({ request: { method: "POST", url: GRAPHQL, body: "{}", json: {} } }),
@@ -212,6 +219,7 @@ describe("loadRecordedSource", () => {
     ],
     ["a status of 199", playing({ response: { status: 199 } }), "exchanges.0.response.status: too_small"],
     ["a status of 600", playing({ response: { status: 600 } }), "exchanges.0.response.status: too_big"],
+    ["a status that is no whole number", playing({ response: { status: 200.5 } }), "exchanges.0.response.status: invalid_type"],
     ["no origin", { ...GOOD, origin: undefined }, "origin: invalid_type"],
     [
       "an origin that is written and has a day of recording",
@@ -223,8 +231,22 @@ describe("loadRecordedSource", () => {
       { ...GOOD, origin: { how: "recorded", on: "2026-12-20", from: ["the example source's reference"] } },
       "origin: unrecognized_keys"
     ],
+    [
+      "an origin that is written and does not say from what",
+      { ...GOOD, origin: { ...GOOD.origin, from: undefined } },
+      "origin.from: invalid_type"
+    ],
+    ["an origin that is recorded and names no day", { ...GOOD, origin: { how: "recorded" } }, "origin.on: invalid_type"],
     ["an origin that names nothing it was written from", { ...GOOD, origin: { ...GOOD.origin, from: [] } }, "origin.from: too_small"],
+    ["an origin written from a page with no name", { ...GOOD, origin: { ...GOOD.origin, from: [""] } }, "origin.from.0: too_small"],
     ["a day that is not written as YYYY-MM-DD", { ...GOOD, origin: { how: "recorded", on: "6 December" } }, "origin.on: invalid_format"],
+    ["a moment where a day belongs", { ...GOOD, origin: { how: "recorded", on: "2026-12-20T10:00:00.000Z" } }, "origin.on: invalid_format"],
+    [
+      "a day its pages were read on that is not written as YYYY-MM-DD",
+      { ...GOOD, origin: { ...GOOD.origin, read: "6 December" } },
+      "origin.read: invalid_format"
+    ],
+    ["no day its pages were read on", { ...GOOD, origin: { ...GOOD.origin, read: undefined } }, "origin.read: invalid_type"],
     ["an end without its milliseconds", { ...GOOD, at: "2026-10-10T10:00:00Z" }, "at: invalid_format"],
     ["a moment inside the recording without its milliseconds", { ...GOOD, during: "2026-10-10T09:04:00Z" }, "during: invalid_format"],
     ["a planted text of three characters", { ...GOOD, planted: ["abc"] }, "planted.0: too_small"],
@@ -240,8 +262,58 @@ describe("loadRecordedSource", () => {
       "config.since: invalid_format"
     ],
     ["a configuration whose options are a list", { ...GOOD, config: { ...GOOD.config, options: [] } }, "config.options: invalid_type"],
+    [
+      "a configuration that leaves out when it starts",
+      { ...GOOD, config: { ...GOOD.config, since: undefined } },
+      "config.since: invalid_type"
+    ],
+    [
+      "a configuration that leaves out its options",
+      { ...GOOD, config: { ...GOOD.config, options: undefined } },
+      "config.options: invalid_type"
+    ],
+    [
+      "a limit that names a time without its milliseconds",
+      { ...GOOD, rateLimited: { ...GOOD.rateLimited, retryAt: "2026-10-10T10:01:00Z" } },
+      "rateLimited.retryAt: invalid_format"
+    ],
     ["a wrong item that names no failure", { ...GOOD, wrongItem: { ...GOOD.wrongItem, failures: [] } }, "wrongItem.failures: too_small"],
-    ["a wrong page that names no version", { ...GOOD, wrongPage: { ...GOOD.wrongPage, unstored: [] } }, "wrongPage.unstored: too_small"]
+    ["a wrong page that names no version", { ...GOOD, wrongPage: { ...GOOD.wrongPage, unstored: [] } }, "wrongPage.unstored: too_small"],
+    ["a deleted object that names a version", { ...GOOD, deleted: [EDITED] }, "deleted.0: unrecognized_keys"],
+    ["an object of no source", { ...GOOD, deleted: [{ source: "", objectId: "m2" }] }, "deleted.0.source: too_small"],
+    ["an object with no id", { ...GOOD, missing: [{ source: "example", objectId: "" }] }, "missing.0.objectId: too_small"],
+    ["a version with no name", { ...GOOD, holds: [{ ...EDITED, sourceVersion: "" }] }, "holds.0.sourceVersion: too_small"],
+    [
+      "a failure of no kind",
+      { ...GOOD, wrongItem: { ...GOOD.wrongItem, failures: [{ source: "example", kind: "", objectId: "m1" }] } },
+      "wrongItem.failures.0.kind: too_small"
+    ],
+    ["a container with no id", { ...GOOD, config: { ...GOOD.config, containers: [""] } }, "config.containers.0: too_small"],
+    [
+      "a credential that acts as someone with a member the format does not know",
+      { ...GOOD, credential: { ...GOOD.credential, identity: { ref: "example:user:u1", name: "Maya Okafor", role: "admin" } } },
+      "credential.identity: unrecognized_keys"
+    ],
+    [
+      "a credential that acts as someone with no ref",
+      { ...GOOD, credential: { ...GOOD.credential, identity: { ref: "", name: "Maya Okafor" } } },
+      "credential.identity.ref: too_small"
+    ],
+    [
+      "a credential that acts as someone with no name",
+      { ...GOOD, credential: { ...GOOD.credential, identity: { ref: "example:user:u1", name: "" } } },
+      "credential.identity.name: too_small"
+    ],
+    [
+      "a credential that offers a container with no id",
+      { ...GOOD, credential: { ...GOOD.credential, containers: [""] } },
+      "credential.containers.0: too_small"
+    ],
+    [
+      "a missing permission with no name",
+      { ...GOOD, underPermitted: { ...GOOD.underPermitted, missing: [""] } },
+      "underPermitted.missing.0: too_small"
+    ]
   ])("refuses a file with %s, naming where it breaks the format and never what it holds", (_what, file, fault) => {
     expect(() => load(file)).toThrow(new KurokoError(`the recorded source example/written does not fit the format: ${fault}`))
   })
@@ -251,6 +323,22 @@ describe("loadRecordedSource", () => {
     expect(load(playing({ response: { status: 599 } })).exchanges).toEqual([get(ME, 599)])
     expect(load({ ...GOOD, planted: ["abcd"] }).planted).toEqual(["abcd"])
     expect(load(playing({ note: "x" })).exchanges).toEqual([get(ME, 200)])
+  })
+
+  test("takes a text of one character wherever it refuses an empty one", () => {
+    const named = { source: "s", objectId: "o" }
+    const terse = {
+      ...GOOD,
+      origin: { ...GOOD.origin, from: ["p"] },
+      config: { ...GOOD.config, containers: ["c"] },
+      holds: [{ ...named, sourceVersion: "v" }],
+      deleted: [named],
+      credential: { identity: { ref: "r", name: "n" }, containers: ["c"] },
+      underPermitted: { ...GOOD.underPermitted, missing: ["m"] },
+      wrongItem: { ...GOOD.wrongItem, failures: [{ ...named, kind: "k" }] }
+    }
+
+    expect(load(terse)).toEqual(terse)
   })
 
   // A section whose exchanges are misspelt would otherwise be played on the recording's own answers, and nothing would say so.

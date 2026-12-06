@@ -20,6 +20,7 @@ import {
   createTestPlatform,
   EXAMPLE_HOSTS,
   type RecordedExchange,
+  type RecordedFailure,
   type RecordedSource,
   type StagedReplies,
   type TestPlatform,
@@ -446,6 +447,39 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
     ])
   })
 
+  test("syncs, to judge every read, at the moments the tests of those reads sync at: no recorded source owes it a reply", async () => {
+    const syncs: [stream: string, from: string, windowEnd: string][] = []
+    const noting = broken((connector) => ({
+      sync(stream, cursor, window, signal) {
+        syncs.push([stream, cursor === null ? "no cursor" : "a cursor", window.end])
+        return connector.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(noting, HOSTS ?? "")).toBe(PASSED)
+    const [inside, after, aMinuteLater] = [EXAMPLE.during, EXAMPLE.at, at(61)]
+    expect(syncs).toEqual([
+      // A whole sync, and the poll a minute later.
+      ["chat", "no cursor", after],
+      ["tracker", "no cursor", after],
+      ["chat", "a cursor", aMinuteLater],
+      ["tracker", "a cursor", aMinuteLater],
+      // A sync inside the recording, and the one that goes on from there.
+      ["chat", "no cursor", inside],
+      ["tracker", "no cursor", inside],
+      ["chat", "a cursor", after],
+      ["tracker", "a cursor", after],
+      // The limit and the wrong page each end their read in the chat: the wrong item, between them, ends none.
+      ["chat", "no cursor", after],
+      ["chat", "no cursor", after],
+      ["tracker", "no cursor", after],
+      ["chat", "no cursor", after],
+      // The whole sync that the asking by id and the listings follow.
+      ["chat", "no cursor", after],
+      ["tracker", "no cursor", after]
+    ])
+  })
+
   test("asks by id and lists on the connector itself: a read that reaches the connector's other members finds them", async () => {
     // As a connector written as a class: what it answers by id and what it lists look at the connector the read was called on.
     const selfReading = broken((connector) => ({
@@ -834,18 +868,21 @@ describe("connectorSuite, on one item of a shape the connector cannot read", () 
     expect(await outcomeOf(unbroken(brokenFirst), WRONG_ITEM)).toBe(`${UNREAD} (0 rows) is not those of the recorded source (1 rows)`)
   })
 
-  test("takes the failed items in any order: two wrong items, one in each stream, listed as the read met them", async () => {
+  test("takes the failed items in any order: two wrong items, one in each stream, listed as the read met them and in reverse", async () => {
     const { exchanges = [], failures, unstored } = declared(EXAMPLE.wrongItem)
     // The file's own wrong item in the chat, and the tracker's first issue, which no later page shows again.
-    const two: Partial<RecordedSource> = {
+    const asMet = [...failures, { source: "example", kind: "issue", objectId: "issue-1" }]
+    const two = (listed: RecordedFailure[]): Partial<RecordedSource> => ({
       wrongItem: {
         exchanges: [...exchanges, pageWithWrongItem("tracker", 0, [TICKET])],
-        failures: [...failures, { source: "example", kind: "issue", objectId: "issue-1" }],
+        failures: listed,
         unstored: [...unstored, { source: "example", objectId: "issue-1", sourceVersion: TICKET.sourceVersion }]
       }
-    }
+    })
 
-    expect(await outcomeOf(unbroken(two), WRONG_ITEM)).toBe(PASSED)
+    // In the first the two lists agree as they come, in the second only once both are sorted: the store gives them as the read met them.
+    expect(await outcomeOf(unbroken(two(asMet)), WRONG_ITEM)).toBe(PASSED)
+    expect(await outcomeOf(unbroken(two(asMet.toReversed())), WRONG_ITEM)).toBe(PASSED)
   })
 })
 
@@ -1179,6 +1216,71 @@ describe("connectorSuite, on what a connector lists of each stream", () => {
     expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(PASSED)
   })
 
+  /**
+   * A listing whose tracker comes in three pages: its three issues, all live where nothing is asked by id, one a page and out of
+   * the order of their ids, so that listings are told apart by what they name and not by the order they name it in.
+   */
+  const IN_THREE_PAGES: Partial<RecordedSource> = {
+    listing: {
+      exchanges: [
+        idsPage("chat", MESSAGES),
+        idsPage("tracker", [{ objectId: "issue-3", kind: "issue" }], 0, true),
+        idsPage("tracker", [ISSUE], 1, true),
+        idsPage("tracker", [{ objectId: "issue-2", kind: "issue" }], 2)
+      ]
+    },
+    fetched: undefined
+  }
+  const PAST_THE_SECOND_OF_THREE = { v: 1, page: 2, more: true }
+
+  test("stops a listing of three pages after its first and its second, and resumes it each time from that page's cursor", async () => {
+    const listings: [stream: string, from: Cursor | null][] = []
+    const noting = broken(
+      (connector) => ({
+        listIds(stream, cursor, signal) {
+          listings.push([stream, cursor])
+          return whole(connector).listIds(stream, cursor, signal)
+        }
+      }),
+      IN_THREE_PAGES
+    )
+
+    expect(await outcomeOf(noting, LISTING)).toBe(PASSED)
+    // The chat's one page leaves no stop to try: its cursor is its last page's, as the cursor of the tracker's third page is.
+    expect(listings).toEqual([
+      ["chat", null],
+      ["chat", { v: 1, page: 1, more: false }],
+      ["tracker", null],
+      ["tracker", { v: 1, page: 1, more: true }],
+      ["tracker", PAST_THE_SECOND_OF_THREE],
+      ["tracker", { v: 1, page: 3, more: false }]
+    ])
+  })
+
+  test("fails a connector whose listing goes wrong only when resumed after its second page: it ends there, or begins again", async () => {
+    const afterTheSecond = (cursor: Cursor | null): boolean => isDeepStrictEqual(cursor, PAST_THE_SECOND_OF_THREE)
+    const losingTheRest = broken(
+      (connector) => ({
+        async *listIds(stream, cursor, signal) {
+          if (!afterTheSecond(cursor)) yield* whole(connector).listIds(stream, cursor, signal)
+        }
+      }),
+      IN_THREE_PAGES
+    )
+    const beginningAgain = broken(
+      (connector) => ({
+        listIds: (stream, cursor, signal) => whole(connector).listIds(stream, afterTheSecond(cursor) ? null : cursor, signal)
+      }),
+      IN_THREE_PAGES
+    )
+
+    const stopped = 'the listing of stream "tracker", stopped after page 2 of 3 and resumed,'
+    const named = "objects that the pages before it named, among them issue issue-3: a listing goes on from the cursor it is handed"
+    expect(await outcomeOf(losingTheRest, LISTING)).toBe(`${stopped} (2 rows) is not one whole listing (3 rows)`)
+    // What both pages before the stop named is named again.
+    expect(await outcomeOf(beginningAgain, LISTING)).toBe(`${stopped} names again 2 ${named}`)
+  })
+
   test("fails a connector whose listing, handed its last page's cursor, yields a page that names nothing, or begins again", async () => {
     const yieldingAPage = broken((connector) => ({
       async *listIds(stream, cursor, signal) {
@@ -1264,16 +1366,31 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
   })
 
   test("asks once a stream, for the objects in the order the recorded source names them, each by the kind the log holds", async () => {
+    const { exchanges = [], live } = declared(EXAMPLE.fetched)
+    const gone = (objectId: string, status: number): RecordedExchange => ({
+      request: { method: "GET", url: `https://${HOST}/v1/items/${objectId}` },
+      response: { status, headers: { date: "Sat, 10 Oct 2026 10:00:00 GMT" } }
+    })
+    // The third issue deleted and the second out of sight, where the file has it the other way round: named so, their ids are out of order.
+    const fetched: RecordedSource["fetched"] = {
+      exchanges: [...exchanges.filter(({ response }) => response.status === 200), gone("issue-3", 410), gone("issue-2", 404)],
+      live,
+      deleted: [{ source: "example", objectId: "issue-3" }],
+      hidden: [{ source: "example", objectId: "issue-2" }]
+    }
     const asked: [stream: string, items: ItemRef[]][] = []
-    const noting = broken((connector) => ({
-      fetch(stream, items, signal) {
-        asked.push([stream, items])
-        return whole(connector).fetch(stream, items, signal)
-      }
-    }))
+    const noting = broken(
+      (connector) => ({
+        fetch(stream, items, signal) {
+          asked.push([stream, items])
+          return whole(connector).fetch(stream, items, signal)
+        }
+      }),
+      { fetched }
+    )
 
     expect(await outcomeOf(noting, BY_ID)).toBe(PASSED)
-    const issues = ["issue-1", "issue-2", "issue-3"].map((objectId) => ({ objectId, kind: "issue" }))
+    const issues = ["issue-1", "issue-3", "issue-2"].map((objectId) => ({ objectId, kind: "issue" }))
     expect(asked).toEqual([
       ["chat", [{ objectId: "m1", kind: "message" }]],
       ["tracker", issues]

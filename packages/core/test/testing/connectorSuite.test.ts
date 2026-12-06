@@ -456,6 +456,22 @@ describe("connectorSuite", () => {
     )
   })
 
+  test("fails a connector that yields as many events from a cursor it did not write, each under another version's name", async () => {
+    const renaming = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        const unread = cursor !== null && typeof cursor !== "number"
+        for await (const batch of inner.sync(stream, cursor, window, signal)) {
+          const events = batch.events.map((event) => (unread ? { ...event, sourceVersion: `${event.sourceVersion}#again` } : event))
+          yield { ...batch, events }
+        }
+      }
+    }))
+
+    expect(await outcomeOf(subject(renaming), UNREADABLE ?? "")).toBe(
+      'what a read from the cursor "a cursor no connector wrote" yields (7 rows) is not what a read from no cursor yields (7 rows)'
+    )
+  })
+
   test("fails a connector that throws when its cursor is ahead of its window", async () => {
     const startled = wrapped(paged(PAGES), (inner) => ({
       async *sync(stream, cursor, window, signal) {
@@ -487,7 +503,8 @@ describe("connectorSuite", () => {
   const QUERY = "query { viewer { id } }"
   const MUTATION = 'mutation { issueDelete(id: "1") { success } }'
 
-  test.each(["PUT", "PATCH", "DELETE"])("fails a connector that sends a %s", async (method) => {
+  // The last two change nothing at a source: whatever is no GET, HEAD or POST fails, and not a list of the methods that write.
+  test.each(["PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND"])("fails a connector that sends a %s", async (method) => {
     expect(await outcomeOf(sending({ method }), ONLY_READS ?? "")).toBe(`a ${method} request went to ${HOST}: a connector only reads`)
   })
 
@@ -497,6 +514,16 @@ describe("connectorSuite", () => {
     expect(await outcomeOf(sending({ method: "POST" }, "/v1/search"), ONLY_READS ?? "")).toBe(undeclared)
     expect(await outcomeOf(sending({ method: "POST" }, "/v1/search", ["/graphql"]), ONLY_READS ?? "")).toBe(undeclared)
     expect(await outcomeOf(sending({ method: "POST" }, "/v1/search?limit=5", ["/graphql"]), ONLY_READS ?? "")).toBe(undeclared)
+  })
+
+  test.each([
+    ["goes on after a declared read", "/graphql/admin"],
+    ["ends as a declared read does", "/v2/graphql"],
+    ["is the beginning of a declared read", "/graph"]
+  ])("fails a connector that posts to a path that %s: a read is declared by its whole path", async (_how, path) => {
+    expect(await outcomeOf(sending({ method: "POST" }, path, ["/graphql"]), ONLY_READS ?? "")).toBe(
+      `a POST went to ${HOST}${path}, which the connector does not declare as a read`
+    )
   })
 
   test.each([
@@ -515,7 +542,20 @@ describe("connectorSuite", () => {
   test.each([
     ["the query of an object", JSON.stringify({ query: MUTATION })],
     ["the query of the second entry of a list", JSON.stringify([{ query: QUERY }, { query: MUTATION }])],
+    // As a client sends a request: with its variables and the name of its operation beside the document.
+    [
+      "the query of an object that holds its variables and its operation's name too",
+      JSON.stringify({ query: MUTATION, variables: { id: "1" }, operationName: "IssueDelete" })
+    ],
+    [
+      "the query of an entry of a list that holds its variables too",
+      JSON.stringify([{ query: QUERY }, { query: MUTATION, variables: { id: "1" } }])
+    ],
     ["the body's own text", MUTATION],
+    [
+      "the body's own text, which holds a stray percent sign and so decodes as no form",
+      'mutation { issueUpdate(id: "1", input: { title: "50% done" }) { success } }'
+    ],
     ["a form", `query=${encodeURIComponent(MUTATION)}`],
     ["a form in which it follows an encoded line break", `query=${encodeURIComponent(`${QUERY}\n${MUTATION}`)}`],
     ["a form with plus signs", "query=mutation+%7B+issueDelete+%7D"]
