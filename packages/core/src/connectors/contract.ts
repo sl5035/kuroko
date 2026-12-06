@@ -217,6 +217,7 @@ export interface GoneItem extends ItemRef {
 
 /** What was read outside a sync run, by id or as a pushed event: it moves no cursor. */
 export interface Reading {
+  /** At most one version of an object, its newest: ingest takes an event of a reading as the object as it is now. */
   events: SourceEvent[]
   /** Ingest, not the connector, writes the removal of each, from the object's newest version once the reading's events are stored. */
   gone: GoneItem[]
