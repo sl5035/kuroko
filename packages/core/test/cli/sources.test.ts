@@ -91,6 +91,21 @@ async function ran(argv: string[], env?: Record<string, string>) {
   return { exit, stdout: host.stdout(), stderr: host.stderr() }
 }
 
+/**
+ * Runs commands as `ran` does, each on a clock that reads a second later than the last one's: for commands that each start a core
+ * on one folder. A core draws its ids from the test's seed, and at the same moment it would draw the ones the core before it drew.
+ */
+function ranInTurn(): typeof ran {
+  let turn = 0
+  return async (argv, env) => {
+    const host = ownHost(env)
+    const clock = new FakeClock()
+    clock.advance(1_000 * turn++)
+    const exit = await runCommand(argv, host, createTestPlatform({ clock }))
+    return { exit, stdout: host.stdout(), stderr: host.stderr() }
+  }
+}
+
 /** A running core with a scripted source in the fixture's place, which offers `issues` and `comments` to an account it checks. */
 async function scriptedCore() {
   const tracker = new ScriptedSource({ source: "linear" })
@@ -495,21 +510,22 @@ describe("kuroko sources configure, pause, resume, sync and remove", () => {
   // Each of these is whole once its core has answered, so a core that stops with the command loses nothing of it.
   test("pauses, resumes and queues a read through a core of each command's own", async () => {
     const at = homeFlag(ownTempHome().home)
-    const connected = await ran(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
+    const inTurn = ranInTurn()
+    const connected = await inTurn(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
     const accountId = /^connected account (\S+)\n/.exec(connected.stdout)?.[1] ?? ""
-    await ran(["sources", "check", accountId, ...at])
-    await ran(["sources", "configure", accountId, "--container", "docs", ...at])
+    await inTurn(["sources", "check", accountId, ...at])
+    await inTurn(["sources", "configure", accountId, "--container", "docs", ...at])
 
-    const paused = await ran(["sources", "pause", accountId, ...at])
-    const resumed = await ran(["sources", "resume", accountId, ...at])
-    const queued = await ran(["sources", "sync", accountId, ...at])
+    const paused = await inTurn(["sources", "pause", accountId, ...at])
+    const resumed = await inTurn(["sources", "resume", accountId, ...at])
+    const queued = await inTurn(["sources", "sync", accountId, ...at])
 
     expect([paused, resumed, queued]).toEqual([
       { exit: 0, stdout: `paused account ${accountId}\n`, stderr: "" },
       { exit: 0, stdout: `resumed account ${accountId}\n`, stderr: "" },
       { exit: 0, stdout: `queued a read of account ${accountId}\n`, stderr: "" }
     ])
-    const listed = await ran(["sources", "--json", ...at])
+    const listed = await inTurn(["sources", "--json", ...at])
     expect(METHODS["sources.list"].result.parse(JSON.parse(listed.stdout)).accounts).toMatchObject([
       { accountId, status: "connected", configured: true, streams: [{ stream: "docs" }] }
     ])
@@ -927,19 +943,20 @@ describe("kuroko sources check", () => {
 
   test("connects, checks and sets up an account of the fixture source with no core serving the folder", async () => {
     const at = homeFlag(ownTempHome().home)
+    const inTurn = ranInTurn()
 
-    const connected = await ran(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
+    const connected = await inTurn(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
     const accountId = /^connected account (\S+)\n/.exec(connected.stdout)?.[1] ?? ""
-    const checked = await ran(["sources", "check", accountId, ...at])
-    const chosen = await ran(["sources", "configure", accountId, "--container", "docs", "--container", "slack", ...at])
-    const listed = await ran(["sources", "--json", ...at])
+    const checked = await inTurn(["sources", "check", accountId, ...at])
+    const chosen = await inTurn(["sources", "configure", accountId, "--container", "docs", "--container", "slack", ...at])
+    const listed = await inTurn(["sources", "--json", ...at])
 
     expect(accountId).toMatch(ACCOUNT_ID)
-    // Each command's core is started at the same moment of a clock of its own: 2025 began.
+    // Each command's core is started on a clock of its own, a second after the last one's: 2025 began with the first.
     expect(checked).toEqual({
       exit: 0,
       stdout: [
-        `${accountId}: checked at 2025-01-01T00:00:00.000Z`,
+        `${accountId}: checked at 2025-01-01T00:00:01.000Z`,
         "  acts as: not said",
         ...["docs", "github", "linear", "meetings", "people", "slack"].map((stream) => `  can read: ${stream} "${stream}", public`),
         ""

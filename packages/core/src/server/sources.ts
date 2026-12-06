@@ -14,6 +14,7 @@ import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/ch
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
+import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -41,6 +42,8 @@ export interface SourcesDependencies extends ConnectorSeams {
   candidates: Candidates
   /** Tells the background work that jobs may have been queued. */
   wake(): void
+  /** Calls off the check of the account that is under way: for an account on its way out alone. */
+  stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */
   secretSet(accountId: string): void
   /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
@@ -83,7 +86,8 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake, secretSet, credentialsMayHaveChanged } = dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopChecks, secretSet, credentialsMayHaveChanged } =
+    dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -163,6 +167,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       secrets.set(name, value)
       logger.info("sources", "secret_set", { accountId, slot })
       secretSet(accountId)
+      wake()
       // A slot that was held is listed as it was, so there is nothing to tell of it.
       if (held === undefined) changed(context, accountId)
       return {}
@@ -215,6 +220,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         setAccountPaused(db, accountId, true)
         // A read that waited would be taken once its time came: an account that rests has none queued.
         deleteAccountJobs(db, STREAM_JOBS, accountId)
+        dropWaitingCheck(seams, accountId)
       })
       changed(context, accountId)
       return {}
@@ -226,6 +232,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       db.transaction(() => {
         setAccountPaused(db, accountId, false)
         queueStreams(seams, accountId, state.streams)
+        queueDailyCheck(seams, accountId)
       })
       wake()
       changed(context, accountId)
@@ -246,6 +253,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         disconnectAccount(seams, accountId)
         deleteAccountJobs(db, [CHECK_JOB, ...STREAM_JOBS], accountId)
       })
+      stopChecks(accountId)
       // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
       takeCandidate(secrets, accountId)

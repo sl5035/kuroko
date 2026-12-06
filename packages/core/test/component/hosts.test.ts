@@ -6,7 +6,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { FakeClock, ScriptedSource, type TestCoreOptions } from "../../src/testing/index"
 import { HOUR, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { checkEnded, clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 // Every host the core can ever reach a model provider at of its own accord: the providers' own addresses. A host joins this
 // list by hand, on purpose, and in no other way: the test below fails for one the catalog names and this list does not.
@@ -183,6 +183,41 @@ describe("the hosts the core may reach a source at", () => {
 
     expect(first.platform.allowList.hosts()).toEqual([])
     expect(second.platform.allowList.hosts()).toEqual([TRACKER_HOST])
+  })
+
+  // An offer is the one credential such an account holds: the look that takes its host away again is the one after its check.
+  test("leave again when a credential offered to an account that holds none of its own is refused", async () => {
+    const temp = ownTempHome()
+    const clock = new FakeClock(START + HOUR)
+    const tracker = new ScriptedSource({ source: "linear", hosts: [TRACKER_HOST], rateProfile: PROFILE })
+    const overTheTracker: TestCoreOptions = { devMethods: true, clock, connectors: { ...CONNECTORS, fixture: tracker.entry } }
+    const first = await ownTestCore(overTheTracker, temp)
+    await first.client.subscribe(["sources.changed"])
+    const { accountId } = await first.client.call("sources.connect", { source: "fixture" })
+    await first.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    // An offer is taken only for an account that a check has named somebody for.
+    const named = checkEnded(first.client, accountId)
+    await first.client.call("sources.check", { accountId })
+    await named
+    await first.core.stop()
+    await first.client.closed
+    clock.advance(1_000)
+    // The core that starts next is handed no secret: the account is there, as its check named it, with no credential of its own.
+    const { client, platform } = await ownTestCore(overTheTracker, temp)
+    await client.subscribe(["sources.changed"])
+    const withNoSecret = platform.allowList.hosts()
+    tracker.checking({ pauseMs: 1_000 })
+    tracker.checks((_secrets, passed) => ({ ...passed, identity: { ref: "linear:user:other", name: "Somebody Else" } }))
+
+    const settled = checkEnded(client, accountId)
+    await client.call("sources.replaceCredential", { accountId, secrets: { token: "made-up-numbat-token" } })
+    const offered = platform.allowList.hosts()
+    clock.advance(1_000)
+    const refused = await settled
+
+    expect([withNoSecret, offered]).toEqual([[], [TRACKER_HOST]])
+    expect(refused.candidate).toMatchObject({ state: "refused", problem: "other_identity" })
+    expect(platform.allowList.hosts()).toEqual([])
   })
 
   // Each of the two keeps the host on a part of the list of its own, and revokes it there alone.

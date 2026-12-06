@@ -5,10 +5,12 @@ import { connectCore } from "./client/index"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
 import type { Candidates } from "./ingest/accounts"
-import { checkHandlers } from "./ingest/check"
+import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
-import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
+import { createAccountStops } from "./ingest/syncJob"
 import { truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
@@ -35,6 +37,7 @@ import { chooseStt, type SttProviderTable } from "./server/stt"
 import {
   correctVectorTimes,
   failRunningAnswers,
+  listAccounts,
   MIGRATIONS,
   openDatabase,
   openStore,
@@ -329,10 +332,15 @@ async function serve(parts: Parts): Promise<Core> {
   // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
   // stays when the source's last credential goes.
   const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
+  const leaving = createAccountStops()
+  const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
   const scheduler = createScheduler({
     db,
     clock,
     logger,
+    // Somebody waits for a check, and what a removal erases was asked to go: each is short, and reads and cuts are many.
+    first: [CHECK_JOB, DISCONNECT_JOB],
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
@@ -343,12 +351,10 @@ async function serve(parts: Parts): Promise<Core> {
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
       ...truncationHandlers({ db, clock, random }),
-      ...checkHandlers({
-        ...accounts,
-        db,
-        random,
-        onChanged: (accountId) => rpc.publish("sources.changed", { accountIds: [accountId] })
-      }),
+      ...onSchedule(
+        { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
+        checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
+      ),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
@@ -365,6 +371,9 @@ async function serve(parts: Parts): Promise<Core> {
   resumeRemovals({ db, clock, random })
   // A source's secret that the core holds as it starts has that source's hosts allowed before any job asks for them.
   sourceHosts.mayHaveChanged()
+  // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
+  queueReads({ db, clock, random })
+  for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
   settleWhatADeadCoreLeft(db, logger)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   embedding.modelMayHaveChanged()
@@ -385,9 +394,12 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.chunksMayWait()
       scheduler.wake()
     },
+    stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
-    secretSet() {
+    secretSet(accountId) {
       sourceHosts.mayHaveChanged()
+      queueReads({ db, clock, random }, accountId)
+      queueDailyCheck({ db, clock, random }, accountId)
     },
     modelsMayHaveChanged() {
       // Where a source is reached is a setting too.

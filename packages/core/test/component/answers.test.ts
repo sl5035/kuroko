@@ -792,7 +792,8 @@ describe("a question asked in a meeting that is in session", () => {
     }
     // A line of the microphone is stored once the echo filter has had its second with it.
     core.platform.clock.advance(ECHO_HOLD_MS)
-    if (keep) await untilSearchable(core, meetingId, lines.at(-1)?.[1] ?? "")
+    const said = lines.map(([, text]) => text)
+    if (keep) await untilSearchable(core, meetingId, said)
     return meetingId
   }
 
@@ -802,11 +803,15 @@ describe("a question asked in a meeting that is in session", () => {
     return chunk?.text ?? ""
   }
 
-  /** Lets the background work go on until a kept meeting's chunk holds the line, and has its vector. */
-  function untilSearchable(core: AnsweringCore, meetingId: string, line: string): Promise<void> {
+  /**
+   * Lets the background work go on until a kept meeting's chunk holds every one of the lines, and has its vector. The last line said
+   * is not the last stored: a line of the microphone is stored after the echo's hold, and cuts the chunk again behind the others.
+   */
+  function untilSearchable(core: AnsweringCore, meetingId: string, lines: readonly string[]): Promise<void> {
     return until(core, async () => {
       const { vectors } = await core.client.call("health", {})
-      return ownChunk(core, meetingId).includes(line) && vectors.embedded === CHUNKS + 1 && vectors.waiting === 0
+      const chunk = ownChunk(core, meetingId)
+      return lines.every((line) => chunk.includes(line)) && vectors.embedded === CHUNKS + 1 && vectors.waiting === 0
     })
   }
 
@@ -980,7 +985,7 @@ describe("a question asked in a meeting that is in session", () => {
         endMs: 5_000
       })
       core.platform.clock.advance(ECHO_HOLD_MS)
-      await untilSearchable(core, core.meetingId, LOOKING)
+      await untilSearchable(core, core.meetingId, [LOOKING])
       core.platform.clock.advance(500)
       const answer = await followed(core, answerId)
 
