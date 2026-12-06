@@ -162,7 +162,7 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 
 | Part | What it will add | Until then |
 |---|---|---|
-| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential and take what it is to read, from the command line and for development: nothing reads an account yet, and no connector to a real source exists |
+| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential, take what it is to read and read it in the background, from the command line and for development: no connector to a real source exists, and nothing reads an item again by its id or looks for what a source deleted |
 | **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact |
 | **A check of meaning** | A model that checks whether each line says what its excerpt says | Code compares citations, numbers and names; every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |

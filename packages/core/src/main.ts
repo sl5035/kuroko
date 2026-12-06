@@ -10,7 +10,7 @@ import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
-import { createAccountStops } from "./ingest/syncJob"
+import { createAccountStops, syncHandlers } from "./ingest/syncJob"
 import { truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
@@ -332,6 +332,7 @@ async function serve(parts: Parts): Promise<Core> {
   // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
   // stays when the source's last credential goes.
   const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  const stops = createAccountStops()
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
   const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
@@ -355,6 +356,14 @@ async function serve(parts: Parts): Promise<Core> {
         { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
         checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
       ),
+      ...syncHandlers({
+        ...accounts,
+        db,
+        random,
+        stops,
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+        onChanged: tellSourcesChanged
+      }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }

@@ -222,8 +222,8 @@ describe("a core that is handed a secret of an account", () => {
 })
 
 describe("a core that checks an account and is told what it reads", () => {
-  // What no job fills in yet for a stream, and what a stream says of its reading before any run.
-  const NOT_READ = { lastOkAt: null, lastError: null, lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+  // What no job fills in yet for a stream.
+  const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 
   /** The jobs a core's queue holds, as it stores them. */
   function queued(testCore: TestCore): unknown[] {
@@ -233,6 +233,17 @@ describe("a core that checks an account and is told what it reads", () => {
   /** An account's check as the queue holds it once one has ended: it waits to be made again at `runAt`, a day on. */
   function nextCheck(accountId: string, runAt: string) {
     return { kind: "check", key: accountId, payload: `{"accountId":"${accountId}"}`, status: "pending", attempts: 0, runAt }
+  }
+
+  /**
+   * Resolves once no job of a core is under way. For a read of the real fixture source, which is taken as it is queued, opens a
+   * file and tells nobody of its end: the core answers while it waits for the file.
+   */
+  async function readEnded(client: Client): Promise<void> {
+    for (;;) {
+      const { running } = (await client.call("health", {})).jobs
+      if (running === 0) return
+    }
   }
 
   test("connect, set the secret, check, configure: then a read of each chosen stream is queued", async () => {
@@ -285,7 +296,8 @@ describe("a core that checks an account and is told what it reads", () => {
       }
     })
     expect(toldOfTheCheck).toBe(4)
-    // The check's job waits for the day after it ended, and nothing reads a stream yet.
+    // The check's job waits for the day after it ended. The read was taken as it was queued, found nothing new in a stream
+    // with nothing scripted, and waits under the same key for its next poll, a minute on.
     expect(queued(testCore)).toEqual([
       nextCheck(accountId, "2025-01-02T00:00:03.000Z"),
       {
@@ -294,14 +306,14 @@ describe("a core that checks an account and is told what it reads", () => {
         payload: `{"accountId":"${accountId}","stream":"issues"}`,
         status: "pending",
         attempts: 0,
-        runAt: "2025-01-01T00:00:03.000Z"
+        runAt: "2025-01-01T00:01:03.000Z"
       }
     ])
     expect(await listed(client, accountId)).toEqual({
       ...checked,
       configured: true,
       containers: ["issues"],
-      streams: [{ stream: "issues", ...NOT_READ }]
+      streams: [{ stream: "issues", lastOkAt: "2025-01-01T00:00:03.000Z", lastError: null, ...NOT_RUN }]
     })
     expect(heard).toEqual([[accountId], [accountId], [accountId], [accountId], [accountId]])
     expect(accountRecords(testCore)).toEqual([
@@ -392,6 +404,7 @@ describe("a core that checks an account and is told what it reads", () => {
     await client.call("sources.check", { accountId })
     const checked = await ended
     await client.call("sources.configure", { accountId, containers: ["docs"], since: null })
+    await readEnded(client)
 
     // A folder takes no credential: its check passes with none held, names nobody and offers each stream the folder holds.
     expect(checked).toEqual({
@@ -408,6 +421,8 @@ describe("a core that checks an account and is told what it reads", () => {
       }
     })
     expect(platform.secrets.names()).toEqual([])
+    // The stream was read with no secret held too, and waits for its next poll. This core's clock stands in 2025, before the
+    // first event of the folder, so the window of that read held none of them.
     expect(queued(testCore)).toEqual([
       nextCheck(accountId, "2025-01-02T00:00:00.000Z"),
       {
@@ -416,14 +431,14 @@ describe("a core that checks an account and is told what it reads", () => {
         payload: `{"accountId":"${accountId}","stream":"docs"}`,
         status: "pending",
         attempts: 0,
-        runAt: "2025-01-01T00:00:00.000Z"
+        runAt: "2025-01-01T00:01:00.000Z"
       }
     ])
     expect(await listed(client, accountId)).toEqual({
       ...checked,
       configured: true,
       containers: ["docs"],
-      streams: [{ stream: "docs", ...NOT_READ }]
+      streams: [{ stream: "docs", lastOkAt: "2025-01-01T00:00:00.000Z", lastError: null, ...NOT_RUN }]
     })
     // The options are the ones the account was connected with: what it reads is chosen beside them.
     expect(ownConnection(testCore).all("SELECT config_json FROM source_account")).toEqual([
@@ -503,9 +518,12 @@ describe("a core that is asked to remove an account", () => {
     }
     platform.clock.advance(1_000)
     const checked = await secondChecked
-    // The background work rests on the clock after each job: the removal is the next it takes.
-    platform.clock.advance(0)
-    await client.call("health", {})
+    // The background work rests on the clock after each job, and the removal is the next it takes: one step for the row
+    // the first account's read left of its stream, and one for the account.
+    for (let step = 0; step < 2; step++) {
+      platform.clock.advance(0)
+      await client.call("health", {})
+    }
 
     expect(queued).toEqual([
       { kind: "check", key: first, status: "pending" },

@@ -1,17 +1,21 @@
 import type { Client, MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
+import { AuthFailedError, ForbiddenError, RateLimitedError } from "../../src/connectors/errors"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { enqueueDerivation } from "../../src/ingest/derive"
+import { isoTime } from "../../src/ingest/encoding"
 import type { RateProfile } from "../../src/platform/http"
-import { openDatabase, type Db } from "../../src/store/index"
+import { finishAnswer, insertAnswer, listStreams, openDatabase, type Db } from "../../src/store/index"
 import { FakeClock, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { afterMs, HOUR, START } from "../ingest/support"
+import { afterMs, at, HOUR, issue, removal, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { checkEnded, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
 const TOKEN = "made-up-quoll-token"
+const OTHER_TOKEN = "made-up-numbat-token"
 
 /** A clock set to the moment every test here starts its first core at. */
 function clockAtStart(): FakeClock {
@@ -76,6 +80,22 @@ async function settled({ client, platform }: TestCore, turns = 4): Promise<void>
   }
 }
 
+/** Gives the background work its turns, with no time passing, until `done` says so: a wait that never ends fails the test in words. */
+async function until(testCore: TestCore, done: () => boolean): Promise<void> {
+  for (let turns = 0; turns < 500; turns++) {
+    if (done()) return
+    await settled(testCore, 1)
+  }
+  throw new Error("what the test waits for did not come about")
+}
+
+/** Lets the background work take every job whose time has come, with no time passing: one that waits for a later time is left. */
+function caughtUp(testCore: TestCore, db: Db): Promise<void> {
+  const now = isoTime(testCore.platform.clock.now())
+  const dueOrUnderWay = "SELECT 1 FROM job WHERE status = 'running' OR (status = 'pending' AND run_at <= ?) LIMIT 1"
+  return until(testCore, () => db.get(dueOrUnderWay, now) === undefined)
+}
+
 /** Every job the queue holds, by kind and key and then in the order they were made. */
 function jobs(db: Db): { kind: string; key: string; status: string; attempts: number; runAt: string }[] {
   return db.all("SELECT kind, key, status, attempts, run_at AS runAt FROM job ORDER BY kind, key, rowid")
@@ -84,6 +104,41 @@ function jobs(db: Db): { kind: string; key: string; status: string; attempts: nu
 /** A job of an account as the queue holds it while it waits, due so long after the test's start. */
 function waiting(kind: "check" | "sync", key: string, dueAfterMs: number) {
   return { kind, key, status: "pending", attempts: 0, runAt: sinceStart(dueAfterMs) }
+}
+
+/** The reads the queue holds. Jobs of every other kind are left out: each item a read stores asks for one that cuts it. */
+function reads(db: Db) {
+  return jobs(db).filter((job) => job.kind === "sync")
+}
+
+/** So many batches of one issue each, the issues numbered from `first` on. */
+function batchesOf(count: number, first = 1): SourceEvent[][] {
+  return Array.from({ length: count }, (_, index) => [issue(`issue-${first + index}`)])
+}
+
+/** The reads the tracker was asked for, in order: the stream of each, and the cursor it was handed. */
+function asked(tracker: ScriptedSource): [stream: string, cursor: unknown][] {
+  return tracker.calls.flatMap((call) => (call.method === "sync" ? [[call.stream, call.cursor] satisfies [string, unknown]] : []))
+}
+
+/** The object of each event the log holds, in the order they were stored. */
+function storedObjects(db: Db): string[] {
+  return db.all<{ objectId: string }>("SELECT object_id AS objectId FROM source_event ORDER BY seq").map(({ objectId }) => objectId)
+}
+
+/** What the store holds of what an account read: each event's object, where each stream stands, and every failed item and limit. */
+function readSoFar(db: Db, accountId: string) {
+  return {
+    events: storedObjects(db),
+    streams: listStreams(db, accountId),
+    failures: db.all("SELECT * FROM sync_failure ORDER BY rowid"),
+    limits: db.all("SELECT * FROM sync_limit ORDER BY rowid")
+  }
+}
+
+/** What a core's log holds as a warning or an error. */
+function warnings({ platform }: TestCore) {
+  return platform.logger.records.filter(({ level }) => level === "warn" || level === "error")
 }
 
 /** Whether each check the tracker was asked for has been called off, in the order they were asked. */
@@ -131,19 +186,28 @@ describe("a core that checks its accounts each day and queues what they read", (
     const db = ownConnection(first)
     const accountId = await checkedAccount(first)
     await first.client.call("sources.configure", { accountId, containers: ["issues", "comments"], since: null })
+    await caughtUp(first, db)
     await stopped(first)
-    // Each read is made to wait, as one that has run waits for its next poll: a start then has to bring it forward.
-    db.run("UPDATE job SET run_at = ? WHERE kind = 'sync'", sinceStart(60_000))
-    const left = jobs(db)
+    const left = { jobs: jobs(db), asked: asked(tracker).length }
     // A second core draws its ids from the same seed: on a clock that had not moved it would draw the first one's again.
     clock.advance(1_000)
 
-    await coreOver(tracker, clock, temp)
+    const second = await coreOver(tracker, clock, temp)
+    await caughtUp(second, db)
 
     const check = waiting("check", accountId, 86_400_000)
-    expect(left).toEqual([check, waiting("sync", `${accountId}:comments`, 60_000), waiting("sync", `${accountId}:issues`, 60_000)])
-    // The check that waits for its day keeps its time.
-    expect(jobs(db)).toEqual([check, waiting("sync", `${accountId}:comments`, 1_000), waiting("sync", `${accountId}:issues`, 1_000)])
+    // The first core read each stream to its end: each waits for its next poll, which a start has to bring forward.
+    expect(left).toEqual({
+      jobs: [check, waiting("sync", `${accountId}:comments`, 60_000), waiting("sync", `${accountId}:issues`, 60_000)],
+      asked: 2
+    })
+    // Each was taken at once, 59,000 ms before its poll, by a core that holds no secret: the source's connector was called, and
+    // the read went with nothing stored. The check that waits for its day keeps its time.
+    expect(asked(tracker).slice(2).sort()).toEqual([
+      ["comments", null],
+      ["issues", null]
+    ])
+    expect(jobs(db)).toEqual([check])
   })
 
   test("a secret that is set queues a read of each stream of its account, and of no other account's", async () => {
@@ -158,16 +222,22 @@ describe("a core that checks its accounts each day and queues what they read", (
     await first.client.call("sources.configure", { accountId: other, containers: ["issues"], since: null })
     await stopped(first)
     clock.advance(1_000)
-    const { client } = await coreOver(tracker, clock, temp)
-    // As the queue stands once each read that a start asked for has found no secret, and has gone.
-    db.run("DELETE FROM job WHERE kind = 'sync'")
+    const second = await coreOver(tracker, clock, temp)
+    // Each read that the start asked for finds no secret held, and goes.
+    await caughtUp(second, db)
+    const withNoSecret = { reads: reads(db), asked: asked(tracker).length }
     clock.advance(1_000)
 
-    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
 
-    expect(jobs(db).filter((job) => job.kind === "sync")).toEqual([
-      waiting("sync", `${accountId}:comments`, 2_000),
-      waiting("sync", `${accountId}:issues`, 2_000)
+    expect(withNoSecret.reads).toEqual([])
+    // Each stream of the account was read at once and waits for its next poll. The other account's, whose secret is not held,
+    // was not asked for: its connector would have been called.
+    expect(reads(db)).toEqual([waiting("sync", `${accountId}:comments`, 62_000), waiting("sync", `${accountId}:issues`, 62_000)])
+    expect(asked(tracker).slice(withNoSecret.asked).sort()).toEqual([
+      ["comments", null],
+      ["issues", null]
     ])
   })
 
@@ -345,5 +415,317 @@ describe("a core that checks its accounts each day and queues what they read", (
     expect(afterTheCheck).toEqual([1, 3])
     expect(afterTheRemoval).toEqual([0, 3])
     expect(cuts()).toBe(0)
+  })
+})
+
+describe("a core that reads its accounts in the background", () => {
+  /** A core over a tracker with one account of it, checked and with its token held: what it reads is still to be chosen. */
+  async function withAccount(tracker: ScriptedSource, clock: FakeClock, temp?: TempHome) {
+    const testCore = await coreOver(tracker, clock, temp)
+    return { testCore, client: testCore.client, db: ownConnection(testCore), accountId: await checkedAccount(testCore) }
+  }
+
+  test("a connected account is read in runs", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields(...batchesOf(12))
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const read = { asked: asked(tracker), account: await listed(client, accountId), jobs: jobs(db) }
+    clock.advance(59_999)
+    await caughtUp(testCore, db)
+    const nearly = asked(tracker).length
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    // Five batches to a run: the third run found the last two and the stream's end.
+    expect(read.asked).toEqual([
+      ["issues", null],
+      ["issues", 5],
+      ["issues", 10]
+    ])
+    expect(read.account).toMatchObject({
+      checking: false,
+      events: 12,
+      streams: [{ stream: "issues", lastOkAt: sinceStart(0), lastError: null }]
+    })
+    expect(read.jobs).toEqual([waiting("check", accountId, 86_400_000), waiting("sync", `${accountId}:issues`, 60_000)])
+    expect([nearly, asked(tracker).length]).toEqual([3, 4])
+    expect(asked(tracker).at(-1)).toEqual(["issues", 12])
+  })
+
+  test("a core that holds no secret writes nothing, and reads once the secret is set", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields(...batchesOf(7))
+    const clock = clockAtStart()
+    const temp = ownTempHome()
+    const first = await withAccount(tracker, clock, temp)
+    const { db, accountId } = first
+    await first.client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(first.testCore, db)
+    await stopped(first.testCore)
+    tracker.stream("issues").yields(...batchesOf(1, 8))
+    const left = readSoFar(db, accountId)
+    clock.advance(1_000)
+
+    const second = await coreOver(tracker, clock, temp)
+    await caughtUp(second, db)
+    const withNoSecret = { held: readSoFar(db, accountId), reads: reads(db), warnings: warnings(second), asked: asked(tracker) }
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
+
+    const seven = Array.from({ length: 7 }, (_, index) => `issue-${index + 1}`)
+    const atItsEnd = { stream: "issues", cursor: 7, windowEnd: sinceStart(0), lastOkAt: sinceStart(0), lastError: null }
+    expect(left).toEqual({ events: seven, streams: [{ ...atItsEnd, updatedAt: sinceStart(0) }], failures: [], limits: [] })
+    // The read the start asked for was taken and went: the tracker's connector was called, and asked for a secret nobody holds.
+    expect(withNoSecret).toEqual({
+      held: left,
+      reads: [],
+      warnings: [],
+      asked: [
+        ["issues", null],
+        ["issues", 5],
+        ["issues", 7]
+      ]
+    })
+    expect(asked(tracker).slice(3)).toEqual([["issues", 7]])
+    expect(storedObjects(db)).toEqual([...seven, "issue-8"])
+    expect(listStreams(db, accountId)).toMatchObject([{ stream: "issues", cursor: 8, lastOkAt: sinceStart(1_000), lastError: null }])
+  })
+
+  test("limited until holds across a restart and across read again, and the core that starts next reads on from the cursor", async () => {
+    const tracker = trackerOf("issues")
+    const retryAt = START + HOUR + 600_000
+    tracker.stream("issues").yields(...batchesOf(7), { fail: new RateLimitedError(retryAt, "requests") }, ...batchesOf(1, 8))
+    const clock = clockAtStart()
+    const temp = ownTempHome()
+    const first = await withAccount(tracker, clock, temp)
+    const { db, accountId } = first
+    const limits = (): unknown[] => db.all("SELECT account_id AS accountId, resource, limited_until AS limitedUntil FROM sync_limit")
+    await first.client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(first.testCore, db)
+    const limited = { limits: limits(), reads: reads(db), asked: asked(tracker) }
+    await stopped(first.testCore)
+    const built = tracker.builds.length
+    clock.advance(1_000)
+
+    const second = await coreOver(tracker, clock, temp)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await second.client.call("sources.syncNow", { accountId })
+    await caughtUp(second, db)
+    const askedAgain = reads(db)
+    clock.advance(600_000 - 1_000 - 1)
+    await caughtUp(second, db)
+    const early = { asked: asked(tracker), built: tracker.builds.length, limits: limits(), stored: storedObjects(db).length }
+    clock.advance(1)
+    await caughtUp(second, db)
+
+    const held = [{ accountId, resource: "requests", limitedUntil: sinceStart(600_000) }]
+    const untilThen = [waiting("sync", `${accountId}:issues`, 600_000)]
+    const beforeTheLimit = [
+      ["issues", null],
+      ["issues", 5]
+    ]
+    expect(limited).toEqual({ limits: held, reads: untilThen, asked: beforeTheLimit })
+    // A start, a secret that is set and "read now" each made the read due at once, and each time it went back to the limit's time.
+    expect(askedAgain).toEqual(untilThen)
+    // 1 ms before that time the second core has asked the source nothing, and has built no connector to ask it with.
+    expect(early).toEqual({ asked: beforeTheLimit, built, limits: held, stored: 7 })
+    expect(asked(tracker).slice(2)).toEqual([["issues", 7]])
+    expect(storedObjects(db)).toEqual(Array.from({ length: 8 }, (_, index) => `issue-${index + 1}`))
+    expect(limits()).toEqual([])
+  })
+
+  test("a core stopped while a read is under way records no failure, and the core that starts next goes on from the cursor", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields(...batchesOf(5), { pauseMs: 5_000 }, ...batchesOf(2, 6))
+    const clock = clockAtStart()
+    const temp = ownTempHome()
+    const first = await withAccount(tracker, clock, temp)
+    const { db, accountId } = first
+    await first.client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    // The run that follows the first five batches waits on its source.
+    await until(first.testCore, () => asked(tracker).length === 2)
+
+    await stopped(first.testCore)
+    const left = { warnings: warnings(first.testCore), streams: listStreams(db, accountId), reads: reads(db) }
+    clock.advance(1_000)
+    const second = await coreOver(tracker, clock, temp)
+    await caughtUp(second, db)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await until(second, () => asked(tracker).length === 4)
+    clock.advance(5_000)
+    await caughtUp(second, db)
+
+    expect(left).toEqual({
+      warnings: [],
+      streams: [{ stream: "issues", cursor: 5, windowEnd: sinceStart(0), lastOkAt: null, lastError: null, updatedAt: sinceStart(0) }],
+      reads: []
+    })
+    // Handed the cursor 5 three times: the run that was called off, the one that found no secret, and the one that read on.
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 5],
+      ["issues", 5],
+      ["issues", 5]
+    ])
+    expect(storedObjects(db)).toEqual(Array.from({ length: 7 }, (_, index) => `issue-${index + 1}`))
+    expect(listStreams(db, accountId)).toMatchObject([{ stream: "issues", cursor: 8, lastOkAt: sinceStart(6_000), lastError: null }])
+    expect(warnings(second)).toEqual([])
+  })
+
+  test("a check that ends queues a stream that waits for one", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields({ fail: new ForbiddenError() }, [issue("a")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const blocked = { streams: (await listed(client, accountId))?.streams, reads: reads(db) }
+    clock.advance(1_000)
+
+    await checked(client, accountId)
+    await caughtUp(testCore, db)
+
+    expect(blocked.streams).toMatchObject([{ stream: "issues", lastOkAt: null, lastError: "forbidden" }])
+    expect(blocked.reads).toEqual([])
+    expect((await listed(client, accountId))?.streams).toMatchObject([{ stream: "issues", lastOkAt: sinceStart(1_000), lastError: null }])
+    expect(storedObjects(db)).toEqual(["a"])
+    expect(reads(db)).toEqual([waiting("sync", `${accountId}:issues`, 61_000)])
+  })
+
+  test("a stream the queue gave up is read again after the account's next check", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields({ fail: new TypeError("made up"), times: 5 }, [issue("a")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    const key = `${accountId}:issues`
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const tries: unknown[] = []
+
+    for (const waitMs of [30_000, 120_000, 480_000, 1_920_000]) {
+      const waits = reads(db)
+      clock.advance(waitMs - 1)
+      await caughtUp(testCore, db)
+      const nearly = asked(tracker).length
+      clock.advance(1)
+      await caughtUp(testCore, db)
+      tries.push({ waits, asked: [nearly, asked(tracker).length] })
+    }
+    const givenUp = { reads: reads(db), streams: (await listed(client, accountId))?.streams }
+    await checked(client, accountId)
+    await caughtUp(testCore, db)
+
+    const failed = (attempts: number, dueAfterMs: number) => [{ ...waiting("sync", key, dueAfterMs), attempts }]
+    expect(tries).toEqual([
+      { waits: failed(1, 30_000), asked: [1, 2] },
+      { waits: failed(2, 150_000), asked: [2, 3] },
+      { waits: failed(3, 630_000), asked: [3, 4] },
+      { waits: failed(4, 2_550_000), asked: [4, 5] }
+    ])
+    const lost = { ...waiting("sync", key, 2_550_000), status: "failed", attempts: 5 }
+    expect(givenUp.reads).toEqual([lost])
+    expect(givenUp.streams).toMatchObject([{ stream: "issues", lastOkAt: null, lastError: "TypeError" }])
+    // The job that was given up stays as it is, and the read the check asked for stands beside it, at its next poll.
+    expect(reads(db)).toEqual([lost, waiting("sync", key, 2_550_000 + 60_000)])
+    expect(storedObjects(db)).toEqual(["a"])
+    expect((await listed(client, accountId))?.streams).toMatchObject([
+      { stream: "issues", lastOkAt: sinceStart(2_550_000), lastError: null }
+    ])
+    testCore.platform.logger.assertNoContent(["made up"])
+  })
+
+  test("a refused credential stops the account's reads and is told once, and an accepted one has them go on from the cursor", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("a")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    tracker.stream("issues").yields({ fail: new AuthFailedError() }, [issue("b")])
+    const told: string[][] = []
+    client.on("sources.changed", ({ accountIds }) => void told.push(accountIds))
+
+    clock.advance(60_000)
+    await caughtUp(testCore, db)
+    // A core answers a connection in order: by the answer that lists the account, the client has heard what the run told.
+    const refused = { account: await listed(client, accountId), reads: reads(db), told: [...told], built: tracker.builds.length }
+    await client.call("sources.syncNow", { accountId })
+    await caughtUp(testCore, db)
+    const whileRefused = { asked: asked(tracker), built: tracker.builds.length, reads: reads(db), told: [...told] }
+    const accepted = checkEnded(client, accountId)
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, secrets: { token: OTHER_TOKEN } })
+    const replaced = await accepted
+    await caughtUp(testCore, db)
+
+    expect(refused.account?.check).toEqual({
+      at: sinceStart(60_000),
+      error: null,
+      answer: { problem: "auth_failed", missing: [], containers: [], expiresAt: null }
+    })
+    expect(refused.reads).toEqual([])
+    expect(refused.told).toEqual([[accountId]])
+    // "Read now" has the read taken, and it goes with no connector built: the source is asked nothing, and nobody is told.
+    expect(whileRefused).toEqual({
+      asked: [
+        ["issues", null],
+        ["issues", 1]
+      ],
+      built: refused.built,
+      reads: [],
+      told: [[accountId]]
+    })
+    expect(replaced.candidate).toEqual({ offerId, state: "accepted", problem: null })
+    expect(replaced.check).toMatchObject({ at: sinceStart(60_000), error: null, answer: { problem: null } })
+    expect(storedObjects(db)).toEqual(["a", "b"])
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 1],
+      ["issues", 1]
+    ])
+  })
+
+  test("a deletion the reads bring tells of the answers that lost what they said", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("a")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    insertAnswer(db, {
+      id: "answer-of-a",
+      meetingId: null,
+      askedAt: sinceStart(0),
+      trigger: "typed",
+      question: "Who rotates the keys?",
+      promptVersion: "made-up"
+    })
+    finishAnswer(db, "answer-of-a", {
+      state: "cited",
+      reason: null,
+      text: "Theo Brandt rotates the keys [E1]",
+      timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+      citations: [],
+      objects: [{ accountId, source: "linear", objectId: "a" }]
+    })
+    const answers = (): unknown[] => db.all("SELECT id, text FROM answer")
+    const told: { answerIds: string[]; stored: unknown[] }[] = []
+    client.on("answers.changed", ({ answerIds }) => void told.push({ answerIds, stored: answers() }))
+    await client.subscribe(["answers.changed"])
+    tracker.stream("issues").yields([removal("tombstone", issue("a"), at(1))])
+    const before = answers()
+
+    clock.advance(60_000)
+    await caughtUp(testCore, db)
+    // A core answers a connection in order: by this answer the client has heard what the read told.
+    await client.call("health", {})
+
+    const erased = [{ id: "answer-of-a", text: null }]
+    expect(before).toEqual([{ id: "answer-of-a", text: "Theo Brandt rotates the keys [E1]" }])
+    expect(told).toEqual([{ answerIds: ["answer-of-a"], stored: erased }])
+    expect(answers()).toEqual(erased)
   })
 })
