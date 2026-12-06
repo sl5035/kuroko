@@ -1258,6 +1258,9 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
   /** How the test begins what it says of the events a reading may not hold, and how it ends what it says of several versions. */
   const ANSWERED = "asked by id, the connector answered with"
   const ONE_AT_MOST = "a reading holds one version of an object at most, its newest"
+  /** What the test says when a reading holds, of an object that is still there, another version than the recorded source names, or none. */
+  const answeredWith = (objectId: string, answered: string, version: string): string =>
+    `asked for by id, the connector answered for example object ${objectId} with ${answered}, not with version ${version}`
 
   test("passes the example connector, which answers with the version the log holds and tells a deletion from a disappearance", async () => {
     expect(await outcomeOf(unbroken(), BY_ID)).toBe(PASSED)
@@ -1334,6 +1337,42 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
     expect(await outcomeOf(renamingBehind, BY_ID)).toBe(
       "asking by id added 4 events for 2 removals: an object that is still there comes back as the version the sync stored"
     )
+  })
+
+  test("fails a connector that says nothing of an object that is still there, of any of them or of the issue alone", async () => {
+    const silent = answeringById((reading) => ({ ...reading, events: [] }))
+    const silentOfTheIssue = answeringById((reading) => ({ ...reading, events: reading.events.filter(({ kind }) => kind !== "issue") }))
+
+    expect(await outcomeOf(silent, BY_ID)).toBe(answeredWith("m1", "nothing", EDITED.sourceVersion))
+    expect(await outcomeOf(silentOfTheIssue, BY_ID)).toBe(answeredWith("issue-1", "nothing", TICKET.sourceVersion))
+  })
+
+  test("fails a connector that never asks its source about an object that is still there", async () => {
+    const asked: string[] = []
+    const lazy = broken((connector, { http }) => ({
+      async fetch(stream, items, signal) {
+        const removed = items.filter(({ objectId }) => objectId === "issue-2" || objectId === "issue-3")
+        if (removed.length === 0) return { events: [], gone: [], failures: [], at: EXAMPLE.at }
+        const reading = await whole(connector).fetch(stream, removed, signal)
+        asked.push(...http.requests.map(({ url }) => new URL(url).pathname))
+        return reading
+      }
+    }))
+
+    expect(await outcomeOf(lazy, BY_ID)).toBe(answeredWith("m1", "nothing", EDITED.sourceVersion))
+    expect(asked).toEqual(["/v1/items/issue-2", "/v1/items/issue-3"])
+  })
+
+  test("fails a connector that answers an edited object under the name of its first version, which the log holds", async () => {
+    const answeringTheMessage = (alter: (event: SourceEvent) => SourceEvent): ConnectorSubject =>
+      answeringById((reading) => ({ ...reading, events: reading.events.map((event) => (event.objectId === "m1" ? alter(event) : event)) }))
+    const stale = answeringTheMessage((event) => ({ ...event, sourceVersion: FIRST.sourceVersion, occurredAt: FIRST.occurredAt }))
+    // As a connector that takes a version's name from another member of the item when it is asked by id than when it syncs.
+    const misnamed = answeringTheMessage((event) => ({ ...event, sourceVersion: FIRST.sourceVersion }))
+
+    // The log holds that version, so storing the reading adds nothing and leaves the newest one live: only the reading itself tells.
+    expect(await outcomeOf(stale, BY_ID)).toBe(answeredWith("m1", FIRST.sourceVersion, EDITED.sourceVersion))
+    expect(await outcomeOf(misnamed, BY_ID)).toBe(answeredWith("m1", FIRST.sourceVersion, EDITED.sourceVersion))
   })
 
   test("fails a connector that answers with an event of another source", async () => {

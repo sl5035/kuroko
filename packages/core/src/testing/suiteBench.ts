@@ -380,13 +380,13 @@ export function liveOf({ db, accountId }: Bench, stream: string, kinds: readonly
 
 /**
  * Asks the connector by id for every object the recorded source names, stream by stream, and stores what it answers as the
- * core does. Returns how many events that added and how many of the objects it reported as failed.
+ * core does. Returns how many events that added, how many objects it reported as failed, and by object id the version it answered with.
  */
 export async function askById(
   { db, accountId, clock, random }: Bench,
   subject: ConnectorSubject,
   fetched: NonNullable<RecordedSource["fetched"]>
-): Promise<{ added: number; failures: number }> {
+): Promise<{ added: number; failures: number; versions: Map<string, string> }> {
   const { platform, connector } = fresh(subject, { clock, random }, fetched)
   const { fetch } = connector
   check(fetch !== undefined, "the recorded source says what asking by id shows, and the connector cannot be asked")
@@ -407,7 +407,7 @@ export async function askById(
     // An item is asked for as the kind the log holds it as: the recorded source names an object without one.
     byStream.set(stream, [...(byStream.get(stream) ?? []), { objectId, kind: EVENT_KIND_SCHEMA.parse(head.kind) }])
   }
-  const result = { added: 0, failures: 0 }
+  const result = { added: 0, failures: 0, versions: new Map<string, string>() }
   for (const [stream, items] of byStream) {
     const what = `a read of ${items.length} objects of stream ${JSON.stringify(stream)} by id`
     const reading = await located(platform, what, () => fetch.call(connector, stream, items, unaborted()))
@@ -420,6 +420,7 @@ export async function askById(
     const answered = `asked by id, the connector answered with ${versions} versions of ${connector.source} object ${repeated}`
     check(repeated === undefined, `${answered}: a reading holds one version of an object at most, its newest`)
     const appended = appendReading({ db, clock, random }, { accountId, stream, source: connector.source, reading })
+    for (const { objectId, sourceVersion } of reading.events) result.versions.set(objectId, sourceVersion)
     result.added += appended.inserted
     result.failures += appended.failures
   }

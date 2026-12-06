@@ -214,7 +214,7 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
         const named = fetched.live.length + fetched.deleted.length + fetched.hidden.length
         check(named > 0, "the recorded source names no object to ask for by id")
         await syncAll(bench, subject)
-        const { added, failures } = await askById(bench, subject, fetched)
+        const { added, failures, versions } = await askById(bench, subject, fetched)
         check(failures === 0, `asking for the recorded objects by id reported ${failures} of them as failed`)
         for (const { source, objectId, sourceVersion } of fetched.live) {
           const head = readHead(bench.db, { accountId: bench.accountId, source, objectId })
@@ -230,6 +230,12 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
           `asking by id added ${added} events for ${removals} removals: ` +
             "an object that is still there comes back as the version the sync stored"
         )
+        // The log held each of these as its newest version before anything was asked, so only the reading shows that it was answered.
+        for (const { source, objectId, sourceVersion } of fetched.live) {
+          const answered = versions.get(objectId)
+          const said = `the connector answered for ${source} object ${objectId} with ${answered ?? "nothing"}`
+          check(answered === sourceVersion, `asked for by id, ${said}, not with version ${sourceVersion}`)
+        }
       }))
   }
 }
