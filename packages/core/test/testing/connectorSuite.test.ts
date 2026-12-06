@@ -269,6 +269,34 @@ describe("connectorSuite", () => {
     )
   })
 
+  test("passes a connector whose cursor holds the end of the window it read in: a resumed sync is judged by a whole one that ran as late", async () => {
+    const sliceSchema = z.object({ page: z.number(), through: z.string().nullable() })
+    // As a source that is read in slices of time: every run ends with a batch of no event that says how far the run looked.
+    const sliced: ConnectorSubject["build"] = () => ({
+      source: "made-up",
+      capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+      check: () => Promise.resolve(NOTHING_TO_CHECK),
+      streams: () => Promise.resolve(Object.keys(PAGES)),
+      async *sync(stream, cursor, window) {
+        const pages = PAGES[stream] ?? []
+        const from = sliceSchema.safeParse(cursor).data ?? { page: 0, through: null }
+        let page = from.page
+        for (; page < pages.length; page++) {
+          const whole = pages[page] ?? []
+          const due = whole.filter((event) => event.occurredAt <= window.end)
+          if (due.length < whole.length) {
+            if (due.length > 0) yield { events: due, cursor: { ...from, page }, failures: [] }
+            break
+          }
+          yield { events: whole, cursor: { ...from, page: page + 1 }, failures: [] }
+        }
+        yield { events: [], cursor: { page, through: window.end }, failures: [] }
+      }
+    })
+
+    expect(await outcomes(subject(sliced))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
   test("passes a connector whose cursor lags, so that it reads a page again after a stop: the log holds each event once all the same", async () => {
     const overlapping = paged(PAGES, { cursorAfter: (pagesRead) => Math.max(0, pagesRead - 1) })
 

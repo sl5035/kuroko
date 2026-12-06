@@ -91,6 +91,9 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
   test("loses nothing and repeats nothing when a sync stops after any batch and another follows", async () => {
     const whole = await onBench(at, async (bench) => {
       await syncAll(bench, subject)
+      // The sync that follows a stop runs a minute later: so does this one, for a cursor that holds its window's end.
+      bench.clock.advance(BETWEEN_SYNCS_MS)
+      await syncAll(bench, subject)
       return snapshot(bench)
     })
     const batches = await batchCounts(subject)
