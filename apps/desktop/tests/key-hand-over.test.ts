@@ -155,8 +155,10 @@ describe("the vault's keys and a core that becomes ready", () => {
     await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
     ready(client)
 
-    const keys = start()
-    await keys.handedOver(client)
+    start()
+    // Nobody waits for the hand-over here: that would begin one by itself. The stand-in Keychain answers within the
+    // turn, so the key has been sent by the next one.
+    await new Promise((resolve) => setImmediate(resolve))
 
     expect(await heldBy(client)).toEqual(["deepgram.apiKey"])
   })
@@ -342,6 +344,22 @@ describe("the wait for a connection's keys", () => {
     expect(await heldBy(client)).toEqual(["openai.apiKey", "deepgram.apiKey"])
   })
 
+  // The hand-over begun last is an earlier connection's, and over: it says nothing of the keys of one that came since.
+  it("begins the hand-over itself for such a connection also after another was handed the keys", async () => {
+    const { vault, core, ready, start } = handingOver()
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    const keys = start()
+    const earlier = recordingClient()
+    ready(earlier.client)
+    await keys.handedOver(earlier.client)
+    const { sent, client } = recordingClient()
+    core.client = client
+
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: OPENAI_KEY }]])
+  })
+
   it("has nothing to wait for on a connection that is not the supervisor's", async () => {
     const { vault, ready, start } = handingOver()
     await vault.set("openai.apiKey", OPENAI_KEY)
@@ -386,6 +404,24 @@ describe("a hand-over that is under way", () => {
     const keys = start()
     const { sent, client } = recordingClient()
     // The first opening is of the names the vault holds, and the second the hand-over's own of the key.
+    const opening = storage.holdOpening(2)
+    ready(client)
+    await opening
+
+    await vault.set("openai.apiKey", replacement)
+    storage.release()
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: replacement }]])
+  })
+
+  // Saved since the hand-over was set up, the name has changed once already: only a count of its changes tells the next one.
+  it("sends the newest key alone when one that had changed before was replaced again while it was being opened", async () => {
+    const replacement = "sk-made-up-openai-key-saved-in-its-place"
+    const { vault, storage, ready, start } = handingOver()
+    const keys = start()
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    const { sent, client } = recordingClient()
     const opening = storage.holdOpening(2)
     ready(client)
     await opening
