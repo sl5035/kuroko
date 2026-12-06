@@ -1,3 +1,4 @@
+import type { ClaimVerdict } from "../../src/answer/claimCheck"
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
 import type { EventTimes } from "../../src/answer/segments"
 import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
@@ -200,6 +201,13 @@ export function pause(): Pause & { step: ReplyStep } {
   return { reached, resume: () => resume(), step: { type: "pause", arrive: () => arrive(), resumed } }
 }
 
+/** A checker's reply as a test scripts one. */
+export function verdict(verdict: ClaimVerdict, support: string[] = [], against: string[] = []): string {
+  return JSON.stringify({ support, against, verdict })
+}
+
+const NOTHING_STATED = verdict("NOT_STATED")
+
 interface RunnerCall {
   role: string
   request: RoleRequest
@@ -213,10 +221,11 @@ interface RunnerCall {
 export class ScriptedRunner implements ModelRunner {
   readonly calls: RunnerCall[] = []
   private readonly replies: ReplyStep[][] = []
+  private readonly checks: ReplyStep[][] = []
 
   constructor(
     private readonly clock: FakeClock,
-    private readonly options: { ignoresAbort?: boolean; onCall?: () => void } = {}
+    private readonly options: { ignoresAbort?: boolean; onCall?: (role: string) => void } = {}
   ) {}
 
   /** Scripts the reply to the next call that has none yet. */
@@ -224,9 +233,20 @@ export class ScriptedRunner implements ModelRunner {
     this.replies.push(steps)
   }
 
+  /** Scripts the reply to the next line check that has none yet. One that is left without is answered NOT_STATED. */
+  check(...steps: ReplyStep[]): void {
+    this.checks.push(steps)
+  }
+
+  /** The calls made for a role, in order. */
+  callsTo(role: string): RunnerCall[] {
+    return this.calls.filter((call) => call.role === role)
+  }
+
   stream(role: string, request: RoleRequest, purposeRef?: string): AsyncIterable<LlmEvent> {
     this.calls.push({ role, request, purposeRef })
-    this.options.onCall?.()
+    this.options.onCall?.(role)
+    if (role === "classify") return this.play(this.checks.shift() ?? [said(NOTHING_STATED), ended()], request.signal)
     const steps = this.replies.shift()
     if (steps === undefined) throw new Error("the test scripted no reply for this call")
     return this.play(steps, request.signal)

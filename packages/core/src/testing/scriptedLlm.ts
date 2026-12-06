@@ -1,3 +1,4 @@
+import { CHECK_PROMPT } from "../answer/prompts/check"
 import {
   ProviderError,
   type EmbeddingProvider,
@@ -35,6 +36,24 @@ export type EmbedStep = { pauseMs: number } | { fail: Error } | { dimensions: nu
 export class UnscriptedCallError extends KurokoError {}
 
 const NO_USAGE: LlmUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
+// What a check that no test scripted is answered: a stand-in confirms nothing, and takes nothing away, by itself.
+const NOTHING_STATED: ReplyStep[] = [JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })]
+
+/** Whether a request puts a line of an answer to the checker: it alone asks for a reply under the checker's schema. */
+export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
+  return request.jsonSchema?.name === CHECK_PROMPT.schema.name
+}
+
+/**
+ * A reply that confirms the line a check puts: SUPPORTED, pointing at every segment of the excerpts the line cites. Code
+ * still holds it to those segments, so it confirms only a line whose names and numbers they hold.
+ */
+export function confirming(request: LlmRequest): ReplyStep[] {
+  const cited = /^Cites: (.+)$/m.exec(request.messages.at(-1)?.text ?? "")?.[1]?.split(", ") ?? []
+  const ids = [...(request.cachedContext ?? "").matchAll(/^\[((E\d+)\.\d+)\]/gm)]
+  const support = ids.flatMap(([, id, excerpt]) => (id !== undefined && excerpt !== undefined && cited.includes(excerpt) ? [id] : []))
+  return [JSON.stringify({ support, against: [], verdict: "SUPPORTED" })]
+}
 
 /**
  * A model provider whose replies the test writes, and that keeps every request it was sent. Its embedding calls answer
@@ -46,6 +65,8 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private readonly embedder: HashEmbedder
   private readonly replies: ScriptedReply[] = []
   private everyReply: ScriptedReply | undefined
+  private readonly checkReplies: ScriptedReply[] = []
+  private everyCheckReply: ScriptedReply = NOTHING_STATED
   private readonly embedSteps: EmbedStep[][] = []
   private readonly seen: LlmRequest[] = []
   private readonly seenEmbeds: EmbedRequest[] = []
@@ -79,6 +100,18 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
+  /** Scripts the reply to one line check: the first that has none yet. No reply scripted by `reply` goes to a line check. */
+  checkReply(reply: ScriptedReply): this {
+    this.checkReplies.push(reply)
+    return this
+  }
+
+  /** Scripts the reply to every line check that no reply of its own is left for; until then such a check is answered NOT_STATED. */
+  checkReplyAlways(reply: ScriptedReply): this {
+    this.everyCheckReply = reply
+    return this
+  }
+
   /** Scripts what one embedding call does: the first that has nothing scripted yet. */
   embedReply(steps: EmbedStep[]): this {
     this.embedSteps.push(steps)
@@ -88,7 +121,8 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   /** Takes the call's reply from the script at once; like any provider's, the reply itself begins when it is first read. */
   stream(request: LlmRequest): AsyncIterable<LlmEvent> {
     this.seen.push(request)
-    return this.play(request, this.seen.length, this.replies.shift() ?? this.everyReply)
+    const scripted = isLineCheck(request) ? (this.checkReplies.shift() ?? this.everyCheckReply) : (this.replies.shift() ?? this.everyReply)
+    return this.play(request, this.seen.length, scripted)
   }
 
   async embed(request: EmbedRequest): Promise<{ vectors: Float32Array[]; inputTokens: number }> {

@@ -604,7 +604,7 @@ describe("dev.checkLine", () => {
   test("answers what the check of a line came to, with the ids of the chunks it packed in the pack's order", async () => {
     const { bench, llm, check } = await checking()
     // A reply arrives in pieces, and is read once it is whole.
-    llm.reply(['{"support":["E2.3"],', '"against":[],"verdict":"SUPPORTED"}'])
+    llm.checkReply(['{"support":["E2.3"],', '"against":[],"verdict":"SUPPORTED"}'])
 
     const answer = await check(ASSIGNED)
 
@@ -615,7 +615,7 @@ describe("dev.checkLine", () => {
 
   test("asks the model of the classify role, with the checker's instructions, every excerpt of the pack in segments, the line under its question, and the schema of a reply", async () => {
     const { bench, llm, check } = await checking()
-    llm.reply([SUPPORTED])
+    llm.checkReply([SUPPORTED])
 
     await check(ASSIGNED)
 
@@ -644,7 +644,7 @@ describe("dev.checkLine", () => {
 
   test("tells a line as withdrawn when the reply contradicts it from an excerpt it cites", async () => {
     const { llm, check } = await checking()
-    llm.reply(['{"support":[],"against":["E2.3"],"verdict":"CONTRADICTED"}'])
+    llm.checkReply(['{"support":[],"against":["E2.3"],"verdict":"CONTRADICTED"}'])
 
     const answer = await check({ ...ASSIGNED, line: { text: "Theo Brandt has finished ENG-142.", cites: [2] } })
 
@@ -655,7 +655,7 @@ describe("dev.checkLine", () => {
     const { llm, check } = await checking()
     const replaced = (stated: string, by: string): string => JSON.stringify({ support: [stated], against: [by], verdict: "SUPERSEDED" })
     const said = (text: string): MethodParams<"dev.checkLine"> => ({ ...ASSIGNED, line: { text, cites: [1] } })
-    llm.reply([replaced("E1.1", "E1.2")]).reply([replaced("E1.2", "E1.1")])
+    llm.checkReply([replaced("E1.1", "E1.2")]).checkReply([replaced("E1.2", "E1.1")])
 
     const earlier = await check(said("The rollout starts on Monday."))
     const later = await check(said("The rollout has moved to Thursday."))
@@ -685,7 +685,7 @@ describe("dev.checkLine", () => {
     ["a call that the provider refused", [{ fail: REFUSED }]]
   ])("leaves a line not confirmed, its check unavailable, after %s", async (_what, steps) => {
     const { llm, check } = await checking()
-    llm.reply(steps)
+    llm.checkReply(steps)
 
     const answer = await check(ASSIGNED)
 
@@ -720,7 +720,7 @@ describe("dev.checkLine", () => {
 
   test("is refused with conflict for a document of two sections named without a title, and answers once the title names one of them", async () => {
     const { bench, llm, check } = await checking()
-    llm.reply(['{"support":["E1.2"],"against":[],"verdict":"SUPPORTED"}'])
+    llm.checkReply(['{"support":["E1.2"],"against":[],"verdict":"SUPPORTED"}'])
     const asked = {
       question: "What comes before the announcement?",
       line: { text: "The keys are rotated before everyone is told.", cites: [1] }
@@ -810,7 +810,7 @@ describe("dev.checkLine", () => {
 
   test("is refused with conflict for an object that two accounts hold, and is put to the checker over the other's chunk once one account's is deleted, which takes its own chunk with it", async () => {
     const { bench, llm, check } = await checking()
-    llm.reply([SUPPORTED])
+    llm.checkReply([SUPPORTED])
     connect(bench.db, OTHER_ACCOUNT)
     append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
     await deriveQueued(bench)
@@ -871,11 +871,11 @@ describe("dev.checkLine", () => {
     const packed = [read(THREAD_TITLE), read(TICKET_TITLE)]
     let onRecordWhenAsked: unknown[] = []
     llm
-      .reply(() => {
+      .checkReply(() => {
         onRecordWhenAsked = reads(bench)
         return [SUPPORTED]
       })
-      .reply([{ fail: REFUSED }])
+      .checkReply([{ fail: REFUSED }])
 
     await check(ASSIGNED)
     const afterOne = reads(bench)
@@ -888,7 +888,7 @@ describe("dev.checkLine", () => {
 
   test("writes nothing of the question, the line or the excerpts to the log, whether the check is made, fails or is refused", async () => {
     const { bench, llm, rpcLogger, check } = await checking()
-    llm.reply([SUPPORTED]).reply([{ fail: REFUSED }])
+    llm.checkReply([SUPPORTED]).checkReply([{ fail: REFUSED }])
 
     await check(ASSIGNED)
     await check(ASSIGNED)

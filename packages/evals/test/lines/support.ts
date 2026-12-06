@@ -140,7 +140,7 @@ export async function checkedOnTestCore(
   const testCore = await startTestCore({ devMethods: true, vecExtensionPath: null, clock: new FakeClock(Date.parse(world.end) + 1) })
   try {
     const { client, providers } = testCore
-    providers.openai.replyAlways([NOT_STATED])
+    providers.openai.checkReplyAlways([NOT_STATED])
     await client.call("secrets.set", { name: "openai.apiKey", value: MADE_UP_KEY })
     await client.call("dev.seed", { path: workspaceDir })
     const opened = new Map<string, PackedChunk>()

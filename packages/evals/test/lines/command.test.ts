@@ -40,6 +40,10 @@ interface Scripted {
 // Made up, like every key in a test: it only makes the core take the stand-in for the model that checks a line.
 const MADE_UP_KEY = "made-up-key-of-the-line-checks"
 const NOT_STATED = JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })
+// Left to itself a stand-in calls every line it is asked about not stated, so one that is to be asked nothing fails each check.
+const ASKED_NOTHING: Reply = () => {
+  throw new Error("a stand-in that was to be asked nothing was asked to check a line")
+}
 // A good line and a wrong one that the stand-in calls supported, and a good and a wrong one that it calls contradicted.
 // The wrong line it supports names nobody but who its segment names: a reply that points past a name of its line is no support.
 const FOUR: readonly Scripted[] = [
@@ -123,15 +127,12 @@ function failing(id: string, times: number, failure: ProviderError["failure"], {
 }
 
 /**
- * What a test runs the command with in place of the providers: a stand-in for each, which makes every reply from its request, a clock
- * set after the workspace's end, and two folders that do not exist yet. With `replies` null, a call that reached a stand-in would fail.
+ * What a test runs the command with in place of the providers: a stand-in for each, which makes its reply to every check from the request,
+ * a clock set after the workspace's end, and two folders that do not exist yet. With `replies` null, a call that reached one would fail.
  */
 function standIns(replies: Reply | null = replying(), workspaceDir: string = SMALL_WORKSPACE_DIR) {
   const clock = new FakeClock(Date.parse(SMALL_WORLD.end) + 1)
-  const standIn = (name: Provider): ScriptedLlm => {
-    const llm = new ScriptedLlm({ clock, name })
-    return replies === null ? llm : llm.replyAlways(replies)
-  }
+  const standIn = (name: Provider): ScriptedLlm => new ScriptedLlm({ clock, name }).checkReplyAlways(replies ?? ASKED_NOTHING)
   const [openai, anthropic] = [standIn("openai"), standIn("anthropic")]
   const folder = ownTempFolder()
   const platform = createTestPlatform({ clock })

@@ -344,7 +344,11 @@ describe("the request of the fast path", () => {
   test("is sent only once a read of every chunk in the pack is on record, cited or not", async () => {
     const bench = await seededBench()
     const atTheCall: unknown[][] = []
-    const runner = new ScriptedRunner(bench.clock, { onCall: () => atTheCall.push(reads(bench)) })
+    const runner = new ScriptedRunner(bench.clock, {
+      onCall: (role) => {
+        if (role === "answer.fast") atTheCall.push(reads(bench))
+      }
+    })
     const plan = planOver(bench, idsOf(bench, ALL_TITLES), { runner })
     plan.runner.reply(said(`${HEADLINE}\n`), ended())
 
