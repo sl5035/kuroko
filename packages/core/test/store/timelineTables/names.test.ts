@@ -219,8 +219,10 @@ describe("the timeline's index of name parts", () => {
     const runs = ["zxj", "kqp", spelledOut("zxj"), spelledOut("kqp")]
     const before = fileHolds(db, runs)
 
-    db.run("DELETE FROM alias WHERE alias_norm = ?", "qzxjv")
-    db.run("UPDATE alias SET alias = 'renamed', alias_norm = 'renamed' WHERE alias_norm = ?", "wkqpf")
+    // The name stored first is changed, to a longer row, before the other is deleted. Were any of the three otherwise, the engine would
+    // write the new row over the old one or over the deleted one, and that row's letters would be gone whatever the connection is set to.
+    db.run("UPDATE alias SET alias = 'r-e-n-a-m-e-d', alias_norm = 'renamed' WHERE alias_norm = ?", "qzxjv")
+    db.run("DELETE FROM alias WHERE alias_norm = ?", "wkqpf")
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
 
     expect(before).toEqual([true, true, true, true])
