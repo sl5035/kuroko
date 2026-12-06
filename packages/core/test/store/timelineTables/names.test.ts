@@ -1,0 +1,193 @@
+import fs from "node:fs"
+import { describe, expect, test } from "vitest"
+import type { Db, SqlValue } from "../../../src/store/database"
+import { insert } from "../migrations/support"
+import { ACCOUNT, CREATED, timelineDatabase } from "./support"
+
+// The identity the tests' names are stored against: Maya as the tracker knows her.
+const IDENTITY = "identity-maya"
+// The index's own check of itself against the table of names: it throws when the two disagree.
+const CHECK_INDEX = "INSERT INTO alias_tri(alias_tri, rank) VALUES ('integrity-check', 1)"
+
+type Row = Record<string, SqlValue>
+
+/** Stores a thing a fact can be about, which is a topic and so of no account unless the test says otherwise. */
+function entity(db: Db, id: string, more: Row = {}): void {
+  insert(db, "entity", { id, type: "topic", label: "Billing migration", created_at: CREATED, ...more })
+}
+
+/** Stores a name in its folded form, as it is looked up, which code read for the identity unless the test says otherwise. */
+function name(db: Db, folded: string, more: Row = {}): void {
+  insert(db, "alias", {
+    target_kind: "identity",
+    target_id: IDENTITY,
+    alias: folded,
+    alias_norm: folded,
+    kind: "name",
+    origin: "code",
+    ...more
+  })
+}
+
+/** The row ids of the names that hold these letters in a row, as the index of name parts finds them. */
+function found(db: Db, letters: string): number[] {
+  return db
+    .all<{ rowid: number }>("SELECT rowid FROM alias_tri WHERE alias_tri MATCH ? ORDER BY rowid", `"${letters}"`)
+    .map((row) => row.rowid)
+}
+
+/** Whether the database file holds each of these runs of letters, anywhere in it. */
+function fileHolds(db: Db, letters: string[]): boolean[] {
+  const file = fs.readFileSync(db.file)
+  return letters.map((run) => file.includes(run))
+}
+
+describe("the timeline's tables of what a name refers to", () => {
+  test.each([
+    ["entity", "type", ["issue", "pull_request", "document", "project", "repository", "channel", "topic"], "team"],
+    ["alias", "target_kind", ["principal", "identity", "entity"], "team"],
+    ["alias", "kind", ["key", "name", "given", "handle", "title", "phrase"], "nickname"],
+    ["alias", "origin", ["code", "llm", "user"], "guess"]
+  ])("%s.%s takes each of the values it has a meaning for, and no other", (table, column, values, other) => {
+    const db = timelineDatabase()
+    // A row of its own for each value, called after it: the value is the entity's id, or the name itself.
+    const store = table === "entity" ? entity : name
+
+    for (const value of values) expect(() => store(db, value, { [column]: value }), value).not.toThrow()
+    // The engine names the check as the table writes it: the column, then its list in order.
+    const list = values.map((value) => `'${value}'`).join(", ")
+    expect(() => store(db, other, { [column]: other })).toThrow(`CHECK constraint failed: ${column} IN (${list})`)
+  })
+
+  test("one entity per object of an account, and topics side by side", () => {
+    const db = timelineDatabase()
+    const issue = { type: "issue", account_id: ACCOUNT, source: "linear", object_id: "issue:ENG-101", label: "ENG-101" }
+
+    expect(() => entity(db, "entity-again", issue)).toThrow("UNIQUE constraint failed: entity.account_id, entity.source, entity.object_id")
+    expect(() => entity(db, "topic-billing")).not.toThrow()
+    expect(() => entity(db, "topic-webhooks", { label: "Webhook retries" })).not.toThrow()
+  })
+
+  test("an entity of an account that does not exist is refused", () => {
+    const db = timelineDatabase()
+    const issue = { type: "issue", source: "linear", object_id: "issue:ENG-102", label: "ENG-102" }
+
+    expect(() => entity(db, "entity-eng-102", { ...issue, account_id: "acct-none" })).toThrow("FOREIGN KEY constraint failed")
+    expect(() => entity(db, "entity-eng-102", { ...issue, account_id: ACCOUNT })).not.toThrow()
+  })
+
+  test("one row per target and name, and one name for two targets", () => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+
+    expect(() => name(db, "maya okafor")).toThrow("UNIQUE constraint failed: alias.target_kind, alias.target_id, alias.alias_norm")
+    expect(() => name(db, "maya okafor", { target_id: "identity-maya-chat" })).not.toThrow()
+  })
+})
+
+describe("the timeline's index of name parts", () => {
+  test("a stored name is found by three letters of it, and by two it is not", () => {
+    const db = timelineDatabase()
+
+    name(db, "maya okafor")
+
+    expect(found(db, "oka")).toEqual([1])
+    expect(found(db, "ok")).toEqual([])
+  })
+
+  test("a deleted name is found no more", () => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+    name(db, "theo brandt")
+
+    db.run("DELETE FROM alias WHERE alias_norm = ?", "maya okafor")
+
+    expect(found(db, "oka")).toEqual([])
+    expect(found(db, "bra")).toEqual([2])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
+  test("a name that changes is found by its new letters and no more by its old", () => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+
+    db.run("UPDATE alias SET alias_norm = ?", "maya whitlock")
+
+    expect(found(db, "oka")).toEqual([])
+    expect(found(db, "whi")).toEqual([1])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
+  test.each(["rowid", "_rowid_", "oid"])("the index follows a row whose id is set as %s", (column) => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+
+    db.run(`UPDATE alias SET ${column} = 41`)
+
+    expect(found(db, "oka")).toEqual([41])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
+  test("an update of another column leaves the index as it was", () => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+
+    db.run("UPDATE alias SET alias = 'Maya O.', kind = 'given', origin = 'user'")
+
+    expect(found(db, "oka")).toEqual([1])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
+  // What REPLACE removes fires the table's delete trigger only because the connection is set to: opened any
+  // other way, the index would keep the old row.
+  test("a row that REPLACE removes leaves the index too", () => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+    name(db, "theo brandt")
+
+    db.run(
+      `INSERT OR REPLACE INTO alias (target_kind, target_id, alias, alias_norm, kind, origin)
+       VALUES ('identity', ?, 'Maya Okafor', 'maya okafor', 'name', 'user')`,
+      IDENTITY
+    )
+
+    expect(db.all("SELECT rowid, alias FROM alias ORDER BY rowid")).toEqual([
+      { rowid: 2, alias: "theo brandt" },
+      { rowid: 3, alias: "Maya Okafor" }
+    ])
+    expect(found(db, "oka")).toEqual([3])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
+  test("an upsert on a target's name changes the row and keeps the index", () => {
+    const db = timelineDatabase()
+    name(db, "maya okafor")
+
+    db.run(
+      `INSERT INTO alias (target_kind, target_id, alias, alias_norm, kind, origin)
+       VALUES ('identity', ?, 'Maya Okafor', 'maya okafor', 'name', 'code')
+       ON CONFLICT (target_kind, target_id, alias_norm) DO UPDATE SET alias = excluded.alias`,
+      IDENTITY
+    )
+
+    expect(db.all("SELECT rowid, alias FROM alias")).toEqual([{ rowid: 1, alias: "Maya Okafor" }])
+    expect(found(db, "oka")).toEqual([1])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+  })
+
+  // The changed name changes in both columns: left as it was written, it would rightly still be in the table's own row.
+  test("a deleted name and a changed one leave none of their letters in the database file once the log has been copied into it", () => {
+    const db = timelineDatabase()
+    name(db, "qzxjv")
+    name(db, "wkqpf")
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    const before = fileHolds(db, ["zxj", "kqp"])
+
+    db.run("DELETE FROM alias WHERE alias_norm = ?", "qzxjv")
+    db.run("UPDATE alias SET alias = 'renamed', alias_norm = 'renamed' WHERE alias_norm = ?", "wkqpf")
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    expect(before).toEqual([true, true])
+    expect(fileHolds(db, ["zxj", "kqp"])).toEqual([false, false])
+  })
+})
