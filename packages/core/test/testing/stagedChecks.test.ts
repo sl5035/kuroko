@@ -253,15 +253,12 @@ function beforeAnswering(act: (platform: TestPlatform) => void | Promise<void>, 
 }
 
 /** The example connector with each page of a listing changed on its way out; `alter` is handed the stream too. */
-function listingAs(alter: (page: IdPage, stream: string) => IdPage, recorded?: Partial<RecordedSource>): ConnectorSubject {
-  return broken(
-    (connector) => ({
-      async *listIds(stream, cursor, signal) {
-        for await (const page of whole(connector).listIds(stream, cursor, signal)) yield alter(page, stream)
-      }
-    }),
-    recorded
-  )
+function listingAs(alter: (page: IdPage, stream: string) => IdPage): ConnectorSubject {
+  return broken((connector) => ({
+    async *listIds(stream, cursor, signal) {
+      for await (const page of whole(connector).listIds(stream, cursor, signal)) yield alter(page, stream)
+    }
+  }))
 }
 
 /** The example connector with something done before each listing that `when` picks by the cursor it starts from. */

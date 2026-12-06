@@ -75,8 +75,7 @@ export function allPassed(...names: (string | undefined)[]): Record<string, stri
  */
 export function broken(
   wrap: (connector: Connector, platform: TestPlatform) => Partial<Connector>,
-  recorded: Partial<RecordedSource> = {},
-  reads?: string[]
+  recorded: Partial<RecordedSource> = {}
 ): ConnectorSubject {
   return {
     build: (platform) => {
@@ -84,7 +83,6 @@ export function broken(
       return { ...connector, ...wrap(connector, platform) }
     },
     hosts: [...EXAMPLE_HOSTS],
-    reads,
     recorded: { ...EXAMPLE, ...recorded }
   }
 }

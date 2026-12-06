@@ -33,7 +33,6 @@ export interface Bench {
 /** What a sync of every stream came to. */
 export interface Outcome {
   inserted: number
-  platform: TestPlatform
   /** Whether the connector says it resumes from a cursor. */
   incremental: boolean
   /** Each stream with how many batches and events the sync read of it, the events the log already held among them. */
@@ -118,7 +117,7 @@ export async function syncAll({ db, accountId, clock, random }: Bench, subject: 
     inserted += result.inserted
     read.push({ stream, batches: result.batches, events: result.inserted + result.duplicates })
   }
-  return { inserted, platform, incremental: connector.capabilities.incremental, read }
+  return { inserted, incremental: connector.capabilities.incremental, read }
 }
 
 /** Stores the first batches of one stream and then abandons the connector's iterator, as a process that dies there would. */
@@ -223,7 +222,7 @@ async function located<T>({ http, clock }: TestPlatform, what: string, read: () 
   try {
     return await read()
   } catch (err) {
-    if (!(err instanceof UnrecordedRequestError) || err instanceof UnansweredReadError) throw err
+    if (!(err instanceof UnrecordedRequestError)) throw err
     const asked = http.requests.at(-1)
     // A connector that asks through another double than its platform's leaves no request here: its read is named without a path.
     const { pathname, search } = asked === undefined ? { pathname: "", search: "" } : new URL(asked.url)
@@ -331,7 +330,8 @@ function queriesOf(body: string): string[] {
 
 function decoded(form: string): string {
   try {
-    return decodeURIComponent(form.replaceAll("+", " "))
+    // A form's plus signs stay as they are: one ends a word just as the space it stands for does.
+    return decodeURIComponent(form)
   } catch {
     // A text with a stray percent sign is no form: it is looked at as it is.
     return form
