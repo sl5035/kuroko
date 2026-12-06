@@ -208,8 +208,10 @@ describe("the timeline's index of name parts", () => {
   })
 
   // The changed name changes in both columns: left as it was written, it would rightly still be in the table's own row.
-  test("a deleted name and a changed one leave none of their letters in the database file once the log has been copied into it", () => {
+  test("a deleted name and a changed one are overwritten in their row and in their entries in the table's indexes and in the index of name parts, once the log has been copied into the database file", () => {
     const db = timelineDatabase()
+    // No promise for a whole file: among thousands of names, a page of an index that was split can keep a copy of a name
+    // that is no entry of it, and the index of name parts up to three letters a page of its own began with. No delete reaches either.
     name(db, "qzxjv")
     name(db, "wkqpf")
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
