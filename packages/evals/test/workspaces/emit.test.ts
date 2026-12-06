@@ -790,8 +790,9 @@ describe("emitting any world", () => {
     description: "One person and one channel.",
     start: "2026-10-01T00:00:00.000Z",
     end: "2026-10-01T23:59:59.999Z",
+    // Her handle is not the world's id for her: a generator that wrote the one where the other belongs fails a test.
     people: [
-      { id: "ada", name: "Ada Quill", aliases: [], handle: "ada", email: "ada@quill.example", ids: { slack: "U09", linear: "L09" } }
+      { id: "ada", name: "Ada Quill", aliases: [], handle: "adaq", email: "ada@quill.example", ids: { slack: "U09", linear: "L09" } }
     ],
     channels: [{ id: "C09", name: "general", visibility: "public" }],
     states: [
@@ -816,6 +817,12 @@ describe("emitting any world", () => {
       "meetings.jsonl": "",
       "questions.json": "[]\n"
     })
+  })
+
+  test("says in workspace.json who is in the world as the world has them, each under their own handle and not the world's id for them", () => {
+    const workspace: unknown = JSON.parse(workspaceFiles(TINY)["workspace.json"] ?? "")
+
+    expect(workspace).toEqual({ name: "tiny", description: TINY.description, start: TINY.start, end: TINY.end, people: TINY.people })
   })
 
   const TASK: Happening = {
@@ -897,6 +904,17 @@ describe("emitting any world", () => {
 
   const BUDGET: MessagePosted = { ...HELLO, id: "budget", text: "The budget is forty thousand." }
   const LATER = "2026-10-01T10:00:00.000Z"
+  const PROJECT: Happening = {
+    type: "project.created",
+    at: HELLO.at,
+    by: "ada",
+    id: "wombats",
+    trackerId: "P1",
+    name: "Wombats",
+    description: "A made-up project.",
+    status: "Started",
+    statusCategory: "started"
+  }
   const SAME_MOMENT: [what: string, timeline: Happening[], complaint: string][] = [
     [
       "two messages posted in one channel at one moment",
@@ -923,7 +941,13 @@ describe("emitting any world", () => {
       `two events of the world are both the version ${HELLO.at} of slack message:C09/1790845200.000000`
     ],
     ["two things under one id", [TASK, { ...TASK, at: LATER }], 'the world has two things called "ENG-1"'],
-    ["a message under the id of a task", [TASK, { ...HELLO, id: "ENG-1" }], 'the world has two things called "ENG-1"']
+    ["a message under the id of a task", [TASK, { ...HELLO, id: "ENG-1" }], 'the world has two things called "ENG-1"'],
+    ["two projects under one id", [PROJECT, { ...PROJECT, at: LATER, trackerId: "P2" }], 'the world has two things called "wombats"'],
+    [
+      "two projects under one id of the tracker",
+      [PROJECT, { ...PROJECT, at: LATER, id: "numbats" }],
+      'the things "wombats" and "numbats" of the world would be one object, linear project:P1'
+    ]
   ]
 
   test.each(SAME_MOMENT)("refuses %s: ingest would take the second for the first, and keep only one", (_what, timeline, complaint) => {
@@ -985,6 +1009,39 @@ describe("emitting any world", () => {
     ])
   })
 
+  test("names whoever merged a pull request as the actor of the merged version and of the change it records, and whoever opened it as its author", () => {
+    const people = [
+      { ...only(TINY.people), ids: { github: "9009" } },
+      { id: "bo", name: "Bo Finch", aliases: [], handle: "bo", email: "bo@quill.example", ids: { github: "9010" } },
+      { id: "cy", name: "Cy Marsh", aliases: [], handle: "cy", email: "cy@quill.example", ids: { github: "9011" } }
+    ]
+    // Whoever merges it neither opened it nor reviews it: a wrong rule names somebody else.
+    const timeline: Happening[] = [
+      {
+        type: "pull_request.opened",
+        at: HELLO.at,
+        by: "ada",
+        number: 9,
+        repository: "made-up/wombats",
+        title: "Count the wombats",
+        description: "A made-up pull request.",
+        reviewer: "bo"
+      },
+      { type: "pull_request.merged", at: LATER, by: "cy", number: 9 }
+    ]
+    const versions = emitWorkspace({ ...TINY, people, timeline }).events.github.map((version) =>
+      version.op === "upsert" && "changes" in version.payload
+        ? [version.actorRef, version.payload.authorName, version.payload.changes]
+        : undefined
+    )
+    const merged = { field: "status", from: "open", to: "merged", at: LATER, actorRef: "github:user:9011" }
+
+    expect(versions).toEqual([
+      ["github:user:9009", "Ada Quill", []],
+      ["github:user:9011", "Ada Quill", [{ ...merged, fromCategory: "started", toCategory: "done" }]]
+    ])
+  })
+
   test("gives a person a later version for each new handle, in the one source that renamed them", () => {
     const renamed = (at: string, handle: string): Happening => ({ type: "person.renamed", at, by: "ada", source: "slack", handle })
     const { people } = emitWorkspace({ ...TINY, timeline: [renamed("2026-10-01T09:00:00.000Z", "quill"), renamed(LATER, "aq")] })
@@ -996,8 +1053,8 @@ describe("emitting any world", () => {
         event.op === "upsert" && "handle" in event.payload && event.payload.handle
       ])
     ).toEqual([
-      ["slack:user:U09", "2026-10-01T00:00:00.000Z", "ada"],
-      ["linear:user:L09", "2026-10-01T00:00:00.000Z", "ada"],
+      ["slack:user:U09", "2026-10-01T00:00:00.000Z", "adaq"],
+      ["linear:user:L09", "2026-10-01T00:00:00.000Z", "adaq"],
       ["slack:user:U09", "2026-10-01T09:00:00.000Z", "quill"],
       ["slack:user:U09", LATER, "aq"]
     ])
@@ -1025,12 +1082,12 @@ describe("emitting any world", () => {
       )
 
     expect(said({ ...TINY, people: [ada], timeline: [renamed] })).toEqual([
-      ["slack:user:U09", "Ada Quill", "ada", "ada@quill.example", TINY.start],
-      ["github:user:9009", "ada", "ada", null, null],
+      ["slack:user:U09", "Ada Quill", "adaq", "ada@quill.example", TINY.start],
+      ["github:user:9009", "adaq", "adaq", null, null],
       ["github:user:9009", "quill", "quill", null, null]
     ])
     expect(said({ ...TINY, people: [{ ...ada, login: "aquill" }], timeline: [] })).toEqual([
-      ["slack:user:U09", "Ada Quill", "ada", "ada@quill.example", TINY.start],
+      ["slack:user:U09", "Ada Quill", "adaq", "ada@quill.example", TINY.start],
       ["github:user:9009", "aquill", "aquill", null, null]
     ])
   })
@@ -1039,5 +1096,11 @@ describe("emitting any world", () => {
     const emit = (): unknown => emitWorkspace({ ...TINY, timeline: [{ ...HELLO, at: "2026-10-01" }] })
 
     expect(emit).toThrow(/^the message event of slack message:C09\/1790812800\.000000 at 2026-10-01 does not fit the event schema$/)
+  })
+
+  test("refuses to emit a person whose event the schema refuses, as it refuses any other event", () => {
+    const emit = (): unknown => emitWorkspace({ ...TINY, people: [{ ...only(TINY.people), email: "" }] })
+
+    expect(emit).toThrow(/^the person event of slack slack:user:U09 at 2026-10-01T00:00:00\.000Z does not fit the event schema$/)
   })
 })
