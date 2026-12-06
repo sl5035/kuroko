@@ -150,6 +150,33 @@ describe("a stream the session opens", () => {
     ])
   })
 
+  // The user's guide lists what stays of an erased meeting from this row: a column the table gains is added to that list.
+  test("leaves of an erased meeting a row with these columns and no other: when it was opened, its channel, provider and model, the time open, the audio sent, whether it was given key terms, and the cost", async () => {
+    const bench = started({ keep: false }, { name: "deepgram" })
+    hear(bench, "system", 0, 45_000, { realTime: true })
+    bench.clock.advance(15_000)
+
+    await bench.session.finish()
+
+    expect(bench.db.all("SELECT id FROM meeting")).toEqual([])
+    expect(bench.db.all("SELECT * FROM stt_usage")).toEqual([
+      {
+        // These three tell nothing of the meeting: the row's own id, the meeting it no longer names, and that its count has ended.
+        id: expect.any(String),
+        meeting_id: null,
+        closed: 1,
+        opened_at: "2026-10-10T09:00:00.000Z",
+        channel: "system",
+        provider: "deepgram",
+        model: "nova-3",
+        open_ms: 60_000,
+        audio_ms: 45_000,
+        keyterms: 0,
+        cost_usd: expect.closeTo(0.0036, 12)
+      }
+    ])
+  })
+
   // Nothing is awaited: a session that has ended must not leave a row open until the stream says that it closed.
   test.each(["discard", "stop"] as const)("has its row closed by the time a %s returns, counted to that moment", (input) => {
     const bench = started()
