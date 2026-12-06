@@ -682,6 +682,8 @@ describe("appendReading and the objects a reading says are gone", () => {
         state: "cited",
         reason: null,
         text: "Theo Brandt rotates the keys [E1]",
+        lines: null,
+        checkVersion: null,
         timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
         citations: [],
         objects: [{ accountId: ACCOUNT, source: TRACKER, objectId }]

@@ -91,7 +91,9 @@ describe("ask", () => {
         state: "running",
         reason: null,
         text: null,
+        lines: null,
         promptVersion: "fast-3",
+        checkVersion: null,
         timings: null,
         citations: [],
         verdict: null
@@ -168,7 +170,9 @@ describe("ask", () => {
       state: "cited",
       reason: null,
       text: `${HEADLINE}\n${BULLET}`,
+      lines: null,
       promptVersion: "fast-3",
+      checkVersion: null,
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
       verdict: null

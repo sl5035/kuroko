@@ -424,6 +424,8 @@ describe("the steps of a removal", () => {
       state: "cited",
       reason: null,
       text: "The heron count stood at 0 [E1]",
+      lines: null,
+      checkVersion: null,
       timings,
       citations: [],
       objects

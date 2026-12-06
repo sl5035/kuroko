@@ -733,6 +733,8 @@ describe("a core that reads its accounts in the background", () => {
       state: "cited",
       reason: null,
       text: "Theo Brandt rotates the keys [E1]",
+      lines: null,
+      checkVersion: null,
       timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
       citations: [],
       objects: [{ accountId, source: "linear", objectId: "a" }]

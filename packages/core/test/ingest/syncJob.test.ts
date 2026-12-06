@@ -1395,6 +1395,8 @@ describe("the job that reads a stream", () => {
         state: "cited",
         reason: null,
         text: "Theo Brandt rotates the keys [E1]",
+        lines: null,
+        checkVersion: null,
         timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
         citations: [],
         objects: [{ accountId: OWN, source: "linear", objectId }]
@@ -1437,6 +1439,8 @@ describe("the job that reads a stream", () => {
       state: "cited",
       reason: null,
       text: "Theo Brandt rotates the keys [E1]",
+      lines: null,
+      checkVersion: null,
       timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
       citations: [],
       objects: [{ accountId: OWN, source: "linear", objectId: "a" }]

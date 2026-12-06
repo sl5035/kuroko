@@ -128,7 +128,7 @@ describe("a core started on a data folder in which the removal of an account was
     ] as const) {
       insertAnswer(db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "How many herons?", promptVersion: "p" })
       const objects = [{ accountId, source: "gdrive", objectId: "note-0" }]
-      finishAnswer(db, id, { state: "cited", reason: null, text, timings, citations: [], objects })
+      finishAnswer(db, id, { state: "cited", reason: null, text, lines: null, checkVersion: null, timings, citations: [], objects })
     }
     disconnectAccount(seams, ACCOUNT)
     db.close()

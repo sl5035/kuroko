@@ -156,6 +156,8 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         state,
         reason,
         text,
+        lines: null,
+        checkVersion: null,
         timings,
         citations: citedExcerpts(lines, pack),
         objects: sentObjects(pack)

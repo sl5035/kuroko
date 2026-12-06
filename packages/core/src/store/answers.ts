@@ -8,6 +8,18 @@ export type AnswerState = "running" | "cited" | "partial" | "conflicting" | "not
 /** How an answer can end. */
 export type AnswerOutcome = Exclude<AnswerState, "running">
 export type AnswerVerdict = "right" | "wrong"
+/** What the check of a line's claim came to. A line whose check is still under way is never stored. */
+export type LineCheckState = "confirmed" | "not_confirmed" | "withdrawn"
+
+/** What is kept of one line of an answer beside its text: its number, its kind and what its check came to. */
+export interface LineCheck {
+  /** The line's number in its answer, from 1. */
+  n: number
+  kind: "headline" | "bullet"
+  state: LineCheckState
+  /** Why the check came to that, as a code. */
+  reason: string
+}
 
 /** How long the stages of an answer took, in milliseconds; null for a stage it never reached. */
 export interface AnswerTimings {
@@ -46,6 +58,10 @@ export interface AnswerEnd {
   reason: string | null
   /** The lines that passed their checks, as they were shown; null when none was. */
   text: string | null
+  /** Every line that was shown, in the order of their numbers, a withdrawn one too, which `text` no longer holds; null when none was. */
+  lines: readonly LineCheck[] | null
+  /** The version of the instructions the lines are checked under; null when no line was shown. */
+  checkVersion: string | null
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
   /** Every object the excerpts its model was sent hold words of, in a title too: the lines can hold them, and go when one is deleted. */
@@ -61,7 +77,14 @@ export interface StoredAnswer {
   state: AnswerState
   reason: string | null
   text: string | null
+  /** Null for an answer with no line, for one whose text was erased, and for one stored before lines were checked. */
+  lines: LineCheck[] | null
   promptVersion: string | null
+  /**
+   * The version of the instructions its lines were checked under. It says nothing of the lines, and stays when they are
+   * erased. Null for an answer with no line, and for one stored before lines were checked.
+   */
+  checkVersion: string | null
   /** Null while the answer is running, and for one that the core working it out died in the middle of. */
   timings: AnswerTimings | null
   /** In the order of their numbers. */
@@ -70,8 +93,9 @@ export interface StoredAnswer {
   verdict: AnswerVerdict | null
 }
 
-interface AnswerRow extends Omit<StoredAnswer, "timings" | "citations"> {
+interface AnswerRow extends Omit<StoredAnswer, "timings" | "citations" | "lines"> {
   timingsJson: string | null
+  linesJson: string | null
 }
 
 const TIMINGS_SCHEMA = z.strictObject({
@@ -80,6 +104,15 @@ const TIMINGS_SCHEMA = z.strictObject({
   firstLineMs: z.number().nullable(),
   totalMs: z.number()
 })
+
+const LINES_SCHEMA = z.array(
+  z.strictObject({
+    n: z.int().positive(),
+    kind: z.enum(["headline", "bullet"]),
+    state: z.enum(["confirmed", "not_confirmed", "withdrawn"]),
+    reason: z.string().min(1)
+  })
+)
 
 /** Stores a question as a running answer. */
 export function insertAnswer(db: Db, answer: NewAnswer): void {
@@ -101,12 +134,18 @@ export function insertAnswer(db: Db, answer: NewAnswer): void {
 export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
   db.transaction(() => {
     // A source that was deleted while the answer was worked out is erased already: what was copied from it is not stored after it.
-    const text = end.objects.some((object) => isErased(db, object) || deletedSinceAsked(db, id, object)) ? null : end.text
+    const erased = end.objects.some((object) => isErased(db, object) || deletedSinceAsked(db, id, object))
+    const text = erased ? null : end.text
+    // Such an answer stays as a record with no line: what the checks of its lines came to goes with what they said.
+    const lines = erased ? null : end.lines
     const ended = db.run(
-      "UPDATE answer SET state = ?, reason = ?, text = ?, timings_json = ? WHERE id = ? AND state = 'running'",
+      `UPDATE answer SET state = ?, reason = ?, text = ?, lines_json = ?, check_version = ?, timings_json = ?
+       WHERE id = ? AND state = 'running'`,
       end.state,
       end.reason,
       text,
+      lines === null ? null : JSON.stringify(lines),
+      end.checkVersion,
       JSON.stringify(end.timings),
       id
     )
@@ -164,7 +203,7 @@ function deletedSinceAsked(db: Db, answerId: string, { accountId, source, object
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   const erased = db.all<{ id: string }>(
-    `UPDATE answer SET text = NULL WHERE text IS NOT NULL AND id IN
+    `UPDATE answer SET text = NULL, lines_json = NULL WHERE text IS NOT NULL AND id IN
        (SELECT answer_id FROM answer_object WHERE account_id = ? AND source = ? AND object_id = ?) RETURNING id`,
     accountId,
     source,
@@ -190,7 +229,8 @@ export function failRunningAnswers(db: Db, reason: string): number {
 export function readAnswer(db: Db, id: string): StoredAnswer | undefined {
   const row = db.get<AnswerRow>(
     `SELECT a.id, a.meeting_id AS meetingId, a.asked_at AS askedAt, a.trigger, a.question, a.state, a.reason, a.text,
-       a.prompt_version AS promptVersion, a.timings_json AS timingsJson, f.verdict
+       a.lines_json AS linesJson, a.prompt_version AS promptVersion, a.check_version AS checkVersion,
+       a.timings_json AS timingsJson, f.verdict
      FROM answer a LEFT JOIN answer_feedback f ON f.answer_id = a.id WHERE a.id = ?`,
     id
   )
@@ -200,8 +240,13 @@ export function readAnswer(db: Db, id: string): StoredAnswer | undefined {
      WHERE answer_id = ? ORDER BY n`,
     id
   )
-  const { timingsJson, ...answer } = row
-  return { ...answer, timings: timingsJson === null ? null : TIMINGS_SCHEMA.parse(JSON.parse(timingsJson)), citations }
+  const { timingsJson, linesJson, ...answer } = row
+  return {
+    ...answer,
+    lines: linesJson === null ? null : LINES_SCHEMA.parse(JSON.parse(linesJson)),
+    timings: timingsJson === null ? null : TIMINGS_SCHEMA.parse(JSON.parse(timingsJson)),
+    citations
+  }
 }
 
 /** Stores whether the user found an answer right or wrong; a later verdict replaces the one before it. */

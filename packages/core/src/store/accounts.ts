@@ -336,7 +336,7 @@ export function deleteAccountRows(
         ...limits
       )
       for (const { answerId } of cut) {
-        const erased = db.run("UPDATE answer SET text = NULL WHERE id = ? AND text IS NOT NULL", answerId).changes === 1
+        const erased = db.run("UPDATE answer SET text = NULL, lines_json = NULL WHERE id = ? AND text IS NOT NULL", answerId).changes === 1
         if (erased) onAnswerErased(answerId)
       }
       return cut.length
