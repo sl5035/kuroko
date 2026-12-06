@@ -59,12 +59,14 @@ const NOT_KEPT = "nothing was kept: a recording is kept only when every line got
 const REPLAY_KEY = "made-up-key-of-a-replay"
 const NO_ANSWER = "its recording holds no line for what the checker is asked now, or the core failed, and the core's log says which"
 // A recording answers a request by the hash of all of it, so whatever shapes a request is what a recording rests on.
-const RESTS_ON =
-  "A recording rests on the checker's instructions and schema, its cap of output tokens, the catalog's model and effort for the " +
-  "role, how a chunk and its label line are written, the chunker, the sample world, and the text, pack and cites of every labelled line."
-const WITHOUT_A_KEY =
-  "Without a key, remove the recording and its result in the same change and ask the owner to record again with " +
-  "`pnpm eval record-checks`. Never edit a recording."
+const RESTS_ON = [
+  "A recording rests on the checker's instructions and schema, its cap of output tokens, the catalog's model and effort for the role,",
+  "how a chunk and its label line are written, the chunker, the sample world, and the text, pack and cites of every labelled line."
+].join(" ")
+const WITHOUT_A_KEY = [
+  "Without a key, remove the recording and its result in the same change and ask the owner to record again with `pnpm eval record-checks`.",
+  "Never edit a recording."
+].join(" ")
 const EXIT_KEPT = 0
 const EXIT_NOT_KEPT = 1
 
@@ -220,14 +222,14 @@ function faultsOf(checked: readonly Asked[]): string[] {
 /** The score as lines of text: the two numbers with what the owner's rule makes of each, then the lines by how they were made. */
 function scoreText(provider: Provider, score: LineCheckScore): string {
   const { mayWithdraw, mayCallConfirmed } = reading(score)
+  const measured = `the checker on the labelled lines of the ${SMALL_WORLD.name} workspace, asked of ${provider}`
   const withdrawal = mayWithdraw ? "withdrawal may be switched on" : "withdrawal stays off"
   const mark = mayCallConfirmed ? "the mark may be called confirmed" : "the mark may not be called confirmed"
   const most = (within: boolean, limit: number): string => `${within ? "at most" : "more than"} ${limit}`
   const cells = (label: string, ...values: (string | number)[]): string =>
     `  ${label.padEnd(10)}${values.map((value) => String(value).padStart(15)).join("")}`
   return [
-    `the checker on the labelled lines of the ${SMALL_WORLD.name} workspace, asked of ${provider}: ` +
-      `${score.lines.good} good lines, ${score.lines.wrong} wrong lines`,
+    `${measured}: ${score.lines.good} good lines, ${score.lines.wrong} wrong lines`,
     `  good lines withdrawn     ${score.goodWithdrawn}, ${most(mayWithdraw, MOST_GOOD_WITHDRAWN)}: ${withdrawal}`,
     `  wrong lines confirmed    ${score.wrongConfirmed}, ${most(mayCallConfirmed, MOST_WRONG_CONFIRMED)}: ${mark}`,
     `  lines with no verdict    ${score.unavailable + score.dropped}`,

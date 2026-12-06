@@ -56,12 +56,14 @@ const SETTLED_AS: Record<Verdict, LineOutcome> = {
 }
 const NO_KEY = "no key to check the lines with: set OPENAI_API_KEY or ANTHROPIC_API_KEY\n"
 const NOT_KEPT = "nothing was kept: a recording is kept only when every line got a verdict and no call failed\n"
-const RESTS_ON =
-  "A recording rests on the checker's instructions and schema, its cap of output tokens, the catalog's model and effort for the " +
-  "role, how a chunk and its label line are written, the chunker, the sample world, and the text, pack and cites of every labelled line."
-const WITHOUT_A_KEY =
-  "Without a key, remove the recording and its result in the same change and ask the owner to record again with " +
-  "`pnpm eval record-checks`. Never edit a recording."
+const RESTS_ON = [
+  "A recording rests on the checker's instructions and schema, its cap of output tokens, the catalog's model and effort for the role,",
+  "how a chunk and its label line are written, the chunker, the sample world, and the text, pack and cites of every labelled line."
+].join(" ")
+const WITHOUT_A_KEY = [
+  "Without a key, remove the recording and its result in the same change and ask the owner to record again with `pnpm eval record-checks`.",
+  "Never edit a recording."
+].join(" ")
 
 function labelled(id: string): LabelledLine {
   return only(SMALL_LINES.filter((line) => line.id === id))
@@ -185,9 +187,11 @@ async function replayKept({ recordingDir, resultDir }: Folders): Promise<string[
       const failures = log.records.filter(({ event }) => event === "handler_failed").map(({ fields }) => fields)
       throw new Error(`${files.recording} did not replay, and the core's log holds ${JSON.stringify(failures)}`, { cause: err })
     })
-    const stale =
-      `${files.recording} does not replay to the result kept for it: the code makes something else of the same replies than when ` +
-      `they were recorded, or the result was changed by hand. ${WITHOUT_A_KEY}`
+    const stale = [
+      `${files.recording} does not replay to the result kept for it:`,
+      "the code makes something else of the same replies than when they were recorded, or the result was changed by hand.",
+      WITHOUT_A_KEY
+    ].join(" ")
     expect(now, stale).toEqual({ score, perLine })
     replayed.push(path.basename(files.recording))
   }
@@ -445,9 +449,12 @@ describe("replayLineChecks", () => {
     const lacking = linesOf(kept.recording).filter((_call, place) => place !== 2)
 
     await expect(replayLineChecks(lacking, "openai", standIns(null).seams)).rejects.toMatchObject({
-      message:
-        "the replay stopped at the line owner-good-3: its recording holds no line for what the checker is asked now, or the core " +
-        `failed, and the core's log says which. ${RESTS_ON} ${WITHOUT_A_KEY}`,
+      message: [
+        "the replay stopped at the line owner-good-3:",
+        "its recording holds no line for what the checker is asked now, or the core failed, and the core's log says which.",
+        RESTS_ON,
+        WITHOUT_A_KEY
+      ].join(" "),
       cause: { code: "internal", message: "dev.checkLine failed inside the core" }
     })
   })
