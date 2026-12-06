@@ -1,14 +1,15 @@
 import path from "node:path"
 import { buildErrorResponse, buildSuccessResponse, type JsonRpcRequest, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import { type CliIo, run } from "../../src/cli/main"
-import { createTestPlatform, type TestPlatform } from "../../src/testing/index"
+import { createTestPlatform, type FakeClock, type TestPlatform } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { ownTempHome, temporary } from "../platform/support"
+import { eventLoopTurn } from "../server/support"
 
 type StopSignal = "SIGINT" | "SIGTERM"
 
 /** What a command line is told whose word after `sources` is no verb of it. */
-export const SOURCES_WHAT = "sources takes one of: connect, configure, pause, resume, sync, remove"
+export const SOURCES_WHAT = "sources takes one of: connect, configure, check, pause, resume, sync, remove"
 
 /** A stand-in for the process a command runs in: its output is kept, and its signals arrive when the test sends them. */
 export interface FakeProcess {
@@ -66,6 +67,17 @@ export function homeFlag(folder: string): string[] {
 /** Runs a command so that any core it starts gets the test's doubles for seams: nothing here reads the clock or opens a real log. */
 export function runCommand(argv: string[], host: FakeProcess, platform: TestPlatform = createTestPlatform()): Promise<number> {
   return run(argv, host.io, platform)
+}
+
+/** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
+export async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
+  const state = { over: false }
+  const watched = commands.finally(() => (state.over = true))
+  while (!state.over) {
+    for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
+    clock.advance(100)
+  }
+  return watched
 }
 
 /**

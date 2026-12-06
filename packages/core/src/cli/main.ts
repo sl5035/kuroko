@@ -32,6 +32,7 @@ import {
   describeAnswerEnd,
   describeAnswerFailure,
   describeAnswerLine,
+  describeCheck,
   describeConnected,
   describeMeeting,
   describeMeetings,
@@ -73,7 +74,7 @@ export type Command =
 /** What `kuroko sources <verb>` asks for of an account, or of a source to connect one of. */
 export type SourceAction =
   | { verb: "connect"; source: SourceName; label?: string; options?: unknown }
-  | { verb: "pause" | "resume" | "sync" | "remove"; accountId: string }
+  | { verb: "check" | "pause" | "resume" | "sync" | "remove"; accountId: string }
   | { verb: "configure"; accountId: string; containers: string[]; since: string | null }
 
 /** A command that asks a core something and prints the answer. */
@@ -101,6 +102,7 @@ interface Answer {
 }
 
 type AnswerLine = EventParams<"answer.line">["line"]
+type Account = MethodResult<"sources.list">["accounts"][number]
 
 const USAGE = `usage: kuroko <command> [options]
 
@@ -122,6 +124,8 @@ const USAGE = `usage: kuroko <command> [options]
   sources connect <source> [--label <text>] [--options <json>] [--home <dir>] [--json]
       connect an account of a source, for development: its credential is read from KUROKO_SOURCE_<SOURCE>_<SLOT>, as
       KUROKO_SOURCE_FIXTURE_TOKEN, and handed to the core that serves the folder, which holds it until it stops and saves it nowhere
+  sources check <account> [--home <dir>] [--json]
+      ask the source who the account's credential acts as, what it lacks and what can be read with it
   sources configure <account> [--container <id>] [--since <date>] [--home <dir>] [--json]
       choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
   sources pause | resume | sync | remove <account> [--home <dir>] [--json]
@@ -160,8 +164,8 @@ const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 const MEETINGS_A_PAGE = 200
-// The verbs of `sources` that take an account and nothing more, with the method each calls and what it says once that answered.
-const SOURCE_VERBS = ["pause", "resume", "sync", "remove"] as const
+// The verbs of `sources` that take an account and nothing more. Each but `check` calls one method, and says one thing once it answered.
+const SOURCE_VERBS = ["check", "pause", "resume", "sync", "remove"] as const
 const SOURCE_CALLS = { pause: "sources.pause", resume: "sources.resume", sync: "sources.syncNow", remove: "sources.remove" } as const
 const SOURCE_DONE = { pause: "paused", resume: "resumed", sync: "queued a read of", remove: "removed" } as const
 const SOURCES_WHAT = `sources takes one of: connect, configure, ${SOURCE_VERBS.join(", ")}`
@@ -429,6 +433,7 @@ async function sources({ json: asJson, action }: Extract<Command, { name: "sourc
   }
   if (action.verb === "connect") return connect(action, asJson, client, means)
   const { accountId } = action
+  if (action.verb === "check") return check(accountId, asJson, client)
   if (action.verb === "configure") {
     const { containers, since } = action
     const chosen = await client.call("sources.configure", { accountId, containers, since })
@@ -468,6 +473,54 @@ async function connect(
     throw new KurokoError(`${lost}, and its credential may not have been handed over: ${mend}`, { cause: err })
   }
   return { text: asJson ? json({ accountId, notSet }) : describeConnected(accountId, notSet) }
+}
+
+/**
+ * Asks for a check of an account's credential, waits for it to end and says what the core then lists of it. A check that
+ * stored nothing, as one made with a secret missing does, is told by the time of the last check being what it was before.
+ */
+async function check(accountId: string, asJson: boolean, client: Client): Promise<Answer> {
+  await client.subscribe(["sources.changed"])
+  const before = await listedAccount(client, accountId)
+  await client.call("sources.check", { accountId })
+  try {
+    const account = await checkEnded(client, accountId)
+    const { text, problem } = describeCheck(account, account.check?.at === before?.check?.at)
+    return { text: asJson ? json(account) : text, problem }
+  } catch (err) {
+    if (!(err instanceof RpcError) || err.code !== "unavailable") throw err
+    // Not let out as it is: a command that only lost its core is run again from its start, and would ask the source once more.
+    throw new KurokoError(`the connection to the core was lost before the check of account ${accountId} had ended`, { cause: err })
+  }
+}
+
+/**
+ * An account as its core lists it once no check of it is under way: looked at now, and again whenever the core tells of it.
+ * It is called once the check was asked for: a change the core told of before that says nothing of this check's end.
+ */
+function checkEnded(client: Client, accountId: string): Promise<Account> {
+  const ended = new Promise<Account>((resolve, reject) => {
+    const look = (): void => {
+      void listedAccount(client, accountId).then((account) => {
+        if (account === undefined) reject(new KurokoError("the account was removed before its check had ended"))
+        else if (!account.checking) resolve(account)
+      }, reject)
+    }
+    client.on("sources.changed", ({ accountIds }) => {
+      if (accountIds.includes(accountId)) look()
+    })
+    look()
+  })
+  // A core that stops takes the connection with it: without this, a check whose end is never told would be waited for without end.
+  const cutOff = client.closed.then((): never => {
+    throw new RpcError("unavailable", "the connection to the core closed before the check had ended")
+  })
+  return Promise.race([ended, cutOff])
+}
+
+/** The account of that id as the core lists it now, or undefined when it lists none. */
+async function listedAccount(client: Client, accountId: string): Promise<Account | undefined> {
+  return (await client.call("sources.list", {})).accounts.find((account) => account.accountId === accountId)
 }
 
 async function meetings({ json: asJson, action }: Extract<Command, { name: "meetings" }>, client: Client): Promise<Answer> {

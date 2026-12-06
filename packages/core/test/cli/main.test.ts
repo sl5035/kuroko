@@ -29,7 +29,7 @@ import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPl
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
-import { answeringCore, homeFlag, ownHost, runCommand, SOURCES_WHAT } from "./support"
+import { answeringCore, homeFlag, ownHost, runCommand, settled, SOURCES_WHAT } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
 
@@ -51,6 +51,8 @@ const USAGE = `usage: kuroko <command> [options]
   sources connect <source> [--label <text>] [--options <json>] [--home <dir>] [--json]
       connect an account of a source, for development: its credential is read from KUROKO_SOURCE_<SOURCE>_<SLOT>, as
       KUROKO_SOURCE_FIXTURE_TOKEN, and handed to the core that serves the folder, which holds it until it stops and saves it nowhere
+  sources check <account> [--home <dir>] [--json]
+      ask the source who the account's credential acts as, what it lacks and what can be read with it
   sources configure <account> [--container <id>] [--since <date>] [--home <dir>] [--json]
       choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
   sources pause | resume | sync | remove <account> [--home <dir>] [--json]
@@ -2053,17 +2055,6 @@ describe("kuroko meetings", () => {
 })
 
 describe("a command that meets a core in the middle of starting or stopping", () => {
-  /** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
-  async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
-    const state = { over: false }
-    const watched = commands.finally(() => (state.over = true))
-    while (!state.over) {
-      for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
-      clock.advance(100)
-    }
-    return watched
-  }
-
   /** A stand-in for a core that hangs up on a call a number of times, as a core that stops then does, and answers after that. */
   async function hangingUp(method: string, times: number) {
     const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }

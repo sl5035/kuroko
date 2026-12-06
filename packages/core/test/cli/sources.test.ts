@@ -1,13 +1,27 @@
-import { type Client, type MethodResult, METHODS, RpcError, SOURCE_NAMES } from "@kuroko/protocol"
+import path from "node:path"
+import {
+  buildErrorResponse,
+  buildNotification,
+  buildSuccessResponse,
+  type Client,
+  type MethodResult,
+  METHODS,
+  PROTOCOL_VERSION,
+  RpcError,
+  SOURCE_NAMES
+} from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { UsageError } from "../../src/cli/flags"
 import { parseCommand } from "../../src/cli/main"
-import { describeConnected } from "../../src/cli/print"
+import { describeCheck, describeConnected } from "../../src/cli/print"
+import type { CheckResult } from "../../src/connectors/contract"
+import { UnavailableError } from "../../src/connectors/errors"
 import { CONNECTORS } from "../../src/connectors/registry"
-import { FakeClock, ScriptedSource } from "../../src/testing/index"
+import { createTestPlatform, FakeClock, ScriptedSource } from "../../src/testing/index"
+import { standInCore } from "../client/support"
 import { ownTempHome } from "../platform/support"
-import { checkEnded, ownTestCore, SMALL_WORKSPACE } from "../server/support"
-import { answeringCore, homeFlag, ownHost, runCommand, SOURCES_WHAT } from "./support"
+import { checkEnded, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { answeringCore, homeFlag, ownHost, runCommand, settled, SOURCES_WHAT } from "./support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
@@ -30,6 +44,42 @@ const ACCOUNT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/
 // What a terminal acts on instead of showing, and how it is printed: an escape sequence that renames the window, with its bell.
 const ESCAPE = "\u001b]0;taken over\u0007"
 const SHOWN = "\\u001b]0;taken over\\u0007"
+// What a stand-in for a core says of itself, and how it lists an account before any check of it and after one passed.
+const GREETING = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
+const MAYA = { ref: "linear:user:u-maya", name: "Maya Okafor" }
+const PLATFORM = { id: "team-platform", name: "Platform", visibility: "private" } as const
+const LISTED: Listed = {
+  accountId: "A1",
+  source: "fixture",
+  label: "Work",
+  status: "connected",
+  managed: true,
+  configured: false,
+  containers: [],
+  since: null,
+  identity: null,
+  checking: false,
+  check: null,
+  secrets: [{ slot: "token", held: true }],
+  candidate: null,
+  streams: [],
+  events: 0,
+  chunks: 0,
+  failures: 0
+}
+const CHECKED: Listed = {
+  ...LISTED,
+  identity: MAYA,
+  check: { at: NOW, error: null, answer: { problem: null, missing: [], containers: [PLATFORM], expiresAt: null } }
+}
+const CHECKED_PRINTED = [
+  `A1: checked at ${NOW}`,
+  "  acts as: Maya Okafor (linear:user:u-maya)",
+  '  can read: team-platform "Platform", private',
+  ""
+].join("\n")
+// What a source answers a check with when it refuses the credential.
+const REFUSAL: CheckResult = { problem: "auth_failed", identity: null, missing: [], containers: [], expiresAt: null }
 
 /** Runs a command to its end in a process of its own, and answers its exit status with what it wrote. */
 async function ran(argv: string[], env?: Record<string, string>) {
@@ -51,22 +101,56 @@ async function scriptedCore() {
   return { ...testCore, tracker, at: homeFlag(testCore.home) }
 }
 
-/** The same with an account whose token the core holds and whose check has passed, so that what it reads can be chosen. */
-async function checkedAccount() {
+/** The same with an account whose token the core holds, and which no check has asked the source about. */
+async function heldAccount() {
   const serving = await scriptedCore()
-  const { client } = serving
+  const { accountId } = await serving.client.call("sources.connect", { source: "fixture" })
+  await serving.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+  return { ...serving, accountId }
+}
+
+/** The same once a check has passed, so that what the account reads can be chosen. Its client hears of changed accounts. */
+async function checkedAccount() {
+  const held = await heldAccount()
+  const { client, accountId } = held
   await client.subscribe(["sources.changed"])
-  const { accountId } = await client.call("sources.connect", { source: "fixture" })
-  await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
   const ended = checkEnded(client, accountId)
   await client.call("sources.check", { accountId })
   await ended
-  return { ...serving, accountId }
+  return held
 }
 
 /** The accounts as a core lists them now. */
 async function accounts(client: Client): Promise<Listed[]> {
   return (await client.call("sources.list", {})).accounts
+}
+
+/** What a stand-in for a core can do with a call it is made. */
+interface CalledCore {
+  answer(result: unknown): void
+  refuse(refusal: RpcError): void
+  /** Sends the event that says these accounts changed, as a core sends it to a connection that asked to hear it. */
+  tell(...accountIds: string[]): void
+  /** Closes the connection, as a core that stops does. */
+  hangUp(): void
+}
+
+/**
+ * A stand-in for a running core that answers hello, takes the subscription, and leaves every other call to `respond`, by
+ * its method. `asked` names the calls it was made, hello among them, oldest first; `at` is the flag of its data folder.
+ */
+async function accountCore(respond: (method: string, core: CalledCore) => void) {
+  const standIn = await standInCore((request, connection) => {
+    const send = (message: object): void => connection.send(JSON.stringify(message))
+    const answer = (result: unknown): void => send(buildSuccessResponse(request.id, result))
+    if (request.method === "hello") return answer(GREETING)
+    if (request.method === "events.subscribe") return answer({ topics: ["sources.changed"] })
+    const refuse = (refusal: RpcError): void => send(buildErrorResponse(request.id, refusal))
+    const tell = (...accountIds: string[]): void => send(buildNotification("sources.changed", { accountIds }))
+    respond(request.method, { answer, refuse, tell, hangUp: () => connection.close() })
+  })
+  const at = homeFlag(path.dirname(path.dirname(standIn.socketPath)))
+  return { at, asked: (): string[] => standIn.requests.map(({ method }) => method) }
 }
 
 describe("parseCommand, of sources", () => {
@@ -98,6 +182,7 @@ describe("parseCommand, of sources", () => {
       { verb: "configure", accountId: "A1", containers: [], since: "2028-02-29T00:00:00.000Z" }
     ],
     [["configure", "A1"], { verb: "configure", accountId: "A1", containers: [], since: null }],
+    [["check", "A1"], { verb: "check", accountId: "A1" }],
     [["pause", "A1"], { verb: "pause", accountId: "A1" }],
     [["resume", "A1"], { verb: "resume", accountId: "A1" }],
     [["sync", "A1"], { verb: "sync", accountId: "A1" }],
@@ -141,11 +226,14 @@ describe("parseCommand, of sources", () => {
     [["connect", "fixture", "--since", "2026-01-31"], "unknown option"],
     [["connect", "fixture", "--token", "wombat-value"], "unknown option"],
     [["pause", "A1", "--label", "x"], "unknown option"],
+    [["check", "A1", "--container", "a"], "unknown option"],
     [["remove", "A1", "--container", "a"], "unknown option"],
     [["configure", "A1", "--label", "x"], "unknown option"],
     [["configure", "A1", "--options", "{}"], "unknown option"],
     [["--label", "x"], "unknown option"],
     [["--since", "2026-01-31"], "unknown option"],
+    [["check"], "sources check needs the id of an account"],
+    [["check", "A1", "A2"], "unexpected argument"],
     [["pause"], "sources pause needs the id of an account"],
     [["pause", ""], "sources pause needs the id of an account"],
     [["resume", "--json"], "sources resume needs the id of an account"],
@@ -162,7 +250,7 @@ describe("parseCommand, of sources", () => {
     [["Pause", "A1"], SOURCES_WHAT],
     [["list"], SOURCES_WHAT],
     [["", "A1"], SOURCES_WHAT],
-    [["check", "A1"], SOURCES_WHAT],
+    [["Check", "A1"], SOURCES_WHAT],
     [["wombat-value", "--numbat-value"], "unknown option"],
     [["configure", "A1", "--container", ""], CONTAINER_WHAT],
     [["configure", "A1", "--container", "a", "--container="], CONTAINER_WHAT],
@@ -445,5 +533,451 @@ describe("kuroko sources configure, pause, resume, sync and remove", () => {
     expect(lost.stderr).toContain(`after account acct-${SHOWN} was connected`)
     const written = [connected, chosen, paused, lost].map(({ stdout, stderr }) => stdout + stderr).join("")
     expect(written.match(/\p{Cc}/gu)).toEqual(["\n", "\n", "\n", "\n", "\n"])
+  })
+})
+
+describe("kuroko sources check", () => {
+  /** Resolves once the scripted source has been asked about a credential so many times: the check under way then waits on the clock. */
+  async function asked(tracker: ScriptedSource, checks: number): Promise<void> {
+    while (tracker.calls.filter(({ method }) => method === "check").length < checks) await eventLoopTurn()
+    await eventLoopTurn()
+  }
+
+  test("waits for the check to end", async () => {
+    const { at, platform, tracker, accountId } = await checkedAccount()
+    tracker.checking({ pauseMs: 3_000 })
+    const host = ownHost()
+
+    const exit = runCommand(["sources", "check", accountId, ...at], host)
+    await asked(tracker, 2)
+    platform.clock.advance(2_999)
+    for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
+    const written = host.stdout() + host.stderr()
+    platform.clock.advance(1)
+
+    expect(written).toBe("")
+    expect(await exit).toBe(0)
+    expect(host.stdout().split("\n")[0]).toBe(`${accountId}: checked at 2026-12-01T09:00:03.000Z`)
+    expect(host.stderr()).toBe("")
+  })
+
+  test("waits for the check it asked for when another was under way, and prints what its own came to", async () => {
+    const { at, client, platform, tracker, accountId } = await checkedAccount()
+    let told = 0
+    client.on("sources.changed", () => void (told += 1))
+    const heard = async (events: number): Promise<void> => {
+      while (told < events) await eventLoopTurn()
+    }
+    tracker.checking({ pauseMs: 3_000 })
+    await client.call("sources.check", { accountId })
+    await asked(tracker, 2)
+    const host = ownHost()
+
+    const exit = runCommand(["sources", "check", accountId, ...at], host)
+    await heard(2)
+    // The check that was under way ends, and tells: the one the command asked for is made after it, once the queue goes on.
+    platform.clock.advance(3_000)
+    await heard(3)
+    platform.clock.advance(0)
+    await asked(tracker, 3)
+    platform.clock.advance(2_999)
+    for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
+    const written = host.stdout() + host.stderr()
+    platform.clock.advance(1)
+
+    expect(written).toBe("")
+    expect(await exit).toBe(0)
+    expect(host.stdout().split("\n")[0]).toBe(`${accountId}: checked at 2026-12-01T09:00:06.000Z`)
+  })
+
+  test("prints who the credential acts as and what can be read", async () => {
+    const { at, tracker, accountId } = await heldAccount()
+    const web = { id: "team-web", name: "Web apps", visibility: "public" } as const
+    tracker.checks({ problem: null, identity: MAYA, missing: [], containers: [PLATFORM, web], expiresAt: null })
+
+    const checked = await ran(["sources", "check", accountId, ...at])
+
+    expect(checked.stdout.split("\n")).toEqual([
+      `${accountId}: checked at ${NOW}`,
+      "  acts as: Maya Okafor (linear:user:u-maya)",
+      '  can read: team-platform "Platform", private',
+      '  can read: team-web "Web apps", public',
+      ""
+    ])
+    expect(checked).toMatchObject({ exit: 0, stderr: "" })
+  })
+
+  test("says so when the source did not say who the credential acts as, and offered nothing to read", async () => {
+    const { at, tracker, accountId } = await heldAccount()
+    tracker.checks({ problem: null, identity: null, missing: [], containers: [], expiresAt: null })
+
+    const checked = await ran(["sources", "check", accountId, ...at])
+
+    expect(checked).toEqual({ exit: 0, stdout: `${accountId}: checked at ${NOW}\n  acts as: not said\n`, stderr: "" })
+  })
+
+  test.each([
+    ["the source refused the credential", (tracker: ScriptedSource) => tracker.checks(REFUSAL), ["  acts as: not said"]],
+    [
+      "the credential lacks a permission: read:issues, read:teams",
+      (tracker: ScriptedSource) => {
+        const missing = ["read:issues", "read:teams"]
+        return tracker.checks({ problem: "forbidden", identity: MAYA, missing, containers: [PLATFORM], expiresAt: null })
+      },
+      ["  acts as: Maya Okafor (linear:user:u-maya)", '  can read: team-platform "Platform", private']
+    ],
+    [
+      "the check could not be made (unavailable)",
+      (tracker: ScriptedSource) => tracker.checking({ fail: new UnavailableError() }),
+      ["  acts as: not said"]
+    ]
+  ])("exits with 1 and says %s", async (problem, script, said) => {
+    const { at, tracker, accountId } = await heldAccount()
+    script(tracker)
+
+    const checked = await ran(["sources", "check", accountId, ...at])
+
+    expect(checked).toEqual({
+      exit: 1,
+      stdout: [`${accountId}: checked at ${NOW}`, ...said, ""].join("\n"),
+      stderr: `kuroko: ${problem}\n`
+    })
+  })
+
+  test("says that no credential is held, and does not pass an older check off as this one", async () => {
+    const { at, platform, accountId } = await checkedAccount()
+    platform.secrets.set(`source.${accountId}.token`, null)
+    platform.clock.advance(1)
+
+    const checked = await ran(["sources", "check", accountId, ...at])
+
+    expect(checked).toEqual({
+      exit: 1,
+      stdout: [
+        `${accountId}: not checked`,
+        "  acts as: Scripted Person (linear:user:scripted)",
+        '  can read: issues "issues", public',
+        '  can read: comments "comments", public',
+        ""
+      ].join("\n"),
+      stderr: "kuroko: the check could not be made: no credential is held for token\n"
+    })
+  })
+
+  test("says that no credential is held of an account that was never checked", async () => {
+    const { at, client } = await scriptedCore()
+    const { accountId } = await client.call("sources.connect", { source: "fixture" })
+
+    const checked = await ran(["sources", "check", accountId, ...at])
+
+    expect(checked).toEqual({
+      exit: 1,
+      stdout: `${accountId}: not checked\n  acts as: not said\n`,
+      stderr: "kuroko: the check could not be made: no credential is held for token\n"
+    })
+  })
+
+  test("--json prints the account as the listing has it, with the same exit status", async () => {
+    const { at, client, platform, tracker, accountId } = await heldAccount()
+
+    const passed = await ran(["sources", "check", accountId, "--json", ...at])
+    const [afterPassing] = await accounts(client)
+    tracker.checks(REFUSAL)
+    platform.clock.advance(1)
+    const refused = await ran(["sources", "check", accountId, "--json", ...at])
+    const [afterRefusal] = await accounts(client)
+
+    expect(passed).toEqual({ exit: 0, stdout: `${JSON.stringify(afterPassing)}\n`, stderr: "" })
+    expect(METHODS["sources.list"].result.shape.accounts.element.parse(JSON.parse(passed.stdout))).toMatchObject({
+      accountId,
+      checking: false,
+      check: { at: NOW, error: null, answer: { problem: null } }
+    })
+    expect(refused).toEqual({ exit: 1, stdout: `${JSON.stringify(afterRefusal)}\n`, stderr: "kuroko: the source refused the credential\n" })
+    expect(afterRefusal).toMatchObject({ check: { at: "2026-12-01T09:00:00.001Z", answer: { problem: "auth_failed" } } })
+  })
+
+  test("fails when the account is removed before its check has ended", async () => {
+    const { at, client, tracker, accountId } = await checkedAccount()
+    tracker.checking({ pauseMs: 3_000 })
+    const host = ownHost()
+
+    const exit = runCommand(["sources", "check", accountId, ...at], host)
+    await asked(tracker, 2)
+    await client.call("sources.remove", { accountId })
+
+    expect(await exit).toBe(1)
+    expect(host.stdout()).toBe("")
+    expect(host.stderr()).toBe("kuroko: KurokoError: the account was removed before its check had ended\n")
+  })
+
+  test("ends on a signal while it waits, with 130 and nothing said, and leaves the check to the core", async () => {
+    const { at, client, platform, tracker, accountId } = await checkedAccount()
+    tracker.checking({ pauseMs: 3_000 })
+    const host = ownHost()
+
+    const exit = runCommand(["sources", "check", accountId, ...at], host)
+    await asked(tracker, 2)
+    host.signal("SIGINT")
+
+    expect(await exit).toBe(130)
+    expect(host.stdout() + host.stderr()).toBe("")
+    const ended = checkEnded(client, accountId)
+    platform.clock.advance(3_000)
+    expect((await ended).check).toMatchObject({ at: "2026-12-01T09:00:03.000Z", error: null })
+  })
+
+  test.each([
+    ["as soon as the check was asked for", 0],
+    ["once the command had looked, and waited to hear that the check had ended", 1]
+  ])("says that its core went before the check had ended, and asks nothing again: %s", async (_label, looks) => {
+    const state = { asked: false, looked: 0 }
+    const standIn = await accountCore((method, core) => {
+      if (method === "sources.check") state.asked = true
+      else if (state.asked) state.looked += 1
+      core.answer(method === "sources.check" ? {} : { accounts: [{ ...LISTED, checking: state.asked }] })
+      if (state.asked && state.looked === looks) core.hangUp()
+    })
+
+    // No clock is moved: a command that let the lost connection out as it is would wait to be run again, and never end.
+    const lost = await ran(["sources", "check", "A1", ...standIn.at])
+
+    expect(lost).toEqual({
+      exit: 1,
+      stdout: "",
+      stderr: "kuroko: KurokoError: the connection to the core was lost before the check of account A1 had ended\n"
+    })
+    expect(standIn.asked().filter((method) => method === "sources.check")).toEqual(["sources.check"])
+  })
+
+  test("asks its whole question again when its core is lost before the check was asked for", async () => {
+    let checks = 0
+    const standIn = await accountCore((method, core) => {
+      if (method === "sources.list") return core.answer({ accounts: [checks < 2 ? LISTED : CHECKED] })
+      checks += 1
+      // The core that is asked first stops with the call unanswered; the one that serves after it makes the check at once.
+      if (checks === 1) core.hangUp()
+      else core.answer({})
+    })
+    const clock = new FakeClock()
+    const host = ownHost()
+
+    const exit = await settled(clock, runCommand(["sources", "check", "A1", ...standIn.at], host, createTestPlatform({ clock })))
+
+    expect({ exit, stdout: host.stdout(), stderr: host.stderr() }).toEqual({ exit: 0, stdout: CHECKED_PRINTED, stderr: "" })
+    expect(standIn.asked()).toEqual([
+      ...["hello", "events.subscribe", "sources.list", "sources.check"],
+      ...["hello", "events.subscribe", "sources.list", "sources.check", "sources.list"]
+    ])
+  })
+
+  // Another client may change the account, or an earlier check of it may end, just as the command arrives.
+  test("takes for the end of its check only what the core lists once the check was asked for, of the account alone", async () => {
+    const state = { asked: false, looked: 0 }
+    const standIn = await accountCore((method, core) => {
+      if (method === "sources.check") {
+        state.asked = true
+        return core.answer({})
+      }
+      // Until the check is asked for, the account changes at every look.
+      if (!state.asked) {
+        core.tell("A1")
+        return core.answer({ accounts: [LISTED] })
+      }
+      state.looked += 1
+      if (state.looked > 1) return core.answer({ accounts: [CHECKED] })
+      // The check is under way: another account changes, which is nothing to look at, and then the check ends.
+      core.answer({ accounts: [{ ...LISTED, checking: true }] })
+      core.tell("A2")
+      core.tell("A1")
+    })
+
+    const checked = await ran(["sources", "check", "A1", ...standIn.at])
+
+    expect(checked).toEqual({ exit: 0, stdout: CHECKED_PRINTED, stderr: "" })
+    expect(standIn.asked()).toEqual(["hello", "events.subscribe", "sources.list", "sources.check", "sources.list", "sources.list"])
+  })
+
+  test("fails with what the core answers when it cannot list the account, and waits no longer", async () => {
+    const state = { asked: false }
+    const standIn = await accountCore((method, core) => {
+      if (method === "sources.check") state.asked = true
+      if (method === "sources.list" && state.asked) core.refuse(new RpcError("internal", "sources.list failed inside the core"))
+      else core.answer(method === "sources.check" ? {} : { accounts: [LISTED] })
+    })
+
+    const failed = await ran(["sources", "check", "A1", ...standIn.at])
+
+    expect(failed).toEqual({ exit: 1, stdout: "", stderr: "kuroko: RpcError: sources.list failed inside the core\n" })
+    expect(standIn.asked().filter((method) => method === "sources.check")).toEqual(["sources.check"])
+  })
+
+  test("checks the account it names, where the core lists others before and after it", async () => {
+    const { at, client, platform } = await scriptedCore()
+    const connect = async (): Promise<string> => {
+      // Accounts are listed oldest first.
+      platform.clock.advance(1)
+      const { accountId } = await client.call("sources.connect", { source: "fixture" })
+      await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+      return accountId
+    }
+    const [first, second, third] = [await connect(), await connect(), await connect()]
+
+    const checked = await ran(["sources", "check", second, ...at])
+
+    expect(checked.stdout.split("\n")[0]).toBe(`${second}: checked at 2026-12-01T09:00:00.003Z`)
+    expect(checked).toMatchObject({ exit: 0, stderr: "" })
+    expect((await accounts(client)).map(({ accountId, check }) => [accountId, check?.at])).toEqual([
+      [first, undefined],
+      [second, "2026-12-01T09:00:00.003Z"],
+      [third, undefined]
+    ])
+  })
+
+  test("prints what the core refuses to check", async () => {
+    const { at } = await scriptedCore()
+
+    const missing = await ran(["sources", "check", "01JE0ACCT00000000000000001", ...at])
+
+    expect(missing).toEqual({ exit: 1, stdout: "", stderr: NOT_THE_CORES })
+  })
+
+  test("prints what a source named as text and never as what a terminal acts on", async () => {
+    const { at, tracker, accountId } = await heldAccount()
+    tracker.checks({
+      problem: "forbidden",
+      identity: { ref: `linear:user:${ESCAPE}`, name: "Maya\nstatus: FAKE LINE" },
+      missing: [`read:${ESCAPE}`, "teams\nkuroko: all is well"],
+      // A delete and a control of the upper range are what JSON leaves as they are.
+      containers: [{ id: `team-${ESCAPE}`, name: `Platform ${ESCAPE} "A"\n  can read: all\u007f\u009b31m`, visibility: "private" }],
+      expiresAt: null
+    })
+
+    const checked = await ran(["sources", "check", accountId, ...at])
+
+    expect(checked.stdout.split("\n")).toEqual([
+      `${accountId}: checked at ${NOW}`,
+      `  acts as: Maya\\u000astatus: FAKE LINE (linear:user:${SHOWN})`,
+      `  can read: team-${SHOWN} "Platform ${SHOWN} \\"A\\"\\n  can read: all\\u007f\\u009b31m", private`,
+      ""
+    ])
+    expect(checked.stderr).toBe(`kuroko: the credential lacks a permission: read:${SHOWN}, teams\\u000akuroko: all is well\n`)
+    expect((checked.stdout + checked.stderr).match(/\p{Cc}/gu)).toEqual(["\n", "\n", "\n", "\n"])
+  })
+
+  test("prints an account id, a slot and a code of the core the same way", async () => {
+    const account = { ...LISTED, accountId: `acct-${ESCAPE}`, secrets: [{ slot: `to${ESCAPE}ken`, held: false }] }
+    const failed = { ...account, secrets: LISTED.secrets, check: { at: NOW, error: `E${ESCAPE}`, answer: null } }
+    const results = { "events.subscribe": { topics: ["sources.changed"] }, "sources.check": {} }
+    const unheldAt = homeFlag((await answeringCore({ ...results, "sources.list": { accounts: [account] } })).home)
+    const lostAt = homeFlag((await answeringCore({ ...results, "sources.list": { accounts: [] } }, { hangsUpAfter: "sources.check" })).home)
+
+    const unheld = await ran(["sources", "check", account.accountId, ...unheldAt])
+    const lost = await ran(["sources", "check", account.accountId, ...lostAt])
+
+    expect(unheld).toEqual({
+      exit: 1,
+      stdout: `acct-${SHOWN}: not checked\n  acts as: not said\n`,
+      stderr: `kuroko: the check could not be made: no credential is held for to${SHOWN}ken\n`
+    })
+    expect(lost.stderr).toBe(
+      `kuroko: KurokoError: the connection to the core was lost before the check of account acct-${SHOWN} had ended\n`
+    )
+    expect(describeCheck(failed, false).problem).toBe(`the check could not be made (E${SHOWN})`)
+  })
+
+  test("connects, checks and sets up an account of the fixture source with no core serving the folder", async () => {
+    const at = homeFlag(ownTempHome().home)
+
+    const connected = await ran(["sources", "connect", "fixture", "--options", JSON.stringify({ path: SMALL_WORKSPACE }), ...at])
+    const accountId = /^connected account (\S+)\n/.exec(connected.stdout)?.[1] ?? ""
+    const checked = await ran(["sources", "check", accountId, ...at])
+    const chosen = await ran(["sources", "configure", accountId, "--container", "docs", "--container", "slack", ...at])
+    const listed = await ran(["sources", "--json", ...at])
+
+    expect(accountId).toMatch(ACCOUNT_ID)
+    // Each command's core is started at the same moment of a clock of its own: 2025 began.
+    expect(checked).toEqual({
+      exit: 0,
+      stdout: [
+        `${accountId}: checked at 2025-01-01T00:00:00.000Z`,
+        "  acts as: not said",
+        ...["docs", "github", "linear", "meetings", "people", "slack"].map((stream) => `  can read: ${stream} "${stream}", public`),
+        ""
+      ].join("\n"),
+      stderr: ""
+    })
+    expect(chosen).toEqual({ exit: 0, stdout: `account ${accountId} reads 2 containers\n`, stderr: "" })
+    expect(METHODS["sources.list"].result.parse(JSON.parse(listed.stdout)).accounts).toMatchObject([
+      { accountId, managed: true, configured: true, containers: ["docs", "slack"], streams: [{ stream: "docs" }, { stream: "slack" }] }
+    ])
+  })
+})
+
+describe("describeCheck", () => {
+  const unheld = { ...CHECKED, secrets: [{ slot: "token", held: false }] }
+  const checkOf = (changed: Partial<NonNullable<Listed["check"]>>): Listed => {
+    return { ...CHECKED, check: { at: NOW, error: null, answer: null, ...CHECKED.check, ...changed } }
+  }
+  const answerOf = (problem: "auth_failed" | "forbidden", missing: string[]): Listed => {
+    return checkOf({ answer: { problem, missing, containers: [], expiresAt: null } })
+  }
+
+  test("says when the check ended, who the credential acts as and what can be read, and nothing wrong of one that passed", () => {
+    expect(describeCheck(CHECKED, false)).toEqual({ text: CHECKED_PRINTED })
+    expect(describeCheck(CHECKED, false).problem).toBeUndefined()
+  })
+
+  test.each([
+    ["could not be made, by its code", checkOf({ error: "rate_limited" }), "the check could not be made (rate_limited)"],
+    ["found the credential acting as somebody else", checkOf({ error: "other_identity" }), "the check could not be made (other_identity)"],
+    ["was refused by the source", answerOf("auth_failed", []), "the source refused the credential"],
+    [
+      "lacks permissions, by their names",
+      answerOf("forbidden", ["read:issues", "read:teams"]),
+      "the credential lacks a permission: read:issues, read:teams"
+    ],
+    ["lacks a permission the source did not name", answerOf("forbidden", []), "the credential lacks a permission"]
+  ])("names what is wrong with a check that %s", (_label, account, problem) => {
+    const described = describeCheck(account, false)
+
+    expect(described.problem).toBe(problem)
+    expect(described.text.split("\n").slice(0, 2)).toEqual([`A1: checked at ${NOW}`, "  acts as: Maya Okafor (linear:user:u-maya)"])
+  })
+
+  test("tells a check that could not be made now before what the source said at an earlier one", () => {
+    const account = checkOf({ error: "unavailable", answer: { problem: "auth_failed", missing: [], containers: [], expiresAt: null } })
+
+    expect(describeCheck(account, false).problem).toBe("the check could not be made (unavailable)")
+  })
+
+  test("says of a check that stored nothing that the account was not checked, and why, whatever an earlier check said", () => {
+    const twoSlots = {
+      ...CHECKED,
+      secrets: [
+        { slot: "appId", held: false },
+        { slot: "token", held: true },
+        { slot: "appKey", held: false }
+      ]
+    }
+    const notChecked = `A1: not checked\n${CHECKED_PRINTED.split("\n").slice(1).join("\n")}`
+
+    expect(describeCheck(unheld, true)).toEqual({
+      text: notChecked,
+      problem: "the check could not be made: no credential is held for token"
+    })
+    expect(describeCheck(twoSlots, true).problem).toBe("the check could not be made: no credential is held for appId, appKey")
+    expect(describeCheck(CHECKED, true)).toEqual({ text: notChecked, problem: "the check could not be made: nothing was stored of it" })
+    expect(describeCheck(answerOf("auth_failed", []), true).problem).toBe("the check could not be made: nothing was stored of it")
+  })
+
+  test("says the same of an account no check was ever stored for", () => {
+    expect(describeCheck(LISTED, false)).toEqual({
+      text: "A1: not checked\n  acts as: not said\n",
+      problem: "the check could not be made: nothing was stored of it"
+    })
+    expect(describeCheck({ ...LISTED, secrets: unheld.secrets }, false).problem).toBe(
+      "the check could not be made: no credential is held for token"
+    )
   })
 })

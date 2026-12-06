@@ -87,6 +87,20 @@ export function describeConnected(accountId: string, notSet: string[]): string {
   return lines([`connected account ${printable(accountId)}`, notSet.length === 0 ? handed : missing])
 }
 
+/**
+ * What a check of an account's credential came to: when it ended, who the credential acts as and what the source's last
+ * answer offers to read, and beside them what is wrong, if anything is. `stale` says that the check asked for stored nothing.
+ */
+export function describeCheck(account: Account, stale: boolean): { text: string; problem?: string } {
+  const { accountId, identity, check } = account
+  const made = stale || check === null ? "not checked" : `checked at ${check.at}`
+  const actsAs = identity === null ? "not said" : `${printable(identity.name)} (${printable(identity.ref)})`
+  const offered = (check?.answer?.containers ?? []).map(({ id, name, visibility }) => {
+    return `  can read: ${printable(id)} ${printable(JSON.stringify(name))}, ${visibility}`
+  })
+  return { text: lines([`${printable(accountId)}: ${made}`, `  acts as: ${actsAs}`, ...offered]), problem: checkProblem(account, stale) }
+}
+
 /** Each hit by rank with its title, source, date and the legs that found it, and under it the stretch of text that matched. */
 export function describeSearch({ hits, legs }: Search): string {
   const found = hits.flatMap(({ title, source, ts, snippet, legs: foundBy }, index) => {
@@ -225,6 +239,21 @@ export function describeReplay({ meetingId, lines: stored }: MethodResult<"sessi
 /** "1 event", "2 events". */
 export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
+}
+
+/** What is wrong with a check, fit to print: undefined for one the source answered, and found nothing wrong with. */
+function checkProblem({ check, secrets }: Account, stale: boolean): string | undefined {
+  if (stale || check === null) {
+    // A check that is made with a secret missing stores nothing: of one that stored nothing, that is the first thing to tell.
+    const notHeld = secrets.filter(({ held }) => !held).map(({ slot }) => printable(slot))
+    const why = notHeld.length === 0 ? "nothing was stored of it" : `no credential is held for ${notHeld.join(", ")}`
+    return `the check could not be made: ${why}`
+  }
+  if (check.error !== null) return `the check could not be made (${printable(check.error)})`
+  if (check.answer?.problem === "auth_failed") return "the source refused the credential"
+  if (check.answer?.problem !== "forbidden") return undefined
+  const lacked = check.answer.missing.map((permission) => printable(permission)).join(", ")
+  return lacked === "" ? "the credential lacks a permission" : `the credential lacks a permission: ${lacked}`
 }
 
 function accountLines({ accountId, source, label, status, streams, events, chunks, failures }: Account): string[] {
