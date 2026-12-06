@@ -133,7 +133,21 @@ export {
   type VersionRef,
   type Visibility
 } from "./events"
-export { writeKey, type EvidenceRole, type FactStatus, type KeyChange, type RetractReason, type Stretch, type StretchLink } from "./facts"
+export {
+  currentFacts,
+  factEvidence,
+  factHistory,
+  factsAsOf,
+  writeKey,
+  type EvidenceRole,
+  type Fact,
+  type FactEvidence,
+  type FactStatus,
+  type KeyChange,
+  type RetractReason,
+  type Stretch,
+  type StretchLink
+} from "./facts"
 export {
   countJobs,
   deleteAccountJobs,

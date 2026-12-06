@@ -1,6 +1,7 @@
 import { KurokoError } from "../platform/errors"
 import type { FactKey, ValueKind } from "./claims"
 import type { Db } from "./database"
+import type { ObjectRef } from "./events"
 
 export type FactStatus = "asserted" | "proposed" | "disputed"
 /** Why a version stopped being believed. Only `closed` is the world moving on; the other three correct what was believed. */
@@ -32,11 +33,30 @@ export interface Stretch {
   claims: StretchLink[]
 }
 
+/** One version of a stretch as a read gives it. No read gives a row's own number: the next row written may take it again. */
+export interface Fact extends FactKey, Omit<Stretch, "claims"> {
+  /** Whether the key holds one value at a time. */
+  single: boolean
+  /** The version was believed over `[recordedAt, retractedAt)`, on this installation's own clock. */
+  recordedAt: string
+  retractedAt: string | null
+  retractReason: RetractReason | null
+}
+
 /** What a write did to the versions a key had: how many it retracted, how many it stored, how many it left as they were. */
 export interface KeyChange {
   retracted: number
   inserted: number
   kept: number
+}
+
+/** A claim a believed version rests on: the stored version of the object it was read from, and where in that version's text. */
+export interface FactEvidence extends ObjectRef {
+  role: EvidenceRole
+  eventSeq: number
+  quoteStart: number | null
+  quoteEnd: number | null
+  assertedAt: string
 }
 
 interface BelievedRow {
@@ -51,6 +71,14 @@ interface BelievedRow {
   status: string
   tier: number
 }
+
+interface StoredFact extends Omit<Fact, "single"> {
+  single: number
+}
+
+const FACT_COLUMNS = `subject_id AS subjectId, predicate, episode_id AS episodeId, single, value_kind AS valueKind, value_key AS valueKey,
+  value_text AS valueText, value_category AS valueCategory, valid_from AS validFrom, valid_to AS validTo, closed_by AS closedBy,
+  status, tier, recorded_at AS recordedAt, retracted_at AS retractedAt, retract_reason AS retractReason`
 
 /**
  * Makes the believed versions of one key equal to `stretches`, and returns what that took. A version is never changed:
@@ -161,4 +189,69 @@ function relink(db: Db, factId: number, claims: readonly StretchLink[]): void {
   if (names(stored) === names(claims)) return
   db.run("DELETE FROM fact_claim WHERE fact_id = ?", factId)
   link(db, factId, claims)
+}
+
+/** What is believed of a subject now: every open stretch of every one of its keys, by predicate, the asserted ones first. */
+export function currentFacts(db: Db, subjectId: string): Fact[] {
+  return db
+    .all<StoredFact>(
+      `SELECT ${FACT_COLUMNS} FROM fact WHERE subject_id = ? AND retracted_at IS NULL AND valid_to IS NULL
+       ORDER BY predicate, status, tier, valid_from DESC, value_key`,
+      subjectId
+    )
+    .map(toFact)
+}
+
+/**
+ * The believed stretches of one key, of every status, newest first and at most `limit` of them: a proposal that is newer
+ * than the current value comes before it, and counts toward the limit.
+ */
+export function factHistory(db: Db, { subjectId, predicate }: FactKey, limit = -1): Fact[] {
+  return db
+    .all<StoredFact>(
+      `SELECT ${FACT_COLUMNS} FROM fact WHERE subject_id = ? AND predicate = ? AND retracted_at IS NULL
+       ORDER BY valid_from DESC, status, value_key LIMIT ?`,
+      subjectId,
+      predicate,
+      limit
+    )
+    .map(toFact)
+}
+
+/**
+ * The asserted value of a key at the moment `at`, or its values where it holds several. With `believedAt`, as this
+ * installation believed it at that moment: an erasure or a rebuild writes a key's rows again, and a moment before that answers nothing.
+ */
+export function factsAsOf(db: Db, { subjectId, predicate }: FactKey, moment: { at: string; believedAt?: string }): Fact[] {
+  const believed =
+    moment.believedAt === undefined ? "retracted_at IS NULL" : "recorded_at <= ?4 AND (retracted_at IS NULL OR ?4 < retracted_at)"
+  const params = moment.believedAt === undefined ? [] : [moment.believedAt]
+  return db
+    .all<StoredFact>(
+      `SELECT ${FACT_COLUMNS} FROM fact
+       WHERE subject_id = ?1 AND predicate = ?2 AND status = 'asserted' AND valid_from <= ?3 AND (valid_to IS NULL OR ?3 < valid_to)
+         AND ${believed}
+       ORDER BY valid_from DESC, value_key`,
+      subjectId,
+      predicate,
+      moment.at,
+      ...params
+    )
+    .map(toFact)
+}
+
+/** The claims the believed version of a stretch rests on, by role and then oldest first; none when the stretch is not believed. */
+export function factEvidence(db: Db, episodeId: string): FactEvidence[] {
+  return db.all<FactEvidence>(
+    `SELECT link.role, claim.account_id AS accountId, claim.source, claim.object_id AS objectId, claim.event_seq AS eventSeq,
+       claim.quote_start AS quoteStart, claim.quote_end AS quoteEnd, claim.asserted_at AS assertedAt
+     FROM fact CROSS JOIN fact_claim AS link ON link.fact_id = fact.id CROSS JOIN claim ON claim.id = link.claim_id
+     WHERE fact.episode_id = ? AND fact.retracted_at IS NULL
+     ORDER BY link.role, claim.asserted_at, claim.id`,
+    episodeId
+  )
+}
+
+function toFact(row: StoredFact): Fact {
+  return { ...row, single: row.single === 1 }
 }
