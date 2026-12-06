@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { type Connector, sourceEventSchema, type SourceEvent, type SyncWindow } from "../../src/connectors/contract"
+import { KurokoError } from "../../src/platform/errors"
 import { HostNotAllowedError } from "../../src/platform/http"
 import {
   type ConnectorSubject,
@@ -10,20 +11,9 @@ import {
   type TestPlatform
 } from "../../src/testing/index"
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
+import { ABSENCE, allPassed, ALWAYS, DELETION, EDIT, outcomeOf, outcomes, PASSED } from "./support"
 
-const ALWAYS = [
-  "stores all the recorded source holds, and adds no event when it syncs again, whether from its cursors or from the start",
-  "loses nothing and repeats nothing when a sync stops after any batch and another follows",
-  "resumes from its cursors, if it says it can: a second sync reads no stream of several batches whole again",
-  "stops at the window's end: a sync inside the recording stores nothing that happened later, and the next brings the rest",
-  "yields events that fit the event schema, with the versions of each object in order",
-  "sends no request to a host it has not declared"
-]
-const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS] = ALWAYS
-const EDIT = "turns an edit into a second version of its object, and the version edited last is the one that is live"
-const DELETION = "turns a deletion into a tombstone"
-const ABSENCE = "turns an item that went out of sight into an absence"
-const PASSED = "passed"
+const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS, UNREADABLE, AHEAD] = ALWAYS
 
 const FIRST = message("m1", { text: "The rollout starts on Monday." })
 const EDITED = message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(5) })
@@ -102,6 +92,14 @@ function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): Con
   }
 }
 
+/** The connectors `build` gives, each with the members `over` makes for it in place of its own. */
+function wrapped(build: ConnectorSubject["build"], over: (inner: Connector) => Partial<Connector>): ConnectorSubject["build"] {
+  return (platform) => {
+    const inner = build(platform)
+    return { ...inner, ...over(inner) }
+  }
+}
+
 function subject(
   build: ConnectorSubject["build"],
   recorded: Partial<ConnectorSubject["recorded"]> = {},
@@ -110,26 +108,8 @@ function subject(
   return { build, hosts, recorded: { ...CONTENTS, ...recorded } }
 }
 
-/** Runs every test the suite registers for a subject, and returns how each ended: "passed", or what it threw. */
-async function outcomes(of: ConnectorSubject): Promise<Record<string, string>> {
-  const registered: [name: string, run: () => Promise<void>][] = []
-  connectorSuite((name, run) => registered.push([name, run]), of)
-  const ended: Record<string, string> = {}
-  for (const [name, run] of registered) {
-    ended[name] = await run().then(
-      () => PASSED,
-      (err: unknown) => (err instanceof Error ? err.message : String(err))
-    )
-  }
-  return ended
-}
-
-function allPassed(...names: (string | undefined)[]): Record<string, string> {
-  return Object.fromEntries(names.map((name) => [name, PASSED]))
-}
-
 describe("connectorSuite", () => {
-  test("registers its six tests for every connector, and one more for each kind of change the recorded source declares", () => {
+  test("registers its eight tests for every connector, and one more for each kind of change the recorded source declares", () => {
     const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
       const registered: string[] = []
       const { at: after, during, holds } = CONTENTS
@@ -421,6 +401,58 @@ describe("connectorSuite", () => {
 
     expect(ended[HOSTS ?? ""]).toBe("5 requests went to hosts that are not declared: elsewhere.example.invalid")
     expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test("fails a connector that throws for a cursor it did not write", async () => {
+    const strict = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (cursor !== null && typeof cursor !== "number") throw new KurokoError("the cursor is invalid")
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(strict), UNREADABLE ?? "")).toBe("the cursor is invalid")
+  })
+
+  test.each([
+    ["a text", "string", '"a cursor no connector wrote"'],
+    ["an object", "object", '{"cursor":"of no connector"}']
+  ])("fails a connector that takes %s it did not write for the end of the stream", async (_shape, type, cursorHanded) => {
+    // A cursor of any other shape goes on to the connector over pages, which takes whatever is no count of pages for none.
+    const ending = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (cursor === null || typeof cursor !== type) yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(ending), UNREADABLE ?? "")).toBe(
+      `what a read from the cursor ${cursorHanded} yields (0 rows) is not what a read from no cursor yields (7 rows)`
+    )
+  })
+
+  test("fails a connector that throws when its cursor is ahead of its window", async () => {
+    const startled = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        const ahead = typeof cursor === "number" && cursor > 0 && window.end < CONTENTS.at
+        if (ahead) throw new KurokoError("the window ends before the cursor")
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(startled), AHEAD ?? "")).toBe("the window ends before the cursor")
+  })
+
+  test("fails a connector that stores something new when its cursor is ahead of its window", async () => {
+    const stamping = paged(PAGES, {
+      alter: (event, _read, window) => stamped(event, window.end),
+      cursorAfter: (pagesRead) => pagesRead - 1,
+      ignoresWindow: true
+    })
+
+    // The last page of the chat is read again, and the loss it tells of is named after a window that ended inside the recording.
+    expect(await outcomeOf(subject(stamping, { holds: HELD_AS_STAMPED }), AHEAD ?? "")).toBe(
+      `a sync whose window ended at ${at(4)}, before its cursors, added 1 events`
+    )
   })
 
   test("fails a connector that tells of an edit under the old version's name, since the log then holds one version", async () => {

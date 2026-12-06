@@ -1,4 +1,4 @@
-import type { Batch, Connector, SourceEvent } from "../connectors/contract"
+import type { Batch, Connector, Cursor, SourceEvent } from "../connectors/contract"
 import { appendBatch } from "../ingest/append"
 import { isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
@@ -119,14 +119,14 @@ export async function replay({ db, accountId, clock, random }: Bench, subject: C
   return inserted
 }
 
-/** Every batch of every stream, read from no cursor and stored nowhere. */
-export async function read(subject: ConnectorSubject): Promise<{ stream: string; batches: Batch[] }[]> {
+/** Every batch of every stream, read from the cursor given, from none when omitted, and stored nowhere. */
+export async function read(subject: ConnectorSubject, cursor: Cursor | null = null): Promise<{ stream: string; batches: Batch[] }[]> {
   const { platform, connector } = fresh(subject, { clock: new FakeClock(Date.parse(subject.recorded.at)) })
   const window = { end: isoTime(platform.clock.now()) }
   const streams: { stream: string; batches: Batch[] }[] = []
   for (const stream of await connector.streams()) {
     const batches: Batch[] = []
-    for await (const batch of connector.sync(stream, null, window, unaborted())) batches.push(batch)
+    for await (const batch of connector.sync(stream, cursor, window, unaborted())) batches.push(batch)
     streams.push({ stream, batches })
   }
   return streams
@@ -136,8 +136,12 @@ export async function batchCounts(subject: ConnectorSubject): Promise<{ stream: 
   return (await read(subject)).map(({ stream, batches }) => ({ stream, count: batches.length }))
 }
 
-export async function yielded(subject: ConnectorSubject): Promise<SourceEvent[]> {
-  return (await read(subject)).flatMap(({ batches }) => batches.flatMap((batch) => batch.events))
+export async function yielded(subject: ConnectorSubject, cursor: Cursor | null = null): Promise<SourceEvent[]> {
+  return (await read(subject, cursor)).flatMap(({ batches }) => batches.flatMap((batch) => batch.events))
+}
+
+export function versionName({ source, objectId, sourceVersion }: RecordedVersion): string {
+  return `version ${sourceVersion} of ${source} object ${objectId}`
 }
 
 export function snapshot({ db }: Bench): Snapshot {
@@ -165,9 +169,8 @@ export function storedEvents({ db }: Bench): (RecordedVersion & { occurredAt: st
 
 /** Fails unless the log holds exactly the versions the recorded source is said to hold: none lost, and none made up. */
 export function checkHolds(bench: Bench, subject: ConnectorSubject, when: string): void {
-  const name = ({ source, objectId, sourceVersion }: RecordedVersion): string => `version ${sourceVersion} of ${source} object ${objectId}`
-  const stored = new Set(storedEvents(bench).map(name))
-  const recorded = new Set(subject.recorded.holds.map(name))
+  const stored = new Set(storedEvents(bench).map(versionName))
+  const recorded = new Set(subject.recorded.holds.map(versionName))
   const lost = [...recorded].filter((version) => !stored.has(version))
   const madeUp = [...stored].filter((version) => !recorded.has(version))
   check(

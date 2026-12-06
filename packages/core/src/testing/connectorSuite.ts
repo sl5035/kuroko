@@ -1,5 +1,6 @@
-import { type Connector, sourceEventSchema, type SourceEvent } from "../connectors/contract"
+import { type Connector, type Cursor, sourceEventSchema, type SourceEvent } from "../connectors/contract"
 import { readHead, sortsAfter } from "../store/index"
+import { FakeClock } from "./fakeClock"
 import type { RecordedExchange } from "./recordedHttp"
 import {
   batchCounts,
@@ -15,6 +16,7 @@ import {
   syncAll,
   syncPart,
   upsertsOf,
+  versionName,
   yielded
 } from "./suiteBench"
 import type { TestPlatform } from "./testPlatform"
@@ -67,6 +69,9 @@ export interface ConnectorSubject {
 
 /** As much of a test runner as the suite needs; Vitest's `test` is one. The doubles import no test runner of their own. */
 export type RegisterTest = (name: string, run: () => Promise<void>) => unknown
+
+// Cursors no connector wrote, of two shapes: one that cannot be read counts as none, since starting over is always safe.
+const UNREADABLE_CURSORS: Cursor[] = ["a cursor no connector wrote", { cursor: "of no connector" }]
 
 /**
  * Registers the tests every connector must pass, each running the connector through the real ingest on a temporary
@@ -171,6 +176,27 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       const { platform } = await syncAll(bench, subject)
       const refused = platform.logger.records.filter((record) => record.event === "refused").map((record) => record.fields.host)
       check(refused.length === 0, `${refused.length} requests went to hosts that are not declared: ${[...new Set(refused)].join(", ")}`)
+    }))
+
+  test("reads a stream from its start when it is handed a cursor it did not write", async () => {
+    const fromNone = (await yielded(subject)).map(versionName)
+    for (const cursor of UNREADABLE_CURSORS) {
+      const fromUnreadable = (await yielded(subject, cursor)).map(versionName)
+      checkSame(
+        fromUnreadable,
+        fromNone,
+        `what a read from the cursor ${JSON.stringify(cursor)} yields`,
+        "what a read from no cursor yields"
+      )
+    }
+  })
+
+  test("stores nothing new and does not throw when its cursor is ahead of its window, as after the clock was set back", () =>
+    onBench(at, async (bench) => {
+      await syncAll(bench, subject)
+      // The same store, read on a clock that stands inside the recording: every stored cursor is then ahead of its window.
+      const early = await syncAll({ ...bench, clock: new FakeClock(Date.parse(during)) }, subject)
+      check(early.inserted === 0, `a sync whose window ended at ${during}, before its cursors, added ${early.inserted} events`)
     }))
 
   const { edited = [], deleted = [], missing = [] } = subject.recorded

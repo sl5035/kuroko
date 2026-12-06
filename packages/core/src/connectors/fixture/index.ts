@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
-import { describeIssues } from "@kuroko/protocol"
 import { z } from "zod"
-import { KurokoError } from "../../platform/errors"
 import type { Files } from "../../platform/files"
 import { type Batch, type Connector, type Cursor, type ItemFailure, sourceEventSchema } from "../contract"
 
@@ -100,13 +98,12 @@ async function streamsOf(files: Files): Promise<string[]> {
     .sort()
 }
 
-/** What a cursor holds; no lines for a stream never read. A cursor comes back from the database, so its shape is checked. */
+/**
+ * What a cursor holds: no lines for a stream never read, and none for a cursor this connector did not write, which
+ * counts as no cursor. Reading a file again from its start is safe: the log takes each event once.
+ */
 function consumedLines(cursor: Cursor | null): z.output<typeof cursorSchema> {
-  if (cursor === null) return { line: 0, hash: hashOf([]) }
-  const parsed = cursorSchema.safeParse(cursor)
-  // The stream is not named: its name is a file's, which is the user's own.
-  if (!parsed.success) throw new KurokoError(`the cursor of a fixture stream is invalid: ${describeIssues(parsed.error)}`)
-  return parsed.data
+  return cursorSchema.safeParse(cursor).data ?? { line: 0, hash: hashOf([]) }
 }
 
 /** The hash of some lines as their file holds them, each joined to the next by a line break. */
