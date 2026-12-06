@@ -191,6 +191,12 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
             `${which} leaves out ${unlisted.length} of the ${live.length} live objects, among them ${unlisted[0]}`
           )
           check(gone.length === 0, `${which} names ${gone.length} objects that are not live in the log, among them ${gone[0]}`)
+          // Asked before any stop is tried: resumed, such a listing would fail as one whose connector goes on wrongly from a cursor.
+          const repeated = [...new Set(whole.filter((ref, index) => whole.indexOf(ref) !== index))]
+          check(
+            repeated.length === 0,
+            `${which} names ${repeated.length} objects more than once, among them ${repeated[0]}: a listing names each object once`
+          )
           for (let stopAfter = 1; stopAfter < pages.length; stopAfter++) {
             resumable = true
             const before = pages.slice(0, stopAfter)
@@ -202,7 +208,7 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
             const repeats = `names again ${again.length} objects that the pages before it named, among them ${again[0]}`
             check(again.length === 0, `${stopped} ${repeats}: a listing goes on from the cursor it is handed`)
             const resumed = [...new Set([...before, ...after].flatMap(({ ids }) => ids.map(refName)))].sort()
-            checkSame(resumed, [...new Set(whole)], stopped, "one whole listing")
+            checkSame(resumed, whole, stopped, "one whole listing")
           }
           const last = pages.at(-1)
           if (last === undefined) continue

@@ -1373,6 +1373,43 @@ describe("connectorSuite, on what a connector lists of each stream", () => {
     )
   })
 
+  test("fails a recorded source whose listing names an object on two pages, for a correct connector too", async () => {
+    // As a source that is read by page number and gained an object between two requests: its second page names the first message again.
+    const listing = {
+      exchanges: [idsPage("chat", MESSAGES.slice(0, 1), 0, true), idsPage("chat", MESSAGES, 1), idsPage("tracker", [ISSUE])]
+    }
+
+    expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(
+      'the listing of stream "chat" names 1 objects more than once, among them message m1: a listing names each object once'
+    )
+  })
+
+  test("counts each object a listing names more than once as one, however often it is named, and names the first by its name", async () => {
+    // m4, m1, m4, m1, m1: three names too many, of two objects. The second message comes first, and comes again first.
+    const listing = {
+      exchanges: [
+        idsPage("chat", MESSAGES.toReversed(), 0, true),
+        idsPage("chat", MESSAGES.toReversed(), 1, true),
+        idsPage("chat", MESSAGES.slice(0, 1), 2),
+        idsPage("tracker", [ISSUE])
+      ]
+    }
+
+    expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(
+      'the listing of stream "chat" names 2 objects more than once, among them message m1: a listing names each object once'
+    )
+  })
+
+  test("fails a listing that names an object twice on one page as well: once is said of the listing, not of its pages", async () => {
+    const listing = {
+      exchanges: [idsPage("chat", [...MESSAGES, ...MESSAGES.slice(1)], 0, true), idsPage("chat", [], 1), idsPage("tracker", [ISSUE])]
+    }
+
+    expect(await outcomeOf(unbroken({ listing }), LISTING)).toBe(
+      'the listing of stream "chat" names 1 objects more than once, among them message m4: a listing names each object once'
+    )
+  })
+
   test("fails a connector that says it lists no kind, and one that has no listing, when the recorded source declares one", async () => {
     const listingNothing = broken((connector) => ({ capabilities: { ...connector.capabilities, listed: [] } }))
     const unable = broken(() => ({ listIds: undefined }))
