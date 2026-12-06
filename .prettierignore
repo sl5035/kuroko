@@ -11,3 +11,5 @@ fixtures/workspaces/
 .vitest/
 # Written by the recorder, or by hand from a vendor's reference, and read through a schema: their layout is their writer's.
 fixtures/recordings/
+# Linear's published schema, kept byte for byte as Linear's repository holds it.
+packages/core/test/connectors/linear/vendor/
