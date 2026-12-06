@@ -58,7 +58,7 @@ export interface AnswerEnd {
   state: AnswerOutcome
   /** Why nothing is recorded, or the code of what failed; null for an answer that needs neither. */
   reason: string | null
-  /** The lines that passed their checks, as they were shown; null when none was. */
+  /** The lines that passed their checks and still stand, as they were shown; null when there is none. */
   text: string | null
   /** Every line that was shown, in the order of their numbers, a withdrawn one too, which `text` no longer holds; null when none was. */
   lines: readonly LineCheck[] | null

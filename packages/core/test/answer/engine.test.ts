@@ -31,7 +31,9 @@ import {
   seededBench,
   threw,
   Told,
-  verdict
+  verdict,
+  type EngineOptions,
+  type Setup
 } from "./support"
 
 const ALL_TITLES = [OWNER_TITLE, KICKOFF_TITLE, DESIGN_TITLE]
@@ -44,6 +46,12 @@ const CHECKING = { state: "checking", reason: null }
 const NOT_STATED = { state: "not_confirmed", reason: "not_stated" }
 /** What a line says of its check when no verdict was held to it. */
 const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
+/** What a line says of a check that found it stated by what it cites. */
+const CONFIRMED = { state: "confirmed", reason: "supported" }
+/** What a line says of a check that found it contradicted by what it cites, where such a line is withdrawn. */
+const WITHDRAWN = { state: "withdrawn", reason: "contradicted" }
+/** What a line says once it went with the line it stands with: its headline, or another side of its conflict. */
+const WITH_ANOTHER = { state: "withdrawn", reason: "other_withdrawn" }
 const HEADLINE_TOLD = {
   type: "line",
   line: {
@@ -70,6 +78,15 @@ const BULLET_TOLD = {
 }
 const NO_TIMINGS = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, firstConfirmedMs: null, totalMs: 0 }
 const SCREEN: LlmImage = { mediaType: "image/png", base64: "bWFkZS11cCBwaXhlbHM=" }
+const OWNER_LINE = "Theo Brandt owns the billing migration [E1]"
+/** A checker's reply that the issue's third segment, its line of fields, states the line above. */
+const STATED = [said(verdict("SUPPORTED", ["E1.3"])), ended()]
+/** A line to stand under it, which the design's second segment states. */
+const CAP_LINE = "- The cap on webhook retries is 3 [E3]"
+/** What an answer's log line counts of its lines when it showed none: by what each line's check came to, and those never shown. */
+const NONE_COUNTED = { lines: 0, confirmed: 0, notConfirmed: 0, withdrawn: 0, unavailable: 0, droppedHeld: 0, droppedWithdrawn: 0 }
+/** The fields of the log line an engine wrote of its one answer. */
+const logged = ({ records }: MemoryLogger) => records.find((record) => record.event === "timing")?.fields
 
 /** What the two excerpts the made-up reply cites are told and stored as. */
 function citations(bench: Bench) {
@@ -97,6 +114,24 @@ function readBack(bench: Bench, id: string): AnswerLine[] {
 /** A line without what it says of its check: a line is told while that is under way, and read back as what it came to. */
 function withoutItsCheck({ state: _state, reason: _reason, confirmed: _confirmed, ...line }: AnswerLine): Partial<AnswerLine> {
   return line
+}
+
+/** An engine over the three made-up sources, in a store whose setting lets a checked line be withdrawn. */
+async function withdrawing(options: EngineOptions = {}): Promise<Setup> {
+  const bench = await seededBench()
+  writeSetting(bench.db, "answer.withdraw", true)
+  return engineOver(bench, ALL_TITLES, options)
+}
+
+/** A checker's reply that a segment says otherwise than the line that cites its excerpt. */
+function contradictedBy(segment: string) {
+  return [said(verdict("CONTRADICTED", [], [segment])), ended()]
+}
+
+/** What the sink was told of the checks of an answer's lines, in the order told: each line's number with what its check came to. */
+function checksTold(told: Told, id: string): unknown[] {
+  const checks = told.events.flatMap((event) => (event.type === "check" && event.answerId === id ? [event] : []))
+  return checks.map(({ n, state, reason }) => ({ n, state, reason }))
 }
 
 describe("ask", () => {
@@ -1788,9 +1823,6 @@ describe("what a line says of its excerpts", () => {
 })
 
 describe("the check of what a line claims", () => {
-  const OWNER_LINE = "Theo Brandt owns the billing migration [E1]"
-  /** A checker's reply that the issue's third segment, its line of fields, states the line above. */
-  const STATED = [said(verdict("SUPPORTED", ["E1.3"])), ended()]
   /** The three made-up sources as a checker is sent them: every excerpt of the answer's pack, cut into numbered segments. */
   const SEGMENTS = [
     CHECK_PROMPT.notice,
@@ -1810,10 +1842,6 @@ describe("the check of what a line claims", () => {
     "[E3.2] The cap on webhook retries is 3.",
     "</evidence>"
   ]
-  /** What an answer's log line counts of its lines when it showed none: by what each line's check came to, and those never shown. */
-  const NONE_COUNTED = { lines: 0, confirmed: 0, notConfirmed: 0, withdrawn: 0, unavailable: 0, droppedHeld: 0, droppedWithdrawn: 0 }
-  /** The fields of the log line an engine wrote of its one answer. */
-  const logged = ({ records }: MemoryLogger) => records.find((record) => record.event === "timing")?.fields
 
   test("is asked for each line once the line is told: of the classify role, to be sent once, for the answer and under the answer's signal", async () => {
     const bench = await seededBench()
@@ -2004,7 +2032,7 @@ describe("the check of what a line claims", () => {
     expect([checked, screenAlone, noLine].map((id) => readAnswer(bench.db, id)?.checkVersion)).toEqual(["check-1", "check-1", null])
   })
 
-  test("takes no line away: one the checker finds contradicted by what it cites stays in the answer, not confirmed, under that reason", async () => {
+  test("takes no line away while the setting that lets it is off, as it ships: one the checker finds contradicted by what it cites stays in the answer, not confirmed, under that reason", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
     runner.reply(said(`${OWNER_LINE}\n`), ended())
@@ -2426,6 +2454,236 @@ describe("the check of what a line claims", () => {
     ])
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", text: HEADLINE })
     expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
+  })
+})
+
+describe("an answer in a store whose setting lets a checked line be withdrawn", () => {
+  /** A reply of a headline that the issue states, over a line that the design states. */
+  const TWO_LINES = `${OWNER_LINE}\n${CAP_LINE}\n`
+  /** A checker's reply that the design's second segment states the line under that headline. */
+  const STATED_BY_THE_DESIGN = [said(verdict("SUPPORTED", ["E3.2"])), ended()]
+
+  test("withdraws a line under its headline that the check finds contradicted by what the line cites, and the rest stands: it ends as cited, with the headline's text and source alone", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said(TWO_LINES), ended())
+    runner.check(...STATED)
+    runner.check(...contradictedBy("E3.2"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(checksTold(told, id)).toEqual([
+      { n: 1, ...CONFIRMED },
+      { n: 2, ...WITHDRAWN }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: OWNER_LINE, citations: citations(bench).stored.slice(0, 1) })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...CONFIRMED },
+      { n: 2, kind: "bullet", ...WITHDRAWN }
+    ])
+  })
+
+  test("keeps nothing of what a withdrawn line said: no column of its row holds a word of the line, and of the line the row keeps the number, the kind, the state and the reason", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said(TWO_LINES), ended())
+    runner.check(...STATED)
+    runner.check(...contradictedBy("E3.2"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    const row = bench.db.get<Record<string, unknown>>("SELECT * FROM answer WHERE id = ?", id)
+    expect(JSON.stringify(row)).not.toContain("webhook retries")
+    expect(row).toMatchObject({
+      text: OWNER_LINE,
+      lines_json:
+        '[{"n":1,"kind":"headline","state":"confirmed","reason":"supported"},{"n":2,"kind":"bullet","state":"withdrawn","reason":"contradicted"}]'
+    })
+  })
+
+  test("withdraws the lines under a headline with it when the check finds against the headline: each is told as withdrawn in turn, and it ends as not recorded, unsupported, with no text and no source", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said(TWO_LINES), ended())
+    runner.check(...contradictedBy("E1.3"))
+    runner.check(...STATED_BY_THE_DESIGN)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(checksTold(told, id)).toEqual([
+      { n: 1, ...WITHDRAWN },
+      { n: 2, ...WITH_ANOTHER }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", text: null, citations: [] })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...WITHDRAWN },
+      { n: 2, kind: "bullet", ...WITH_ANOTHER }
+    ])
+  })
+
+  test("does not tell again of a line that went with its headline, when the line's own check comes back afterwards: what that check found changes nothing", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    const whileTheBulletIsChecked = pause()
+    runner.reply(said(TWO_LINES), ended())
+    runner.check(...contradictedBy("E1.3"))
+    runner.check(whileTheBulletIsChecked.step, ...STATED_BY_THE_DESIGN)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileTheBulletIsChecked.reached
+    await eventLoopTurn()
+    const meanwhile = checksTold(told, id)
+    whileTheBulletIsChecked.resume()
+    await told.end(id)
+
+    expect(meanwhile).toEqual([
+      { n: 1, ...WITHDRAWN },
+      { n: 2, ...WITH_ANOTHER }
+    ])
+    expect(checksTold(told, id)).toEqual(meanwhile)
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", text: null })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", ...WITHDRAWN },
+      { n: 2, kind: "bullet", ...WITH_ANOTHER }
+    ])
+  })
+
+  test("never shows a line that passes after its headline was withdrawn: the line is put to no checker, and the log line counts it as dropped", async () => {
+    const { bench, engine, runner, told, logger } = await withdrawing()
+    const afterTheHeadline = pause()
+    runner.reply(said(`${OWNER_LINE}\n`), afterTheHeadline.step, said(`${CAP_LINE}\n`), ended())
+    runner.check(...contradictedBy("E1.3"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await afterTheHeadline.reached
+    await eventLoopTurn()
+    const withdrawnByThen = checksTold(told, id)
+    afterTheHeadline.resume()
+    const end = await told.end(id)
+
+    expect(withdrawnByThen).toEqual([{ n: 1, ...WITHDRAWN }])
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(told.kinds(id)).toEqual(["state", "state", "citations", "line", "check", "end"])
+    expect(runner.callsTo("classify")).toHaveLength(1)
+    expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...WITHDRAWN }])
+    expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, lines: 1, withdrawn: 1, droppedWithdrawn: 1 })
+  })
+
+  test("withdraws both sides of a conflict when the check finds against one of them, the side it had confirmed too, and ends as not recorded, unsupported", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said("CONFLICT\n- Theo Brandt has it since 2026-10-10 [E1]\n- Maya Okafor is leading it [E2]\n"), ended())
+    runner.check(said(verdict("SUPPORTED", ["E1.3", "E1.5"])), ended())
+    runner.check(...contradictedBy("E2.1"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(checksTold(told, id)).toEqual([
+      { n: 1, ...CONFIRMED },
+      { n: 2, ...WITHDRAWN },
+      { n: 1, ...WITH_ANOTHER }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", text: null, citations: [] })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "bullet", ...WITH_ANOTHER },
+      { n: 2, kind: "bullet", ...WITHDRAWN }
+    ])
+  })
+
+  test("withdraws all three sides of a conflict when the check finds against the last of them", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    const sides = ["- Theo Brandt has it since 2026-10-10 [E1]", "- Maya Okafor is leading it [E2]", CAP_LINE]
+    runner.reply(said(`CONFLICT\n${sides.join("\n")}\n`), ended())
+    runner.check(said(verdict("NOT_STATED")), ended())
+    runner.check(said(verdict("NOT_STATED")), ended())
+    runner.check(...contradictedBy("E3.2"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(readAnswer(bench.db, id)?.text).toBeNull()
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "bullet", ...WITH_ANOTHER },
+      { n: 2, kind: "bullet", ...WITH_ANOTHER },
+      { n: 3, kind: "bullet", ...WITHDRAWN }
+    ])
+  })
+
+  test("withdraws a bullet alone when no headline was shown: the bullet after it stands, and it ends as partial, as it would have", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said(`Priya Raman owns the billing migration [E1]\n${CAP_LINE}\n- Dual-write runs for two weeks [E3]\n`), ended())
+    runner.check(...contradictedBy("E3.2"))
+    runner.check(said(verdict("SUPPORTED", ["E3.1"])), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "partial", reason: null })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "partial", text: "- Dual-write runs for two weeks [E3]" })
+    expect(readBack(bench, id)).toEqual([
+      { n: 1, kind: "bullet", text: "", cites: [], screenOnly: false, ...WITHDRAWN, confirmed: false },
+      { n: 2, kind: "bullet", text: "Dual-write runs for two weeks", cites: [3], screenOnly: false, ...CONFIRMED, confirmed: true }
+    ])
+  })
+
+  test("is worked out under the setting as it stood when the question was asked: turned on while a line is checked and before the next has passed, it lets neither line be withdrawn", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    const afterTheHeadline = pause()
+    const whileTheHeadlineIsChecked = pause()
+    runner.reply(said(`${OWNER_LINE}\n`), afterTheHeadline.step, said(`${CAP_LINE}\n`), ended())
+    runner.check(whileTheHeadlineIsChecked.step, ...contradictedBy("E1.3"))
+    runner.check(...contradictedBy("E3.2"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await afterTheHeadline.reached
+    writeSetting(bench.db, "answer.withdraw", true)
+    afterTheHeadline.resume()
+    whileTheHeadlineIsChecked.resume()
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(readAnswer(bench.db, id)?.text).toBe(`${OWNER_LINE}\n${CAP_LINE}`)
+    expect(readAnswer(bench.db, id)?.lines).toEqual([
+      { n: 1, kind: "headline", state: "not_confirmed", reason: "contradicted" },
+      { n: 2, kind: "bullet", state: "not_confirmed", reason: "contradicted" }
+    ])
+  })
+
+  test("ends as not recorded, unsupported, and not as failed, when its reply was cut off for its length below a headline that is then withdrawn: a line was shown", async () => {
+    const { bench, engine, runner, told } = await withdrawing()
+    runner.reply(said(`${OWNER_LINE}\n- The cap on webhook`), ended("length"))
+    runner.check(...contradictedBy("E1.3"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", text: null })
+    expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...WITHDRAWN }])
+  })
+
+  test("takes the time to the first confirmed line back with the line: a bullet that was confirmed and then went with its headline leaves the timings without one, and the log line with no line confirmed", async () => {
+    const { engine, runner, told, logger } = await withdrawing()
+    const whileTheHeadlineIsChecked = pause()
+    runner.reply(said(TWO_LINES, 300), ended())
+    runner.check(whileTheHeadlineIsChecked.step, said(verdict("CONTRADICTED", [], ["E1.3"]), 1_000), ended())
+    runner.check(said(verdict("SUPPORTED", ["E3.2"]), 200), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileTheHeadlineIsChecked.reached
+    await eventLoopTurn()
+    const beforeTheHeadlinesVerdict = checksTold(told, id)
+    whileTheHeadlineIsChecked.resume()
+    const end = await told.end(id)
+
+    expect(beforeTheHeadlinesVerdict).toEqual([{ n: 2, ...CONFIRMED }])
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(end.timings).toEqual({ retrievalMs: 0, firstTextMs: 300, firstLineMs: 300, firstConfirmedMs: null, totalMs: 1_500 })
+    expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, lines: 2, withdrawn: 2, firstConfirmedMs: null })
   })
 })
 

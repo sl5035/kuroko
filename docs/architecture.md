@@ -96,7 +96,7 @@ The fast path is a fixed plan with no tools.
 2. Re-check that each excerpt is still the current version of its object. If one has changed, none is used and the answer is "not recorded".
 3. Send the excerpts to the fast answer model, numbered, labelled with source and date, and wrapped as quoted material. Text from sources is data, never instructions.
 4. **Check every line in code before it is shown.** It must cite an excerpt it was given, its numbers and names must appear in the excerpts it cites, and it must hold no link.
-5. **Check what each line claims after it is shown.** A line that cites an excerpt is put to a second, small model with the question and the answer's excerpts, and code holds the verdict to the excerpts. No line waits for that check to be shown, and the check never fails an answer.
+5. **Check what each line claims after it is shown.** A line that cites an excerpt is put to a second, small model with the question and the answer's excerpts, and code holds the verdict to the excerpts. No line waits for that check to be shown, and the check never fails an answer. A line it finds against stays, not confirmed: taking such a line back is behind a setting that ships switched off.
 
 - An answer ends as cited, partial, sources disagree, not recorded, failed or cancelled. A failed answer model is an error, never an empty answer.
 - A question about the screen adds a screenshot, which only the model can read. A line that rests on it alone cannot be checked, in code or by the second model, and is marked as such.

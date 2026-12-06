@@ -163,10 +163,13 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       retrievalMs: progress.retrievalMs,
       firstTextMs: progress.firstTextMs,
       firstLineMs: run.firstLineMs,
-      firstConfirmedMs: run.firstConfirmedMs,
+      // A confirmed line that went with its headline was taken back: the time is told only where a line ended confirmed.
+      firstConfirmedMs: lines.some((line) => line.state === "confirmed") ? run.firstConfirmedMs : null,
       totalMs: Math.round(clock.monotonic() - run.startedAt)
     }
-    const text = lines.length === 0 ? null : lines.map(written).join("\n")
+    // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
+    const standing = lines.filter((line) => line.state !== "withdrawn")
+    const text = standing.length === 0 ? null : standing.map(written).join("\n")
     const checks = lines.length === 0 ? null : lines.map(kept)
     // The checks that are still under way are of no use to an answer that has ended.
     run.controller.abort()
@@ -179,7 +182,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         lines: checks,
         checkVersion: checks === null ? null : CHECK_PROMPT.version,
         timings,
-        citations: citedExcerpts(lines, pack),
+        citations: citedExcerpts(standing, pack),
         objects: sentObjects(pack)
       })
       logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run, checks ?? []) })

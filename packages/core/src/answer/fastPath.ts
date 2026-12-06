@@ -98,7 +98,10 @@ export interface FastPathHooks {
   state(state: "retrieving" | "generating" | "checking"): void
   /** Handed each line that passed the checks in code, as it passes: nothing else of a reply leaves the run. */
   line(line: HandedLine): void
-  /** Told what the check of a line came to, by the line's number: once for each line that was handed on as checking. */
+  /**
+   * Told what the check of a line came to, by the line's number: once for each line that was handed on as checking. A line
+   * that was settled is told of again only as withdrawn, when it goes with another line.
+   */
   settled(n: number, line: SettledLine): void
 }
 
@@ -135,7 +138,9 @@ export async function runFastPath(
   progress: FastPathProgress,
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, retrieve } = seams
+  const { db, clock, logger, retrieve } = seams
+  // Read once for the answer: a change of the setting takes effect with the next question.
+  const withdraw = readSettings(db, logger)["answer.withdraw"]
   hooks.state("retrieving")
   const searchedAt = clock.monotonic()
   const { meetingId, signal } = request
@@ -163,7 +168,7 @@ export async function runFastPath(
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
   recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: request.answerId, chunkIds })
   hooks.state("generating")
-  const ending = await generate(seams, request, pack, progress, hooks)
+  const ending = await generate(seams, request, pack, withdraw, progress, hooks)
   // When the screen does not answer either, why nothing is recorded is still what the search came to.
   return nothing !== undefined && ending.state === "not_recorded" ? { state: "not_recorded", reason: nothing } : ending
 }
@@ -207,6 +212,7 @@ async function generate(
   seams: FastPathSeams,
   asked: FastPathRequest,
   pack: EvidencePack,
+  withdraw: boolean,
   progress: FastPathProgress,
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
@@ -224,7 +230,7 @@ async function generate(
     signal
   }
   const reader = createReplyReader()
-  const reply = checkedReply(seams, asked, pack, progress, hooks)
+  const reply = checkedReply(seams, asked, pack, withdraw, progress, hooks)
   let stop: Extract<LlmEvent, { type: "end" }>["stop"] | undefined
   const sentAt = clock.monotonic()
   for await (const event of runner.stream("answer.fast", request, answerId)) {
@@ -260,6 +266,7 @@ function checkedReply(
   { db, logger, runner }: FastPathSeams,
   { answerId, question, image, signal }: FastPathRequest,
   pack: EvidencePack,
+  withdraw: boolean,
   progress: FastPathProgress,
   hooks: FastPathHooks
 ) {
@@ -267,6 +274,8 @@ function checkedReply(
   let word: ReplyWord | undefined
   const passed: Passed[] = []
   let handedOn = 0
+  /** Whether the headline, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
+  let closed = false
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
   let segments: SegmentedExcerpt[] | undefined
@@ -283,7 +292,7 @@ function checkedReply(
   async function verdictOn(line: ReplyLine): Promise<SettledClaim> {
     try {
       const input = { question, above: [], line, excerpts: checkerExcerpts() }
-      return await checkLine(runner, input, { withdraw: false, signal, purposeRef: answerId })
+      return await checkLine(runner, input, { withdraw, signal, purposeRef: answerId })
     } catch (err) {
       // With no key for the role the check was never sent. That is how the role is set up, and no fault to log for every line.
       if (err instanceof RpcError && err.code === "not_configured") return CLAIM_UNAVAILABLE
@@ -299,11 +308,22 @@ function checkedReply(
     hooks.settled(n, settled)
   }
 
+  /** Takes away what cannot stand without a withdrawn line: the lines under a headline, and every other side of a conflict. */
+  function withdrawWith(gone: Passed): void {
+    if (gone.line.kind === "bullet") return
+    closed = true
+    for (const other of passed) {
+      if (other.n !== undefined && other.state !== "withdrawn") settle(other, other.n, { state: "withdrawn", reason: "other_withdrawn" })
+    }
+  }
+
   async function check(entry: Passed, n: number): Promise<void> {
     const settled = await verdictOn(entry.line)
     // The signal aborts as the answer ends, cancelled or failed: of a check that comes back after that, nothing is told.
-    if (signal.aborted) return
+    // Nor of one whose line went with another while it was checked: that line stays as it went.
+    if (signal.aborted || entry.state !== "checking") return
     settle(entry, n, settled)
+    if (settled.state === "withdrawn") withdrawWith(entry)
   }
 
   /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
@@ -346,6 +366,7 @@ function checkedReply(
         if (failed !== undefined) progress.dropped[failed] += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
         else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
+        else if (closed) progress.droppedWithdrawn += 1
         else pass(line)
       }
     },
@@ -358,14 +379,18 @@ function checkedReply(
     ending(complete: boolean): FastPathEnding {
       if (word === "NOT_RECORDED") return { state: "not_recorded", reason: "model_said_so" }
       if (word === "NEEDS_DEEP") return { state: "not_recorded", reason: "needs_deep_search" }
-      const shown = passed.filter((entry) => entry.n !== undefined).map((entry) => entry.line)
+      const shown = passed.filter((entry) => entry.n !== undefined)
       // A reply that was cut off before anything passed is a failed call, not an answer that nothing is recorded.
       if (shown.length === 0 && !complete) return { state: "failed", reason: "provider_error" }
-      if (shown.length === 0) return { state: "not_recorded", reason: progress.droppedStale > 0 ? "source_stale" : "unsupported" }
+      const standing = shown.filter((entry) => entry.state !== "withdrawn").map((entry) => entry.line)
+      if (standing.length === 0) {
+        // Lines that were taken away were not supported: that says more than that a source changed.
+        return { state: "not_recorded", reason: shown.length === 0 && progress.droppedStale > 0 ? "source_stale" : "unsupported" }
+      }
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
-      if (!shown.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
+      if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
-      return { state: shown.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
+      return { state: standing.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
     }
   }
 }

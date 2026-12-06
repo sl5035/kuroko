@@ -137,7 +137,7 @@ The code is in `src/main/sources`. `src/main/bridge/sources.ts` holds what a win
 In the panel (`src/renderer/lib`, `src/renderer/windows/PanelAnswer.tsx` and `PanelWindow.tsx`):
 
 - `answerState.ts` is the answers a window holds, as a reducer, and `answers.ts` has the hook `useAnswers`. An answer is held from the first thing known of it: an event can arrive before the reply to the call that asked.
-- While an answer waits for its lines' checks the panel says "Checking…", with Stop. What each check came to it reads with the stored answer.
+- While an answer waits for its lines' checks the panel says "Checking…", with Stop. What each check came to it reads with the stored answer, so a line that was withdrawn keeps its text on the panel until its answer has ended, and is drawn with none after that.
 - What the core has stored replaces what was heard. A window reads an answer back when it ends, when the window is made, when `answers.changed` names it, and each time a core is ready. An answer the core no longer has leaves the panel, and its question is not kept.
 - `answerText.ts` has the words. Each set is a `switch` with no default, so a value the protocol gains fails the typecheck until it has its words and its mark.
 - **Nothing in an answer becomes markup, a link or a picture.** `tests/plain-text.test.ts` fails when the interface's code draws one anywhere. Where an answer stands is a mark and words, never a number.

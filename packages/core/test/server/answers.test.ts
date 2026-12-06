@@ -4,9 +4,10 @@ import { createRetriever } from "../../src/index/retrieval"
 import type { LlmRequest, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
+import { settingsHandlers } from "../../src/server/settings"
 import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
 import { confirming, isLineCheck } from "../../src/testing/index"
-import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench } from "../answer/support"
+import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, verdict } from "../answer/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
@@ -27,8 +28,8 @@ interface Told {
 }
 
 /**
- * The answer methods on a socket, over a store that holds a made-up billing migration, with the scripted stand-in as
- * the model that answers when the core holds its key. The connection has asked to hear every answer event.
+ * The answer methods and the settings methods on a socket, over a store that holds a made-up billing migration, with the scripted
+ * stand-in as the model that answers when the core holds its key. The connection has asked to hear every answer event.
  */
 async function answering(keys: ProviderName[] = ["openai"]) {
   const bench = await seededBench()
@@ -39,7 +40,8 @@ async function answering(keys: ProviderName[] = ["openai"]) {
   // No session runs here: a meeting these tests ask in holds the lines they store, and nothing was heard beyond them.
   const saidTo = (): undefined => undefined
   const answers = createAnswers({ ...bench, runner: models, retrieve, saidTo, publish: (event, params) => publish(event, params) })
-  const { rpc, socketPath, logger } = await serveRpc(answerHandlers({ ...bench, answers }))
+  const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
+  const { rpc, socketPath, logger } = await serveRpc({ ...answerHandlers({ ...bench, answers }), ...settings })
   publish = rpc.publish
   const peer = await greetedPeer(socketPath)
   await peer.request("listen", "events.subscribe", { topics: ANSWER_EVENTS })
@@ -57,6 +59,13 @@ function numberOf(llm: { requests: readonly LlmRequest[] }, title: string): numb
 function ownerReply(request: LlmRequest): string[] {
   const ticket = `[E${excerptTitled(request, OWNER_TITLE)}]`
   return [`${HEADLINE} ${ticket}\n`, `- ${BULLET} ${ticket}\n`]
+}
+
+/** A checker's reply that the first segment of the excerpt a line cites says otherwise than the line. */
+function contradicting(request: LlmRequest): string[] {
+  const cited = /^Cites: (E\d+)$/m.exec(request.messages.at(-1)?.text ?? "")?.[1]
+  if (cited === undefined) throw new Error("the check is of no line that cites exactly one excerpt")
+  return [verdict("CONTRADICTED", [], [`${cited}.1`])]
 }
 
 function ask(peer: Peer, question: string = QUESTION): Promise<string> {
@@ -148,6 +157,49 @@ describe("answer.ask", () => {
         params: { answerId, outcome: "cited", timings: { ...NO_TIME, firstConfirmedMs: 1_000, totalMs: 1_000 }, legs: KEYWORD_LEGS }
       }
     ])
+  })
+
+  test("tells a line that its check finds against as withdrawn, once settings.set has turned that on: answer.get then reads the line back under its number, with nothing of what it said or cited", async () => {
+    const { bench, llm, peer } = await answering()
+    await peer.request("setting", "settings.set", { changes: { "answer.withdraw": true } })
+    llm.reply((request) => [
+      `${HEADLINE} [E${excerptTitled(request, OWNER_TITLE)}]\n`,
+      `- The cap on webhook retries is 3 [E${excerptTitled(request, DESIGN_TITLE)}]\n`
+    ])
+    llm.checkReply(confirming).checkReply(contradicting)
+
+    const answerId = await ask(peer)
+    const told = (await toldUntilDone(peer)).filter((event) => event.method !== "answer.state")
+    const read = await peer.request(2, "answer.get", { answerId })
+
+    const ticket = numberOf(llm, OWNER_TITLE)
+    const confirmed = { citations: [ticket], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
+    const withdrawn = { text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+    expect(told.map((event) => event.method)).toEqual([
+      "answer.citations",
+      "answer.line",
+      "answer.citations",
+      "answer.line",
+      "answer.check",
+      "answer.check",
+      "answer.done"
+    ])
+    expect(told.slice(4)).toEqual([
+      { method: "answer.check", params: { answerId, n: 1, state: "confirmed", reason: "supported" } },
+      { method: "answer.check", params: { answerId, n: 2, state: "withdrawn", reason: "contradicted" } },
+      { method: "answer.done", params: { answerId, outcome: "cited", timings: { ...NO_TIME, firstConfirmedMs: 0 }, legs: KEYWORD_LEGS } }
+    ])
+    expect(read).toMatchObject({
+      result: {
+        state: "cited",
+        lines: [
+          { n: 1, kind: "headline", text: HEADLINE, ...confirmed },
+          { n: 2, kind: "bullet", ...withdrawn }
+        ],
+        citations: [{ n: ticket, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }]
+      }
+    })
+    expect(JSON.stringify(read)).not.toContain("webhook retries")
   })
 
   test("stores the question as typed by the user, under the id it answered with", async () => {
