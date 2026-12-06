@@ -8,7 +8,9 @@ import {
   check,
   checkHeads,
   checkHolds,
+  checkIsRead,
   checkSame,
+  everyRun,
   onBench,
   replay,
   snapshot,
@@ -45,8 +47,8 @@ export interface RecordedSource {
    */
   at: string
   /**
-   * A moment inside the recording, after some of what it holds happened and before the rest: one sync runs then. A
-   * connector that names its window's end in a request needs a recorded response for each of these four moments.
+   * A moment inside the recording, after some of what it holds happened and before the rest: reads run then too. A connector
+   * that names its window's end or its cursor in a request needs a recorded response for every read the suite makes of it.
    */
   during: string
   /** Every version of every object in the recording: each change, deletion and disappearance it shows. */
@@ -64,6 +66,8 @@ export interface ConnectorSubject {
   build(platform: TestPlatform): Connector
   /** The hosts the connector declares; a request to any other fails the suite. */
   hosts: string[]
+  /** The paths the connector posts a read to, such as a GraphQL endpoint; a POST to any other path fails the suite. */
+  reads?: string[]
   recorded: RecordedSource
 }
 
@@ -171,12 +175,13 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
     }
   })
 
-  test("sends no request to a host it has not declared", () =>
-    onBench(at, async (bench) => {
-      const { platform } = await syncAll(bench, subject)
-      const refused = platform.logger.records.filter((record) => record.event === "refused").map((record) => record.fields.host)
-      check(refused.length === 0, `${refused.length} requests went to hosts that are not declared: ${[...new Set(refused)].join(", ")}`)
-    }))
+  test("sends no request to a host it has not declared", async () => {
+    const { platforms } = await everyRun(subject)
+    const refused = platforms.flatMap(({ logger }) =>
+      logger.records.filter((record) => record.event === "refused").map((record) => record.fields.host)
+    )
+    check(refused.length === 0, `${refused.length} requests went to hosts that are not declared: ${[...new Set(refused)].join(", ")}`)
+  })
 
   test("reads a stream from its start when it is handed a cursor it did not write", async () => {
     const fromNone = (await yielded(subject)).map(versionName)
@@ -198,6 +203,13 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       const early = await syncAll({ ...bench, clock: new FakeClock(Date.parse(during)) }, subject)
       check(early.inserted === 0, `a sync whose window ended at ${during}, before its cursors, added ${early.inserted} events`)
     }))
+
+  test("only reads: no request but a GET, or a POST to a declared read that holds no GraphQL mutation", async () => {
+    const { platforms } = await everyRun(subject)
+    for (const { http } of platforms) {
+      for (const request of http.requests) checkIsRead(request, subject.reads ?? [])
+    }
+  })
 
   const { edited = [], deleted = [], missing = [] } = subject.recorded
   if (edited.length > 0) {

@@ -1,3 +1,4 @@
+import { z } from "zod"
 import type { Batch, Connector, Cursor, SourceEvent } from "../connectors/contract"
 import { appendBatch } from "../ingest/append"
 import { isoTime } from "../ingest/encoding"
@@ -8,6 +9,7 @@ import { insertAccount, openStore, readHead, type Db, type EventOp } from "../st
 import type { ConnectorSubject, RecordedObject, RecordedVersion } from "./connectorSuite"
 import { FakeClock } from "./fakeClock"
 import { MemoryLogger } from "./memoryLogger"
+import type { SeenRequest } from "./recordedHttp"
 import { tempHome } from "./tempHome"
 import { createTestPlatform, type TestPlatform } from "./testPlatform"
 
@@ -35,6 +37,14 @@ export interface Snapshot {
   cursors: unknown[]
 }
 
+/** Everything the suite had the connector do, to judge it by as a whole: the platforms it ran on, and what it threw and left. */
+export interface Trail {
+  platforms: TestPlatform[]
+  thrown: unknown[]
+  /** The reason of every failed item and the error of every stream, as the stores then held them. */
+  reasons: string[]
+}
+
 export const ACCOUNT = "acct-suite"
 
 /**
@@ -42,6 +52,8 @@ export const ACCOUNT = "acct-suite"
  * gets another name, and shows up as an event too many.
  */
 export const BETWEEN_SYNCS_MS = 60_000
+const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"])
+const GRAPHQL_BODY_SCHEMA = z.object({ query: z.string() })
 
 /** Runs `use` on a store of its own whose clock stands at `start`, and removes the store's folder afterwards. */
 export async function onBench<T>(start: string, use: (bench: Bench) => Promise<T>): Promise<T> {
@@ -138,6 +150,79 @@ export async function batchCounts(subject: ConnectorSubject): Promise<{ stream: 
 
 export async function yielded(subject: ConnectorSubject, cursor: Cursor | null = null): Promise<SourceEvent[]> {
   return (await read(subject, cursor)).flatMap(({ batches }) => batches.flatMap((batch) => batch.events))
+}
+
+/** The reason of every failed item and the error of every stream, as the store holds them. */
+function reasonsOf({ db }: Pick<Bench, "db">): string[] {
+  const reasons = db.all<{ reason: string | null }>("SELECT reason FROM sync_failure UNION ALL SELECT last_error FROM sync_stream")
+  return reasons.flatMap(({ reason }) => (reason === null ? [] : [reason]))
+}
+
+/**
+ * Has the connector make every kind of read the suite has it make: a whole sync and the one that follows from its cursors, a
+ * sync that ends inside the recording and the one that goes on from there, and a check, whose failure is kept and not thrown.
+ */
+export async function everyRun(subject: ConnectorSubject): Promise<Trail> {
+  const { at, during } = subject.recorded
+  const trail: Trail = { platforms: [], thrown: [], reasons: [] }
+  const keep = (err: unknown): void => void trail.thrown.push(err)
+  const watched: ConnectorSubject = {
+    ...subject,
+    build(platform) {
+      trail.platforms.push(platform)
+      return subject.build(platform)
+    }
+  }
+  // The first read of an account, and the one every poll after it makes: from the cursors the first one stored.
+  await onBench(at, async (bench) => {
+    await syncAll(bench, watched)
+    bench.clock.advance(BETWEEN_SYNCS_MS)
+    await syncAll(bench, watched)
+    trail.reasons.push(...reasonsOf(bench))
+  })
+  // A read that ends at its window's end in the middle of what the source holds, and the one that goes on from there.
+  await onBench(during, async (bench) => {
+    await syncAll(bench, watched)
+    bench.clock.advance(Date.parse(at) - bench.clock.now())
+    await syncAll(bench, watched)
+    trail.reasons.push(...reasonsOf(bench))
+  })
+  const { connector } = fresh(watched, { clock: new FakeClock(Date.parse(at)) })
+  await connector.check(unaborted()).catch(keep)
+  return trail
+}
+
+/** Fails for a request that could change the source: anything but a GET or a HEAD, save a POST to a declared read. */
+export function checkIsRead({ method, url, body }: SeenRequest, reads: string[]): void {
+  if (READ_METHODS.has(method)) return
+  const { host, pathname } = new URL(url)
+  check(method === "POST", `a ${method} request went to ${host}: a connector only reads`)
+  check(reads.includes(pathname), `a POST went to ${host}${pathname}, which the connector does not declare as a read`)
+  check(
+    !queriesOf(body).some((query) => /\bmutation\b/.test(query)),
+    `a POST to ${host}${pathname} carries a GraphQL mutation: a connector only reads`
+  )
+}
+
+/** What of a posted body can be a GraphQL document: the `query` of a JSON object or of each entry of a JSON list, else its own text. */
+function queriesOf(body: string): string[] {
+  let json: unknown
+  try {
+    json = JSON.parse(body)
+  } catch {
+    // A body that is no JSON may be the document itself, or a form that holds it: it is looked at as the text it decodes to.
+    return [decoded(body)]
+  }
+  return (Array.isArray(json) ? json : [json]).map((one) => GRAPHQL_BODY_SCHEMA.safeParse(one).data?.query ?? "")
+}
+
+function decoded(form: string): string {
+  try {
+    return decodeURIComponent(form.replaceAll("+", " "))
+  } catch {
+    // A text with a stray percent sign is no form: it is looked at as it is.
+    return form
+  }
 }
 
 export function versionName({ source, objectId, sourceVersion }: RecordedVersion): string {

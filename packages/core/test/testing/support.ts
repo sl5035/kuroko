@@ -9,7 +9,8 @@ export const ALWAYS = [
   "yields events that fit the event schema, with the versions of each object in order",
   "sends no request to a host it has not declared",
   "reads a stream from its start when it is handed a cursor it did not write",
-  "stores nothing new and does not throw when its cursor is ahead of its window, as after the clock was set back"
+  "stores nothing new and does not throw when its cursor is ahead of its window, as after the clock was set back",
+  "only reads: no request but a GET, or a POST to a declared read that holds no GraphQL mutation"
 ]
 export const EDIT = "turns an edit into a second version of its object, and the version edited last is the one that is live"
 export const DELETION = "turns a deletion into a tombstone"

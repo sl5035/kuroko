@@ -8,12 +8,15 @@ import {
   connectorSuite,
   type RecordedExchange,
   type RecordedVersion,
-  type TestPlatform
+  type TestPlatform,
+  UnrecordedRequestError
 } from "../../src/testing/index"
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
 import { ABSENCE, allPassed, ALWAYS, DELETION, EDIT, outcomeOf, outcomes, PASSED } from "./support"
 
-const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS, UNREADABLE, AHEAD] = ALWAYS
+const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS, UNREADABLE, AHEAD, ONLY_READS] = ALWAYS
+
+const HOST = "api.example.test"
 
 const FIRST = message("m1", { text: "The rollout starts on Monday." })
 const EDITED = message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(5) })
@@ -92,24 +95,35 @@ function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): Con
   }
 }
 
-/** The connectors `build` gives, each with the members `over` makes for it in place of its own. */
-function wrapped(build: ConnectorSubject["build"], over: (inner: Connector) => Partial<Connector>): ConnectorSubject["build"] {
+/** The connectors `build` gives, each with the members `over` makes for it, on its platform, in place of its own. */
+function wrapped(
+  build: ConnectorSubject["build"],
+  over: (inner: Connector, platform: TestPlatform) => Partial<Connector>
+): ConnectorSubject["build"] {
   return (platform) => {
     const inner = build(platform)
-    return { ...inner, ...over(inner) }
+    return { ...inner, ...over(inner, platform) }
   }
+}
+
+/** Sends the made-up source one request, which no recording answers, and carries on as a connector would that awaits no answer. */
+async function ask(platform: TestPlatform, init: RequestInit, path = "/v1/items"): Promise<void> {
+  await platform.http.fetch(`https://${HOST}${path}`, init).catch((err: unknown) => {
+    if (!(err instanceof UnrecordedRequestError)) throw err
+  })
 }
 
 function subject(
   build: ConnectorSubject["build"],
   recorded: Partial<ConnectorSubject["recorded"]> = {},
-  hosts: string[] = []
+  hosts: string[] = [],
+  reads?: string[]
 ): ConnectorSubject {
-  return { build, hosts, recorded: { ...CONTENTS, ...recorded } }
+  return { build, hosts, reads, recorded: { ...CONTENTS, ...recorded } }
 }
 
 describe("connectorSuite", () => {
-  test("registers its eight tests for every connector, and one more for each kind of change the recorded source declares", () => {
+  test("registers its nine tests for every connector, and one more for each kind of change the recorded source declares", () => {
     const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
       const registered: string[] = []
       const { at: after, during, holds } = CONTENTS
@@ -390,17 +404,31 @@ describe("connectorSuite", () => {
     )
   })
 
-  test("fails a connector that asks a host it has not declared, even when it carries on after the refusal", async () => {
-    const strayRequest = async (platform: TestPlatform): Promise<void> => {
-      await platform.http.fetch("https://elsewhere.example.invalid/v1/pages").catch((err: unknown) => {
-        if (!(err instanceof HostNotAllowedError)) throw err
-      })
-    }
+  const strayRequest = async (platform: TestPlatform): Promise<void> => {
+    await platform.http.fetch("https://elsewhere.example.invalid/v1/pages").catch((err: unknown) => {
+      if (!(err instanceof HostNotAllowedError)) throw err
+    })
+  }
 
+  test("fails a connector that asks a host it has not declared, even when it carries on after the refusal", async () => {
     const ended = await outcomes(subject(paged(PAGES, { beforePage: strayRequest }), {}, ["api.example.test"]))
 
-    expect(ended[HOSTS ?? ""]).toBe("5 requests went to hosts that are not declared: elsewhere.example.invalid")
+    // Before each page of every read: five in a first sync, none in the one after it, and three each in a sync cut short and the next.
+    expect(ended[HOSTS ?? ""]).toBe("11 requests went to hosts that are not declared: elsewhere.example.invalid")
     expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test("fails a connector whose check, and no sync of it, asks a host it has not declared", async () => {
+    const straying = wrapped(paged(PAGES), (inner, platform) => ({
+      async check(signal) {
+        await strayRequest(platform)
+        return inner.check(signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(straying, {}, [HOST]), HOSTS ?? "")).toBe(
+      "1 requests went to hosts that are not declared: elsewhere.example.invalid"
+    )
   })
 
   test("fails a connector that throws for a cursor it did not write", async () => {
@@ -452,6 +480,113 @@ describe("connectorSuite", () => {
     // The last page of the chat is read again, and the loss it tells of is named after a window that ended inside the recording.
     expect(await outcomeOf(subject(stamping, { holds: HELD_AS_STAMPED }), AHEAD ?? "")).toBe(
       `a sync whose window ended at ${at(4)}, before its cursors, added 1 events`
+    )
+  })
+
+  /** A connector that sends the made-up source one request before each page it reads; `reads` are the paths it declares as reads. */
+  const sending = (init: RequestInit, path?: string, reads?: string[]): ConnectorSubject =>
+    subject(paged(PAGES, { beforePage: (platform) => ask(platform, init, path) }), {}, [HOST], reads)
+  const QUERY = "query { viewer { id } }"
+  const MUTATION = 'mutation { issueDelete(id: "1") { success } }'
+
+  test.each(["PUT", "PATCH", "DELETE"])("fails a connector that sends a %s", async (method) => {
+    expect(await outcomeOf(sending({ method }), ONLY_READS ?? "")).toBe(`a ${method} request went to ${HOST}: a connector only reads`)
+  })
+
+  test("fails a connector that posts to a path it did not declare as a read, with or without a query string", async () => {
+    const undeclared = `a POST went to ${HOST}/v1/search, which the connector does not declare as a read`
+
+    expect(await outcomeOf(sending({ method: "POST" }, "/v1/search"), ONLY_READS ?? "")).toBe(undeclared)
+    expect(await outcomeOf(sending({ method: "POST" }, "/v1/search", ["/graphql"]), ONLY_READS ?? "")).toBe(undeclared)
+    expect(await outcomeOf(sending({ method: "POST" }, "/v1/search?limit=5", ["/graphql"]), ONLY_READS ?? "")).toBe(undeclared)
+  })
+
+  test.each([
+    ["an object that holds it", JSON.stringify({ query: QUERY })],
+    ["a list of two entries, one that holds it and one with no query", JSON.stringify([{ query: QUERY }, { operationName: "Viewer" }])]
+  ])("passes a connector that posts a query to a declared read, as %s", async (_form, body) => {
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql", ["/graphql"]), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test("passes a connector that posts to a declared read with a query string: the path alone is declared", async () => {
+    const body = JSON.stringify({ query: QUERY })
+
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql?team=platform", ["/graphql"]), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test.each([
+    ["the query of an object", JSON.stringify({ query: MUTATION })],
+    ["the query of the second entry of a list", JSON.stringify([{ query: QUERY }, { query: MUTATION }])],
+    ["the body's own text", MUTATION],
+    ["a form", `query=${encodeURIComponent(MUTATION)}`],
+    ["a form in which it follows an encoded line break", `query=${encodeURIComponent(`${QUERY}\n${MUTATION}`)}`],
+    ["a form with plus signs", "query=mutation+%7B+issueDelete+%7D"]
+  ])("fails a connector that posts a mutation to a declared read, as %s", async (_form, body) => {
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql", ["/graphql"]), ONLY_READS ?? "")).toBe(
+      `a POST to ${HOST}/graphql carries a GraphQL mutation: a connector only reads`
+    )
+  })
+
+  test("tells a mutation by the word alone: a query that names a field so fails, and one that holds a longer word passes", async () => {
+    const posting = (query: string): ConnectorSubject =>
+      sending({ method: "POST", body: JSON.stringify({ query }) }, "/graphql", ["/graphql"])
+
+    expect(await outcomeOf(posting("query { mutation { id } }"), ONLY_READS ?? "")).toBe(
+      `a POST to ${HOST}/graphql carries a GraphQL mutation: a connector only reads`
+    )
+    expect(await outcomeOf(posting("query { mutations { id } }"), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test.each([
+    ["a body that is no JSON and holds no mutation, a stray percent sign included", "channel=C123&cursor=abc%"],
+    ["a JSON text, whatever the text says", JSON.stringify(MUTATION)],
+    ["no body", undefined]
+  ])("passes a connector whose post to a declared read carries %s", async (_what, body) => {
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql", ["/graphql"]), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test("passes a connector that sends a HEAD, which no path has to be declared for", async () => {
+    expect(await outcomeOf(sending({ method: "HEAD" }), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test("fails a connector whose check, and no sync of it, sends a DELETE", async () => {
+    const meddling = wrapped(paged(PAGES), (inner, platform) => ({
+      async check(signal) {
+        await ask(platform, { method: "DELETE" })
+        return inner.check(signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(meddling, {}, [HOST]), ONLY_READS ?? "")).toBe(
+      `a DELETE request went to ${HOST}: a connector only reads`
+    )
+  })
+
+  test("fails a connector that sends a DELETE only when it resumes from a cursor it wrote, as each poll after the first does", async () => {
+    const meddling = wrapped(paged(PAGES), (inner, platform) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (typeof cursor === "number") await ask(platform, { method: "DELETE" })
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(meddling, {}, [HOST]), ONLY_READS ?? "")).toBe(
+      `a DELETE request went to ${HOST}: a connector only reads`
+    )
+  })
+
+  test("fails a connector that sends a DELETE only when it polls a stream it read to its end, a minute after a whole sync", async () => {
+    // One stream, which a sync cut short inside the recording leaves in its middle: only the poll after a whole sync finds it read.
+    const chat = { chat: PAGES.chat ?? [] }
+    const meddling = wrapped(paged(chat), (inner, platform) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (cursor === chat.chat.length) await ask(platform, { method: "DELETE" })
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(meddling, {}, [HOST]), ONLY_READS ?? "")).toBe(
+      `a DELETE request went to ${HOST}: a connector only reads`
     )
   })
 
@@ -538,7 +673,6 @@ describe("connectorSuite", () => {
 })
 
 describe("connectorSuite, for a connector that reads over HTTP", () => {
-  const HOST = "api.example.test"
   const EVENTS_SCHEMA = z.array(sourceEventSchema)
   const pageUrl = (stream: string, page: number): string => `https://${HOST}/v1/${stream}/pages/${page}`
   const exchanges: RecordedExchange[] = Object.entries(PAGES).flatMap(([stream, pages]) =>
