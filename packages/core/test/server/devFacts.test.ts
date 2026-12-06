@@ -22,7 +22,7 @@ function lines(events: SourceEvent[]): string {
   return events.map((event) => `${JSON.stringify(event)}\n`).join("")
 }
 
-test("dev.seed tells whoever asked to hear of it which subjects' facts a deletion it loaded changed, once that is stored", async () => {
+test("dev.seed tells whoever asked to hear of it which subjects' facts a deletion it loaded changed", async () => {
   const bench = openBench()
   const folder = path.join(ownTempHome().home, "team")
   fs.mkdirSync(folder)
