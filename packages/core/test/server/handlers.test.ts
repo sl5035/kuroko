@@ -56,6 +56,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     modelsMayHaveChanged: () => {},
     secretSet: () => {},
     credentialsMayHaveChanged: () => {},
+    stopReads: () => {},
     stopChecks: () => {},
     stop: () => void stops.push("stop"),
     ...overrides

@@ -403,6 +403,7 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.chunksMayWait()
       scheduler.wake()
     },
+    stopReads: (accountId) => stops.stop(accountId),
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
     secretSet(accountId) {

@@ -42,6 +42,8 @@ export interface SourcesDependencies extends ConnectorSeams {
   candidates: Candidates
   /** Tells the background work that jobs may have been queued. */
   wake(): void
+  /** Calls off whatever reads the account now. */
+  stopReads(accountId: string): void
   /** Calls off the check of the account that is under way: for an account on its way out alone. */
   stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */
@@ -86,7 +88,7 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopChecks, secretSet, credentialsMayHaveChanged } =
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet, credentialsMayHaveChanged } =
     dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
@@ -208,6 +210,8 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
         if (now.account.status !== "paused") queueStreams(seams, accountId, streams)
       })
+      // Once the choice is stored: a read that is under way read by what was chosen before, and its stream is read anew if still chosen.
+      stopReads(accountId)
       wake()
       changed(context, accountId)
       return {}
@@ -222,6 +226,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         deleteAccountJobs(db, STREAM_JOBS, accountId)
         dropWaitingCheck(seams, accountId)
       })
+      stopReads(accountId)
       changed(context, accountId)
       return {}
     },
@@ -253,6 +258,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         disconnectAccount(seams, accountId)
         deleteAccountJobs(db, [CHECK_JOB, ...STREAM_JOBS], accountId)
       })
+      stopReads(accountId)
       stopChecks(accountId)
       // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
@@ -289,6 +295,8 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       candidates.set(accountId, { offerId, state: "checking", problem: null })
       // Before the check is taken: it reaches the source with the offer, also for an account whose own secret is not held.
       credentialsMayHaveChanged()
+      // The offer's check is a job, and one job runs at a time: a read that is under way would keep it waiting.
+      stopReads(accountId)
       wake()
       changed(context, accountId)
       return { offerId }

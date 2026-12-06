@@ -55,6 +55,8 @@ export interface HandlerDependencies extends DevDependencies {
   startedAt: number
   /** Told once a key or a setting has changed, either of which can change the models the core uses. */
   modelsMayHaveChanged(): void
+  /** Calls off whatever reads the account now. */
+  stopReads(accountId: string): void
   /** Calls off the check of the account that is under way: for an account on its way out alone. */
   stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */

@@ -174,6 +174,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     wake: () => void (woken += 1),
     secretSet: (accountId) => void wired.push(["secretSet", accountId, held(secrets)]),
     credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
+    stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
     stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)])
   }
   const { rpc, socketPath, logger } = await serveRpc(sourcesHandlers(dependencies))
@@ -382,8 +383,10 @@ const NAMING_AN_ACCOUNT: [method: MethodName, params: (accountId: string) => unk
 // What each method that is answered tells the rest of the core beside waking it, in order; a method that is not here tells it nothing.
 const TOLD_BY: Partial<Record<MethodName, string[]>> = {
   "sources.setSecret": ["secretSet"],
-  "sources.remove": ["stopChecks", "credentialsMayHaveChanged"],
-  "sources.replaceCredential": ["credentialsMayHaveChanged"]
+  "sources.configure": ["stopReads"],
+  "sources.pause": ["stopReads"],
+  "sources.remove": ["stopReads", "stopChecks", "credentialsMayHaveChanged"],
+  "sources.replaceCredential": ["credentialsMayHaveChanged", "stopReads"]
 }
 // The four kinds of account that are not the core's to change: what puts one of each into a bench, and answers its id.
 const UNOWNED: [kind: string, stored: (bench: Bench) => string][] = [
@@ -1143,6 +1146,18 @@ describe("sources.configure", () => {
     expect(bench.logger.records).toEqual(logged)
   })
 
+  test("calls off what reads the account once a choice is stored, the first as any later one", async () => {
+    const { peer, wiring } = await servingChecked()
+
+    await choose(peer, ["issues", "comments"], JUNE)
+    const first = wiring()
+    await choose(peer, ["issues"], JANUARY)
+
+    // A read that is under way read by what was chosen before. Nothing reads an account that was not set up, and its choice says the same.
+    const calledOff = [["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]]
+    expect([first, wiring()]).toEqual([calledOff, calledOff])
+  })
+
   test.each<[string, (CheckResult | Error | null)[]]>([
     ["no check has ended", []],
     ["the one check could not be made", [new UnavailableError()]],
@@ -1403,7 +1418,7 @@ describe("sources.configure", () => {
   )
 
   test("stores nothing of a choice whose reads it could not queue, and tells nobody of it", async () => {
-    const { bench, peer, told, wakes } = await servingChecked()
+    const { bench, peer, told, wakes, wiring } = await servingChecked()
     bench.db.exec("CREATE TRIGGER refuse_job BEFORE INSERT ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = rows(bench.db, "source_account")
 
@@ -1412,7 +1427,7 @@ describe("sources.configure", () => {
     expect(refusal).toEqual(errorOf(1, "internal", "sources.configure failed inside the core"))
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual([before, []])
     expect(readAccountState(bench.db, OWN)).toMatchObject({ configured: false, streams: [] })
-    expect([await told(), wakes()]).toEqual([[], 0])
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
   })
 
   // Another container from an earlier time has the method make each of its four writes: a row refuses one of them, and
@@ -1423,19 +1438,21 @@ describe("sources.configure", () => {
     ["the stream that was read cannot be set to be read from its start", "UPDATE ON sync_stream"],
     ["the read of what is chosen cannot be queued", "INSERT ON job"]
   ])("leaves the choice before it as it stood, its reads and its streams too, when %s", async (_what, write) => {
-    const { bench, peer, told, wakes } = await servingChecked()
+    const { bench, peer, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["comments"], JUNE)
     markRead(bench, "comments")
     bench.db.exec(`CREATE TRIGGER refuse BEFORE ${write} BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.configure", { accountId: OWN, containers: ["issues"], since: JANUARY })
 
     expect(refusal).toEqual(errorOf(1, "internal", "sources.configure failed inside the core"))
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]).toEqual(before)
-    expect([await told(), wakes()]).toEqual([[], 0])
+    // A read that is under way goes on by the choice that still stands: nothing calls it off.
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
   })
 
   test("answers not_found, stores and queues nothing and tells nobody when the account is removed while its streams are asked for", async () => {
@@ -1629,6 +1646,20 @@ describe("sources.pause and sources.resume", () => {
     ])
   })
 
+  test("a pause calls off what reads the account once it is stored, and the pause of an account that rests calls nothing off", async () => {
+    const { peer, wiring } = await servingChecked()
+    await choose(peer, ["issues"])
+    wiring()
+
+    const paused = await peer.request(1, "sources.pause", { accountId: OWN })
+    const calledOff = wiring()
+    const again = await peer.request(2, "sources.pause", { accountId: OWN })
+
+    expect([paused, again]).toEqual([successOf(1, {}), successOf(2, {})])
+    expect(calledOff).toEqual([["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]])
+    expect(wiring()).toEqual([])
+  })
+
   test("a pause takes a read away whatever its state, and keeps how far each stream was read", async () => {
     const { bench, peer } = await servingChecked()
     await choose(peer, ["issues", "comments"])
@@ -1694,13 +1725,14 @@ describe("sources.pause and sources.resume", () => {
   })
 
   test("a pause whose reads cannot be taken away leaves the account as it was, and tells nobody", async () => {
-    const { bench, peer, listed, told, wakes } = await servingChecked()
+    const { bench, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
     enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
     bench.db.exec("CREATE TRIGGER keep_job BEFORE DELETE ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.pause", { accountId: OWN })
 
@@ -1708,16 +1740,18 @@ describe("sources.pause and sources.resume", () => {
     // An account is never left at rest with a read still queued: it rests and has none, or neither.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
     expect([(await listed(OWN))?.status, reads(bench), await told(), wakes()]).toEqual(["connected", [read("issues", at(0))], [], 0])
+    expect(wiring()).toEqual([])
   })
 
   test("a pause that cannot be stored leaves the account's reads queued, and tells nobody", async () => {
-    const { bench, peer, listed, told, wakes } = await servingChecked()
+    const { bench, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
     enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
     bench.db.exec("CREATE TRIGGER keep_status BEFORE UPDATE ON source_account BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.pause", { accountId: OWN })
 
@@ -1725,10 +1759,11 @@ describe("sources.pause and sources.resume", () => {
     // An account that is still read is never left with its reads taken away: it rests and has none, or neither.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
     expect([(await listed(OWN))?.status, reads(bench), await told(), wakes()]).toEqual(["connected", [read("issues", at(0))], [], 0])
+    expect(wiring()).toEqual([])
   })
 
   test("a pause whose waiting check cannot be taken away leaves the account as it was, and tells nobody", async () => {
-    const { bench, peer, listed, told, wakes } = await servingChecked()
+    const { bench, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
     enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
     bench.db.exec(
@@ -1737,6 +1772,7 @@ describe("sources.pause and sources.resume", () => {
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.pause", { accountId: OWN })
 
@@ -1744,6 +1780,7 @@ describe("sources.pause and sources.resume", () => {
     // An account is never left at rest with a check of the next day still to come: it rests and is asked nothing, or neither.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
     expect([(await listed(OWN))?.status, reads(bench), await told(), wakes()]).toEqual(["connected", [read("issues", at(0))], [], 0])
+    expect(wiring()).toEqual([])
   })
 
   test("a resume whose reads cannot be queued leaves the account at rest, and tells nobody", async () => {
@@ -1947,7 +1984,7 @@ describe("sources.remove", () => {
     expect(bench.logger.records.slice(logged)).toEqual([{ level: "info", scope: "sources", event: "removed", fields: { accountId: OWN } }])
   })
 
-  test("calls off a check of the account, and says that credentials may have changed once it has forgotten its secrets, an offered one among them", async () => {
+  test("calls off a read and a check of the account, and says that credentials may have changed once it has forgotten its secrets, an offered one among them", async () => {
     const { bench, secrets, peer, wiring } = await servingChecked()
     insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: OTHER, createdAt: at(2) })
     secrets.set(`source.${OTHER}.token`, OTHER_TOKEN)
@@ -1959,7 +1996,8 @@ describe("sources.remove", () => {
 
     expect(answer).toEqual(successOf(2, {}))
     expect(wiring()).toEqual([
-      // The account's own check and no other's, as soon as the removal is stored: its secrets are still held then.
+      // The account's own read and check and no other's, as soon as the removal is stored: its secrets are still held then.
+      ["stopReads", OWN, heldBefore],
       ["stopChecks", OWN, heldBefore],
       // Said once, with nothing of the account in the core's hands any more, an offered secret included: what is held is another account's.
       ["credentialsMayHaveChanged", [[`source.${OTHER}.token`, OTHER_TOKEN]]]
@@ -2055,6 +2093,7 @@ describe("sources.remove", () => {
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.remove", { accountId: OWN })
 
@@ -2073,6 +2112,7 @@ describe("sources.remove", () => {
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.remove", { accountId: OWN })
 
@@ -2144,13 +2184,17 @@ describe("sources.replaceCredential", () => {
     for (const log of logs) log.assertNoContent(["quoll", "numbat"])
   })
 
-  test("says that credentials may have changed once it holds the offer", async () => {
+  test("says that credentials may have changed once it holds the offer, and then calls off what reads the account", async () => {
     const { peer, wiring } = await servingChecked()
 
     await peer.request(1, "sources.replaceCredential", OFFER)
 
-    // Said with the offer in the core's hands: its check has to reach the source with it, also where the account's own is not held.
-    expect(wiring()).toEqual([["credentialsMayHaveChanged", [OWN_HELD, OFFER_HELD]]])
+    expect(wiring()).toEqual([
+      // Said with the offer in the core's hands: its check has to reach the source with it, also where the account's own is not held.
+      ["credentialsMayHaveChanged", [OWN_HELD, OFFER_HELD]],
+      // The offer's check is a job, and one job runs at a time: a read that is under way would keep it waiting.
+      ["stopReads", OWN, [OWN_HELD, OFFER_HELD]]
+    ])
   })
 
   test.each<[string, AccountIdentity, object]>([
@@ -2235,6 +2279,7 @@ describe("sources.replaceCredential", () => {
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.replaceCredential", OFFER)
 
@@ -2373,8 +2418,10 @@ describe("each method answers as the account stands", () => {
     // With nothing, but for an offer: that is answered with the id it goes by.
     const offer = cell.method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
     expect(answer).toEqual(successOf(1, offer))
-    // What a method tells the rest of the core is the same however the account stands, and most tell it nothing.
-    expect(wiring().map(([what]) => what)).toEqual(TOLD_BY[cell.method] ?? [])
+    // What a method tells the rest of the core is the same however the account stands, and most tell it nothing. The one call
+    // that is answered and changes nothing tells it nothing either: the pause of an account that rests already.
+    const changesNothing = cell.method === "sources.pause" && cell.standing === "paused"
+    expect(wiring().map(([what]) => what)).toEqual(changesNothing ? [] : (TOLD_BY[cell.method] ?? []))
   })
 
   test.each(CELLS.filter((cell) => cell.conflict !== undefined))(
@@ -2390,6 +2437,40 @@ describe("each method answers as the account stands", () => {
       expect([secrets.names(), bench.logger.records, await told(), wakes(), wiring()]).toEqual([[], [], [], 0, []])
     }
   )
+})
+
+describe("a call whose writes cannot be committed", () => {
+  /**
+   * Has the database refuse the end of every transaction that writes an account: each statement of it is taken, and the
+   * refusal comes when it is committed, for a row its trigger wrote that names an account nobody has.
+   */
+  function refuseCommits({ db }: Bench): void {
+    db.exec(
+      `CREATE TABLE stray (account_id TEXT REFERENCES source_account(id) DEFERRABLE INITIALLY DEFERRED);
+       CREATE TRIGGER leave_stray AFTER UPDATE ON source_account BEGIN INSERT INTO stray VALUES ('an account nobody has'); END`
+    )
+  }
+
+  test.each<[MethodName, object]>([
+    ["sources.configure", { containers: ["issues", "comments"], since: null }],
+    ["sources.pause", {}],
+    ["sources.remove", {}]
+  ])("%s calls nothing off and tells nobody: the account, its jobs and its secrets are as they were", async (method, more) => {
+    const { bench, secrets, peer, told, wakes, wiring } = await servingChecked()
+    await choose(peer, ["issues"])
+    refuseCommits(bench)
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]
+    await told()
+    wakes()
+    wiring()
+
+    const refusal = await peer.request(1, method, { accountId: OWN, ...more })
+
+    expect(refusal).toEqual(errorOf(1, "internal", `${method} failed inside the core`))
+    expect([rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]).toEqual(before)
+    // A read or a check that is under way goes on: what would have ended it was never stored.
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
+  })
 })
 
 describe("an account's three kinds of state", () => {
