@@ -308,8 +308,8 @@ describe("the removal of an account, and the timeline", () => {
   })
 
   test("afterwards no name of it remains in a table of the timeline or is found by its parts, and each is overwritten in its row, in its entries in the tables' indexes and in the index of name parts, once the log is emptied into the database file", async () => {
-    // No promise for a whole file: in a store of thousands of names a page that an index split can keep a copy of a name
-    // outside its entries, and the index of name parts a few letters that a page of its own began with.
+    // No promise for a whole file: a page the engine rearranged can keep a copy of a deleted row or entry in its unused part,
+    // in a small store too, and the index of name parts a few letters that a page of its own began with.
     const bench = filled()
     // What the timeline holds reaches the file itself, so that the removal has the file to overwrite and not only the log.
     bench.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")

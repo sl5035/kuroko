@@ -172,8 +172,8 @@ describe("a deletion and the timeline", () => {
   })
 
   test("what a deleted message decided is overwritten in its rows, and a deleted issue's name in its row, in its entries in the table's indexes and in the index of name parts, once the log is emptied into the database file", async () => {
-    // No promise for a whole file: in a store of thousands of names a page that an index split can keep a copy of a name
-    // outside its entries, and the index of name parts a few letters that a page of its own began with.
+    // No promise for a whole file: a page the engine rearranged can keep a copy of a deleted row or entry in its unused part,
+    // in a small store too, and the index of name parts a few letters that a page of its own began with.
     const bench = withFacts()
     // What the timeline holds reaches the file itself, so that the erasure has the file to overwrite and not only the log.
     bench.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")

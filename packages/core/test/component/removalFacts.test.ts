@@ -49,8 +49,8 @@ async function untilRemoved({ platform }: TestCore, own: Db): Promise<void> {
 
 describe("a core started on a data folder in which the removal of an account was begun", () => {
   test("tells whoever asked to hear of it which subjects' facts a step changed, and has the account's names overwritten in their rows, in their entries in the tables' indexes and in the index of name parts, once the log is emptied into the database file", async () => {
-    // No promise for a whole file: in a store of thousands of names a page that an index split can keep a copy of a name
-    // outside its entries, and the index of name parts a few letters that a page of its own began with.
+    // No promise for a whole file: a page the engine rearranged can keep a copy of a deleted row or entry in its unused part,
+    // in a small store too, and the index of name parts a few letters that a page of its own began with.
     const temp = ownTempHome()
     const clock = new FakeClock(START)
     const db = openStore({ paths: temp.paths, clock, logger: new MemoryLogger(), vecExtensionPath: null })
