@@ -126,7 +126,7 @@ A made-up sample workspace in `fixtures/workspaces/small` enters through the fix
 - **Keyword search** uses SQLite's full-text search with BM25 ranking. The user's text is never passed to the database as query syntax.
 - **Exact keys** such as an issue key are looked up directly and come first.
 - **Search by meaning** embeds the question with a cloud model and compares vectors: a first pass on sign bits, then exact re-scoring of the best candidates.
-- **Retrieval** runs the three legs and fuses them by rank. Only search by meaning has time caps: 900 ms for the question's vector to arrive, which is longer than a request on an idle connection was measured to take, and the leg is left out once the whole search has taken 1,300 ms. Retrieval never fails because that leg could not take part; the answer then rests on keyword search and says so.
+- **Retrieval** runs the three legs and fuses them by rank. Only search by meaning has time caps: 900 ms for the question's vector to arrive, which is longer than a request was measured to take when it followed 25 seconds or more without one, and the leg is left out once the whole search has taken 1,300 ms. Retrieval never fails because that leg could not take part; the answer then rests on keyword search and says so.
 
 ### Models
 
