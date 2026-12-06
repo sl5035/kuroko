@@ -7,10 +7,13 @@ export type Fetch = typeof globalThis.fetch
 
 /** The hosts the core may talk to, as `host` or `host:port`; each enabled provider and source adds its own. */
 export interface AllowList {
-  allow(host: string): void
+  /** `profile` says how the host's responses tell of its rate limit; allowing a host again replaces what was said of it. */
+  allow(host: string, profile?: RateProfile | null): void
   revoke(host: string): void
   has(host: string): boolean
   hosts(): string[]
+  /** The profile the host was allowed with, on this list or else in a part of it; null for a host that has none. */
+  profile(host: string): RateProfile | null
   /**
    * A list of its own for one part of the core, whose hosts this list holds too. What the part revokes is its own
    * alone: a host that was also allowed on this list, or in another part of it, stays.
@@ -78,17 +81,21 @@ const HTTP_DATE = z
 
 /** Entries match a URL's host exactly, ignoring case: there are no wildcards, and a non-default port is part of the entry. */
 export function createAllowList(initial: string[] = []): AllowList {
-  const entries = new Set(initial.map((host) => host.toLowerCase()))
+  const entries = new Map<string, RateProfile | null>(initial.map((host) => [host.toLowerCase(), null]))
   const parts: AllowList[] = []
   return {
-    allow(host) {
-      entries.add(host.toLowerCase())
+    allow(host, profile = null) {
+      entries.set(host.toLowerCase(), profile)
     },
     revoke(host) {
       entries.delete(host.toLowerCase())
     },
     has: (host) => entries.has(host.toLowerCase()) || parts.some((part) => part.has(host)),
-    hosts: () => [...new Set([...entries, ...parts.flatMap((part) => part.hosts())])].sort(),
+    hosts: () => [...new Set([...entries.keys(), ...parts.flatMap((part) => part.hosts())])].sort(),
+    profile(host) {
+      const own = entries.get(host.toLowerCase()) ?? null
+      return own ?? parts.map((part) => part.profile(host)).find((profile) => profile !== null) ?? null
+    },
     part() {
       const part = createAllowList()
       parts.push(part)

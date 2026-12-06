@@ -1,6 +1,24 @@
 import { describe, expect, test } from "vitest"
-import { createAllowList, createHttp, HostNotAllowedError, type Fetch } from "../../src/platform/http"
+import { createAllowList, createHttp, HostNotAllowedError, type Fetch, type RateProfile } from "../../src/platform/http"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
+
+// Two budgets of fixed names that refill all the time: their resets are in milliseconds, and are never waited for.
+const REFILLING: RateProfile = {
+  budgets: [
+    { resource: "requests", remainingHeader: "x-ratelimit-requests-remaining", resetHeader: "x-ratelimit-requests-reset" },
+    { resource: "complexity", remainingHeader: "x-ratelimit-complexity-remaining", resetHeader: "x-ratelimit-complexity-reset" }
+  ],
+  resourceHeader: null,
+  resetUnit: "milliseconds",
+  limitedUntilReset: false
+}
+// One budget for each resource a response names, whole again when its window ends: a reset in seconds, which is waited for.
+const WINDOWED: RateProfile = {
+  budgets: [{ resource: null, remainingHeader: "x-ratelimit-remaining", resetHeader: "x-ratelimit-reset" }],
+  resourceHeader: "x-ratelimit-resource",
+  resetUnit: "seconds",
+  limitedUntilReset: true
+}
 
 type Respond = (request: Request) => Response
 
@@ -101,6 +119,62 @@ describe("createAllowList", () => {
     expect(allowedElsewhere).toEqual(["own.example.com", "shared.example.com"])
     expect(allowList.hosts()).toEqual(["own.example.com"])
     expect(allowList.has("shared.example.com")).toBe(false)
+  })
+
+  test("keeps the profile a host was allowed with, whatever case the host is written in", () => {
+    const allowList = createAllowList()
+    allowList.allow("API.Example.com", WINDOWED)
+
+    expect(allowList.profile("api.example.com")).toBe(WINDOWED)
+    expect(allowList.profile("Api.EXAMPLE.com")).toBe(WINDOWED)
+    expect(allowList.hosts()).toEqual(["api.example.com"])
+    expect(allowList.profile("other.example.com")).toBeNull()
+    expect(createAllowList(["api.example.com"]).profile("api.example.com")).toBeNull()
+  })
+
+  test("allowing a host again replaces its profile, and revoking the host forgets it", () => {
+    const allowList = createAllowList()
+    allowList.allow("api.example.com", WINDOWED)
+
+    allowList.allow("API.Example.com", REFILLING)
+    expect(allowList.profile("api.example.com")).toBe(REFILLING)
+    allowList.allow("api.example.com")
+    expect([allowList.profile("api.example.com"), allowList.has("api.example.com")]).toEqual([null, true])
+    allowList.allow("api.example.com", WINDOWED)
+    allowList.revoke("api.example.com")
+    expect([allowList.profile("api.example.com"), allowList.has("api.example.com")]).toEqual([null, false])
+  })
+
+  test("finds a profile given in a part, while another part knows nothing of it", () => {
+    const allowList = createAllowList(["own.example.com"])
+    const sources = allowList.part()
+    const speech = allowList.part()
+    sources.allow("API.Example.com", WINDOWED)
+
+    expect(allowList.profile("api.example.com")).toBe(WINDOWED)
+    expect(sources.profile("api.example.com")).toBe(WINDOWED)
+    expect(speech.profile("api.example.com")).toBeNull()
+    sources.revoke("api.example.com")
+    expect(allowList.profile("api.example.com")).toBeNull()
+  })
+
+  // A host that another part of the core allowed on the list itself is still read the way its source's part says.
+  test("takes a part's profile for a host the list itself allows without one, and its own before a part's", () => {
+    const allowList = createAllowList(["localhost:4010"])
+    allowList.part().allow("localhost:4010", REFILLING)
+
+    expect(allowList.profile("localhost:4010")).toBe(REFILLING)
+    allowList.allow("localhost:4010", WINDOWED)
+    expect(allowList.profile("localhost:4010")).toBe(WINDOWED)
+  })
+
+  test("of two parts that give one host a profile, takes that of the part made first", () => {
+    const allowList = createAllowList()
+    const first = allowList.part()
+    allowList.part().allow("localhost:4010", REFILLING)
+    first.allow("localhost:4010", WINDOWED)
+
+    expect(allowList.profile("localhost:4010")).toBe(WINDOWED)
   })
 })
 
