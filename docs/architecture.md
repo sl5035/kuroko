@@ -84,7 +84,7 @@ Retrieval runs three legs and fuses them by rank.
 
 ### Models
 
-- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast`, `embed` and `classify` are asked for today, the last for the check of each line an answer shows.
+- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast`, `embed` and `classify` are asked for today, the last for the check of each of an answer's lines that cites an excerpt.
 - **One adapter per provider** (OpenAI and Anthropic) uses the provider's own SDK with the core's `fetch` injected, so requests pass the allow-list.
 - **Every call that asks for text** has a first-token deadline, an overall limit and a breaker for its role. A meter records tokens, cost and timings for every call, with no content.
 
