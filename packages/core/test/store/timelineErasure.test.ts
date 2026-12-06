@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, type AliasTarget } from "../../src/store/aliases"
 import { accountClaimObjects, insertClaim, type FactKey } from "../../src/store/claims"
-import type { Db, SqlValue } from "../../src/store/database"
+import type { Db } from "../../src/store/database"
 import { accountEntityIds, deleteEntity, deleteUnspokenTopic, objectEntityId, readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
 import { deleteAccountExtractionRuns } from "../../src/store/extractionRuns"
@@ -10,6 +10,7 @@ import { deleteKeyFacts } from "../../src/store/facts"
 import { accountIdentities, deleteIdentity, deletePrincipal, forgetUnsharedName, hasIdentity } from "../../src/store/people"
 import { ISSUE_OBJECT, OWNER, said } from "../ledger/support"
 import { insert } from "./migrations/support"
+import { planOf } from "./support"
 import { ACCOUNT, CHANGED, CREATED, insertFact, ISSUE, plainChange, RECORDED, retract, timelineDatabase } from "./timelineTables/support"
 
 /** A second workspace of the same tracker. */
@@ -74,14 +75,6 @@ function count(db: Db, table: "claim" | "fact" | "fact_claim" | "extraction_run"
 /** How many rows the connection has changed so far, in any table and by any means. */
 function changes(db: Db): number {
   return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
-}
-
-/** The steps the engine takes for a statement, as one line. */
-function plan(db: Db, sql: string, ...params: SqlValue[]): string {
-  return db
-    .all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params)
-    .map((step) => step.detail)
-    .join(" | ")
 }
 
 describe("the names", () => {
@@ -372,73 +365,26 @@ describe("the notes that an extraction ran", () => {
 })
 
 describe("the statements of an erasure and of a removal", () => {
-  // Each statement as its function holds it: one that changes takes its copy here with it.
-  const STATEMENTS: [what: string, sql: string, params: SqlValue[], index: string][] = [
-    [
-      "the names of a target",
-      "DELETE FROM alias WHERE target_kind = ? AND target_id = ?",
-      ["entity", ISSUE],
-      "sqlite_autoindex_alias_1 (target_kind=? AND target_id=?)"
-    ],
-    [
-      "the names read from an object",
-      "DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE account_id = ? AND source = ? AND object_id = ?)",
-      [ACCOUNT, "linear", "issue:ENG-101"],
-      "alias_claim (claim_id=?)"
-    ],
-    [
-      "the names read about a subject",
-      "DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE subject_id = ?)",
-      [ISSUE],
-      "alias_claim (claim_id=?)"
-    ],
+  // Each statement is its function's own, explained as the function runs it.
+  const STATEMENTS: [what: string, work: (db: Db) => unknown, index: string][] = [
+    ["the names of a target", (db) => deleteAliases(db, "entity", ISSUE), "sqlite_autoindex_alias_1 (target_kind=? AND target_id=?)"],
+    ["the names read from an object", (db) => deleteAliasesReadFrom(db, ISSUE_OBJECT), "alias_claim (claim_id=?)"],
+    ["the names read about a subject", (db) => deleteAliasesReadAbout(db, ISSUE), "alias_claim (claim_id=?)"],
     [
       "the entity of an object",
-      "SELECT id FROM entity WHERE account_id = ? AND source = ? AND object_id = ?",
-      [ACCOUNT, "linear", "issue:ENG-101"],
+      (db) => objectEntityId(db, ISSUE_OBJECT),
       "sqlite_autoindex_entity_2 (account_id=? AND source=? AND object_id=?)"
     ],
-    [
-      "every version of a key",
-      "DELETE FROM fact WHERE subject_id = ? AND predicate = ?",
-      [ISSUE, "owner"],
-      "fact_key (subject_id=? AND predicate=?)"
-    ],
-    [
-      "an account's entities",
-      "SELECT id FROM entity WHERE account_id = ? LIMIT ?",
-      [ACCOUNT, 2],
-      "sqlite_autoindex_entity_2 (account_id=?)"
-    ],
-    [
-      "the objects of an account's claims",
-      `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM claim
-       WHERE account_id = ? ORDER BY source, object_id LIMIT ?`,
-      [ACCOUNT, 2],
-      "claim_object (account_id=?)"
-    ],
-    [
-      "an account's identities",
-      "SELECT id, principal_id AS principalId FROM identity WHERE account_id = ? LIMIT ?",
-      [ACCOUNT, 4],
-      "sqlite_autoindex_identity_2 (account_id=?)"
-    ],
-    [
-      "whether a person is known",
-      "SELECT 1 AS found FROM identity WHERE principal_id = ? LIMIT 1",
-      ["principal-theo"],
-      "identity_principal (principal_id=?)"
-    ],
-    [
-      "an account's extraction runs",
-      "DELETE FROM extraction_run WHERE rowid IN (SELECT rowid FROM extraction_run WHERE account_id = ? LIMIT ?)",
-      [ACCOUNT, 100],
-      "extraction_run_unit (account_id=?)"
-    ]
+    ["every version of a key", (db) => deleteKeyFacts(db, OWNER), "fact_key (subject_id=? AND predicate=?)"],
+    ["an account's entities", (db) => accountEntityIds(db, ACCOUNT, 2), "sqlite_autoindex_entity_2 (account_id=?)"],
+    ["the objects of an account's claims", (db) => accountClaimObjects(db, ACCOUNT, 2), "claim_object (account_id=?)"],
+    ["an account's identities", (db) => accountIdentities(db, ACCOUNT, 4), "sqlite_autoindex_identity_2 (account_id=?)"],
+    ["whether a person is known", (db) => hasIdentity(db, "principal-theo"), "identity_principal (principal_id=?)"],
+    ["an account's extraction runs", (db) => deleteAccountExtractionRuns(db, ACCOUNT, 100), "extraction_run_unit (account_id=?)"]
   ]
 
-  test.each(STATEMENTS)("%s: found through an index, and no table is read whole or sorted for it", (_what, sql, params, index) => {
-    const steps = plan(timelineDatabase(), sql, ...params)
+  test.each(STATEMENTS)("%s: found through an index, and no table is read whole or sorted for it", (_what, work, index) => {
+    const steps = planOf(timelineDatabase(), work)
 
     expect(steps).toContain(index)
     expect(steps).not.toContain("SCAN")

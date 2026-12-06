@@ -3,11 +3,12 @@ import { ensureEntity, recomputeKey, replaceObjectClaims } from "../../src/ledge
 import { episodeIdOf } from "../../src/ledger/ids"
 import { insertAccount } from "../../src/store/accounts"
 import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
-import type { Db, SqlValue } from "../../src/store/database"
+import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
 import { currentFacts, factEvidence, factHistory, factsAsOf, type Fact } from "../../src/store/facts"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
+import { planOf } from "./support"
 import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
 
 /** When the store first took the issue in. */
@@ -57,14 +58,6 @@ function values(facts: readonly Fact[]): string[] {
 /** The values a key held at a moment, as it is believed now or, with a second moment, as it was believed at that one. */
 function heldAt(db: Db, key: FactKey, at: string, believedAt?: string): string[] {
   return values(factsAsOf(db, key, { at, believedAt }))
-}
-
-/** The steps the engine takes for a statement, as one line. */
-function plan(db: Db, sql: string, ...params: SqlValue[]): string {
-  return db
-    .all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params)
-    .map((step) => step.detail)
-    .join(" | ")
 }
 
 describe("factsAsOf", () => {
@@ -429,24 +422,6 @@ describe("the reads of the timeline", () => {
   // The list of accounts is the one table every read reads whole, to learn which are on their way out: a handful of rows.
   const butAccounts = (steps: string): string => steps.replaceAll("SCAN source_account", "")
 
-  /** The steps the engine takes for the statement a read runs: the read's own, noted as the read hands it to the connection. */
-  function planOf(db: Db, read: (noting: Db) => unknown): string {
-    const ran: { sql: string; params: SqlValue[] }[] = []
-    const noting: Db = {
-      ...db,
-      all<T extends object>(sql: string, ...params: SqlValue[]): T[] {
-        ran.push({ sql, params })
-        return db.all<T>(sql, ...params)
-      },
-      get<T extends object>(sql: string, ...params: SqlValue[]): T | undefined {
-        ran.push({ sql, params })
-        return db.get<T>(sql, ...params)
-      }
-    }
-    read(noting)
-    return ran.map(({ sql, params }) => plan(db, sql, ...params)).join(" || ")
-  }
-
   test("find a key's stretches through the index of the key, and sort no more than those that start at one instant", () => {
     const db = timelineDatabase()
 
@@ -497,8 +472,8 @@ describe("the reads of the timeline", () => {
     // A plan marks so a condition that is worked out for every row the statement finds, and not once for the statement.
     for (const steps of ofOneKey) expect(steps).not.toContain("CORRELATED")
     expect(entity).toMatch(/^SEARCH entity USING INDEX sqlite_autoindex_entity_1 \(id=\?\)/)
-    // What speaks of a topic is found by the topic's id.
-    expect(entity).toContain("SEARCH claim USING INDEX claim_key (subject_id=?)")
+    // What speaks of a topic is found by the topic's id, both times the read asks: for an account that stays, and for one that goes.
+    expect(entity.match(/SEARCH claim USING INDEX claim_key \(subject_id=\?\)/g)).toHaveLength(2)
     expect(butAccounts(entity)).not.toContain("SCAN")
   })
 })
