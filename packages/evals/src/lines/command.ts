@@ -206,7 +206,7 @@ function failureOf(call: string): string[] {
 
 /**
  * What keeps a run from being kept, a sentence for each cause with its lines. The score is read against every line, so each needs a
- * verdict, and a call that failed is replayed otherwise than it ran: tried again it waits on the clock, and failures can open a breaker.
+ * verdict, and a call that failed is replayed otherwise than it ran: failures can open a breaker.
  */
 function faultsOf(checked: readonly Asked[]): string[] {
   const ids = (lines: readonly Asked[]): string => lines.map(({ line }) => line.id).join(", ")
