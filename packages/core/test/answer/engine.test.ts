@@ -2807,6 +2807,29 @@ describe("an answer in a store whose setting lets a checked line be withdrawn", 
     expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", ...WITHDRAWN }])
   })
 
+  test("ends as not recorded, unsupported, when its headline is withdrawn after the line under it was dropped for a source that changed: that a line was shown and taken away says more than that a source changed", async () => {
+    const { bench, engine, runner, told, logger } = await withdrawing()
+    const afterTheHeadline = pause()
+    const whileTheHeadlineIsChecked = pause()
+    runner.reply(said(`${OWNER_LINE}\n`), afterTheHeadline.step, said(`${CAP_LINE}\n`), ended())
+    runner.check(whileTheHeadlineIsChecked.step, ...contradictedBy("E1.3"))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await afterTheHeadline.reached
+    await whileTheHeadlineIsChecked.reached
+    append(bench, [removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")])
+    await deriveQueued(bench)
+    afterTheHeadline.resume()
+    await eventLoopTurn()
+    whileTheHeadlineIsChecked.resume()
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(checksTold(told, id)).toEqual([{ n: 1, ...WITHDRAWN }])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", text: null })
+    expect(logged(logger)).toMatchObject({ ...NONE_COUNTED, lines: 1, withdrawn: 1, droppedStale: 1 })
+  })
+
   test("takes the time to the first confirmed line back with the line: a bullet that was confirmed and then went with its headline leaves the timings without one, and the log line with no line confirmed", async () => {
     const { engine, runner, told, logger } = await withdrawing()
     const whileTheHeadlineIsChecked = pause()
