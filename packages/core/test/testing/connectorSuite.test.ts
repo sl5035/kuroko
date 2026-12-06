@@ -799,7 +799,8 @@ describe("connectorSuite, for a connector that reads over HTTP", () => {
 
     expect(ended).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
     // Without the responses of the latest moment, the reading from the start that is made then has nothing to play back.
-    expect(lacking[TWICE ?? ""]).toBe(`no unused recording answers GET ${HOST}`)
+    const asked = `asked by a sync of stream "chat" from no cursor at ${at(62)}`
+    expect(lacking[TWICE ?? ""]).toBe(`no unused recording answers GET ${HOST}/v1/chat/pages/0?until=${at(62)}, ${asked}`)
   })
 
   test("fails every test of a connector whose host was not declared, but the one that asks nothing: its requests are refused", async () => {

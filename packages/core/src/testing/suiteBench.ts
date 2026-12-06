@@ -10,7 +10,7 @@ import {
   type SourceEvent
 } from "../connectors/contract"
 import { appendBatch, appendReading } from "../ingest/append"
-import { isoTime } from "../ingest/encoding"
+import { failureCode, isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
 import { createAllowList } from "../platform/http"
 import { type Random, seededRandom } from "../platform/random"
@@ -18,7 +18,7 @@ import { insertAccount, openStore, readHead, readStream, type Db, type EventOp }
 import type { ConnectorSubject, RecordedObject, RecordedSource, RecordedVersion, StagedReplies } from "./connectorSuite"
 import { FakeClock } from "./fakeClock"
 import { MemoryLogger } from "./memoryLogger"
-import type { SeenRequest } from "./recordedHttp"
+import { type SeenRequest, UnrecordedRequestError } from "./recordedHttp"
 import { tempHome } from "./tempHome"
 import { createTestPlatform, type TestPlatform } from "./testPlatform"
 
@@ -112,9 +112,8 @@ export async function syncAll({ db, accountId, clock, random }: Bench, subject: 
   let inserted = 0
   const read: Outcome["read"] = []
   for (const stream of await connector.streams()) {
-    const result = await syncStream(
-      { db, clock, random, logger: platform.logger },
-      { account: { id: accountId }, connector, stream, signal: unaborted() }
+    const result = await located(platform, syncOf({ db, accountId }, stream), () =>
+      syncStream({ db, clock, random, logger: platform.logger }, { account: { id: accountId }, connector, stream, signal: unaborted() })
     )
     inserted += result.inserted
     read.push({ stream, batches: result.batches, events: result.inserted + result.duplicates })
@@ -129,25 +128,29 @@ export async function syncPart(
   stream: string,
   batches: number
 ): Promise<void> {
-  const { connector } = fresh(subject, { clock, random })
+  const { platform, connector } = fresh(subject, { clock, random })
   const windowEnd = isoTime(clock.now())
   let stored = 0
-  for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
-    appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd })
-    stored += 1
-    if (stored === batches) break
-  }
+  await located(platform, syncFrom(stream, null), async () => {
+    for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
+      appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd })
+      stored += 1
+      if (stored === batches) break
+    }
+  })
 }
 
 /** Reads every stream again from no cursor into a store that holds it already, and returns how many events that added. */
 export async function replay({ db, accountId, clock, random }: Bench, subject: ConnectorSubject): Promise<number> {
-  const { connector } = fresh(subject, { clock, random })
+  const { platform, connector } = fresh(subject, { clock, random })
   const windowEnd = isoTime(clock.now())
   let inserted = 0
   for (const stream of await connector.streams()) {
-    for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
-      inserted += appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd }).inserted
-    }
+    await located(platform, syncFrom(stream, null), async () => {
+      for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
+        inserted += appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd }).inserted
+      }
+    })
   }
   return inserted
 }
@@ -159,7 +162,9 @@ export async function read(subject: ConnectorSubject, cursor: Cursor | null = nu
   const streams: { stream: string; batches: Batch[] }[] = []
   for (const stream of await connector.streams()) {
     const batches: Batch[] = []
-    for await (const batch of connector.sync(stream, cursor, window, unaborted())) batches.push(batch)
+    await located(platform, syncFrom(stream, cursor), async () => {
+      for await (const batch of connector.sync(stream, cursor, window, unaborted())) batches.push(batch)
+    })
     streams.push({ stream, batches })
   }
   return streams
@@ -175,8 +180,8 @@ export async function yielded(subject: ConnectorSubject, cursor: Cursor | null =
 
 /** What the connector's check says of a credential, on the responses staged for it. */
 export async function checked(subject: ConnectorSubject, staged: StagedReplies): Promise<CheckResult> {
-  const { connector } = fresh(subject, { clock: new FakeClock(Date.parse(subject.recorded.at)) }, staged)
-  return connector.check(unaborted())
+  const { platform, connector } = fresh(subject, { clock: new FakeClock(Date.parse(subject.recorded.at)) }, staged)
+  return located(platform, "a check of the credential", () => connector.check(unaborted()))
 }
 
 /**
@@ -191,9 +196,8 @@ export async function syncUntilFailure(
   const { platform, connector } = fresh(subject, { clock, random }, staged)
   for (const stream of await connector.streams()) {
     try {
-      await syncStream(
-        { db, clock, random, logger: platform.logger },
-        { account: { id: accountId }, connector, stream, signal: unaborted() }
+      await located(platform, syncOf({ db, accountId }, stream), () =>
+        syncStream({ db, clock, random, logger: platform.logger }, { account: { id: accountId }, connector, stream, signal: unaborted() })
       )
     } catch (err) {
       return { failed: { thrown: err, stream }, reasons: reasonsOf({ db }) }
@@ -206,6 +210,40 @@ export async function syncUntilFailure(
 function reasonsOf({ db }: Pick<Bench, "db">): string[] {
   const reasons = db.all<{ reason: string | null }>("SELECT reason FROM sync_failure UNION ALL SELECT last_error FROM sync_stream")
   return reasons.flatMap(({ reason }) => (reason === null ? [] : [reason]))
+}
+
+/** A request of one of the suite's reads that no recording answers, named with the read that made it and what it asked for. */
+class UnansweredReadError extends UnrecordedRequestError {}
+
+/**
+ * Runs one read of a connector. When a request of it finds no recorded response, says which read that was and what its last
+ * request asked for: the HTTP double names the host alone, which is too little to mend a recorded source by.
+ */
+async function located<T>({ http, clock }: TestPlatform, what: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read()
+  } catch (err) {
+    if (!(err instanceof UnrecordedRequestError) || err instanceof UnansweredReadError) throw err
+    const asked = http.requests.at(-1)
+    // A connector that asks through another double than its platform's leaves no request here: its read is named without a path.
+    const { pathname, search } = asked === undefined ? { pathname: "", search: "" } : new URL(asked.url)
+    throw new UnansweredReadError(`${err.message}${pathname}${search}, asked by ${what} at ${isoTime(clock.now())}`)
+  }
+}
+
+/** Names a sync of a stream by the cursor it starts from, for `located`. */
+function syncFrom(stream: string, cursor: unknown): string {
+  return `a sync of stream ${JSON.stringify(stream)} from ${cursor === null ? "no cursor" : "a cursor"}`
+}
+
+/** Names a sync of a stream from whatever cursor the store holds for it. */
+function syncOf({ db, accountId }: Pick<Bench, "db" | "accountId">, stream: string): string {
+  return syncFrom(stream, readStream(db, { accountId, stream })?.cursor ?? null)
+}
+
+/** What a read ended as, for a message: its code or class, and for a request no recording answered what was said of it. */
+export function endedAs(err: unknown): string {
+  return err instanceof UnansweredReadError ? err.message : failureCode(err)
 }
 
 /** The recording itself and every section the recorded source declares: all of it that holds responses. */
@@ -308,10 +346,14 @@ export async function listedPages(
   stream: string,
   cursor: Cursor | null
 ): Promise<IdPage[]> {
-  const { connector } = fresh(subject, { clock, random }, staged)
-  check(connector.listIds !== undefined, "the recorded source declares a listing, and the connector has none")
+  const { platform, connector } = fresh(subject, { clock, random }, staged)
+  const { listIds } = connector
+  check(listIds !== undefined, "the recorded source declares a listing, and the connector has none")
   const pages: IdPage[] = []
-  for await (const page of connector.listIds(stream, cursor, unaborted())) pages.push(page)
+  const what = `a listing of stream ${JSON.stringify(stream)} from ${cursor === null ? "its start" : "the cursor of a page"}`
+  await located(platform, what, async () => {
+    for await (const page of listIds.call(connector, stream, cursor, unaborted())) pages.push(page)
+  })
   return pages
 }
 
@@ -340,8 +382,9 @@ export async function askById(
   subject: ConnectorSubject,
   fetched: NonNullable<RecordedSource["fetched"]>
 ): Promise<{ added: number; failures: number }> {
-  const { connector } = fresh(subject, { clock, random }, fetched)
-  check(connector.fetch !== undefined, "the recorded source says what asking by id shows, and the connector cannot be asked")
+  const { platform, connector } = fresh(subject, { clock, random }, fetched)
+  const { fetch } = connector
+  check(fetch !== undefined, "the recorded source says what asking by id shows, and the connector cannot be asked")
   const byStream = new Map<string, ItemRef[]>()
   for (const { source, objectId } of [...fetched.live, ...fetched.deleted, ...fetched.hidden]) {
     const head = readHead(db, { accountId, source, objectId })
@@ -361,7 +404,8 @@ export async function askById(
   }
   const result = { added: 0, failures: 0 }
   for (const [stream, items] of byStream) {
-    const reading = await connector.fetch(stream, items, unaborted())
+    const what = `a read of ${items.length} objects of stream ${JSON.stringify(stream)} by id`
+    const reading = await located(platform, what, () => fetch.call(connector, stream, items, unaborted()))
     const foreign = reading.events.filter((event) => event.source !== connector.source).length
     check(foreign === 0, `asked by id, the connector answered with ${foreign} events of another source than its own`)
     const appended = appendReading({ db, clock, random }, { accountId, stream, source: connector.source, reading })

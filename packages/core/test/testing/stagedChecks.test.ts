@@ -12,10 +12,11 @@ import type {
 } from "../../src/connectors/contract"
 import { AuthFailedError, RateLimitedError, SchemaDriftError, UnavailableError } from "../../src/connectors/errors"
 import { KurokoError } from "../../src/platform/errors"
-import { HostNotAllowedError } from "../../src/platform/http"
+import { createAllowList, HostNotAllowedError } from "../../src/platform/http"
 import {
   type ConnectorSubject,
   connectorSuite,
+  createTestPlatform,
   EXAMPLE_HOSTS,
   type RecordedExchange,
   type RecordedSource,
@@ -26,8 +27,12 @@ import {
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
 import { ABSENCE, ALWAYS, broken, correct, DELETION, EDIT, EXAMPLE, outcomeOf, PASSED } from "./support"
 
-// Three of the tests every connector gets: the sixth and the ninth judge every request of every read the suite makes.
+// Seven of the tests every connector gets: the sixth and the ninth judge every request of every read the suite makes.
+const TWICE = ALWAYS[0]
+const STOPPED = ALWAYS[1]
 const HOSTS = ALWAYS[5]
+const UNREADABLE = ALWAYS[6]
+const AHEAD = ALWAYS[7]
 const ONLY_READS = ALWAYS[8]
 const OWN_SOURCE = ALWAYS[9]
 
@@ -407,6 +412,24 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
       ["chat", { v: 1, page: 1 }],
       ["tracker", null]
     ])
+  })
+
+  test("asks by id and lists on the connector itself: a read that reaches the connector's other members finds them", async () => {
+    // As a connector written as a class: what it answers by id and what it lists look at the connector the read was called on.
+    const selfReading = broken((connector) => ({
+      async fetch(stream, items, signal) {
+        const reading = await whole(connector).fetch(stream, items, signal)
+        return { ...reading, events: reading.events.map((event) => ({ ...event, source: this.source ?? "nobody's" })) }
+      },
+      async *listIds(stream, cursor, signal) {
+        for await (const page of whole(connector).listIds(stream, cursor, signal)) {
+          yield { ...page, ids: page.ids.filter(({ kind }) => this.capabilities?.listed.includes(kind)) }
+        }
+      }
+    }))
+
+    expect(await outcomeOf(selfReading, BY_ID)).toBe(PASSED)
+    expect(await outcomeOf(selfReading, LISTING)).toBe(PASSED)
   })
 
   const startled = (): never => {
@@ -1284,5 +1307,137 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
       "an object the feed itself removes belongs in deleted or missing"
     expect(await outcomeOf(unbroken(removed), BY_ID)).toBe(misplaced)
     expect(await outcomeOf(unbroken(removed), LISTING)).toBe(misplaced)
+  })
+})
+
+describe("connectorSuite, on a request that no recorded response answers", () => {
+  /** How the HTTP double begins what it says of such a request: with its method and its host, to which the suite adds the rest. */
+  const UNANSWERED = `no unused recording answers GET ${HOST}`
+  // The recording without the second page of the tracker: every read of that stream from its start asks for the page in vain.
+  const withoutAPage = unbroken({
+    exchanges: (EXAMPLE.exchanges ?? []).filter(({ request }) => !request.url.endsWith("/v1/streams/tracker/pages/1"))
+  })
+  // A connector that asks its source what is newest up to its window's end, whenever a sync of it is handed a cursor.
+  const askingFromACursor = broken((connector, platform) => ({
+    async *sync(stream, cursor, window, signal) {
+      if (cursor !== null) await askInVain(platform, `/v1/streams/${stream}/newest?until=${window.end}`)
+      yield* connector.sync(stream, cursor, window, signal)
+    }
+  }))
+
+  /** Asks the example source for what no recording holds, and passes on what the platform rejects with, as a connector does. */
+  async function askInVain({ http }: TestPlatform, path: string): Promise<void> {
+    await http.fetch(`https://${HOST}${path}`)
+  }
+
+  test("names a sync from no cursor by its stream, with the path it asked for and the moment it ran at", async () => {
+    expect(await outcomeOf(withoutAPage, TWICE ?? "")).toBe(
+      `${UNANSWERED}/v1/streams/tracker/pages/1, asked by a sync of stream "tracker" from no cursor at 2026-10-10T10:00:00.000Z`
+    )
+  })
+
+  test("names a sync from a stored cursor, and the moment it ran at: a minute after a whole sync, or inside the recording", async () => {
+    const unanswered = (windowEnd: string): string =>
+      `${UNANSWERED}/v1/streams/chat/newest?until=${windowEnd}, asked by a sync of stream "chat" from a cursor at ${windowEnd}`
+
+    expect(await outcomeOf(askingFromACursor, TWICE ?? "")).toBe(unanswered("2026-10-10T10:01:00.000Z"))
+    // The sync whose cursors are ahead of its window runs on a clock of its own, which stands inside the recording.
+    expect(await outcomeOf(askingFromACursor, AHEAD ?? "")).toBe(unanswered("2026-10-10T09:04:00.000Z"))
+  })
+
+  test("names a read that is stored nowhere as the sync it is, by the cursor it was handed: none, or one no connector wrote", async () => {
+    const moment = "2026-10-10T10:00:00.000Z"
+
+    expect(await outcomeOf(withoutAPage, UNREADABLE ?? "")).toBe(
+      `${UNANSWERED}/v1/streams/tracker/pages/1, asked by a sync of stream "tracker" from no cursor at ${moment}`
+    )
+    expect(await outcomeOf(askingFromACursor, UNREADABLE ?? "")).toBe(
+      `${UNANSWERED}/v1/streams/chat/newest?until=${moment}, asked by a sync of stream "chat" from a cursor at ${moment}`
+    )
+  })
+
+  test("names a sync that is stopped after a batch, by what its connector asks for as the read is abandoned", async () => {
+    // As a connector that tells its source to drop a read which is not read to its end: the suite stops one after each batch.
+    const closing = broken((connector, platform) => ({
+      async *sync(stream, cursor, window, signal) {
+        let ended = false
+        try {
+          yield* connector.sync(stream, cursor, window, signal)
+          ended = true
+        } finally {
+          if (!ended) await askInVain(platform, `/v1/streams/${stream}/close`)
+        }
+      }
+    }))
+
+    expect(await outcomeOf(closing, STOPPED ?? "")).toBe(
+      `${UNANSWERED}/v1/streams/chat/close, asked by a sync of stream "chat" from no cursor at 2026-10-10T10:00:00.000Z`
+    )
+  })
+
+  test("names a check of the credential", async () => {
+    const unanswered = unbroken({ credential: { ...declared(EXAMPLE.credential), exchanges: [] } })
+
+    expect(await outcomeOf(unanswered, CREDENTIAL)).toBe(
+      `${UNANSWERED}/v1/me, asked by a check of the credential at 2026-10-10T10:00:00.000Z`
+    )
+  })
+
+  test("names a listing by its stream and by where it starts: at the stream's start, or at the cursor of a page", async () => {
+    // The first response of the listing alone: the second page of the chat's ids is asked for in vain.
+    const cutShort = unbroken({ listing: { exchanges: declared(EXAMPLE.listing).exchanges?.slice(0, 1) } })
+    const askingFromACursorOfAPage = beforeListing(
+      (platform) => askInVain(platform, "/v1/ids?after=m1"),
+      (cursor) => cursor !== null
+    )
+
+    expect(await outcomeOf(cutShort, LISTING)).toBe(
+      `${UNANSWERED}/v1/streams/chat/ids/1, asked by a listing of stream "chat" from its start at 2026-10-10T10:00:00.000Z`
+    )
+    expect(await outcomeOf(askingFromACursorOfAPage, LISTING)).toBe(
+      `${UNANSWERED}/v1/ids?after=m1, asked by a listing of stream "chat" from the cursor of a page at 2026-10-10T10:00:00.000Z`
+    )
+  })
+
+  test("names a read by id by its stream and by how many objects it asks for", async () => {
+    const fetched = declared(EXAMPLE.fetched)
+    const unanswered = unbroken({ fetched: { ...fetched, exchanges: [] } })
+    // Without the reply for the second issue alone: the chat's one object is answered, and of the tracker's three the second is not.
+    const answers = (fetched.exchanges ?? []).filter(({ request }) => !request.url.endsWith("/v1/items/issue-2"))
+    const lackingOne = unbroken({ fetched: { ...fetched, exchanges: answers } })
+
+    expect(await outcomeOf(unanswered, BY_ID)).toBe(
+      `${UNANSWERED}/v1/items/m1, asked by a read of 1 objects of stream "chat" by id at 2026-10-10T10:00:00.000Z`
+    )
+    expect(await outcomeOf(lackingOne, BY_ID)).toBe(
+      `${UNANSWERED}/v1/items/issue-2, asked by a read of 3 objects of stream "tracker" by id at 2026-10-10T10:00:00.000Z`
+    )
+  })
+
+  test("says so in the words of each test that asks how a read ended: after a limit, a wrong item and a wrong page", async () => {
+    // A connector that asks its source when it may come back once a read of it has failed, and one that asks for a wrong item again.
+    const askingAfterAFailure = ending((_thrown, platform) => askInVain(platform, "/v1/retry?after=60"))
+    const askingAtAWrongItem = yielding(async (batch, platform) => {
+      if (batch.failures.length > 0) await askInVain(platform, "/v1/items/m1?raw=1")
+      return batch
+    })
+
+    const asked = 'asked by a sync of stream "chat" from no cursor at 2026-10-10T10:00:00.000Z'
+    expect(await outcomeOf(askingAfterAFailure, LIMITED)).toBe(
+      `the read the source limited ended as ${UNANSWERED}/v1/retry?after=60, ${asked}, not as rate_limited`
+    )
+    expect(await outcomeOf(askingAtAWrongItem, WRONG_ITEM)).toBe(
+      `a read that met one wrong item ended as ${UNANSWERED}/v1/items/m1?raw=1, ${asked}: one wrong item is one failure`
+    )
+    expect(await outcomeOf(askingAfterAFailure, WRONG_PAGE)).toBe(
+      `the read of a wrong page ended as ${UNANSWERED}/v1/retry?after=60, ${asked}, not as schema_drift`
+    )
+  })
+
+  test("names the read and no path where the platform's own double saw no request: the connector was built on another", async () => {
+    const onAnother = createTestPlatform({ allowList: createAllowList([...EXAMPLE_HOSTS]) })
+    const apart: ConnectorSubject = { ...unbroken(), build: () => correct(onAnother) }
+
+    expect(await outcomeOf(apart, CREDENTIAL)).toBe(`${UNANSWERED}, asked by a check of the credential at 2026-10-10T10:00:00.000Z`)
   })
 })

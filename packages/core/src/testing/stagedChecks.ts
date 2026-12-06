@@ -1,5 +1,5 @@
 import { RateLimitedError, SchemaDriftError } from "../connectors/errors"
-import { failureCode, isoTime } from "../ingest/encoding"
+import { isoTime } from "../ingest/encoding"
 import { readHead } from "../store/index"
 import type { ConnectorSubject, RecordedFailure, RegisterTest } from "./connectorSuite"
 import {
@@ -10,6 +10,7 @@ import {
   checkHolds,
   checkRemoved,
   checkSame,
+  endedAs,
   everyRun,
   fresh,
   hasCursor,
@@ -82,7 +83,7 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
         const { failed } = await syncUntilFailure(bench, subject, rateLimited)
         check(failed !== undefined, "no read of the staged responses failed: a read the source limits has to end there")
         const { thrown, stream } = failed
-        check(thrown instanceof RateLimitedError, `the read the source limited ended as ${failureCode(thrown)}, not as rate_limited`)
+        check(thrown instanceof RateLimitedError, `the read the source limited ended as ${endedAs(thrown)}, not as rate_limited`)
         const retryAt = rateLimited.retryAt === null ? null : Date.parse(rateLimited.retryAt)
         const said = thrown.retryAt === null ? "no known time" : isoTime(thrown.retryAt)
         const recorded = rateLimited.retryAt ?? "no known time"
@@ -108,7 +109,7 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
     test("turns one item it cannot read into one failure that names the item, and stores the rest", () =>
       onBench(at, async (bench) => {
         const { failed } = await syncUntilFailure(bench, subject, wrongItem)
-        check(failed === undefined, `a read that met one wrong item ended as ${failureCode(failed?.thrown)}: one wrong item is one failure`)
+        check(failed === undefined, `a read that met one wrong item ended as ${endedAs(failed?.thrown)}: one wrong item is one failure`)
         const name = ({ source, kind, objectId }: RecordedFailure): string => `${source} ${kind} ${objectId}`
         const recorded = bench.db.all<RecordedFailure>("SELECT source, kind, object_id AS objectId FROM sync_failure").map(name)
         checkSame(
@@ -126,10 +127,7 @@ export function stagedChecks(test: RegisterTest, subject: ConnectorSubject): voi
       onBench(at, async (bench) => {
         const { failed } = await syncUntilFailure(bench, subject, wrongPage)
         check(failed !== undefined, "no read of the staged responses failed: a page of the wrong shape has to end the read")
-        check(
-          failed.thrown instanceof SchemaDriftError,
-          `the read of a wrong page ended as ${failureCode(failed.thrown)}, not as schema_drift`
-        )
+        check(failed.thrown instanceof SchemaDriftError, `the read of a wrong page ended as ${endedAs(failed.thrown)}, not as schema_drift`)
         const stored = storedEvents(bench).map(versionName)
         const unstored = new Set(wrongPage.unstored.map(versionName))
         const held = new Set(subject.recorded.holds.map(versionName))
