@@ -244,6 +244,8 @@ async function* play<Step extends object, Page>(
   await secrets()
   // Looked at only now: a read asks for its secret first, and takes the script as it stands when the read begins.
   const steps = scripted()
+  // A real read asks its source even when nothing is new: one that was called off before it began fails with no step left too.
+  signal.throwIfAborted()
   for (let place = cursorSchema.safeParse(cursor).data ?? 0; place < steps.length; place++) {
     signal.throwIfAborted()
     const step = steps[place]

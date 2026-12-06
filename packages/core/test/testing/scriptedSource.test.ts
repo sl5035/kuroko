@@ -368,6 +368,34 @@ describe("ScriptedSource, a sync", () => {
     expect(first).toEqual({ done: false, value: { events: [ISSUE_A], cursor: 1, failures: [] } })
   })
 
+  test("ends a read that was called off before it began with the signal's own reason, though no step is left for it to play", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues").yields([ISSUE_A])
+    source.stream("comments")
+    const { connector } = connect(source)
+    const reason = new Error("the account was removed")
+    const calledOff = AbortSignal.abort(reason)
+
+    // From a cursor at the last step, from one past it, and of a stream that was told of no step.
+    expect(await failureOf(collect(connector.sync("issues", 1, WINDOW, calledOff)))).toBe(reason)
+    expect(await failureOf(collect(connector.sync("issues", 99, WINDOW, calledOff)))).toBe(reason)
+    expect(await failureOf(collect(connector.sync("comments", null, WINDOW, calledOff)))).toBe(reason)
+  })
+
+  test("ends a read that is called off only after its last step as a whole read: it has nothing more to ask its source", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues").yields([ISSUE_A])
+    const { connector } = connect(source)
+    const caller = new AbortController()
+
+    const batches = connector.sync("issues", null, WINDOW, caller.signal)[Symbol.asyncIterator]()
+    const only = await batches.next()
+    caller.abort(new Error("the account was removed"))
+
+    expect(await batches.next()).toEqual({ done: true, value: undefined })
+    expect(only).toEqual({ done: false, value: { events: [ISSUE_A], cursor: 1, failures: [] } })
+  })
+
   test("rejects the read of a stream nobody scripted when it is first read, from whichever cursor", async () => {
     const source = new ScriptedSource()
     source.stream("issues").yields([ISSUE_A])
@@ -463,6 +491,19 @@ describe("ScriptedSource, a listing", () => {
 
     expect(await listing.ended).toBe(reason)
     expect(listing.yielded).toEqual([{ ids: refs("a"), cursor: 1 }])
+  })
+
+  test("ends a listing that was called off before it began with the signal's own reason, though no page is left to list", async () => {
+    const source = new ScriptedSource()
+    source.stream("issues").lists(refs("a"))
+    source.stream("comments")
+    const { connector } = connect(source)
+    const reason = new Error("the account was removed")
+    const calledOff = AbortSignal.abort(reason)
+
+    // From a cursor at the last page, and of a stream that was told of no listing.
+    expect(await failureOf(collect(connector.listIds("issues", 1, calledOff)))).toBe(reason)
+    expect(await failureOf(collect(connector.listIds("comments", null, calledOff)))).toBe(reason)
   })
 
   test("spends the failure of a listing for the source, whichever of its connectors met it", async () => {
