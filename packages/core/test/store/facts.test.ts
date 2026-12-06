@@ -371,6 +371,7 @@ describe("writeKey", () => {
     const db = timelineDatabase()
     const maya = stretch(db, "maya", CREATED)
     const theo = stretch(db, "theo", CHANGED)
+    const sam = stretch(db, "sam", NEXT_DAY)
     writeKey(db, OWNER, true, [maya], FIRST)
     // Theo's stretch with its one claim as support only: it has evidence, and none that it began with.
     const unfounded: Stretch = { ...theo, claims: theo.claims.map((link) => ({ ...link, role: "corroborates" })) }
@@ -380,8 +381,21 @@ describe("writeKey", () => {
     expect(() => writeKey(db, OWNER, true, [endedBy(maya, unfounded), unfounded], RECORDED)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [unfounded, endedBy(maya, unfounded)], RECORDED)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [{ ...theo, claims: [] }], RECORDED)).toThrow(NO_BASIS)
+    // Whatever the stretch is: a proposal beside the value that stands, and a stretch that has ended, between two sound ones.
+    expect(() => writeKey(db, OWNER, true, [maya, { ...theo, status: "proposed", tier: 2, claims: [] }], RECORDED)).toThrow(NO_BASIS)
+    expect(() => writeKey(db, OWNER, true, [endedBy(maya, theo), { ...endedBy(theo, sam), claims: [] }, sam], NEXT_DAY)).toThrow(NO_BASIS)
     expect(() => writeKey(db, OWNER, true, [unfounded], RECORDED)).toThrow(KurokoError)
     expect(changes(db) - before).toBe(0)
+  })
+
+  test("refuses a stretch that is believed already and comes again without its basis: it keeps the evidence it has", () => {
+    const db = timelineDatabase()
+    const theo = stretch(db, "theo", CHANGED)
+    writeKey(db, OWNER, true, [theo], RECORDED)
+
+    expect(() => writeKey(db, OWNER, true, [{ ...theo, claims: [] }], NEXT_DAY)).toThrow(NO_BASIS)
+
+    expect(evidence(db, 1)).toEqual(theo.claims)
   })
 
   test("a write that the table refuses half way leaves the key as it was", () => {
