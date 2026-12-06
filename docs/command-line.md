@@ -1,0 +1,78 @@
+# The command line
+
+`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it and times search at size.
+
+```bash
+pnpm kuroko seed fixtures/workspaces/small          # load the sample workspace as a source
+pnpm kuroko search "who owns the billing migration" # search it
+pnpm kuroko ask "what is the status of ENG-101"     # answer from it, with sources
+```
+
+## The data folder
+
+- `--home <dir>` names the data folder. Every `kuroko` command takes it.
+- Without it, `KUROKO_HOME` names the folder, and has to be an absolute path.
+- With neither, it is the development folder, `~/Library/Application Support/Kuroko-dev`, which `pnpm dev` uses too.
+- The installed app's folder, `~/Library/Application Support/Kuroko`, is used only when one of the two names it.
+
+## The core
+
+A data folder has one core.
+
+- Every command but `serve` talks to the core running on the folder, or starts one for the length of the command. A core that is just starting or stopping there is waited for.
+- While the app runs on the folder, commands talk to the app's core, and `serve` exits with 1.
+- While `serve` runs there, the app's core cannot start.
+
+## Exit status and signals
+
+- **0**: the command worked. **1**: it failed.
+- **2**, with the usage: an unknown command or option, a missing argument, or a value that does not fit its setting.
+- **130** after Ctrl-C and **143** after SIGTERM, once the core the command had started has stopped. So an interrupted replay leaves no meeting behind that was not to be kept.
+- `serve` differs: either signal stops its core, and it exits with 0.
+
+## Keys without the app
+
+A key is never typed on the command line. A core the app did not start takes its keys from the environment of whatever starts it, `serve` or a command:
+
+- `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`.
+- White space around a value is dropped. A value that is then empty, or not 1 to 500 visible ASCII characters, spaces or tabs, counts as not set. So a key pasted with an invisible character, or copied from where it is shown masked, is not taken.
+
+## Commands
+
+`--json` prints the answer as one line of JSON.
+
+- `status [--json]` prints the core's health, its background jobs, its session and its sources, whether a model that answers and one that embeds are set up, and how many chunks wait for their vector.
+- `serve [--dev]` runs a core in the foreground. `--dev` also serves the development methods.
+- `seed <folder>` loads a workspace folder such as `fixtures/workspaces/small` as a source. It needs a core that serves the development methods: the command's own, `serve --dev`, or the app's in a run from the source tree. A packaged app's core and plain `serve` refuse it.
+- `search "<query>" [--limit <n>] [--source <name>] [--json]` searches what the sources hold. `--limit` is 1 to 50, and `--source` may be repeated. Each hit names the legs that found it: `exact` for a key the query names, such as ENG-101, `keyword` for its words, `vector` for its meaning. The last line says whether search by meaning took part and reached every chunk.
+- `ask ["<question>"] [--meeting <id>] [--json]` prints the answer's lines as they arrive, then its numbered sources, or why nothing is recorded, and the timings.
+  - `--meeting <id>` asks in that meeting, with its last lines as context. Alone, it answers the last thing the other side said there and prints that question first, or exits with 1 when they said nothing in the meeting's last two minutes.
+  - An answer that is not recorded or cancelled exits with 0. One that failed exits with 1, and with no model key set it names the keys that are not set.
+- `usage [--json]` prints what the model calls used by day and by role: their number, tokens and cost.
+- `sources [--json]` lists the connected sources and what each holds.
+- `rebuild index` derives the search index again from the event log, in place. It exits with 1 when a unit could not be derived.
+- `settings [--json]` prints every setting: `answer.notes` (notes an answer may draw on), `stt.provider`, `stt.endpoints` (addresses used in place of the providers' own), `models.roles`, `models.embedding` and `models.endpoints`.
+- `settings set <key> <value> [--json]` changes one, then prints them all. The value is JSON, and text that is not JSON is taken as a string. `settings set stt.provider null` leaves the choice to the keys again.
+- `secrets [--json]` prints which keys the core holds, never a key.
+- `meetings [--json]` lists the meetings the core keeps with their ids, newest first. `meetings show <id>` prints a meeting's lines in the order they were spoken. `meetings delete <id>` erases one, from the event log and the search too. Both take `--json`.
+- `replay <file> [--fast] [--keep]` plays a recording such as `fixtures/sessions/cutover-check-in.jsonl` through a session. It prints each line as the core stores it, then the meeting's id. It needs no key: the words are in the file.
+  - The file is JSON lines, each `{ atMs, kind, channel, text, startMs, endMs }`. `kind` is `partial`, `final` or `turnEnd`, and the times are whole milliseconds from the recording's start.
+  - Each event is sent at its recorded time, so a recording of a minute takes a minute. `--fast` sends them all at once. The echo filter then has no time to release the microphone's lines, so they are stored last.
+  - Without `--keep` the meeting is erased when the replay ends. A kept meeting is cut into chunks in the background, so a search may take a moment to find it.
+  - A replay is not played twice, since its first lines would be stored twice. If its core stops on the way, it exits with 1 and says how far it came and what became of the meeting.
+
+## The evaluation
+
+`pnpm eval fixtures` writes the sample workspace, `fixtures/workspaces/small`, from its generator. With `--check` it changes nothing and exits with 1 if the files differ.
+
+`pnpm eval retrieval` measures search on the sample workspace: how much of the evidence the first five and ten hits held, and the mean reciprocal rank, for keyword search, for search by meaning and for both. It writes `packages/evals/results/retrieval-small.json`.
+
+- It loads the workspace into a test core and asks the ten of its twelve questions that have an answer, through search in each question's own words. The other two are only counted.
+- It calls no model. Its vectors are made from word hashes, so the numbers say how the search behaves, not how a real embedding model would do.
+- `packages/evals/gates.json` gives each number a floor. `pnpm check` fails when one falls below it, or when the kept result is no longer what the suite measures.
+- The workspace has 33 chunks. The first pass of a search by meaning keeps a hundred, and each leg brings fifty hits to the fusion. So no number moves for a change to the first pass. In the search by all legs every hit of keyword search counts as found by meaning too, so its numbers show how the fusion orders what keyword search found, not what fusing two searches is worth. The result lists both limits as `cannotShow`.
+
+`pnpm eval bench-search [--chunks <n>]` times keyword search, search by meaning and both together over a temporary database of 300,000 made-up chunks, and writes `packages/evals/results/bench-search.json`. It takes several minutes and is run by hand.
+
+- Its vectors are made up and lie in tight clusters, which the first pass of a search by meaning cannot miss. Its recall shows that the two passes work together, not what the first drops on a real embedding model's vectors, which nothing measures yet.
+- `--chunks <n>` runs it at another size, and a smaller one is quicker. Any run overwrites the kept result, and no test reads that file: `pnpm check` does not notice a 300,000-chunk result that a smaller run replaced.
