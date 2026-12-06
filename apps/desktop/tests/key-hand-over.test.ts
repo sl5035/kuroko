@@ -297,6 +297,29 @@ describe("a key that is saved or removed in the vault", () => {
 
     expect(await heldBy(again)).toEqual([])
   })
+
+  // A name that is gone is left out of the hand-over, which goes on to the names after it.
+  it("is forgotten by a core that outlived its connection when it no longer opens, also after a key that was removed", async () => {
+    const { vault, storage, ready, connectionLost, start } = handingOver()
+    const keys = start()
+    const earlier = recordingClient()
+    ready(earlier.client)
+    await keys.handedOver(earlier.client)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    connectionLost()
+    vault.remove("openai.apiKey")
+    storage.opens = false
+
+    const { sent, client } = recordingClient()
+    ready(client)
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: null }],
+      ["secrets.set", { name: "deepgram.apiKey", value: null }]
+    ])
+  })
 })
 
 describe("a key that could not be handed over", () => {
@@ -494,6 +517,27 @@ describe("a hand-over that is under way", () => {
     await keys.handedOver(client)
 
     expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: null }]])
+  })
+
+  // The word to forget that key was sent as it was removed, so the hand-over has nothing to say of it and goes on.
+  it("leaves out a key that was removed while the names were being read, and sends the keys after it", async () => {
+    const { vault, storage, ready, start } = handingOver()
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const keys = start()
+    const { sent, client } = recordingClient()
+    const opening = storage.holdOpening(1)
+    ready(client)
+    await opening
+
+    vault.remove("openai.apiKey")
+    storage.release()
+    await keys.handedOver(client)
+
+    expect(sent).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: null }],
+      ["secrets.set", { name: "deepgram.apiKey", value: DEEPGRAM_KEY }]
+    ])
   })
 
   it.each([
