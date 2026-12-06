@@ -1019,6 +1019,29 @@ describe("the method table", () => {
     })
 
     it.each([
+      ["the 29th of February of a year that has one", "2028-02-29T00:00:00.000Z"],
+      ["the last millisecond of a day", "2026-03-02T23:59:59.999Z"]
+    ])("takes %s for how far back", (_label, since) => {
+      expect(params.parse({ ...chosen, since })).toStrictEqual({ ...chosen, since })
+    })
+
+    // Each has the form of a time and names none: read leniently, the 30th of February is the 2nd of March and a thirteenth month nothing.
+    it.each([
+      ["a day its month lacks", "2026-02-30T00:00:00.000Z"],
+      ["the 29th of February of a year that has none", "2027-02-29T00:00:00.000Z"],
+      ["an hour 24", "2026-03-02T24:00:00.000Z"],
+      ["a thirteenth month", "2026-13-02T09:00:00.000Z"]
+    ])("rejects %s for how far back, as a time that does not exist and for that alone", (_label, since) => {
+      expect(params.safeParse({ ...chosen, since }).error?.issues).toMatchObject([{ path: ["since"], code: "custom" }])
+    })
+
+    it("rejects a time in another form for its form alone: it is not also said not to exist", () => {
+      const { error } = params.safeParse({ ...chosen, since: "2026-03-02" })
+
+      expect(error?.issues).toMatchObject([{ path: ["since"], code: "invalid_format" }])
+    })
+
+    it.each([
       ["no account", { containers: ["C-launch"], since: TIME }],
       ["an empty account id", { ...chosen, accountId: "" }],
       ["an account id of 101 characters", { ...chosen, accountId: "a".repeat(101) }],

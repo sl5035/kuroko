@@ -76,6 +76,15 @@ const SPAN_SCHEMA = z.strictObject({
 
 const ACCOUNT_ID_SCHEMA = z.string().min(1).max(100)
 const ACCOUNT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA })
+// A time that exists: 30 February has the form of one, and stored, each connector would read it in its own way. It must read back
+// as it was written, which is asked only of a text of the right form, so that one in another form is refused for that alone.
+const EXISTING_TIME_SCHEMA = TIME_SCHEMA.refine(
+  (time) => {
+    const read = Date.parse(time)
+    return !Number.isNaN(read) && new Date(read).toISOString() === time
+  },
+  { when: ({ issues }) => issues.length === 0 }
+)
 /** Something an account can be set to read, as a check of its credential offered it: a team, a repository, a channel. */
 const CONTAINER_SCHEMA = z.strictObject({ id: z.string(), name: z.string(), visibility: VISIBILITY_SCHEMA })
 
@@ -330,7 +339,7 @@ export const METHODS = {
     params: z.strictObject({
       accountId: ACCOUNT_ID_SCHEMA,
       containers: z.array(z.string().min(1).max(500)).max(5_000),
-      since: TIME_SCHEMA.nullable()
+      since: EXISTING_TIME_SCHEMA.nullable()
     }),
     result: NOTHING_SCHEMA,
     window: true,

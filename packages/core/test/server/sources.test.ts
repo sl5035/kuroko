@@ -1122,6 +1122,22 @@ describe("sources.configure", () => {
     expect(reads(bench)).toEqual([read("issues", at(0))])
   })
 
+  test("refuses a since that has the form of a time and is none, as the 30th of February, and stores and queues nothing", async () => {
+    const { bench, tracker, peer, told, wakes } = await servingChecked()
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...tracker.builds]]
+    const chosen = { accountId: OWN, containers: ["issues"], since: "2026-02-30T00:00:00.000Z" }
+
+    const refusal = await peer.request(1, "sources.configure", chosen)
+
+    expect(refusal).toEqual(
+      errorOf(1, "invalid_params", "sources.configure params are invalid: since: custom", {
+        details: { issues: [{ path: ["since"], code: "custom" }] }
+      })
+    )
+    expect([rows(bench.db, "source_account"), rows(bench.db, "job"), tracker.builds]).toEqual(before)
+    expect([await told(), wakes()]).toEqual([[], 0])
+  })
+
   test("refuses an id the last check did not offer, by its place and not its text", async () => {
     const { bench, tracker, peer, logs, told, wakes } = await servingChecked()
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...tracker.builds]]
