@@ -33,7 +33,16 @@ describe("the testing entry", () => {
 
   test("exports the stand-ins for a source", () => {
     expect(Object.keys(testing)).toEqual(
-      expect.arrayContaining(["ScriptedSource", "ScriptedStream", "loadRecordedSource", "recordedSourceFileSchema", "recordedSourcePath"])
+      expect.arrayContaining([
+        "ScriptedSource",
+        "ScriptedStream",
+        "loadRecordedSource",
+        "recordedSourceFileSchema",
+        "recordedSourcePath",
+        "EXAMPLE_ENTRY",
+        "EXAMPLE_HOSTS",
+        "createExampleConnector"
+      ])
     )
   })
 })

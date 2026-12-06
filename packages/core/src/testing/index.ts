@@ -9,6 +9,7 @@ export {
   type StagedReplies
 } from "./connectorSuite"
 export { startTestCore, type TestCore, type TestCoreOptions } from "./core"
+export { createExampleConnector, EXAMPLE_ENTRY, EXAMPLE_HOSTS, type ExampleConnectorOptions } from "./exampleConnector"
 export { FakeClock } from "./fakeClock"
 export { fakeLoopDelay, type FakeLoopDelay } from "./fakeLoopDelay"
 export { HashEmbedder, hashEmbedding } from "./hashEmbedder"
