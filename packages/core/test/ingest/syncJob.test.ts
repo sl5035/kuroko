@@ -1,5 +1,6 @@
 import { RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
 import * as errors from "../../src/connectors/errors"
 import {
   AuthFailedError,
@@ -13,7 +14,11 @@ import {
   StreamGoneError,
   UnavailableError
 } from "../../src/connectors/errors"
+import type { ConnectorEntry } from "../../src/connectors/registry"
+import { queueStreams, SYNC_JOB, syncRequest } from "../../src/ingest/accounts"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { failureCode } from "../../src/ingest/encoding"
+import { enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import {
   createAccountStops,
   InvalidBatchError,
@@ -23,14 +28,60 @@ import {
   outcomeOfFailure,
   RUN_BATCHES,
   RUN_LIMIT_MS,
+  syncHandlers,
   UNAVAILABLE_SHOWN_FROM,
   UNAVAILABLE_WAITS_MS,
-  type RunOutcome
+  type AccountStops,
+  type RunOutcome,
+  type SyncJobSeams
 } from "../../src/ingest/syncJob"
 import { KurokoError } from "../../src/platform/errors"
 import { HostNotAllowedError } from "../../src/platform/http"
-import type { AccountCheck, AccountState, SourceAccount } from "../../src/store"
-import { ACCOUNT, at, OTHER_ACCOUNT, START } from "./support"
+import {
+  finishAnswer,
+  insertAccount,
+  insertAnswer,
+  insertManagedAccount,
+  OTHER_IDENTITY,
+  readAccountState,
+  readAnswer,
+  readStream,
+  readStreamRun,
+  saveAccountConfig,
+  saveCheckAnswer,
+  saveCheckError,
+  setAccountPaused,
+  type AccountCheck,
+  type AccountState,
+  type CheckAnswer,
+  type Db,
+  type SourceAccount,
+  type StreamRef
+} from "../../src/store"
+import { ScriptedSource, type SyncStep } from "../../src/testing/index"
+import { eventLoopTurn } from "../server/support"
+import {
+  ACCOUNT,
+  afterMs,
+  at,
+  comment,
+  HOUR,
+  issue,
+  MINUTE,
+  NEVER,
+  openTrackerBench,
+  OTHER_ACCOUNT,
+  removal,
+  rows,
+  SCRIPTED_PERSON,
+  START,
+  storedEvents,
+  TRACKER_ACCOUNT,
+  TRACKER_TOKEN,
+  TurnHoldingClock,
+  type Bench,
+  type TrackerBench
+} from "./support"
 
 // The moment a read failed at: what a limit's time is held against.
 const NOW = START
@@ -90,6 +141,136 @@ const ACCOUNTS: [read: boolean, what: string, account: Pick<SourceAccount, "stat
 /** What a limit that names `retryAt` comes to, for a read that failed at NOW. */
 function limitedBy(retryAt: number | null, resource: string | null = null): RunOutcome | undefined {
   return outcomeOfFailure(new RateLimitedError(retryAt, resource), NOW)
+}
+
+// The account a tracker bench holds as the core's own, the stream most tests read, and the name its token is held under.
+const OWN = TRACKER_ACCOUNT
+const ISSUES: StreamRef = { accountId: OWN, stream: "issues" }
+const OWN_TOKEN = `source.${OWN}.token`
+// An id of the same form, for an account a test stores beside it.
+const OTHER = "01JE0ACCT0000000000000000B"
+const READS_ISSUES = { containers: ["issues"], since: null, options: {} }
+/** What the tracker said of the account's credential when the bench was opened. */
+const PASSED: CheckAnswer = {
+  problem: null,
+  missing: [],
+  containers: [{ id: "issues", name: "issues", visibility: "public" }],
+  expiresAt: null
+}
+
+/** What a test of the job works at: a bench whose account reads a tracker, the job's seams over it, and what the job told. */
+interface Desk {
+  bench: TrackerBench
+  tracker: ScriptedSource
+  stops: AccountStops
+  seams: SyncJobSeams
+  /** The ids of the answers the job told of as having lost what they said, batch by batch. */
+  erased: string[][]
+  /** The ids of the accounts the job told of, in order. */
+  changed: string[]
+}
+
+interface QueuedRead {
+  stream: string
+  status: string
+  attempts: number
+  runAt: string
+}
+
+/** The job's seams over a bench, with what the job tells kept. Nothing is queued. */
+function deskOver(bench: TrackerBench): Desk {
+  const stops = createAccountStops()
+  const erased: string[][] = []
+  const changed: string[] = []
+  const seams: SyncJobSeams = {
+    ...bench.seams,
+    stops,
+    onAnswersErased(answerIds) {
+      erased.push(answerIds)
+    },
+    onChanged(accountId) {
+      changed.push(accountId)
+    }
+  }
+  return { bench, tracker: bench.tracker, stops, seams, erased, changed }
+}
+
+/** A bench whose account reads the named streams of the tracker, each queued as setting an account up queues it, and the job over it. */
+function reading(tracker: ScriptedSource, streams: string[] = ["issues"]): Desk {
+  const desk = deskOver(openTrackerBench(tracker, streams))
+  queueStreams(desk.bench, OWN, streams)
+  return desk
+}
+
+/** Runs the read that is due first, as the background work does: one job, and how it went. */
+function run({ bench, seams }: Desk, options: { signal?: AbortSignal; ignoreDelays?: boolean } = {}): Promise<RunSummary> {
+  return runDue(bench, syncHandlers(seams), { limit: 1, ...options })
+}
+
+/**
+ * Lets a run that was just started go on to where it waits on its source: one turn of the event loop, and one more for each
+ * batch it stores on the way. Only then is its timer set, and only a timer that is set runs when the clock moves.
+ */
+async function turns({ bench }: Desk, count: number): Promise<void> {
+  for (let turn = 0; turn < count; turn++) await bench.clock.turn()
+}
+
+/** The time so many milliseconds after a tracker bench's clock started. */
+function after(ms: number): string {
+  return afterMs(HOUR + ms)
+}
+
+/** The reads the queue holds, by stream. Jobs of every other kind are left out: each item a read stores asks for one that cuts it. */
+function reads({ db }: Bench): QueuedRead[] {
+  return db.all<QueuedRead>(
+    `SELECT json_extract(payload_json, '$.stream') AS stream, status, attempts, run_at AS runAt FROM job
+     WHERE kind = 'sync' ORDER BY key`
+  )
+}
+
+/** A read as the queue holds it while it waits for its time, so many milliseconds after the bench's clock started. */
+function waiting(stream: string, dueAfterMs: number, attempts = 0): QueuedRead {
+  return { stream, status: "pending", attempts, runAt: after(dueAfterMs) }
+}
+
+/** The reads the tracker was asked for, in order: the stream of each, and the cursor it was handed. */
+function asked(tracker: ScriptedSource): [stream: string, cursor: unknown][] {
+  return tracker.calls.flatMap((call) => (call.method === "sync" ? [[call.stream, call.cursor] satisfies [string, unknown]] : []))
+}
+
+/** So many batches of one issue each, the issues numbered from 1. */
+function batchesOf(count: number): SourceEvent[][] {
+  return Array.from({ length: count }, (_, index) => [issue(`issue-${index + 1}`)])
+}
+
+/** The record the job writes of a run of the bench's account: how the run ended, and what it stored where that is not nothing. */
+function runRecord(
+  outcome: RunOutcome["kind"],
+  stored: { batches?: number; inserted?: number; failures?: number; durationMs?: number; path?: string } = {}
+) {
+  const fields = { accountId: OWN, source: "fixture", outcome, batches: 0, inserted: 0, failures: 0, durationMs: 0, ...stored }
+  return { level: "info", scope: "ingest", event: "sync_run", fields }
+}
+
+/** How each run the log holds a record of ended, in order. */
+function outcomes({ logger }: Bench): unknown[] {
+  return logger.records.flatMap((record) => (record.event === "sync_run" ? [record.fields.outcome] : []))
+}
+
+/** How the runs of the account's issues stand, with the error the stream shows. */
+function standing({ db }: Bench) {
+  return { ...readStreamRun(db, ISSUES), lastError: readStream(db, ISSUES)?.lastError ?? null }
+}
+
+/** The tracker's entry with a connector that keeps the signal it is handed to itself: its read goes on after it was called off. */
+function unhearing(tracker: ScriptedSource): ConnectorEntry<"fixture"> {
+  return {
+    ...tracker.entry,
+    build(options) {
+      const connector = tracker.entry.build(options)
+      return { ...connector, sync: (stream, cursor, window) => connector.sync(stream, cursor, window, NEVER) }
+    }
+  }
 }
 
 describe("the limits of a run", () => {
@@ -231,5 +412,1026 @@ describe("InvalidBatchError", () => {
     expect(failureCode(invalid)).toBe("invalid_batch")
     expect(invalid.name).toBe("InvalidBatchError")
     expect(invalid.message).toBe("a batch's resumeAt is no moment of the form YYYY-MM-DDTHH:MM:SS.sssZ")
+  })
+})
+
+describe("the job that reads a stream", () => {
+  test("is of the kind a read is asked for under", () => {
+    const { seams } = deskOver(openTrackerBench(new ScriptedSource({ source: "linear" })))
+
+    expect(Object.keys(syncHandlers(seams))).toEqual([syncRequest(OWN, "issues").kind])
+    expect(SYNC_JOB).toBe("sync")
+  })
+
+  test("stores 5 batches and asks for itself again at once, and the next run goes on from the stored cursor", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields(...batchesOf(12))
+    const desk = reading(tracker)
+    const { db } = desk.bench
+
+    const first = await run(desk)
+    const afterFirst = { cursor: readStream(db, ISSUES)?.cursor, reads: reads(desk.bench) }
+    await run(desk)
+    await run(desk)
+
+    expect(first).toEqual({ done: 1, failed: 0 })
+    expect(afterFirst).toEqual({ cursor: 5, reads: [waiting("issues", 0)] })
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 5],
+      ["issues", 10]
+    ])
+    expect(storedEvents(db)).toHaveLength(12)
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 12, lastOkAt: after(0) })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 60_000)])
+  })
+
+  // The queue orders by the time alone: on a clock that stood still, the stream that asks for itself again would be taken first.
+  test("a run that stopped at its fifth batch goes behind a stream that was due before it ended", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ pauseMs: 1 }, ...batchesOf(6))
+    tracker.stream("comments").yields([comment("comment-1")])
+    const desk = reading(tracker, ["issues", "comments"])
+
+    const running = run(desk)
+    await turns(desk, 1)
+    desk.bench.clock.advance(1)
+    await running
+    const between = reads(desk.bench)
+    await run(desk)
+    await run(desk)
+
+    expect(between).toEqual([waiting("comments", 0), waiting("issues", 1)])
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["comments", null],
+      ["issues", 6]
+    ])
+  })
+
+  test("the fifth batch that is also the last leaves the stream to its next run", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields(...batchesOf(5))
+    const desk = reading(tracker)
+    const { db } = desk.bench
+
+    await run(desk)
+    const afterFifth = { stream: readStream(db, ISSUES), reads: reads(desk.bench) }
+    await run(desk)
+
+    // A run that stops at its fifth batch cannot know that the source has no sixth.
+    expect(afterFifth.stream).toMatchObject({ cursor: 5, lastOkAt: null })
+    expect(afterFifth.reads).toEqual([waiting("issues", 0)])
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 5]
+    ])
+    expect(storedEvents(db)).toHaveLength(5)
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 5, lastOkAt: after(0) })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 60_000)])
+  })
+
+  test("stores a batch, then gives the event loop its turn before it asks the source for the next", async () => {
+    const clock = new TurnHoldingClock(START + HOUR)
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields(...batchesOf(3))
+    const desk = deskOver(openTrackerBench(tracker, ["issues"], clock))
+    queueStreams(desk.bench, OWN, ["issues"])
+    const cursors: unknown[] = []
+
+    const running = run(desk)
+    for (let batch = 0; batch < 3; batch++) {
+      await eventLoopTurn()
+      cursors.push(readStream(desk.bench.db, ISSUES)?.cursor)
+      clock.release()
+    }
+
+    expect(await running).toEqual({ done: 1, failed: 0 })
+    expect(cursors).toEqual([1, 2, 3])
+  })
+
+  test("reads on after a batch stored 19,999 ms into the run, and stops after one stored at 20,000 ms", async () => {
+    const within = new ScriptedSource({ source: "linear" })
+    within.stream("issues").yields({ pauseMs: 19_999 }, ...batchesOf(3))
+    const over = new ScriptedSource({ source: "linear" })
+    over.stream("issues").yields({ pauseMs: 20_000 }, ...batchesOf(3))
+    const early = reading(within)
+    const late = reading(over)
+
+    for (const [desk, pauseMs] of [
+      [early, 19_999],
+      [late, 20_000]
+    ] as const) {
+      const running = run(desk)
+      await turns(desk, 1)
+      desk.bench.clock.advance(pauseMs)
+      await running
+    }
+
+    expect(readStream(early.bench.db, ISSUES)).toMatchObject({ cursor: 4, lastOkAt: after(19_999) })
+    expect(reads(early.bench)).toEqual([waiting("issues", 19_999 + 60_000)])
+    expect(readStream(late.bench.db, ISSUES)).toMatchObject({ cursor: 2, lastOkAt: null })
+    expect(reads(late.bench)).toEqual([waiting("issues", 20_000)])
+  })
+
+  test("does not cut a request that is under way when 20,000 ms have passed", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 29_999 }, [issue("b")], [issue("c")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+
+    const running = run(desk)
+    await turns(desk, 2)
+    clock.advance(29_998)
+    await turns(desk, 1)
+    const underWay = readStream(db, ISSUES)?.cursor
+    clock.advance(1)
+    const summary = await running
+
+    expect(underWay).toBe(1)
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    // The batch that request brought is stored, in the window the run began with, and the run is over only then.
+    expect(readStream(db, ISSUES)).toEqual({ cursor: 3, windowEnd: after(0), lastOkAt: null, lastError: null, updatedAt: after(29_999) })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 29_999)])
+  })
+
+  test("a stream read to the end of its window is current: its window and the moment are stored, and it is read again after the source's pollSeconds", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ pauseMs: 1_000 }, [issue("a")])
+    const unhurried = new ScriptedSource({ source: "linear", capabilities: { pollSeconds: 120 } })
+    unhurried.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const other = reading(unhurried)
+    const { db, clock } = desk.bench
+
+    const running = run(desk)
+    await turns(desk, 1)
+    clock.advance(1_000)
+    const summary = await running
+    await run(other)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    // The window ended as the run began, and the stream is current as of the run's end: the wait is counted from there.
+    expect(tracker.calls).toMatchObject([{ method: "sync", stream: "issues", cursor: null, window: { end: after(0) } }])
+    expect(readStream(db, ISSUES)).toEqual({
+      cursor: 2,
+      windowEnd: after(0),
+      lastOkAt: after(1_000),
+      lastError: null,
+      updatedAt: after(1_000)
+    })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 1_000 + 60_000)])
+    expect(reads(other.bench)).toEqual([waiting("issues", 120_000)])
+  })
+
+  test("a stream with nothing new is current too", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    clock.advance(60_000)
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 1]
+    ])
+    expect(readStream(db, ISSUES)).toEqual({
+      cursor: 1,
+      windowEnd: after(60_000),
+      lastOkAt: after(60_000),
+      lastError: null,
+      updatedAt: after(60_000)
+    })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 120_000)])
+    expect(desk.bench.logger.records).toStrictEqual([runRecord("current", { batches: 1, inserted: 1 }), runRecord("current")])
+  })
+
+  test("a limit that names no time holds the account for 60,000 ms", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ pauseMs: 250 }, [issue("a")], { fail: new RateLimitedError(null, "requests") }, [issue("b")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+
+    const running = run(desk)
+    await turns(desk, 1)
+    clock.advance(250)
+    const limited = await running
+    const held = { limits: rows(db, "sync_limit"), reads: reads(desk.bench) }
+    // Somebody asks for the stream at once, as a start, a wake and "read again" do: the job is due, and the limit stands.
+    queueStreams(desk.bench, OWN, ["issues"])
+    clock.advance(59_999)
+    const early = await run(desk)
+    const stillHeld = {
+      asked: asked(tracker).length,
+      built: tracker.builds.length,
+      limits: rows(db, "sync_limit"),
+      reads: reads(desk.bench)
+    }
+    clock.advance(1)
+    const onTime = await run(desk)
+
+    expect([limited, early, onTime]).toEqual(Array(3).fill({ done: 1, failed: 0 }))
+    // Counted from the moment the source said so, 250 ms into the run.
+    expect(held.limits).toEqual([{ account_id: OWN, resource: "requests", limited_until: after(60_250), updated_at: after(250) }])
+    expect(held.reads).toEqual([waiting("issues", 60_250)])
+    expect(stillHeld).toEqual({ asked: 1, built: 1, limits: held.limits, reads: [waiting("issues", 60_250)] })
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 2]
+    ])
+    expect(rows(db, "sync_limit")).toEqual([])
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 4, lastOkAt: after(60_250), lastError: null })
+    expect(outcomes(desk.bench)).toEqual(["limited", "current"])
+  })
+
+  test("a limit that names a time holds until then, and one that names a time 86,400,001 ms on waits 60,000 ms", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    const retryAt = START + HOUR + 10 * MINUTE
+    tracker.stream("issues").yields({ fail: new RateLimitedError(retryAt) }, { fail: new RateLimitedError(retryAt + DAY + 1) })
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+
+    await run(desk)
+    const named = { limits: rows(db, "sync_limit"), reads: reads(desk.bench) }
+    clock.advance(10 * MINUTE)
+    await run(desk)
+
+    // A budget nobody named is kept under the empty text.
+    expect(named.limits).toEqual([{ account_id: OWN, resource: "", limited_until: after(10 * MINUTE), updated_at: after(0) }])
+    expect(named.reads).toEqual([waiting("issues", 10 * MINUTE)])
+    expect(rows(db, "sync_limit")).toEqual([
+      { account_id: OWN, resource: "", limited_until: after(10 * MINUTE + 60_000), updated_at: after(10 * MINUTE) }
+    ])
+    expect(reads(desk.bench)).toEqual([waiting("issues", 10 * MINUTE + 60_000)])
+  })
+
+  test("a limit one stream met holds the account's other streams", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new RateLimitedError(null) })
+    tracker.stream("comments").yields([comment("comment-1")])
+    const desk = reading(tracker, ["issues", "comments"])
+    const { db, clock } = desk.bench
+
+    await run(desk)
+    const other = await run(desk)
+    const held = { asked: asked(tracker), built: tracker.builds.length, reads: reads(desk.bench), streams: rows(db, "sync_stream") }
+    clock.advance(60_000)
+    await run(desk)
+    await run(desk)
+
+    expect(other).toEqual({ done: 1, failed: 0 })
+    expect(held).toEqual({
+      asked: [["issues", null]],
+      built: 1,
+      reads: [waiting("comments", 60_000), waiting("issues", 60_000)],
+      streams: []
+    })
+    // A run that asked nothing of a limited source is no run of a read: the log holds none of it.
+    expect(outcomes(desk.bench)).toEqual(["limited", "current", "current"])
+    expect(storedEvents(db).map((event) => event.objectId)).toEqual(["comment-1"])
+  })
+
+  test("a batch with resumeAt ends the run and queues it for that time, and writes nothing", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { events: [issue("b")], resumeAt: after(90_000) }, [issue("c")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(storedEvents(db).map((event) => event.objectId)).toEqual(["a", "b"])
+    expect(readStream(db, ISSUES)).toEqual({ cursor: 2, windowEnd: after(0), lastOkAt: null, lastError: null, updatedAt: after(0) })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 90_000)])
+    expect(rows(db, "sync_limit")).toEqual([])
+    expect(desk.bench.logger.records).toStrictEqual([runRecord("paced", { batches: 2, inserted: 2 })])
+  })
+
+  test("a pause that lies in the past is over at once, and one 86,400,001 ms on is cut to 86,400,000 ms", async () => {
+    const behind = new ScriptedSource({ source: "linear" })
+    behind.stream("issues").yields({ events: [issue("a")], resumeAt: after(-1) }, [issue("b")])
+    const far = new ScriptedSource({ source: "linear" })
+    far.stream("issues").yields({ events: [issue("a")], resumeAt: after(DAY + 1) }, [issue("b")])
+    const past = reading(behind)
+    const cut = reading(far)
+
+    await run(past)
+    await run(cut)
+
+    expect([outcomes(past.bench), outcomes(cut.bench)]).toEqual([["paced"], ["paced"]])
+    expect(reads(past.bench)).toEqual([waiting("issues", 0)])
+    expect(reads(cut.bench)).toEqual([waiting("issues", DAY)])
+  })
+
+  test.each([
+    ["90"],
+    ["2026-13-01T00:00:00.000Z"],
+    ["2026-10-10T25:00:00.000Z"],
+    // Two of the right form that a calendar's arithmetic takes for another moment: for 2 March, and for the next day's first hour.
+    ["2026-02-30T00:00:00.000Z"],
+    ["2026-10-10T24:00:00.000Z"],
+    // A moment, as it is written beyond the year 9999: every stored time has four digits to its year.
+    ["+010000-01-01T00:00:00.000Z"]
+  ])("a resumeAt of %s fails the run as invalid_batch and stores nothing of the batch", async (resumeAt) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { events: [issue("b")], resumeAt }, [issue("c")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    expect(storedEvents(db).map((event) => event.objectId)).toEqual(["a"])
+    expect(readStream(db, ISSUES)).toEqual({
+      cursor: 1,
+      windowEnd: after(0),
+      lastOkAt: null,
+      lastError: "invalid_batch",
+      updatedAt: after(0)
+    })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 30_000, 1)])
+    expect(outcomes(desk.bench)).toEqual([])
+  })
+
+  test("an unavailable source is tried again after 1 minute, then 5, then every 30, and after six in a row the stream is still polled", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new UnavailableError(), times: 6 }, [issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    const rounds: unknown[] = []
+
+    for (const waitMs of [60_000, 300_000, 1_800_000, 1_800_000, 1_800_000, 1_800_000]) {
+      const ended = await run(desk)
+      const [queued] = reads(desk.bench)
+      const shown = standing(desk.bench).lastError
+      clock.advance(waitMs - 1)
+      const early = await run(desk)
+      clock.advance(1)
+      rounds.push({ ended, queued: [queued?.status, queued?.attempts], shown, early })
+    }
+    const afterSix = { asked: asked(tracker).length, ...standing(desk.bench) }
+    const seventh = await run(desk)
+
+    const round = { ended: { done: 1, failed: 0 }, queued: ["pending", 0], early: { done: 0, failed: 0 } }
+    expect(rounds).toEqual([
+      { ...round, shown: null },
+      { ...round, shown: null },
+      { ...round, shown: "unavailable" },
+      { ...round, shown: "unavailable" },
+      { ...round, shown: "unavailable" },
+      { ...round, shown: "unavailable" }
+    ])
+    expect(afterSix).toEqual({ asked: 6, reconcile: false, unavailableRuns: 6, lastError: "unavailable" })
+    expect(seventh).toEqual({ done: 1, failed: 0 })
+    expect(storedEvents(db).map((event) => event.objectId)).toEqual(["a"])
+    expect(standing(desk.bench)).toEqual({ reconcile: false, unavailableRuns: 0, lastError: null })
+    expect(outcomes(desk.bench)).toEqual([...Array<string>(6).fill("unavailable"), "current"])
+  })
+
+  test("a run that stored a batch before its source went away counts as one more in the row", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new UnavailableError() }, [issue("a")], { fail: new UnavailableError() })
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+
+    await run(desk)
+    clock.advance(60_000)
+    await run(desk)
+
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 2, lastOkAt: null, lastError: null })
+    expect(readStreamRun(db, ISSUES).unavailableRuns).toBe(2)
+    expect(reads(desk.bench)).toEqual([waiting("issues", 60_000 + 300_000)])
+  })
+
+  // What a run stores of a source that was away is a row of such runs: every other end of a run that asked the source ends it.
+  test.each<[RunOutcome["kind"], SyncStep[], string | null]>([
+    ["more", batchesOf(5), null],
+    ["paced", [{ events: [issue("b")], resumeAt: after(90_000) }], null],
+    ["limited", [{ fail: new RateLimitedError(null) }], null],
+    ["auth_failed", [{ fail: new AuthFailedError() }], null],
+    ["blocked", [{ fail: new ForbiddenError() }], "forbidden"],
+    ["cursor_expired", [{ fail: new CursorExpiredError() }], null]
+  ])("a run that ends as %s ends a row of unavailable runs, and takes the error the row had shown", async (kind, steps, shown) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { fail: new UnavailableError(), times: 3 }, ...steps)
+    const desk = reading(tracker)
+
+    for (let away = 0; away < 3; away++) await run(desk, { ignoreDelays: true })
+    const row = standing(desk.bench)
+    await run(desk, { ignoreDelays: true })
+
+    expect(row).toEqual({ reconcile: false, unavailableRuns: 3, lastError: "unavailable" })
+    expect(outcomes(desk.bench)).toEqual(["unavailable", "unavailable", "unavailable", kind])
+    expect(standing(desk.bench)).toMatchObject({ unavailableRuns: 0, lastError: shown })
+  })
+
+  test("a run that was handed no secret, and one that was called off, leave a row of unavailable runs as it stands", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new UnavailableError(), times: 3 }, { pauseMs: 1_000 })
+    const desk = reading(tracker)
+    const { secrets } = desk.bench.seams
+    for (let away = 0; away < 3; away++) await run(desk, { ignoreDelays: true })
+    const row = standing(desk.bench)
+
+    secrets.set(OWN_TOKEN, null)
+    await run(desk, { ignoreDelays: true })
+    const unheld = standing(desk.bench)
+    secrets.set(OWN_TOKEN, TRACKER_TOKEN)
+    queueStreams(desk.bench, OWN, ["issues"])
+    const running = run(desk)
+    await turns(desk, 1)
+    desk.stops.stop(OWN)
+    await running
+
+    expect(row).toEqual({ reconcile: false, unavailableRuns: 3, lastError: "unavailable" })
+    expect(outcomes(desk.bench).slice(3)).toEqual(["secret_not_held", "stopped"])
+    expect([unheld, standing(desk.bench)]).toEqual([row, row])
+  })
+
+  test("a credential that is not held writes nothing and queues nothing", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, seams, logger } = desk.bench
+    seams.secrets.set(OWN_TOKEN, null)
+    const before = rows(db, "source_account")
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect([rows(db, "sync_stream"), rows(db, "sync_failure"), rows(db, "sync_limit"), rows(db, "job")]).toEqual([[], [], [], []])
+    expect(rows(db, "source_account")).toEqual(before)
+    expect(storedEvents(db)).toEqual([])
+    expect([desk.erased, desk.changed]).toEqual([[], []])
+    // Neither a failure nor a warning: the one record says that the run was handed no secret.
+    expect(logger.records).toStrictEqual([runRecord("secret_not_held")])
+  })
+
+  test("a refused credential is stored as the account's check problem, told once, and not tried again", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ pauseMs: 1_000 }, { fail: new AuthFailedError(), times: Infinity })
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    const jobs = () => db.all("SELECT kind, status, run_at AS runAt FROM job ORDER BY kind")
+
+    const running = run(desk)
+    await turns(desk, 1)
+    clock.advance(1_000)
+    const summary = await running
+    const refused = { state: readAccountState(db, OWN), changed: [...desk.changed], jobs: jobs() }
+    queueStreams(desk.bench, OWN, ["issues"])
+    const again = await run(desk)
+
+    expect([summary, again]).toEqual([
+      { done: 1, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    // Dated by the run's end, and who the account acts as is what it was: the source said only that it refuses the credential.
+    expect(refused.state).toEqual({
+      managed: true,
+      configured: true,
+      streams: ["issues"],
+      identity: SCRIPTED_PERSON,
+      check: { at: after(1_000), error: null, answer: { problem: "auth_failed", missing: [], containers: [], expiresAt: null } }
+    })
+    expect(refused.changed).toEqual([OWN])
+    // No read is left. The answer before named a container, which the empty one erases: the log's emptying is asked for with it.
+    expect(refused.jobs).toEqual([{ kind: "truncate-log", status: "pending", runAt: after(1_000 + 2_000) }])
+    expect([asked(tracker).length, tracker.builds.length]).toEqual([1, 1])
+    expect(desk.changed).toEqual([OWN])
+    expect(reads(desk.bench)).toEqual([])
+    expect(rows(db, "sync_stream")).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["auth_failed"])
+  })
+
+  test("an account whose check ended as other_identity is not read, also after a later check that could not be made", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    const askedBy: number[] = []
+
+    saveCheckError(db, OWN, { error: OTHER_IDENTITY, at: after(0) })
+    await run(desk)
+    askedBy.push(tracker.builds.length)
+    saveCheckError(db, OWN, { error: "unavailable", at: after(0) })
+    queueStreams(desk.bench, OWN, ["issues"])
+    await run(desk)
+    askedBy.push(tracker.builds.length)
+    const unread = { reads: reads(desk.bench), streams: rows(db, "sync_stream"), records: [...desk.bench.logger.records] }
+    // Only an answer of the source ends it.
+    saveCheckAnswer(db, OWN, { at: after(0), identity: SCRIPTED_PERSON, answer: PASSED })
+    queueStreams(desk.bench, OWN, ["issues"])
+    await run(desk)
+    askedBy.push(tracker.builds.length)
+
+    expect(askedBy).toEqual([0, 0, 1])
+    expect(unread).toEqual({ reads: [], streams: [], records: [] })
+    expect(asked(tracker)).toEqual([["issues", null]])
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 1, lastOkAt: after(0) })
+  })
+
+  // Only a refusal and another identity keep an account unread: what a check could not learn, or found missing, does not.
+  test.each<[string, (db: Db) => void]>([
+    ["could not be made", (db) => saveCheckError(db, OWN, { error: "unavailable", at: after(0) })],
+    [
+      "found a permission missing",
+      (db) => {
+        const answer: CheckAnswer = { ...PASSED, problem: "forbidden", missing: ["issues:read"] }
+        saveCheckAnswer(db, OWN, { at: after(0), identity: SCRIPTED_PERSON, answer })
+      }
+    ]
+  ])("an account whose last check %s is read all the same", async (_what, check) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    check(db)
+    const before = readAccountState(db, OWN)
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(asked(tracker)).toEqual([["issues", null]])
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 1, lastOkAt: after(0), lastError: null })
+    expect(readAccountState(db, OWN)).toEqual(before)
+  })
+
+  test.each<[string, Error, { path?: string }]>([
+    ["forbidden", new ForbiddenError(), {}],
+    ["stream_gone", new StreamGoneError(), {}],
+    ["schema_drift", new SchemaDriftError("data.issues.nodes.3.title"), { path: "data.issues.nodes.3.title" }]
+  ])("%s is the stream's error, and the stream waits for the next check", async (code, fail, where) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { fail, times: Infinity })
+    const desk = reading(tracker)
+    const { db, logger } = desk.bench
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(readStream(db, ISSUES)).toEqual({ cursor: 1, windowEnd: after(0), lastOkAt: null, lastError: code, updatedAt: after(0) })
+    expect(reads(desk.bench)).toEqual([])
+    // Where a reply did not fit is said in the schema's own keys and positions, and in the log alone: the stream shows the code.
+    expect(logger.records).toStrictEqual([runRecord("blocked", { batches: 1, inserted: 1, ...where })])
+  })
+
+  test("a cursor the source no longer takes is cleared, and the stream is read from its start at once, marked reconcile", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    tracker.stream("issues").yields({ fail: new CursorExpiredError() }, [issue("b")])
+    clock.advance(60_000)
+
+    const expired = await run(desk)
+    const cleared = { stream: readStream(db, ISSUES), ...standing(desk.bench), reads: reads(desk.bench) }
+    await run(desk)
+
+    expect(expired).toEqual({ done: 1, failed: 0 })
+    expect(cleared.stream).toMatchObject({ cursor: null, lastOkAt: after(0), updatedAt: after(60_000) })
+    expect(cleared).toMatchObject({ reconcile: true, lastError: null, reads: [waiting("issues", 60_000)] })
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 1],
+      ["issues", null]
+    ])
+    // What the log holds already stays as it was read; only what the read from the start brings is marked.
+    expect(db.all("SELECT object_id AS objectId, via FROM source_event ORDER BY seq")).toEqual([
+      { objectId: "a", via: "poll" },
+      { objectId: "b", via: "reconcile" }
+    ])
+    expect(standing(desk.bench)).toEqual({ reconcile: false, unavailableRuns: 0, lastError: null })
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 3, lastOkAt: after(60_000) })
+    expect(outcomes(desk.bench)).toEqual(["current", "cursor_expired", "current"])
+  })
+
+  test("a cursor that expires in a read from the start is the stream's error, and waits for the next check", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { fail: new CursorExpiredError(), times: Infinity })
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    const left = () => ({ stream: readStream(db, ISSUES), ...standing(desk.bench), reads: reads(desk.bench) })
+
+    const summary = await run(desk)
+    const first = left()
+    // What follows every check: the stream is asked for again.
+    queueStreams(desk.bench, OWN, ["issues"])
+    const again = await run(desk)
+
+    expect([summary, again]).toEqual([
+      { done: 1, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    expect(first.stream).toEqual({ cursor: null, windowEnd: after(0), lastOkAt: null, lastError: "cursor_expired", updatedAt: after(0) })
+    expect(first).toMatchObject({ reconcile: true, reads: [] })
+    expect(left()).toEqual(first)
+    // Two reads, each from the start: a source whose cursors always expire is not asked over and over.
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", null]
+    ])
+    expect(outcomes(desk.bench)).toEqual(["blocked", "blocked"])
+  })
+
+  test("a cursor that expires again in a later run of the read from the start is left for the next check", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    tracker.stream("issues").yields({ fail: new CursorExpiredError() }, [issue("b")], [issue("c")], [issue("d")], [issue("e")], {
+      fail: new CursorExpiredError()
+    })
+    clock.advance(60_000)
+
+    await run(desk)
+    await run(desk)
+    const fromTheStart = { stream: readStream(db, ISSUES), ...standing(desk.bench), reads: reads(desk.bench) }
+    const summary = await run(desk)
+
+    // The read from the start stored its five batches and went back into the queue, still marked.
+    expect(fromTheStart.stream).toMatchObject({ cursor: 6, lastError: null })
+    expect(fromTheStart).toMatchObject({ reconcile: true, reads: [waiting("issues", 60_000)] })
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 1],
+      ["issues", null],
+      ["issues", 6]
+    ])
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: null, lastError: "cursor_expired" })
+    expect(standing(desk.bench).reconcile).toBe(true)
+    expect(reads(desk.bench)).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["current", "cursor_expired", "more", "blocked"])
+  })
+
+  test("anything else thrown is the stream's error and the queue's to try again", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new TypeError("made up"), times: 2 }, [issue("a")])
+    const desk = reading(tracker)
+    const { db, clock, logger } = desk.bench
+    const tries: unknown[] = []
+
+    for (const waitMs of [30_000, 120_000]) {
+      tries.push({ summary: await run(desk), stream: readStream(db, ISSUES), reads: reads(desk.bench) })
+      clock.advance(waitMs)
+    }
+    const summary = await run(desk)
+
+    const failed = { cursor: null, windowEnd: null, lastOkAt: null, lastError: "TypeError" }
+    expect(tries).toEqual([
+      { summary: { done: 0, failed: 1 }, stream: { ...failed, updatedAt: after(0) }, reads: [waiting("issues", 30_000, 1)] },
+      { summary: { done: 0, failed: 1 }, stream: { ...failed, updatedAt: after(30_000) }, reads: [waiting("issues", 30_000 + 120_000, 2)] }
+    ])
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    // The run that ended well ends the row of failed tries, though the job lives on.
+    expect(reads(desk.bench)).toEqual([waiting("issues", 150_000 + 60_000)])
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 2, lastOkAt: after(150_000), lastError: null })
+    expect(logger.records.map(({ scope, event }) => [scope, event])).toEqual([
+      ["jobs", "job_failed"],
+      ["jobs", "job_failed"],
+      ["ingest", "sync_run"]
+    ])
+    logger.assertNoContent(["made up"])
+  })
+
+  // An account's source may lose its connector with a release: the run fails before it has asked anything.
+  test("a source that has no connector fails the run as not_found", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    db.run("UPDATE source_account SET source = 'quollbase' WHERE id = ?", OWN)
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    expect(tracker.builds).toEqual([])
+    expect(readStream(db, ISSUES)).toEqual({ cursor: null, windowEnd: null, lastOkAt: null, lastError: "not_found", updatedAt: after(0) })
+    expect(reads(desk.bench)).toEqual([waiting("issues", 30_000, 1)])
+  })
+
+  test("tells of the answers a batch erased, batch by batch", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("issue-1"), issue("issue-2")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    for (const [id, objectId] of [
+      ["answer-1", "issue-1"],
+      ["answer-2", "issue-2"]
+    ] as const) {
+      insertAnswer(db, {
+        id,
+        meetingId: null,
+        askedAt: after(0),
+        trigger: "typed",
+        question: "Who rotates the keys?",
+        promptVersion: "made-up"
+      })
+      finishAnswer(db, id, {
+        state: "cited",
+        reason: null,
+        text: "Theo Brandt rotates the keys [E1]",
+        timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+        citations: [],
+        objects: [{ accountId: OWN, source: "linear", objectId }]
+      })
+    }
+    tracker
+      .stream("issues")
+      .yields([removal("tombstone", issue("issue-1"), at(1))], [issue("issue-3")], [removal("tombstone", issue("issue-2"), at(2))])
+    clock.advance(60_000)
+
+    const before = [...desk.erased]
+    await run(desk)
+
+    expect(before).toEqual([])
+    // Once for each batch that erased an answer, and never for the one between them, which erased none.
+    expect(desk.erased).toEqual([["answer-1"], ["answer-2"]])
+    expect(["answer-1", "answer-2"].map((id) => readAnswer(db, id)?.text)).toEqual([null, null])
+  })
+
+  test("a read that is called off ends with no failure recorded and nothing queued", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 }, [issue("b")])
+    const desk = reading(tracker)
+    const { db, logger } = desk.bench
+    const own = desk.stops.signal(OWN)
+
+    const running = run(desk)
+    await turns(desk, 2)
+    desk.stops.stop(OWN)
+    const summary = await running
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(readStream(db, ISSUES)).toEqual({ cursor: 1, windowEnd: after(0), lastOkAt: null, lastError: null, updatedAt: after(0) })
+    expect(reads(desk.bench)).toEqual([])
+    expect(logger.records).toStrictEqual([runRecord("stopped", { batches: 1, inserted: 1 })])
+    // With no signal of the runner's, the source is asked with the account's own.
+    expect(tracker.calls).toEqual([{ method: "sync", stream: "issues", cursor: null, window: { end: after(0) }, signal: own }])
+    expect(own.aborted).toBe(true)
+  })
+
+  // A core's scheduler hands every job a signal of its own, which aborts as the core stops: the account's stop has to reach past it.
+  test("a stop calls off a read whose runner handed it a signal of its own", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 }, [issue("b")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    const running = run(desk, { signal: new AbortController().signal })
+    await turns(desk, 2)
+
+    desk.stops.stop(OWN)
+    const summary = await running
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 1, lastOkAt: null, lastError: null })
+    expect(reads(desk.bench)).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["stopped"])
+  })
+
+  test("a read that starts after a stop is not called off by it", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 }, [issue("b")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    desk.stops.stop(OWN)
+
+    const running = run(desk)
+    await turns(desk, 2)
+    clock.advance(5_000)
+    const summary = await running
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 3, lastOkAt: after(5_000) })
+    expect(outcomes(desk.bench)).toEqual(["current"])
+  })
+
+  test("the job's own signal calls a read off as the account's does", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 }, [issue("b")])
+    const desk = reading(tracker)
+    const { db, logger } = desk.bench
+    const stopping = new AbortController()
+
+    const running = run(desk, { signal: stopping.signal })
+    await turns(desk, 2)
+    stopping.abort()
+    const summary = await running
+
+    // A core that stops records no failure of the read and queues nothing: the core that starts next queues every stream.
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(readStream(db, ISSUES)).toMatchObject({ cursor: 1, lastOkAt: null, lastError: null })
+    expect(reads(desk.bench)).toEqual([])
+    expect(logger.records).toStrictEqual([runRecord("stopped", { batches: 1, inserted: 1 })])
+    expect(desk.stops.signal(OWN).aborted).toBe(false)
+  })
+
+  test("stores nothing of a batch that is yielded after the read was called off", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 }, [issue("b")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    const unheard = { ...desk, seams: { ...desk.seams, connectors: { ...desk.seams.connectors, fixture: unhearing(tracker) } } }
+
+    const running = run(unheard)
+    await turns(desk, 2)
+    desk.stops.stop(OWN)
+    clock.advance(5_000)
+    const summary = await running
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(storedEvents(db).map((event) => event.objectId)).toEqual(["a"])
+    expect(readStream(db, ISSUES)).toEqual({ cursor: 1, windowEnd: after(0), lastOkAt: null, lastError: null, updatedAt: after(0) })
+    expect(reads(desk.bench)).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["stopped"])
+  })
+
+  test("does not take a read that ended by itself after it was called off for one that reached its window", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 })
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    const unheard = { ...desk, seams: { ...desk.seams, connectors: { ...desk.seams.connectors, fixture: unhearing(tracker) } } }
+
+    const running = run(unheard)
+    await turns(desk, 2)
+    desk.stops.stop(OWN)
+    clock.advance(5_000)
+    await running
+
+    expect(readStream(db, ISSUES)).toEqual({ cursor: 1, windowEnd: after(0), lastOkAt: null, lastError: null, updatedAt: after(0) })
+    expect(reads(desk.bench)).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["stopped"])
+  })
+
+  test.each<[string, (desk: Desk) => StreamRef]>([
+    [
+      "an account that is paused",
+      ({ bench }) => {
+        setAccountPaused(bench.db, OWN, true)
+        return ISSUES
+      }
+    ],
+    [
+      "an account that is not set up",
+      ({ bench }) => {
+        insertManagedAccount(bench.db, {
+          id: OTHER,
+          source: "fixture",
+          label: "The tracker",
+          config: READS_ISSUES,
+          status: "connected",
+          createdAt: at(0)
+        })
+        bench.seams.secrets.set(`source.${OTHER}.token`, TRACKER_TOKEN)
+        return { accountId: OTHER, stream: "issues" }
+      }
+    ],
+    [
+      "an account that is not the core's",
+      ({ bench }) => {
+        // Stored as a loaded workspace's is, though with all a read would need: only whose it is keeps it unread.
+        insertAccount(bench.db, {
+          id: OTHER,
+          source: "fixture",
+          label: "The tracker",
+          config: READS_ISSUES,
+          status: "connected",
+          createdAt: at(0)
+        })
+        saveAccountConfig(bench.db, OTHER, READS_ISSUES, ["issues"])
+        bench.seams.secrets.set(`source.${OTHER}.token`, TRACKER_TOKEN)
+        return { accountId: OTHER, stream: "issues" }
+      }
+    ],
+    [
+      "an account on its way out",
+      ({ bench }) => {
+        disconnectAccount(bench, OWN)
+        return ISSUES
+      }
+    ],
+    ["an account that is gone", () => ({ accountId: OTHER, stream: "issues" })],
+    [
+      "a stream the account reads no more",
+      ({ bench }) => {
+        saveAccountConfig(bench.db, OWN, { ...READS_ISSUES, containers: ["comments"] }, ["comments"])
+        return ISSUES
+      }
+    ]
+  ])("asks the source nothing and queues nothing for %s", async (_what, arrange) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    tracker.stream("comments")
+    const desk = deskOver(openTrackerBench(tracker))
+    const { db, logger } = desk.bench
+    const { accountId, stream } = arrange(desk)
+    enqueue(desk.bench, syncRequest(accountId, stream))
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect([tracker.builds, tracker.calls]).toEqual([[], []])
+    expect(reads(desk.bench)).toEqual([])
+    expect([rows(db, "sync_stream"), rows(db, "sync_limit"), storedEvents(db)]).toEqual([[], [], []])
+    expect([desk.erased, desk.changed, logger.records]).toEqual([[], [], []])
+  })
+
+  test("a job that was asked for again while it ran runs once more at once, whatever it asked for itself", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ pauseMs: 1_000 }, [issue("a")])
+    const desk = reading(tracker)
+    const { clock } = desk.bench
+
+    const running = run(desk)
+    await turns(desk, 1)
+    queueStreams(desk.bench, OWN, ["issues"])
+    clock.advance(1_000)
+    await running
+    const asksAgain = reads(desk.bench)
+    await run(desk)
+
+    // The run ended current and asked for itself a minute on: the request that came meanwhile had made the job due already.
+    expect(asksAgain).toEqual([waiting("issues", 0)])
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 2]
+    ])
+    expect(reads(desk.bench)).toEqual([waiting("issues", 1_000 + 60_000)])
+  })
+
+  test("stores nothing of how a run ended when its next run cannot be asked for, and is tried again", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new UnavailableError() })
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    // Refuses the statement that makes a running job pending again, which alone names the time the job was asked for.
+    db.exec("CREATE TRIGGER refuse BEFORE UPDATE OF created_at ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    // Counted without its next run, the source's absence would be counted again by the try the queue makes.
+    expect(rows(db, "sync_stream")).toEqual([])
+    expect(db.all("SELECT status, attempts, run_at AS runAt, last_error AS lastError FROM job WHERE kind = 'sync'")).toEqual([
+      { status: "pending", attempts: 1, runAt: after(30_000), lastError: "ERR_SQLITE_ERROR" }
+    ])
+    expect(outcomes(desk.bench)).toEqual([])
+  })
+
+  test.each<[string, unknown]>([
+    ["names no stream", { accountId: OWN }],
+    ["says more than the account and the stream", { accountId: OWN, stream: "issues", cursor: 5 }],
+    ["names a stream by no text", { accountId: OWN, stream: 7 }]
+  ])("a request that %s fails, is kept for another try, and asks nothing", async (_what, payload) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = deskOver(openTrackerBench(tracker))
+    const { db, logger } = desk.bench
+    enqueue(desk.bench, { kind: SYNC_JOB, key: `${OWN}:issues`, payload })
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    expect(db.all("SELECT status, attempts, run_at AS runAt, last_error AS lastError FROM job")).toEqual([
+      { status: "pending", attempts: 1, runAt: after(30_000), lastError: "ZodError" }
+    ])
+    // The account is there, set up and its token held: the request alone keeps its source from being asked.
+    expect([tracker.builds, tracker.calls, rows(db, "sync_stream")]).toEqual([[], [], []])
+    expect(logger.records.map(({ scope, event }) => [scope, event])).toEqual([["jobs", "job_failed"]])
+  })
+
+  // A stream's name may be a channel's, which is what somebody wrote: a record carries the account, its source and counts.
+  test("logs one record a run with counts and no stream's name", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    const stream = "channel:launch-codes"
+    tracker.stream(stream).yields({ pauseMs: 250 }, [issue("a"), issue("b")], {
+      events: [issue("a"), issue("c")],
+      failures: [{ source: "linear", kind: "issue", objectId: "d", reason: "unreadable" }]
+    })
+    const desk = reading(tracker, [stream])
+    const { clock, logger } = desk.bench
+
+    const running = run(desk)
+    await turns(desk, 1)
+    clock.advance(250)
+    await running
+    clock.advance(60_000)
+    await run(desk)
+
+    // What is counted is what the log gained: the second batch brought one issue the first had brought already.
+    expect(logger.records).toStrictEqual([
+      runRecord("current", { batches: 2, inserted: 3, failures: 1, durationMs: 250 }),
+      runRecord("current")
+    ])
+    logger.assertNoContent(["launch-codes", "channel:"])
   })
 })
