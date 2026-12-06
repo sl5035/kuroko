@@ -28,9 +28,18 @@ interface Row {
   closed: number
 }
 
+/** A clock whose time of day a test sets forward or back, as a Mac's can be set, while the time that only moves forward goes on. */
+class CorrectedClock extends CountingClock {
+  correctionMs = 0
+
+  override now(): number {
+    return super.now() + this.correctionMs
+  }
+}
+
 /** A meter over a migrated database of the test's own that holds one meeting, on a clock that counts the timers set on it. */
-function setup(start = START): { db: Db; clock: CountingClock; logger: MemoryLogger; meter: SttMeter } {
-  const clock = new CountingClock(start)
+function setup(start = START): { db: Db; clock: CorrectedClock; logger: MemoryLogger; meter: SttMeter } {
+  const clock = new CorrectedClock(start)
   const logger = new MemoryLogger()
   const db = closing(openStore({ paths: ownTempHome().paths, clock, logger: new MemoryLogger(), vecExtensionPath: null }))
   insertMeeting(db, { id: MEETING, title: null, startedAt: new Date(start).toISOString(), keep: true })
@@ -128,6 +137,30 @@ describe("the meter of speech-to-text streams", () => {
     expect(first).toMatchObject([{ open_ms: 30_000, closed: 0 }])
     expect(rows(db)).toMatchObject([{ open_ms: 30_250, closed: 1 }])
   })
+
+  // A Mac's clock can be set in a meeting, by its user or from the network. AssemblyAI is priced by the time counted here.
+  test.each([
+    ["back", -3_600_000],
+    ["forward", 3_600_000]
+  ])(
+    "counts the time a stream is open by the time that passed, whatever the clock says: set %s an hour, it changes nothing",
+    (_way, by) => {
+      const { db, clock, logger, meter } = setup()
+      const tally = meter.open(metered({ provider: "assemblyai" }))
+
+      clock.correctionMs = by
+      clock.advance(30_000)
+      const first = rows(db)
+      clock.advance(15_000)
+      tally.close()
+
+      expect(first).toMatchObject([
+        { opened_at: "2026-10-10T09:00:00.000Z", open_ms: 30_000, cost_usd: expect.closeTo(0.0025, 12), closed: 0 }
+      ])
+      expect(rows(db)).toMatchObject([{ open_ms: 45_000, cost_usd: expect.closeTo(0.00375, 12), closed: 1 }])
+      expect(logger.records).toEqual([])
+    }
+  )
 
   // Priced where the time open and the audio sent differ: where they are alike, a meter that priced the wrong one would pass.
   test.each([
