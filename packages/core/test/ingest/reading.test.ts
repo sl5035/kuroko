@@ -273,7 +273,7 @@ describe("appendReading and the objects a reading says are gone", () => {
 
     expect(read(bench, { gone: [gone("deleted")], at: at(7) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
 
-    const name = `${at(2)}+gone@${at(7)}`
+    const name = `${at(2)}+deleted@${at(7)}`
     expect(rows(bench.db, "source_event")[2]).toEqual({
       seq: 3,
       event_id: eventIdOf(ACCOUNT, { source: TRACKER, kind: "issue", objectId: "issue-1", sourceVersion: name }),
@@ -371,11 +371,11 @@ describe("appendReading and the objects a reading says are gone", () => {
   })
 
   test.each([
-    ["deleted", "tombstone"],
-    ["hidden", "absent"]
+    ["deleted", "tombstone", "deleted"],
+    ["hidden", "absent", "gone"]
   ] as const)(
     "an object %s by a reading timed at the very moment of its newest version is removed; timed 1 ms earlier, it stays live",
-    (how, op) => {
+    (how, op, word) => {
       const bench = openBench()
       append(bench, [issue("issue-1", {}, { occurredAt: at(5) }), issue("issue-2", {}, { occurredAt: at(5) })])
       const earlier = afterMs(5 * MINUTE - 1)
@@ -385,11 +385,11 @@ describe("appendReading and the objects a reading says are gone", () => {
 
       expect(atTheMoment).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
       expect(before).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
-      expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op, occurredAt: at(5), sourceVersion: `${at(5)}+gone@${at(5)}` })
+      expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op, occurredAt: at(5), sourceVersion: `${at(5)}+${word}@${at(5)}` })
       expect(head(bench, "issue-2")).toMatchObject({ latestSeq: 2, op: "upsert", occurredAt: at(5), sourceVersion: at(5) })
       expect([isLive(bench, "issue-1"), isLive(bench, "issue-2")]).toEqual([false, true])
       // The removal that came too early is in the log all the same, behind the version it could not follow.
-      expect(storedEvents(bench.db)[3]).toMatchObject({ seq: 4, objectId: "issue-2", op, sourceVersion: `${at(5)}+gone@${earlier}` })
+      expect(storedEvents(bench.db)[3]).toMatchObject({ seq: 4, objectId: "issue-2", op, sourceVersion: `${at(5)}+${word}@${earlier}` })
       expect(storedEvents(bench.db)[1]).toMatchObject({ objectId: "issue-2", payload: { key: "ENG-142" } })
     }
   )
@@ -420,11 +420,11 @@ describe("appendReading and the objects a reading says are gone", () => {
       ["upsert", at(0), true],
       ["absent", absence, false]
     ])
-    expect(head(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(9), sourceVersion: `${absence}+gone@${at(9)}` })
+    expect(head(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(9), sourceVersion: `${absence}+deleted@${at(9)}` })
     expect(log(bench)).toEqual([
       ["upsert", at(0), false],
       ["absent", absence, false],
-      ["tombstone", `${absence}+gone@${at(9)}`, false]
+      ["tombstone", `${absence}+deleted@${at(9)}`, false]
     ])
     expect(read(bench, { gone: [gone("hidden")], at: at(10) })).toEqual(STORED_NOTHING)
     expect(read(bench, { gone: [gone("deleted")], at: at(11) })).toEqual(STORED_NOTHING)
@@ -444,12 +444,12 @@ describe("appendReading and the objects a reading says are gone", () => {
     expect(read(atTheMoment, { gone: [gone("deleted")], at: at(3) })).toMatchObject({ inserted: 1, duplicates: 0 })
     expect(read(before, { gone: [gone("deleted")], at: earlier })).toMatchObject({ inserted: 1, duplicates: 0 })
 
-    expect(head(atTheMoment, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(3), sourceVersion: `${absence}+gone@${at(3)}` })
+    expect(head(atTheMoment, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(3), sourceVersion: `${absence}+deleted@${at(3)}` })
     expect(head(before, "issue-1")).toMatchObject({ latestSeq: 2, op: "absent", occurredAt: at(3), sourceVersion: absence })
     expect(log(before)).toEqual([
       ["upsert", at(0), false],
       ["absent", absence, false],
-      ["tombstone", `${absence}+gone@${earlier}`, false]
+      ["tombstone", `${absence}+deleted@${earlier}`, false]
     ])
   })
 
@@ -508,7 +508,7 @@ describe("appendReading and the objects a reading says are gone", () => {
       erasedAnswers: []
     })
 
-    const name = `${at(0)}+gone@${at(7)}`
+    const name = `${at(0)}+deleted@${at(7)}`
     expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "tombstone", occurredAt: at(7), sourceVersion: name })
     expect(log(bench)).toEqual([
       ["upsert", at(0), false],
@@ -523,7 +523,7 @@ describe("appendReading and the objects a reading says are gone", () => {
 
     expect(read(bench, { events: [newer], gone: [gone("deleted")], at: at(7) })).toMatchObject({ inserted: 2, duplicates: 0 })
 
-    const name = `${at(7)}+gone@${at(7)}`
+    const name = `${at(7)}+deleted@${at(7)}`
     expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op: "tombstone", occurredAt: at(7), sourceVersion: name })
     expect(log(bench)).toEqual([
       ["upsert", at(0), false],
@@ -552,14 +552,62 @@ describe("appendReading and the objects a reading says are gone", () => {
     ["as hidden and then as deleted", ["hidden", "deleted"], 2],
     ["as deleted and then as hidden", ["deleted", "hidden"], 1],
     ["as deleted twice", ["deleted", "deleted"], 1]
-  ])("an object named twice among the gone, %s, ends deleted: each entry meets what the one before it left", (_what, hows, inserted) => {
+  ])(
+    "an object named twice by a reading later than its newest version, %s, ends deleted: each entry meets what the one before it left",
+    (_what, hows, inserted) => {
+      const bench = openBench()
+      append(bench, [issue("issue-1")])
+
+      expect(read(bench, { gone: hows.map((how) => gone(how)), at: at(7) })).toMatchObject({ inserted, duplicates: 0 })
+
+      expect(head(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(7) })
+      expect(log(bench).map(([, , content]) => content)).not.toContain(true)
+    }
+  )
+
+  // Each list is one reading's `gone`, with the removals each reading writes: a hiding that follows the deletion meets a deleted object.
+  test.each<[string, GoneItem["how"][][], number[]]>([
+    ["as hidden and then as deleted by one reading", [["hidden", "deleted"]], [2]],
+    ["as deleted and then as hidden by one reading", [["deleted", "hidden"]], [1]],
+    ["as hidden by one reading and as deleted by the next of the same time", [["hidden"], ["deleted"]], [1, 1]],
+    ["as deleted by one reading and as hidden by the next of the same time", [["deleted"], ["hidden"]], [1, 0]]
+  ])(
+    "an object named %s, at the very moment of its newest version, ends deleted: no version of it keeps content",
+    (_what, readings, written) => {
+      const bench = openBench()
+      append(bench, [issue("issue-1"), issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: at(5) })])
+
+      const stored = readings.map((hows) => read(bench, { gone: hows.map((how) => gone(how)), at: at(5) }))
+
+      expect(stored.map(({ inserted, duplicates }) => [inserted, duplicates])).toEqual(written.map((removals) => [removals, 0]))
+      expect(newest(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(5) })
+      expect(log(bench).map(([, , content]) => content)).not.toContain(true)
+    }
+  )
+
+  // Each list is one reading's `gone`. Behind a newer version both removals are named after that version, at one time.
+  test.each<[string, GoneItem["how"][][]]>([
+    ["as hidden and then as deleted by one reading", [["hidden", "deleted"]]],
+    ["as deleted and then as hidden by one reading", [["deleted", "hidden"]]],
+    ["as hidden by one reading and as deleted by the next of the same time", [["hidden"], ["deleted"]]],
+    ["as deleted by one reading and as hidden by the next of the same time", [["deleted"], ["hidden"]]]
+  ])("an object named %s, 1 ms before its newest version, gets both removals: neither passes for the other", (_what, readings) => {
     const bench = openBench()
-    append(bench, [issue("issue-1")])
+    append(bench, [issue("issue-1"), issue("issue-1", { title: "Rotate every signing key" }, { occurredAt: at(5) })])
+    const earlier = afterMs(5 * MINUTE - 1)
 
-    expect(read(bench, { gone: hows.map((how) => gone(how)), at: at(7) })).toMatchObject({ inserted, duplicates: 0 })
+    const stored = readings.map((hows) => read(bench, { gone: hows.map((how) => gone(how)), at: earlier }))
 
-    expect(head(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(7) })
-    expect(log(bench).map(([, , content]) => content)).not.toContain(true)
+    // The deletion is in the log whichever came first, and what is older than it has lost its content.
+    expect(log(bench)).toContainEqual(["tombstone", `${at(5)}+deleted@${earlier}`, false])
+    expect(log(bench)).toContainEqual(["absent", `${at(5)}+gone@${earlier}`, false])
+    expect(log(bench).slice(0, 2)).toEqual([
+      ["upsert", at(0), false],
+      ["upsert", at(5), true]
+    ])
+    expect(log(bench)).toHaveLength(4)
+    expect(stored.map(({ inserted, duplicates }) => [inserted, duplicates])).toEqual(readings.map((hows) => [hows.length, 0]))
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "upsert", occurredAt: at(5), sourceVersion: at(5) })
   })
 
   test("the same reading appended twice inserts nothing the second time", () => {
@@ -587,7 +635,7 @@ describe("appendReading and the objects a reading says are gone", () => {
     expect(second).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
     expect(log(bench)).toEqual([
       ["upsert", at(5), true],
-      ["tombstone", `${at(5)}+gone@${at(4)}`, false]
+      ["tombstone", `${at(5)}+deleted@${at(4)}`, false]
     ])
   })
 
@@ -792,7 +840,7 @@ describe("appendReading and an object that went out of sight", () => {
     expect(read(bench, { events: [issue("issue-1")], at: at(9) })).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [] })
     expect(read(bench, { events: [edited], at: at(9) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
 
-    const tombstone = `${at(0)}+gone@${at(3)}`
+    const tombstone = `${at(0)}+deleted@${at(3)}`
     expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 2, op: "tombstone", occurredAt: at(3), sourceVersion: tombstone })
     expect(log(bench)).toEqual([
       ["upsert", at(0), false],
@@ -821,7 +869,7 @@ describe("appendReading and an object that went out of sight", () => {
     expect(log(bench)).toEqual([
       ["upsert", at(0), false],
       ["absent", `${at(0)}+gone@${at(3)}`, false],
-      ["tombstone", `${at(0)}+gone@${at(3)}+gone@${at(2)}`, false]
+      ["tombstone", `${at(0)}+gone@${at(3)}+deleted@${at(2)}`, false]
     ])
   })
 
@@ -897,9 +945,9 @@ describe("appendReading and an object that went out of sight", () => {
   })
 
   test.each([
-    ["hidden", "out of sight", "absent", true],
-    ["deleted", "deleted", "tombstone", false]
-  ] as const)("an object out of sight that one reading shows again and names as %s ends %s", (how, _ending, op, content) => {
+    ["hidden", "out of sight", "absent", "gone", true],
+    ["deleted", "deleted", "tombstone", "deleted", false]
+  ] as const)("an object out of sight that one reading shows again and names as %s ends %s", (how, _ending, op, word, content) => {
     const bench = outOfSightSince(at(3))
 
     expect(read(bench, { events: [issue("issue-1")], gone: [gone(how)], at: at(9) })).toEqual({
@@ -910,12 +958,12 @@ describe("appendReading and an object that went out of sight", () => {
     })
 
     const back = `${at(0)}+back@${at(9)}`
-    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 4, op, occurredAt: at(9), sourceVersion: `${back}+gone@${at(9)}` })
+    expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 4, op, occurredAt: at(9), sourceVersion: `${back}+${word}@${at(9)}` })
     expect(log(bench)).toEqual([
       ["upsert", at(0), content],
       ["absent", `${at(0)}+gone@${at(3)}`, false],
       ["upsert", back, content],
-      [op, `${back}+gone@${at(9)}`, false]
+      [op, `${back}+${word}@${at(9)}`, false]
     ])
   })
 })

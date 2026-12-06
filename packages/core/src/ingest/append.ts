@@ -245,7 +245,9 @@ function removalOf(db: Db, ref: ObjectRef, how: GoneItem["how"], at: string): un
       // The kind is part of an event's identity: the object keeps its own, whatever kind the entry names.
       kind: newest.kind,
       op: how === "deleted" ? "tombstone" : "absent",
-      sourceVersion: `${newest.sourceVersion}+gone@${at}`,
+      // An event's identity holds no `op`. Behind a newer version, a deletion and a hiding of one time are named after the
+      // same version: under one name the second would pass for the first, so a deletion's name says what it is.
+      sourceVersion: `${newest.sourceVersion}+${how === "deleted" ? "deleted" : "gone"}@${at}`,
       via: "reconcile",
       occurredAt: at,
       actorRef: null,
