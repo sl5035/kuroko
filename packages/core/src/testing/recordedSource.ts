@@ -16,6 +16,12 @@ const DECLARED = {
   written: ["credential", "refused", "rateLimited", "wrongItem", "wrongPage", "planted"],
   recorded: ["credential", "planted"]
 } as const
+// What a file that holds responses is refused with when it names no removal: such a file passes a connector that erases nothing.
+const UNSHOWN = {
+  deletion: "names no deletion: a written source that holds responses names one in deleted or in fetched.deleted",
+  byId: "names no removal in fetched: a written source that declares fetched names one in fetched.deleted or in fetched.hidden",
+  removal: "names no removal: a recorded source that holds responses names one in deleted, missing, fetched.deleted or fetched.hidden"
+} as const
 
 // A body is given as text or, where it is JSON, as the JSON itself, which is played back as `JSON.stringify` writes it.
 const messageShape = { body: z.string().optional(), json: z.json().optional() }
@@ -100,8 +106,8 @@ export function recordedSourcePath(source: string, name: string, root: string = 
 }
 
 /**
- * Reads one recorded source for the shared suite. It throws, naming the file and never what it holds, when the file does not
- * fit its schema, lies under another source's folder, or plays responses and leaves out a section its origin can stage.
+ * Reads one recorded source for the shared suite. It throws, naming the file and never what it holds, when the file does not fit
+ * its schema, lies under another source's folder, or plays responses and lacks a section its origin can stage or a removal it must name.
  */
 export function loadRecordedSource(source: string, name: string, root?: string): LoadedRecordedSource {
   const file = recordedSourcePath(source, name, root)
@@ -123,5 +129,16 @@ export function loadRecordedSource(source: string, name: string, root?: string):
   if (played.length > 0 && lacking !== undefined) {
     throw new KurokoError(`${where} leaves out ${lacking}: a ${origin.how} source that holds responses declares ${declared.join(", ")}`)
   }
+  const unshown = played.length > 0 ? unshownRemoval(parsed.data) : undefined
+  if (unshown !== undefined) throw new KurokoError(`${where} ${unshown}`)
   return parsed.data
+}
+
+/** The words a file that holds responses is refused with for the removals it does not name, or undefined where it names enough. */
+function unshownRemoval({ origin, deleted = [], missing = [], fetched }: LoadedRecordedSource): string | undefined {
+  const asked = { deleted: fetched?.deleted.length ?? 0, hidden: fetched?.hidden.length ?? 0 }
+  if (origin.how === "recorded") return deleted.length + missing.length + asked.deleted + asked.hidden > 0 ? undefined : UNSHOWN.removal
+  // Only a deletion takes content out of the log, so an object that went out of sight does not stand in for one.
+  if (deleted.length + asked.deleted === 0) return UNSHOWN.deletion
+  return fetched === undefined || asked.deleted + asked.hidden > 0 ? undefined : UNSHOWN.byId
 }

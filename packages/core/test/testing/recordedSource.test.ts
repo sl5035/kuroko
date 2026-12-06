@@ -22,6 +22,11 @@ const PAGE = `https://${HOST}/v1/streams/chat/pages/0`
 const GRAPHQL = `https://${HOST}/graphql`
 const WRITTEN_DECLARES = "a written source that holds responses declares credential, refused, rateLimited, wrongItem, wrongPage, planted"
 const RECORDED_DECLARES = "a recorded source that holds responses declares credential, planted"
+const NO_DELETION = "names no deletion: a written source that holds responses names one in deleted or in fetched.deleted"
+const NO_REMOVAL_BY_ID =
+  "names no removal in fetched: a written source that declares fetched names one in fetched.deleted or in fetched.hidden"
+const NO_REMOVAL =
+  "names no removal: a recorded source that holds responses names one in deleted, missing, fetched.deleted or fetched.hidden"
 
 const EDITED = { source: "example", objectId: "m1", sourceVersion: "2026-10-10T09:05:00.000Z" }
 
@@ -90,6 +95,13 @@ function load(content: unknown, source = "example", name = "written"): LoadedRec
 /** GOOD with one exchange in place of its two: a GET that is answered 200, with the parts a test gives in place of its own. */
 function playing(parts: { note?: unknown; request?: unknown; response?: unknown }): unknown {
   return { ...GOOD, exchanges: [{ ...get(ME, 200), ...parts }] }
+}
+
+/** GOOD as a recording holds it: with the two sections a recording declares, and with the lists of removals a test gives it. */
+function recordedWith(removals: object): object {
+  const { source, config, at, during, exchanges, holds, credential } = GOOD
+  const recorded = { source, origin: { how: "recorded", on: "2026-12-20" }, config, at, during, exchanges, holds, credential }
+  return { ...recorded, planted: ["okapi-harbor"], ...removals }
 }
 
 /** What the call throws, or undefined when it returns. */
@@ -396,10 +408,11 @@ describe("loadRecordedSource", () => {
     expect(load({ source, origin, config, at, during, holds, exchanges: [] }).exchanges).toEqual([])
   })
 
-  test("holds a recorded file that plays responses to less: what the source says of its credential, and one planted text", () => {
-    const { source, config, at, during, exchanges, holds, credential } = GOOD
+  test("holds a recorded file that plays responses to less: what the source says of its credential, one planted text, one removal", () => {
+    const { source, config, at, during, exchanges, holds, credential, missing } = GOOD
     const recorded = { source, origin: { how: "recorded", on: "2026-12-20" }, config, at, during, exchanges, holds }
-    const whole = { ...recorded, credential, planted: ["okapi-harbor"] }
+    const planted = { ...recorded, credential, planted: ["okapi-harbor"] }
+    const whole = { ...planted, missing }
 
     expect(() => load(recorded, "example", "recorded")).toThrow(
       new KurokoError(`the recorded source example/recorded leaves out credential: ${RECORDED_DECLARES}`)
@@ -407,11 +420,53 @@ describe("loadRecordedSource", () => {
     expect(() => load({ ...recorded, credential }, "example", "recorded")).toThrow(
       new KurokoError(`the recorded source example/recorded leaves out planted: ${RECORDED_DECLARES}`)
     )
+    expect(() => load(planted, "example", "recorded")).toThrow(new KurokoError(`the recorded source example/recorded ${NO_REMOVAL}`))
     expect(load(whole, "example", "recorded")).toEqual(whole)
   })
 
-  test("refuses a file that breaks several rules for the first of them: its format, its folder, its two moments, then its sections", () => {
-    const broken = { ...GOOD, during: GOOD.at, credential: undefined }
+  // A file that names no removal would pass a connector that erases nothing: only a deletion takes content out of the log.
+  test.each<[string, object]>([
+    ["names an object out of sight alone, with no answers by id", { deleted: undefined, fetched: undefined }],
+    ["has lists of deletions that are empty, and an object out of sight by id", { deleted: [], fetched: { ...GOOD.fetched, deleted: [] } }]
+  ])("refuses a written file that plays responses and names no deletion: one that %s", (_which, lists) => {
+    expect(() => load({ ...GOOD, ...lists })).toThrow(new KurokoError(`the recorded source example/written ${NO_DELETION}`))
+  })
+
+  test("takes a written file whose one deletion is told by the feed, and one whose deletion only asking by id shows", () => {
+    const told = { ...GOOD, fetched: { ...GOOD.fetched, deleted: [] } }
+    const asked = { ...GOOD, deleted: undefined, missing: undefined, fetched: { ...GOOD.fetched, hidden: [] } }
+
+    expect(load(told)).toEqual(told)
+    expect(load(asked)).toEqual(asked)
+  })
+
+  test("refuses a written file that says what asking by id shows and names nothing that is gone then, whatever its feed tells", () => {
+    const stillThere = { ...GOOD, fetched: { ...GOOD.fetched, deleted: [], hidden: [] } }
+
+    expect(() => load(stillThere)).toThrow(new KurokoError(`the recorded source example/written ${NO_REMOVAL_BY_ID}`))
+  })
+
+  const GONE = { source: "example", objectId: "m2" }
+  test.each<[string, object]>([
+    ["a deletion the feed tells", { deleted: [GONE] }],
+    ["an object the feed shows going out of sight", { missing: [GONE] }],
+    ["an object that asking by id shows deleted", { fetched: { live: [], deleted: [GONE], hidden: [] } }],
+    ["an object that asking by id shows out of sight", { fetched: { live: [], deleted: [], hidden: [GONE] } }]
+  ])("takes a recorded file that plays responses and names one removal alone: %s", (_which, removal) => {
+    const one = recordedWith(removal)
+
+    expect(load(one, "example", "recorded")).toEqual(one)
+  })
+
+  test("refuses a recorded file that plays responses and whose lists of removals are all there and empty", () => {
+    const none = recordedWith({ deleted: [], missing: [], fetched: { live: [EDITED], deleted: [], hidden: [] } })
+
+    expect(() => load(none, "example", "recorded")).toThrow(new KurokoError(`the recorded source example/recorded ${NO_REMOVAL}`))
+  })
+
+  test("refuses a file that breaks several rules for the first: its format, folder, moments and sections, then its removals", () => {
+    const stillThere = { ...GOOD.fetched, deleted: [], hidden: [] }
+    const broken = { ...GOOD, during: GOOD.at, credential: undefined, deleted: undefined, fetched: stillThere }
 
     expect(() => load({ ...broken, holds: undefined }, "linear")).toThrow(
       new KurokoError("the recorded source linear/written does not fit the format: holds: invalid_type")
@@ -422,6 +477,11 @@ describe("loadRecordedSource", () => {
     )
     expect(() => load({ ...broken, during: GOOD.during })).toThrow(
       new KurokoError(`the recorded source example/written leaves out credential: ${WRITTEN_DECLARES}`)
+    )
+    const staged = { ...broken, during: GOOD.during, credential: GOOD.credential }
+    expect(() => load(staged)).toThrow(new KurokoError(`the recorded source example/written ${NO_DELETION}`))
+    expect(() => load({ ...staged, deleted: GOOD.deleted })).toThrow(
+      new KurokoError(`the recorded source example/written ${NO_REMOVAL_BY_ID}`)
     )
   })
 
@@ -472,6 +532,7 @@ describe("recordedSourceFileSchema", () => {
       during: "2026-10-10T09:04:00.000Z",
       exchanges: [{ request: { method: "GET", url: ME }, response: { status: 200, json: { id: "u1", name: "Maya Okafor" } } }],
       holds: [EDITED],
+      deleted: [{ source: "example", objectId: "m2" }],
       credential: { identity: { ref: "example:user:u1", name: "Maya Okafor" }, containers: ["chat"] },
       planted: ["okapi-harbor"]
     }
