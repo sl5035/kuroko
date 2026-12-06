@@ -447,6 +447,25 @@ describe("connectorSuite, for the sections a recorded source declares", () => {
     ])
   })
 
+  test.each([
+    ["the test of the answers by id", BY_ID],
+    ["the test of the listing", LISTING],
+    ["the reads that judge every read", ONLY_READS ?? ""]
+  ])("asks by id on a clock that stands inside the recording, behind the source's replies: in %s", async (_where, name) => {
+    const askedAt: number[] = []
+    const noting = broken((connector, { clock }) => ({
+      fetch(stream, items, signal) {
+        askedAt.push(clock.now())
+        return whole(connector).fetch(stream, items, signal)
+      }
+    }))
+
+    expect(await outcomeOf(noting, name)).toBe(PASSED)
+    // One read for the chat and one for the tracker.
+    const inside = Date.parse(EXAMPLE.during)
+    expect(askedAt).toEqual([inside, inside])
+  })
+
   test("syncs, to judge every read, at the moments the tests of those reads sync at: no recorded source owes it a reply", async () => {
     const syncs: [stream: string, from: string, windowEnd: string][] = []
     const noting = broken((connector) => ({
@@ -1514,6 +1533,23 @@ describe("connectorSuite, on what a connector answers when it is asked by id", (
     expect(await outcomeOf(mistaken, BY_ID)).toBe(`asked for by id, the newest version of example object ${found}`)
   })
 
+  test("fails a connector that times a reading by its own clock: asked on a clock behind its source's, it removes nothing", async () => {
+    const timedByItsClock = broken((connector, { clock }) => ({
+      fetch: async (stream, items, signal) => ({
+        ...(await whole(connector).fetch(stream, items, signal)),
+        at: new Date(clock.now()).toISOString()
+      })
+    }))
+
+    // The second and the third issue changed after the moment the asking runs at, so a removal timed then lies behind what is newest.
+    expect(await outcomeOf(timedByItsClock, BY_ID)).toBe(
+      "asked for by id, the newest version of example object issue-2 is upsert, not tombstone"
+    )
+    expect(await outcomeOf(timedByItsClock, LISTING)).toBe(
+      'the listing of stream "tracker" leaves out 2 of the 3 live objects, among them issue issue-2'
+    )
+  })
+
   test("fails a connector that answers a live object as gone", async () => {
     const removing = answeringById((reading) => ({
       ...reading,
@@ -1777,7 +1813,7 @@ describe("connectorSuite, on a request that no recorded response answers", () =>
     )
   })
 
-  test("names a read by id by its stream and by how many objects it asks for", async () => {
+  test("names a read by id by its stream and by how many objects it asks for, at the moment inside the recording it runs at", async () => {
     const fetched = declared(EXAMPLE.fetched)
     const unanswered = unbroken({ fetched: { ...fetched, exchanges: [] } })
     // Without the reply for the second issue alone: the chat's one object is answered, and of the tracker's three the second is not.
@@ -1785,10 +1821,10 @@ describe("connectorSuite, on a request that no recorded response answers", () =>
     const lackingOne = unbroken({ fetched: { ...fetched, exchanges: answers } })
 
     expect(await outcomeOf(unanswered, BY_ID)).toBe(
-      `${UNANSWERED}/v1/items/m1, asked by a read of 1 objects of stream "chat" by id at 2026-10-10T10:00:00.000Z`
+      `${UNANSWERED}/v1/items/m1, asked by a read of 1 objects of stream "chat" by id at 2026-10-10T09:04:00.000Z`
     )
     expect(await outcomeOf(lackingOne, BY_ID)).toBe(
-      `${UNANSWERED}/v1/items/issue-2, asked by a read of 3 objects of stream "tracker" by id at 2026-10-10T10:00:00.000Z`
+      `${UNANSWERED}/v1/items/issue-2, asked by a read of 3 objects of stream "tracker" by id at 2026-10-10T09:04:00.000Z`
     )
   })
 

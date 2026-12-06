@@ -383,14 +383,16 @@ export function liveOf({ db, accountId }: Bench, stream: string, kinds: readonly
 }
 
 /**
- * Asks the connector by id for every object the recorded source names, stream by stream, and stores what it answers as the
- * core does. Returns how many events that added, how many objects it reported as failed, and by object id the version it answered with.
+ * Asks the connector by id for every object the recorded source names, stream by stream, at its `during`, and stores what it answers as
+ * the core does. Returns how many events that added, how many objects it reported as failed, and by object id the version it answered with.
  */
 export async function askById(
-  { db, accountId, clock, random }: Bench,
+  { db, accountId, random }: Bench,
   subject: ConnectorSubject,
   fetched: NonNullable<RecordedSource["fetched"]>
 ): Promise<{ added: number; failures: number; versions: Map<string, string> }> {
+  // The clock stands inside the recording, behind the source's replies: a reading timed by it stores a removal behind what is newest.
+  const clock = new FakeClock(Date.parse(subject.recorded.during))
   const { platform, connector } = fresh(subject, { clock, random }, fetched)
   const { fetch } = connector
   check(fetch !== undefined, "the recorded source says what asking by id shows, and the connector cannot be asked")
