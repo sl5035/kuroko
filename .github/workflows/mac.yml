@@ -10,7 +10,7 @@ on:
       - pnpm-lock.yaml
       - .github/workflows/mac.yml
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
