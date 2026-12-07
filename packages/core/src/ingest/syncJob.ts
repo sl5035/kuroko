@@ -112,7 +112,7 @@ export function outcomeOfFailure(err: unknown, now: number): RunOutcome | undefi
   if (err instanceof AuthFailedError) return { kind: "auth_failed" }
   if (err instanceof SchemaDriftError) return { kind: "blocked", code: err.code, path: keptPath(err.path) }
   if (err instanceof ForbiddenError || err instanceof StreamGoneError) return { kind: "blocked", code: err.code, path: null }
-  // Only whoever knows where the run began can say whether a cursor that expired is left for the next check.
+  // Only whoever knows where the run began can say whether a cursor that expired is the stream's error.
   if (err instanceof CursorExpiredError) return { kind: "cursor_expired" }
   return undefined
 }

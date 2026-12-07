@@ -1035,7 +1035,7 @@ describe("the job that reads a stream", () => {
     ["forbidden", new ForbiddenError(), {}],
     ["stream_gone", new StreamGoneError(), {}],
     ["schema_drift", new SchemaDriftError("data.issues.nodes.3.title"), { path: "data.issues.nodes.3.title" }]
-  ])("%s is the stream's error, and the stream waits for the next check", async (code, fail, where) => {
+  ])("%s is the stream's error, and the run asks for no next one", async (code, fail, where) => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")], { fail, times: Infinity })
     const desk = reading(tracker)
@@ -1128,7 +1128,7 @@ describe("the job that reads a stream", () => {
     expect(outcomes(desk.bench)).toEqual(["current", "cursor_expired", "more", "current"])
   })
 
-  test("a cursor that expires in a read from the start is the stream's error, and waits for the next check", async () => {
+  test("a cursor that expires in a read from the start is the stream's error, and the run asks for no next one", async () => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")], { fail: new CursorExpiredError(), times: Infinity })
     const desk = reading(tracker)
@@ -1156,7 +1156,7 @@ describe("the job that reads a stream", () => {
     expect(outcomes(desk.bench)).toEqual(["blocked", "blocked"])
   })
 
-  test("a cursor that expires again in a later run of the read from the start is left for the next check", async () => {
+  test("a cursor that expires again in a later run of the read from the start is the stream's error, and the run asks for no next one", async () => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")])
     const desk = reading(tracker)
