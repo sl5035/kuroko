@@ -54,7 +54,19 @@ export {
   type StreamRef,
   type StreamState
 } from "./accounts"
-export { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, type AliasTarget } from "./aliases"
+export {
+  addAlias,
+  deleteAliases,
+  deleteAliasesReadAbout,
+  deleteAliasesReadFrom,
+  foldName,
+  hasAliases,
+  resolveName,
+  type AliasKind,
+  type AliasTarget,
+  type NameMatch,
+  type NewAlias
+} from "./aliases"
 export {
   answersAskedIn,
   eraseAnswersFrom,
