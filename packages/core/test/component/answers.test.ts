@@ -12,7 +12,7 @@ import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
-import { issue, message, removal, SECOND, START } from "../ingest/support"
+import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
 import { filesHolding, ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
@@ -48,6 +48,8 @@ const VECTOR_INDEX = "vec_text_embedding_3_small_512"
 const DATABASE_FILE = path.join("db", "kuroko.db")
 // A minute after one of the workspace's messages was posted, and a minute before it was deleted.
 const WHILE_THE_MESSAGE_STOOD = Date.parse("2026-10-21T13:03:00.000Z")
+// A minute after that message was deleted: between the two moments the workspace holds its deletion and nothing else.
+const ONCE_THE_MESSAGE_WAS_DELETED = WHILE_THE_MESSAGE_STOOD + 2 * MINUTE
 // After the design was written and before one of its sections was edited, which gave every section the edit's time.
 const BEFORE_THE_DESIGN_WAS_EDITED = "2026-10-12T00:00:00.000Z"
 const TICKET_TITLE = "ENG-101 Migrate billing to the new ledger service"
@@ -1941,10 +1943,10 @@ describe("a core started with the vector extension on a data folder in which a c
   })
 
   /**
-   * Such a folder, whose core without the extension emptied the log file after the message's deletion before it stopped: an
-   * emptying that waits after the next start is of that start's asking. With it come its clock and a connection to its database.
+   * Such a folder, whose core without the extension read the workspace on to `readTo` and emptied the log file after the
+   * message's deletion before it stopped: an emptying that waits after the next start is of that start's asking.
    */
-  async function folderWithVectorsLeft() {
+  async function folderWithVectorsLeft(readTo: number) {
     const temp = ownTempHome()
     const clock = new FakeClock(WHILE_THE_MESSAGE_STOOD)
     const first = await ownTestCore({ devMethods: true, clock, secrets: memorySecrets({ "openai.apiKey": KEY }) }, temp)
@@ -1952,8 +1954,8 @@ describe("a core started with the vector extension on a data folder in which a c
     await until(first, async () => (await first.client.call("health", {})).vectors.embedded === seeded.chunks)
     await first.core.stop()
     await first.client.closed
-    // The rest of the workspace, the message's deletion with it, is loaded by a core that cannot touch the index's tables.
-    clock.advance(clockAfter(SMALL_WORKSPACE).now() - clock.now())
+    // What follows of the workspace, the message's deletion first, is loaded by a core that cannot touch the index's tables.
+    clock.advance(readTo - clock.now())
     const second = await ownTestCore({ devMethods: true, clock, vecExtensionPath: null }, temp)
     await second.client.call("dev.seed", { path: SMALL_WORKSPACE })
     clock.advance(TRUNCATE_QUIET_MS)
@@ -1963,29 +1965,37 @@ describe("a core started with the vector extension on a data folder in which a c
     return { temp, clock, db: ownConnection(second) }
   }
 
-  test("has the log file emptied 2,000 ms after it cleared them: the database file holds those vectors until then, and no file after", async () => {
-    const { temp, clock, db } = await folderWithVectorsLeft()
-    const left = bytesOfVectorsOfNoChunk(db)
-    const holding = (): string[] => [...new Set(left.flatMap((bytes) => filesHolding(temp.home, bytes)))]
-    const before = holding()
-    const startedAt = clock.now()
+  test.each([
+    // The fewest a start can find: that core read on to the message's deletion alone, which took one chunk.
+    ["one vector alone", ONCE_THE_MESSAGE_WAS_DELETED, 1],
+    // To the workspace's end it also read two tickets anew, and a chunk written again in other words leaves its vector too.
+    ["three vectors", clockAfter(SMALL_WORKSPACE).now(), 3]
+  ])(
+    "has the log file emptied 2,000 ms after it cleared what was left, %s: the database file holds that until then, and no file after",
+    async (_what, readTo, vectors) => {
+      const { temp, clock, db } = await folderWithVectorsLeft(readTo)
+      const left = bytesOfVectorsOfNoChunk(db)
+      const holding = (): string[] => [...new Set(left.flatMap((bytes) => filesHolding(temp.home, bytes)))]
+      const before = holding()
+      const startedAt = clock.now()
 
-    const third = await ownTestCore({ clock }, temp)
-    const asked = db.all("SELECT kind, run_at AS runAt FROM job")
-    clock.advance(TRUNCATE_QUIET_MS - 1)
-    const untilThen = { jobs: (await third.client.call("health", {})).jobs, files: holding() }
-    clock.advance(1)
-    await until(third, async () => (await third.client.call("health", {})).jobs.pending === 0)
+      const third = await ownTestCore({ clock }, temp)
+      const asked = db.all("SELECT kind, run_at AS runAt FROM job")
+      clock.advance(TRUNCATE_QUIET_MS - 1)
+      const untilThen = { jobs: (await third.client.call("health", {})).jobs, files: holding() }
+      clock.advance(1)
+      await until(third, async () => (await third.client.call("health", {})).jobs.pending === 0)
 
-    expect(left.length).toBeGreaterThan(0)
-    expect(before).toEqual([DATABASE_FILE])
-    expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB, runAt: new Date(startedAt + TRUNCATE_QUIET_MS).toISOString() }])
-    expect(untilThen).toEqual({ jobs: { pending: 1, running: 0, failed: 0 }, files: [DATABASE_FILE] })
-    expect(holding()).toEqual([])
-  })
+      expect(left).toHaveLength(vectors)
+      expect(before).toEqual([DATABASE_FILE])
+      expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB, runAt: new Date(startedAt + TRUNCATE_QUIET_MS).toISOString() }])
+      expect(untilThen).toEqual({ jobs: { pending: 1, running: 0, failed: 0 }, files: [DATABASE_FILE] })
+      expect(holding()).toEqual([])
+    }
+  )
 
   test("clears none of them where that emptying cannot be asked for: the start fails, and the next one clears them and asks", async () => {
-    const { temp, clock, db } = await folderWithVectorsLeft()
+    const { temp, clock, db } = await folderWithVectorsLeft(clockAfter(SMALL_WORKSPACE).now())
     const left = vectorsOfNoChunk(db)
     db.exec(
       "CREATE TRIGGER refuse BEFORE INSERT ON job WHEN NEW.kind = 'truncate-log' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
@@ -1996,7 +2006,7 @@ describe("a core started with the vector extension on a data folder in which a c
     db.exec("DROP TRIGGER refuse")
     await ownTestCore({ clock }, temp)
 
-    expect(left[0]).toBeGreaterThan(0)
+    expect(left).toEqual([3, 3])
     // Cleared without the request, they would stay in the database file with nothing asked to empty the log over them.
     expect(refused).toEqual({ vectors: left, jobs: [] })
     expect(vectorsOfNoChunk(db)).toEqual([0, 0])
