@@ -124,6 +124,9 @@ export interface InvokeMap {
   "vault:set": (key: { name: SecretName; value: string }) => VaultReply
   /** Removes a key from the vault and has the core forget it. */
   "vault:remove": (key: { name: SecretName }) => VaultReply
+
+  /** Removes an account, everything read through it, and its credential. */
+  "sources:remove": (request: { accountId: string }) => SourceRemoveReply
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -184,7 +187,8 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "core:state",
   "capture:state",
   "vault:set",
-  "vault:remove"
+  "vault:remove",
+  "sources:remove"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]

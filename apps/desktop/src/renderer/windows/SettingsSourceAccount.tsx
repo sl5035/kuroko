@@ -1,7 +1,8 @@
 import { useId, useState } from "react"
 import { t } from "@shared/i18n"
+import { api } from "@/lib/api"
 import { core } from "@/lib/core"
-import { useAccountAction } from "@/lib/sourceActions"
+import { useAccountAction, type AccountAction } from "@/lib/sourceActions"
 import {
   accountControls,
   accountIsWell,
@@ -11,6 +12,7 @@ import {
   failuresInWords,
   holdingsInWords,
   lastReadInWords,
+  removalInWords,
   runFailureInWords,
   sourceKind,
   streamFactsInWords,
@@ -29,8 +31,12 @@ const CONTROL_NAMES: Record<AccountControl, string> = {
   pause: t("Pause"),
   resume: t("Resume"),
   readAgain: t("Read again"),
-  choose: t("Choose what to read…")
+  choose: t("Choose what to read…"),
+  remove: t("Remove…")
 }
+
+/** What a button of the row opens under the buttons, one at a time. */
+type Opened = "choose" | "remove"
 
 interface SourceAccountProps {
   source: Source
@@ -43,25 +49,29 @@ interface SourceAccountProps {
 export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const heading = useId()
   const action = useAccountAction(onChanged)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState<Opened | null>(null)
   const { accountId } = source
   const controls = accountControls(source)
   const buttons = controls?.buttons ?? []
   // The form is there for an account that is still to be set up, and where its button opened it, for as long as the row has that button.
-  const choosing = controls?.choosing === true || (open && buttons.some(({ control }) => control === "choose"))
+  const choosing = controls?.choosing === true || (open === "choose" && buttons.some(({ control }) => control === "choose"))
   const credential = credentialInWords(source, now)
   const candidate = candidateInWords(source)
   const failures = failuresInWords(source.failures)
   const ask = (method: "sources.check" | "sources.pause" | "sources.resume" | "sources.syncNow", done?: string): void =>
     void action.run(() => core.call(method, { accountId }), done)
+  const toggle = (opened: Opened): void => setOpen(open === opened ? null : opened)
   // What pressing each control does. A read that was asked for changes nothing the core lists, so the row says that it was.
   const press: Record<AccountControl, () => void> = {
     check: () => ask("sources.check"),
     pause: () => ask("sources.pause"),
     resume: () => ask("sources.resume"),
     readAgain: () => ask("sources.syncNow", t("Asked to read again.")),
-    choose: () => setOpen(!open)
+    choose: () => toggle("choose"),
+    remove: () => toggle("remove")
   }
+  // Whether what a button opens is open, for the buttons that open something.
+  const expanded: Partial<Record<AccountControl, boolean>> = { choose: open === "choose", remove: open === "remove" }
   return (
     <section aria-labelledby={heading} className="space-y-2">
       <div className="flex items-baseline gap-2">
@@ -85,18 +95,13 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       <SourceStreams source={source} now={now} />
       <div className="flex flex-wrap gap-2">
         {buttons.map(({ control, off }) => (
-          <Button
-            key={control}
-            size="sm"
-            aria-expanded={control === "choose" ? open : undefined}
-            disabled={off || action.busy}
-            onClick={press[control]}
-          >
+          <Button key={control} size="sm" aria-expanded={expanded[control]} disabled={off || action.busy} onClick={press[control]}>
             {CONTROL_NAMES[control]}
           </Button>
         ))}
       </div>
       {choosing && <ChooseWhatToRead source={source} action={action} now={now} />}
+      {open === "remove" && <RemoveAccount source={source} action={action} onKept={() => setOpen(null)} />}
       {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
       <p aria-live="polite" className="text-body text-fg-2 empty:!mt-0">
         {action.done}
@@ -107,6 +112,36 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
         </p>
       )}
     </section>
+  )
+}
+
+interface RemoveAccountProps {
+  source: Source
+  /** The row's own requests: the removal is one of them, so it waits for the others and is refused where they are. */
+  action: AccountAction
+  onKept: () => void
+}
+
+/** Removing asks first, and says what goes with the account and where a copy of what was read can stay. */
+function RemoveAccount({ source, action, onKept }: RemoveAccountProps) {
+  return (
+    <div className="space-y-2">
+      <p className="selectable max-w-prose text-body text-fg-2">{removalInWords(source)}</p>
+      <div className="flex gap-2">
+        <Button variant="secondary" size="md" disabled={action.busy} onClick={onKept}>
+          {t("Keep it")}
+        </Button>
+        <Button
+          variant="danger"
+          size="md"
+          className="min-w-0"
+          disabled={action.busy}
+          onClick={() => void action.run(() => api.invoke("sources:remove", { accountId: source.accountId }))}
+        >
+          <span className="truncate">{t("Remove {label}", { label: source.label })}</span>
+        </Button>
+      </div>
+    </div>
   )
 }
 

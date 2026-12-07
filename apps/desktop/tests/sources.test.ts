@@ -21,6 +21,7 @@ import {
   leftOutInWords,
   NO_SOURCE_IN_WORDS,
   nothingOfferedInWords,
+  removalInWords,
   runFailureInWords,
   sinceChoices,
   sourceKind,
@@ -407,6 +408,10 @@ describe("the controls of an account's row", () => {
   const READING = on("check", "pause", "readAgain")
   const RESTING = on("check", "resume")
   const CHOOSE = on("choose")
+  /** What every row ends with, wherever its account stands. */
+  const REMOVE = on("remove")
+  /** The buttons of an account that is not set up. */
+  const NOT_SET_UP = on("check", "remove")
 
   it("offers nothing to an account the core does not run", () => {
     // The meetings Kuroko keeps, and a workspace that was loaded from a folder.
@@ -416,22 +421,22 @@ describe("the controls of an account's row", () => {
     expect(accountControls(account({ managed: false }))).toBeNull()
   })
 
-  it("offers the check alone to an account that is not set up, whether its check passed or not", () => {
+  it("offers the check, and nothing that reads or rests it, to an account that is not set up, whether its check passed or not", () => {
     const notSetUp = (check: Source["check"]): unknown => accountControls(account({ configured: false, check }))
 
-    expect(notSetUp(null)).toEqual({ buttons: on("check"), choosing: false })
-    expect(notSetUp(checked())).toEqual({ buttons: on("check"), choosing: true })
-    expect(notSetUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: on("check"), choosing: false })
-    expect(notSetUp(checked(null, "unavailable"))).toEqual({ buttons: on("check"), choosing: false })
+    expect(notSetUp(null)).toEqual({ buttons: NOT_SET_UP, choosing: false })
+    expect(notSetUp(checked())).toEqual({ buttons: NOT_SET_UP, choosing: true })
+    expect(notSetUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: NOT_SET_UP, choosing: false })
+    expect(notSetUp(checked(null, "unavailable"))).toEqual({ buttons: NOT_SET_UP, choosing: false })
     // The core lets no account rest before it is set up, and refuses to resume one that is not, however it is listed.
-    expect(accountControls(account({ configured: false, status: "paused" }))).toEqual({ buttons: on("check"), choosing: true })
+    expect(accountControls(account({ configured: false, status: "paused" }))).toEqual({ buttons: NOT_SET_UP, choosing: true })
   })
 
   it("offers pause and read again to an account that reads, and resume in their place to one that is paused", () => {
-    expect(accountControls(account())).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
-    expect(accountControls(account({ status: "paused" }))).toEqual({ buttons: [...RESTING, ...CHOOSE], choosing: false })
+    expect(accountControls(account())).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
+    expect(accountControls(account({ status: "paused" }))).toEqual({ buttons: [...RESTING, ...CHOOSE, ...REMOVE], choosing: false })
     // Nothing writes this status, and the core reads an account that has it as it reads a connected one.
-    expect(accountControls(account({ status: "error" }))).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(accountControls(account({ status: "error" }))).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
   })
 
   // Without it a team added since, a check that could not be made and a credential that reads nothing yet have no way on.
@@ -444,64 +449,107 @@ describe("the controls of an account's row", () => {
   ])("offers the check after a check that %s", (_how, check, passed) => {
     const choose = passed ? CHOOSE : []
 
-    expect(accountControls(account({ check }))).toEqual({ buttons: [...READING, ...choose], choosing: false })
-    expect(accountControls(account({ check, status: "paused" }))).toEqual({ buttons: [...RESTING, ...choose], choosing: false })
+    expect(accountControls(account({ check }))).toEqual({ buttons: [...READING, ...choose, ...REMOVE], choosing: false })
+    expect(accountControls(account({ check, status: "paused" }))).toEqual({ buttons: [...RESTING, ...choose, ...REMOVE], choosing: false })
   })
 
   it("has the check off while a check is under way or due, of the account's own credential or of one offered in its place", () => {
     const checking = (more: Partial<Source> = {}): unknown => accountControls(account({ checking: true, ...more }))
 
-    expect(checking()).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose")], choosing: false })
-    expect(checking({ status: "paused" })).toEqual({ buttons: [CHECK_OFF, ...on("resume", "choose")], choosing: false })
-    expect(checking({ configured: false, check: null })).toEqual({ buttons: [CHECK_OFF], choosing: false })
-    expect(checking({ candidate: OFFERED })).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose")], choosing: false })
+    expect(checking()).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose", "remove")], choosing: false })
+    expect(checking({ status: "paused" })).toEqual({ buttons: [CHECK_OFF, ...on("resume", "choose", "remove")], choosing: false })
+    expect(checking({ configured: false, check: null })).toEqual({ buttons: [CHECK_OFF, ...REMOVE], choosing: false })
+    expect(checking({ candidate: OFFERED })).toEqual({
+      buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose", "remove")],
+      choosing: false
+    })
   })
 
   // An offer whose check failed for good is listed as being checked until a check is asked for again, and only a row can ask.
   it("leaves the check on for an offered credential that is listed as being checked while no check is under way", () => {
     const offered = (candidate: Source["candidate"]): unknown => accountControls(account({ candidate }))
 
-    expect(offered(OFFERED)).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
-    expect(offered(refused("auth_failed").candidate)).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
-    expect(offered({ ...OFFERED, state: "accepted" })).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(offered(OFFERED)).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
+    expect(offered(refused("auth_failed").candidate)).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
+    expect(offered({ ...OFFERED, state: "accepted" })).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
   })
 
   it("adds choose for an account that is set up and whose last answer passed, and not after auth_failed or forbidden", () => {
     const setUp = (check: Source["check"], status: Source["status"] = "connected"): unknown => accountControls(account({ check, status }))
 
-    expect(setUp(checked())).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
-    expect(setUp(checked(), "paused")).toEqual({ buttons: [...RESTING, ...CHOOSE], choosing: false })
-    expect(setUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: READING, choosing: false })
-    expect(setUp(checked(answered({ problem: "forbidden" })))).toEqual({ buttons: READING, choosing: false })
-    expect(setUp(checked(answered({ problem: "forbidden" })), "paused")).toEqual({ buttons: RESTING, choosing: false })
+    expect(setUp(checked())).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
+    expect(setUp(checked(), "paused")).toEqual({ buttons: [...RESTING, ...CHOOSE, ...REMOVE], choosing: false })
+    expect(setUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: [...READING, ...REMOVE], choosing: false })
+    expect(setUp(checked(answered({ problem: "forbidden" })))).toEqual({ buttons: [...READING, ...REMOVE], choosing: false })
+    expect(setUp(checked(answered({ problem: "forbidden" })), "paused")).toEqual({ buttons: [...RESTING, ...REMOVE], choosing: false })
     // A source that has answered no check has passed none.
-    expect(setUp(checked(null, "unavailable"))).toEqual({ buttons: READING, choosing: false })
-    expect(setUp(null)).toEqual({ buttons: READING, choosing: false })
+    expect(setUp(checked(null, "unavailable"))).toEqual({ buttons: [...READING, ...REMOVE], choosing: false })
+    expect(setUp(null)).toEqual({ buttons: [...READING, ...REMOVE], choosing: false })
   })
 
   it("has the form there without being asked for an account that passed and reads nothing yet, and offers no button for it", () => {
     const notSetUp = (check: Source["check"]): unknown => accountControls(account({ configured: false, check }))
 
-    expect(notSetUp(checked())).toEqual({ buttons: on("check"), choosing: true })
+    expect(notSetUp(checked())).toEqual({ buttons: NOT_SET_UP, choosing: true })
     // What the last check offered is what the form lists, also where it offered nothing.
     expect(notSetUp(checked(answered({ containers: [{ id: "team", name: "Team", visibility: "private" }] })))).toEqual({
-      buttons: on("check"),
+      buttons: NOT_SET_UP,
       choosing: true
     })
-    expect(notSetUp(checked(answered({ problem: "forbidden" })))).toEqual({ buttons: on("check"), choosing: false })
-    expect(notSetUp(null)).toEqual({ buttons: on("check"), choosing: false })
+    expect(notSetUp(checked(answered({ problem: "forbidden" })))).toEqual({ buttons: NOT_SET_UP, choosing: false })
+    expect(notSetUp(null)).toEqual({ buttons: NOT_SET_UP, choosing: false })
   })
 
   // The source's last answer stays beside a check that could not be made, and the core goes by the answer.
   it("keeps choose beside a later check that could not be made", () => {
     const later = checked(answered(), "rate_limited")
 
-    expect(accountControls(account({ check: later }))).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
-    expect(accountControls(account({ check: later, configured: false }))).toEqual({ buttons: on("check"), choosing: true })
+    expect(accountControls(account({ check: later }))).toEqual({ buttons: [...READING, ...CHOOSE, ...REMOVE], choosing: false })
+    expect(accountControls(account({ check: later, configured: false }))).toEqual({ buttons: NOT_SET_UP, choosing: true })
     expect(accountControls(account({ check: checked(answered({ problem: "auth_failed" }), "rate_limited") }))).toEqual({
-      buttons: READING,
+      buttons: [...READING, ...REMOVE],
       choosing: false
     })
+  })
+
+  // The core removes an account it runs wherever that account stands, so nothing in a listing takes the button away.
+  it("always offers to remove an account the core runs, and never has it off", () => {
+    const standings: Array<Partial<Source>> = [
+      {},
+      { status: "paused" },
+      { status: "error" },
+      { configured: false, check: null },
+      { configured: false, check: null, secrets: NOT_HELD },
+      { checking: true },
+      { candidate: OFFERED },
+      { candidate: OFFERED, checking: true },
+      refused("other_identity"),
+      { check: checked(answered({ problem: "auth_failed" })) },
+      { check: checked(null, "unavailable") }
+    ]
+    const removes = standings.map((standing) => accountControls(account(standing))?.buttons.filter(({ control }) => control === "remove"))
+
+    expect(removes).toEqual(standings.map(() => [{ control: "remove", off: false }]))
+    expect(standings.map((standing) => accountControls(account(standing))?.buttons.at(-1)?.control)).toEqual(standings.map(() => "remove"))
+  })
+})
+
+describe("what a row asks before its account is removed", () => {
+  it("says before a removal what goes with the account, where a copy can stay, and that nothing changes at the source", () => {
+    const asked = removalInWords({ label: "Made-up tracker" })
+
+    expect(asked).toBe(
+      "Remove Made-up tracker? What Kuroko read from it leaves search and answers at once and is removed from Kuroko's database in the background, and its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold it until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source."
+    )
+    // A row's removal is all that is promised: nothing is said of what the database file's bytes still hold.
+    expect(asked).not.toMatch(/everything|for good|erase/i)
+  })
+
+  // A label is the user's own text, and is put into the sentence as it is.
+  it("names the account by its label as it was typed, also where the label reads like a placeholder", () => {
+    const label = "{label} & <b>co</b>"
+
+    expect(removalInWords({ label }).startsWith(`Remove ${label}? What Kuroko read from it leaves search `)).toBe(true)
   })
 })
 
@@ -909,6 +957,9 @@ describe("every one of the panel's texts", () => {
       "Resume",
       "Choose what to read…",
       "Asked to read again.",
+      "Remove…",
+      "Keep it",
+      "Remove {label}",
       // So are the words of the form that chooses what an account reads.
       "What {label} reads",
       "Private",
@@ -940,7 +991,8 @@ describe("every one of the panel's texts", () => {
       "From {date}, as now",
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",
-      "parts"
+      "parts",
+      "Remove {label}? What Kuroko read from it leaves search and answers at once and is removed from Kuroko's database in the background, and its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold it until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source."
     ]
     for (const text of told) expect(listed).toContain(text)
   })

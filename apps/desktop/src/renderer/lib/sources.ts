@@ -191,7 +191,7 @@ export function candidateInWords({ candidate }: Pick<Source, "candidate">): stri
 }
 
 /** What a row can ask of its account. */
-export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose"
+export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose" | "remove"
 
 /** What a row draws for an account the core runs, beside its words. */
 export interface AccountControls {
@@ -220,7 +220,8 @@ export function accountControls({
     ["pause", configured && !paused, false],
     ["readAgain", configured && !paused, false],
     ["resume", configured && paused, false],
-    ["choose", configured && passed, false]
+    ["choose", configured && passed, false],
+    ["remove", true, false]
   ]
   return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })), choosing: passed && !configured }
 }
@@ -330,4 +331,12 @@ export function accountFailureInWords(error: CoreFailure): string {
   if (error.code === "conflict") return t("That does not fit where the account stands right now. Look at its row, then try again.")
   if (error.code === "not_found") return t("This account is gone, or is not one Kuroko runs.")
   return failureInWords(error)
+}
+
+/** What removing an account takes away, which is asked before it is done. */
+export function removalInWords({ label }: Pick<Source, "label">): string {
+  return t(
+    "Remove {label}? What Kuroko read from it leaves search and answers at once and is removed from Kuroko's database in the background, and its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold it until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source.",
+    { label }
+  )
 }

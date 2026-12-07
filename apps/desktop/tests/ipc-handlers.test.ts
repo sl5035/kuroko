@@ -21,12 +21,20 @@ import { SettingsStore } from "../src/main/services/settings"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
 import type { CaptureState } from "../src/shared/capture"
-import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS, type MeetingReply, type ScreenAskReply } from "../src/shared/ipc"
+import {
+  EVENT_CHANNELS,
+  INVOKE_CHANNELS,
+  SEND_CHANNELS,
+  type MeetingReply,
+  type ScreenAskReply,
+  type SourceRemoveReply
+} from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
 const SOURCE_SECRET = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.token"
+const ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ0"
 
 /** Stands in for Electron's safeStorage: what it seals holds no stretch of the key. `available` is the test's to turn off. */
 function standInKeychain() {
@@ -92,7 +100,26 @@ function bridge() {
   const keychain = standInKeychain()
   const vaultFile = path.join(dir, "vault.json")
   const vault = new Vault(vaultFile, { box: keychainBox(keychain), logger: { warn: () => {} } })
-  const deps = { settings, windows, meeting, logs, core, relay, answers, askAboutScreen, screenReplies, openSource, capture, vault }
+  /** The shell's accounts of sources, as much as the bridge uses: what a window asks of them, each answered as the test says. */
+  const sources = {
+    removed: { ok: true } as SourceRemoveReply,
+    remove: vi.fn(async (_request: { accountId: string }) => sources.removed)
+  }
+  const deps = {
+    settings,
+    windows,
+    meeting,
+    logs,
+    core,
+    relay,
+    answers,
+    askAboutScreen,
+    screenReplies,
+    openSource,
+    capture,
+    vault,
+    sources
+  }
   registerIpc(deps as never)
   const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
@@ -501,6 +528,71 @@ describe("a key a window sends", () => {
   it("comes back on no channel: none of the vault's answers with more than how the change went", () => {
     expect(INVOKE_CHANNELS.filter((channel) => channel.startsWith("vault:"))).toEqual(["vault:set", "vault:remove"])
     expect(EVENT_CHANNELS.filter((channel) => channel.startsWith("vault:"))).toEqual([])
+  })
+})
+
+// The shell has a part in a removal: the account's credential goes with it. What a window sends is held to the protocol's schema.
+describe("an account of a source a window asks to remove", () => {
+  it("reaches the shell's accounts with the id, and is answered what they answer", async () => {
+    const { sources, invoke } = bridge()
+
+    expect(await invoke("sources:remove", { accountId: ACCOUNT })).toStrictEqual({ ok: true })
+    expect(sources.remove).toHaveBeenCalledExactlyOnceWith({ accountId: ACCOUNT })
+
+    // The core's own words for a refusal are a developer's: a window gets the code, and the key of words to show.
+    sources.removed = { ok: false, error: { code: "not_found", messageKey: "sources.madeUp" } }
+    expect(await invoke("sources:remove", { accountId: ACCOUNT })).toStrictEqual({
+      ok: false,
+      error: { code: "not_found", messageKey: "sources.madeUp" }
+    })
+  })
+
+  const NOT_AN_ACCOUNT: Array<[string, unknown]> = [
+    ["sent as text alone", ACCOUNT],
+    ["not sent at all", undefined],
+    ["sent with no id", {}],
+    ["sent with an empty id", { accountId: "" }],
+    ["sent with an id of 101 characters", { accountId: "A".repeat(101) }],
+    ["sent with an id that is no text", { accountId: 7 }],
+    ["sent with something more", { accountId: ACCOUNT, source: "fixture" }]
+  ]
+
+  it.each(NOT_AN_ACCOUNT)(
+    "is refused as invalid_params when it is %s, and nothing is asked of the shell's accounts",
+    async (_how, input) => {
+      const { sources, invoke } = bridge()
+
+      expect(await invoke("sources:remove", input)).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+
+      expect(sources.remove).not.toHaveBeenCalled()
+    }
+  )
+
+  it("is taken at 100 characters of id", async () => {
+    const { sources, invoke } = bridge()
+
+    expect(await invoke("sources:remove", { accountId: "A".repeat(100) })).toStrictEqual({ ok: true })
+
+    expect(sources.remove).toHaveBeenCalledExactlyOnceWith({ accountId: "A".repeat(100) })
+  })
+
+  // What the shell's accounts answer is a value. What they throw is no answer to a window, and goes the way of every channel's.
+  it("has a failure of the shell's accounts thrown on with its message, as every channel has", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources, invoke } = bridge()
+    sources.remove.mockRejectedValueOnce(new TypeError("a made-up failure of the shell's accounts"))
+
+    await expect(invoke("sources:remove", { accountId: ACCOUNT })).rejects.toThrow("a made-up failure of the shell's accounts")
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("sources:remove")?.(stranger, { accountId: ACCOUNT })).rejects.toThrow("Untrusted IPC sender")
+
+    expect(sources.remove).not.toHaveBeenCalled()
   })
 })
 
