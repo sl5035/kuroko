@@ -58,6 +58,68 @@ const COSTS: Readonly<Record<string, readonly [number, number]>> = {
   ProjectsByIds: [889, 1_385],
   UsersByIds: [92, 92]
 }
+// Every field a query asks with arguments, set down here by hand: the recorded responses are written from the queries' own
+// texts and answered by a query's name, so the tests on them pass whatever a list is filtered or ordered by.
+const ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
+  Viewer: ["teams(first: 250, after: $after)"],
+  IssueChanged: [
+    "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",
+    "issues(first: 1, includeArchived: true, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $from } })"
+  ],
+  CommentChanged: [
+    "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",
+    "comments(first: 1, includeArchived: true, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $from } })"
+  ],
+  ProjectChanged: [
+    "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",
+    "projects(first: 1, includeArchived: true, filter: { accessibleTeams: { some: { id: { eq: $team } } }, updatedAt: { gte: $from } })"
+  ],
+  UserChanged: ["users(first: 1, includeArchived: true, includeDisabled: true, filter: { updatedAt: { gte: $from } })"],
+  Issues: [
+    "issues(first: $first, after: $after, includeArchived: true, orderBy: updatedAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $from, lt: $to } })",
+    "history(first: 25, includeArchived: true, orderBy: createdAt)"
+  ],
+  Comments: [
+    "comments(first: $first, after: $after, includeArchived: true, orderBy: updatedAt, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $from, lt: $to } })"
+  ],
+  Projects: [
+    "projects(first: $first, after: $after, includeArchived: true, orderBy: updatedAt, filter: { accessibleTeams: { some: { id: { eq: $team } } }, updatedAt: { gte: $from, lt: $to } })",
+    "teams(first: 10, includeArchived: true)"
+  ],
+  Users: [
+    "users(first: $first, after: $after, includeArchived: true, includeDisabled: true, orderBy: updatedAt, filter: { updatedAt: { gte: $from, lt: $to } })"
+  ],
+  IssueHistory: [
+    "issues(first: 1, includeArchived: true, filter: { id: { eq: $id } })",
+    "history(first: 100, after: $after, includeArchived: true, orderBy: createdAt)"
+  ],
+  UserNames: ["users(first: $first, includeArchived: true, includeDisabled: true, filter: { id: { in: $ids } })"],
+  StateNames: ["workflowStates(first: $first, includeArchived: true, filter: { id: { in: $ids } })"],
+  IssueIds: [
+    "issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } })"
+  ],
+  CommentIds: [
+    "comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $since } })"
+  ],
+  ProjectIds: [
+    "projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } }, updatedAt: { gte: $since } })"
+  ],
+  IssuesByIds: [
+    "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",
+    "issues(first: $first, includeArchived: true, filter: { id: { in: $ids }, team: { id: { eq: $team } } })",
+    "history(first: 25, includeArchived: true, orderBy: createdAt)"
+  ],
+  CommentsByIds: [
+    "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",
+    "comments(first: $first, includeArchived: true, filter: { id: { in: $ids }, issue: { team: { id: { eq: $team } } } })"
+  ],
+  ProjectsByIds: [
+    "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",
+    "projects(first: $first, includeArchived: true, filter: { id: { in: $ids }, accessibleTeams: { some: { id: { eq: $team } } } })",
+    "teams(first: 10, includeArchived: true)"
+  ],
+  UsersByIds: ["users(first: $first, includeArchived: true, includeDisabled: true, filter: { id: { in: $ids } })"]
+}
 
 /** What Linear's schema refuses of a query, each refusal in the library's words; a deprecated field is one unless `rules` leave it out. */
 function refusals(text: string, rules: readonly ValidationRule[] = [...specifiedRules, NoDeprecatedCustomRule]): string[] {
@@ -132,6 +194,18 @@ function listsOf({ name, text }: LinearQuery): AskedList[] {
   })
   visit(parse(text), visitor)
   return lists
+}
+
+/** Every field a query asks with arguments, those of its fragments among them, each as the text writes it. */
+function argumentsOf({ text }: LinearQuery): string[] {
+  const written: string[] = []
+  visit(parse(text), {
+    Field(field) {
+      const told = (field.arguments ?? []).map(({ loc }) => loc?.source.body.slice(loc.start, loc.end))
+      if (told.length > 0) written.push(`${field.name.value}(${told.join(", ")})`)
+    }
+  })
+  return written
 }
 
 describe("the check against Linear's schema", () => {
@@ -219,5 +293,10 @@ describe("QUERIES", () => {
   test("asks every list it reads in one request whether it goes on", () => {
     const lists = Object.values(QUERIES).flatMap(listsOf)
     expect(lists.filter((list) => !list.paged).map((list) => list.name)).toEqual(["IssueHistory.issues"])
+  })
+
+  test("asks each list by the page, the order and the filter that are set down for it by hand, and no other field by anything", () => {
+    const written = Object.values(QUERIES).map((query) => [query.name, argumentsOf(query)] as const)
+    expect(Object.fromEntries(written)).toEqual(ARGUMENTS)
   })
 })
