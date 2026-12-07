@@ -44,8 +44,9 @@ const commentSchema = z.object({
   created_at: timeSchema,
   updated_at: timeSchema
 })
-// The address of what a comment was made on ends in that issue's or pull request's number.
-const parentAddressSchema = z.string().regex(/\/\d+$/)
+// The address of what a comment was made on ends in that issue's or pull request's number. At most 15 digits: a number
+// holds every such value exactly, and the parent's id is built from it.
+const parentAddressSchema = z.string().regex(/\/[1-9]\d{0,14}$/)
 
 /** A row of the list of comments on issues and pull requests. */
 export const issueCommentSchema = commentSchema.extend({ issue_url: parentAddressSchema })

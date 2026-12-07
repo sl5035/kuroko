@@ -521,6 +521,13 @@ describe("the reading of one row of a GitHub list", () => {
     expect(await read(REVIEW_COMMENTS, { ...REVIEW_COMMENT, path: null })).toStrictEqual(
       failed("comment", "review_comment:9101", "schema_drift")
     )
+    // A comment on a number that no number holds exactly, and one on nought: read, each would name a parent that is not its own.
+    expect(await read(COMMENTS, { ...ISSUE_COMMENT, issue_url: `${API}/repositories/7001/issues/9007199254740993` })).toStrictEqual(
+      failed("comment", "comment:9001", "schema_drift")
+    )
+    expect(await read(REVIEW_COMMENTS, { ...REVIEW_COMMENT, pull_request_url: `${API}/repositories/7001/pulls/0` })).toStrictEqual(
+      failed("comment", "review_comment:9101", "schema_drift")
+    )
     // A row that shows no number, or no id, has no name to fail under, and what is no row has none either.
     const nameless: Array<[Place, unknown]> = [
       [ISSUES, { ...ISSUE, number: "1" }],

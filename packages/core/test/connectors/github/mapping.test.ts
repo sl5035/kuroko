@@ -569,8 +569,6 @@ describe("the mapping of GitHub's rows to events", () => {
     // A comment on a pull request names it at the address of an issue: the two share one series of numbers.
     expect(parent(`${api}/repos/tallybrook/ledger-service/issues/2969`)).toBe("7001#2969")
     expect(parent(`${api}/repositories/7001/issues/12`)).toBe("7001#12")
-    // The number is read as a number, as the parent's own row gives it.
-    expect(parent(`${api}/repositories/7001/issues/0012`)).toBe("7001#12")
     // The parent is named as its own event names it: by the id of the repository that was read, and by the address's number alone.
     expect(parent(`${api}/repos/tallybrook/ledger-service/issues/1`, { ...REPOSITORY, id: 7002 })).toBe("7002#1")
     expect(issueCommentEvents(REPOSITORY, ISSUE_COMMENT, "poll").map(({ via }) => via)).toEqual(["poll", "poll"])

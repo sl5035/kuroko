@@ -317,6 +317,23 @@ describe("the reading of GitHub's replies", () => {
     expect(elsewhere.map(misfits)).toEqual(elsewhere.map(() => each))
   })
 
+  test("takes a parent's number of 15 digits, and none of 16, of nought, or written with a nought before it", () => {
+    const made: [z.ZodType, object, string][] = [
+      [issueCommentSchema, ISSUE_COMMENT, "issue_url"],
+      [reviewCommentSchema, REVIEW_COMMENT, "pull_request_url"]
+    ]
+    const misfits = (number: string): unknown[] =>
+      made.map(([schema, row, member]) => misfitAt(schema, { ...row, [member]: `${API}/issues/${number}` }))
+    const each = made.map(([, , member]) => member)
+    const none = each.map(() => undefined)
+
+    // The parent's id is built from the number, and a number holds every value of 15 digits exactly.
+    expect(["1", "999999999999999"].map(misfits)).toEqual([none, none])
+    expect(["1000000000000000", "9007199254740993", "99999999999999999999999"].map(misfits)).toEqual([each, each, each])
+    // No item has the number nought, and an item's own row writes no nought before its number.
+    expect(["0", "012"].map(misfits)).toEqual([each, each])
+  })
+
   test("takes a review comment with no line", () => {
     const listed = {
       ...REVIEW_COMMENT,
