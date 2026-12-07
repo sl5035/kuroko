@@ -1,10 +1,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { METHODS, SOURCE_NAMES, type MethodResult } from "@kuroko/protocol"
+import { ERROR_CODES, METHODS, SOURCE_NAMES, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import {
+  accountControls,
+  accountFailureInWords,
   accountIsWell,
   accountStateInWords,
   candidateInWords,
@@ -19,11 +21,12 @@ import {
   sourceStateInWords,
   streamFactsInWords,
   streamInWords,
+  type AccountControl,
   type CredentialWords,
   type Source,
   type SourceStream
 } from "../src/renderer/lib/sources"
-import { unreadOf } from "../src/renderer/lib/unread"
+import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
 import type { CoreCallReply } from "../src/shared/ipc"
 
 type Listed = MethodResult<"sources.list">
@@ -367,6 +370,89 @@ describe("whether an account's word is drawn as a success", () => {
   })
 })
 
+describe("what a row says when the core refused something asked of an account", () => {
+  it("says that a control does not fit where the account stands, for conflict", () => {
+    expect(accountFailureInWords({ code: "conflict" })).toBe(
+      "That does not fit where the account stands right now. Look at its row, then try again."
+    )
+  })
+
+  it("says that the account is gone or not Kuroko's to run, for not_found", () => {
+    expect(accountFailureInWords({ code: "not_found" })).toBe("This account is gone, or is not one Kuroko runs.")
+  })
+
+  it("says of any other code what the other sections say", () => {
+    const others = ERROR_CODES.filter((code) => code !== "conflict" && code !== "not_found")
+
+    expect(accountFailureInWords({ code: "unavailable" })).toBe("Kuroko's core is not running right now. Try again in a moment.")
+    expect(accountFailureInWords({ code: "internal" })).toBe("Kuroko couldn't do that (internal). Try again in a moment.")
+    expect(others.map((code) => accountFailureInWords({ code }))).toEqual(others.map((code) => failureInWords({ code })))
+  })
+})
+
+// A row offers what the core answers where the account stands: the core refuses to pause, resume or read an account that
+// is not set up, and to read one that is paused, and a check is answered wherever an account of its own stands.
+describe("the controls of an account's row", () => {
+  /** Buttons that are all on, in the order they are named in. */
+  const on = (...controls: AccountControl[]): Array<{ control: AccountControl; off: boolean }> =>
+    controls.map((control) => ({ control, off: false }))
+  const CHECK_OFF = { control: "check", off: true }
+
+  it("offers nothing to an account the core does not run", () => {
+    // The meetings Kuroko keeps, and a workspace that was loaded from a folder.
+    expect(accountControls(source("meetings", { source: "meeting", label: "Meetings", status: "paused" }))).toBeNull()
+    expect(accountControls(source("fixture-small", { label: "small", events: 54, chunks: 33 }))).toBeNull()
+    // Whatever else is listed of it.
+    expect(accountControls(account({ managed: false }))).toBeNull()
+  })
+
+  it("offers the check alone to an account that is not set up, whether its check passed or not", () => {
+    const notSetUp = (check: Source["check"]): unknown => accountControls(account({ configured: false, check }))
+
+    expect(notSetUp(null)).toEqual({ buttons: on("check") })
+    expect(notSetUp(checked())).toEqual({ buttons: on("check") })
+    expect(notSetUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: on("check") })
+    expect(notSetUp(checked(null, "unavailable"))).toEqual({ buttons: on("check") })
+    // The core lets no account rest before it is set up, and refuses to resume one that is not, however it is listed.
+    expect(accountControls(account({ configured: false, status: "paused" }))).toEqual({ buttons: on("check") })
+  })
+
+  it("offers pause and read again to an account that reads, and resume in their place to one that is paused", () => {
+    expect(accountControls(account())).toEqual({ buttons: on("check", "pause", "readAgain") })
+    expect(accountControls(account({ status: "paused" }))).toEqual({ buttons: on("check", "resume") })
+    // Nothing writes this status, and the core reads an account that has it as it reads a connected one.
+    expect(accountControls(account({ status: "error" }))).toEqual({ buttons: on("check", "pause", "readAgain") })
+  })
+
+  // Without it a team added since, a check that could not be made and a credential that reads nothing yet have no way on.
+  it.each<[string, Source["check"]]>([
+    ["passed", checked()],
+    ["the source refused", checked(answered({ problem: "auth_failed" }))],
+    ["found a permission missing", checked(answered({ problem: "forbidden", missing: ["issues"] }))],
+    ["could not be made", checked(answered(), "rate_limited")],
+    ["named somebody else than the account acts as", checked(answered(), "other_identity")]
+  ])("offers the check after a check that %s", (_how, check) => {
+    expect(accountControls(account({ check }))).toEqual({ buttons: on("check", "pause", "readAgain") })
+    expect(accountControls(account({ check, status: "paused" }))).toEqual({ buttons: on("check", "resume") })
+  })
+
+  it("has the check off while a check is under way or due, of the account's own credential or of one offered in its place", () => {
+    expect(accountControls(account({ checking: true }))).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain")] })
+    expect(accountControls(account({ checking: true, status: "paused" }))).toEqual({ buttons: [CHECK_OFF, ...on("resume")] })
+    expect(accountControls(account({ checking: true, configured: false, check: null }))).toEqual({ buttons: [CHECK_OFF] })
+    expect(accountControls(account({ checking: true, candidate: OFFERED }))).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain")] })
+  })
+
+  // An offer whose check failed for good is listed as being checked until a check is asked for again, and only a row can ask.
+  it("leaves the check on for an offered credential that is listed as being checked while no check is under way", () => {
+    expect(accountControls(account({ candidate: OFFERED }))).toEqual({ buttons: on("check", "pause", "readAgain") })
+    expect(accountControls(account({ ...refused("auth_failed") }))).toEqual({ buttons: on("check", "pause", "readAgain") })
+    expect(accountControls(account({ candidate: { ...OFFERED, state: "accepted" } }))).toEqual({
+      buttons: on("check", "pause", "readAgain")
+    })
+  })
+})
+
 describe("what a source holds, in words", () => {
   it("is its events and its chunks, with their thousands set apart", () => {
     expect(holdingsInWords({ events: 54, chunks: 33 })).toBe("54 events · 33 chunks")
@@ -648,8 +734,16 @@ describe("every one of the panel's texts", () => {
       lastReadInWords(null, new Date(2026, 11, 5, 15, 30)),
       ...Object.values(LINES).map(({ words }) => words),
       ...["other_identity", "auth_failed", "forbidden"].map((problem) => candidateInWords(refused(problem))),
+      accountFailureInWords({ code: "conflict" }),
+      accountFailureInWords({ code: "not_found" }),
       lagInWords(86_400_000),
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
+      // What a row's buttons are called, and what it says once a read was asked for, are the row's own.
+      "Check the credential",
+      "Pause",
+      "Read again",
+      "Resume",
+      "Asked to read again.",
       // One with a placeholder is listed as it is written, and so is each half of what a source holds.
       "Acts as {name}",
       "1 event",

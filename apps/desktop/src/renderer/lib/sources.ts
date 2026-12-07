@@ -1,7 +1,9 @@
 import type { MethodResult, SourceName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
+import type { CoreFailure } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
+import { failureInWords } from "./unread"
 
 /** A connected source as the core lists it. */
 export type Source = MethodResult<"sources.list">["accounts"][number]
@@ -186,6 +188,35 @@ export function candidateInWords({ candidate }: Pick<Source, "candidate">): stri
   return candidate?.state === "refused" ? refusalInWords(candidate.problem ?? "refused") : null
 }
 
+/** What a row can ask of its account. */
+export type AccountControl = "check" | "pause" | "resume" | "readAgain"
+
+/** What a row draws for an account the core runs, beside its words. */
+export interface AccountControls {
+  /** The row's buttons in their order, each off for as long as what it asks for is under way or would be refused. */
+  buttons: Array<{ control: AccountControl; off: boolean }>
+}
+
+/** The controls of an account's row, by what the core answers where the account stands; null for an account the core does not run. */
+export function accountControls({
+  managed,
+  configured,
+  status,
+  checking
+}: Pick<Source, "managed" | "configured" | "status" | "checking">): AccountControls | null {
+  if (!managed) return null
+  const paused = status === "paused"
+  // A credential offered in the account's place never turns the check off: one whose check failed for good is listed as
+  // being checked until a check is asked for again.
+  const shown: Array<[AccountControl, boolean, boolean]> = [
+    ["check", true, checking],
+    ["pause", configured && !paused, false],
+    ["readAgain", configured && !paused, false],
+    ["resume", configured && paused, false]
+  ]
+  return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })) }
+}
+
 /**
  * A stream's name as its row shows it: with a container's name in the place of its id, where the last check offered a
  * container whose id is a whole part of the name. Parts are what ":" and "/" set apart.
@@ -231,4 +262,11 @@ export function streamFactsInWords(
   const lag = status === "paused" ? null : lagInWords(lagMs)
   const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
   return [lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
+}
+
+/** What a row says when the core refused something asked of an account. */
+export function accountFailureInWords(error: CoreFailure): string {
+  if (error.code === "conflict") return t("That does not fit where the account stands right now. Look at its row, then try again.")
+  if (error.code === "not_found") return t("This account is gone, or is not one Kuroko runs.")
+  return failureInWords(error)
 }

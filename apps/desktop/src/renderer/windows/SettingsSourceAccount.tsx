@@ -1,6 +1,9 @@
 import { useId } from "react"
 import { t } from "@shared/i18n"
+import { core } from "@/lib/core"
+import { useAccountAction } from "@/lib/sourceActions"
 import {
+  accountControls,
   accountIsWell,
   accountStateInWords,
   candidateInWords,
@@ -12,17 +15,45 @@ import {
   sourceKind,
   streamFactsInWords,
   streamInWords,
+  type AccountControl,
   type Source
 } from "@/lib/sources"
 import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
 import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
 
-/** An account the core runs: its name and kind, how it stands, who its credential acts as, what its check found, and what was read. */
-export function SourceAccount({ source, now }: { source: Source; now: Date }) {
+// A line for each control a row can have, which the compiler asks for.
+const CONTROL_NAMES: Record<AccountControl, string> = {
+  check: t("Check the credential"),
+  pause: t("Pause"),
+  resume: t("Resume"),
+  readAgain: t("Read again")
+}
+
+interface SourceAccountProps {
+  source: Source
+  now: Date
+  /** Called once something asked of the account was done, for the core to be asked again. */
+  onChanged: () => void
+}
+
+/** An account the core runs: how it stands, who its credential acts as, what its check found, what was read, and its controls. */
+export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const heading = useId()
+  const action = useAccountAction(onChanged)
+  const { accountId } = source
   const credential = credentialInWords(source, now)
   const candidate = candidateInWords(source)
   const failures = failuresInWords(source.failures)
+  const ask = (method: "sources.check" | "sources.pause" | "sources.resume" | "sources.syncNow", done?: string): void =>
+    void action.run(() => core.call(method, { accountId }), done)
+  // What each control asks of the core. A read that was asked for changes nothing the core lists, so the row says that it was.
+  const press: Record<AccountControl, () => void> = {
+    check: () => ask("sources.check"),
+    pause: () => ask("sources.pause"),
+    resume: () => ask("sources.resume"),
+    readAgain: () => ask("sources.syncNow", t("Asked to read again."))
+  }
   return (
     <section aria-labelledby={heading} className="space-y-2">
       <div className="flex items-baseline gap-2">
@@ -44,6 +75,22 @@ export function SourceAccount({ source, now }: { source: Source; now: Date }) {
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
+      <div className="flex flex-wrap items-center gap-2">
+        {(accountControls(source)?.buttons ?? []).map(({ control, off }) => (
+          <Button key={control} size="sm" disabled={off || action.busy} onClick={press[control]}>
+            {CONTROL_NAMES[control]}
+          </Button>
+        ))}
+        {/* Drawn while it says nothing: what is put into a live region that was there before is what gets announced. */}
+        <p aria-live="polite" className="text-ui text-fg-3">
+          {action.done}
+        </p>
+      </div>
+      {action.failure && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {action.failure}
+        </p>
+      )}
     </section>
   )
 }

@@ -35,13 +35,13 @@ export function SettingsSources() {
         )}
       </p>
       <SettingsUnread unread={unread} retry={list.reload} />
-      {list.data && <Sources sources={list.data.accounts} />}
+      {list.data && <Sources sources={list.data.accounts} onChanged={list.changed} />}
     </div>
   )
 }
 
 /** Each source the core lists, in the core's order, or how one is connected while there is none. */
-function Sources({ sources }: { sources: Source[] }) {
+function Sources({ sources, onChanged }: { sources: Source[]; onChanged: () => void }) {
   if (sources.length === 0) {
     return <p className="selectable max-w-prose text-body text-fg-3">{NO_SOURCE_IN_WORDS}</p>
   }
@@ -50,7 +50,7 @@ function Sources({ sources }: { sources: Source[] }) {
     <>
       {sources.map((source) =>
         source.managed ? (
-          <SourceAccount key={source.accountId} source={source} now={now} />
+          <SourceAccount key={source.accountId} source={source} now={now} onChanged={onChanged} />
         ) : (
           <SourceFacts key={source.accountId} source={source} now={now} />
         )
