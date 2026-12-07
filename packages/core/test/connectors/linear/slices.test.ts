@@ -254,6 +254,29 @@ describe("a stream's cursor and the slices of its time", () => {
     expect([0, 1, 19, 20].map((before) => lengthAfter(86_400_000, before))).toEqual([172_800_000, 86_400_000, 86_400_000, 43_200_000])
   })
 
+  // The slice of all that changed before the workspace was made is one like any other: the pages it took say how long the
+  // next is, worked out from the first length. A cursor that held no length after it would make every next slice 7 days long.
+  test("makes the slice after the one before the workspace was made 14 days long after 1 page, 7 after 2 to 20, and 3.5 after 21", () => {
+    const made = "2026-01-01T00:00:00.000Z"
+    const plan: ReadPlan = { until: UNTIL, floor: EPOCH, firstEnd: made }
+    // The cursor once a read from the start took so many pages of its first slice, and the page it asks for next.
+    const after = (pages: number): { spanMs: number | undefined; next: Slice } => {
+      let cursor: StreamCursor | undefined
+      for (let page = 1; page <= pages; page++) cursor = afterPage(cursor, nextSlice(cursor, plan), page < pages ? AFTER : null, UNTIL)
+      return { spanMs: cursor?.spanMs, next: nextSlice(cursor, plan) }
+    }
+    const taken = [1, 2, 20, 21].map(after)
+
+    expect(nextSlice(undefined, plan)).toStrictEqual(firstPage(EPOCH, made))
+    expect(taken.map(({ spanMs }) => spanMs)).toEqual([1_209_600_000, 604_800_000, 604_800_000, 302_400_000])
+    expect(taken.map(({ next }) => next)).toStrictEqual([
+      firstPage("2025-12-31T23:59:00.000Z", "2026-01-15T00:00:00.000Z"),
+      firstPage("2025-12-31T23:59:00.000Z", "2026-01-08T00:00:00.000Z"),
+      firstPage("2025-12-31T23:59:00.000Z", "2026-01-08T00:00:00.000Z"),
+      firstPage("2025-12-31T23:59:00.000Z", "2026-01-04T12:00:00.000Z")
+    ])
+  })
+
   test("halves the next slice after 21 pages and doubles it after one", () => {
     const after = [21, 20, 2, 1, 0].map((pages) => nextSpan(604_800_000, pages))
 
