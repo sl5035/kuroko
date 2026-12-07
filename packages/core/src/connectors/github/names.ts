@@ -19,7 +19,10 @@ export function refOf(user: GithubUser | null | undefined): string | null {
   return user === null || user === undefined ? null : personRef(SOURCE, String(user.id))
 }
 
-/** The object id of an issue or a pull request: the two share one series of numbers, and the repository's id survives a rename. */
+/**
+ * The object id of an issue or a pull request, with no word of which: the two share one series of numbers, and an issue that
+ * GitHub turns into a pull request keeps its number and so stays one object. The repository's id survives a rename.
+ */
 export function itemId(repositoryId: string, number: number): string {
   return `${repositoryId}#${number}`
 }
