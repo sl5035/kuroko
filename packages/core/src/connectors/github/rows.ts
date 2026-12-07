@@ -102,7 +102,7 @@ export function createRowReader(client: Client, logger: Logger): RowReader {
       path = client.next(reply)
     }
     // An event of a known name and another shape is passed over: the item's fields still hold, and its history lacks an entry.
-    if (unread > 0) logger.warn("github", "timeline events passed over", { repository: place.repositoryId, count: unread })
+    if (unread > 0) logger.warn("github", "timeline_events_passed_over", { repository: place.repositoryId, count: unread })
     return { timeline, requests }
   }
 

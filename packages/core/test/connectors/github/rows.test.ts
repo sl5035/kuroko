@@ -321,8 +321,8 @@ describe("the reading of one row of a GitHub list", () => {
     expect(merged.failures).toEqual([])
     // One record for each item that had such an event, with the repository's id and how many: an unknown event leaves none.
     expect(platform.logger.records).toEqual([
-      { level: "warn", scope: "github", event: "timeline events passed over", fields: { repository: "7001", count: 3 } },
-      { level: "warn", scope: "github", event: "timeline events passed over", fields: { repository: "7001", count: 1 } }
+      { level: "warn", scope: "github", event: "timeline_events_passed_over", fields: { repository: "7001", count: 3 } },
+      { level: "warn", scope: "github", event: "timeline_events_passed_over", fields: { repository: "7001", count: 1 } }
     ])
     platform.logger.assertNoContent([PLANTED, "sorrel", "0f3e1d"])
   })
@@ -345,7 +345,7 @@ describe("the reading of one row of a GitHub list", () => {
 
     expect(read.requests).toBe(3)
     expect(platform.logger.records).toEqual([
-      { level: "warn", scope: "github", event: "timeline events passed over", fields: { repository: "7001", count: 3 } }
+      { level: "warn", scope: "github", event: "timeline_events_passed_over", fields: { repository: "7001", count: 3 } }
     ])
     platform.logger.assertNoContent([PLANTED])
   })

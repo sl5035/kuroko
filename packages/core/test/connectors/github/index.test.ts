@@ -408,7 +408,7 @@ describe("the GitHub connector", () => {
     expect(platform.http.requests.map((request) => request.headers.authorization)).toEqual(
       Array.from({ length: 11 }, () => "Bearer made-up-token")
     )
-    const passedOver = { level: "warn", scope: "github", event: "timeline events passed over", fields: { repository: "7001", count: 1 } }
+    const passedOver = { level: "warn", scope: "github", event: "timeline_events_passed_over", fields: { repository: "7001", count: 1 } }
     expect(platform.logger.records).toEqual([passedOver, passedOver])
     platform.logger.assertNoContent([TOKEN, PLANTED])
 

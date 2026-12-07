@@ -335,7 +335,7 @@ describe("what the GitHub connector makes of the responses written from its refe
     const { platform } = await readWhole()
 
     expect(platform.logger.records).toStrictEqual([
-      { level: "warn", scope: "github", event: "timeline events passed over", fields: { repository: "7001", count: 1 } }
+      { level: "warn", scope: "github", event: "timeline_events_passed_over", fields: { repository: "7001", count: 1 } }
     ])
     // The event it passed over holds one of the file's planted texts where a label's name belongs.
     platform.logger.assertNoContent(WRITTEN.planted ?? [])
