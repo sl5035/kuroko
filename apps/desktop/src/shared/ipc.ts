@@ -47,6 +47,9 @@ export type VaultReply = { ok: true } | { ok: false; message: string }
  */
 export type ScreenAskReply = { ok: true; answerId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
 
+/** The answer to an account's removal: done, with its credential dropped from the vault, or the core's code for why not. */
+export type SourceRemoveReply = { ok: true } | { ok: false; error: CoreFailure }
+
 /** One of the core's events, as the shell passes it on to the windows. */
 export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
 

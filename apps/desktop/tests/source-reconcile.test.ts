@@ -1,6 +1,6 @@
 import { METHODS } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
-import { accountsWithoutCredential, orphanedSecrets, type ListedAccount } from "../src/main/sources/reconcile"
+import { accountsWithoutCredential, orphanedSecrets, secretsOf, type ListedAccount } from "../src/main/sources/reconcile"
 
 const ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ0"
 const OTHER_ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ1"
@@ -33,6 +33,30 @@ function listed(accountId: string, more: Partial<ListedAccount> = {}): ListedAcc
   }
   return METHODS["sources.list"].result.parse({ accounts: [account] }).accounts[0]
 }
+
+describe("the secrets the vault holds for one account", () => {
+  it("names the secrets of one account and of no other, and no entry this build cannot read", () => {
+    const held = [
+      "openai.apiKey",
+      `source.${ACCOUNT}.token`,
+      `source.${OTHER_ACCOUNT}.token`,
+      `source.${ACCOUNT}.newSlot`,
+      "other.apiKey",
+      `source.${ACCOUNT}.token.more`
+    ]
+
+    expect(secretsOf(ACCOUNT, held)).toEqual([`source.${ACCOUNT}.token`])
+    expect(secretsOf(OTHER_ACCOUNT, held)).toEqual([`source.${OTHER_ACCOUNT}.token`])
+    expect(secretsOf(GONE_ACCOUNT, held)).toEqual([])
+    expect(secretsOf(ACCOUNT, [])).toEqual([])
+  })
+
+  // The dot after the id ends it: what is asked for by the start of an account's id is not that account's.
+  it("names none of an account whose id only begins with the one that is asked for", () => {
+    expect(secretsOf(ACCOUNT.slice(0, 25), [`source.${ACCOUNT}.token`])).toEqual([])
+    expect(secretsOf("", [`source.${ACCOUNT}.token`])).toEqual([])
+  })
+})
 
 describe("the vault's entries to drop", () => {
   it("names each secret of an account the core lists no more", () => {

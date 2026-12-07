@@ -77,8 +77,8 @@ function shell({ handOver = true, supervisor = supervised() } = {}) {
   const vault = new Vault(file, { box: keychainBox(storage), logger })
   const timers = manualTimers()
   if (handOver) handOverKeys({ vault, core: supervisor.core, logger })
-  sourceAccounts({ vault, core: supervisor.core, setTimer: timers.setTimer, logger })
-  return { ...supervisor, vault, file, storage, logged, timers }
+  const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: timers.setTimer, logger })
+  return { ...supervisor, accounts, vault, file, storage, logged, timers }
 }
 
 /** A connection of the shell's own to a core, as its supervisor has one while the core is ready, which notes each call made on it. */
@@ -125,6 +125,8 @@ function scriptedConnection() {
     asked: (): string[] => requests.map(({ method }) => method),
     /** Answers the request that was made as the nth, counted from 0, with no account listed. */
     listNone: (nth: number): void => hear(JSON.stringify(buildSuccessResponse(requests[nth].id, { accounts: [] }))),
+    /** Answers the request that was made as the nth, counted from 0, with nothing more than that it was done. */
+    done: (nth: number): void => hear(JSON.stringify(buildSuccessResponse(requests[nth].id, {}))),
     /** Tells of a change of an account, as the core does of each. */
     changed: (): void => hear(JSON.stringify(buildNotification("sources.changed", { accountIds: [GONE_ACCOUNT] })))
   }
@@ -607,5 +609,192 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
     expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
       ["info", "sources", "account without a credential removed", { accountId: never.accountId }]
     ])
+  })
+})
+
+// The shell asks the core first, and drops from the vault only what the core has let go of.
+describe("an account of a source that the shell removes", () => {
+  const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
+
+  it("is gone from the core, and its credential from the vault", async () => {
+    const tracker = new ScriptedSource()
+    const { client, home } = await ownTestCore({ devMethods: true, connectors: tracker.registry })
+    const { accountId } = await client.call("sources.connect", { source: "fixture", label: LABEL })
+    const name = sourceSecretName(accountId, "token")
+    const { ready, accounts, vault, logged } = shell()
+    await vault.set(name, TOKEN)
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+    expect(await accountsOf(client)).toMatchObject([{ accountId, secrets: [{ slot: "token", held: true }] }])
+    const before = connection.calls.length
+
+    const reply = await accounts.remove({ accountId })
+
+    expect(reply).toStrictEqual({ ok: true })
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(vault.held()).toEqual([])
+    // The core was asked once, and the look that its removal's event asked for found nothing left to drop.
+    expect(connection.calls.slice(before)).toEqual([["sources.remove", { accountId }], LISTING])
+    expect(logged).toEqual([["info", "sources", "account removed", { accountId }]])
+    const said = JSON.stringify([reply, logged])
+    expect(said).not.toContain(LABEL)
+    expect(said).not.toContain(TOKEN)
+  })
+
+  // Not left to the look that follows: the core's event for a removal is no promise that one is heard.
+  it("has its credential dropped as the core answers, before the core's accounts are read again", async () => {
+    // The accounts alone, on a connection the test answers: a hand-over would ask it for more.
+    const { ready, accounts, vault, logged } = shell({ handOver: false })
+    const core = scriptedConnection()
+    ready(core.client)
+    core.listNone(1)
+    await turn()
+    // Another account's credential and a key, which no look takes here: the core tells of nothing.
+    const other = sourceSecretName("01JABCDEFGHJKMNPQRSTVWXYZ1", "token")
+    await vault.set(GONE, TOKEN)
+    await vault.set(other, OTHER_TOKEN)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+
+    const removing = accounts.remove({ accountId: GONE_ACCOUNT })
+    core.done(2)
+
+    expect(await removing).toStrictEqual({ ok: true })
+    expect(vault.held()).toEqual([other, "openai.apiKey"])
+    expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.remove"])
+    expect(logged).toEqual([["info", "sources", "account removed", { accountId: GONE_ACCOUNT }]])
+  })
+
+  it("drops nothing when the core refuses, and answers with the core's code", async () => {
+    const { client, home, accountId, name } = await withAccount()
+    const { ready, accounts, vault, logged } = shell()
+    await vault.set(name, TOKEN)
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+
+    // An id no account has: the core answers the same for an account that is gone and for one it does not run.
+    expect(await accounts.remove({ accountId: GONE_ACCOUNT })).toStrictEqual({ ok: false, error: { code: "not_found" } })
+
+    await connection.quiet()
+    expect(await accountsOf(client)).toMatchObject([{ accountId }])
+    expect(vault.held()).toEqual([name])
+    expect(logged).toEqual([])
+  })
+
+  // The core's own words for a refusal are a developer's: a window gets the code, and the key of the words to show.
+  it("keeps the credential of an account the core would not remove, and answers with the code and the key of its words alone", async () => {
+    const { client, home, accountId, name } = await withAccount()
+    const { ready, accounts, vault, logged } = shell()
+    await vault.set(name, TOKEN)
+    const core = refusing(await connectedAgain(home))
+    const connection = noting(core.client)
+    ready(connection.client)
+    await connection.quiet()
+    core.refuse("sources.remove", new RpcError("conflict", QUOTING, { messageKey: "sources.madeUp" }))
+
+    const reply = await accounts.remove({ accountId })
+
+    expect(reply).toStrictEqual({ ok: false, error: { code: "conflict", messageKey: "sources.madeUp" } })
+    await connection.quiet()
+    expect(await accountsOf(client)).toMatchObject([{ accountId, secrets: [{ slot: "token", held: true }] }])
+    expect(vault.held()).toEqual([name])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(logged).toEqual([])
+  })
+
+  it("answers unavailable while no core is ready, and drops nothing", async () => {
+    const { client, home, accountId, name } = await withAccount()
+    const { ready, stopped, accounts, vault, logged } = shell()
+    await vault.set(name, TOKEN)
+
+    expect(await accounts.remove({ accountId })).toStrictEqual(UNAVAILABLE)
+
+    // Nor on a connection the supervisor has let go of, on which the core still answers.
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+    stopped()
+    expect(await accounts.remove({ accountId })).toStrictEqual(UNAVAILABLE)
+    await connection.quiet()
+    expect(connection.calls.map(([method]) => method)).not.toContain("sources.remove")
+    expect(await accountsOf(client)).toMatchObject([{ accountId }])
+    expect(vault.held()).toEqual([name])
+    expect(logged).toEqual([])
+  })
+
+  it("gives the call up after 15,000 ms as unavailable: not at 14,999", async () => {
+    // The accounts alone, on a connection that answers nothing by itself: a hand-over would ask it for more.
+    const { ready, accounts, vault, timers, logged } = shell({ handOver: false })
+    const core = scriptedConnection()
+    ready(core.client)
+    core.listNone(1)
+    await turn()
+    await vault.set(GONE, TOKEN)
+    let reply: unknown
+    void accounts.remove({ accountId: GONE_ACCOUNT }).then((answered) => (reply = answered))
+    expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.remove"])
+
+    timers.advance(14_999)
+    await turn()
+    expect(reply).toBeUndefined()
+
+    timers.advance(1)
+    await turn()
+    expect(reply).toStrictEqual(UNAVAILABLE)
+    expect(logged).toEqual([["warn", "sources", "call not answered", { method: "sources.remove", waitedMs: 15_000 }]])
+    // Whether the core removed it is not known here: the entry goes once the core's accounts are seen to lack the account.
+    expect(vault.held()).toEqual([GONE])
+    expect(timers.pending()).toBe(0)
+  })
+
+  it("answers done when the vault cannot write, logs the drop by the file system's code, and the next look drops the entry", async () => {
+    const { client, home, accountId, name } = await withAccount()
+    const { ready, accounts, vault, file, logged } = shell()
+    await vault.set(name, TOKEN)
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+    // A folder where the vault writes beside its file: no entry can be dropped from it.
+    fs.mkdirSync(`${file}.tmp`)
+
+    expect(await accounts.remove({ accountId })).toStrictEqual({ ok: true })
+
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(vault.held()).toEqual([name])
+    const notDropped = ["warn", "sources", "credential not dropped", { name, error: "EISDIR" }]
+    // Tried as the core answered, and once more in the look that the removal's event asked for.
+    expect(logged).toEqual([notDropped, ["info", "sources", "account removed", { accountId }], notDropped])
+
+    fs.rmdirSync(`${file}.tmp`)
+    // Any change the core tells of has its accounts looked at again.
+    await client.call("sources.connect", { source: "fixture" })
+    await connection.quiet()
+
+    expect(vault.held()).toEqual([])
+    expect(logged).toHaveLength(3)
+    expect(JSON.stringify(logged)).not.toContain(TOKEN)
+  })
+
+  it("is removed while the vault's file cannot be read, and that file is left as it was written", async () => {
+    const { client, home, accountId, name } = await withAccount()
+    const { ready, accounts, file, logged } = shell()
+    // A file whose entry for the account is whole, beside a value of a later build's.
+    const unreadable = JSON.stringify({ [name]: "enc:Z29uZQ==", "later.setting": 5 })
+    fs.writeFileSync(file, unreadable)
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+
+    expect(await accounts.remove({ accountId })).toStrictEqual({ ok: true })
+
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(fs.readFileSync(file, "utf8")).toBe(unreadable)
+    // Whoever asked the vault what its file holds was told that it cannot be read, and the accounts said nothing of a drop.
+    expect(logged).toContainEqual(["warn", "vault", "file not read", { error: "not_a_vault" }])
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([["info", "sources", "account removed", { accountId }]])
   })
 })

@@ -1,9 +1,9 @@
 import { RpcError, type Client, type MethodName, type MethodParams, type MethodResult } from "@kuroko/protocol"
-import type { CoreFailure } from "../../shared/ipc"
+import type { CoreFailure, SourceRemoveReply } from "../../shared/ipc"
 import { errorLabel, type Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
 import { VaultError, type Vault, type VaultName } from "../vault/vault"
-import { accountsWithoutCredential, orphanedSecrets } from "./reconcile"
+import { accountsWithoutCredential, orphanedSecrets, secretsOf } from "./reconcile"
 
 export interface SourceAccountsDeps {
   vault: Pick<Vault, "remove" | "held">
@@ -12,6 +12,15 @@ export interface SourceAccountsDeps {
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
   logger: Pick<Logger, "info" | "warn" | "error">
+}
+
+/**
+ * The accounts of sources, as the shell runs them: each is an account of the core's and the credential the vault holds
+ * for it, removed together. No answer of these holds a credential.
+ */
+export interface SourceAccounts {
+  /** Has the core remove an account, and drops its credential from the vault. */
+  remove(request: { accountId: string }): Promise<SourceRemoveReply>
 }
 
 type Refused = { ok: false; error: CoreFailure }
@@ -38,10 +47,10 @@ function failure(err: RpcError): CoreFailure {
 }
 
 /**
- * Keeps the vault and the core's accounts of sources in step: a credential the vault holds for an account the core lists
- * no more is dropped, and an account that never had one is removed.
+ * Runs the accounts of sources through the core, and keeps the vault and the core's accounts in step: a credential the
+ * vault holds for an account the core lists no more is dropped, and an account that never had one is removed.
  */
-export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccountsDeps): void {
+export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccountsDeps): SourceAccounts {
   // The connection whose events are listened to, and the one that is still owed the look in which accounts are removed.
   let followed: Client | null = null
   let unreconciled: Client | null = null
@@ -153,4 +162,17 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
   }
   coreChanged()
   core.onChange(coreChanged)
+
+  return {
+    async remove({ accountId }) {
+      const client = core.client
+      if (client === null) return refused("unavailable")
+      const removed = await ask(client, "sources.remove", { accountId })
+      if (!removed.ok) return removed
+      // Dropped only once the account is gone: in the other order a failure would leave an account without its credential.
+      drop(secretsOf(accountId, vault.held() ?? []))
+      logger.info(SCOPE, "account removed", { accountId })
+      return { ok: true }
+    }
+  }
 }

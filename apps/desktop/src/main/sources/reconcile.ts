@@ -9,6 +9,11 @@ function prefixOf(accountId: string): string {
   return `source.${accountId}.`
 }
 
+/** The secrets of sources' accounts that the vault holds for one account, among the names its file holds. */
+export function secretsOf(accountId: string, held: readonly string[]): VaultName[] {
+  return held.filter(isSourceSecret).filter((name) => name.startsWith(prefixOf(accountId)))
+}
+
 /**
  * The vault's entries to drop: each secret of a source's account whose account the core lists no more. An entry whose
  * name this build cannot read is none of them, and stays.
