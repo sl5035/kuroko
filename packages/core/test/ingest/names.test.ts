@@ -539,6 +539,22 @@ describe("the things an event names", () => {
     for (const key of ["ENG-142", "WEB-3"]) expect(resolveName(bench.db, key), key).toEqual([])
   })
 
+  test("are still a repository once its last item is deleted, found by both its names: no event says that a repository is gone", () => {
+    const bench = openBench()
+    const pull = pullRequest("9001#214")
+    append(bench, [pull])
+    const repository = thing("repository:tallybrook/ledger-service", "github")
+
+    append(bench, [removal("tombstone", pull, at(5))])
+
+    expect(things(bench.db)).toEqual([{ id: repository, type: "repository", label: "tallybrook/ledger-service", createdAt: at(0) }])
+    expect(names(bench.db)).toEqual(["tallybrook/ledger-service", "ledger-service"])
+    for (const name of ["ledger-service", "tallybrook/ledger-service"]) {
+      expect(resolveName(bench.db, name), name).toEqual(onlyThing("repository", repository))
+    }
+    expect(resolveName(bench.db, "#214")).toEqual([])
+  })
+
   test("date a new thing by this installation's clock and not by the source's: an issue of minute 3 that is stored at minute 0", () => {
     const bench = openBench()
 
