@@ -8,6 +8,7 @@ import {
   parseUnitKey,
   unitKeyOf,
   type Member,
+  type ParentName,
   type UnitObject
 } from "../../src/ingest/units"
 import { KurokoError } from "../../src/platform/errors"
@@ -270,7 +271,8 @@ describe("buildUnit for messages", () => {
         { objectId: "m1", eventSeq: 2, text: "Maya Okafor (2026-10-10 09:00): When does the rollout start?" },
         { objectId: "m2", eventSeq: 5, text: "Someone (2026-10-10 09:04): On Monday." },
         { objectId: "m3", eventSeq: 7, text: "Theo Brandt (2026-10-10 09:09): Tuesday works better." }
-      ]
+      ],
+      titleObjectId: "m1"
     })
   })
 
@@ -387,7 +389,8 @@ describe("buildUnit for issues, pull requests and comments", () => {
             "2026-10-12: due date none → 2026-10-31"
           ].join("\n")
         }
-      ]
+      ],
+      titleObjectId: null
     })
   })
 
@@ -479,7 +482,8 @@ describe("buildUnit for documents and meetings", () => {
       url: "https://docs.example.test/doc-1",
       visibility: "private",
       ts: at(0),
-      parts: [{ objectId: "doc-1", eventSeq: 3, text: "# Goals\n\nWe launch in two steps." }]
+      parts: [{ objectId: "doc-1", eventSeq: 3, text: "# Goals\n\nWe launch in two steps." }],
+      titleObjectId: null
     })
   })
 
@@ -533,6 +537,59 @@ describe("buildUnit for documents and meetings", () => {
     const unit = buildUnit({ key: "meeting:meeting-1:0", source: "meeting", members: [spoken(0, { meetingTitle: null })] })
 
     expect(unit?.title).toBe("Meeting, 2026-10-10")
+  })
+})
+
+describe("buildUnit, and the object a unit's title holds words of", () => {
+  test("a thread names its first message, the one its key names, also when a reply sorts before it", () => {
+    const members = [said("m5", { text: "When does the rollout start?" }), said("m2", { parentId: "m5", text: "On Monday." })]
+
+    expect(buildUnit({ key: "thread:m5", source: "slack", members })).toMatchObject({
+      title: "#launch: When does the rollout start?",
+      titleObjectId: "m5",
+      parts: [{ objectId: "m2" }, { objectId: "m5" }]
+    })
+  })
+
+  test("a thread whose first message is not among its members names its oldest reply, which stands in for it", () => {
+    const members = [
+      said("m3", { parentId: "m1", createdAt: at(9), text: "Later." }),
+      said("m2", { parentId: "m1", createdAt: at(4), text: "Sooner." })
+    ]
+
+    expect(buildUnit({ key: "thread:m1", source: "slack", members })).toMatchObject({ title: "#launch: Sooner.", titleObjectId: "m2" })
+  })
+
+  test("a comment names what it was made on while its title does, and nothing under the bare title", () => {
+    const members = [remarked("c1", { parentId: "issue-1" })]
+    const titled = (parent?: ParentName) => {
+      const unit = buildUnit({ key: "object:c1", source: "linear", members, parent })
+      return [unit?.title, unit?.titleObjectId]
+    }
+
+    expect(titled({ key: "ENG-142", title: "Rotate the signing keys" })).toEqual(["Comment on ENG-142 Rotate the signing keys", "issue-1"])
+    expect(titled({ key: null, title: "Launch plan" })).toEqual(["Comment on Launch plan", "issue-1"])
+    // What it was made on is not live, or is of a kind that has no title.
+    expect(titled()).toEqual(["Comment", null])
+    expect(titled({ key: "ENG-142", title: null })).toEqual(["Comment", null])
+  })
+
+  test("an issue, a pull request, a document, a stretch of a channel and a stretch of a meeting name none", () => {
+    const units = [
+      buildUnit({ key: "object:issue-1", source: "linear", members: [tracked("issue", "issue-1")] }),
+      buildUnit({ key: "object:pr-7", source: "github", members: [tracked("pull_request", "pr-7")] }),
+      buildUnit({ key: "doc:doc-1", source: "gdrive", members: [written("doc-1")] }),
+      buildUnit({ key: `window:C-launch:${at(0)}`, source: "slack", members: [said("m1"), said("m2", { createdAt: at(3) })] }),
+      buildUnit({ key: "meeting:meeting-1:0", source: "meeting", members: [spoken(0), spoken(1)] })
+    ]
+
+    expect(units.map((unit) => [unit?.kind, unit?.titleObjectId])).toEqual([
+      ["issue", null],
+      ["pull_request", null],
+      ["document", null],
+      ["window", null],
+      ["meeting", null]
+    ])
   })
 })
 

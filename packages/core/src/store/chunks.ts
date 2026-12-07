@@ -32,6 +32,8 @@ export interface ChunkRow extends UnitRef {
   ts: string
   visibility: Visibility
   derivationId: string
+  /** The object the title holds words of beside those the spans name: a thread's first message, what a comment was made on. */
+  titleObjectId: string | null
 }
 
 /** What tells whether a stored chunk still says what its unit says, and whether it was cut from the versions the unit now holds. */
@@ -41,6 +43,7 @@ export interface ChunkHashes {
   metaHash: string
   /** The chunk's spans as they are stored. */
   spansJson: string
+  titleObjectId: string | null
 }
 
 interface StoredChunk extends Omit<ChunkRow, "spans"> {
@@ -69,7 +72,8 @@ export function meetingChunkRowids(db: Db, meetingId: string): number[] {
 export function readChunk(db: Db, id: string): ChunkRow | undefined {
   const row = db.get<StoredChunk>(
     `SELECT id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
-       spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId
+       spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId,
+       title_object_id AS titleObjectId
      FROM chunk WHERE id = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
     id
   )
@@ -78,11 +82,11 @@ export function readChunk(db: Db, id: string): ChunkRow | undefined {
   return { ...chunk, spans: SPANS_SCHEMA.parse(JSON.parse(spansJson)) }
 }
 
-/** The hashes and spans of a unit's chunks, in order. */
+/** The hashes and spans of a unit's chunks, and the object the title of each names, in order. */
 export function unitChunkHashes(db: Db, { accountId, source, unitKey }: UnitRef): ChunkHashes[] {
   return db.all<ChunkHashes>(
-    `SELECT ordinal, text_hash AS textHash, meta_hash AS metaHash, spans_json AS spansJson FROM chunk
-     WHERE account_id = ? AND source = ? AND unit_key = ? ORDER BY ordinal`,
+    `SELECT ordinal, text_hash AS textHash, meta_hash AS metaHash, spans_json AS spansJson, title_object_id AS titleObjectId
+     FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? ORDER BY ordinal`,
     accountId,
     source,
     unitKey
@@ -119,12 +123,13 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
     chunk.url,
     chunk.ts,
     chunk.visibility,
-    chunk.derivationId
+    chunk.derivationId,
+    chunk.titleObjectId
   ]
   // An update that names the title or the text takes the row out of the full-text index and puts it back, also when neither changed.
   const kept = db.run(
     `UPDATE chunk SET id = ?, unit_kind = ?, spans_json = ?, text_hash = ?, meta_hash = ?, url = ?, ts = ?, visibility = ?,
-       derivation_id = ?
+       derivation_id = ?, title_object_id = ?
      WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ? AND title = ? AND text = ?`,
     ...rest,
     accountId,
@@ -136,13 +141,13 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
   )
   if (kept.changes === 0) {
     db.run(
-      `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id,
+      `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id, title_object_id,
          account_id, source, unit_key, ordinal, title, text)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
          id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
          text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
-         visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
+         visibility = excluded.visibility, derivation_id = excluded.derivation_id, title_object_id = excluded.title_object_id`,
       ...rest,
       accountId,
       source,
@@ -156,18 +161,20 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
 }
 
 /**
- * Renews the note of which versions a chunk was cut from, for one whose title and text stay as they are: neither is
- * written, so the full-text index is left alone.
+ * Renews the note of which versions a chunk was cut from and of what its title names, for one whose title and text stay as
+ * they are: neither is written, so the full-text index is left alone.
  */
 export function writeChunkSpans(
   db: Db,
   { accountId, source, unitKey }: UnitRef,
   ordinal: number,
-  cut: { spans: ChunkSpan[]; derivationId: string }
+  cut: { spans: ChunkSpan[]; titleObjectId: string | null; derivationId: string }
 ): void {
   db.run(
-    "UPDATE chunk SET spans_json = ?, derivation_id = ? WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ?",
+    `UPDATE chunk SET spans_json = ?, title_object_id = ?, derivation_id = ?
+     WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ?`,
     JSON.stringify(cut.spans),
+    cut.titleObjectId,
     cut.derivationId,
     accountId,
     source,

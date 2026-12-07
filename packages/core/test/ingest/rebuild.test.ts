@@ -78,7 +78,8 @@ const STRAY: ChunkRow = {
   url: null,
   ts: at(0),
   visibility: "public",
-  derivationId: "made-up-derivation"
+  derivationId: "made-up-derivation",
+  titleObjectId: null
 }
 
 interface ChunkWrite {

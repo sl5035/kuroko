@@ -109,7 +109,8 @@ export function benchChunk(n: number, random: Random, words: { word(): string })
     url: null,
     ts: new Date(YEAR_START + random.int(MINUTES_IN_A_YEAR) * 60_000).toISOString(),
     visibility: "public",
-    derivationId: "bench"
+    derivationId: "bench",
+    titleObjectId: null
   }
 }
 

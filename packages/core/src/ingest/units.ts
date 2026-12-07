@@ -67,11 +67,12 @@ export interface Unit {
   key: string
   kind: UnitKind
   source: string
-  /**
-   * A thread's holds words of its first message, and a comment's names what the comment was made on. The embedding queue, which sends
-   * no word of a removed object, knows of these two titles that hold words of another object than a chunk was cut from, and of no other.
-   */
   title: string
+  /**
+   * The object the title holds words of, where that is not a member in every chunk: a thread's first message, or the reply
+   * that stands in for it, and what a comment was made on while its title names it. Null for every other unit.
+   */
+  titleObjectId: string | null
   url: string | null
   /** The most private of its members'. */
   visibility: Visibility
@@ -92,6 +93,7 @@ export interface UnitInput {
 interface Shape {
   kind: UnitKind
   title: string
+  titleObjectId: string | null
   /** In the order their parts appear. */
   members: Member[]
 }
@@ -173,6 +175,7 @@ export function buildUnit({ key, source, members, parent }: UnitInput): Unit | u
     kind: shape.kind,
     source,
     title: shape.title,
+    titleObjectId: shape.titleObjectId,
     url: shape.members.find((member) => member.payload.url !== null)?.payload.url ?? null,
     visibility: mostPrivate(shape.members),
     ts: shape.members.reduce((newest, member) => (member.occurredAt > newest ? member.occurredAt : newest), ""),
@@ -200,13 +203,14 @@ function threadShape(rootId: string, messages: MemberOf<"message">[]): Shape | u
   // A reply can arrive before the message it answers, or without it: then the oldest reply stands in for the root.
   const root = members.find((message) => message.objectId === rootId) ?? members[0]
   if (root === undefined) return undefined
-  return { kind: "thread", title: `#${channelName(members, root.payload.containerId)}: ${excerpt(root.payload.text)}`, members }
+  const title = `#${channelName(members, root.payload.containerId)}: ${excerpt(root.payload.text)}`
+  return { kind: "thread", title, titleObjectId: root.objectId, members }
 }
 
 function windowShape(selector: { containerId: string; from: string }, messages: MemberOf<"message">[]): Shape | undefined {
   if (messages.length === 0) return undefined
   const members = messages.toSorted(byCreation)
-  return { kind: "window", title: `#${channelName(members, selector.containerId)}, ${minute(selector.from)}`, members }
+  return { kind: "window", title: `#${channelName(members, selector.containerId)}, ${minute(selector.from)}`, titleObjectId: null, members }
 }
 
 function meetingShape(lines: MemberOf<"transcript_segment">[]): Shape | undefined {
@@ -214,11 +218,11 @@ function meetingShape(lines: MemberOf<"transcript_segment">[]): Shape | undefine
   const [first] = members
   if (first === undefined) return undefined
   const meetingTitle = members.find((line) => line.payload.meetingTitle !== null)?.payload.meetingTitle ?? "Meeting"
-  return { kind: "meeting", title: `${meetingTitle}, ${first.payload.createdAt.slice(0, 10)}`, members }
+  return { kind: "meeting", title: `${meetingTitle}, ${first.payload.createdAt.slice(0, 10)}`, titleObjectId: null, members }
 }
 
 function documentShape(document: MemberOf<"document"> | undefined): Shape | undefined {
-  return document === undefined ? undefined : { kind: "document", title: document.payload.title, members: [document] }
+  return document === undefined ? undefined : { kind: "document", title: document.payload.title, titleObjectId: null, members: [document] }
 }
 
 function objectShape(
@@ -227,9 +231,10 @@ function objectShape(
 ): Shape | undefined {
   if (member === undefined) return undefined
   if (member.kind !== "comment")
-    return { kind: member.kind, title: `${member.payload.key} ${member.payload.title}`.trim(), members: [member] }
+    return { kind: member.kind, title: `${member.payload.key} ${member.payload.title}`.trim(), titleObjectId: null, members: [member] }
   const label = parentLabel(parent)
-  return { kind: "comment", title: label === null ? BARE_COMMENT_TITLE : `Comment on ${label}`, members: [member] }
+  if (label === null) return { kind: "comment", title: BARE_COMMENT_TITLE, titleObjectId: null, members: [member] }
+  return { kind: "comment", title: `Comment on ${label}`, titleObjectId: member.payload.parentId, members: [member] }
 }
 
 function partText(member: Member): string {

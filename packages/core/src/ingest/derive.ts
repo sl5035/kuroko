@@ -43,7 +43,7 @@ export interface DeriveResult {
   written: number
   /** Chunks removed because the unit is shorter than it was, or gone. */
   deleted: number
-  /** Chunks whose text and metadata are what they were: at most the note of the versions they were cut from was renewed. */
+  /** Chunks whose text and metadata are what they were: at most the note of their versions, or of what their title names, was renewed. */
   unchanged: number
 }
 
@@ -108,7 +108,7 @@ export function deriveUnit({ db, clock, models }: DeriveSeams, ref: UnitRef, { r
 function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string, known: ChunkHashes[]): DeriveResult {
   const stored = new Map(known.map((hashes) => [hashes.ordinal, hashes]))
   const chunks = chunkUnit(unit)
-  const { kind: unitKind, url, visibility } = unit
+  const { kind: unitKind, titleObjectId, url, visibility } = unit
   let written = 0
   for (const chunk of chunks) {
     // Of what the chunk is embedded as, and not of its text alone: a vector made under another title is not the chunk's.
@@ -116,12 +116,15 @@ function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string, kno
     const metaHash = sha256(JSON.stringify([chunk.title, url, chunk.ts, visibility]))
     const before = stored.get(chunk.ordinal)
     if (before?.textHash === textHash && before.metaHash === metaHash) {
-      // The same words from a newer version: the chunk stays, and only says anew which versions it was cut from.
-      if (before.spansJson !== JSON.stringify(chunk.spans)) writeChunkSpans(db, ref, chunk.ordinal, { spans: chunk.spans, derivationId })
+      // The same words from a newer version, or under a title taken from another object that says the same: the chunk stays,
+      // and only says anew which versions it was cut from and what its title names.
+      if (before.spansJson !== JSON.stringify(chunk.spans) || before.titleObjectId !== titleObjectId) {
+        writeChunkSpans(db, ref, chunk.ordinal, { spans: chunk.spans, titleObjectId, derivationId })
+      }
       continue
     }
     const id = sha256(JSON.stringify([ref.accountId, ref.source, ref.unitKey, chunk.ordinal]))
-    writeChunk(db, { ...ref, ...chunk, id, unitKind, url, visibility, textHash, metaHash, derivationId })
+    writeChunk(db, { ...ref, ...chunk, id, unitKind, titleObjectId, url, visibility, textHash, metaHash, derivationId })
     written += 1
   }
   return { written, deleted: deleteChunksFrom(db, ref, chunks.length), unchanged: chunks.length - written }

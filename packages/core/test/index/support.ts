@@ -102,6 +102,7 @@ export function chunkOf(text: string, rest: Partial<ChunkRow> = {}): ChunkRow {
     ts: at(0),
     visibility: "public",
     derivationId: "made-up-derivation",
+    titleObjectId: null,
     ...rest
   }
 }

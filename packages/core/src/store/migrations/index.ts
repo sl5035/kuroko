@@ -9,6 +9,7 @@ import { SQL as STT_USAGE } from "./0007_stt_usage"
 import { SQL as OBJECT_STREAM } from "./0008_object_stream"
 import { SQL as ACCOUNT_STATE } from "./0009_account_state"
 import { SQL as SYNC_RUNTIME } from "./0010_sync_runtime"
+import { SQL as CHUNK_OBJECTS } from "./0011_chunk_objects"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -21,5 +22,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 7, name: "stt_usage", sql: STT_USAGE },
   { version: 8, name: "object_stream", sql: OBJECT_STREAM },
   { version: 9, name: "account_state", sql: ACCOUNT_STATE },
-  { version: 10, name: "sync_runtime", sql: SYNC_RUNTIME }
+  { version: 10, name: "sync_runtime", sql: SYNC_RUNTIME },
+  { version: 11, name: "chunk_objects", sql: CHUNK_OBJECTS }
 ]
