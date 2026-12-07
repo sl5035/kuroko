@@ -217,14 +217,15 @@ function itemOutOfSight(db: Db): void {
 }
 
 /**
- * A stretch of a channel in one chunk of two messages, the second of which went out of sight. It keeps its content in the
+ * A stretch of a channel in one chunk of three messages, the second of which went out of sight. It keeps its content in the
  * log, so no version the chunk was cut from has lost any: the chunk goes for the object its second span names alone.
  */
 function stretchWithMessageOutOfSight(db: Db): void {
   const unit = { source: "slack", unitKey: `window:C-desk:${TIME}`, unitKind: "window", title: "#desk, 2026-10-10 09:00" }
   const beside = live(db, message("m80"), { text: "The desks are booked." })
   const hidden = outOfSight(db, message("m81"), { text: "The door code is on the board." })
-  cut(db, { ...unit, id: "stretch-with-message-out-of-sight" }, ["m80", beside], ["m81", hidden])
+  const after = live(db, message("m82"), { text: "The lift is mended." })
+  cut(db, { ...unit, id: "stretch-with-message-out-of-sight" }, ["m80", beside], ["m81", hidden], ["m82", after])
   cutQueued(db, "cut-of-stretch-with-message-out-of-sight", unit, "pending")
 }
 
@@ -539,7 +540,7 @@ describe("the migration that rids a database of the chunks a removal had left to
     ])
   })
 
-  test("takes away a chunk of two messages when the second went out of sight, though no version it was cut from has lost its content", () => {
+  test("takes away a chunk of three messages when the second went out of sight, though no version it was cut from has lost its content", () => {
     const db = leftBy(stretchWithMessageOutOfSight)
     const before = { chunks: chunkIds(db), names: names(db) }
 
@@ -547,7 +548,7 @@ describe("the migration that rids a database of the chunks a removal had left to
 
     expect(before).toEqual({
       chunks: ["chunk-1", "stretch-with-message-out-of-sight"],
-      names: named("stretch-with-message-out-of-sight", "slack", "m80", "m81")
+      names: named("stretch-with-message-out-of-sight", "slack", "m80", "m81", "m82")
     })
     expect(chunkIds(db)).toEqual(["chunk-1"])
     expect(names(db)).toEqual([])

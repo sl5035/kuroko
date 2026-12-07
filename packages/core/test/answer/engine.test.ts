@@ -323,6 +323,27 @@ describe("the objects an answer was cut from", () => {
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
   })
 
+  // A stretch of a channel is titled after the channel alone: nothing but the excerpt's spans names the message that is deleted.
+  test("are each of the three messages one excerpt was cut from, and take what the answer said with them when the one in the middle is deleted", async () => {
+    const bench = await seededBench()
+    const inTheChannel = { containerId: "C-billing", containerName: "billing-migration" }
+    const middle = message("m-budget", { ...inTheChannel, text: "The budget is signed off.", createdAt: at(1) })
+    append(bench, [middle, message("m-thanks", { ...inTheChannel, text: "Thanks, noted.", createdAt: at(2) })])
+    await deriveQueued(bench)
+    const excerpt = readChunk(bench.db, chunkTitled(bench.db, KICKOFF_TITLE))
+    const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE])
+    runner.reply(said("The budget is signed off [E1]\n"), ended())
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+    const stored = { text: readAnswer(bench.db, id)?.text, named: namedObjects(bench) }
+
+    append(bench, [removal("tombstone", middle, "2026-12-04T15:01:00.000Z")])
+
+    expect(excerpt).toMatchObject({ spans: [{ objectId: "m-kickoff" }, { objectId: "m-budget" }, { objectId: "m-thanks" }] })
+    expect(stored).toEqual({ text: "The budget is signed off [E1]", named: ["m-budget", "m-kickoff", "m-thanks"] })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+  })
+
   test("keep the answer from storing what it said when one that no line cites is deleted after a line of it was shown", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
@@ -516,12 +537,15 @@ describe("an answer written from a comment, whose excerpt is titled after the it
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
   })
 
-  // A line's plain words are held to no excerpt: these are the comment's and its title's, and the line cites the other excerpt.
-  test("names the item and goes with it also where the comment's is the second excerpt its model was sent, and no line cites it", async () => {
+  // A line's plain words are held to no excerpt: these are the comment's and its title's, and the line cites another excerpt.
+  test("names the item and goes with it also where the comment's is the second of three excerpts its model was sent, and no line cites it", async () => {
     const bench = await commented()
-    append(bench, [issue("issue-8", { key: "OPS-8", title: "Order the badge printer", text: "The printer is on order." })])
+    append(bench, [
+      issue("issue-8", { key: "OPS-8", title: "Order the badge printer", text: "The printer is on order." }),
+      issue("issue-9", { key: "OPS-9", title: "Book the vault", text: "The vault is booked." })
+    ])
     await deriveQueued(bench)
-    const { engine, runner, told } = engineOver(bench, ["OPS-8 Order the badge printer", NOTE_TITLE])
+    const { engine, runner, told } = engineOver(bench, ["OPS-8 Order the badge printer", NOTE_TITLE, "OPS-9 Book the vault"])
     const line = "The printer is on order, and the staging keys of the zebrafinch quorum are done [E1]"
     runner.reply(said(`${line}\n`), ended())
     const id = engine.ask({ question: "Is the printer ordered?", trigger: "typed" })
@@ -531,7 +555,7 @@ describe("an answer written from a comment, whose excerpt is titled after the it
     const deleted = append(bench, [removal("tombstone", QUORUM, AFTER_THE_ANSWER)])
 
     expect(stored.answer).toMatchObject({ state: "cited", text: line, citations: [{ n: 1, objectId: "issue-8" }] })
-    expect(stored.named).toEqual(["comment-1", "issue-7", "issue-8"])
+    expect(stored.named).toEqual(["comment-1", "issue-7", "issue-8", "issue-9"])
     expect(deleted.erasedAnswers).toEqual([id])
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
   })

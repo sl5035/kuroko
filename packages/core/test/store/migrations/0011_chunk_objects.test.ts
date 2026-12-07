@@ -116,9 +116,10 @@ function cutDatabase(): Db {
   const stretch = { source: "slack", unitKey: `window:C-launch:${TIME}`, unitKind: "window", title: "#launch, 2026-10-10 09:00" }
   const meeting = { source: "meeting", unitKey: "meeting:meeting-1:0", unitKind: "meeting", title: "Launch review, 2026-10-10" }
   // Two replies dated before the first message sort before it: one fills the first chunk, the other opens the second. The
-  // first message, m10, is in the second chunk alone, and neither opens nor closes it.
+  // first message, m10, is in the second chunk of three alone, and neither opens nor closes it.
   cut(db, { ...thread, id: "thread/0", ordinal: 0 }, ["m08", 20])
   cut(db, { ...thread, id: "thread/1", ordinal: 1 }, ["m09", 21], ["m10", 22], ["m11", 23])
+  cut(db, { ...thread, id: "thread/2", ordinal: 2 }, ["m12", 32])
   // The first message of this thread, m20, was gone when it was cut: its oldest reply stood in.
   cut(db, { ...replies, id: "replies/0", ordinal: 0 }, ["m21", 24], ["m22", 25])
   cut(db, { ...replies, id: "replies/1", ordinal: 1 }, ["m22", 25])
@@ -189,7 +190,7 @@ describe("the migration that has each chunk name the objects it holds words of",
 
     migrateTo(db, BEFORE + 1)
 
-    expect(before).toHaveLength(13)
+    expect(before).toHaveLength(14)
     expect(chunks()).toEqual(before)
     expect(chunkColumns(db)).toEqual([...columns, "title_object_id"])
   })
@@ -221,6 +222,7 @@ describe("the migration that has each chunk name the objects it holds words of",
       ["chunk-1", null],
       ["thread/0", "m10"],
       ["thread/1", "m10"],
+      ["thread/2", "m10"],
       ["replies/0", "m21"],
       ["replies/1", "m21"],
       ["comment-on-item", "issue-1"],
@@ -244,6 +246,7 @@ describe("the migration that has each chunk name the objects it holds words of",
     expect(names(db)).toEqual([
       ...named("thread/0", "slack", "m08", "m10"),
       ...named("thread/1", "slack", "m09", "m10", "m11"),
+      ...named("thread/2", "slack", "m10", "m12"),
       ...named("replies/0", "slack", "m21", "m22"),
       ...named("replies/1", "slack", "m21", "m22"),
       ...named("comment-on-item", "linear", "c1", "issue-1"),
