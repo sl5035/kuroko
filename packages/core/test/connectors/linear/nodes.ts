@@ -93,6 +93,11 @@ export function comment(rest: Partial<CommentNode> = {}): CommentNode {
   }
 }
 
+/** A comment as a listing reads one: a member's, on an issue that is not in the trash, unless `rest` says otherwise. */
+export function commentId(id: string, rest: object = {}): object {
+  return { id, user: { app: false }, externalUser: null, botActor: null, issue: { trashed: null }, ...rest }
+}
+
 /** A bare project: it says nothing of itself, Linear names nobody as its lead or its creator, and shows no team for it. */
 export function project(rest: Partial<ProjectNode> = {}): ProjectNode {
   return {

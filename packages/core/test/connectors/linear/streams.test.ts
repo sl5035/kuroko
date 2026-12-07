@@ -5,6 +5,7 @@ import { commentEvent, issueEvent, personEvent, projectEvent, type IssueContext 
 import { commentSchema, issueSchema, projectSchema, userSchema } from "../../../src/connectors/linear/schemas"
 import { PEOPLE, scopeOf, streamsOf, type IdsPage, type StreamKind } from "../../../src/connectors/linear/streams"
 import { readBody } from "../../../src/connectors/transport"
+import { commentId } from "./nodes"
 import { askedAt, partings } from "./support"
 
 /** The four kinds of stream, each by the word its streams' names begin with. */
@@ -81,11 +82,6 @@ const USER = {
   updatedAt: "2026-10-02T11:00:00.000Z"
 }
 const NODES = { people: USER, issues: ISSUE, comments: COMMENT, projects: PROJECT }
-
-/** A comment as a listing reads one: a member's, on an issue that is not in the trash, unless `rest` says otherwise. */
-function commentId(id: string, rest: object = {}): object {
-  return { id, user: { app: false }, externalUser: null, botActor: null, issue: { trashed: null }, ...rest }
-}
 
 /** What each kind's four queries answer, each reply written with the fields its query asks for; the people have no listing. */
 const REPLIES: Record<KindName, { changed: object; page: object; ids: object | null; byIds: object }> = {
