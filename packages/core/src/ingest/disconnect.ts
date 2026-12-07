@@ -67,7 +67,8 @@ export function disconnectHandlers(seams: RemovalSeams): JobHandlers {
     [DISCONNECT_JOB]: (payload) => {
       const { accountId } = REQUEST_SCHEMA.parse(payload)
       const { gone, erasedAnswers } = removeStep(seams, accountId)
-      // Asked for again while rows are left: the queue gives the other jobs, and the event loop, their turn before the next step.
+      // Asked for again while rows are left: the event loop gets its turn before the next step. In a core these steps, and a
+      // check that is due, are taken before every other kind of job, so no read and no cut runs until the account is gone.
       if (!gone) enqueue(seams, requestFor(accountId))
       if (erasedAnswers.length > 0) seams.onAnswersErased?.(erasedAnswers)
     }
