@@ -222,8 +222,8 @@ describe("a core that is handed a secret of an account", () => {
 })
 
 describe("a core that checks an account and is told what it reads", () => {
-  // What no job fills in yet for a stream.
-  const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+  // What the list says of a stream at the moment it was read to its end, beside its next poll: nothing holds it or is set aside.
+  const JUST_READ = { lagMs: 0, limitedUntil: null, setAside: 0 }
 
   /** The jobs a core's queue holds, as it stores them. */
   function queued(testCore: TestCore): unknown[] {
@@ -313,7 +313,9 @@ describe("a core that checks an account and is told what it reads", () => {
       ...checked,
       configured: true,
       containers: ["issues"],
-      streams: [{ stream: "issues", lastOkAt: "2025-01-01T00:00:03.000Z", lastError: null, ...NOT_RUN }]
+      streams: [
+        { stream: "issues", lastOkAt: "2025-01-01T00:00:03.000Z", lastError: null, ...JUST_READ, nextRunAt: "2025-01-01T00:01:03.000Z" }
+      ]
     })
     expect(heard).toEqual([[accountId], [accountId], [accountId], [accountId], [accountId]])
     expect(accountRecords(testCore)).toEqual([
@@ -438,7 +440,9 @@ describe("a core that checks an account and is told what it reads", () => {
       ...checked,
       configured: true,
       containers: ["docs"],
-      streams: [{ stream: "docs", lastOkAt: "2025-01-01T00:00:00.000Z", lastError: null, ...NOT_RUN }]
+      streams: [
+        { stream: "docs", lastOkAt: "2025-01-01T00:00:00.000Z", lastError: null, ...JUST_READ, nextRunAt: "2025-01-01T00:01:00.000Z" }
+      ]
     })
     // The options are the ones the account was connected with: what it reads is chosen beside them.
     expect(ownConnection(testCore).all("SELECT config_json FROM source_account")).toEqual([

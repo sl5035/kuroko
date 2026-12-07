@@ -26,6 +26,8 @@ import {
   saveCheckAnswer,
   saveCheckError,
   saveCursor,
+  saveFailure,
+  saveLimit,
   setAccountPaused,
   type AccountIdentity,
   type CheckAnswer,
@@ -77,9 +79,11 @@ const UNMANAGED = {
 }
 const WORK = { accountId: ACCOUNT, source: "fixture", label: "A made-up workspace", status: "connected", ...UNMANAGED }
 const NOTHING_HELD = { streams: [], events: 0, chunks: 0, failures: 0 }
-// What a stream says of its reading while no run has touched it, and what no job fills in for it yet.
+// What a stream says of its reading while no run has touched it, and what the list says of its reads where no job reads it.
 const NOT_READ = { lastOkAt: null, lastError: null }
 const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+// And in an account the core runs, while the stream was never read to its end and nothing is queued, limited or set aside.
+const NOT_QUEUED = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
 
 // Two ids of the form a core draws for the accounts it connects: a source's secret is named after such an id.
 const OWN = "01JE0ACCT0000000000000000A"
@@ -555,8 +559,8 @@ describe("sources.list", () => {
             check: { at: at(2), error: null, answer: LACKING },
             secrets: [{ slot: "token", held: true }],
             streams: [
-              { stream: "issues", ...NOT_READ, ...NOT_RUN },
-              { stream: "comments", ...NOT_READ, ...NOT_RUN }
+              { stream: "issues", ...NOT_READ, ...NOT_QUEUED },
+              { stream: "comments", ...NOT_READ, ...NOT_QUEUED }
             ]
           }
         ]
@@ -605,8 +609,8 @@ describe("sources.list", () => {
     const { listed } = await serving(bench)
 
     expect((await listed(OWN))?.streams).toEqual([
-      { stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_RUN },
-      { stream: "comments", ...NOT_READ, ...NOT_RUN }
+      { stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_QUEUED, lagMs: 0 },
+      { stream: "comments", ...NOT_READ, ...NOT_QUEUED }
     ])
     // The stream that is read no more keeps its row: only the listing leaves it out.
     expect(listStreams(bench.db, OWN).map(({ stream, lastError }) => ({ stream, lastError }))).toEqual([
@@ -623,7 +627,142 @@ describe("sources.list", () => {
     markStreamError(bench.db, { accountId: OWN, stream: "issues" }, { error: "rate_limited", at: at(6) })
     const { listed } = await serving(bench)
 
-    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", lastOkAt: at(5), lastError: "rate_limited", ...NOT_RUN }])
+    expect((await listed(OWN))?.streams).toEqual([
+      { stream: "issues", lastOkAt: at(5), lastError: "rate_limited", ...NOT_QUEUED, lagMs: 0 }
+    ])
+  })
+
+  test("the lag is null until a stream was read to its window's end, 0 at that moment and 60,000 ms a minute later", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    const { listed } = await serving(bench)
+    const lag = async (): Promise<unknown> => (await listed(OWN))?.streams.map(({ lagMs }) => lagMs)
+    const unread = await lag()
+    // As a run leaves a stream that has more to read: a batch is stored, and the window's end is still to come.
+    saveCursor(bench.db, { accountId: OWN, stream: "issues" }, { cursor: { line: 2 }, windowEnd: at(0), at: at(0) })
+    const begun = await lag()
+
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(0), at: at(0) })
+    const atItsEnd = await lag()
+    bench.clock.advance(59_999)
+    const nearly = await lag()
+    bench.clock.advance(1)
+
+    expect([unread, begun]).toEqual([[null], [null]])
+    expect([atItsEnd, nearly, await lag()]).toEqual([[0], [59_999], [60_000]])
+  })
+
+  test("lists no lag, and not less than none, for a stream read to its end at a time the clock has not come to", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    // As after the Mac's clock was set back. The protocol takes no lag below nothing: the core would refuse its own list for one.
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(5), at: at(5) })
+    const { listed } = await serving(bench)
+
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_QUEUED, lagMs: 0 }])
+  })
+
+  test("the next run is the queued read's time, a past one for a read that is due, and null with none queued", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments", "docs"])
+    const { listed } = await serving(bench)
+    const nextRuns = async (): Promise<unknown> => (await listed(OWN))?.streams.map(({ nextRunAt }) => nextRunAt)
+    const unqueued = await nextRuns()
+
+    enqueue(bench, { ...syncRequest(OWN, "issues"), delayMs: 60_000 })
+    enqueue(bench, syncRequest(OWN, "comments"))
+    const queued = await nextRuns()
+    bench.clock.advance(90_000)
+    const due = await nextRuns()
+    const job = openJob(bench.db, "sync", `${OWN}:comments`)
+    const held = job !== undefined && leaseJob(bench.db, job.id, { until: afterMs(390_000), at: afterMs(90_000) })
+
+    expect(unqueued).toEqual([null, null, null])
+    expect(queued).toEqual([afterMs(60_000), at(0), null])
+    // The time is the job's own, whatever the clock reads: one that has come says that the read is due.
+    expect(due).toEqual(queued)
+    // Or under way: a runner that takes the job leaves its time as it was.
+    expect([held, await nextRuns()]).toEqual([true, queued])
+  })
+
+  test("limited until is the account's for each of its streams, 1 ms before the time, and null at the time", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments"])
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(0), at: at(0) })
+    // Two budgets of the account ran out, whichever stream met each: no stream of it is asked anything until the later time.
+    saveLimit(bench.db, { accountId: OWN, resource: "search", until: afterMs(30_000), at: at(0) })
+    saveLimit(bench.db, { accountId: OWN, resource: "requests", until: afterMs(60_000), at: at(0) })
+    const { listed } = await serving(bench)
+    const limits = async (): Promise<unknown> => (await listed(OWN))?.streams.map(({ limitedUntil }) => limitedUntil)
+    const atOnce = await limits()
+
+    bench.clock.advance(59_999)
+    const nearly = await limits()
+    bench.clock.advance(1)
+
+    expect([atOnce, nearly]).toEqual([
+      [afterMs(60_000), afterMs(60_000)],
+      [afterMs(60_000), afterMs(60_000)]
+    ])
+    expect(await limits()).toEqual([null, null])
+  })
+
+  test("another account's limit is not shown", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: OTHER, createdAt: at(2) })
+    for (const id of [OWN, OTHER]) saveAccountConfig(bench.db, id, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    saveLimit(bench.db, { accountId: OTHER, resource: null, until: afterMs(60_000), at: at(0) })
+    const { listed } = await serving(bench)
+
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED }])
+    expect((await listed(OTHER))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, limitedUntil: afterMs(60_000) }])
+  })
+
+  test("set aside counts the items a next try is planned for, and is 0 with none", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments"])
+    const failed = (objectId: string, nextAt: string | null): void =>
+      saveFailure(
+        bench.db,
+        { accountId: OWN, stream: "issues", source: "linear", kind: "issue", objectId },
+        { reason: "unreadable_item", attempts: 1, at: at(0), nextAt }
+      )
+    failed("issue-1", at(5))
+    failed("issue-2", at(60))
+    // Read at every run still, or given up: no time is planned for its next try, so it is not set aside.
+    failed("issue-3", null)
+    const { listed } = await serving(bench)
+
+    const account = await listed(OWN)
+    expect(account?.streams.map(({ stream, setAside }) => [stream, setAside])).toEqual([
+      ["issues", 2],
+      ["comments", 0]
+    ])
+    // The account's count of failed items is of all three.
+    expect(account?.failures).toBe(3)
+  })
+
+  test("an account the core does not run shows null for all four", async () => {
+    const bench = openBench()
+    markStreamOk(bench.db, { accountId: ACCOUNT, stream: "docs" }, { windowEnd: at(0), at: at(0) })
+    // What gives each of the four a value where the core runs the account: a queued read, a limit, and an item with a next try.
+    enqueue(bench, syncRequest(ACCOUNT, "docs"))
+    saveLimit(bench.db, { accountId: ACCOUNT, resource: null, until: afterMs(60_000), at: at(0) })
+    saveFailure(
+      bench.db,
+      { accountId: ACCOUNT, stream: "docs", source: "notion", kind: "document", objectId: "doc-1" },
+      { reason: "unreadable_item", attempts: 1, at: at(0), nextAt: at(5) }
+    )
+    bench.clock.advance(30_000)
+    const { listed } = await serving(bench)
+
+    expect((await listed(ACCOUNT))?.streams).toEqual([{ stream: "docs", lastOkAt: at(0), lastError: null, ...NOT_RUN }])
   })
 
   test("says of a check that it is under way or due, and not of one that waits for a later time", async () => {
@@ -1133,8 +1272,8 @@ describe("sources.configure", () => {
       containers: ["comments", "issues"],
       since: JUNE,
       streams: [
-        { stream: "issues", ...NOT_READ, ...NOT_RUN },
-        { stream: "comments", ...NOT_READ, ...NOT_RUN }
+        { stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(1) },
+        { stream: "comments", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(1) }
       ]
     })
     expect([await told(), wakes()]).toEqual([[[OWN]], 1])
@@ -1281,7 +1420,11 @@ describe("sources.configure", () => {
     expect(bench.db.all("SELECT * FROM job WHERE kind = 'sync'")).toEqual([queued[1]])
     expect(streams).toMatchObject([{ stream: "comments", cursor_json: '{"line":2}' }])
     expect([rows(bench.db, "source_event"), rows(bench.db, "sync_stream")]).toEqual([events, streams])
-    expect(await listed(OWN)).toMatchObject({ containers: ["issues"], streams: [{ stream: "issues", ...NOT_READ, ...NOT_RUN }], events: 1 })
+    expect(await listed(OWN)).toMatchObject({
+      containers: ["issues"],
+      streams: [{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }],
+      events: 1
+    })
   })
 
   test.each([
@@ -1397,7 +1540,7 @@ describe("sources.configure", () => {
     await choose(peer, ["issues"], JANUARY)
 
     expect(rows(bench.db, "sync_stream")).toEqual([])
-    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_RUN }])
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }])
   })
 
   test.each(["paused", "error"] as const)(
@@ -1534,7 +1677,10 @@ describe("sources.configure", () => {
 
     expect([meanwhile, held]).toEqual([successOf(3, HEALTH), [false, []]])
     expect(answers).toEqual([successOf(1, {}), successOf(2, {})])
-    expect(await listed(OWN)).toMatchObject({ containers: ["issues"], streams: [{ stream: "issues", ...NOT_READ, ...NOT_RUN }] })
+    expect(await listed(OWN)).toMatchObject({
+      containers: ["issues"],
+      streams: [{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }]
+    })
     expect(reads(bench)).toEqual([read("issues", at(0))])
     expect(await told()).toEqual([[OWN], [OWN]])
   })
@@ -1711,16 +1857,13 @@ describe("sources.pause and sources.resume", () => {
     bench.clock.advance(MINUTE)
     const resumed = await peer.request(2, "sources.resume", { accountId: OWN })
 
-    const both = [
-      { stream: "issues", ...NOT_READ, ...NOT_RUN },
-      { stream: "comments", ...NOT_READ, ...NOT_RUN }
-    ]
+    const both = (nextRunAt: string | null) => ["issues", "comments"].map((stream) => ({ stream, ...NOT_READ, ...NOT_QUEUED, nextRunAt }))
     expect(chosen).toEqual([
-      expect.objectContaining({ status: "paused", configured: true, containers: ["issues", "comments"], since: JUNE, streams: both }),
+      expect.objectContaining({ status: "paused", configured: true, containers: ["issues", "comments"], since: JUNE, streams: both(null) }),
       []
     ])
     expect(resumed).toEqual(successOf(2, {}))
-    expect(await listed(OWN)).toMatchObject({ status: "connected", containers: ["issues", "comments"], streams: both })
+    expect(await listed(OWN)).toMatchObject({ status: "connected", containers: ["issues", "comments"], streams: both(at(2)) })
     expect(reads(bench)).toEqual([read("comments", at(2)), read("issues", at(2))])
   })
 

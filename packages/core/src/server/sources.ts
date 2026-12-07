@@ -6,6 +6,7 @@ import {
   queueStreams,
   slotsOf,
   STREAM_JOBS,
+  SYNC_JOB,
   syncRequest,
   type Candidates,
   type ConnectorSeams
@@ -30,7 +31,8 @@ import {
   type SourceAccount
 } from "../store/accounts"
 import type { Db } from "../store/database"
-import { deleteAccountJobs, openJob } from "../store/jobs"
+import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
+import { limitedUntil, setAsideCounts } from "../store/streamRuns"
 import type { CallContext, ServiceHandlers } from "./rpc"
 
 export interface SourcesDependencies extends ConnectorSeams {
@@ -67,7 +69,7 @@ type SourcesHandlers = Pick<
 >
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
-// What no job fills in yet for a stream.
+// What is said of the reads of a stream that no job reads: one of an account the core does not run.
 const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 const NOT_READ = { lastOkAt: null, lastError: null }
 // How an account the core does not run is listed, whatever it stores: its configuration has another shape, and nothing checks it.
@@ -115,6 +117,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     if (state?.managed !== true) return { ...named, ...UNMANAGED, streams: rows, ...counts }
     const { containers, since } = accountConfigSchema.parse(config)
     const read = new Map(rows.map((row) => [row.stream, row]))
+    const now = clock.now()
+    // Three lookups an account, whatever the number of its streams.
+    const limited = limitedUntil(db, id, isoTime(now))
+    const nextRuns = openStreamRunTimes(db, SYNC_JOB, id)
+    const setAside = setAsideCounts(db, id)
     return {
       ...named,
       managed: true,
@@ -127,7 +134,20 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       secrets: slotsOf(source).map((slot) => ({ slot, held: secrets.has(sourceSecretName(id, slot)) })),
       candidate: candidates.get(id) ?? null,
       // The streams it is set to read, read yet or not: one it reads no more keeps its row, which is not shown.
-      streams: state.streams.map((stream) => read.get(stream) ?? { stream, ...NOT_READ, ...NOT_RUN }),
+      streams: state.streams.map((stream) => {
+        const { lastOkAt, lastError } = read.get(stream) ?? NOT_READ
+        return {
+          stream,
+          lastOkAt,
+          lastError,
+          // Since a read last reached its window's end, so short by the length of that run. A clock that was set back makes it
+          // nothing, never less: the protocol takes no lag below 0.
+          lagMs: lastOkAt === null ? null : Math.max(0, now - Date.parse(lastOkAt)),
+          nextRunAt: nextRuns.get(syncRequest(id, stream).key) ?? null,
+          limitedUntil: limited,
+          setAside: setAside.get(stream) ?? 0
+        }
+      }),
       ...counts
     }
   }

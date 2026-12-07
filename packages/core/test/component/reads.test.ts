@@ -762,6 +762,69 @@ describe("a core that reads its accounts in the background", () => {
     expect(told).toEqual([{ answerIds: ["answer-of-a"], stored: erased }])
     expect(answers()).toEqual(erased)
   })
+
+  test("the list says how a stream that was read stands", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields(...batchesOf(12))
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    const streams = async (): Promise<unknown> => (await listed(client, accountId))?.streams
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const read = await streams()
+    clock.advance(59_999)
+    await caughtUp(testCore, db)
+    const nearly = await streams()
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    const atItsEnd = { stream: "issues", lastOkAt: sinceStart(0), lastError: null, lagMs: 0, limitedUntil: null, setAside: 0 }
+    expect(read).toEqual([{ ...atItsEnd, nextRunAt: sinceStart(60_000) }])
+    // 1 ms before its poll the stream was read 59,999 ms ago. At the poll it is read again, and stands a minute further.
+    expect(nearly).toEqual([{ ...atItsEnd, lagMs: 59_999, nextRunAt: sinceStart(60_000) }])
+    expect(await streams()).toEqual([{ ...atItsEnd, lastOkAt: sinceStart(60_000), nextRunAt: sinceStart(120_000) }])
+  })
+
+  test("the list says until when an account is limited, and when its read is next due", async () => {
+    const tracker = trackerOf("issues")
+    const retryAt = START + HOUR + 600_000
+    tracker.stream("issues").yields(...batchesOf(7), { fail: new RateLimitedError(retryAt, "requests") }, ...batchesOf(1, 8))
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    const streams = async (): Promise<unknown> => (await listed(client, accountId))?.streams
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const limited = await streams()
+    clock.advance(599_999)
+    await caughtUp(testCore, db)
+    const nearly = await streams()
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    const held = { stream: "issues", lastOkAt: null, lastError: null, lagMs: null, setAside: 0 }
+    // Seven batches are stored and the stream's end is still to come: until the limit's time nothing is asked, and at it the read goes on.
+    expect(limited).toEqual([{ ...held, nextRunAt: sinceStart(600_000), limitedUntil: sinceStart(600_000) }])
+    expect(nearly).toEqual(limited)
+    expect(await streams()).toEqual([
+      { ...held, lastOkAt: sinceStart(600_000), lagMs: 0, nextRunAt: sinceStart(660_000), limitedUntil: null }
+    ])
+  })
+
+  test("a stream whose error waits for a check lists no next run", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields({ fail: new ForbiddenError() })
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+
+    expect((await listed(client, accountId))?.streams).toEqual([
+      { stream: "issues", lastOkAt: null, lastError: "forbidden", lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+    ])
+  })
 })
 
 describe("a core whose account is paused, removed, set up anew or offered a credential while it reads", () => {
