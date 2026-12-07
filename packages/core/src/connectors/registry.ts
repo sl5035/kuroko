@@ -7,6 +7,8 @@ import type { Logger } from "../platform/logger"
 import type { WebSockets } from "../platform/websockets"
 import { isoTimeSchema, type Connector } from "./contract"
 import { createFixtureConnector, fixtureOptionsSchema } from "./fixture/index"
+import { GITHUB_HOSTS, GITHUB_RATE_PROFILE } from "./github/client"
+import { createGithubConnector, githubOptionsSchema } from "./github/index"
 import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
 import { createLinearConnector, linearOptionsSchema } from "./linear/index"
 
@@ -78,6 +80,24 @@ export const CONNECTORS: ConnectorRegistry = {
         logger,
         apiKey: () => secret("apiKey"),
         teams: config.containers,
+        since: config.since,
+        pageSize,
+        baseUrl
+      })
+    }
+  },
+  github: {
+    hosts: GITHUB_HOSTS,
+    rateProfile: GITHUB_RATE_PROFILE,
+    optionsSchema: githubOptionsSchema,
+    build({ http, clock, logger, secret, config, baseUrl }) {
+      const { pageSize } = githubOptionsSchema.parse(config.options)
+      return createGithubConnector({
+        http,
+        clock,
+        logger,
+        token: () => secret("token"),
+        repositories: config.containers,
         since: config.since,
         pageSize,
         baseUrl

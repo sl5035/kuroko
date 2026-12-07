@@ -10,8 +10,8 @@ import {
 } from "../src/sources"
 
 it("names the sources a connector exists for", () => {
-  expect(SOURCE_NAMES).toEqual(["fixture", "linear"])
-  expectTypeOf<SourceName>().toEqualTypeOf<"fixture" | "linear">()
+  expect(SOURCE_NAMES).toEqual(["fixture", "linear", "github"])
+  expectTypeOf<SourceName>().toEqualTypeOf<"fixture" | "linear" | "github">()
 })
 
 // A source's name and a slot are joined into longer names by a dot or a colon: neither holds one, so those read back without doubt.
@@ -24,8 +24,10 @@ it("gives every source its slots and no other name", () => {
   expect(Object.keys(SOURCE_SECRET_SLOTS)).toEqual(SOURCE_NAMES)
   expect(SOURCE_SECRET_SLOTS.fixture).toEqual(["token"])
   expect(SOURCE_SECRET_SLOTS.linear).toEqual(["apiKey"])
+  expect(SOURCE_SECRET_SLOTS.github).toEqual(["token"])
   expectTypeOf<SourceSecretSlot<"fixture">>().toEqualTypeOf<"token">()
   expectTypeOf<SourceSecretSlot<"linear">>().toEqualTypeOf<"apiKey">()
+  expectTypeOf<SourceSecretSlot<"github">>().toEqualTypeOf<"token">()
 })
 
 it.each(SOURCE_NAMES)("names each slot of %s once, in letters and digits after a lower-case letter", (source) => {
@@ -46,6 +48,7 @@ it("takes the name of a source, and refuses any other value", () => {
 it("isSourceName knows the name of a source and no other text", () => {
   expect(isSourceName("fixture")).toBe(true)
   expect(isSourceName("linear")).toBe(true)
+  expect(isSourceName("github")).toBe(true)
   expect(["constructor", "toString", "__proto__", "hasOwnProperty", "", "Fixture"].filter(isSourceName)).toEqual([])
 })
 

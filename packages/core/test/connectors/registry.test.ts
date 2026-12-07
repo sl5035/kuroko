@@ -105,7 +105,8 @@ function heldOn({ files, http, sockets, clock, logger }: TestPlatform, config: u
 /** A configuration each source's connector can be built from. The compiler asks for one with every new source. */
 const BUILDABLE: Record<SourceName, () => unknown> = {
   fixture: () => configOf({ path: workspace() }),
-  linear: () => configOf({}, [])
+  linear: () => configOf({}, []),
+  github: () => configOf({}, [])
 }
 
 async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
@@ -142,6 +143,8 @@ describe("CONNECTORS", () => {
     expectTypeOf<Parameters<ConnectorOptions<"fixture">["secret"]>[0]>().toEqualTypeOf<"token">()
     expectTypeOf<Parameters<BuildOptions<"linear">["secret"]>[0]>().toEqualTypeOf<"apiKey">()
     expectTypeOf<Parameters<ConnectorOptions<"linear">["secret"]>[0]>().toEqualTypeOf<"apiKey">()
+    expectTypeOf<Parameters<BuildOptions<"github">["secret"]>[0]>().toEqualTypeOf<"token">()
+    expectTypeOf<Parameters<ConnectorOptions<"github">["secret"]>[0]>().toEqualTypeOf<"token">()
   })
 
   // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
@@ -302,7 +305,10 @@ describe("createConnector", () => {
       const refusal = refusalOf(source, configOf({ path: "/made-up/workspace" }), files)
 
       expect(refusal).toBeInstanceOf(RpcError)
-      expect(refusal).toMatchObject({ code: "not_found", message: "no connector exists for that source; the sources are: fixture, linear" })
+      expect(refusal).toMatchObject({
+        code: "not_found",
+        message: "no connector exists for that source; the sources are: fixture, linear, github"
+      })
       expect(opened).toEqual([])
     }
   )
