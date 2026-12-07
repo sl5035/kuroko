@@ -1091,3 +1091,63 @@ describe("a core that is told the Mac woke", () => {
     expect(warnings(testCore)).toEqual([])
   })
 })
+
+describe("a core that reads its accounts while a meeting is held", () => {
+  /** A core with a checked account of a tracker that offers two streams, neither of which is read yet. */
+  async function beforeTwoReads() {
+    const tracker = trackerOf("issues", "comments")
+    const clock = clockAtStart()
+    const account = await withAccount(tracker, clock)
+    const readBoth = () =>
+      account.client.call("sources.configure", { accountId: account.accountId, containers: ["issues", "comments"], since: null })
+    return { ...account, tracker, clock, readBoth }
+  }
+
+  test("while a meeting is live the second of two reads waits 200 ms, and a wake at 100 ms does not end the wait", async () => {
+    const { testCore, client, tracker, clock, readBoth } = await beforeTwoReads()
+    await client.call("session.start", { source: "transcript" })
+    const session = await client.call("session.get", {})
+
+    await readBoth()
+    await settled(testCore)
+    const atOnce = asked(tracker).length
+    clock.advance(100)
+    await client.call("system.resumed", {})
+    await settled(testCore)
+    const atTheWake = asked(tracker).length
+    clock.advance(99)
+    await settled(testCore)
+    const nearly = asked(tracker).length
+    clock.advance(1)
+    await settled(testCore)
+
+    expect(session.state).toBe("live")
+    expect([atOnce, atTheWake, nearly, asked(tracker).length]).toEqual([1, 1, 1, 2])
+  })
+
+  test("while a meeting is paused the second of two reads follows at once", async () => {
+    const { testCore, client, tracker, clock, readBoth } = await beforeTwoReads()
+    await client.call("session.start", { source: "transcript" })
+    await client.call("session.pause", {})
+    const session = await client.call("session.get", {})
+
+    await readBoth()
+    await settled(testCore)
+
+    expect(session.state).toBe("paused")
+    expect(asked(tracker)).toHaveLength(2)
+    expect(clock.now()).toBe(START + HOUR)
+  })
+
+  test("with no meeting in session the second read follows at once", async () => {
+    const { testCore, client, tracker, clock, readBoth } = await beforeTwoReads()
+    const session = await client.call("session.get", {})
+
+    await readBoth()
+    await settled(testCore)
+
+    expect(session.state).toBe("idle")
+    expect(asked(tracker)).toHaveLength(2)
+    expect(clock.now()).toBe(START + HOUR)
+  })
+})

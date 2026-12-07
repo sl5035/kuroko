@@ -344,6 +344,8 @@ async function serve(parts: Parts): Promise<Core> {
     logger,
     // Somebody waits for a check, and what a removal erases was asked to go: each is short, and reads and cuts are many.
     first: [CHECK_JOB, DISCONNECT_JOB],
+    // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
+    inMeeting: () => meetings.sessionService.standing().state === "live",
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),

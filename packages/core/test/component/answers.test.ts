@@ -9,6 +9,7 @@ import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, removal, SECOND, START } from "../ingest/support"
@@ -123,11 +124,14 @@ async function answeringCore(options: CoreOptions = {}) {
 
 type AnsweringCore = Awaited<ReturnType<typeof answeringCore>>
 
-/** Lets the core's background work go on, a job each time its clock lets it, until `done` says so. */
-async function until({ platform }: TestCore, done: () => boolean | Promise<boolean>): Promise<void> {
+/**
+ * Lets the core's background work go on, a job each time its clock lets it, until `done` says so. The clock moves `restMs` at
+ * each look, which is none unless a meeting's rest is in the way: that rest follows each job taken while a meeting is live.
+ */
+async function until({ platform }: TestCore, done: () => boolean | Promise<boolean>, restMs = 0): Promise<void> {
   for (let turns = 0; turns < 500; turns++) {
     if (await done()) return
-    platform.clock.advance(0)
+    platform.clock.advance(restMs)
     await eventLoopTurn()
   }
   throw new Error("what the test waits for did not come about")
@@ -808,11 +812,13 @@ describe("a question asked in a meeting that is in session", () => {
    * is not the last stored: a line of the microphone is stored after the echo's hold, and cuts the chunk again behind the others.
    */
   function untilSearchable(core: AnsweringCore, meetingId: string, lines: readonly string[]): Promise<void> {
-    return until(core, async () => {
+    const searchable = async (): Promise<boolean> => {
       const { vectors } = await core.client.call("health", {})
       const chunk = ownChunk(core, meetingId)
       return lines.every((line) => chunk.includes(line)) && vectors.embedded === CHUNKS + 1 && vectors.waiting === 0
-    })
+    }
+    // The meeting is live: the background work rests after each job that stores, cuts or embeds a line of it.
+    return until(core, searchable, MEETING_REST_MS)
   }
 
   /** What a request holds as its evidence: everything up to the end of the evidence block. */

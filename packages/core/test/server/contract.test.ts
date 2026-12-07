@@ -9,6 +9,7 @@ import {
 } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { ScriptedSource } from "../../src/testing/index"
 import { checkEnded, clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
 
@@ -121,6 +122,8 @@ async function loadedCore() {
   await client.call("session.start", { source: "transcript" })
   await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: "The heron count is in.", startMs: 0, endMs: 900 })
   const { meetingId } = await client.call("session.finish", {})
+  // The background work took the meeting's line while the meeting was live, and rests: begun then, the rest ends only on the clock.
+  testCore.platform.clock.advance(MEETING_REST_MS)
   const { answerId } = await client.call("answer.ask", { question: "What is the cap on webhook retries?" })
   const { accountId } = await client.call("sources.connect", { source: "fixture" })
   await client.call("sources.setSecret", { accountId, slot: "token", value: HELD_SECRET })
