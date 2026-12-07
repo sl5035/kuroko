@@ -4,33 +4,41 @@ import { SecretNotHeldError, StreamGoneError } from "../../../src/connectors/err
 import { commentEvent, personEvent } from "../../../src/connectors/linear/mapping"
 import { readStream, type ReadOptions } from "../../../src/connectors/linear/read"
 import type { IssueNode } from "../../../src/connectors/linear/schemas"
-import { scopeOf, type StreamKind } from "../../../src/connectors/linear/streams"
+import { scopeOf } from "../../../src/connectors/linear/streams"
 import type { RecordedResponse, TestPlatform } from "../../../src/testing/index"
 import { ADA, comment, entry, historyOf, idOf, issue, MEMBER, numbered, person } from "./nodes"
-import { answered, askedOf, asking, budgets, clientOf, failureOf, further, NEVER, platformOn, userNames } from "./scripted"
+import {
+  AFTER,
+  answered,
+  askedOf,
+  asking,
+  budgets,
+  CHANGED,
+  clientOf,
+  commentsChanged,
+  commentsPage,
+  ended,
+  failureOf,
+  firstReply,
+  further,
+  LATELY,
+  MAY_HAVE_CHANGED,
+  NEVER,
+  pageOf,
+  platformOn,
+  shown,
+  SINCE,
+  UNCHANGED,
+  UNTIL,
+  userNames,
+  type Field
+} from "./scripted"
 
-/** The member of a query's data that a kind of stream has its items under. */
-type Field = StreamKind["field"]
-
-/** Where a read ends whose window ends where the tests' clock stands, at noon: 5,000 ms before it. */
-const UNTIL = "2026-12-06T11:59:55.000Z"
 const EPOCH = "1970-01-01T00:00:00.000Z"
-/** Where an account's reading starts, in a test whose read takes more than one slice to its window. */
-const SINCE = "2026-11-20T00:00:00.000Z"
-/** Where an account's reading starts, in a test whose read reaches its window with its first slice. */
-const LATELY = "2026-12-01T00:00:00.000Z"
-/** When the made-up workspace was made, unless a test says another time. */
-const MADE = "2026-09-15T08:00:00.000Z"
 /** The cursor of a stream that was caught up two minutes before the window ends. */
 const CAUGHT_UP = { v: 1, through: "2026-12-06T11:57:55.000Z", caughtUp: true }
 /** The cursor of a stream whose read has reached the window. */
 const AT_WINDOW = { v: 1, through: UNTIL, caughtUp: true }
-/** A cursor of Linear's own, as a page that has a next one gives it. */
-const AFTER = "a-cursor-of-linear"
-// What a read's first request holds of its stream: an item that was changed, none in a list that ends, none in one that goes on.
-const CHANGED = { nodes: [{ id: idOf(1) }], pageInfo: { hasNextPage: false } }
-const UNCHANGED = { nodes: [], pageInfo: { hasNextPage: false } }
-const MAY_HAVE_CHANGED = { nodes: [], pageInfo: { hasNextPage: true } }
 
 /** A read of a stream, with the platform it asks through. */
 interface Reading {
@@ -55,58 +63,6 @@ function reading(
     platform,
     read: (cursor = null, signal = NEVER) => readStream(options, cursor, { end: new Date(platform.clock.now()).toISOString() }, signal)
   }
-}
-
-/** The batches a read yields, and what it rejects with where it does not end by itself. With `stop`, the read is left after so many. */
-async function ended(read: AsyncIterable<Batch>, stop = Infinity): Promise<{ batches: Batch[]; failure: unknown }> {
-  const batches: Batch[] = []
-  try {
-    for await (const batch of read) {
-      batches.push(batch)
-      if (batches.length === stop) break
-    }
-    return { batches, failure: undefined }
-  } catch (err) {
-    return { batches, failure: err }
-  }
-}
-
-/** The list a query asks for the team t1 in, as a key that shows the team sees it. */
-function shown(visibility = "public"): object {
-  return { nodes: [{ id: "t1", visibility }], pageInfo: { hasNextPage: false } }
-}
-
-/**
- * What a read's first request answers: something was changed among the comments of a team the key shows as public, in a
- * workspace made at MADE, unless `rest` says otherwise. The people's reply, under `users`, holds no team.
- */
-function firstReply(rest: { field?: Field; list?: object; teams?: object; made?: string } = {}): RecordedResponse {
-  const { field = "comments", list = CHANGED, teams = shown(), made = MADE } = rest
-  return answered({ organization: { createdAt: made }, ...(field === "users" ? {} : { teams }), [field]: list })
-}
-
-/**
- * A page of a stream's items, of comments unless `rest` names another list: the last of its slice, unless `after` is the
- * cursor that the next one follows. As Linear does, a last page tells the cursor of its last item, and none when it is empty.
- */
-function pageOf(
-  nodes: unknown[] = [],
-  after: string | null = null,
-  rest: { field?: Field; headers?: Record<string, string> } = {}
-): RecordedResponse {
-  const { field = "comments", headers } = rest
-  const endCursor = after ?? (nodes.length === 0 ? null : "the-cursor-of-the-last-item")
-  return answered({ [field]: { nodes, pageInfo: { hasNextPage: after !== null, endCursor } } }, headers)
-}
-
-/** A read's first request for the comments of t1, as a test tells a request. */
-function commentsChanged(from: string): string {
-  return asking("CommentChanged", { team: "t1", from })
-}
-
-/** The request for a page of the comments of t1: 50 of them and the first page of its slice, unless `rest` says otherwise. */
-function commentsPage(from: string, to: string, rest: { first?: number; after?: string } = {}): string {
-  return asking("Comments", { team: "t1", from, to, first: rest.first ?? 50, after: rest.after ?? null })
 }
 
 describe("a stream read in time slices", () => {
