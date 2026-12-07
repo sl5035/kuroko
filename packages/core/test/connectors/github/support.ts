@@ -3,13 +3,24 @@ import type {
   GithubIssueComment,
   GithubRepository,
   GithubReviewComment,
-  GithubUser
+  GithubUser,
+  TimelineEvent
 } from "../../../src/connectors/github/schemas"
 
-// Two people and a repository of a made-up owner, and one row of each list: all that is read of each, and no other member.
+// Two people, two bots and a repository of a made-up owner, a row of each list and a timeline: what is read of each, and no other member.
 
 export const MAYA: GithubUser = { id: 4101, login: "mokafor", type: "User", html_url: "https://github.example/mokafor" }
 export const THEO: GithubUser = { id: 4102, login: "tbrandt", type: "User", html_url: "https://github.example/tbrandt" }
+
+/** A bot whose login says that it is one. */
+export const TIDY_BOT: GithubUser = { id: 4900, login: "tidy-bot[bot]", type: "Bot", html_url: "https://github.example/apps/tidy-bot" }
+/** A bot whose login does not say so: only its type does. */
+export const REVIEW_HELPER: GithubUser = {
+  id: 4901,
+  login: "review-helper",
+  type: "Bot",
+  html_url: "https://github.example/apps/review-helper"
+}
 
 export const REPOSITORY: GithubRepository = { id: 7001, full_name: "tallybrook/ledger-service", private: true }
 
@@ -49,6 +60,24 @@ export const PULL_REQUEST: GithubIssue = {
   created_at: "2026-10-10T09:06:00Z",
   updated_at: "2026-10-10T09:10:00Z"
 }
+
+/** Maya's approval of the pull request, with what she wrote under it. */
+export const REVIEW: Extract<TimelineEvent, { event: "reviewed" }> = {
+  event: "reviewed",
+  user: MAYA,
+  state: "approved",
+  body: "Good to merge once the ledger write shares the transaction with the legacy write.",
+  submitted_at: "2026-10-10T09:09:00Z"
+}
+
+/** What the pull request's timeline holds of the events that are read: made ready, approved, then merged and closed in one second. */
+export const PULL_REQUEST_EVENTS: TimelineEvent[] = [
+  { event: "ready_for_review", created_at: "2026-10-10T09:07:00Z", actor: THEO },
+  { event: "review_requested", created_at: "2026-10-10T09:07:00Z", actor: THEO, requested_reviewer: MAYA },
+  REVIEW,
+  { event: "merged", created_at: "2026-10-10T09:10:00Z", actor: MAYA },
+  { event: "closed", created_at: "2026-10-10T09:10:00Z", actor: MAYA, state_reason: null }
+]
 
 /** A comment on the issue. */
 export const ISSUE_COMMENT: GithubIssueComment = {
