@@ -2,34 +2,14 @@ import { inspect } from "node:util"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { ConnectorError, RateLimitedError, SchemaDriftError, SecretNotHeldError, UnavailableError } from "../../../src/connectors/errors"
-import {
-  createLinearClient,
-  LINEAR_HOSTS,
-  LINEAR_RATE_PROFILE,
-  type LinearClient,
-  type LinearClientOptions
-} from "../../../src/connectors/linear/client"
+import type { LinearClient } from "../../../src/connectors/linear/client"
 import { QUERIES } from "../../../src/connectors/linear/queries"
 import { viewerSchema } from "../../../src/connectors/linear/schemas"
-import { allowSource } from "../../../src/connectors/registry"
 import { REQUEST_LIMIT_MS } from "../../../src/connectors/transport"
-import { createAllowList } from "../../../src/platform/http"
-import { createTestPlatform, FakeClock, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
+import { budgets, clientOf, failureOf, HOUR_MS, json, NEVER, NOW, platformOn, STAND_IN } from "./scripted"
 
-/** Where the clock of every test stands. */
-const NOW = Date.parse("2026-12-06T12:00:00.000Z")
-const HOUR_MS = 3_600_000
-const GRAPHQL = "https://api.linear.app/graphql"
-/** The address of a stand-in for Linear on this Mac, as the setting that puts one in Linear's place holds it. */
-const STAND_IN = "http://localhost:4010"
-/** Of no vendor's form, so that no secret scan takes it for a key. */
-const KEY = "made-up-key"
-/** A signal nothing aborts. */
-const NEVER = new AbortController().signal
 /** A made-up text, put where Linear writes sentences of its own: nothing of it may be repeated. */
 const PLANTED = "larkspur-ferry sails at nine"
-/** What Linear gives a key in an hour: requests, and complexity points. */
-const WHOLE = { requests: 2_500, complexity: 3_000_000 }
 /** A reply that left nothing of either budget. */
 const SPENT = { requests: 0, complexity: 0 }
 /** What a page of issues costs, in points. */
@@ -44,37 +24,9 @@ const VIEWER = {
   }
 }
 
-/**
- * A platform whose clock stands at NOW and whose HTTP double answers each request to `url` with the next of `replies`.
- * Linear's host is allowed with its profile, as a core allows it; with `endpoint`, the host of that address is, in its place.
- */
-function platformOn(
-  replies: RecordedResponse[],
-  endpoint?: string,
-  url = endpoint === undefined ? GRAPHQL : `${STAND_IN}/graphql`
-): TestPlatform {
-  const allowList = createAllowList()
-  allowSource(allowList, { hosts: LINEAR_HOSTS, rateProfile: LINEAR_RATE_PROFILE }, endpoint)
-  const recordings = replies.map((response) => ({ request: { method: "POST", url }, response }))
-  return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
-}
-
-/** A client on a platform's seams that holds the made-up key, unless `rest` says otherwise. */
-function clientOf({ http, clock, logger }: TestPlatform, rest: Partial<LinearClientOptions> = {}): LinearClient {
-  return createLinearClient({ http, clock, logger, apiKey: () => Promise.resolve(KEY), ...rest })
-}
-
 /** Asks who the key acts as: the query of these tests, unless one says another. */
 function viewer(client: LinearClient, signal: AbortSignal = NEVER): Promise<z.output<typeof viewerSchema>> {
   return client.ask(QUERIES.Viewer, { after: null }, viewerSchema, signal)
-}
-
-/** What a promise rejects with, or undefined when it resolves. */
-function failureOf(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(
-    () => undefined,
-    (err: unknown) => err
-  )
 }
 
 /** What each of `count` requests for the viewer rejects with, sent one after another; undefined for one that is answered. */
@@ -89,11 +41,6 @@ function codesOf(failures: unknown[]): unknown[] {
   return failures.map((failure) => (failure instanceof ConnectorError ? failure.code : failure))
 }
 
-/** A reply whose body is JSON. */
-function json(status: number, body: unknown, headers: Record<string, string> = {}): RecordedResponse {
-  return { status, headers, body: JSON.stringify(body) }
-}
-
 /**
  * A body that tells one failure the way Linear writes an entry of `errors`: `extensions` holds the words it is told by, and
  * the planted text stands in both places where Linear puts a sentence. `data` is what the reply holds beside it.
@@ -101,26 +48,6 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 function failing(extensions: Record<string, unknown>, data?: unknown): unknown {
   const entry = { message: PLANTED, extensions: { ...extensions, userError: true, userPresentableMessage: PLANTED } }
   return { errors: [entry], ...(data === undefined ? {} : { data }) }
-}
-
-/**
- * The headers a reply tells Linear's two budgets by: what is left of each (all of it, unless `left` says less), its reset an
- * hour after the reply, and its size in the reply's own words: what Linear gives a key unless `sizes` says another, none for null.
- */
-function budgets(left: Partial<typeof WHOLE> = {}, sizes: Partial<Record<keyof typeof WHOLE, string>> | null = {}): Record<string, string> {
-  return {
-    ...(sizes === null
-      ? {}
-      : {
-          "x-ratelimit-requests-limit": sizes.requests ?? String(WHOLE.requests),
-          "x-ratelimit-complexity-limit": sizes.complexity ?? String(WHOLE.complexity)
-        }),
-    "x-ratelimit-requests-remaining": String(left.requests ?? WHOLE.requests),
-    "x-ratelimit-requests-reset": String(NOW + HOUR_MS),
-    "x-ratelimit-complexity-remaining": String(left.complexity ?? WHOLE.complexity),
-    // A millisecond after the requests' reset, so that neither is read for the other.
-    "x-ratelimit-complexity-reset": String(NOW + HOUR_MS + 1)
-  }
 }
 
 /** A client that has had one reply, which told of Linear's budgets by `headers`. */

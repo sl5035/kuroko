@@ -20,31 +20,31 @@ import {
   type CommentNode,
   type HistoryEntry,
   type IssueNode,
-  type ProjectNode,
-  type UserNode
+  type ProjectNode
 } from "../../../src/connectors/linear/schemas"
+import {
+  ADA,
+  APP,
+  AT,
+  BACKLOG,
+  BRAM,
+  CHIDI,
+  comment,
+  CREDITED,
+  DONE,
+  entry,
+  IN_PROGRESS,
+  IN_REVIEW,
+  issue,
+  MEMBER,
+  NAMELESS,
+  OUTSIDER,
+  person,
+  project,
+  TODO
+} from "./nodes"
 
 const TEAM = "5b0e4d1c-0000-4000-8000-0000000000e1"
-const ADA = { id: "5b0e4d1c-0000-4000-8000-000000000101", name: "Ada Lindqvist" }
-const BRAM = { id: "5b0e4d1c-0000-4000-8000-000000000102", name: "Bram Osei" }
-const CHIDI = { id: "5b0e4d1c-0000-4000-8000-000000000103", name: "Chidi Varga" }
-/** Bram as the author of a comment: a member of the workspace. */
-const MEMBER = { ...BRAM, app: false }
-/** An app's user, which an integration writes as. */
-const APP = { id: "5b0e4d1c-0000-4000-8000-000000000104", name: "Deploy Notes", app: true }
-/** A person outside the workspace, who wrote through an integration. */
-const OUTSIDER = { id: "5b0e4d1c-0000-4000-8000-000000000109", name: "Dana Whitcombe" }
-/** The bot Linear credits a comment to. */
-const CREDITED = { type: "integration" }
-const BACKLOG = { id: "5b0e4d1c-0000-4000-8000-000000000201", name: "Backlog", type: "backlog" }
-const TODO = { id: "5b0e4d1c-0000-4000-8000-000000000202", name: "Todo", type: "unstarted" }
-const IN_PROGRESS = { id: "5b0e4d1c-0000-4000-8000-000000000203", name: "In Progress", type: "started" }
-const IN_REVIEW = { id: "5b0e4d1c-0000-4000-8000-000000000204", name: "In Review", type: "started" }
-const DONE = { id: "5b0e4d1c-0000-4000-8000-000000000205", name: "Done", type: "completed" }
-/** An id of the form a person's and a state's have, for which Linear gives no name. */
-const NAMELESS = "5b0e4d1c-0000-4000-8000-000000000999"
-/** When an entry of a history was made, unless it says another time. */
-const AT = "2026-10-08T08:50:00.000Z"
 /** What a change carries of an entry made at that time, for which Linear names no actor. */
 const RECORDED = { at: AT, actorRef: null }
 
@@ -110,48 +110,6 @@ const ENG_3 = {
   }
 }
 
-/** A bare issue: Linear names nobody as its creator or its assignee, and nothing that may be unset is set. */
-function issue(rest: Partial<IssueNode> = {}): IssueNode {
-  return {
-    id: "5b0e4d1c-0000-4000-8000-000000000406",
-    identifier: "ENG-6",
-    title: "Round totals the same way everywhere",
-    description: null,
-    url: "https://linear.example/larkfield/issue/ENG-6",
-    priority: 0,
-    priorityLabel: "No priority",
-    dueDate: null,
-    createdAt: "2026-10-09T09:00:00.000Z",
-    updatedAt: "2026-10-10T09:30:00.000Z",
-    trashed: null,
-    previousIdentifiers: [],
-    state: TODO,
-    assignee: null,
-    creator: null,
-    project: null,
-    history: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-    ...rest
-  }
-}
-
-/** An entry of an issue's history in which nothing changed but what `change` says. */
-function entry(change: Partial<HistoryEntry> = {}): HistoryEntry {
-  return {
-    id: "5b0e4d1c-0000-4000-8000-000000000609",
-    createdAt: AT,
-    actorId: null,
-    fromAssigneeId: null,
-    toAssigneeId: null,
-    fromStateId: null,
-    toStateId: null,
-    fromDueDate: null,
-    toDueDate: null,
-    fromPriority: null,
-    toPriority: null,
-    ...change
-  }
-}
-
 /** What the event of a live issue carries, as the event holds it. */
 function payloadOf(event: SourceEvent): PayloadOf<"issue"> {
   if (event.payload === null || !("changes" in event.payload)) throw new Error("the event is no version of an issue")
@@ -201,58 +159,6 @@ const WORKED = {
     url: "https://linear.example/larkfield/profiles/chidi",
     createdAt: "2026-10-01T08:15:00.000Z",
     updatedAt: "2026-10-02T11:00:00.000Z"
-  }
-}
-
-/** A bare comment: Linear names nobody as its author and credits it to no bot, and it quotes nothing. */
-function comment(rest: Partial<CommentNode> = {}): CommentNode {
-  return {
-    id: "5b0e4d1c-0000-4000-8000-000000000505",
-    body: "Rounding half up everywhere.",
-    url: "https://linear.example/larkfield/issue/ENG-6#comment-5",
-    createdAt: "2026-10-10T09:35:00.000Z",
-    updatedAt: "2026-10-10T09:35:00.000Z",
-    quotedText: null,
-    issueId: "5b0e4d1c-0000-4000-8000-000000000406",
-    issue: { trashed: null },
-    user: null,
-    externalUser: null,
-    botActor: null,
-    ...rest
-  }
-}
-
-/** A bare project: it says nothing of itself, Linear names nobody as its lead or its creator, and shows no team for it. */
-function project(rest: Partial<ProjectNode> = {}): ProjectNode {
-  return {
-    id: "5b0e4d1c-0000-4000-8000-000000000302",
-    name: "Billing export",
-    description: "",
-    content: null,
-    url: "https://linear.example/larkfield/project/billing-export",
-    createdAt: "2026-10-09T15:00:00.000Z",
-    updatedAt: "2026-10-09T15:00:00.000Z",
-    trashed: null,
-    targetDate: null,
-    status: { id: "5b0e4d1c-0000-4000-8000-000000000212", name: "Planned", type: "planned" },
-    lead: null,
-    creator: null,
-    teams: { nodes: [], pageInfo: { hasNextPage: false } },
-    ...rest
-  }
-}
-
-/** Ada as Linear sends a member of whom it says everything it can. */
-function person(rest: Partial<UserNode> = {}): UserNode {
-  return {
-    ...ADA,
-    displayName: "ada",
-    email: "ada@example.test",
-    app: false,
-    url: "https://linear.example/larkfield/profiles/ada",
-    createdAt: "2026-10-01T08:00:00.000Z",
-    updatedAt: "2026-10-01T08:00:00.000Z",
-    ...rest
   }
 }
 
