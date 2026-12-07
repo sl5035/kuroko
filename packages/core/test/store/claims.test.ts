@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest"
-import { insertAccount } from "../../src/store/accounts"
-import { deleteObjectClaims, insertClaim, keyClaims, type NewClaim } from "../../src/store/claims"
+import { insertAccount, setAccountStatus } from "../../src/store/accounts"
+import { deleteObjectClaims, insertClaim, keyClaims, objectDerivations, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { insert } from "./migrations/support"
+import { planOf } from "./support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, timelineDatabase } from "./timelineTables/support"
 
 // What the table says when a quote and who made the claim do not go together, word for word. It is held at both ends,
@@ -194,5 +195,49 @@ describe("deleteObjectClaims", () => {
 
     expect(deleteObjectClaims(db, { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-102" })).toEqual([])
     expect(storedIds(db)).toEqual(["claim-1"])
+  })
+})
+
+describe("objectDerivations", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
+
+  test("gives each derivation the claims read from one object carry once, and none for an object nothing was read from", () => {
+    const db = timelineDatabase()
+    insertAccount(db, {
+      id: "acct-other",
+      source: "linear",
+      label: "Another made-up workspace",
+      config: {},
+      status: "connected",
+      createdAt: CREATED
+    })
+    insertClaim(db, CLAIM)
+    insertClaim(db, { ...CLAIM, id: "claim-2", predicate: "status" })
+    const ofOneReading = objectDerivations(db, OBJECT)
+    insertClaim(db, { ...CLAIM, id: "claim-3", derivationId: "derivation-2" })
+    // Each of these three is read from another object: under another id, under another source, in another account.
+    insertClaim(db, { ...CLAIM, id: "claim-4", objectId: "issue:ENG-102", derivationId: "derivation-3" })
+    insertClaim(db, { ...CLAIM, id: "claim-5", source: "slack", derivationId: "derivation-4" })
+    insertClaim(db, { ...CLAIM, id: "claim-6", accountId: "acct-other", derivationId: "derivation-5" })
+
+    expect(ofOneReading).toEqual(["derivation-1"])
+    expect(objectDerivations(db, OBJECT).sort()).toEqual(["derivation-1", "derivation-2"])
+    expect(objectDerivations(db, { ...OBJECT, objectId: "issue:ENG-103" })).toEqual([])
+  })
+
+  test("gives them whatever the state of the object's account: a job that reads an object again asks first whether the account is on its way out", () => {
+    const db = timelineDatabase()
+    insertClaim(db, CLAIM)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(objectDerivations(db, OBJECT)).toEqual(["derivation-1"])
+  })
+
+  test("finds an object's claims through the index of an object's claims, and reads no table whole", () => {
+    const steps = planOf(timelineDatabase(), (noting) => objectDerivations(noting, OBJECT))
+
+    expect(steps).toContain("SEARCH claim USING INDEX claim_object (account_id=? AND source=? AND object_id=?)")
+    expect(steps).not.toContain("SCAN")
   })
 })

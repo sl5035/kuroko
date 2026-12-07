@@ -59,6 +59,9 @@ export interface NewestVersion {
 
 /** A version of an object whose content the log holds, with what its event said beside the content. */
 export interface KeptVersion extends VersionRef {
+  /** What names the version among all events, and its place in the log. */
+  eventId: string
+  eventSeq: number
   kind: string
   via: string
   actorRef: string | null
@@ -218,8 +221,8 @@ export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string>
 /** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
 export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
   return db.all<KeptVersion>(
-    `SELECT kind, source_version AS sourceVersion, via, occurred_at AS occurredAt, actor_ref AS actorRef, visibility,
-       payload_json AS payloadJson
+    `SELECT event_id AS eventId, seq AS eventSeq, kind, source_version AS sourceVersion, via, occurred_at AS occurredAt,
+       actor_ref AS actorRef, visibility, payload_json AS payloadJson
      FROM source_event
      WHERE account_id = ? AND source = ? AND object_id = ? AND payload_json IS NOT NULL
      ORDER BY occurred_at, source_version`,

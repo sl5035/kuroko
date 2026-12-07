@@ -110,6 +110,21 @@ export function keyClaims(db: Db, { subjectId, predicate }: FactKey): KeyClaim[]
 }
 
 /**
+ * The derivations the claims read from one object carry, each once, whatever the state of its account: none for an object
+ * nothing was read from.
+ */
+export function objectDerivations(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
+  return db
+    .all<{ derivationId: string }>(
+      "SELECT DISTINCT derivation_id AS derivationId FROM claim WHERE account_id = ? AND source = ? AND object_id = ?",
+      accountId,
+      source,
+      objectId
+    )
+    .map((row) => row.derivationId)
+}
+
+/**
  * Some of the objects an account's claims were read from, at most `limit`, in the order of source and id: for a removal,
  * which takes them a few at a time.
  */

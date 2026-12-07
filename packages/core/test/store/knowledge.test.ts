@@ -249,7 +249,7 @@ describe("the live set", () => {
     expect(newestVersion(db, { ...ref, source: "linear" })).toBeUndefined()
   })
 
-  test("keptVersions gives the versions of an object whose content the log holds, oldest first and by name within a moment, each with what its event said", () => {
+  test("keptVersions gives the versions of an object whose content the log holds, oldest first and by name within a moment, each with what its event said, its id and its place in the log", () => {
     const db = knowledgeDatabase()
     const ref = { accountId: ACCOUNT, source: SOURCE, objectId: "issue-1" }
     const issue = { objectId: "issue-1", kind: "issue" }
@@ -264,12 +264,15 @@ describe("the live set", () => {
     put(db, { objectId: "issue-2", kind: "issue", payload: { key: "ENG-9" } })
     const told = (): string[] => keptVersions(db, ref).map(({ sourceVersion, payloadJson }) => `${sourceVersion} ${payloadJson}`)
     const said = { kind: "issue", via: "poll" }
+    // The two that are left were stored third and first: the helper names an event by its place in the log.
+    const third = { ...said, eventId: "event-3", eventSeq: 3 }
+    const first = { ...said, eventId: "event-1", eventSeq: 1 }
 
     expect(told()).toEqual(['v2 {"key":"ENG-1"}', 'edit-a {"key":"ENG-2"}', 'edit-b {"key":"ENG-3"}', 'v1 {"key":"OPS-7"}'])
     expect(erasePayloadsBefore(db, ref, { occurredAt: minute(5), sourceVersion: "edit-b" })).toBe(2)
     expect(keptVersions(db, ref)).toEqual([
-      { ...said, sourceVersion: "edit-b", occurredAt: minute(5), actorRef: null, visibility: "public", payloadJson: '{"key":"ENG-3"}' },
-      { ...said, sourceVersion: "v1", occurredAt: minute(9), actorRef: actor, visibility: "private", payloadJson: '{"key":"OPS-7"}' }
+      { ...third, sourceVersion: "edit-b", occurredAt: minute(5), actorRef: null, visibility: "public", payloadJson: '{"key":"ENG-3"}' },
+      { ...first, sourceVersion: "v1", occurredAt: minute(9), actorRef: actor, visibility: "private", payloadJson: '{"key":"OPS-7"}' }
     ])
     expect(keptVersions(db, { ...ref, objectId: "issue-3" })).toEqual([])
     expect(keptVersions(db, { ...ref, accountId: "acct-other" })).toEqual([])
