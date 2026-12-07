@@ -10,13 +10,19 @@ import {
   accountIsWell,
   accountStateInWords,
   candidateInWords,
+  chosenContainers,
   credentialInWords,
+  droppedInWords,
   failuresInWords,
+  FIRST_READ_DAYS,
   holdingsInWords,
   lagInWords,
   lastReadInWords,
+  leftOutInWords,
   NO_SOURCE_IN_WORDS,
+  nothingOfferedInWords,
   runFailureInWords,
+  sinceChoices,
   sourceKind,
   sourceStateInWords,
   streamFactsInWords,
@@ -133,7 +139,7 @@ describe("a source's state, in a word", () => {
 describe("the Sources section", () => {
   it("has words for every source the protocol lists, and for no other name", () => {
     expect(SOURCE_NAMES.filter((name) => sourceKind(name) === undefined)).toEqual([])
-    expect(sourceKind("fixture")).toEqual({ name: "Fixture" })
+    expect(sourceKind("fixture")).toEqual({ name: "Fixture", containers: "streams" })
     // The meetings Kuroko keeps are a source with no connector, and "constructor" is a name every object inherits.
     expect(sourceKind("meeting")).toBeUndefined()
     expect(sourceKind("constructor")).toBeUndefined()
@@ -390,13 +396,17 @@ describe("what a row says when the core refused something asked of an account", 
   })
 })
 
-// A row offers what the core answers where the account stands: the core refuses to pause, resume or read an account that
-// is not set up, and to read one that is paused, and a check is answered wherever an account of its own stands.
+// A row offers what the core answers where the account stands. The core refuses to pause, resume or read an account that is
+// not set up, to read one that is paused, and to take a choice until the source's last answer passed. It always takes a check.
 describe("the controls of an account's row", () => {
   /** Buttons that are all on, in the order they are named in. */
   const on = (...controls: AccountControl[]): Array<{ control: AccountControl; off: boolean }> =>
     controls.map((control) => ({ control, off: false }))
   const CHECK_OFF = { control: "check", off: true }
+  /** The buttons of an account that reads, and of one that rests, before the one that opens the form. */
+  const READING = on("check", "pause", "readAgain")
+  const RESTING = on("check", "resume")
+  const CHOOSE = on("choose")
 
   it("offers nothing to an account the core does not run", () => {
     // The meetings Kuroko keeps, and a workspace that was loaded from a folder.
@@ -409,47 +419,196 @@ describe("the controls of an account's row", () => {
   it("offers the check alone to an account that is not set up, whether its check passed or not", () => {
     const notSetUp = (check: Source["check"]): unknown => accountControls(account({ configured: false, check }))
 
-    expect(notSetUp(null)).toEqual({ buttons: on("check") })
-    expect(notSetUp(checked())).toEqual({ buttons: on("check") })
-    expect(notSetUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: on("check") })
-    expect(notSetUp(checked(null, "unavailable"))).toEqual({ buttons: on("check") })
+    expect(notSetUp(null)).toEqual({ buttons: on("check"), choosing: false })
+    expect(notSetUp(checked())).toEqual({ buttons: on("check"), choosing: true })
+    expect(notSetUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: on("check"), choosing: false })
+    expect(notSetUp(checked(null, "unavailable"))).toEqual({ buttons: on("check"), choosing: false })
     // The core lets no account rest before it is set up, and refuses to resume one that is not, however it is listed.
-    expect(accountControls(account({ configured: false, status: "paused" }))).toEqual({ buttons: on("check") })
+    expect(accountControls(account({ configured: false, status: "paused" }))).toEqual({ buttons: on("check"), choosing: true })
   })
 
   it("offers pause and read again to an account that reads, and resume in their place to one that is paused", () => {
-    expect(accountControls(account())).toEqual({ buttons: on("check", "pause", "readAgain") })
-    expect(accountControls(account({ status: "paused" }))).toEqual({ buttons: on("check", "resume") })
+    expect(accountControls(account())).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(accountControls(account({ status: "paused" }))).toEqual({ buttons: [...RESTING, ...CHOOSE], choosing: false })
     // Nothing writes this status, and the core reads an account that has it as it reads a connected one.
-    expect(accountControls(account({ status: "error" }))).toEqual({ buttons: on("check", "pause", "readAgain") })
+    expect(accountControls(account({ status: "error" }))).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
   })
 
   // Without it a team added since, a check that could not be made and a credential that reads nothing yet have no way on.
-  it.each<[string, Source["check"]]>([
-    ["passed", checked()],
-    ["the source refused", checked(answered({ problem: "auth_failed" }))],
-    ["found a permission missing", checked(answered({ problem: "forbidden", missing: ["issues"] }))],
-    ["could not be made", checked(answered(), "rate_limited")],
-    ["named somebody else than the account acts as", checked(answered(), "other_identity")]
-  ])("offers the check after a check that %s", (_how, check) => {
-    expect(accountControls(account({ check }))).toEqual({ buttons: on("check", "pause", "readAgain") })
-    expect(accountControls(account({ check, status: "paused" }))).toEqual({ buttons: on("check", "resume") })
+  it.each<[string, Source["check"], boolean]>([
+    ["passed", checked(), true],
+    ["the source refused", checked(answered({ problem: "auth_failed" })), false],
+    ["found a permission missing", checked(answered({ problem: "forbidden", missing: ["issues"] })), false],
+    ["could not be made", checked(answered(), "rate_limited"), true],
+    ["named somebody else than the account acts as", checked(answered(), "other_identity"), true]
+  ])("offers the check after a check that %s", (_how, check, passed) => {
+    const choose = passed ? CHOOSE : []
+
+    expect(accountControls(account({ check }))).toEqual({ buttons: [...READING, ...choose], choosing: false })
+    expect(accountControls(account({ check, status: "paused" }))).toEqual({ buttons: [...RESTING, ...choose], choosing: false })
   })
 
   it("has the check off while a check is under way or due, of the account's own credential or of one offered in its place", () => {
-    expect(accountControls(account({ checking: true }))).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain")] })
-    expect(accountControls(account({ checking: true, status: "paused" }))).toEqual({ buttons: [CHECK_OFF, ...on("resume")] })
-    expect(accountControls(account({ checking: true, configured: false, check: null }))).toEqual({ buttons: [CHECK_OFF] })
-    expect(accountControls(account({ checking: true, candidate: OFFERED }))).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain")] })
+    const checking = (more: Partial<Source> = {}): unknown => accountControls(account({ checking: true, ...more }))
+
+    expect(checking()).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose")], choosing: false })
+    expect(checking({ status: "paused" })).toEqual({ buttons: [CHECK_OFF, ...on("resume", "choose")], choosing: false })
+    expect(checking({ configured: false, check: null })).toEqual({ buttons: [CHECK_OFF], choosing: false })
+    expect(checking({ candidate: OFFERED })).toEqual({ buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose")], choosing: false })
   })
 
   // An offer whose check failed for good is listed as being checked until a check is asked for again, and only a row can ask.
   it("leaves the check on for an offered credential that is listed as being checked while no check is under way", () => {
-    expect(accountControls(account({ candidate: OFFERED }))).toEqual({ buttons: on("check", "pause", "readAgain") })
-    expect(accountControls(account({ ...refused("auth_failed") }))).toEqual({ buttons: on("check", "pause", "readAgain") })
-    expect(accountControls(account({ candidate: { ...OFFERED, state: "accepted" } }))).toEqual({
-      buttons: on("check", "pause", "readAgain")
+    const offered = (candidate: Source["candidate"]): unknown => accountControls(account({ candidate }))
+
+    expect(offered(OFFERED)).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(offered(refused("auth_failed").candidate)).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(offered({ ...OFFERED, state: "accepted" })).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+  })
+
+  it("adds choose for an account that is set up and whose last answer passed, and not after auth_failed or forbidden", () => {
+    const setUp = (check: Source["check"], status: Source["status"] = "connected"): unknown => accountControls(account({ check, status }))
+
+    expect(setUp(checked())).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(setUp(checked(), "paused")).toEqual({ buttons: [...RESTING, ...CHOOSE], choosing: false })
+    expect(setUp(checked(answered({ problem: "auth_failed" })))).toEqual({ buttons: READING, choosing: false })
+    expect(setUp(checked(answered({ problem: "forbidden" })))).toEqual({ buttons: READING, choosing: false })
+    expect(setUp(checked(answered({ problem: "forbidden" })), "paused")).toEqual({ buttons: RESTING, choosing: false })
+    // A source that has answered no check has passed none.
+    expect(setUp(checked(null, "unavailable"))).toEqual({ buttons: READING, choosing: false })
+    expect(setUp(null)).toEqual({ buttons: READING, choosing: false })
+  })
+
+  it("has the form there without being asked for an account that passed and reads nothing yet, and offers no button for it", () => {
+    const notSetUp = (check: Source["check"]): unknown => accountControls(account({ configured: false, check }))
+
+    expect(notSetUp(checked())).toEqual({ buttons: on("check"), choosing: true })
+    // What the last check offered is what the form lists, also where it offered nothing.
+    expect(notSetUp(checked(answered({ containers: [{ id: "team", name: "Team", visibility: "private" }] })))).toEqual({
+      buttons: on("check"),
+      choosing: true
     })
+    expect(notSetUp(checked(answered({ problem: "forbidden" })))).toEqual({ buttons: on("check"), choosing: false })
+    expect(notSetUp(null)).toEqual({ buttons: on("check"), choosing: false })
+  })
+
+  // The source's last answer stays beside a check that could not be made, and the core goes by the answer.
+  it("keeps choose beside a later check that could not be made", () => {
+    const later = checked(answered(), "rate_limited")
+
+    expect(accountControls(account({ check: later }))).toEqual({ buttons: [...READING, ...CHOOSE], choosing: false })
+    expect(accountControls(account({ check: later, configured: false }))).toEqual({ buttons: on("check"), choosing: true })
+    expect(accountControls(account({ check: checked(answered({ problem: "auth_failed" }), "rate_limited") }))).toEqual({
+      buttons: READING,
+      choosing: false
+    })
+  })
+})
+
+describe("how far back an account can be set to read", () => {
+  const NOT_SET_UP = { configured: false, since: null }
+
+  it("offers the last twelve months first, then everything, to an account that is not set up: twelve months are 365 days of 86,400,000 ms", () => {
+    const now = new Date("2026-12-06T09:00:00.000Z")
+
+    expect(sinceChoices(NOT_SET_UP, now)).toEqual([
+      { id: "year", label: "The last twelve months", since: "2025-12-06T09:00:00.000Z" },
+      { id: "everything", label: "Everything", since: null }
+    ])
+    expect(sinceChoices(NOT_SET_UP, new Date(now.getTime() + 1))[0].since).toBe("2025-12-06T09:00:00.001Z")
+    // Days, and not the calendar's year: behind a 29 February the same day of the year before lies 366 days back.
+    expect(sinceChoices(NOT_SET_UP, new Date("2028-12-06T09:00:00.000Z"))[0].since).toBe("2027-12-07T09:00:00.000Z")
+    expect(FIRST_READ_DAYS).toBe(365)
+    expect(now.getTime() - Date.parse("2025-12-06T09:00:00.000Z")).toBe(365 * 86_400_000)
+  })
+
+  // A time that does not exist, or one in another form, is refused where a request crosses the socket.
+  it("writes that time in the form the protocol takes", () => {
+    const requests = [sinceChoices(NOT_SET_UP, NOW), sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)]
+      .flat()
+      .map(({ since }) => ({ accountId: "01JABCDEFGHJKMNPQRSTVWXYZ0", containers: ["team"], since }))
+
+    expect(requests.map(({ since }) => since)).toEqual([
+      new Date(NOW.getTime() - 365 * 86_400_000).toISOString(),
+      null,
+      at(2025, 12, 6),
+      null
+    ])
+    expect(requests.map((request) => METHODS["sources.configure"].params.parse(request))).toEqual(requests)
+  })
+
+  it("offers an account that is set up what it has, by its date, then everything read again from the start", () => {
+    const since = at(2025, 12, 6)
+
+    expect(sinceChoices({ configured: true, since }, NOW)).toEqual([
+      { id: "kept", label: "From December 6, 2025, as now", since },
+      { id: "everything", label: "Everything, read again from the start", since: null }
+    ])
+    // A day of this year is said without the year, and this very day by its date: "Today" begins a line, and stands in no sentence.
+    expect(sinceChoices({ configured: true, since: at(2026, 3, 1) }, NOW)[0].label).toBe("From March 1, as now")
+    expect(sinceChoices({ configured: true, since: at(2026, 12, 6) }, NOW)[0].label).toBe("From December 6, as now")
+  })
+
+  it("offers everything alone to an account that reads everything", () => {
+    expect(sinceChoices({ configured: true, since: null }, NOW)).toEqual([{ id: "everything", label: "Everything", since: null }])
+  })
+})
+
+describe("the containers a form sends for an account to read", () => {
+  it("is the ticked ids in the check's order, and none the last check did not offer", () => {
+    const offered = [{ id: "b" }, { id: "a" }]
+
+    expect(chosenContainers(offered, new Set(["a", "gone", "b"]))).toEqual(["b", "a"])
+    expect(chosenContainers(offered, new Set(["a"]))).toEqual(["a"])
+    expect(chosenContainers(offered, new Set(["gone"]))).toEqual([])
+    expect(chosenContainers(offered, new Set())).toEqual([])
+  })
+})
+
+describe("the containers chosen earlier that the credential is offered no more", () => {
+  /** A check that passed and offered the containers of these ids. */
+  const offering = (...ids: string[]): Source["check"] =>
+    checked(answered({ containers: ids.map((id) => ({ id, name: `Team ${id}`, visibility: "public" as const })) }))
+
+  it("says nothing while every chosen container is still offered, and counts those that are not: one, two, and 1,000 with its thousands set apart", () => {
+    const thousand = Array.from({ length: 1_000 }, (_, index) => `gone-${index}`)
+
+    expect(droppedInWords({ containers: ["a", "b"], check: offering("b", "a", "c") })).toBeNull()
+    expect(droppedInWords({ containers: [], check: offering("a") })).toBeNull()
+    expect(droppedInWords({ containers: ["a", "b"], check: offering("a") })).toBe(
+      "1 chosen earlier is not offered by the credential now. Saving leaves it out."
+    )
+    expect(droppedInWords({ containers: ["a", "b", "c"], check: offering("a") })).toBe(
+      "2 chosen earlier are not offered by the credential now. Saving leaves them out."
+    )
+    expect(droppedInWords({ containers: ["a", ...thousand], check: offering("a") })).toBe(
+      "1,000 chosen earlier are not offered by the credential now. Saving leaves them out."
+    )
+  })
+
+  it("counts every chosen one when the last check offered nothing or there is none", () => {
+    const two = "2 chosen earlier are not offered by the credential now. Saving leaves them out."
+
+    expect(droppedInWords({ containers: ["a", "b"], check: offering() })).toBe(two)
+    expect(droppedInWords({ containers: ["a", "b"], check: checked(null, "unavailable") })).toBe(two)
+    expect(droppedInWords({ containers: ["a", "b"], check: null })).toBe(two)
+  })
+})
+
+describe("what the form that chooses what an account reads says", () => {
+  it("says that leaving one out erases nothing", () => {
+    expect(leftOutInWords()).toBe("Leaving one out stops its reading. What Kuroko already read from it stays until you remove the account.")
+  })
+
+  it("says what to do when the credential can read nothing yet, in the source's own word for what it reads", () => {
+    expect(nothingOfferedInWords("fixture")).toBe(
+      "This credential can read no streams yet. Give it access at the source, then check again."
+    )
+    // A source this build has no connector for, and a name every object inherits.
+    expect(nothingOfferedInWords("meeting")).toBe("This credential can read no parts yet. Give it access at the source, then check again.")
+    expect(nothingOfferedInWords("constructor")).toBe(
+      "This credential can read no parts yet. Give it access at the source, then check again."
+    )
   })
 })
 
@@ -736,6 +895,11 @@ describe("every one of the panel's texts", () => {
       ...["other_identity", "auth_failed", "forbidden"].map((problem) => candidateInWords(refused(problem))),
       accountFailureInWords({ code: "conflict" }),
       accountFailureInWords({ code: "not_found" }),
+      ...SOURCE_NAMES.map((name) => sourceKind(name)?.containers),
+      ...sinceChoices({ configured: false, since: null }, NOW).map(({ label }) => label),
+      sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
+      leftOutInWords(),
+      droppedInWords({ containers: ["gone"], check: null }),
       lagInWords(86_400_000),
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
       // What a row's buttons are called, and what it says once a read was asked for, are the row's own.
@@ -743,7 +907,16 @@ describe("every one of the panel's texts", () => {
       "Pause",
       "Read again",
       "Resume",
+      "Choose what to read…",
       "Asked to read again.",
+      // So are the words of the form that chooses what an account reads.
+      "What {label} reads",
+      "Private",
+      "Direct messages",
+      "How far back",
+      "Start reading",
+      "Save",
+      "Saved.",
       // One with a placeholder is listed as it is written, and so is each half of what a source holds.
       "Acts as {name}",
       "1 event",
@@ -763,7 +936,11 @@ describe("every one of the panel's texts", () => {
       "{count} days behind",
       "Reading is limited until {time}",
       "Reading is limited until {date}, {time}",
-      "{count} items set aside to be read again"
+      "{count} items set aside to be read again",
+      "From {date}, as now",
+      "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
+      "This credential can read no {containers} yet. Give it access at the source, then check again.",
+      "parts"
     ]
     for (const text of told) expect(listed).toContain(text)
   })

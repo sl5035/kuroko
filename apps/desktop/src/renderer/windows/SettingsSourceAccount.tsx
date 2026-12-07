@@ -1,4 +1,4 @@
-import { useId } from "react"
+import { useId, useState } from "react"
 import { t } from "@shared/i18n"
 import { core } from "@/lib/core"
 import { useAccountAction } from "@/lib/sourceActions"
@@ -21,13 +21,15 @@ import {
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
+import { ChooseWhatToRead } from "./SettingsSourceSetup"
 
 // A line for each control a row can have, which the compiler asks for.
 const CONTROL_NAMES: Record<AccountControl, string> = {
   check: t("Check the credential"),
   pause: t("Pause"),
   resume: t("Resume"),
-  readAgain: t("Read again")
+  readAgain: t("Read again"),
+  choose: t("Choose what to read…")
 }
 
 interface SourceAccountProps {
@@ -41,18 +43,24 @@ interface SourceAccountProps {
 export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const heading = useId()
   const action = useAccountAction(onChanged)
+  const [open, setOpen] = useState(false)
   const { accountId } = source
+  const controls = accountControls(source)
+  const buttons = controls?.buttons ?? []
+  // The form is there for an account that is still to be set up, and where its button opened it, for as long as the row has that button.
+  const choosing = controls?.choosing === true || (open && buttons.some(({ control }) => control === "choose"))
   const credential = credentialInWords(source, now)
   const candidate = candidateInWords(source)
   const failures = failuresInWords(source.failures)
   const ask = (method: "sources.check" | "sources.pause" | "sources.resume" | "sources.syncNow", done?: string): void =>
     void action.run(() => core.call(method, { accountId }), done)
-  // What each control asks of the core. A read that was asked for changes nothing the core lists, so the row says that it was.
+  // What pressing each control does. A read that was asked for changes nothing the core lists, so the row says that it was.
   const press: Record<AccountControl, () => void> = {
     check: () => ask("sources.check"),
     pause: () => ask("sources.pause"),
     resume: () => ask("sources.resume"),
-    readAgain: () => ask("sources.syncNow", t("Asked to read again."))
+    readAgain: () => ask("sources.syncNow", t("Asked to read again.")),
+    choose: () => setOpen(!open)
   }
   return (
     <section aria-labelledby={heading} className="space-y-2">
@@ -75,17 +83,24 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
-      <div className="flex flex-wrap items-center gap-2">
-        {(accountControls(source)?.buttons ?? []).map(({ control, off }) => (
-          <Button key={control} size="sm" disabled={off || action.busy} onClick={press[control]}>
+      <div className="flex flex-wrap gap-2">
+        {buttons.map(({ control, off }) => (
+          <Button
+            key={control}
+            size="sm"
+            aria-expanded={control === "choose" ? open : undefined}
+            disabled={off || action.busy}
+            onClick={press[control]}
+          >
             {CONTROL_NAMES[control]}
           </Button>
         ))}
-        {/* Drawn while it says nothing: what is put into a live region that was there before is what gets announced. */}
-        <p aria-live="polite" className="text-ui text-fg-3">
-          {action.done}
-        </p>
       </div>
+      {choosing && <ChooseWhatToRead source={source} action={action} now={now} />}
+      {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
+      <p aria-live="polite" className="text-body text-fg-2 empty:!mt-0">
+        {action.done}
+      </p>
       {action.failure && (
         <p role="alert" className="selectable max-w-prose text-body text-amber-200">
           {action.failure}

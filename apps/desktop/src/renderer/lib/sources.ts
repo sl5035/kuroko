@@ -60,11 +60,13 @@ export function runFailureInWords(lastError: string | null): string | null {
 export interface SourceKind {
   /** The source's name as its maker writes it. */
   name: string
+  /** What an account of it is set to read, in the plural: its teams, its repositories. */
+  containers: string
 }
 
 // A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
 const SOURCE_KINDS: Record<SourceName, SourceKind> = {
-  fixture: { name: t("Fixture") }
+  fixture: { name: t("Fixture"), containers: t("streams") }
 }
 
 function isSourceName(source: string): source is SourceName {
@@ -189,12 +191,14 @@ export function candidateInWords({ candidate }: Pick<Source, "candidate">): stri
 }
 
 /** What a row can ask of its account. */
-export type AccountControl = "check" | "pause" | "resume" | "readAgain"
+export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose"
 
 /** What a row draws for an account the core runs, beside its words. */
 export interface AccountControls {
   /** The row's buttons in their order, each off for as long as what it asks for is under way or would be refused. */
   buttons: Array<{ control: AccountControl; off: boolean }>
+  /** Whether the form that chooses what to read is there without being asked for: the credential passed and nothing is read yet. */
+  choosing: boolean
 }
 
 /** The controls of an account's row, by what the core answers where the account stands; null for an account the core does not run. */
@@ -202,9 +206,12 @@ export function accountControls({
   managed,
   configured,
   status,
-  checking
-}: Pick<Source, "managed" | "configured" | "status" | "checking">): AccountControls | null {
+  checking,
+  check
+}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check">): AccountControls | null {
   if (!managed) return null
+  // The core takes a choice of what to read only while the source's last answer passed, whatever a later check came to.
+  const passed = check?.answer?.problem === null
   const paused = status === "paused"
   // A credential offered in the account's place never turns the check off: one whose check failed for good is listed as
   // being checked until a check is asked for again.
@@ -212,9 +219,10 @@ export function accountControls({
     ["check", true, checking],
     ["pause", configured && !paused, false],
     ["readAgain", configured && !paused, false],
-    ["resume", configured && paused, false]
+    ["resume", configured && paused, false],
+    ["choose", configured && passed, false]
   ]
-  return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })) }
+  return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })), choosing: passed && !configured }
 }
 
 /**
@@ -262,6 +270,59 @@ export function streamFactsInWords(
   const lag = status === "paused" ? null : lagInWords(lagMs)
   const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
   return [lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
+}
+
+/** How many days back a first read goes unless the user asks for everything. */
+export const FIRST_READ_DAYS = 365
+
+/** One answer to "how far back": the time nothing older than which is read, or null for everything. */
+export interface SinceChoice {
+  id: "kept" | "year" | "everything"
+  label: string
+  since: string | null
+}
+
+/** How far back an account can be set to read, the first being what the form starts on. */
+export function sinceChoices({ configured, since }: Pick<Source, "configured" | "since">, now: Date): SinceChoice[] {
+  if (!configured) {
+    return [
+      { id: "year", label: t("The last twelve months"), since: new Date(now.getTime() - FIRST_READ_DAYS * DAY_MS).toISOString() },
+      { id: "everything", label: t("Everything"), since: null }
+    ]
+  }
+  if (since === null) return [{ id: "everything", label: t("Everything"), since: null }]
+  return [
+    { id: "kept", label: t("From {date}, as now", { date: dateInWords(new Date(since), now) }), since },
+    // Moving the time back has the core read every stream again from its start, which the choice says.
+    { id: "everything", label: t("Everything, read again from the start"), since: null }
+  ]
+}
+
+/** The ids `sources.configure` is sent: the ticked ones among those the last check offered, in the check's order. */
+export function chosenContainers(offered: ReadonlyArray<{ id: string }>, ticked: ReadonlySet<string>): string[] {
+  return offered.map(({ id }) => id).filter((id) => ticked.has(id))
+}
+
+/** What the form says under its list: that leaving a container out erases nothing. */
+export function leftOutInWords(): string {
+  return t("Leaving one out stops its reading. What Kuroko already read from it stays until you remove the account.")
+}
+
+/** That containers chosen earlier are offered no more, and that saving leaves them out; null when every one still is. */
+export function droppedInWords({ containers, check }: Pick<Source, "containers" | "check">): string | null {
+  const offered = new Set((check?.answer?.containers ?? []).map(({ id }) => id))
+  const count = containers.filter((id) => !offered.has(id)).length
+  if (count === 0) return null
+  return count === 1
+    ? t("1 chosen earlier is not offered by the credential now. Saving leaves it out.")
+    : t("{count} chosen earlier are not offered by the credential now. Saving leaves them out.", { count: counted(count) })
+}
+
+/** What stands in the form's place when the credential passed its check and can read nothing that could be chosen. */
+export function nothingOfferedInWords(source: string): string {
+  return t("This credential can read no {containers} yet. Give it access at the source, then check again.", {
+    containers: sourceKind(source)?.containers ?? t("parts")
+  })
 }
 
 /** What a row says when the core refused something asked of an account. */
