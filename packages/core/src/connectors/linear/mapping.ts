@@ -1,6 +1,14 @@
 import type { z } from "zod"
-import { personRef, type fieldChangeSchema, type PayloadOf, type SourceEvent, type StatusCategory, type Visibility } from "../contract"
-import type { HistoryEntry, IssueNode } from "./schemas"
+import {
+  personRef,
+  type EventKind,
+  type fieldChangeSchema,
+  type PayloadOf,
+  type SourceEvent,
+  type StatusCategory,
+  type Visibility
+} from "../contract"
+import type { CommentNode, HistoryEntry, IssueNode, ProjectNode, UserNode } from "./schemas"
 
 export const SOURCE = "linear"
 
@@ -20,6 +28,7 @@ export interface IssueContext {
 }
 
 type Change = z.output<typeof fieldChangeSchema>
+type Version = Pick<SourceEvent, "source" | "objectId" | "kind" | "sourceVersion" | "via" | "occurredAt">
 
 // Written for an id Linear gives no name for and for a priority that is none of its five: nothing is made up for either.
 const UNKNOWN = "unknown"
@@ -35,6 +44,14 @@ const ISSUE_CATEGORIES: ReadonlyMap<string, StatusCategory> = new Map([
   ["canceled", "canceled"],
   ["duplicate", "canceled"]
 ])
+// The category of each type of status a project has. `paused`, which Linear marks as deprecated, has none.
+const PROJECT_CATEGORIES: ReadonlyMap<string, StatusCategory> = new Map([
+  ["backlog", "backlog"],
+  ["planned", "todo"],
+  ["started", "started"],
+  ["completed", "done"],
+  ["canceled", "canceled"]
+])
 
 /** The id of an issue as an object, made of Linear's own id of it and never of its key, which changes when it moves to another team. */
 export function issueObjectId(id: string): string {
@@ -43,14 +60,7 @@ export function issueObjectId(id: string): string {
 
 /** An issue with its whole history as an event; a trashed one as the deletion it is. `entries` come as Linear sent them. */
 export function issueEvent(node: IssueNode, entries: readonly HistoryEntry[], { team, visibility, via, names }: IssueContext): SourceEvent {
-  const version = {
-    source: SOURCE,
-    objectId: issueObjectId(node.id),
-    kind: "issue" as const,
-    sourceVersion: node.updatedAt,
-    via,
-    occurredAt: node.updatedAt
-  }
+  const version = versionOf("issue", issueObjectId(node.id), node, via)
   // A trashed issue's history is not read whole, so nothing of it is taken: nothing says whose act the deletion was.
   if (node.trashed === true) return { ...version, actorRef: null, visibility, op: "tombstone", payload: null }
   const history = oldestFirst(entries)
@@ -75,6 +85,77 @@ export function issueEvent(node: IssueNode, entries: readonly HistoryEntry[], { 
     statusCategory: ISSUE_CATEGORIES.get(node.state.type) ?? null
   }
   return { ...version, actorRef: personOf(actorOf(node, history)), visibility, op: "upsert", payload }
+}
+
+/** Whether a comment is a bot's: its author is an app's user, or Linear credits it to a bot and names no external person. */
+export function isBotComment(node: {
+  botActor: { type: string } | null
+  externalUser: { id: string } | null
+  user: { app: boolean } | null
+}): boolean {
+  return node.user?.app === true || (node.botActor !== null && node.externalUser === null)
+}
+
+/** Whether a comment is left unread: a bot's, or one on an issue that is in the trash. */
+export function isSkippedComment(node: Parameters<typeof isBotComment>[0] & { issue: { trashed: boolean | null } }): boolean {
+  return isBotComment(node) || node.issue.trashed === true
+}
+
+/** A comment on an issue as an event, whoever wrote it: a comment that is left unread is the caller's to pass over. */
+export function commentEvent(node: CommentNode, visibility: Visibility, via: SourceEvent["via"]): SourceEvent {
+  const payload: PayloadOf<"comment"> = {
+    url: node.url,
+    createdAt: node.createdAt,
+    authorName: node.user?.name ?? node.externalUser?.name ?? null,
+    parentId: issueObjectId(node.issueId),
+    text: node.quotedText === null || node.quotedText === "" ? node.body : `> ${node.quotedText}\n\n${node.body}`
+  }
+  // An external person is no user of the workspace: there is a name to show, and no id to name them by.
+  const actorRef = personOf(node.user?.id ?? null)
+  return { ...versionOf("comment", `comment:${node.id}`, node, via), actorRef, visibility, op: "upsert", payload }
+}
+
+/** A project as a document that carries fields, labelled by its own teams; a trashed one as the deletion it is. */
+export function projectEvent(node: ProjectNode, via: SourceEvent["via"]): SourceEvent {
+  const version = versionOf("document", `project:${node.id}`, node, via)
+  const visibility = projectVisibility(node.teams)
+  if (node.trashed === true) return { ...version, actorRef: null, visibility, op: "tombstone", payload: null }
+  const payload: PayloadOf<"document"> = {
+    url: node.url,
+    createdAt: node.createdAt,
+    authorName: node.creator?.name ?? null,
+    title: node.name,
+    text: [node.description, node.content ?? ""].filter((part) => part !== "").join("\n\n"),
+    containerId: null,
+    fields: { status: node.status.name, lead: node.lead?.name ?? null, targetDate: node.targetDate },
+    refs: { status: node.status.id },
+    statusCategory: PROJECT_CATEGORIES.get(node.status.type) ?? null
+  }
+  // No history of a project is read, so an actor is known only for the version that is the project's creation.
+  const actorRef = node.updatedAt === node.createdAt ? personOf(node.creator?.id ?? null) : null
+  return { ...version, actorRef, visibility, op: "upsert", payload }
+}
+
+/** A person of the workspace as an event, under the id every other event names them by. */
+export function personEvent(node: UserNode, via: SourceEvent["via"]): SourceEvent {
+  const payload: PayloadOf<"person"> = {
+    url: node.url,
+    createdAt: node.createdAt,
+    displayName: node.name,
+    handle: node.displayName === "" ? null : node.displayName,
+    // Only an address Linear vouches for as a person's is written, and an app's user is no person.
+    email: node.app || node.email === "" ? null : node.email,
+    bot: node.app
+  }
+  return { ...versionOf("person", personRef(SOURCE, node.id), node, via), actorRef: null, visibility: "public", op: "upsert", payload }
+}
+
+/**
+ * What a version of an item carries whatever its kind. Its name and its time are when Linear last updated the item: named by
+ * its creation, an edited comment would be a version the log already holds.
+ */
+function versionOf(kind: EventKind, objectId: string, node: { updatedAt: string }, via: SourceEvent["via"]): Version {
+  return { source: SOURCE, objectId, kind, sourceVersion: node.updatedAt, via, occurredAt: node.updatedAt }
 }
 
 /** The id a person has in every event, for Linear's own id of them; null for nobody. */
@@ -146,4 +227,12 @@ function stateSide(id: string | null, { states }: Names): { name: string | null;
 /** Linear's label for a priority; null for none. */
 function priorityLabel(priority: number | null): string | null {
   return priority === null ? null : (PRIORITY_LABELS[priority] ?? UNKNOWN)
+}
+
+/**
+ * A project's label, from its own teams and never from its stream's: two teams' streams read a project they share as one
+ * version, and the first to store it would label it. Public only where a team is shown, each is public and the list ends.
+ */
+function projectVisibility({ nodes, pageInfo }: ProjectNode["teams"]): Visibility {
+  return nodes.length > 0 && !pageInfo.hasNextPage && nodes.every((team) => team.visibility === "public") ? "public" : "private"
 }
