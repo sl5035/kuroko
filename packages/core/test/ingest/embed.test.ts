@@ -198,7 +198,7 @@ describe("deriving with an embedding model in use", () => {
   })
 
   // A newer version is no removal: until its unit is cut again the chunk stays what a search finds, and what the worker sends.
-  test("a chunk keeps its place in the queue while the comment it was cut from has a newer version, and the cut that leaves it as it is queues nothing", async () => {
+  test("a chunk keeps its place in the queue while the comment it was cut from has a newer version", async () => {
     const { bench, models, deps } = await benchWith([QUORUM, NOTE])
     const titled = "Comment on OPS-7 Zebrafinch quorum"
     // The comment again, word for word and of the same moment, under a name that sorts after: its chunk is what it was, time and all.
