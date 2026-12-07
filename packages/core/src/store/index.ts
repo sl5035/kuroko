@@ -107,6 +107,7 @@ export {
   deleteObjectClaims,
   insertClaim,
   keyClaims,
+  liveObjectsWithoutClaims,
   objectDerivations,
   type ClaimMethod,
   type ClaimOp,

@@ -9,7 +9,7 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
-import { factDerivationHandlers } from "./ingest/facts"
+import { enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
@@ -404,6 +404,7 @@ async function serve(parts: Parts): Promise<Core> {
   // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
   queueReads({ db, clock, random })
   for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
+  enqueueFactsOwed({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   embedding.modelMayHaveChanged()

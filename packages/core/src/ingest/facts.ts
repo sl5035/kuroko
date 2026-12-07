@@ -7,7 +7,7 @@ import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import { isBeingRemoved } from "../store/accounts"
-import { objectDerivations, type FactKey } from "../store/claims"
+import { liveObjectsWithoutClaims, objectDerivations, type FactKey } from "../store/claims"
 import type { Db } from "../store/database"
 import { readEntity } from "../store/entities"
 import { keptVersions, readHead, type KeptVersion, type ObjectRef } from "../store/events"
@@ -40,6 +40,18 @@ export function hasFacts(kind: string): boolean {
 /** Queues an item for its facts to be read again, at once: a burst of versions of one item becomes one reading. */
 export function enqueueFacts(seams: { db: Db; clock: Clock; random: Random }, { accountId, source, objectId }: ObjectRef): void {
   enqueue(seams, { kind: FACTS_JOB, key: JSON.stringify([accountId, source, objectId]), payload: { accountId, source, objectId } })
+}
+
+/**
+ * Queues every live issue and pull request that no claim was read from, and returns how many: those an earlier build stored,
+ * those whose reading failed for good, and those whose record gives no claim. Called at a start.
+ */
+export function enqueueFactsOwed(seams: { db: Db; clock: Clock; random: Random }): number {
+  return seams.db.transaction(() => {
+    const owed = liveObjectsWithoutClaims(seams.db, ITEM_KINDS)
+    for (const item of owed) enqueueFacts(seams, item)
+    return owed.length
+  })
 }
 
 /** What a job runner needs to read the items that were queued. */

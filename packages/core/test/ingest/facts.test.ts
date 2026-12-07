@@ -3,8 +3,16 @@ import { EVENT_KINDS, personRef, type PayloadOf, type SourceEvent } from "../../
 import { eventIdOf } from "../../src/ingest/append"
 import { DERIVE_JOB } from "../../src/ingest/derive"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { bringFactsUpToDate, deriveFacts, enqueueFacts, factDerivationHandlers, FACTS_JOB, hasFacts } from "../../src/ingest/facts"
-import { drain, enqueue, type RunSummary } from "../../src/ingest/jobs"
+import {
+  bringFactsUpToDate,
+  deriveFacts,
+  enqueueFacts,
+  enqueueFactsOwed,
+  factDerivationHandlers,
+  FACTS_JOB,
+  hasFacts
+} from "../../src/ingest/facts"
+import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { CLAIMS_VERSION } from "../../src/ledger/claims"
 import { ensureEntity } from "../../src/ledger/facts"
 import { entityIdOf, identityIdOf, recordDerivationIdOf } from "../../src/ledger/ids"
@@ -28,6 +36,7 @@ import {
   append,
   at,
   comment,
+  connect,
   document,
   issue,
   line,
@@ -37,6 +46,7 @@ import {
   OTHER_ACCOUNT,
   person,
   removal,
+  SECOND,
   type Bench
 } from "./support"
 
@@ -746,6 +756,81 @@ describe("an item that an earlier build stored", () => {
     bench.db.exec("DELETE FROM job; DELETE FROM alias; DELETE FROM entity; DELETE FROM identity; DELETE FROM principal")
     return bench
   }
+
+  test("is queued at a start, and so is one whose reading failed for good; no other object is", async () => {
+    const bench = storedEarlier()
+    connect(bench.db, OTHER_ACCOUNT)
+    const [deleted, hidden, read] = [issue("issue-deleted"), issue("issue-hidden"), issue("issue-read")]
+    append(bench, [deleted, hidden, read, pullRequest(null, []), document("doc-1"), message("m1")])
+    append(bench, [removal("tombstone", deleted, at(1)), removal("absent", hidden, at(1))])
+    append(bench, [issue("issue-leaving")], { accountId: OTHER_ACCOUNT })
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    // The pull request's reading is refused at each of its five tries; the four other items are read, or left as they are.
+    bench.db.exec(
+      "CREATE TRIGGER refuse_claims BEFORE INSERT ON claim WHEN NEW.source = 'github' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+    expect(await drain(bench, factDerivationHandlers(bench), { ignoreDelays: true })).toEqual({ done: 4, failed: 5 })
+    bench.db.exec("DROP TRIGGER refuse_claims")
+    bench.clock.advance(20 * MINUTE)
+    const requests = (): unknown[] => {
+      return bench.db.all("SELECT key, status, run_at AS runAt FROM job WHERE kind = 'facts' AND status <> 'failed' ORDER BY key")
+    }
+
+    expect(enqueueFactsOwed(bench)).toBe(2)
+
+    const pullKey = '["acct-work","github","7001#3"]'
+    const owed = [
+      { key: pullKey, status: "pending", runAt: at(20) },
+      { key: '["acct-work","linear","issue-1"]', status: "pending", runAt: at(20) }
+    ]
+    expect(requests()).toEqual(owed)
+    // The request that failed for good stays as the record it is, beside the new one.
+    expect(bench.db.all("SELECT key, attempts FROM job WHERE status = 'failed'")).toEqual([{ key: pullKey, attempts: 5 }])
+    // Asked again while they wait, as by a start that follows at once: the same two, and one request for each still.
+    expect(enqueueFactsOwed(bench)).toBe(2)
+    expect(requests()).toEqual(owed)
+  })
+
+  test("is queued at a start in one transaction with everything else that is owed: where the queue refuses one request, none is left", () => {
+    const bench = storedEarlier()
+    append(bench, [issue("issue-2", { key: "ENG-143" })])
+    bench.db.exec("DELETE FROM job")
+    // The second of the two requests is refused.
+    bench.db.exec(
+      "CREATE TRIGGER refuse_request BEFORE INSERT ON job WHEN NEW.key LIKE '%issue-2%' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+
+    expect(() => enqueueFactsOwed(bench)).toThrow("refused by the test")
+
+    expect(count(bench.db, "job")).toBe(0)
+  })
+
+  test("is due at once after a start, also where its reading failed and waits for another try", async () => {
+    const bench = storedEarlier()
+    enqueueFacts(bench, ITEM)
+    bench.db.exec("CREATE TRIGGER refuse_claims BEFORE INSERT ON claim BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    expect(await runDue(bench, factDerivationHandlers(bench), { limit: 1 })).toEqual({ done: 0, failed: 1 })
+    // The second try is half a minute away.
+    expect(queued(bench.db).map((job) => job.runAt)).toEqual([at(0, 30)])
+    bench.clock.advance(10 * SECOND)
+
+    expect(enqueueFactsOwed(bench)).toBe(1)
+
+    expect(queued(bench.db).map((job) => job.runAt)).toEqual([at(0, 10)])
+  })
+
+  test("queues nothing at a start that owes nothing", () => {
+    const bench = openBench()
+    append(bench, [version(0), message("m1")])
+    deriveFacts(bench, ITEM)
+    bench.db.exec("DELETE FROM job")
+    const before = written(bench.db)
+
+    expect(enqueueFactsOwed(bench)).toBe(0)
+
+    expect(written(bench.db) - before).toBe(0)
+    expect(count(bench.db, "job")).toBe(0)
+  })
 
   test("is named when its facts are first read, as its newest version would have named it, with the people that version names", async () => {
     const bench = storedEarlier()
