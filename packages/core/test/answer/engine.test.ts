@@ -567,7 +567,7 @@ describe("an answer written from a later chunk of a thread, whose title holds th
   // Nothing of the reply: every word of it is the title's, which the first message wrote.
   const LINE = "Someone asked where the zebrafinch quorum meets [E1]"
 
-  /** A bench that holds the thread, cut, and an answer that has ended, written from the thread's second chunk; `chunkId` is that chunk's. */
+  /** A bench that holds the thread, cut, and an answer that has ended, written from the thread's second chunk, whose id is `chunkId`. */
   async function answeredFromTheLaterChunk(): Promise<{ bench: Bench; id: string; chunkId: string }> {
     const bench = openBench(new FakeClock(NOW))
     append(bench, [OPENING, ...REPLIES])

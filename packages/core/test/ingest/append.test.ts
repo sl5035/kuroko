@@ -1367,7 +1367,7 @@ describe("a removal and the chunks that name its object", () => {
     expect(search(bench.db, "zebrafinch")).toEqual([])
   })
 
-  // Nothing says which version a chunk's words are from once a deletion has reached behind it: the chunk goes, and is cut anew.
+  // A deletion takes every chunk that names its object, also one cut from a version it leaves alone: the chunk goes, and is cut anew.
   test("a deletion stored behind a newer version that is cut already takes that chunk too, and has the unit cut again at once", async () => {
     const written = message("m1", { text: "Written again after a deletion." }, { occurredAt: at(9) })
     const bench = await cut([written])
