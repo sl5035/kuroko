@@ -52,8 +52,8 @@ function change(field: string, rest: Partial<Change> = {}): Change {
   return { field, from: null, to: null, at: at(5), actorRef: null, ...rest }
 }
 
-/** A pull request of the made-up code host, in the repository `tallybrook/ledger-service`. */
-function pullRequest(objectId: string, actorRef: string | null = null): SourceEvent {
+/** A pull request of the made-up code host, in the repository `tallybrook/ledger-service`, with the fields `more` adds to its status. */
+function pullRequest(objectId: string, actorRef: string | null = null, more: PayloadOf<"pull_request">["fields"] = {}): SourceEvent {
   return {
     source: "github",
     objectId,
@@ -72,7 +72,7 @@ function pullRequest(objectId: string, actorRef: string | null = null): SourceEv
       title: "Move the writes to the ledger",
       text: "The old path stays readable until the cutover.",
       containerId: "tallybrook/ledger-service",
-      fields: { status: "Open" },
+      fields: { status: "Open", ...more },
       changes: []
     }
   }
@@ -528,6 +528,15 @@ describe("the things an event names", () => {
     expect(names(bench.db)).toEqual(["tallybrook/ledger-service", "ledger-service", "#214"])
     expect(resolveName(bench.db, "#214")).toEqual(onlyThing("pull_request", thing("9001#214", "github")))
     expect(identities(bench.db)).toEqual(["github:user:4102 unknown 09:00-09:00"])
+  })
+
+  test("are a pull request by its key alone: the field that lists an issue's earlier keys is no list of names on one", () => {
+    const bench = openBench()
+
+    append(bench, [pullRequest("9001#214", null, { previousKeys: "ENG-142 WEB-3" })])
+
+    expect(names(bench.db)).toEqual(["tallybrook/ledger-service", "ledger-service", "#214"])
+    for (const key of ["ENG-142", "WEB-3"]) expect(resolveName(bench.db, key), key).toEqual([])
   })
 
   test("date a new thing by this installation's clock and not by the source's: an issue of minute 3 that is stored at minute 0", () => {

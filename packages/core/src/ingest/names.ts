@@ -29,9 +29,9 @@ export function recordNames(db: Db, accountId: string, event: SourceEvent, { new
     const { displayName, handle, email, bot } = payload
     recordPerson(db, { accountId, source, ref: objectId, displayName, handle, email, bot, at: occurredAt, newest })
   } else if ("changes" in payload) {
-    const earlier = payload.fields[EARLIER_KEYS_FIELD]
-    const earlierKeys = typeof earlier === "string" ? earlier.split(/\s+/).filter((key) => key !== "") : []
     const type = event.kind === "pull_request" ? event.kind : "issue"
+    const earlier = type === "issue" ? payload.fields[EARLIER_KEYS_FIELD] : undefined
+    const earlierKeys = typeof earlier === "string" ? earlier.split(/\s+/).filter((key) => key !== "") : []
     nameItem(db, object, type, { key: payload.key, earlierKeys, containerId: payload.containerId }, { newest, at })
   } else if ("title" in payload && isProject(objectId)) {
     nameProject(db, object, payload.title, { newest, at })
