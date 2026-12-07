@@ -1,75 +1,18 @@
 import fs from "node:fs"
 import path from "node:path"
-import { connectCore, homePaths } from "@kuroko/core/client"
-import { ScriptedSource } from "@kuroko/core/testing"
-import { RpcError, sourceSecretName, type Client, type MethodResult, type SecretName } from "@kuroko/protocol"
-import { describe, expect, it, onTestFinished } from "vitest"
+import { RpcError, type Client, type SecretName } from "@kuroko/protocol"
+import { describe, expect, it } from "vitest"
 import { handOverKeys, type KeyHandOver } from "../src/main/vault/handOver"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 import { ownTempHome, ownTestCore } from "./ownTestCore"
+import { connectedAgain, listed, noting, standInStorage, withAccount, type Account } from "./vaultAndCore"
 
 const OPENAI_KEY = "sk-made-up-openai-key-to-hand-over"
 const DEEPGRAM_KEY = "made-up-deepgram-key-to-hand-over"
 const TOKEN = "made-up-token-of-a-source-to-hand-over"
 const OTHER_TOKEN = "made-up-token-sealed-in-its-place"
-
-/** An account as a core lists it. */
-type Account = MethodResult<"sources.list">["accounts"][number]
-
-/**
- * Stands in for Electron's safeStorage. `opens` is the test's to turn off, and `openings` counts the openings asked for.
- * `holdOpening(n)` makes the nth opening asked for from then on wait for `release()`, and resolves once it was asked for.
- * `holdOpeningOf(text)` does so for the opening of what was sealed from that text, however many are asked for before it.
- */
-function standInStorage() {
-  const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
-  let untilHeld = 0
-  let heldText: string | null = null
-  let asked = (): void => {}
-  let release = (): void => {}
-  let gate: Promise<void> | null = null
-  /** Shuts the gate an opening is held at, and resolves once that opening was asked for. */
-  const hold = (): Promise<void> => {
-    gate = new Promise((resolve) => {
-      release = resolve
-    })
-    return new Promise((resolve) => {
-      asked = resolve
-    })
-  }
-  const storage = {
-    opens: true,
-    openings: 0,
-    isAsyncEncryptionAvailable: () => Promise.resolve(true),
-    encryptStringAsync: (value: string) => Promise.resolve(flipped(Buffer.from(value))),
-    async decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }> {
-      storage.openings += 1
-      const result = flipped(sealed).toString()
-      if (gate !== null && (heldText === null ? --untilHeld <= 0 : result === heldText)) {
-        asked()
-        await gate
-      }
-      if (!storage.opens) throw new Error("made-up failure of the Keychain")
-      return { result, shouldReEncrypt: false }
-    },
-    holdOpening(nth: number): Promise<void> {
-      untilHeld = nth
-      heldText = null
-      return hold()
-    },
-    holdOpeningOf(text: string): Promise<void> {
-      heldText = text
-      return hold()
-    },
-    release(): void {
-      gate = null
-      release()
-    }
-  }
-  return storage
-}
 
 type Listener = (state: CoreState, reason: CoreStateReason) => void
 
@@ -111,13 +54,6 @@ async function heldBy(client: Pick<Client, "call">): Promise<SecretName[]> {
   return secrets.filter(({ set }) => set).map(({ name }) => name)
 }
 
-/** A second connection to a core, as the supervisor makes one when the first was lost. It is closed with the test. */
-async function connectedAgain(home: string): Promise<Client> {
-  const client = await connectCore({ socketPath: homePaths(home).socket, client: "kuroko-shell-test" })
-  onTestFinished(() => client.close())
-  return client
-}
-
 /** A connection whose every call fails as a lost one's does, with a message that must reach no log. */
 function failingClient(): Pick<Client, "call"> {
   return { call: () => Promise.reject(new RpcError("unavailable", `secrets.set was not sent: made-up message with ${OPENAI_KEY}`)) }
@@ -136,62 +72,10 @@ function recordingClient({ closed = false } = {}) {
   return { sent, client: { call } as unknown as Pick<Client, "call"> }
 }
 
-/**
- * A connection to a core that notes each call made on it, in the order they were made. `quiet()` resolves once every call
- * was answered and a turn of the event loop has brought no other: the hand-over then has nothing under way, or waits on the Keychain.
- */
-function noting(client: Client) {
-  const calls: Array<[string, unknown]> = []
-  const answered: Promise<unknown>[] = []
-  const noted: Pick<Client, "call"> = {
-    call(method, params, options) {
-      calls.push([method, params])
-      const answer = client.call(method, params, options)
-      // What the core refuses is for whoever called to hear: here a refusal ends the wait like an answer.
-      answered.push(answer.catch(() => {}))
-      return answer
-    }
-  }
-  const quiet = async (): Promise<void> => {
-    let seen = -1
-    while (seen !== calls.length) {
-      seen = calls.length
-      await Promise.all(answered)
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-  }
-  return { client: noted, calls, quiet }
-}
-
-/**
- * A core that reads a scripted source in the fixture's place, with one account of it that was made over the test's own
- * connection. `name` is the name the vault seals that account's one secret under.
- */
-async function withAccount() {
-  const tracker = new ScriptedSource()
-  const testCore = await ownTestCore({ devMethods: true, connectors: tracker.registry })
-  const { accountId } = await testCore.client.call("sources.connect", { source: "fixture" })
-  return { ...testCore, tracker, accountId, name: sourceSecretName(accountId, "token") }
-}
-
 /** Whether a core holds each secret of an account, by slot. It answers after everything sent to it before on the same connection. */
 async function secretsOf(client: Pick<Client, "call">, accountId: string): Promise<Account["secrets"] | undefined> {
   const { accounts } = await client.call("sources.list", {})
   return accounts.find((account) => account.accountId === accountId)?.secrets
-}
-
-/** Resolves with the core's accounts once `wanted` holds of them: asked now, and again at each change the core tells. */
-function listed(client: Client, wanted: (accounts: Account[]) => boolean): Promise<Account[]> {
-  return new Promise((resolve, reject) => {
-    const ask = (): void =>
-      void client.call("sources.list", {}).then(({ accounts }) => {
-        if (!wanted(accounts)) return
-        stop()
-        resolve(accounts)
-      }, reject)
-    const stop = client.on("sources.changed", ask)
-    ask()
-  })
 }
 
 // No stand-in for the core here: a whole core on a folder of the test's own, asked what it holds over its own socket.
