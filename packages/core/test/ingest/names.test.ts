@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest"
-import { ZodError } from "zod"
 import { personRef, type PayloadOf, type Reading, type SourceEvent } from "../../src/connectors/contract"
 import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { appendReading } from "../../src/ingest/append"
@@ -685,44 +684,74 @@ describe("what a batch names", () => {
 })
 
 describe("a deletion that lands behind a version the schema no longer takes", () => {
-  test("is refused with its batch at every run, and with a reading that reports it: nothing is stored, the content from before it stays, and the issue keeps what names it", () => {
-    const bench = openBench()
-    append(bench, [issue("issue-1", { key: "ENG-1" }, { occurredAt: at(1) }), issue("issue-1", { key: "OPS-7" }, { occurredAt: at(9) })])
-    // A version as another build might have stored it, written by hand: the append takes no content the schema refuses.
-    insert(bench.db, "source_event", {
-      event_id: "event-by-hand",
+  /** Stores by hand a version of the issue as another build might have stored it: the append takes no content the schema refuses. */
+  function refused(db: Db, minute: number): void {
+    insert(db, "source_event", {
+      event_id: `event-by-hand-${minute}`,
       account_id: ACCOUNT,
       source: "linear",
       kind: "issue",
       object_id: "issue-1",
-      source_version: at(7),
+      source_version: at(minute),
       op: "upsert",
       via: "poll",
-      occurred_at: at(7),
+      occurred_at: at(minute),
       received_at: at(0),
       actor_ref: null,
       content_hash: "by-hand",
       visibility: "public",
-      payload_json: JSON.stringify({ key: "OPS-6" })
+      payload_json: JSON.stringify({ key: `BAD-${minute}` })
     })
-    const before = { things: things(bench.db), names: names(bench.db) }
+  }
+
+  test("is stored all the same and erases the content from before it: the issue is named by the versions the schema takes, the last of them as the newest", () => {
+    const bench = openBench()
+    append(bench, [
+      issue("issue-1", { key: "ENG-1" }, { occurredAt: at(1) }),
+      issue("issue-1", { key: "OPS-5" }, { occurredAt: at(6) }),
+      issue("issue-1", { key: "OPS-6" }, { occurredAt: at(8) })
+    ])
+    // One between the two that are left, and one newer than both.
+    refused(bench.db, 7)
+    refused(bench.db, 9)
     const late = [removal("tombstone", issue("issue-1"), at(5))]
-    const reading: Reading = { events: [], gone: [{ objectId: "issue-1", kind: "issue", how: "deleted" }], failures: [], at: at(5) }
 
-    expect(() => append(bench, late)).toThrow(ZodError)
-    // Nothing of the batch was stored, so the stream's next run brings the same deletion and is refused the same.
-    expect(() => append(bench, late)).toThrow(ZodError)
-    expect(() => appendReading(bench, { accountId: ACCOUNT, stream: STREAM, source: "linear", reading })).toThrow(ZodError)
+    const stored = append(bench, late)
 
+    expect(stored).toMatchObject({ inserted: 1, failures: 0, changedSubjects: [thing("issue-1")] })
     expect(
       bench.db.all("SELECT op, occurred_at AS occurredAt, payload_json IS NULL AS emptied FROM source_event ORDER BY occurred_at")
     ).toEqual([
-      { op: "upsert", occurredAt: at(1), emptied: 0 },
+      { op: "upsert", occurredAt: at(1), emptied: 1 },
+      { op: "tombstone", occurredAt: at(5), emptied: 1 },
+      { op: "upsert", occurredAt: at(6), emptied: 0 },
       { op: "upsert", occurredAt: at(7), emptied: 0 },
+      { op: "upsert", occurredAt: at(8), emptied: 0 },
       { op: "upsert", occurredAt: at(9), emptied: 0 }
     ])
-    expect({ things: things(bench.db), names: names(bench.db) }).toEqual(before)
-    expect(before).toMatchObject({ things: [{ type: "issue", label: "OPS-7" }], names: ["ENG-1", "OPS-7"] })
+    expect(things(bench.db)).toMatchObject([{ id: thing("issue-1"), type: "issue", label: "OPS-6" }])
+    expect(names(bench.db)).toEqual(["OPS-5", "OPS-6"])
+    expect(resolveName(bench.db, "ENG-1")).toEqual([])
+    // The stream's next run finds the deletion in the log.
+    expect(append(bench, late)).toMatchObject({ inserted: 0, duplicates: 1 })
+  })
+
+  test("is stored when a reading reports it, too", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1", { key: "ENG-1" }, { occurredAt: at(1) }), issue("issue-1", { key: "OPS-7" }, { occurredAt: at(9) })])
+    refused(bench.db, 7)
+    const reading: Reading = { events: [], gone: [{ objectId: "issue-1", kind: "issue", how: "deleted" }], failures: [], at: at(5) }
+
+    const gone = appendReading(bench, { accountId: ACCOUNT, stream: STREAM, source: "linear", reading })
+
+    expect(gone).toMatchObject({ inserted: 1, changedSubjects: [thing("issue-1")] })
+    expect(bench.db.all("SELECT op, payload_json IS NULL AS emptied FROM source_event ORDER BY occurred_at")).toEqual([
+      { op: "upsert", emptied: 1 },
+      { op: "tombstone", emptied: 1 },
+      { op: "upsert", emptied: 0 },
+      { op: "upsert", emptied: 0 }
+    ])
+    expect(names(bench.db)).toEqual(["OPS-7"])
   })
 })
 

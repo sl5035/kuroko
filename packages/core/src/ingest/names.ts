@@ -47,12 +47,13 @@ export function nameAfterDeletion(db: Db, accountId: string, deletion: SourceEve
   // By the object's id, as the log erases: a deletion that says another kind empties a person's versions all the same.
   forgetPerson(db, { accountId, source, ref: objectId })
   // The deletion has erased the content of every version before it, so whatever is left is newer: nothing, as a rule.
-  const versions = keptVersions(db, { accountId, source, objectId })
-  versions.forEach(({ payloadJson, ...version }, index) => {
+  const versions = keptVersions(db, { accountId, source, objectId }).flatMap(({ payloadJson, ...version }) => {
     const payload: unknown = JSON.parse(payloadJson)
-    const event = sourceEventSchema.parse({ ...version, source, objectId, op: "upsert", payload })
-    recordNames(db, accountId, event, { newest: index === versions.length - 1, kept: true, at })
+    // A version the schema no longer takes names nothing: the erasure lands whatever became of the schema.
+    const event = sourceEventSchema.safeParse({ ...version, source, objectId, op: "upsert", payload })
+    return event.success ? [event.data] : []
   })
+  versions.forEach((event, index) => recordNames(db, accountId, event, { newest: index === versions.length - 1, kept: true, at }))
 }
 
 /**
