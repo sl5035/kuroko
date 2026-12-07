@@ -1,4 +1,4 @@
-import type { Client, MethodResult } from "@kuroko/protocol"
+import { type Client, type EventParams, type MethodResult, RpcError } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { AuthFailedError, CursorExpiredError, ForbiddenError, RateLimitedError, UnavailableError } from "../../src/connectors/errors"
@@ -9,9 +9,9 @@ import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
 import { finishAnswer, insertAnswer, listStreams, openDatabase, type Db } from "../../src/store/index"
 import { FakeClock, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { afterMs, at, comment, HOUR, issue, removal, START } from "../ingest/support"
+import { afterMs, at, comment, HOUR, issue, message, removal, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { checkEnded, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { checkEnded, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
@@ -822,7 +822,7 @@ describe("a core that reads its accounts in the background", () => {
     const sent = (): string[] =>
       providers.openai.embedRequests
         .flatMap((request) => (request.purpose === "document" ? request.texts : []))
-        .filter((text) => /zebrafinch/i.test(text))
+        .filter((text) => /zebrafinch|OPS-7/i.test(text))
     const cut = (): unknown[] => db.all("SELECT 1 FROM chunk WHERE text LIKE '%zebrafinch%'")
     const deleted = (): boolean => db.get("SELECT 1 FROM source_event WHERE object_id = 'a' AND op = 'tombstone'") !== undefined
 
@@ -1419,4 +1419,202 @@ describe("a core that reads its accounts while a meeting is held", () => {
     expect(asked(tracker)).toHaveLength(2)
     expect(clock.now()).toBe(START + HOUR)
   })
+})
+
+describe("a core that reads of a removal while a meeting is live, behind twenty cuts that are due", () => {
+  // How a read says an item is gone, with what is stored for it.
+  const REMOVALS = [
+    ["deleted", "tombstone"],
+    ["absent", "absent"]
+  ] as const
+  const BACKLOG = 20
+  const USED = { inputTokens: 1_000, outputTokens: 50 }
+  const QUESTION = "Is the wombat staging done?"
+  const DOOMED = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+  const NOTE = comment("c", { parentId: "a", text: "Wombat staging is done." })
+  // A thread the tracker holds itself, so that one read brings its first message's removal behind twenty new issues. It is
+  // cut in three chunks: each of the later two holds one long reply, under a title that opens as the first message does.
+  const ROOT = message("m-root", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { source: "linear" })
+  const REPLIES = [1, 2, 3].map((reply) => {
+    const text = Array.from({ length: 150 }, () => `reply${reply}`).join(" ")
+    return message(`m-reply-${reply}`, { text, createdAt: at(1 + reply), parentId: "m-root" }, { source: "linear" })
+  })
+
+  /**
+   * A core in a meeting that is live, whose account read `first` from its tracker and cut it. `removalStored` has the next
+   * poll bring twenty new issues and a removal behind them: once it resolves that is stored, and no cut the poll asked for has run.
+   */
+  async function liveMeetingOver(first: SourceEvent[], keys: Record<string, string> = {}) {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields(first)
+    const clock = clockAtStart()
+    // Without the vector extension, so that a core that holds a model's key queues no embedding among the cuts.
+    const testCore = await ownTestCore({
+      devMethods: true,
+      clock,
+      vecExtensionPath: null,
+      secrets: memorySecrets(keys),
+      connectors: { ...CONNECTORS, fixture: tracker.entry }
+    })
+    const { client } = testCore
+    const ended: EventParams<"answer.done">[] = []
+    client.on("answer.done", (done) => void ended.push(done))
+    await client.subscribe(["sources.changed", "answer.done"])
+    const db = ownConnection(testCore)
+    const accountId = await checkedAccount(testCore)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    // A thread is cut once it has been quiet for 10,000 ms: the tracker's next poll is then 50,000 ms off.
+    clock.advance(10_000)
+    await caughtUp(testCore, db)
+    const { meetingId } = await client.call("session.start", { source: "transcript" })
+    const cuts = (): number => db.all("SELECT 1 FROM job WHERE kind = 'derive'").length
+    return {
+      testCore,
+      client,
+      db,
+      clock,
+      /** How many cuts the queue holds. */
+      cuts,
+      async removalStored(op: "tombstone" | "absent", of: SourceEvent): Promise<void> {
+        tracker.stream("issues").yields([...batchesOf(BACKLOG).flat(), removal(op, of, at(30))])
+        clock.advance(50_000)
+        await until(testCore, () => db.get("SELECT 1 FROM source_event WHERE object_id = ? AND op = ?", of.objectId, op) !== undefined)
+      },
+      /** Lets the queue take every cut it holds, each after the 200 ms a live meeting has it rest. */
+      async cutsDone(): Promise<void> {
+        for (let rests = 0; cuts() > 0; rests++) {
+          if (rests === 100) throw new Error("the cuts the test waits for were not all taken")
+          clock.advance(200)
+          await settled(testCore)
+        }
+      },
+      /** Asks in the meeting, and resolves once the answer has ended with how it did: why nothing is recorded, or else its outcome. */
+      async ask(question: string): Promise<string> {
+        const { answerId } = await client.call("answer.ask", { question, meetingId })
+        for (let turns = 0; turns < 500; turns++) {
+          const done = ended.find((answer) => answer.answerId === answerId)
+          if (done !== undefined) return done.reason ?? done.outcome
+          await eventLoopTurn()
+        }
+        throw new Error("the answer did not end")
+      }
+    }
+  }
+
+  /** The title of each chunk a search for the words shows a window. */
+  async function found(client: Client, query: string): Promise<string[]> {
+    return (await client.call("search.query", { query })).hits.map((hit) => hit.title)
+  }
+
+  /** What `search.open` answers for a chunk's id: the chunk's text, or the code of its refusal. */
+  function opened(client: Client, chunkId: string): Promise<string> {
+    return client.call("search.open", { chunkId }).then(
+      ({ text }) => text,
+      (err: unknown) => (err instanceof RpcError ? err.code : Promise.reject(err))
+    )
+  }
+
+  /** The titles of the chunks that hold the doomed item's words, its key or its title, in their title or in their text. */
+  function holding(db: Db): string[] {
+    return db
+      .all<{ title: string }>(
+        `SELECT title FROM chunk WHERE title LIKE '%zebrafinch%' OR text LIKE '%zebrafinch%' OR title LIKE '%OPS-7%' OR text LIKE '%OPS-7%'
+         ORDER BY title`
+      )
+      .map((chunk) => chunk.title)
+  }
+
+  test.each(REMOVALS)(
+    "an item a read stores as %s is shown by neither search.query nor search.open from that moment, and no chunk holds its words, with twenty cuts due before its own",
+    async (_how, op) => {
+      const { client, db, clock, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED])
+      const chunkId = (await client.call("search.query", { query: "zebrafinch quorum vault" })).hits[0]?.chunkId ?? ""
+      const before = await opened(client, chunkId)
+
+      await removalStored(op, DOOMED)
+      const atOnce = {
+        found: await found(client, "zebrafinch quorum vault"),
+        opened: await opened(client, chunkId),
+        holding: holding(db),
+        cuts: cuts(),
+        at: clock.now()
+      }
+      await cutsDone()
+
+      expect(before).toContain("The zebrafinch quorum meets in the vault on Friday.")
+      // No time has passed since the poll: the cuts of the twenty new issues and of the item's own unit are all still to be taken.
+      expect(atOnce).toEqual({ found: [], opened: "not_found", holding: [], cuts: BACKLOG + 1, at: START + HOUR + 60_000 })
+      expect(await found(client, "zebrafinch quorum vault")).toEqual([])
+      // What the poll brought beside the removal is cut and found as ever: a search shows ten of the twenty.
+      expect(await found(client, "signing keys")).toHaveLength(10)
+      expect(db.all("SELECT 1 FROM chunk")).toHaveLength(BACKLOG)
+    }
+  )
+
+  test.each(REMOVALS)(
+    "a comment on an item a read stores as %s is found no more under the item's key and title, and is found again under its bare title once it is cut",
+    async (_how, op) => {
+      const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED, NOTE])
+      const before = await found(client, "wombat staging")
+
+      await removalStored(op, DOOMED)
+      const atOnce = {
+        found: await found(client, "wombat staging"),
+        named: await found(client, "OPS-7"),
+        holding: holding(db),
+        cuts: cuts()
+      }
+      await cutsDone()
+
+      expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
+      // Two cuts more than the twenty: the item's own unit and the comment's.
+      expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
+      expect(await found(client, "wombat staging")).toEqual(["Comment"])
+      expect(holding(db)).toEqual([])
+    }
+  )
+
+  test.each(REMOVALS)(
+    "a later chunk of a thread whose first message a read stores as %s is found no more, and is found again under the oldest reply's words once the thread is cut",
+    async (_how, op) => {
+      const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([ROOT, ...REPLIES])
+      const before = await found(client, "reply3")
+
+      await removalStored(op, ROOT)
+      const atOnce = { found: await found(client, "reply3"), holding: holding(db), cuts: cuts() }
+      await cutsDone()
+
+      // The chunk holds the third reply alone: only its title says how the thread opened.
+      expect(before).toEqual(["#launch: Zebrafinch quorum meets in the vault."])
+      expect(atOnce).toEqual({ found: [], holding: [], cuts: BACKLOG + 1 })
+      expect(await found(client, "reply3")).toEqual([expect.stringMatching(/^#launch: reply1 reply1 /)])
+      expect(holding(db)).toEqual([])
+    }
+  )
+
+  test.each(REMOVALS)(
+    "a question that a comment answers is not answered from it once a read stores the item it was made on as %s, and no request to the model names the item",
+    async (_how, op) => {
+      const { testCore, client, cuts, removalStored, cutsDone, ask } = await liveMeetingOver([DOOMED, NOTE], {
+        "openai.apiKey": "made-up-openai-key-0123456789"
+      })
+      const llm = testCore.providers.openai
+      llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+      const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
+      const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+      await removalStored(op, DOOMED)
+      const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
+      await cutsDone()
+      const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+      // Before, the comment's excerpt went to the model under the item's key and title.
+      expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+      // With the removal stored the search finds nothing, so the model is asked nothing at all.
+      expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+      // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
+      expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
+      expect(await found(client, "wombat staging")).toEqual(["Comment"])
+    }
+  )
 })
