@@ -319,9 +319,11 @@ describe("appendReading and the objects a reading says are gone", () => {
       ["upsert", at(2), false],
       ["tombstone", name, false]
     ])
-    // The unit the issue was in is cut again, and the log file that still holds what was erased is emptied two seconds on.
+    // The unit the issue was in is cut again and its facts are read again, and the log file that still holds what was erased
+    // is emptied two seconds on.
     expect(jobs(bench)).toEqual([
       { kind: "derive", runAt: at(0, 30) },
+      { kind: "facts", runAt: at(0, 30) },
       { kind: "truncate-log", runAt: at(0, 32) }
     ])
   })
@@ -358,7 +360,10 @@ describe("appendReading and the objects a reading says are gone", () => {
       ["absent", name, false]
     ])
     expect(isLive(bench, "issue-1")).toBe(false)
-    expect(jobs(bench)).toEqual([{ kind: "derive", runAt: at(0) }])
+    expect(jobs(bench)).toEqual([
+      { kind: "derive", runAt: at(0) },
+      { kind: "facts", runAt: at(0) }
+    ])
   })
 
   test.each(["deleted", "hidden"] as const)(

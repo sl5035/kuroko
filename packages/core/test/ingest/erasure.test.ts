@@ -241,7 +241,9 @@ describe("what an erasure leaves in the files of the database once its log is em
       const early = { ran: await drain(bench, truncationHandlers(bench)), files: Object.keys(tracesInFolder(bench)) }
       bench.clock.advance(1)
       const emptied = await drain(bench, truncationHandlers(bench))
-      const then = { files: tracesInFolder(bench), jobs: bench.db.all("SELECT kind FROM job"), uncut: queuedUnits(bench.db) }
+      // An item's removal also asks for its own record to be read again, by a job this bench does not run.
+      const jobs = (): unknown[] => bench.db.all("SELECT kind FROM job WHERE kind <> 'facts'")
+      const then = { files: tracesInFolder(bench), jobs: jobs(), uncut: queuedUnits(bench.db) }
       const cut = await drain(bench, background(bench))
 
       expect(holding).toHaveLength(chunks)
@@ -256,7 +258,7 @@ describe("what an erasure leaves in the files of the database once its log is em
       // The cuts that follow find nothing to take away, leave nothing in a file anew, and have the log emptied no second time.
       expect(cut).toEqual({ done: units.length, failed: 0 })
       expect(tracesInFolder(bench)).toEqual({})
-      expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+      expect(jobs()).toEqual([])
       expect(search(bench.db, "heron")).toHaveLength(4)
     }
   )

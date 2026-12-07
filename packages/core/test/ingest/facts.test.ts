@@ -1,18 +1,44 @@
 import { describe, expect, test } from "vitest"
 import { EVENT_KINDS, personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import { eventIdOf } from "../../src/ingest/append"
+import { DERIVE_JOB } from "../../src/ingest/derive"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { bringFactsUpToDate, deriveFacts, enqueueFacts, factDerivationHandlers, FACTS_JOB, hasFacts } from "../../src/ingest/facts"
 import { drain, enqueue, type RunSummary } from "../../src/ingest/jobs"
 import { CLAIMS_VERSION } from "../../src/ledger/claims"
 import { ensureEntity } from "../../src/ledger/facts"
 import { entityIdOf, identityIdOf, recordDerivationIdOf } from "../../src/ledger/ids"
-import { insertClaim, openDatabase, readEntity, readHead, readIdentity, resolveName, type Db, type ObjectRef } from "../../src/store"
+import {
+  dueJobs,
+  insertClaim,
+  openDatabase,
+  readEntity,
+  readHead,
+  readIdentity,
+  resolveName,
+  type Db,
+  type ObjectRef
+} from "../../src/store"
 import { MemoryLogger } from "../../src/testing/index"
 import { said } from "../ledger/support"
 import { insert } from "../store/migrations/support"
 import { closing } from "../store/support"
-import { ACCOUNT, append, at, document, issue, MINUTE, openBench, OTHER_ACCOUNT, removal, type Bench } from "./support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  comment,
+  document,
+  issue,
+  line,
+  message,
+  MINUTE,
+  openBench,
+  OTHER_ACCOUNT,
+  person,
+  removal,
+  type Bench
+} from "./support"
 
 /** Two people of the made-up tracker, each by the id its events name them by. */
 const MAYA = personRef("linear", "u-maya")
@@ -215,6 +241,56 @@ describe("the facts job", () => {
       { key: '["acct-work","github","issue-1"]', payload: { ...ITEM, source: "github" }, runAt: at(3) },
       { key: '["acct-work","linear","issue-1"]', payload: ITEM, runAt: at(3) }
     ])
+  })
+
+  test("is queued at once for an issue and for a pull request that got a version, once for each, and for nothing else", () => {
+    const bench = openBench()
+    bench.clock.advance(7 * MINUTE)
+
+    // Two versions of the issue, two pull requests, one of them under the id the tracker gave the issue, and one object of
+    // every other kind an event has.
+    const pulls = [pullRequest(null, []), { ...pullRequest(null, []), objectId: ITEM.objectId }]
+    const others = [message("m1"), comment("c1"), document("doc-1"), line(1), person("u-maya")]
+    append(bench, [version(0), version(5, [handOver(5)]), ...pulls, ...others])
+
+    expect(queued(bench.db)).toEqual([
+      { key: '["acct-work","github","7001#3"]', payload: PULL, runAt: at(7) },
+      { key: '["acct-work","github","issue-1"]', payload: { ...ITEM, source: "github" }, runAt: at(7) },
+      { key: '["acct-work","linear","issue-1"]', payload: ITEM, runAt: at(7) }
+    ])
+  })
+
+  test("is queued behind the units its batch left to cut: what a batch brought can be searched before its facts are read", () => {
+    const bench = openBench()
+
+    append(bench, [version(0), document("doc-1")])
+
+    const due = dueJobs(bench.db, { kinds: [DERIVE_JOB, FACTS_JOB], now: at(0), ignoreDelays: false, limit: 5 })
+    expect(due.map((job) => job.kind)).toEqual([DERIVE_JOB, DERIVE_JOB, FACTS_JOB])
+  })
+
+  test("is not queued again for a version the log already holds, and is for a version that arrives behind the newest", async () => {
+    const bench = openBench()
+    append(bench, [version(5, [handOver(5)])])
+    await reader(bench).read()
+
+    append(bench, [version(5, [handOver(5)])])
+    expect(queued(bench.db)).toEqual([])
+
+    append(bench, [version(0)])
+    expect(queued(bench.db).map((job) => job.key)).toEqual(['["acct-work","linear","issue-1"]'])
+  })
+
+  test("is queued for a deletion and for an item that went out of sight", async () => {
+    const bench = openBench()
+    const other = issue("issue-2", { key: "ENG-143" })
+    append(bench, [version(0), other])
+    await reader(bench).read()
+    expect(queued(bench.db)).toEqual([])
+
+    append(bench, [removal("tombstone", version(0), at(3)), removal("absent", other, at(3))])
+
+    expect(queued(bench.db).map((job) => job.key)).toEqual(['["acct-work","linear","issue-1"]', '["acct-work","linear","issue-2"]'])
   })
 
   test("makes the item's facts say what its record says, and tells whose facts changed once they are stored", async () => {

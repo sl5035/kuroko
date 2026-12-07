@@ -9,6 +9,7 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
+import { factDerivationHandlers } from "./ingest/facts"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
@@ -363,6 +364,12 @@ async function serve(parts: Parts): Promise<Core> {
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
+      ...factDerivationHandlers({
+        db,
+        clock,
+        logger,
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      }),
       ...disconnectHandlers({
         db,
         clock,

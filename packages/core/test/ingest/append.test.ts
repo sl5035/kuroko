@@ -1337,10 +1337,10 @@ describe("a removal and the chunks that name its object", () => {
 
   // An absence erases nothing: what its object said stays in the log's own row, so no emptying of the log file is owed for it.
   test.each([
-    ["tombstone", ["derive", "derive", "truncate-log"]],
-    ["absent", ["derive", "derive"]],
-    ["hidden", ["derive", "derive"]],
-    ["deleted", ["derive", "derive", "truncate-log"]]
+    ["tombstone", ["derive", "derive", "facts", "truncate-log"]],
+    ["absent", ["derive", "derive", "facts"]],
+    ["hidden", ["derive", "derive", "facts"]],
+    ["deleted", ["derive", "derive", "facts", "truncate-log"]]
   ] as const)(
     "a removal that takes chunks (%s) asks for the cuts of their units, and for the log file's emptying only where it is a deletion",
     async (way, kinds) => {
@@ -1531,7 +1531,8 @@ describe("a removal and the chunks that name its object", () => {
 
     expect(titles(bench)).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
     expect(search(bench.db, "zebrafinch")).toHaveLength(2)
-    expect(rows(bench.db, "job")).toEqual([])
+    // An issue's own record is read again for any version of it, a removal too: that is the one job, and no cut is asked.
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: "facts" }])
   })
 
   test("a batch that fails after its removal takes no chunk away", async () => {

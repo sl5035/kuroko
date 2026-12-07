@@ -3,6 +3,7 @@ import type { SourceEvent } from "../../src/connectors/contract"
 import { appendBatch } from "../../src/ingest/append"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount, disconnectHandlers, DISCONNECT_JOB, REMOVAL_STEPS } from "../../src/ingest/disconnect"
+import { factDerivationHandlers } from "../../src/ingest/facts"
 import { drain, enqueue } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { seededRandom } from "../../src/platform/random"
@@ -40,7 +41,8 @@ async function storeHolding(lots: [accountId: string, events: SourceEvent[]][]) 
     connect(db, accountId)
     appendBatch(seams, { accountId, stream: "main", batch: { events, cursor: 1, failures: [] }, windowEnd: at(0) })
   }
-  await drain(seams, derivationHandlers(seams), { ignoreDelays: true })
+  // Cut into chunks, and each issue's facts read: nothing waits in the queue but what a test puts there.
+  await drain(seams, { ...derivationHandlers(seams), ...factDerivationHandlers(seams) }, { ignoreDelays: true })
   return { temp, db, seams }
 }
 

@@ -12,6 +12,7 @@ import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
+import { factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
 import { NO_EMBEDDING_MODEL } from "../models/run"
@@ -78,8 +79,10 @@ export function devHandlers({
       try {
         for (const stream of streams)
           await syncStream({ ...seams, onAnswersErased, onFactsChanged }, { account, connector, stream, signal })
-        // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
-        await drain(seams, derivationHandlers({ db, clock, models }), { ignoreDelays: true })
+        // A seed answers once everything it loaded can be searched and its items' facts are read, so neither a quiet period
+        // nor a retry delay is waited out.
+        const handlers = { ...derivationHandlers({ db, clock, models }), ...factDerivationHandlers({ ...seams, onFactsChanged }) }
+        await drain(seams, handlers, { ignoreDelays: true })
       } finally {
         // What a run that failed part-way has queued is left to the background work.
         wake()

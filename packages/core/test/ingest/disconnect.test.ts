@@ -3,6 +3,7 @@ import { AccountBeingRemovedError } from "../../src/ingest/append"
 import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { DISCONNECT_JOB, disconnectAccount, disconnectHandlers, REMOVAL_STEPS, resumeRemovals } from "../../src/ingest/disconnect"
 import { embedBatch, vectorIndexInUse } from "../../src/ingest/embed"
+import { factDerivationHandlers } from "../../src/ingest/facts"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB, truncationHandlers } from "../../src/ingest/truncate"
 import { searchKeyword } from "../../src/index/keyword"
@@ -93,8 +94,9 @@ async function twoAccounts(): Promise<Bench> {
     saveLimit(bench.db, { accountId, resource: "core", until: at(60), at: at(0) })
   }
   await deriveQueued(bench)
-  // The two deletions left the database's log file to be emptied: done here, so that a test begins with nothing queued.
-  await drain(bench, truncationHandlers(bench), { ignoreDelays: true })
+  // Each issue's facts are read, and the two deletions left the database's log file to be emptied: done here, so that a
+  // test begins with nothing queued.
+  await drain(bench, { ...factDerivationHandlers(bench), ...truncationHandlers(bench) }, { ignoreDelays: true })
   return bench
 }
 

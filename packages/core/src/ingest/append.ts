@@ -33,6 +33,7 @@ import {
 } from "../store/events"
 import { enqueueDerivation } from "./derive"
 import { isoTime, sha256 } from "./encoding"
+import { enqueueFacts, hasFacts } from "./facts"
 import { nameAfterDeletion, recordNames } from "./names"
 import { truncateLogSoon } from "./truncate"
 import { hasUnit, parentLabel, unitKeyOf } from "./units"
@@ -207,6 +208,7 @@ function store(
   const invalid: ItemFailure[] = []
   const read = new Map<string, Item>((items.settled ?? []).map((item) => [itemKey(item), item]))
   const stale = new Map<string, StaleUnit>()
+  const tracked = new Map<string, ObjectRef>()
   let erased = false
   const erasedAnswers: string[] = []
   const changedSubjects = new Set<string>()
@@ -226,6 +228,8 @@ function store(
     erasedAnswers.push(...(appended?.erasedAnswers ?? []))
     for (const subjectId of appended?.changedSubjects ?? []) changedSubjects.add(subjectId)
     const written = appended === undefined ? [] : [{ op: event.op, staleKeys: appended.staleKeys }]
+    // An item's own record is read for facts again whenever the log gains a version of it, a removal too.
+    if (appended !== undefined && hasFacts(kind)) tracked.set(JSON.stringify([source, objectId]), { accountId, source, objectId })
     // What was made on a deleted object goes out of sight with it, in the same transaction: its own stream may never say so.
     for (const absence of appended?.deleted === true ? commentAbsences(db, { accountId, source, objectId }, event) : []) {
       const hidden = appendEvent(db, { accountId, stream }, absence, receivedAt)
@@ -244,6 +248,7 @@ function store(
   for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
   for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now, items.holdAtFirstFailure)
   for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
+  for (const item of tracked.values()) enqueueFacts({ db, clock, random }, item)
   // What was erased is overwritten in the database, and its log file still holds the pages as they were.
   if (erased) truncateLogSoon({ db, clock, random })
   return { ...counts, failures: failures.length, erasedAnswers, changedSubjects: [...changedSubjects].sort() }

@@ -1595,6 +1595,10 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
         const stored = storedObjects(db).length + events.length
         tracker.stream("issues").yields(events)
         clock.advance(60_000)
+        for (let rests = 0; storedObjects(db).length !== stored && rests < 50; rests++) {
+          clock.advance(200)
+          await settled(testCore, 1)
+        }
         await until(testCore, () => storedObjects(db).length === stored)
       },
       /** Lets the queue take every cut it holds, each after the 200 ms a live meeting has it rest. */
