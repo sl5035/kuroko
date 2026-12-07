@@ -10,9 +10,16 @@ import {
 import { QUERIES } from "../../../src/connectors/linear/queries"
 import type { IssueNode } from "../../../src/connectors/linear/schemas"
 import type { StreamKind } from "../../../src/connectors/linear/streams"
-import { allowSource } from "../../../src/connectors/registry"
-import { createAllowList } from "../../../src/platform/http"
-import { createTestPlatform, FakeClock, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
+import { allowSource, CONNECTORS, createConnector } from "../../../src/connectors/registry"
+import { createAllowList, type Http } from "../../../src/platform/http"
+import {
+  createTestPlatform,
+  FakeClock,
+  type ConnectorSubject,
+  type LoadedRecordedSource,
+  type RecordedResponse,
+  type TestPlatform
+} from "../../../src/testing/index"
 import { idOf, type Named, type State } from "./nodes"
 
 /** Where the clock of every test stands. */
@@ -61,6 +68,29 @@ export function platformOn(
   allowSource(allowList, { hosts: LINEAR_HOSTS, rateProfile: LINEAR_RATE_PROFILE }, endpoint)
   const recordings = replies.map((response) => ({ request: { method: "POST", url }, response }))
   return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
+}
+
+/**
+ * What the shared suite is handed for a recorded source of Linear: the connector as the registry builds it from the file's own
+ * configuration, with the hosts and the rate profile of Linear's entry. `through` stands between it and the platform's HTTP double.
+ */
+export function subjectOn(recorded: LoadedRecordedSource, through: (http: Http) => Http = (http) => http): ConnectorSubject {
+  return {
+    build: ({ files, http, sockets, clock, logger }) =>
+      createConnector(CONNECTORS, "linear", {
+        config: recorded.config,
+        files,
+        http: through(http),
+        sockets,
+        clock,
+        logger,
+        secret: () => Promise.resolve(KEY)
+      }),
+    hosts: [...CONNECTORS.linear.hosts],
+    rateProfile: CONNECTORS.linear.rateProfile,
+    reads: ["/graphql"],
+    recorded
+  }
 }
 
 /** A client on a platform's seams that holds the made-up key, unless `rest` says otherwise. */
