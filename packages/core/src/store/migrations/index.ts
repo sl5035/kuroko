@@ -12,6 +12,7 @@ import { SQL as SYNC_RUNTIME } from "./0010_sync_runtime"
 import { SQL as CHUNK_OBJECTS } from "./0011_chunk_objects"
 import { SQL as REMOVED_OBJECTS_CHUNKS } from "./0012_removed_objects_chunks"
 import { SQL as ANSWER_TITLE_OBJECTS } from "./0013_answer_title_objects"
+import { SQL as DELETED_OBJECT_KEYS } from "./0014_deleted_object_keys"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -27,5 +28,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 10, name: "sync_runtime", sql: SYNC_RUNTIME },
   { version: 11, name: "chunk_objects", sql: CHUNK_OBJECTS },
   { version: 12, name: "removed_objects_chunks", sql: REMOVED_OBJECTS_CHUNKS },
-  { version: 13, name: "answer_title_objects", sql: ANSWER_TITLE_OBJECTS }
+  { version: 13, name: "answer_title_objects", sql: ANSWER_TITLE_OBJECTS },
+  { version: 14, name: "deleted_object_keys", sql: DELETED_OBJECT_KEYS }
 ]

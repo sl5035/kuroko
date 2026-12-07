@@ -37,9 +37,11 @@ const SECRET = [
 ].join("\n")
 // Stretches of the text and of its words as the full-text index keeps them, which cuts the endings off some.
 const TRACES = ["quartzzebr", "widgetquokk", "winklemongoos", "vault passphrase is", "spare badge code is"]
+// The key people name the item by: a deletion takes it with the title and the text.
+const ITEM_KEY = "QUOKKAVAULT-7"
 const DOOMED = message("m-secret", { text: SECRET, createdAt: at(30) })
 // The secret as an item of a tracker, and a comment on it: the comment's chunk is titled after the item, whose title opens the secret.
-const ITEM = issue("i-secret", { key: "OPS-7", title: "The vault passphrase is xylophonequartzzebra", text: SECRET })
+const ITEM = issue("i-secret", { key: ITEM_KEY, title: "The vault passphrase is xylophonequartzzebra", text: SECRET })
 const NOTE = comment("c-note", { parentId: "i-secret" })
 // Three long replies to the secret: their thread is cut into three chunks, each titled with the words the secret opens with.
 const REPLIES = [1, 2, 3].map((n) =>
@@ -53,9 +55,9 @@ function others(): SourceEvent[] {
   )
 }
 
-/** Which traces of the deleted text some bytes hold. */
+/** Which traces of the deleted text some bytes hold, and of the deleted item's key. */
 function tracesIn(bytes: Uint8Array): string[] {
-  return TRACES.filter((trace) => Buffer.from(bytes).includes(trace))
+  return [...TRACES, ITEM_KEY].filter((trace) => Buffer.from(bytes).includes(trace))
 }
 
 /** Which traces the database file holds once everything written has reached it. */

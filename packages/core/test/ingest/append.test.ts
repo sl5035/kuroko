@@ -386,7 +386,7 @@ describe("appendBatch", () => {
     expect(rows(bench.db, "source_event").slice(0, 3)).toEqual(erased)
   })
 
-  test("a deleted object's head keeps what placed it, and the object is no longer live", () => {
+  test("a deleted object's head keeps what placed it and not its key, and the object is no longer live", () => {
     const bench = openBench()
     append(bench, [issue("issue-1")])
 
@@ -404,11 +404,37 @@ describe("appendBatch", () => {
       createdAt: at(0),
       parentId: null,
       containerId: "team-platform",
-      key: "ENG-142",
+      key: null,
       stream: STREAM
     })
     expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "linear", objectId: "issue-1" })).toBeUndefined()
   })
+
+  test("an object that goes out of sight keeps its key in its head, as it keeps its content", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+
+    append(bench, [removal("absent", issue("issue-1"), at(3))])
+
+    expect(head(bench, "linear", "issue-1")).toMatchObject({ op: "absent", containerId: "team-platform", key: "ENG-142" })
+  })
+
+  test.each([
+    ["a deletion", "tombstone", null],
+    ["an absence", "absent", "ENG-142"]
+  ] as const)(
+    "a version that arrives behind %s gives the head what placed the object, and its key only behind an absence",
+    (_what, op, key) => {
+      const bench = openBench()
+      append(bench, [removal(op, issue("issue-1"), at(3))])
+      const before = head(bench, "linear", "issue-1")
+
+      append(bench, [issue("issue-1")])
+
+      expect(before).toMatchObject({ op, createdAt: null, containerId: null, key: null })
+      expect(head(bench, "linear", "issue-1")).toMatchObject({ latestSeq: 1, op, createdAt: at(0), containerId: "team-platform", key })
+    }
+  )
 
   test("a version that turns up after the deletion is stored without its content", () => {
     const bench = openBench()

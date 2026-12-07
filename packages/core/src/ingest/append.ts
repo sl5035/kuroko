@@ -333,7 +333,9 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
 function keepHead(db: Db, ref: ObjectRef, head: ObjectHead, event: SourceEvent): string[] {
   // A removal's head keeps what placed the newest version before it, also when that version arrives after the removal.
   if (event.payload !== null && head.op !== "upsert" && !hasLaterVersion(db, ref, event, "upsert")) {
-    writeHead(db, { ...head, ...placementOf(event.payload) })
+    const placement = placementOf(event.payload)
+    // A deletion's head keeps no key, whenever the version that held one arrives.
+    writeHead(db, { ...head, ...placement, key: head.op === "tombstone" ? null : placement.key })
   }
   return []
 }
@@ -366,7 +368,8 @@ function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEv
   if (event.payload !== null) return { ...version, ...placementOf(event.payload) }
   // A removal says nothing of where the object was, so the head keeps what it knew: the unit it was in can still be found.
   const { createdAt, parentId, containerId, key } = head ?? { createdAt: null, parentId: null, containerId: null, key: null }
-  return { ...version, createdAt, parentId, containerId, key }
+  // The key is how people name the object: a deletion takes it, and an object that is only out of sight keeps it.
+  return { ...version, createdAt, parentId, containerId, key: event.op === "tombstone" ? null : key }
 }
 
 /** What places an object among the others, as its content says it. */
