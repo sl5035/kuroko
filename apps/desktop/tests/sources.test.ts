@@ -1,12 +1,17 @@
-import { METHODS, type MethodResult } from "@kuroko/protocol"
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { METHODS, SOURCE_NAMES, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import {
+  accountStateInWords,
   failuresInWords,
   holdingsInWords,
   lastReadInWords,
   NO_SOURCE_IN_WORDS,
   runFailureInWords,
+  sourceKind,
   sourceStateInWords,
   type Source
 } from "../src/renderer/lib/sources"
@@ -58,6 +63,26 @@ function listed(...accounts: Source[]): Listed {
 describe("a source's state, in a word", () => {
   it("is said of every state the protocol has", () => {
     expect(ACCOUNT_SHAPE.status.options.map(sourceStateInWords)).toEqual(["Connected", "Paused", "Failing"])
+  })
+})
+
+describe("the Sources section", () => {
+  it("has words for every source the protocol lists, and for no other name", () => {
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name) === undefined)).toEqual([])
+    expect(sourceKind("fixture")).toEqual({ name: "Fixture" })
+    // The meetings Kuroko keeps are a source with no connector, and "constructor" is a name every object inherits.
+    expect(sourceKind("meeting")).toBeUndefined()
+    expect(sourceKind("constructor")).toBeUndefined()
+  })
+
+  it("says Finish setting up of an account the core runs that reads nothing yet, and else the word of what was asked of it", () => {
+    const inWords = (managed: boolean, configured: boolean): string[] =>
+      ACCOUNT_SHAPE.status.options.map((status) => `${status}: ${accountStateInWords({ managed, configured, status })}`)
+
+    expect(inWords(true, false)).toEqual(["connected: Finish setting up", "paused: Finish setting up", "error: Finish setting up"])
+    expect(inWords(true, true)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
+    // An account the core does not run is listed as not set up, whatever it reads: nothing is left to do for it here.
+    expect(inWords(false, false)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
   })
 })
 
@@ -209,5 +234,32 @@ describe("what the Sources section has of its call", () => {
       kind: "failed",
       words: "Kuroko couldn't do that (internal). Try again in a moment."
     })
+  })
+})
+
+// scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
+describe("every one of the panel's texts", () => {
+  it("is in the list the interface keeps for translation", () => {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+    const told = [
+      ...SOURCE_NAMES.map((name) => sourceKind(name)?.name),
+      ...ACCOUNT_SHAPE.status.options.map(sourceStateInWords),
+      accountStateInWords({ managed: true, configured: false, status: "connected" }),
+      NO_SOURCE_IN_WORDS,
+      failuresInWords(1),
+      lastReadInWords(null, new Date(2026, 11, 5, 15, 30)),
+      // One with a placeholder is listed as it is written, and so is each half of what a source holds.
+      "Acts as {name}",
+      "1 event",
+      "{count} events",
+      "1 chunk",
+      "{count} chunks",
+      "{events} · {chunks}",
+      "{count} items could not be read",
+      "{day}, {time}",
+      "The last run failed ({code})"
+    ]
+    for (const text of told) expect(listed).toContain(text)
   })
 })

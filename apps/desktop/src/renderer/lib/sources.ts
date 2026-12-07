@@ -1,4 +1,4 @@
-import type { MethodResult } from "@kuroko/protocol"
+import type { MethodResult, SourceName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
@@ -49,4 +49,29 @@ export function lastReadInWords(lastOkAt: string | null, now: Date): string {
 /** That a stream's last run failed, with the code the core gives for why; null when it did not fail. */
 export function runFailureInWords(lastError: string | null): string | null {
   return lastError === null ? null : t("The last run failed ({code})", { code: lastError })
+}
+
+/** What the panel says of one kind of source. */
+export interface SourceKind {
+  /** The source's name as its maker writes it. */
+  name: string
+}
+
+// A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
+const SOURCE_KINDS: Record<SourceName, SourceKind> = {
+  fixture: { name: t("Fixture") }
+}
+
+function isSourceName(source: string): source is SourceName {
+  return Object.hasOwn(SOURCE_KINDS, source)
+}
+
+/** What the panel says of a source by its name, or nothing for a source this build has no connector for. */
+export function sourceKind(source: string): SourceKind | undefined {
+  return isSourceName(source) ? SOURCE_KINDS[source] : undefined
+}
+
+/** How an account stands, in a word: what is still to do for one that reads nothing yet, else what was asked of it. */
+export function accountStateInWords({ managed, configured, status }: Pick<Source, "managed" | "configured" | "status">): string {
+  return managed && !configured ? t("Finish setting up") : STATE_WORDS[status]
 }
