@@ -3,7 +3,7 @@ import path from "node:path"
 import { type EventParams, type MethodParams, type MethodResult, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
-import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
@@ -13,7 +13,7 @@ import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, removal, SECOND, START } from "../ingest/support"
-import { ownTempHome } from "../platform/support"
+import { filesHolding, ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type AnswerEventName = (typeof ANSWER_EVENTS)[number]
@@ -45,6 +45,7 @@ const KEY = "made-up-openai-key-0123456789"
 const SLOW_EMBEDDING_MS = 10 * SECOND
 const CHUNKS = 34
 const VECTOR_INDEX = "vec_text_embedding_3_small_512"
+const DATABASE_FILE = path.join("db", "kuroko.db")
 // A minute after one of the workspace's messages was posted, and a minute before it was deleted.
 const WHILE_THE_MESSAGE_STOOD = Date.parse("2026-10-21T13:03:00.000Z")
 // After the design was written and before one of its sections was edited, which gave every section the edit's time.
@@ -271,6 +272,23 @@ function vectorsOfNoChunk(db: Db): number[] {
         VECTOR_INDEX
       )?.vectors ?? -1
   )
+}
+
+/**
+ * A run of the bytes of each whole vector that belongs to a chunk the index no longer keeps a vector of. Most numbers of a
+ * word-hash vector are zero: the run goes from the first that is not to the second, and is short enough to lie whole in a page.
+ */
+function bytesOfVectorsOfNoChunk(db: Db): Buffer[] {
+  const left = db.all<{ embedding: Uint8Array }>(
+    `SELECT embedding FROM ${VECTOR_INDEX}_full WHERE rowid NOT IN (SELECT chunk_rowid FROM chunk_embedding WHERE index_name = ?)`,
+    VECTOR_INDEX
+  )
+  return left.map(({ embedding }) => {
+    const bytes = Uint8Array.from(embedding)
+    const numbers = new Float32Array(bytes.buffer)
+    const [first = 0, second = first] = [...numbers.keys()].filter((position) => numbers[position] !== 0)
+    return Buffer.from(bytes.subarray(first * 4, (second + 1) * 4))
+  })
 }
 
 /** A workspace folder of the test's own that holds one ticket and nothing else, for a core to load beside what it holds. */
@@ -1920,6 +1938,69 @@ describe("a core started with the vector extension on a data folder in which a c
     expect(third.platform.logger.records.filter((record) => record.scope === "store")).toEqual([
       { level: "info", scope: "store", event: "orphan_vectors_removed", fields: { vectors: inTheIndex } }
     ])
+  })
+
+  /**
+   * Such a folder, whose core without the extension emptied the log file after the message's deletion before it stopped: an
+   * emptying that waits after the next start is of that start's asking. With it come its clock and a connection to its database.
+   */
+  async function folderWithVectorsLeft() {
+    const temp = ownTempHome()
+    const clock = new FakeClock(WHILE_THE_MESSAGE_STOOD)
+    const first = await ownTestCore({ devMethods: true, clock, secrets: memorySecrets({ "openai.apiKey": KEY }) }, temp)
+    const seeded = await first.client.call("dev.seed", { path: SMALL_WORKSPACE })
+    await until(first, async () => (await first.client.call("health", {})).vectors.embedded === seeded.chunks)
+    await first.core.stop()
+    await first.client.closed
+    // The rest of the workspace, the message's deletion with it, is loaded by a core that cannot touch the index's tables.
+    clock.advance(clockAfter(SMALL_WORKSPACE).now() - clock.now())
+    const second = await ownTestCore({ devMethods: true, clock, vecExtensionPath: null }, temp)
+    await second.client.call("dev.seed", { path: SMALL_WORKSPACE })
+    clock.advance(TRUNCATE_QUIET_MS)
+    await until(second, async () => (await second.client.call("health", {})).jobs.pending === 0)
+    await second.core.stop()
+    await second.client.closed
+    return { temp, clock, db: ownConnection(second) }
+  }
+
+  test("has the log file emptied 2,000 ms after it cleared them: the database file holds those vectors until then, and no file after", async () => {
+    const { temp, clock, db } = await folderWithVectorsLeft()
+    const left = bytesOfVectorsOfNoChunk(db)
+    const holding = (): string[] => [...new Set(left.flatMap((bytes) => filesHolding(temp.home, bytes)))]
+    const before = holding()
+    const startedAt = clock.now()
+
+    const third = await ownTestCore({ clock }, temp)
+    const asked = db.all("SELECT kind, run_at AS runAt FROM job")
+    clock.advance(TRUNCATE_QUIET_MS - 1)
+    const untilThen = { jobs: (await third.client.call("health", {})).jobs, files: holding() }
+    clock.advance(1)
+    await until(third, async () => (await third.client.call("health", {})).jobs.pending === 0)
+
+    expect(left.length).toBeGreaterThan(0)
+    expect(before).toEqual([DATABASE_FILE])
+    expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB, runAt: new Date(startedAt + TRUNCATE_QUIET_MS).toISOString() }])
+    expect(untilThen).toEqual({ jobs: { pending: 1, running: 0, failed: 0 }, files: [DATABASE_FILE] })
+    expect(holding()).toEqual([])
+  })
+
+  test("clears none of them where that emptying cannot be asked for: the start fails, and the next one clears them and asks", async () => {
+    const { temp, clock, db } = await folderWithVectorsLeft()
+    const left = vectorsOfNoChunk(db)
+    db.exec(
+      "CREATE TRIGGER refuse BEFORE INSERT ON job WHEN NEW.kind = 'truncate-log' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+
+    await expect(ownTestCore({ clock }, { ...temp, remove: () => {} })).rejects.toThrow("refused by the test")
+    const refused = { vectors: vectorsOfNoChunk(db), jobs: db.all("SELECT kind FROM job") }
+    db.exec("DROP TRIGGER refuse")
+    await ownTestCore({ clock }, temp)
+
+    expect(left[0]).toBeGreaterThan(0)
+    // Cleared without the request, they would stay in the database file with nothing asked to empty the log over them.
+    expect(refused).toEqual({ vectors: left, jobs: [] })
+    expect(vectorsOfNoChunk(db)).toEqual([0, 0])
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
   })
 })
 
