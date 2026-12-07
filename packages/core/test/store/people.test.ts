@@ -131,7 +131,7 @@ describe("an identity in the store", () => {
 
   test("is refused a second time, and so is a second identity under the same id of the same account and source", () => {
     const db = timelineDatabase()
-    seen(db, "maya")
+    const first = seen(db, "maya")
     const again = {
       id: "i-other",
       accountId: ACCOUNT,
@@ -140,12 +140,33 @@ describe("an identity in the store", () => {
       principalId: "p-other",
       at: CREATED
     }
+    const refusal = /^UNIQUE constraint failed: identity\.account_id, identity\.source, identity\.external_id$/
 
-    // The person is written first, so theirs is the refusal of an identity that is there already.
-    expect(() => seen(db, "maya")).toThrow(/^UNIQUE constraint failed: principal\.id$/)
-    expect(() => insertIdentity(db, again)).toThrow(
-      /^UNIQUE constraint failed: identity\.account_id, identity\.source, identity\.external_id$/
-    )
+    // The person made for it is there and stays as they are, so the refusal of an identity that is there already is its own.
+    expect(() => seen(db, "maya", LATER)).toThrow(refusal)
+    expect(() => insertIdentity(db, again)).toThrow(refusal)
+    expect(read(db, "maya")).toEqual(first)
+    expect(readPrincipal(db, "p-maya")?.createdAt).toBe(CREATED)
+  })
+
+  test("comes back to the person made for it when somebody who joined that person has kept them, and the person's row is as it was", () => {
+    const db = twoAccounts()
+    const first = seen(db, "maya")
+    const login = seen(db, "mokafor", CHANGED, CODE)
+    describeIdentity(db, login.id, said({ displayName: "MOkafor" }))
+    joinPerson(db, login, "p-maya", "email")
+    renamePrincipal(db, "p-maya")
+    // What the removal of her account takes: her identity, and not the person the code host's still has.
+    deleteIdentity(db, "i-maya")
+    const row = (): unknown => db.get("SELECT * FROM principal WHERE id = 'p-maya'")
+    const kept = row()
+
+    const back = seen(db, "maya", LATER)
+
+    expect(back).toEqual({ ...first, firstSeenAt: LATER, lastSeenAt: LATER })
+    expect(kept).toMatchObject({ display_name: "MOkafor", created_at: CREATED })
+    expect(row()).toEqual(kept)
+    expect(read(db, "mokafor")).toMatchObject({ principalId: "p-maya", linkMethod: "email" })
   })
 
   test("was seen from its earliest moment to its latest, whatever order they are told in, and is not written for a moment inside", () => {

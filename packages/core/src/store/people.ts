@@ -84,9 +84,12 @@ export function readPrincipal(db: Db, id: string): Principal | undefined {
   return row === undefined ? undefined : { ...row, isSelf: row.isSelf === 1 }
 }
 
-/** Stores an identity that stands alone, with the person made for it: neither has a name yet. */
+/**
+ * Stores an identity that has no name yet, and the person made for it unless that person is still there: one whom another
+ * identity joined outlives the removal of this identity's account, and takes the identity back.
+ */
 export function insertIdentity(db: Db, { id, accountId, source, externalId, principalId, at }: NewIdentity): void {
-  db.run("INSERT INTO principal (id, created_at) VALUES (?, ?)", principalId, at)
+  db.run("INSERT INTO principal (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", principalId, at)
   db.run(
     `INSERT INTO identity (id, account_id, source, external_id, kind, principal_id, link_method, first_seen_at, last_seen_at)
      VALUES (?, ?, ?, ?, 'unknown', ?, 'alone', ?, ?)`,

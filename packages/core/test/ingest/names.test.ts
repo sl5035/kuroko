@@ -755,4 +755,30 @@ describe("an account that is removed", () => {
     expect(names(bench.db)).toEqual(["Maya Okafor", "Maya", "mo"])
     expect(held(bench.db)).toMatchObject({ identity: 1, principal: 1 })
   })
+
+  test("and connected again under its id gives the identity back to the person who was made for it and whom another account kept", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    const own = person("U01", { handle: "mreyes" }, { source: "slack" })
+    append(bench, [own])
+    append(bench, [person("u-maya", { handle: "mo" }, { occurredAt: at(1) })], { accountId: OTHER_ACCOUNT })
+    const maya = principalIdOf(identityIdOf(ACCOUNT, "slack", MAYA_CHAT))
+    disconnectAccount(bench, ACCOUNT)
+    expect(await drain(bench, disconnectHandlers(bench))).toMatchObject({ failed: 0 })
+    expect(identityOf(bench.db, MAYA_CHAT, "slack")).toBeUndefined()
+    expect(people(bench.db)).toEqual([{ id: maya, name: "Maya Okafor" }])
+
+    connect(bench.db, ACCOUNT)
+    // First an event that only names her, as a message names whoever wrote it, and then her own.
+    append(bench, [message("m-1", {}, { actorRef: MAYA_CHAT })])
+    const asAnActor = { identity: identityOf(bench.db, MAYA_CHAT, "slack"), people: people(bench.db) }
+    append(bench, [own])
+
+    expect(asAnActor.identity).toMatchObject({ principalId: maya, linkMethod: "alone", displayName: null })
+    expect(asAnActor.people).toEqual([{ id: maya, name: "Maya Okafor" }])
+    expect(identityOf(bench.db, MAYA_CHAT, "slack")).toMatchObject({ principalId: maya, linkMethod: "alone", displayName: "Maya Okafor" })
+    expect(people(bench.db)).toEqual([{ id: maya, name: "Maya Okafor" }])
+    expect(held(bench.db)).toMatchObject({ identity: 2, principal: 1 })
+    for (const handle of ["mreyes", "mo"]) expect(resolveName(bench.db, handle), handle).toEqual(onlyPerson(maya))
+  })
 })
