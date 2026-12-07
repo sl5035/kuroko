@@ -32,6 +32,7 @@ export {
   type RecordedSourceFile
 } from "./recordedSource"
 export { scanRecordings, scanText } from "./recorder/scan"
+export { readShape, shapeOf, shapeProblems, type RecordedShape } from "./recorder/shape"
 export { ScriptedLlm, UnscriptedCallError, type EmbedStep, type ReplyStep, type ScriptedReply } from "./scriptedLlm"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {

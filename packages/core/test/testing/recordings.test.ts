@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
-import { scanRecordings } from "../../src/testing/index"
+import { scanRecordings, shapeProblems } from "../../src/testing/index"
 import { recordingFiles } from "../../src/testing/recorder/scan"
 import { ownTempHome } from "../platform/support"
 
@@ -13,6 +13,10 @@ describe("the committed recordings", () => {
   // Without it the scan would pass by reading an empty folder.
   test("are found: the example source's written file is among them", () => {
     expect(recordingFiles()).toContain("example/written.json")
+  })
+
+  test("each have the shape of their responses beside them, wherever one was recorded", () => {
+    expect(shapeProblems()).toEqual([])
   })
 })
 
