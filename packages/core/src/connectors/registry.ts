@@ -7,6 +7,8 @@ import type { Logger } from "../platform/logger"
 import type { WebSockets } from "../platform/websockets"
 import { isoTimeSchema, type Connector } from "./contract"
 import { createFixtureConnector, fixtureOptionsSchema } from "./fixture/index"
+import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
+import { createLinearConnector, linearOptionsSchema } from "./linear/index"
 
 /** What an account is set to read. Every source takes an empty list of containers, which is "nothing chosen yet". */
 export const accountConfigSchema = z.strictObject({
@@ -62,6 +64,24 @@ export const CONNECTORS: ConnectorRegistry = {
     build({ files, config }) {
       const { path, batchSize } = fixtureOptionsSchema.parse(config.options)
       return createFixtureConnector({ files: files(path), batchSize, containers: config.containers })
+    }
+  },
+  linear: {
+    hosts: LINEAR_HOSTS,
+    rateProfile: LINEAR_RATE_PROFILE,
+    optionsSchema: linearOptionsSchema,
+    build({ http, clock, logger, secret, config, baseUrl }) {
+      const { pageSize } = linearOptionsSchema.parse(config.options)
+      return createLinearConnector({
+        http,
+        clock,
+        logger,
+        apiKey: () => secret("apiKey"),
+        teams: config.containers,
+        since: config.since,
+        pageSize,
+        baseUrl
+      })
     }
   }
 }

@@ -4,6 +4,7 @@ import { RpcError, SOURCE_NAMES, type SourceName } from "@kuroko/protocol"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import type { Batch, SourceEvent } from "../../src/connectors/contract"
 import { SecretNotHeldError } from "../../src/connectors/errors"
+import { LINEAR_RATE_PROFILE } from "../../src/connectors/linear/client"
 import {
   allowSource,
   CONNECTORS,
@@ -16,8 +17,22 @@ import {
 import { replyError, send } from "../../src/connectors/transport"
 import type { Files } from "../../src/platform/files"
 import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
-import { createTestPlatform, FakeClock } from "../../src/testing/index"
+import { createTestPlatform, FakeClock, type TestPlatform } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
+import {
+  askedOf,
+  commentsChanged,
+  commentsPage,
+  ended,
+  firstReply,
+  KEY,
+  pageOf,
+  platformOn,
+  SINCE,
+  STAND_IN,
+  UNCHANGED,
+  UNTIL
+} from "./linear/scripted"
 
 const WINDOW = { end: "9999-12-31T23:59:59.999Z" }
 /** A signal nothing aborts. */
@@ -82,9 +97,15 @@ function optionsWith(files: (root: string) => Files, config: unknown): Connector
   return { config, files, http, sockets, clock, logger, secret: (slot) => Promise.reject(new SecretNotHeldError(slot)) }
 }
 
+/** What a connector that asks its source is built from: a platform's seams, and the secrets of a core that holds the account's key. */
+function heldOn({ files, http, sockets, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
+  return { config, files, http, sockets, clock, logger, secret: () => Promise.resolve(KEY) }
+}
+
 /** A configuration each source's connector can be built from. The compiler asks for one with every new source. */
 const BUILDABLE: Record<SourceName, () => unknown> = {
-  fixture: () => configOf({ path: workspace() })
+  fixture: () => configOf({ path: workspace() }),
+  linear: () => configOf({}, [])
 }
 
 async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
@@ -119,11 +140,18 @@ describe("CONNECTORS", () => {
   test("lets a connector ask only for a slot of its own source's secrets", () => {
     expectTypeOf<Parameters<BuildOptions<"fixture">["secret"]>[0]>().toEqualTypeOf<"token">()
     expectTypeOf<Parameters<ConnectorOptions<"fixture">["secret"]>[0]>().toEqualTypeOf<"token">()
+    expectTypeOf<Parameters<BuildOptions<"linear">["secret"]>[0]>().toEqualTypeOf<"apiKey">()
+    expectTypeOf<Parameters<ConnectorOptions<"linear">["secret"]>[0]>().toEqualTypeOf<"apiKey">()
   })
 
   // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
   test("declares no rate profile for the fixture", () => {
     expect(CONNECTORS.fixture.rateProfile).toBeNull()
+  })
+
+  // Whoever allows Linear's host allows it with the entry's profile: with none, a reply that limits would name no time to wait until.
+  test("declares for Linear the rate profile its replies are read by", () => {
+    expect(CONNECTORS.linear.rateProfile).toBe(LINEAR_RATE_PROFILE)
   })
 })
 
@@ -171,6 +199,69 @@ describe("createConnector", () => {
     expect(batches.flatMap((batch) => batch.events)).toEqual(EVENTS)
   })
 
+  test("builds the Linear connector with nothing chosen: it has no stream", async () => {
+    const connector = createConnector(CONNECTORS, "linear", optionsWith(notedFiles().files, configOf({}, [])))
+
+    expect(await connector.streams()).toEqual([])
+  })
+
+  test("hands the Linear connector its teams, its since, its page size and its key", async () => {
+    const config = { containers: ["t1", "t2"], since: SINCE, options: { pageSize: 3 } }
+    const platform = platformOn([firstReply(), pageOf(), pageOf()])
+
+    const connector = createConnector(CONNECTORS, "linear", heldOn(platform, config))
+    const read = await ended(connector.sync("comments:t1", null, { end: new Date(platform.clock.now()).toISOString() }, NEVER))
+
+    expect(await connector.streams()).toEqual([
+      "people",
+      "issues:t1",
+      "comments:t1",
+      "projects:t1",
+      "issues:t2",
+      "comments:t2",
+      "projects:t2"
+    ])
+    expect(read.failure).toBeUndefined()
+    expect(askedOf(platform)).toEqual([
+      commentsChanged(SINCE),
+      commentsPage(SINCE, "2026-11-27T00:00:00.000Z", { first: 3 }),
+      commentsPage("2026-11-26T23:59:00.000Z", UNTIL, { first: 3 })
+    ])
+    expect(platform.http.requests.map(({ url, headers }) => [url, headers.authorization])).toEqual(
+      Array.from({ length: 3 }, () => ["https://api.linear.app/graphql", KEY])
+    )
+  })
+
+  test("has the Linear connector ask at the address that replaces Linear's own", async () => {
+    const platform = platformOn([firstReply({ list: UNCHANGED })], STAND_IN)
+
+    const connector = createConnector(CONNECTORS, "linear", { ...heldOn(platform, configOf({}, ["t1"])), baseUrl: STAND_IN })
+    const read = await ended(connector.sync("comments:t1", null, WINDOW, NEVER))
+
+    expect(read.failure).toBeUndefined()
+    expect(platform.http.requests.map(({ url }) => url)).toEqual([`${STAND_IN}/graphql`])
+  })
+
+  test("takes a page size of 1 and of 50 among the Linear connector's options, and no option at all", () => {
+    const refusals = [{}, { pageSize: 1 }, { pageSize: 50 }].map((options) =>
+      refusalOf("linear", configOf(options, []), notedFiles().files)
+    )
+
+    expect(refusals).toEqual([undefined, undefined, undefined])
+  })
+
+  test.each([
+    [{ pageSize: 0 }, "options.pageSize: too_small"],
+    [{ pageSize: 51 }, "options.pageSize: too_big"],
+    [{ pageSize: 2.5 }, "options.pageSize: invalid_type"],
+    [{ teams: [] }, "options: unrecognized_keys"]
+  ])("refuses the Linear options %j: a page size is a whole number from 1 to 50, and no other option is known", (options, fault) => {
+    const refusal = refusalOf("linear", configOf(options, []), notedFiles().files)
+
+    expect(refusal).toBeInstanceOf(RpcError)
+    expect(refusal).toMatchObject({ code: "invalid_params", message: `the linear connector's config is invalid: ${fault}` })
+  })
+
   test("hands a source's builder every seam it was handed, the checked configuration, and the address that replaces the source's own", () => {
     const folder = workspace()
     const handed: BuildOptions[] = []
@@ -211,7 +302,7 @@ describe("createConnector", () => {
       const refusal = refusalOf(source, configOf({ path: "/made-up/workspace" }), files)
 
       expect(refusal).toBeInstanceOf(RpcError)
-      expect(refusal).toMatchObject({ code: "not_found", message: "no connector exists for that source; the sources are: fixture" })
+      expect(refusal).toMatchObject({ code: "not_found", message: "no connector exists for that source; the sources are: fixture, linear" })
       expect(opened).toEqual([])
     }
   )

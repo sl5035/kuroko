@@ -14,7 +14,7 @@ const HOSTS = ["api.anthropic.com", "api.openai.com"]
 const KEYS = { "openai.apiKey": "made-up-openai-key-0123456789", "anthropic.apiKey": "made-up-anthropic-key-0123456789" }
 // Every host the core can ever reach a source at of its own accord: the sources' own addresses. It grows as HOSTS does, by
 // hand: the test of the sources' hosts fails for one a connector declares and this list does not.
-const SOURCE_HOSTS: string[] = []
+const SOURCE_HOSTS = ["api.linear.app"]
 
 /** A core that has loaded the small workspace, holding the keys it is given. */
 async function loadedCore(secrets: Record<string, string>) {
@@ -140,6 +140,7 @@ describe("the hosts the core may reach a source at", () => {
     expect(new Set(declared).size).toBe(declared.length)
     // The fixture reads a folder.
     expect(CONNECTORS.fixture.hosts).toEqual([])
+    expect(CONNECTORS.linear.hosts).toEqual(["api.linear.app"])
   })
 
   test("are allowed while an account of the source holds a credential, and leave with the last", async () => {

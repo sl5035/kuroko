@@ -349,9 +349,9 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   // What the sections have to show is asked of the core by a client of the test's own, which also loads the source.
   const client = await connectWhenServed(homePaths(home).socket)
 
-  // With nothing connected, the section says so, and how a source is connected for now.
+  // With nothing connected, the section says so, and that a source is added below.
   await showSection(settings, "Sources")
-  await expect(settings.getByText(/^No source is connected yet\. For now a source is connected from the command line: /)).toBeVisible()
+  await expect(settings.getByText("No source is connected yet. Add one below.", { exact: true })).toBeVisible()
   await settings.screenshot({ path: test.info().outputPath("sources-none.png") })
 
   // The section was open all along: it asks the core again by itself, and lists the sample workspace once it is loaded.
