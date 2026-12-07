@@ -15,7 +15,7 @@ import {
   type SourceEvent,
   type SyncWindow
 } from "../connectors/contract"
-import type { AccountConfig, BuildOptions, ConnectorEntry } from "../connectors/registry"
+import { CONNECTORS, type AccountConfig, type BuildOptions, type ConnectorEntry, type ConnectorRegistry } from "../connectors/registry"
 import type { Clock } from "../platform/clock"
 import type { RateProfile } from "../platform/http"
 import { UnscriptedCallError } from "./scriptedLlm"
@@ -133,6 +133,11 @@ export class ScriptedSource {
     this.source = source
     this.capabilities = { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60, ...capabilities }
     this.entry = { hosts, rateProfile, optionsSchema: z.strictObject({}), build: (options) => this.build(options) }
+  }
+
+  /** The real connectors with this source in the fixture's place: what a core is started on to have this source read. */
+  get registry(): ConnectorRegistry {
+    return { ...CONNECTORS, fixture: this.entry }
   }
 
   /** Every call made to a connector of this source, in order, whether or not anything was scripted for it. */

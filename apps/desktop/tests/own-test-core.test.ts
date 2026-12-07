@@ -1,5 +1,5 @@
 import fs from "node:fs"
-import type { TestCore } from "@kuroko/core/testing"
+import { ScriptedSource, type TestCore } from "@kuroko/core/testing"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { ownTempHome, ownTestCore } from "./ownTestCore"
 import { stoppedAfterTest } from "./stoppedAfterTest"
@@ -51,6 +51,16 @@ describe("ownTestCore", () => {
 
     expect(first.home).toBe(temp.home)
     expect(await (await starting[1]).client.call("health", {})).toMatchObject({ status: "ok" })
+  })
+
+  // The core's own connectors are no part of what a test of the app may import: a scripted source brings them along.
+  it("starts a core on a scripted source's registry, which then answers for the fixture", async () => {
+    const tracker = new ScriptedSource()
+    const { client } = await ownTestCore({ devMethods: true, connectors: tracker.registry })
+
+    await client.call("sources.connect", { source: "fixture" })
+
+    expect(tracker.builds).toHaveLength(1)
   })
 })
 

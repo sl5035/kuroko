@@ -11,7 +11,7 @@ import {
   StreamGoneError,
   UnavailableError
 } from "../../src/connectors/errors"
-import { CONNECTORS, createConnector, type ConnectorEntry } from "../../src/connectors/registry"
+import { CONNECTORS, createConnector, type ConnectorEntry, type ConnectorRegistry } from "../../src/connectors/registry"
 import type { RateProfile } from "../../src/platform/http"
 import {
   type CallStep,
@@ -1266,6 +1266,20 @@ describe("ScriptedSource", () => {
 
   test("has an entry that fits the fixture's place in a registry", () => {
     expectTypeOf(new ScriptedSource().entry).toEqualTypeOf<ConnectorEntry<"fixture">>()
+  })
+
+  test("hands a test the registry it stands in: every real connector, and itself in the fixture's place", () => {
+    const source = new ScriptedSource()
+    const real = new Map<string, unknown>(Object.entries(CONNECTORS))
+
+    const { registry } = source
+
+    expect(Object.keys(registry)).toEqual(Object.keys(CONNECTORS))
+    for (const [name, entry] of Object.entries(registry)) expect(entry).toBe(name === "fixture" ? source.entry : real.get(name))
+    // The real connectors are left as they are: each read makes a registry of its own.
+    expect(CONNECTORS.fixture).not.toBe(source.entry)
+    expect(source.registry).not.toBe(registry)
+    expectTypeOf(registry).toEqualTypeOf<ConnectorRegistry>()
   })
 
   // Every name is imported from the testing entry: one that the entry no longer exports fails the typecheck here.
