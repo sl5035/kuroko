@@ -13,7 +13,23 @@ import {
 import { STREAM_GONE } from "../../../src/connectors/github/streams"
 import type { Reply } from "../../../src/connectors/transport"
 import type { RecordedResponse } from "../../../src/testing/index"
-import { API, askedOf, clientOf, failureOf, get, json, NEVER, NOW, platformOn, STAND_IN, TOKEN, turns, wordOf } from "./scripted"
+import {
+  API,
+  askedOf,
+  clientOf,
+  failureOf,
+  get,
+  json,
+  left,
+  NEVER,
+  NOW,
+  platformOn,
+  RESET,
+  STAND_IN,
+  TOKEN,
+  turns,
+  wordOf
+} from "./scripted"
 
 const ISSUES = "/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100"
 const COMMENTS = "/repositories/7001/issues/comments?sort=updated&direction=asc&per_page=100"
@@ -25,18 +41,6 @@ const ME = { id: 4101, login: "mokafor" }
 const PLANTED = "juniper-kettle whistles at dawn"
 /** What GitHub writes under a 403 that limits for a reason no header tells. */
 const SECONDARY = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
-/** 2026-10-10T11:00:00Z in the seconds GitHub counts a reset in: an hour after the tests' clock. */
-const RESET = "1791630000"
-
-/** The headers of a reply that leaves `remaining` of an hour's 5,000 in the budget `core`, which is whole again at RESET. */
-function left(remaining: number): Record<string, string> {
-  return {
-    "x-ratelimit-limit": "5000",
-    "x-ratelimit-remaining": String(remaining),
-    "x-ratelimit-reset": RESET,
-    "x-ratelimit-resource": "core"
-  }
-}
 
 /** A reply written out, as `get` hands one back: these headers, and nothing else to tell. */
 function replyWith(headers: Record<string, string>): Reply {

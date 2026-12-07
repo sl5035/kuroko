@@ -8,6 +8,7 @@ import type {
 } from "../../../src/connectors/github/schemas"
 
 // Two people, two bots and a repository of a made-up owner, a row of each list and a timeline: what is read of each, and no other member.
+// Under them, what makes further rows of each list for a test that needs many.
 
 export const MAYA: GithubUser = { id: 4101, login: "mokafor", type: "User", html_url: "https://github.example/mokafor" }
 export const THEO: GithubUser = { id: 4102, login: "tbrandt", type: "User", html_url: "https://github.example/tbrandt" }
@@ -101,4 +102,33 @@ export const REVIEW_COMMENT: GithubReviewComment = {
   pull_request_url: "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
   path: "src/ledger/write.ts",
   line: 42
+}
+
+/** A row of the issues list: an issue Maya opened at `at` and nobody touched since, but for what `rest` says of it. */
+export function issueRow(number: number, at: string, rest: Partial<GithubIssue> = {}): GithubIssue {
+  return {
+    id: 81000 + number,
+    number,
+    html_url: `https://github.example/tallybrook/ledger-service/issues/${number}`,
+    title: `Reconcile the ledger's batch ${number}`,
+    body: null,
+    state: "open",
+    user: MAYA,
+    labels: [],
+    created_at: at,
+    updated_at: at,
+    ...rest
+  }
+}
+
+/** A row of the list of comments: one Theo wrote on the issue at `at` and never edited, but for what `rest` says of it. */
+export function commentRow(id: number, at: string, rest: Partial<GithubIssueComment> = {}): GithubIssueComment {
+  const address = `https://github.example/tallybrook/ledger-service/issues/1#issuecomment-${id}`
+  return { ...ISSUE_COMMENT, id, html_url: address, created_at: at, updated_at: at, ...rest }
+}
+
+/** A row of the list of comments on diffs: one Maya wrote on the pull request at `at`, but for what `rest` says of it. */
+export function reviewCommentRow(id: number, at: string, rest: Partial<GithubReviewComment> = {}): GithubReviewComment {
+  const address = `https://github.example/tallybrook/ledger-service/pull/3#discussion_r${id}`
+  return { ...REVIEW_COMMENT, id, html_url: address, created_at: at, updated_at: at, ...rest }
 }

@@ -5,7 +5,21 @@ import { createRowReader, labelsOf, type RowRead, type RowReader } from "../../.
 import type { GithubIssue, GithubUser, TimelineEvent } from "../../../src/connectors/github/schemas"
 import type { Place } from "../../../src/connectors/github/streams"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
-import { API, askedOf, clientOf, failureOf, get, json, NEVER, platformOn, turns, wordOf } from "./scripted"
+import {
+  API,
+  askedOf,
+  clientOf,
+  failureOf,
+  get,
+  json,
+  NEVER,
+  platformOn,
+  REPOSITORY_PATH,
+  REPOSITORY_REPLY,
+  timeline,
+  turns,
+  wordOf
+} from "./scripted"
 import {
   ISSUE,
   ISSUE_COMMENT,
@@ -23,9 +37,6 @@ import {
 const ISSUES: Place = { repositoryId: "7001", feed: "issues" }
 const COMMENTS: Place = { repositoryId: "7001", feed: "comments" }
 const REVIEW_COMMENTS: Place = { repositoryId: "7001", feed: "review_comments" }
-const REPOSITORY_PATH = "/repositories/7001"
-/** The reply that tells of the made-up repository. */
-const REPOSITORY_REPLY = get(REPOSITORY_PATH, json(200, REPOSITORY))
 /** A made-up text, put where GitHub holds what somebody wrote: nothing of it may reach a log. */
 const PLANTED = "sorrel-anchor drifts by night"
 /** The second the issue's version is of: its `updated_at`. */
@@ -59,11 +70,6 @@ const BOT_PULL_REQUEST: GithubIssue = {
   pull_request: { merged_at: null },
   created_at: "2026-10-10T09:02:00Z",
   updated_at: "2026-10-10T09:02:40Z"
-}
-
-/** The address of an item's timeline, as its first page is asked for. */
-function timeline(number: number): string {
-  return `/repositories/7001/issues/${number}/timeline?per_page=100`
 }
 
 /** A comment as a timeline holds one: GitHub names whoever wrote it twice, and gives it the second it was made in. */

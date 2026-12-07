@@ -3,6 +3,7 @@ import { createClient, GITHUB_HOSTS, GITHUB_RATE_PROFILE, type Client, type Clie
 import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
 import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
+import { REPOSITORY } from "./support"
 
 // What a test that asks GitHub stands on: the replies it plays back, the platform that plays them, and a client on that platform.
 
@@ -16,6 +17,10 @@ export const NOW = Date.parse("2026-10-10T10:00:00.000Z")
 export const TOKEN = "made-up-token"
 /** A signal nothing aborts. */
 export const NEVER = new AbortController().signal
+/** 2026-10-10T11:00:00Z in the seconds GitHub counts a reset in: an hour after the tests' clock. */
+export const RESET = "1791630000"
+/** The address of the made-up repository itself. */
+export const REPOSITORY_PATH = "/repositories/7001"
 
 /** A reply whose body is JSON. */
 export function json(status: number, body: unknown, headers: Record<string, string> = {}): RecordedResponse {
@@ -25,6 +30,29 @@ export function json(status: number, body: unknown, headers: Record<string, stri
 /** A GET of a path and the reply played back for it, at GitHub's own address unless `base` names another. */
 export function get(path: string, response: RecordedResponse, base = API): RecordedExchange {
   return { request: { method: "GET", url: `${base}${path}` }, response }
+}
+
+/** The reply that tells of the made-up repository. */
+export const REPOSITORY_REPLY = get(REPOSITORY_PATH, json(200, REPOSITORY))
+
+/** The headers of a reply that leaves `remaining` of an hour's 5,000 in the budget `core`, which is whole again at RESET. */
+export function left(remaining: number): Record<string, string> {
+  return {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": String(remaining),
+    "x-ratelimit-reset": RESET,
+    "x-ratelimit-resource": "core"
+  }
+}
+
+/** The header by which a reply says that its list goes on at `path`. */
+export function nextPage(path: string): Record<string, string> {
+  return { link: `<${API}${path}>; rel="next"` }
+}
+
+/** The address of an item's timeline, as its first page is asked for. */
+export function timeline(number: number): string {
+  return `/repositories/7001/issues/${number}/timeline?per_page=100`
 }
 
 /**
