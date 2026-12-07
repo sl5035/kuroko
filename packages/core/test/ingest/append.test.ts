@@ -1265,6 +1265,24 @@ describe("a removal and the chunks that name its object", () => {
     }
   )
 
+  // An absence erases nothing: what its object said stays in the log's own row, so no emptying of the log file is owed for it.
+  test.each([
+    ["tombstone", ["derive", "derive", "truncate-log"]],
+    ["absent", ["derive", "derive"]],
+    ["hidden", ["derive", "derive"]],
+    ["deleted", ["derive", "derive", "truncate-log"]]
+  ] as const)(
+    "a removal that takes chunks (%s) asks for the cuts of their units, and for the log file's emptying only where it is a deletion",
+    async (way, kinds) => {
+      const bench = await cut([QUORUM, NOTE])
+
+      remove(bench, way, QUORUM, 5)
+
+      expect(titles(bench)).toEqual([])
+      expect(bench.db.all<{ kind: string }>("SELECT kind FROM job ORDER BY kind").map((job) => job.kind)).toEqual(kinds)
+    }
+  )
+
   test("a removal takes no chunk that names an object of the same id in another account or under another source", async () => {
     const bench = openBench()
     connect(bench.db, OTHER_ACCOUNT)
