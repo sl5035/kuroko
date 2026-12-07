@@ -160,6 +160,25 @@ const ACCOUNT_SCHEMA = z.strictObject({
   failures: COUNT_SCHEMA
 })
 
+// One stretch of a subject's timeline: a value, and from when to when it held.
+const FACT_SCHEMA = z.strictObject({
+  // Only an asserted stretch is a value the subject had: a proposed or a disputed one is what a weaker source said beside it.
+  status: z.enum(["asserted", "proposed", "disputed"]),
+  valueKind: z.enum(["none", "identity", "category", "date", "text"]),
+  // What code compares: an identity's id for an owner, a state's id or its name in lower case, a day; empty for no value.
+  valueKey: z.string(),
+  // What a person reads: an owner's name as the accounts in use give it, else the source's own words; empty for no value.
+  text: z.string(),
+  // A status's category, and null for every other value.
+  category: z.string().nullable(),
+  // The stretch is `[validFrom, validTo)`, and open while `validTo` is null.
+  validFrom: TIME_SCHEMA,
+  validTo: TIME_SCHEMA.nullable(),
+  // How `validFrom` is known: `recorded` as a change, `created` with the item, `observed` in a version that says nothing
+  // of before, `stated` by a text, `said` by a speaker.
+  basis: z.enum(["recorded", "created", "observed", "stated", "said"])
+})
+
 const MEETING_ID_SCHEMA = z.string().min(1).max(100)
 
 const MEETING_SCHEMA = z.strictObject({
@@ -379,6 +398,39 @@ export const METHODS = {
       secrets: z.partialRecord(SOURCE_SECRET_SLOT_SCHEMA, SECRET_VALUE_SCHEMA).refine((secrets) => Object.keys(secrets).length > 0)
     }),
     result: z.strictObject({ offerId: z.string() }),
+    window: false,
+    dev: false
+  },
+  // What the fact timeline holds of the one thing a name names, such as an issue's key: of each property what is asserted
+  // now, what that replaced and every believed stretch. A name that names nothing, a person or two things has no subject.
+  "facts.get": {
+    params: z.strictObject({ key: z.string().min(1).max(200) }),
+    result: z.strictObject({
+      subject: z
+        .strictObject({
+          id: z.string(),
+          type: z.enum(["issue", "pull_request", "document", "project", "repository", "channel", "topic"]),
+          // What a person calls it: an issue's key, a project's title.
+          label: z.string(),
+          // Null for a topic, which no source holds.
+          source: z.string().nullable()
+        })
+        .nullable(),
+      // The properties that have a stretch, in the order they are declared in.
+      facts: z.array(
+        z.strictObject({
+          predicate: z.string(),
+          // Whether the property holds one value at a time: false for the owners of an item whose source lets it have several.
+          single: z.boolean(),
+          // One stretch, or one for each of several owners; none where nothing is asserted now, as when each of several has left.
+          current: z.array(FACT_SCHEMA),
+          // The value the current one took the place of: null where there was none, and for a property that holds several at once.
+          replaced: FACT_SCHEMA.nullable(),
+          // Newest first: what holds, what held, and what is only proposed or disputed.
+          history: z.array(FACT_SCHEMA)
+        })
+      )
+    }),
     window: false,
     dev: false
   },

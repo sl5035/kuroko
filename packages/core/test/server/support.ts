@@ -158,6 +158,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "sources.confirmSweep": () => ({}),
   "sources.remove": () => ({}),
   "sources.replaceCredential": () => ({ offerId: "offer-stand-in" }),
+  "facts.get": () => ({ subject: null, facts: [] }),
   "answer.ask": () => ({ answerId: STORED_ANSWER.answerId }),
   "answer.cancel": () => ({ cancelled: false }),
   "answer.feedback": () => ({}),
