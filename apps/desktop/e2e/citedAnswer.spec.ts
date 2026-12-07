@@ -131,6 +131,8 @@ test("a key typed into Settings has the core answer a question with its source, 
   const confirmed = answers.first().getByText("Confirmed", { exact: true })
   await expect(confirmed).toBeVisible()
   await expect(confirmed).toHaveAttribute("title", CONFIRMED_WHY)
+  // It is given green, which no line that is not confirmed is: the class is read here, and what is drawn is for the eye.
+  await expect(confirmed).toContainClass("text-emerald-300")
   await expect(answers.first()).not.toContainText("Not confirmed")
   // The search that led to it went by meaning as well, which the panel would say if it had not.
   await expect(answers.first()).not.toContainText("Keyword search only")
@@ -381,6 +383,8 @@ test("a line the check finds against stays as not confirmed, and leaves a mark i
   const mark = answers.first().getByText("Not confirmed", { exact: true })
   await expect(mark).toBeVisible()
   await expect(mark).toHaveAttribute("title", AGAINST_WHY)
+  // It is given amber, plainly unlike the green of a line that is confirmed.
+  await expect(mark).toContainClass("text-amber-200")
   await expect(answers.first().getByText("Confirmed", { exact: true })).toHaveCount(0)
   await expect(answers.first().getByText(FOUND_AGAINST)).toBeVisible()
   await panel.screenshot({ path: test.info().outputPath("line-not-confirmed.png"), animations: "disabled" })
