@@ -1,7 +1,7 @@
 import type { Client, MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
-import { AuthFailedError, ForbiddenError, RateLimitedError, UnavailableError } from "../../src/connectors/errors"
+import { AuthFailedError, CursorExpiredError, ForbiddenError, RateLimitedError, UnavailableError } from "../../src/connectors/errors"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { enqueueDerivation } from "../../src/ingest/derive"
 import { isoTime } from "../../src/ingest/encoding"
@@ -1066,6 +1066,46 @@ describe("a core that is told the Mac woke", () => {
     // The read the wake asked for was taken and went, with no connector built: the source was asked nothing more.
     expect({ asked: asked(tracker), built: tracker.builds.length, reads: reads(db) }).toEqual(refused)
     expect(storedObjects(db)).toEqual(["a"])
+  })
+
+  test.each<[string, Error, number | null]>([
+    ["cursor_expired", new CursorExpiredError(), null],
+    ["forbidden", new ForbiddenError(), 1]
+  ])("a wake has a stream read once more that shows %s, though no check came between", async (code, fail, from) => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("a")], { fail, times: 2 }, [issue("b")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    const stands = async () => ({
+      asked: asked(tracker),
+      stream: (await listed(client, accountId))?.streams[0],
+      checks: checksAsked(tracker)
+    })
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const left = await stands()
+    clock.advance(10_000)
+
+    await client.call("system.resumed", {})
+    await caughtUp(testCore, db)
+    const leftAgain = await stands()
+    clock.advance(10_000)
+    await client.call("system.resumed", {})
+    await caughtUp(testCore, db)
+
+    const first = ["issues", null]
+    const again = ["issues", from]
+    const unread = { stream: "issues", lastOkAt: null, lastError: code, lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+    expect(left).toEqual({ asked: [first], stream: unread, checks: 1 })
+    // The run that ended so asked for no next one, and no check queued the stream: the wake alone had it read, from its
+    // start where the cursor had expired and from its cursor otherwise.
+    expect(leftAgain).toEqual({ asked: [first, again], stream: unread, checks: 1 })
+    expect(await stands()).toEqual({
+      asked: [first, again, again],
+      stream: { ...unread, lastOkAt: sinceStart(20_000), lastError: null, lagMs: 0, nextRunAt: sinceStart(80_000) },
+      checks: 1
+    })
+    expect(storedObjects(db)).toEqual(["a", "b"])
   })
 
   test("changes nothing on a core that reads no source", async () => {
