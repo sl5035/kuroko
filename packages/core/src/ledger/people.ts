@@ -45,13 +45,18 @@ const GITHUB = "github"
 const NO_REPLY = /^(?:(\d+)\+)?([^@+\s]+)@users\.noreply\.github\.com$/
 
 /**
- * Makes sure the identity an event names is there, and that the stretch of time it was seen in holds `at`. A new one stands
- * alone, with a person made for it whose id comes from the identity's. Returns the identity's id.
+ * Makes sure the identity an event names is there, and that the stretch of time it was seen in holds `at`. A new one is
+ * stored with the person made for it, whose id comes from the identity's. Returns the identity's id.
  */
 export function seeIdentity(db: Db, { accountId, source, ref }: PersonRef, at: string): string {
   const id = identityIdOf(accountId, source, ref)
-  if (readIdentity(db, id) === undefined) insertIdentity(db, { id, accountId, source, externalId: ref, principalId: principalIdOf(id), at })
-  else markSeen(db, id, at)
+  const known = readIdentity(db, id)
+  if (known === undefined) insertIdentity(db, { id, accountId, source, externalId: ref, principalId: principalIdOf(id), at })
+  else {
+    markSeen(db, id, at)
+    // A person is called by the identity seen first, which one with a name may have become by being seen earlier.
+    if (known.displayName !== null && at < known.firstSeenAt) renamePrincipal(db, known.principalId)
+  }
   return id
 }
 

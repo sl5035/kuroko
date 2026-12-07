@@ -92,6 +92,11 @@ function counts(db: Db): { identities: number; people: number } {
   return { identities: count(db, "identity"), people: count(db, "principal") }
 }
 
+/** How many rows the connection has written so far, in any table. */
+function written(db: Db): number {
+  return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
+}
+
 /** How many names hold these letters in a row, as the index of name parts finds them. */
 function found(db: Db, letters: string): number {
   return count(db, "alias_tri WHERE alias_tri MATCH ?", `"${letters}"`)
@@ -525,6 +530,30 @@ describe("a person's name", () => {
     expect(nameOf(db, person)).toEqual(named("Maya Okafor"))
     forgetPerson(db, MAYA)
     expect(nameOf(db, person)).toEqual(named("MOkafor"))
+  })
+
+  test("is stored again when an older event makes another of their identities the one seen first, and is written for no other sighting", () => {
+    const db = threeAccounts()
+    recordPerson(db, version(MAYA_CHAT, { displayName: "Maya O.", at: CHANGED }))
+    recordPerson(db, version(MAYA, { at: LATER }))
+    // Somebody an event named, of whom no source has said who they are.
+    seeIdentity(db, THEO_CHAT, LATER)
+    const person = ownPerson(MAYA_CHAT)
+    expect(nameOf(db, person)).toEqual(named("Maya O."))
+    const before = written(db)
+
+    // Neither can change a name: the tracker's identity seen again at its own first moment, and one with no name seen before its.
+    seeIdentity(db, MAYA, LATER)
+    seeIdentity(db, THEO_CHAT, CREATED)
+
+    // The one row is the stretch of the identity with no name.
+    expect(written(db) - before).toBe(1)
+    expect(nameOf(db, person)).toEqual(named("Maya O."))
+
+    // What a backfill brings: an event from before the chat's first that names the tracker's identity.
+    seeIdentity(db, MAYA, CREATED)
+
+    expect(nameOf(db, person)).toEqual(named("Maya Okafor"))
   })
 })
 
