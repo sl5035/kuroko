@@ -636,6 +636,23 @@ describe("the asking of GitHub for items by id", () => {
     }
   )
 
+  test("ends as limited before a later item as before the second: once the fourth's reply leaves less than half, the fifth is not asked for", async () => {
+    // What a sweep asks for is mostly gone or cannot be read. Half is left by every reply but the last.
+    const atHalf = { ...sentAt("10:00:00"), ...left(2_500) }
+    const { platform, fetch } = askOn([
+      get(issueAt(5), { status: 410, headers: atHalf }),
+      get(issueAt(6), { status: 422, headers: atHalf }),
+      get(issueAt(7), { status: 410, headers: atHalf }),
+      get(issueAt(8), underHalf({ status: 422 }))
+    ])
+
+    const limited = await failureOf(fetch(ISSUES, [item(5), item(6), item(7), item(8), item(9)]))
+
+    expect(limited).toBeInstanceOf(RateLimitedError)
+    expect(limited).toMatchObject({ retryAt: Date.parse(HELD_UNTIL), resource: null })
+    expect(askedOf(platform)).toEqual([5, 6, 7, 8].map(issueAt))
+  })
+
   test("hands its signal to every request of a read by id", async () => {
     const reason = new Error("the account was removed")
     const replies: Array<[string, RecordedResponse]> = [
@@ -937,6 +954,27 @@ describe("the listing of what a GitHub stream holds", () => {
 
     expect(held).toStrictEqual({ pages: [{ ids, cursor: { v: 1, next: second } }], ended: "rate_limited" })
     expect(askedOf(platform)).toEqual([listing])
+  })
+
+  test("ends as limited before a further page also where it goes on from a cursor, and behind a later page of its call", async () => {
+    const [second, third, fourth] = [`${COMMENTS_LISTING}&page=2`, `${COMMENTS_LISTING}&page=3`, `${COMMENTS_LISTING}&page=4`]
+    // A sweep that goes on after a hold: the page it goes on at leaves half, and the one behind it leaves less.
+    const { platform, cut } = askOn([
+      get(second, json(200, [commentRow(9002, "2026-10-10T09:02:30Z")], { ...nextPage(third), ...left(2_500) })),
+      get(third, json(200, [commentRow(9003, "2026-10-10T09:03:30Z")], { ...nextPage(fourth), ...left(2_499) })),
+      get(fourth, json(200, [commentRow(9004, "2026-10-10T09:04:30Z")], left(2_498)))
+    ])
+
+    const held = await cut(COMMENTS, { v: 1, next: second })
+
+    expect(held).toStrictEqual({
+      pages: [
+        { ids: [{ objectId: "comment:9002", kind: "comment" }], cursor: { v: 1, next: third } },
+        { ids: [{ objectId: "comment:9003", kind: "comment" }], cursor: { v: 1, next: fourth } }
+      ],
+      ended: "rate_limited"
+    })
+    expect(askedOf(platform)).toEqual([second, third])
   })
 
   test("hands its signal to every request of a listing", async () => {

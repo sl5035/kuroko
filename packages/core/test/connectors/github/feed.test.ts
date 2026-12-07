@@ -865,6 +865,170 @@ describe("the reading of a GitHub list from its cursor", () => {
     expect(askedOf(beforeAPass.platform)).toEqual([REVIEW_COMMENTS_LIST, REPOSITORY_PATH])
   })
 
+  test("in a poll of the issues list, asks nothing for a row, no further page and not the list again once a reply leaves 2,499 of 5,000", async () => {
+    // What a stream is read from for nearly all its life: a cursor that has caught up and holds the ETag of its last reply.
+    const cursor = { v: 1, from: at("09:01:00"), seen: [81001], etag: 'W/"kept"', caughtUp: true }
+    const [seen, sameSecond, changed] = [issueRow(1, at("09:01:00")), issueRow(2, at("09:01:00")), issueRow(3, at("09:02:00"))]
+    const after = { v: 1, from: at("09:02:00"), seen: [81003], etag: null, caughtUp: true }
+    const fromCursor = `${ISSUES_LIST}&since=${at("09:01:00")}`
+    const onward = `${fromCursor}&after=Y3Vyc29yOjE&page=2`
+    const closing = `${ISSUES_LIST}&since=${at("09:02:00")}`
+    // The list's own reply leaves less, and brings a row of the cursor's second that the cursor has not seen: the
+    // repository and the row's timeline are there to be asked for, and are not.
+    const beforeARow = feedOn([
+      get(fromCursor, json(200, [seen, sameSecond], left(2_499))),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_498))),
+      get(timeline(2), json(200, [], left(2_497)))
+    ])
+    // The changed item's timeline leaves less: the page its link names is there to be asked for, and is not.
+    const beforeAPage = feedOn([
+      get(fromCursor, json(200, [seen, changed], { ...nextPage(onward), ...left(2_500) })),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(timeline(3), json(200, [], left(2_499))),
+      get(onward, json(200, [issueRow(4, at("09:03:00"))], left(2_498)))
+    ])
+    // The same on the list's last page: the list is there to be asked again from where the read ended, and is not.
+    const beforeAPass = feedOn([
+      get(fromCursor, json(200, [seen, changed], left(2_500))),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(timeline(3), json(200, [], left(2_499))),
+      get(closing, json(200, [changed], left(2_498)))
+    ])
+
+    // Nothing was read, so the cursor stands as it was handed in, its ETag too.
+    expect(await beforeARow.read(ISSUES, cursor)).toStrictEqual([{ events: [], cursor, failures: [], resumeAt: HELD_UNTIL }])
+    expect(askedOf(beforeARow.platform)).toEqual([fromCursor])
+    const stored = { events: issueStored(changed, "poll"), cursor: after, failures: [] }
+    const held = { events: [], cursor: after, failures: [], resumeAt: HELD_UNTIL }
+    expect(await beforeAPage.read(ISSUES, cursor)).toStrictEqual([stored, held])
+    expect(askedOf(beforeAPage.platform)).toEqual([fromCursor, REPOSITORY_PATH, timeline(3)])
+    expect(await beforeAPass.read(ISSUES, cursor)).toStrictEqual([stored, held])
+    expect(askedOf(beforeAPass.platform)).toEqual([fromCursor, REPOSITORY_PATH, timeline(3)])
+  })
+
+  test("on a later page of the issues list, asks nothing for a row, no page after it and not the list again once a reply leaves 2,499 of 5,000", async () => {
+    const [first, second] = [issueRow(1, at("09:01:00")), issueRow(2, at("09:02:00"))]
+    const afterFirst = { v: 1, from: at("09:01:00"), seen: [81001], etag: null, caughtUp: false }
+    const afterSecond = { v: 1, from: at("09:02:00"), seen: [81002], etag: null, caughtUp: false }
+    const onward = `${ISSUES_LIST}&after=Y3Vyc29yOjE&page=2`
+    const further = `${ISSUES_LIST}&after=Y3Vyc29yOjI&page=3`
+    const closing = `${ISSUES_LIST}&since=${at("09:02:00")}`
+    // A first page whose every reply leaves half: a backfill uses the half up by its own requests, many pages in.
+    const firstPage = [
+      get(ISSUES_LIST, json(200, [first], { ...nextPage(onward), ...left(2_500) })),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(timeline(1), json(200, [], left(2_500)))
+    ]
+    // The second page's own reply leaves less: its row's timeline is there to be asked for, and is not.
+    const beforeARow = feedOn([
+      ...firstPage,
+      get(onward, json(200, [second], { ...nextPage(further), ...left(2_499) })),
+      get(timeline(2), json(200, [], left(2_498)))
+    ])
+    // The timeline of the second page's item leaves less: the third page is there to be asked for, and is not.
+    const beforeAPage = feedOn([
+      ...firstPage,
+      get(onward, json(200, [second], { ...nextPage(further), ...left(2_500) })),
+      get(timeline(2), json(200, [], left(2_499))),
+      get(further, json(200, [issueRow(3, at("09:03:00"))], left(2_498)))
+    ])
+    // The second page is the list's last: the list is there to be asked again from where the read ended, and is not.
+    const beforeAPass = feedOn([
+      ...firstPage,
+      get(onward, json(200, [second], left(2_500))),
+      get(timeline(2), json(200, [], left(2_499))),
+      get(closing, json(200, [second], left(2_498)))
+    ])
+
+    const firstRead = { events: issueStored(first, "backfill"), cursor: afterFirst, failures: [] }
+    const secondRead = { events: issueStored(second, "backfill"), cursor: afterSecond, failures: [] }
+    expect(await beforeARow.read(ISSUES)).toStrictEqual([firstRead, { events: [], cursor: afterFirst, failures: [], resumeAt: HELD_UNTIL }])
+    expect(askedOf(beforeARow.platform)).toEqual([ISSUES_LIST, REPOSITORY_PATH, timeline(1), onward])
+    expect(await beforeAPage.read(ISSUES)).toStrictEqual([
+      firstRead,
+      secondRead,
+      { events: [], cursor: afterSecond, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(beforeAPage.platform)).toEqual([ISSUES_LIST, REPOSITORY_PATH, timeline(1), onward, timeline(2)])
+    expect(await beforeAPass.read(ISSUES)).toStrictEqual([
+      firstRead,
+      secondRead,
+      { events: [], cursor: { ...afterSecond, caughtUp: true }, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(beforeAPass.platform)).toEqual([ISSUES_LIST, REPOSITORY_PATH, timeline(1), onward, timeline(2)])
+  })
+
+  test("does not ask a comment list again from its cursor, behind a page of several seconds, once the repository's reply leaves 2,499 of 5,000", async () => {
+    const [comment, later] = [commentRow(9001, at("09:01:00")), commentRow(9002, at("09:02:00"))]
+    const afterLater = { v: 1, from: at("09:02:00"), seen: [9002], etag: null, caughtUp: false }
+    const again = `${COMMENTS_LIST}&since=${at("09:02:00")}`
+    // The pass ends before the list's end: the list is there to be asked again from the cursor, and is not.
+    const { platform, read } = feedOn([
+      get(COMMENTS_LIST, json(200, [comment, later], { ...nextPage(`${COMMENTS_LIST}&page=2`), ...left(2_500) })),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_499))),
+      get(again, json(200, [later], left(2_498)))
+    ])
+
+    const page = [...issueCommentEvents(REPOSITORY, comment, "backfill"), ...issueCommentEvents(REPOSITORY, later, "backfill")]
+    expect(await read(COMMENTS)).toStrictEqual([
+      { events: page, cursor: afterLater, failures: [] },
+      // Nothing says yet that the stream has caught up: the read after the hold goes on as a backfill.
+      { events: [], cursor: afterLater, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(platform)).toEqual([COMMENTS_LIST, REPOSITORY_PATH])
+  })
+
+  test("asks no more once a reply leaves 2,499 of 5,000, whatever it brought: a timeline that is gone, rows the cursor has seen, a bot's comment", async () => {
+    const [first, second] = [issueRow(1, at("09:01:00")), issueRow(2, at("09:02:00"))]
+    // The first item's timeline is gone and leaves less: its failure comes with the hold, and the second item's is not asked for.
+    const behindAFailure = feedOn([
+      get(ISSUES_LIST, json(200, [first, second], left(2_500))),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(timeline(1), json(404, { message: "Not Found" }, left(2_499))),
+      get(timeline(2), json(200, [], left(2_498)))
+    ])
+    const [comment, commentToo] = [commentRow(9001, at("09:01:00")), commentRow(9002, at("09:01:00"))]
+    const seenBoth = { v: 1, from: at("09:01:00"), seen: [9001, 9002], etag: 'W/"kept"', caughtUp: true }
+    const fromCursor = `${COMMENTS_LIST}&since=${at("09:01:00")}`
+    // A poll is answered a page of rows its cursor has seen, which leaves less: the page its link names is not asked for.
+    const behindSeenRows = feedOn([
+      get(fromCursor, json(200, [comment, commentToo], { ...nextPage(`${fromCursor}&page=2`), ...left(2_499) })),
+      get(`${fromCursor}&page=2`, json(200, [], left(2_498)))
+    ])
+    const byBot = commentRow(9002, at("09:02:00"), { user: TIDY_BOT })
+    const numbered = `${COMMENTS_LIST}&page=2`
+    // The list's last page leaves less and holds a bot's comment alone, which the cursor passes: the list is not asked again.
+    const behindABot = feedOn([
+      get(COMMENTS_LIST, json(200, [comment], { ...nextPage(numbered), ...left(2_500) })),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(numbered, json(200, [byBot], left(2_499))),
+      get(`${COMMENTS_LIST}&since=${at("09:02:00")}`, json(200, [byBot], left(2_498)))
+    ])
+
+    expect(await behindAFailure.read(ISSUES)).toStrictEqual([
+      {
+        events: [],
+        cursor: { v: 1, from: at("09:01:00"), seen: [81001], etag: null, caughtUp: false },
+        failures: [{ source: "github", kind: "issue", objectId: "7001#1", reason: "timeline_gone" }],
+        resumeAt: HELD_UNTIL
+      }
+    ])
+    expect(askedOf(behindAFailure.platform)).toEqual([ISSUES_LIST, REPOSITORY_PATH, timeline(1)])
+    expect(await behindSeenRows.read(COMMENTS, seenBoth)).toStrictEqual([
+      { events: [], cursor: seenBoth, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(behindSeenRows.platform)).toEqual([fromCursor])
+    expect(await behindABot.read(COMMENTS)).toStrictEqual([
+      {
+        events: issueCommentEvents(REPOSITORY, comment, "backfill"),
+        cursor: { v: 1, from: at("09:01:00"), seen: [9001], etag: null, caughtUp: false },
+        failures: []
+      },
+      { events: [], cursor: { v: 1, from: at("09:02:00"), seen: [9002], etag: null, caughtUp: true }, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(behindABot.platform)).toEqual([COMMENTS_LIST, REPOSITORY_PATH, numbered])
+  })
+
   test("looks at the budget only after a reply of its own: a read's first request is made whatever the read before it was left", async () => {
     const first = issueRow(1, at("09:01:00"))
     const closing = `${ISSUES_LIST}&since=${at("09:01:00")}`
