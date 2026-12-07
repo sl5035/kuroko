@@ -1,7 +1,10 @@
 import { useId } from "react"
 import { t } from "@shared/i18n"
 import {
+  accountIsWell,
   accountStateInWords,
+  candidateInWords,
+  credentialInWords,
   failuresInWords,
   holdingsInWords,
   lastReadInWords,
@@ -12,11 +15,12 @@ import {
 import { cn } from "@/lib/utils"
 import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
 
-/** An account the core runs: its name and its kind, how it stands, who its credential acts as, and what was read through it. */
+/** An account the core runs: its name and kind, how it stands, who its credential acts as, what its check found, and what was read. */
 export function SourceAccount({ source, now }: { source: Source; now: Date }) {
   const heading = useId()
+  const credential = credentialInWords(source, now)
+  const candidate = candidateInWords(source)
   const failures = failuresInWords(source.failures)
-  const reads = source.configured && source.status === "connected"
   return (
     <section aria-labelledby={heading} className="space-y-2">
       <div className="flex items-baseline gap-2">
@@ -24,11 +28,17 @@ export function SourceAccount({ source, now }: { source: Source; now: Date }) {
           {source.label}
         </h2>
         <span className="min-w-0 flex-1 truncate text-ui text-fg-3">{sourceKind(source.source)?.name ?? source.source}</span>
-        <span role="status" className={cn("shrink-0 text-ui", reads ? "text-emerald-300" : "text-fg-3")}>
+        <span role="status" className={cn("shrink-0 text-ui", accountIsWell(source, now) ? "text-emerald-300" : "text-fg-3")}>
           {accountStateInWords(source)}
         </span>
       </div>
       {source.identity && <p className="selectable text-body text-fg-2">{t("Acts as {name}", { name: source.identity.name })}</p>}
+      {credential && (
+        <p className={credential.wrong ? "selectable max-w-prose text-body text-amber-200" : "selectable max-w-prose text-body text-fg-2"}>
+          {credential.words}
+        </p>
+      )}
+      {candidate && <p className="selectable max-w-prose text-body text-fg-2">{candidate}</p>}
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />

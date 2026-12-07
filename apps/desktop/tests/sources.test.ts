@@ -5,7 +5,10 @@ import { METHODS, SOURCE_NAMES, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import {
+  accountIsWell,
   accountStateInWords,
+  candidateInWords,
+  credentialInWords,
   failuresInWords,
   holdingsInWords,
   lastReadInWords,
@@ -13,6 +16,7 @@ import {
   runFailureInWords,
   sourceKind,
   sourceStateInWords,
+  type CredentialWords,
   type Source
 } from "../src/renderer/lib/sources"
 import { unreadOf } from "../src/renderer/lib/unread"
@@ -60,6 +64,59 @@ function listed(...accounts: Source[]): Listed {
   return METHODS["sources.list"].result.parse({ accounts })
 }
 
+/** The moment an account's row is read at in the tests of what it says, by this machine's clock. */
+const NOW = new Date(2026, 11, 6, 15, 0)
+
+type Check = NonNullable<Source["check"]>
+type CheckAnswer = NonNullable<Check["answer"]>
+
+/** What a source said of a credential that passed its check, unless the test says more. */
+function answered(more: Partial<CheckAnswer> = {}): CheckAnswer {
+  return { problem: null, missing: [], containers: [], expiresAt: null, ...more }
+}
+
+/** A check that ended the day before: one the source answered, unless the test gives the code of why it could not be made. */
+function checked(answer: CheckAnswer | null = answered(), error: string | null = null): Check {
+  return { at: at(2026, 12, 5), error, answer }
+}
+
+/** An account the core runs that reads with nothing wrong, unless the test says more: a listing the protocol takes. */
+function account(more: Partial<Source> = {}): Source {
+  const reading = { managed: true, configured: true, check: checked(), secrets: [{ slot: "token", held: true }] }
+  return listed(source("01JABCDEFGHJKMNPQRSTVWXYZ0", { ...reading, ...more })).accounts[0]
+}
+
+/** A credential offered in place of an account's own, which the core is still checking. */
+const OFFERED = { offerId: "01JABCDEFGHJKMNPQRSTVWXYZ1", state: "checking", problem: null } as const
+
+/** What a listing says of an offered credential that the core did not take, with the core's code for why. */
+function refused(problem: string | null): Pick<Source, "candidate"> {
+  return { candidate: { ...OFFERED, state: "refused", problem } }
+}
+
+const NOT_HELD = [{ slot: "token", held: false }]
+
+/** What the line of a credential says where no value is put into the sentence, each whole, in the order they are looked for. */
+const LINES = {
+  offerChecked: { words: "Checking the new credential…", wrong: false },
+  checked: { words: "Checking the credential…", wrong: false },
+  notHeld: {
+    words:
+      "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise replace the credential.",
+    wrong: true
+  },
+  notHeldYet: {
+    words: "Kuroko does not hold this account's credential yet. If that does not change in a moment, replace the credential.",
+    wrong: false
+  },
+  notChecked: { words: "The credential has not been checked yet.", wrong: false },
+  someoneElse: { words: "The saved credential now acts as someone else than this account does. Replace it.", wrong: true },
+  refused: { words: "Credential refused: the source did not accept it at the last check. Replace the credential.", wrong: true },
+  mayNotRead: { words: "The credential may not read what Kuroko needs. Give it read access at the source, then check again.", wrong: true },
+  stopsToday: { words: "The credential stops working today.", wrong: false },
+  stopsTomorrow: { words: "The credential stops working tomorrow.", wrong: false }
+} satisfies Record<string, CredentialWords>
+
 describe("a source's state, in a word", () => {
   it("is said of every state the protocol has", () => {
     expect(ACCOUNT_SHAPE.status.options.map(sourceStateInWords)).toEqual(["Connected", "Paused", "Failing"])
@@ -83,6 +140,226 @@ describe("the Sources section", () => {
     expect(inWords(true, true)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
     // An account the core does not run is listed as not set up, whatever it reads: nothing is left to do for it here.
     expect(inWords(false, false)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
+  })
+})
+
+describe("the line of an account's credential", () => {
+  const line = (more: Partial<Source>): CredentialWords | null => credentialInWords(account(more), NOW)
+
+  it("says that a credential offered in the account's place is being checked", () => {
+    expect(line({ candidate: OFFERED })).toEqual(LINES.offerChecked)
+  })
+
+  it("says that the account's own credential is being checked", () => {
+    expect(line({ checking: true })).toEqual(LINES.checked)
+  })
+
+  // A secret the keychain would not open at a start is handed to no core, which then lists it as not held.
+  it("warns that Kuroko holds no credential for an account that was checked or set up before", () => {
+    expect(line({ secrets: NOT_HELD, configured: false })).toEqual(LINES.notHeld)
+    expect(line({ secrets: NOT_HELD, check: null })).toEqual(LINES.notHeld)
+    // One secret of two that is not held is a credential that is not held.
+    expect(line({ secrets: [{ slot: "appId", held: true }, ...NOT_HELD] })).toEqual(LINES.notHeld)
+  })
+
+  // An account that is being connected is listed before its credential is sealed and handed to the core.
+  it("says without a warning that Kuroko does not hold the credential yet, of an account neither checked nor set up", () => {
+    expect(line({ secrets: NOT_HELD, configured: false, check: null })).toEqual(LINES.notHeldYet)
+  })
+
+  it("says that the credential has not been checked yet", () => {
+    expect(line({ configured: false, check: null })).toEqual(LINES.notChecked)
+  })
+
+  it("warns that the saved credential acts as someone else than the account does", () => {
+    expect(line({ check: checked(answered(), "other_identity") })).toEqual(LINES.someoneElse)
+  })
+
+  it("warns that the source refused the credential at the last check", () => {
+    expect(line({ check: checked(answered({ problem: "auth_failed" })) })).toEqual(LINES.refused)
+  })
+
+  it("warns of the permissions the credential lacks by the source's names for them, and that it may not read where none is named", () => {
+    const lacking = (missing: string[]): CredentialWords | null => line({ check: checked(answered({ problem: "forbidden", missing })) })
+
+    expect(lacking(["issues", "pull_requests"])).toEqual({
+      words: "The credential lacks a permission Kuroko needs: issues, pull_requests. Add it at the source, then check again.",
+      wrong: true
+    })
+    expect(lacking(["issues"])).toEqual({
+      words: "The credential lacks a permission Kuroko needs: issues. Add it at the source, then check again.",
+      wrong: true
+    })
+    expect(lacking([])).toEqual(LINES.mayNotRead)
+  })
+
+  it("warns that the last check could not be made, with the core's code for why", () => {
+    expect(line({ check: checked(answered(), "rate_limited") })).toEqual({
+      words: "The last check could not be made (rate_limited). Check again in a moment.",
+      wrong: true
+    })
+    // A first check that could not be made leaves no answer of the source's.
+    expect(line({ configured: false, check: checked(null, "unavailable") })).toEqual({
+      words: "The last check could not be made (unavailable). Check again in a moment.",
+      wrong: true
+    })
+  })
+
+  it("says nothing of a credential that passed its check and is given no time to stop working", () => {
+    expect(line({})).toBeNull()
+  })
+
+  it("says nothing of an account the core does not run", () => {
+    expect(credentialInWords(source("fixture-small"), NOW)).toBeNull()
+  })
+})
+
+describe("when a credential stops working, as the source said at a check that passed", () => {
+  const stopping = (when: Date): CredentialWords | null =>
+    credentialInWords(account({ check: checked(answered({ expiresAt: when.toISOString() })) }), NOW)
+  const wasToStop = (date: string): CredentialWords => ({
+    words: `The credential was to stop working on ${date}. Check it, and replace it if the source refuses it.`,
+    wrong: true
+  })
+
+  it("was to stop working at now itself, and stops today one millisecond later", () => {
+    expect(stopping(NOW)).toEqual(wasToStop("December 6"))
+    expect(stopping(new Date(NOW.getTime() + 1))).toEqual(LINES.stopsToday)
+  })
+
+  it("stops today at 23:59:59.999 of this day, and tomorrow at 00:00:00 of the next", () => {
+    expect(stopping(new Date(2026, 11, 6, 23, 59, 59, 999))).toEqual(LINES.stopsToday)
+    expect(stopping(new Date(2026, 11, 7))).toEqual(LINES.stopsTomorrow)
+  })
+
+  it("stops tomorrow at 23:59:59.999 of the next day, and on its date two days on", () => {
+    expect(stopping(new Date(2026, 11, 7, 23, 59, 59, 999))).toEqual(LINES.stopsTomorrow)
+    expect(stopping(new Date(2026, 11, 8))).toEqual({ words: "The credential stops working on December 8.", wrong: false })
+  })
+
+  it("carries the year of a day of another year", () => {
+    expect(stopping(new Date(2027, 2, 1, 9))).toEqual({ words: "The credential stops working on March 1, 2027.", wrong: false })
+    expect(stopping(new Date(2025, 11, 28, 9))).toEqual(wasToStop("December 28, 2025"))
+  })
+
+  it("says of a day past that it was to stop then", () => {
+    expect(stopping(new Date(2026, 11, 5, 9))).toEqual(wasToStop("December 5"))
+  })
+
+  // "Today" and "Yesterday" are words that begin a line, as the day of a meeting does: none stands inside a sentence.
+  it("names no day Today or Yesterday", () => {
+    const days = [new Date(2026, 11, 5, 9), new Date(2026, 11, 6, 9), NOW, new Date(2026, 11, 6, 18), new Date(2026, 11, 7, 9)]
+    const said = days.map((day) => stopping(day)?.words ?? null)
+
+    expect(said).not.toContain(null)
+    expect(said.join(" ")).not.toMatch(/Today|Yesterday/)
+  })
+})
+
+// Two of the line's sentences hold of each listing here: it says the one that is looked for first.
+describe("the line of a credential, of a listing that has two things to say", () => {
+  it.each<[string, Partial<Source>, CredentialWords]>([
+    [
+      "that an offered credential is being checked, over a check of the account's own",
+      { candidate: OFFERED, checking: true },
+      LINES.offerChecked
+    ],
+    ["that a check is under way, over a secret that is not held", { checking: true, secrets: NOT_HELD }, LINES.checked],
+    [
+      "that a check is under way, over a credential that was never checked",
+      { checking: true, configured: false, check: null },
+      LINES.checked
+    ],
+    [
+      "that no credential is held, over one the source refused",
+      { secrets: NOT_HELD, check: checked(answered({ problem: "auth_failed" })) },
+      LINES.notHeld
+    ],
+    [
+      "that no credential is held, over one that acts as someone else",
+      { secrets: NOT_HELD, check: checked(answered(), "other_identity") },
+      LINES.notHeld
+    ],
+    // How an account is listed between its connection and the seal of its credential.
+    [
+      "that the credential is not held yet, over one that was never checked",
+      { secrets: NOT_HELD, configured: false, check: null },
+      LINES.notHeldYet
+    ],
+    [
+      "that the credential acts as someone else, over one the source refused",
+      { check: checked(answered({ problem: "auth_failed" }), "other_identity") },
+      LINES.someoneElse
+    ],
+    [
+      "that the credential acts as someone else, over one that lacks a permission",
+      { check: checked(answered({ problem: "forbidden", missing: ["issues"] }), "other_identity") },
+      LINES.someoneElse
+    ],
+    [
+      "that the source refused the credential, over a later check that could not be made",
+      { check: checked(answered({ problem: "auth_failed" }), "rate_limited") },
+      LINES.refused
+    ],
+    [
+      "that the credential may not read, over a later check that could not be made",
+      { check: checked(answered({ problem: "forbidden" }), "rate_limited") },
+      LINES.mayNotRead
+    ],
+    [
+      "that the last check could not be made, over the day the credential stops working on",
+      { check: checked(answered({ expiresAt: at(2026, 12, 8) }), "rate_limited") },
+      { words: "The last check could not be made (rate_limited). Check again in a moment.", wrong: true }
+    ]
+  ])("says %s", (_pair, more, says) => {
+    expect(credentialInWords(account(more), NOW)).toEqual(says)
+  })
+})
+
+describe("what a row says of a credential offered in place of an account's own", () => {
+  it("says that it acts as someone else than the account does", () => {
+    expect(candidateInWords(refused("other_identity"))).toBe(
+      "The new credential acts as someone else than this account does, so Kuroko kept the old one."
+    )
+  })
+
+  it("says that the source did not accept it", () => {
+    expect(candidateInWords(refused("auth_failed"))).toBe("The source did not accept the new credential, so Kuroko kept the old one.")
+  })
+
+  it("says that it may not read what Kuroko needs", () => {
+    expect(candidateInWords(refused("forbidden"))).toBe("The new credential may not read what Kuroko needs, so Kuroko kept the old one.")
+  })
+
+  it("names any other code, and refused where the core gave none", () => {
+    expect(candidateInWords(refused("rate_limited"))).toBe(
+      "The new credential could not be checked (rate_limited), so Kuroko kept the old one. Try again in a moment."
+    )
+    expect(candidateInWords(refused(null))).toBe(
+      "The new credential could not be checked (refused), so Kuroko kept the old one. Try again in a moment."
+    )
+  })
+
+  it("says nothing of a candidate that is being checked or was accepted, nor of none", () => {
+    expect(candidateInWords({ candidate: OFFERED })).toBeNull()
+    expect(candidateInWords({ candidate: { ...OFFERED, state: "accepted" } })).toBeNull()
+    expect(candidateInWords({ candidate: null })).toBeNull()
+  })
+})
+
+describe("whether an account's word is drawn as a success", () => {
+  it("holds for an account that reads with nothing wrong, and for none that is paused, not set up, not the core's own, or whose credential's line is a warning", () => {
+    expect(accountIsWell(account(), NOW)).toBe(true)
+    // A line that is no warning takes nothing from it.
+    expect(accountIsWell(account({ checking: true }), NOW)).toBe(true)
+    expect(accountIsWell(account({ check: checked(answered({ expiresAt: at(2026, 12, 7) })) }), NOW)).toBe(true)
+
+    expect(accountIsWell(account({ status: "paused" }), NOW)).toBe(false)
+    expect(accountIsWell(account({ status: "error" }), NOW)).toBe(false)
+    expect(accountIsWell(account({ configured: false }), NOW)).toBe(false)
+    expect(accountIsWell(account({ managed: false }), NOW)).toBe(false)
+    expect(accountIsWell(account({ check: checked(answered({ problem: "auth_failed" })) }), NOW)).toBe(false)
+    expect(accountIsWell(account({ check: checked(answered(), "rate_limited") }), NOW)).toBe(false)
   })
 })
 
@@ -249,6 +526,8 @@ describe("every one of the panel's texts", () => {
       NO_SOURCE_IN_WORDS,
       failuresInWords(1),
       lastReadInWords(null, new Date(2026, 11, 5, 15, 30)),
+      ...Object.values(LINES).map(({ words }) => words),
+      ...["other_identity", "auth_failed", "forbidden"].map((problem) => candidateInWords(refused(problem))),
       // One with a placeholder is listed as it is written, and so is each half of what a source holds.
       "Acts as {name}",
       "1 event",
@@ -258,7 +537,12 @@ describe("every one of the panel's texts", () => {
       "{events} · {chunks}",
       "{count} items could not be read",
       "{day}, {time}",
-      "The last run failed ({code})"
+      "The last run failed ({code})",
+      "The credential lacks a permission Kuroko needs: {missing}. Add it at the source, then check again.",
+      "The last check could not be made ({code}). Check again in a moment.",
+      "The credential was to stop working on {date}. Check it, and replace it if the source refuses it.",
+      "The credential stops working on {date}.",
+      "The new credential could not be checked ({code}), so Kuroko kept the old one. Try again in a moment."
     ]
     for (const text of told) expect(listed).toContain(text)
   })

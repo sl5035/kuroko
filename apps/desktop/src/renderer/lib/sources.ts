@@ -75,3 +75,109 @@ export function sourceKind(source: string): SourceKind | undefined {
 export function accountStateInWords({ managed, configured, status }: Pick<Source, "managed" | "configured" | "status">): string {
   return managed && !configured ? t("Finish setting up") : STATE_WORDS[status]
 }
+
+const DAY_MS = 86_400_000
+
+/** How many days after `now`'s day a moment's day lies, by this Mac's clock: 0 for today, 1 for tomorrow, less for a day past. */
+function daysAhead(moment: Date, now: Date): number {
+  const startOfDay = (day: Date): number => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
+  // Rounded: a day on which the clocks change is an hour shorter or longer.
+  return Math.round((startOfDay(moment) - startOfDay(now)) / DAY_MS)
+}
+
+/** A day as it reads inside a sentence, by this Mac's clock: the month and the day, and the year of a day of another year. */
+function dateInWords(moment: Date, now: Date): string {
+  const year = moment.getFullYear() === now.getFullYear() ? {} : ({ year: "numeric" } as const)
+  return moment.toLocaleDateString("en-US", { month: "long", day: "numeric", ...year })
+}
+
+/** What a row says of an account's credential, and whether something is wrong with it. */
+export interface CredentialWords {
+  words: string
+  wrong: boolean
+}
+
+/** When the credential stops working, as the source said at the last check that passed. */
+function expiryInWords(expiresAt: Date, now: Date): CredentialWords {
+  const date = dateInWords(expiresAt, now)
+  // Only a check knows whether it has stopped: a time that has come is a reason to check, and no refusal.
+  if (expiresAt.getTime() <= now.getTime()) {
+    return {
+      words: t("The credential was to stop working on {date}. Check it, and replace it if the source refuses it.", { date }),
+      wrong: true
+    }
+  }
+  const days = daysAhead(expiresAt, now)
+  if (days === 0) return { words: t("The credential stops working today."), wrong: false }
+  if (days === 1) return { words: t("The credential stops working tomorrow."), wrong: false }
+  return { words: t("The credential stops working on {date}.", { date }), wrong: false }
+}
+
+/** What the account's check says of its credential that the user should know; null when it passed and nothing is to say. */
+export function credentialInWords(source: Source, now: Date): CredentialWords | null {
+  const { managed, configured, checking, check, secrets, candidate } = source
+  if (candidate?.state === "checking") return { words: t("Checking the new credential…"), wrong: false }
+  if (checking) return { words: t("Checking the credential…"), wrong: false }
+  if (secrets.some(({ held }) => !held)) {
+    // An account that is being connected is listed before its credential is sealed: only one that was used before has lost it.
+    return check !== null || configured
+      ? {
+          words: t(
+            "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise replace the credential."
+          ),
+          wrong: true
+        }
+      : {
+          words: t("Kuroko does not hold this account's credential yet. If that does not change in a moment, replace the credential."),
+          wrong: false
+        }
+  }
+  if (check === null) return managed ? { words: t("The credential has not been checked yet."), wrong: false } : null
+  if (check.error === "other_identity") {
+    return { words: t("The saved credential now acts as someone else than this account does. Replace it."), wrong: true }
+  }
+  if (check.answer?.problem === "auth_failed") {
+    return { words: t("Credential refused: the source did not accept it at the last check. Replace the credential."), wrong: true }
+  }
+  if (check.answer?.problem === "forbidden") {
+    const { missing } = check.answer
+    return {
+      words:
+        missing.length > 0
+          ? t("The credential lacks a permission Kuroko needs: {missing}. Add it at the source, then check again.", {
+              missing: missing.join(", ")
+            })
+          : t("The credential may not read what Kuroko needs. Give it read access at the source, then check again."),
+      wrong: true
+    }
+  }
+  if (check.error !== null) {
+    return { words: t("The last check could not be made ({code}). Check again in a moment.", { code: check.error }), wrong: true }
+  }
+  const expiresAt = check.answer?.expiresAt ?? null
+  return expiresAt === null ? null : expiryInWords(new Date(expiresAt), now)
+}
+
+/** Whether an account's word is drawn as a success: it reads, and nothing is wrong with its credential. */
+export function accountIsWell(source: Source, now: Date): boolean {
+  return source.managed && source.configured && source.status === "connected" && credentialInWords(source, now)?.wrong !== true
+}
+
+/** Why the core kept an account's old credential when a new one was offered, by the code of its check of the new one. */
+function refusalInWords(code: string): string {
+  switch (code) {
+    case "other_identity":
+      return t("The new credential acts as someone else than this account does, so Kuroko kept the old one.")
+    case "auth_failed":
+      return t("The source did not accept the new credential, so Kuroko kept the old one.")
+    case "forbidden":
+      return t("The new credential may not read what Kuroko needs, so Kuroko kept the old one.")
+    default:
+      return t("The new credential could not be checked ({code}), so Kuroko kept the old one. Try again in a moment.", { code })
+  }
+}
+
+/** What a row says of the credential last offered in place of the account's own, when the core did not take it; null otherwise. */
+export function candidateInWords({ candidate }: Pick<Source, "candidate">): string | null {
+  return candidate?.state === "refused" ? refusalInWords(candidate.problem ?? "refused") : null
+}
