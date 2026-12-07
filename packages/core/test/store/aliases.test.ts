@@ -239,6 +239,17 @@ describe("looking a name up", () => {
     expect(resolveName(db, "mo")).toEqual([])
   })
 
+  test("still finds a person by a name the user gave them while one of the two accounts that know them is on its way out", () => {
+    const db = twoAccounts()
+    person(db, "p-maya", "i-maya-tracker")
+    person(db, "p-maya", "i-maya-code", CODE)
+    nameByUser(db, "p-maya", "Mo")
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(resolveName(db, "mo")).toEqual([{ kind: "person", principalId: "p-maya" }])
+  })
+
   test("finds a thing that belongs to no account", () => {
     const db = timelineDatabase()
     insert(db, "entity", { id: "topic-1", type: "topic", label: "What is the retry cap?", created_at: CREATED })

@@ -21,6 +21,8 @@ const MAYA_CODE: PersonRef = { accountId: CODE, source: "github", ref: "github:u
 const THEO_CHAT: PersonRef = { accountId: CHAT, source: "slack", ref: "slack:user:U02" }
 /** What the code host says of Maya: her login, which it also gives as her name, and no address. */
 const LOGIN = { displayName: "MOkafor", handle: "MOkafor", email: null }
+/** The code host's no-reply address of Maya, which names her by the number it knows her under. */
+const NO_REPLY = "4101+mokafor@users.noreply.github.com"
 /** What the chat says of Theo. */
 const THEO = { displayName: "Theo Brandt", handle: "theo", email: "theo@example.test" }
 
@@ -259,6 +261,20 @@ describe("a later version of a person's event", () => {
     for (const name of ["Maya Okafor", "Maya Brandt"]) expect(resolveName(db, name)).toEqual(onlyPerson(ownPerson(MAYA)))
   })
 
+  test("that changes the display name of an identity that joined a person renames the person it joined, in the copy the table holds too", () => {
+    const db = threeAccounts()
+    // The chat's identity is seen later than the tracker's, so the person made for it is called what the tracker calls her.
+    recordPerson(db, version(MAYA_CHAT, { displayName: "Maya O.", at: LATER }))
+    recordPerson(db, version(MAYA))
+    const person = ownPerson(MAYA_CHAT)
+    expect(nameOf(db, person)).toEqual(named("Maya Okafor"))
+
+    recordPerson(db, version(MAYA, { displayName: "Maya Brandt", at: LATER }))
+
+    expect(read(db, MAYA)).toMatchObject({ principalId: person, linkMethod: "email", displayName: "Maya Brandt" })
+    expect(nameOf(db, person)).toEqual(named("Maya Brandt"))
+  })
+
   test("that arrives after a newer one adds its names and changes nothing the identity says now", () => {
     const db = threeAccounts()
     // Somebody the older version's address would join her to, were it her newest.
@@ -492,6 +508,70 @@ describe("a no-reply address of GitHub", () => {
     recordPerson(db, version(MAYA_CODE, LOGIN))
 
     expect(counts(db)).toEqual({ identities: 3, people: 3 })
+  })
+
+  test("joins nobody when it names two people, as when two accounts of the code host each know her under the number", () => {
+    const db = threeAccounts()
+    const second = "acct-code-second"
+    insertAccount(db, { id: second, source: "github", label: "A second code host", config: {}, status: "connected", createdAt: CREATED })
+    recordPerson(db, version(MAYA_CODE, LOGIN))
+    recordPerson(db, version({ ...MAYA_CODE, accountId: second }, LOGIN))
+
+    recordPerson(db, version(MAYA, { email: NO_REPLY }))
+
+    expect(read(db, MAYA)).toMatchObject({ linkMethod: "alone", principalId: ownPerson(MAYA), emailNorm: null })
+    expect(counts(db)).toEqual({ identities: 3, people: 3 })
+  })
+
+  test("does not move an identity that is joined already: it stays with the person it joined, and the address is not kept", () => {
+    const db = threeAccounts()
+    recordPerson(db, version(MAYA_CHAT))
+    recordPerson(db, version(MAYA))
+    recordPerson(db, version(MAYA_CODE, LOGIN))
+
+    recordPerson(db, version(MAYA, { email: NO_REPLY, at: LATER }))
+
+    expect(read(db, MAYA)).toMatchObject({ principalId: ownPerson(MAYA_CHAT), linkMethod: "email", emailNorm: null })
+    expect(counts(db)).toEqual({ identities: 3, people: 2 })
+  })
+
+  test("does not move an identity that somebody else has joined: its person stays whole", () => {
+    const db = threeAccounts()
+    recordPerson(db, version(MAYA))
+    recordPerson(db, version(MAYA_CHAT))
+    recordPerson(db, version(MAYA_CODE, LOGIN))
+
+    recordPerson(db, version(MAYA, { email: NO_REPLY, at: LATER }))
+
+    expect(read(db, MAYA)).toMatchObject({ principalId: ownPerson(MAYA), linkMethod: "alone", emailNorm: null })
+    expect(read(db, MAYA_CHAT).principalId).toBe(ownPerson(MAYA))
+    expect(counts(db)).toEqual({ identities: 3, people: 2 })
+  })
+
+  test.each([
+    ["has named", (db: Db, principalId: string): void => nameByUser(db, principalId, "Mo")],
+    ["has said is them", (db: Db, principalId: string): void => void db.run("UPDATE principal SET is_self = 1 WHERE id = ?", principalId)]
+  ] as const)("does not move an identity whose person the user %s: two people stay two, and nothing the user said is lost", (_, say) => {
+    const db = threeAccounts()
+    recordPerson(db, version(MAYA_CODE, LOGIN))
+    recordPerson(db, version(MAYA, { email: null }))
+    say(db, ownPerson(MAYA))
+
+    recordPerson(db, version(MAYA, { email: NO_REPLY, at: LATER }))
+
+    expect(read(db, MAYA)).toMatchObject({ linkMethod: "alone", principalId: ownPerson(MAYA), emailNorm: null })
+    expect(counts(db)).toEqual({ identities: 2, people: 2 })
+    expect(count(db, "alias WHERE origin = 'user'") + count(db, "principal WHERE is_self = 1")).toBe(1)
+  })
+
+  test("does not join a bot to the person GitHub knows: a bot joins nobody, whatever address it says", () => {
+    const db = threeAccounts()
+    recordPerson(db, version(MAYA_CODE, LOGIN))
+
+    recordPerson(db, version(MAYA, { displayName: "Deploy Helper", handle: "deploy", bot: true, email: NO_REPLY }))
+
+    expect(read(db, MAYA)).toMatchObject({ kind: "bot", emailNorm: null, linkMethod: "alone", principalId: ownPerson(MAYA) })
+    expect(counts(db)).toEqual({ identities: 2, people: 2 })
   })
 
   test.each([
