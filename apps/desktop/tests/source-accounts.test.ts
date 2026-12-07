@@ -11,6 +11,7 @@ import {
   type MethodName
 } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
+import { sourceRequests } from "../src/main/bridge/sources"
 import { sourceAccounts } from "../src/main/sources/accounts"
 import { handOverKeys } from "../src/main/vault/handOver"
 import { keychainBox } from "../src/main/vault/secretBox"
@@ -1375,5 +1376,37 @@ describe("an account of a source that the shell connects", () => {
       ["warn", "sources", "credential not sealed", { ...(removed as object), error: "Error" }],
       ["info", "sources", "account without a credential removed", removed]
     ])
+  })
+
+  // What a window sends goes through the bridge's own check of it to the shell's accounts, and the window asks for the check next.
+  it("is connected as a window asks it over the bridge, and the check the window asks for next passes on the credential it sent", async () => {
+    const tracker = new ScriptedSource()
+    // The source accepts the one credential and no other, so a check that passes found that one in the core.
+    tracker.checks((secrets, passed) => (secrets.token === TOKEN ? passed : { ...passed, problem: "auth_failed", identity: null }))
+    const { client, home } = await ownTestCore({ devMethods: true, connectors: tracker.registry })
+    await client.subscribe(["sources.changed"])
+    const { ready, accounts, vault, file, logged } = shell()
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+
+    const reply = await sourceRequests(accounts).connect({ source: "fixture", label: LABEL, secrets: { token: TOKEN } })
+    const [{ accountId }] = await accountsOf(client)
+    // A window asks for the check once the shell has answered, and the core takes it on the connection the secret came on.
+    await connection.client.call("sources.check", { accountId })
+    const [account] = await listed(client, ([checked]) => !checked.checking)
+
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(account).toMatchObject({
+      accountId,
+      label: LABEL,
+      managed: true,
+      configured: false,
+      secrets: [{ slot: "token", held: true }],
+      check: { error: null, answer: { problem: null } }
+    })
+    await connection.quiet()
+    expect(await vault.open(sourceSecretName(accountId, "token"))).toBe(TOKEN)
+    expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
   })
 })

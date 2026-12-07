@@ -1,6 +1,6 @@
-import type { MethodResult, SourceName } from "@kuroko/protocol"
+import type { MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { CoreFailure } from "@shared/ipc"
+import type { CoreFailure, SourceConnectReply, SourceSecrets } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { failureInWords } from "./unread"
@@ -56,17 +56,33 @@ export function runFailureInWords(lastError: string | null): string | null {
   return lastError === null ? null : t("The last run failed ({code})", { code: lastError })
 }
 
-/** What the panel says of one kind of source. */
-export interface SourceKind {
+// A word for each slot of one source's secrets. The condition has it worked out source by source: without it the kind of
+// whichever source would have to name every slot of every source, and no source's own kind would be one.
+type SecretWords<S extends SourceName> = S extends SourceName ? { [K in SourceSecretSlot<S>]: string } : never
+
+/** What the panel says of one kind of source, and of each secret an account of it holds. */
+export interface SourceKind<S extends SourceName = SourceName> {
   /** The source's name as its maker writes it. */
   name: string
+  /** Whether the panel offers to add an account of it: a source for development is connected from the command line. */
+  offered: boolean
   /** What an account of it is set to read, in the plural: its teams, its repositories. */
   containers: string
+  /** What each secret is called where it is made, by its slot, as it reads after "Paste the". */
+  secrets: SecretWords<S>
+  /** What to make at the source for Kuroko, in a sentence: a credential that can only read, and what it has to reach. */
+  credential: string
 }
 
 // A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
-const SOURCE_KINDS: Record<SourceName, SourceKind> = {
-  fixture: { name: t("Fixture"), containers: t("streams") }
+const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
+  fixture: {
+    name: t("Fixture"),
+    offered: false,
+    containers: t("streams"),
+    secrets: { token: t("token") },
+    credential: t("Any text will do: this source reads a folder of made-up events and asks no service.")
+  }
 }
 
 function isSourceName(source: string): source is SourceName {
@@ -76,6 +92,13 @@ function isSourceName(source: string): source is SourceName {
 /** What the panel says of a source by its name, or nothing for a source this build has no connector for. */
 export function sourceKind(source: string): SourceKind | undefined {
   return isSourceName(source) ? SOURCE_KINDS[source] : undefined
+}
+
+/** The sources the panel offers to add an account of, in the protocol's order. */
+export function offeredSources(): SourceName[] {
+  return Object.keys(SOURCE_KINDS)
+    .filter(isSourceName)
+    .filter((source) => SOURCE_KINDS[source].offered)
 }
 
 /** How an account stands, in a word: what is still to do for one that reads nothing yet, else what was asked of it. */
@@ -326,11 +349,47 @@ export function nothingOfferedInWords(source: string): string {
   })
 }
 
+/** The secrets as a form sends them, each without the blanks around a paste, by slot; null while one of the slots is empty. */
+export function typedSecrets(slots: readonly string[], typed: Readonly<Record<string, string>>): SourceSecrets | null {
+  const secrets = slots.map((slot): [string, string] => [slot, (typed[slot] ?? "").trim()])
+  return slots.length > 0 && secrets.every(([, value]) => value !== "") ? Object.fromEntries(secrets) : null
+}
+
+/** What a new account is called: what was typed, or the source's name as its maker writes it when nothing was. */
+export function typedLabel(typed: string, source: SourceName): string {
+  return typed.trim() === "" ? SOURCE_KINDS[source].name : typed.trim()
+}
+
+/** What the form that adds a source says of what connecting one sends, and to whom. */
+export function connectingInWords(): string {
+  return t(
+    "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question."
+  )
+}
+
+/** What a form does once the shell answered. */
+export interface AfterReply {
+  /** Whether what was typed is dropped from the window: once the shell took it. After a refusal it stays, to be sent again. */
+  emptied: boolean
+  /** Whether the window then asks the core to check the account. */
+  check: boolean
+}
+
+/** What follows the shell's answer to a connection: the credential of an account that was made is checked at once. */
+export function afterReply(reply: SourceConnectReply): AfterReply {
+  return { emptied: reply.ok, check: reply.ok }
+}
+
 /** What a row says when the core refused something asked of an account. */
 export function accountFailureInWords(error: CoreFailure): string {
   if (error.code === "conflict") return t("That does not fit where the account stands right now. Look at its row, then try again.")
   if (error.code === "not_found") return t("This account is gone, or is not one Kuroko runs.")
   return failureInWords(error)
+}
+
+/** Why a source was not connected, in words. */
+export function connectFailureInWords(reply: Extract<SourceConnectReply, { ok: false }>): string {
+  return "message" in reply ? reply.message : accountFailureInWords(reply.error)
 }
 
 /** What removing an account takes away, which is asked before it is done. */

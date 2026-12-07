@@ -27,7 +27,9 @@ import {
   SEND_CHANNELS,
   type MeetingReply,
   type ScreenAskReply,
-  type SourceRemoveReply
+  type SourceConnectReply,
+  type SourceRemoveReply,
+  type SourceSecrets
 } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
 
@@ -35,6 +37,7 @@ const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
 const SOURCE_SECRET = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.token"
 const ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+const MADE_UP_TOKEN = "made-up-token-a-window-sends"
 
 /** Stands in for Electron's safeStorage: what it seals holds no stretch of the key. `available` is the test's to turn off. */
 function standInKeychain() {
@@ -102,6 +105,8 @@ function bridge() {
   const vault = new Vault(vaultFile, { box: keychainBox(keychain), logger: { warn: () => {} } })
   /** The shell's accounts of sources, as much as the bridge uses: what a window asks of them, each answered as the test says. */
   const sources = {
+    connected: { ok: true, accountId: ACCOUNT } as SourceConnectReply,
+    connect: vi.fn(async (_request: { source: string; label?: string; secrets: SourceSecrets }) => sources.connected),
     removed: { ok: true } as SourceRemoveReply,
     remove: vi.fn(async (_request: { accountId: string }) => sources.removed)
   }
@@ -528,6 +533,122 @@ describe("a key a window sends", () => {
   it("comes back on no channel: none of the vault's answers with more than how the change went", () => {
     expect(INVOKE_CHANNELS.filter((channel) => channel.startsWith("vault:"))).toEqual(["vault:set", "vault:remove"])
     expect(EVENT_CHANNELS.filter((channel) => channel.startsWith("vault:"))).toEqual([])
+    // Nor does a source's credential: of an account a window is told by the core, which never holds one out.
+    expect(EVENT_CHANNELS.filter((channel) => channel.startsWith("sources:"))).toEqual([])
+  })
+})
+
+/** Every text among what a window sent, at whatever depth: what its user typed or chose, without the names it was sent under. */
+function textsSent(input: unknown): string[] {
+  if (typeof input === "string") return [input]
+  return typeof input === "object" && input !== null ? Object.values(input).flatMap(textsSent) : []
+}
+
+// The shell has a part in a connection: it seals the credential the account is made with. What a window sends is held
+// to the protocol's schemas of a source, a label and a secret, and a credential travels this one way.
+describe("a source a window asks to connect", () => {
+  const SECRETS = { token: MADE_UP_TOKEN }
+  const NOT_A_CREDENTIAL =
+    "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line."
+
+  it("reaches the shell's accounts with the source, the label and the secrets, and is answered what they answer", async () => {
+    const { sources, invoke } = bridge()
+    const request = { source: "fixture", label: "Made-up tracker", secrets: SECRETS }
+
+    expect(await invoke("sources:connect", request)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith(request)
+
+    // The vault's words for a credential it could not seal are written for a user, and go through as they are.
+    sources.connected = { ok: false, message: "The credential was not saved: a made-up reason. Try again." }
+    expect(await invoke("sources:connect", request)).toStrictEqual({
+      ok: false,
+      message: "The credential was not saved: a made-up reason. Try again."
+    })
+    // The core's own words for a refusal are a developer's: a window gets the code, and the key of words to show.
+    sources.connected = { ok: false, error: { code: "unavailable", messageKey: "sources.madeUp" } }
+    expect(await invoke("sources:connect", request)).toStrictEqual({
+      ok: false,
+      error: { code: "unavailable", messageKey: "sources.madeUp" }
+    })
+  })
+
+  // The core names an account that is given no label after its source.
+  it("reaches the shell's accounts with no label when the window sends none", async () => {
+    const { sources, invoke } = bridge()
+
+    expect(await invoke("sources:connect", { source: "fixture", secrets: SECRETS })).toStrictEqual({ ok: true, accountId: ACCOUNT })
+
+    expect(sources.connect.mock.calls).toStrictEqual([[{ source: "fixture", secrets: SECRETS }]])
+  })
+
+  const NOT_A_CONNECTION: Array<[string, unknown]> = [
+    ["for a source the protocol lacks", { source: "made-up-source", secrets: SECRETS }],
+    ["for no source", { secrets: SECRETS }],
+    ["sent with no secrets", { source: "fixture" }],
+    ["sent with secrets that hold none", { source: "fixture", secrets: {} }],
+    ["sent with a secret under a slot no source has", { source: "fixture", secrets: { password: MADE_UP_TOKEN } }],
+    [
+      "sent with a secret too many, under a slot no source has",
+      { source: "fixture", secrets: { ...SECRETS, password: "made-up-password" } }
+    ],
+    ["sent with an empty secret", { source: "fixture", secrets: { token: "" } }],
+    ["sent with a blank secret", { source: "fixture", secrets: { token: "   " } }],
+    ["sent with a secret on two lines", { source: "fixture", secrets: { token: "made-up\ntoken" } }],
+    ["sent with a secret of 501 characters", { source: "fixture", secrets: { token: "k".repeat(501) } }],
+    ["sent with a secret that is no text", { source: "fixture", secrets: { token: 7 } }],
+    ["sent with a label of 101 characters", { source: "fixture", label: "L".repeat(101), secrets: SECRETS }],
+    ["sent with an empty label", { source: "fixture", label: "", secrets: SECRETS }],
+    ["sent with options", { source: "fixture", options: { path: "/made/up/folder" }, secrets: SECRETS }],
+    ["sent with something more", { source: "fixture", secrets: SECRETS, also: "made-up-member" }],
+    ["sent as text alone", MADE_UP_TOKEN],
+    ["not sent at all", undefined]
+  ]
+
+  it.each(NOT_A_CONNECTION)(
+    "is refused in words for the user when it is %s, and the shell's accounts are asked nothing",
+    async (_how, input) => {
+      const { sources, invoke } = bridge()
+
+      const reply = await invoke("sources:connect", input)
+
+      expect(reply).toStrictEqual({ ok: false, message: NOT_A_CREDENTIAL })
+      // No refusal repeats what was sent: a credential that went the wrong way would otherwise come back in one.
+      const said = JSON.stringify(reply)
+      expect(textsSent(input).filter((text) => text !== "" && said.includes(text))).toEqual([])
+      expect(sources.connect).not.toHaveBeenCalled()
+    }
+  )
+
+  it("is taken with a secret of 500 characters and a label of 100", async () => {
+    const { sources, invoke } = bridge()
+    const request = { source: "fixture", label: "L".repeat(100), secrets: { token: "k".repeat(500) } }
+
+    expect(await invoke("sources:connect", request)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  // What the shell's accounts answer is a value. What they throw is no answer to a window, and goes the way of every channel's.
+  it("has a failure of the shell's accounts thrown on with its message, as every channel has", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources, invoke } = bridge()
+    sources.connect.mockRejectedValueOnce(new TypeError("a made-up failure of the shell's accounts"))
+
+    await expect(invoke("sources:connect", { source: "fixture", secrets: SECRETS })).rejects.toThrow(
+      "a made-up failure of the shell's accounts"
+    )
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("sources:connect")?.(stranger, { source: "fixture", secrets: SECRETS })).rejects.toThrow(
+      "Untrusted IPC sender"
+    )
+
+    expect(sources.connect).not.toHaveBeenCalled()
   })
 })
 

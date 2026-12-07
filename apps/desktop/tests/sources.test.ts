@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ERROR_CODES, METHODS, SOURCE_NAMES, type MethodResult } from "@kuroko/protocol"
+import { DEVELOPMENT_SOURCE_NAMES, ERROR_CODES, METHODS, SOURCE_NAMES, SOURCE_SECRET_SLOTS, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import {
@@ -9,8 +9,11 @@ import {
   accountFailureInWords,
   accountIsWell,
   accountStateInWords,
+  afterReply,
   candidateInWords,
   chosenContainers,
+  connectFailureInWords,
+  connectingInWords,
   credentialInWords,
   droppedInWords,
   failuresInWords,
@@ -21,6 +24,7 @@ import {
   leftOutInWords,
   NO_SOURCE_IN_WORDS,
   nothingOfferedInWords,
+  offeredSources,
   removalInWords,
   runFailureInWords,
   sinceChoices,
@@ -28,6 +32,8 @@ import {
   sourceStateInWords,
   streamFactsInWords,
   streamInWords,
+  typedLabel,
+  typedSecrets,
   type AccountControl,
   type CredentialWords,
   type Source,
@@ -140,7 +146,13 @@ describe("a source's state, in a word", () => {
 describe("the Sources section", () => {
   it("has words for every source the protocol lists, and for no other name", () => {
     expect(SOURCE_NAMES.filter((name) => sourceKind(name) === undefined)).toEqual([])
-    expect(sourceKind("fixture")).toEqual({ name: "Fixture", containers: "streams" })
+    expect(sourceKind("fixture")).toEqual({
+      name: "Fixture",
+      offered: false,
+      containers: "streams",
+      secrets: { token: "token" },
+      credential: "Any text will do: this source reads a folder of made-up events and asks no service."
+    })
     // The meetings Kuroko keeps are a source with no connector, and "constructor" is a name every object inherits.
     expect(sourceKind("meeting")).toBeUndefined()
     expect(sourceKind("constructor")).toBeUndefined()
@@ -154,6 +166,27 @@ describe("the Sources section", () => {
     expect(inWords(true, true)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
     // An account the core does not run is listed as not set up, whatever it reads: nothing is left to do for it here.
     expect(inWords(false, false)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
+  })
+
+  // A source for development needs what no form asks for, and is connected from the command line.
+  it("offers no source for development, and every other source the protocol lists, in the protocol's order", () => {
+    expect(offeredSources()).toEqual(SOURCE_NAMES.filter((name) => !DEVELOPMENT_SOURCE_NAMES.includes(name)))
+    expect(offeredSources().filter((name) => DEVELOPMENT_SOURCE_NAMES.includes(name))).toEqual([])
+  })
+
+  // A form has a field for each of them, and the shell takes a credential only with one secret for each slot.
+  it("names every secret of every source, by the slots the protocol gives the source and in their order", () => {
+    const named = SOURCE_NAMES.map((name) => Object.entries(sourceKind(name)?.secrets ?? {}))
+
+    expect(named.map((secrets) => secrets.map(([slot]) => slot))).toEqual(SOURCE_NAMES.map((name) => [...SOURCE_SECRET_SLOTS[name]]))
+    expect(named.flat().filter(([, word]) => word.trim() === "")).toEqual([])
+  })
+
+  it("says for every source what credential to make there, in a sentence of its own", () => {
+    const sentences = SOURCE_NAMES.map((name) => sourceKind(name)?.credential ?? "")
+
+    expect(sentences.filter((sentence) => !/^[A-Z].*\.$/.test(sentence))).toEqual([])
+    expect(new Set(sentences).size).toBe(SOURCE_NAMES.length)
   })
 })
 
@@ -553,6 +586,90 @@ describe("what a row asks before its account is removed", () => {
   })
 })
 
+describe("the secrets a form sends", () => {
+  it("takes the blanks around a paste off each secret", () => {
+    expect(typedSecrets(["token"], { token: "  made-up-token \n" })).toEqual({ token: "made-up-token" })
+    // What stands inside a secret is the secret's own.
+    expect(typedSecrets(["token"], { token: "\tmade-up token " })).toEqual({ token: "made-up token" })
+  })
+
+  it("is one for each slot of the form, in the slots' order, and none that was typed under another", () => {
+    const typed = { privateKey: "made-up-private-key", appId: " made-up-app-id", token: "made-up-token" }
+
+    const secrets = typedSecrets(["appId", "privateKey"], typed)
+
+    expect(secrets).toEqual({ appId: "made-up-app-id", privateKey: "made-up-private-key" })
+    expect(Object.keys(secrets ?? {})).toEqual(["appId", "privateKey"])
+  })
+
+  it("is nothing while a slot is empty or blank, and for no slot at all", () => {
+    expect(typedSecrets(["token"], {})).toBeNull()
+    expect(typedSecrets(["token"], { token: "" })).toBeNull()
+    expect(typedSecrets(["token"], { token: " \n\t" })).toBeNull()
+    expect(typedSecrets(["appId", "privateKey"], { appId: "made-up-app-id", privateKey: "  " })).toBeNull()
+    expect(typedSecrets(["appId", "privateKey"], { privateKey: "made-up-private-key" })).toBeNull()
+    expect(typedSecrets([], {})).toBeNull()
+    expect(typedSecrets([], { token: "made-up-token" })).toBeNull()
+  })
+
+  // What a form sends is held to the protocol's schema by the shell: a secret as it was pasted would be refused there.
+  it("is a credential the protocol takes", () => {
+    const secrets = typedSecrets(["token"], { token: "  made-up-token \n" })
+
+    expect(METHODS["sources.replaceCredential"].params.shape.secrets.parse(secrets)).toEqual({ token: "made-up-token" })
+  })
+})
+
+describe("what a new account is called", () => {
+  it("is what was typed without the blanks around it, and the source's name as its maker writes it when nothing was", () => {
+    expect(typedLabel("  Made-up tracker \n", "fixture")).toBe("Made-up tracker")
+    expect(typedLabel("fixture", "fixture")).toBe("fixture")
+    // The core would name the account after the source as the protocol writes it.
+    expect(typedLabel("", "fixture")).toBe("Fixture")
+    expect(typedLabel(" \n\t", "fixture")).toBe("Fixture")
+  })
+
+  it("is a label the protocol takes, whatever was typed within the field's 100 characters", () => {
+    const labels = ["", "   ", "L".repeat(100), ` ${"L".repeat(98)} `].map((typed) => typedLabel(typed, "fixture"))
+
+    expect(labels).toEqual(["Fixture", "Fixture", "L".repeat(100), "L".repeat(98)])
+    expect(labels.map((label) => METHODS["sources.connect"].params.shape.label.parse(label))).toEqual(labels)
+  })
+})
+
+describe("what a form does once the shell answered", () => {
+  it("empties the fields and asks for a check once a source was connected, and does neither after a refusal", () => {
+    expect(afterReply({ ok: true, accountId: "01JABCDEFGHJKMNPQRSTVWXYZ0" })).toEqual({ emptied: true, check: true })
+    // What was typed stays in the form, to be sent again.
+    expect(afterReply({ ok: false, message: "The credential was not saved: a made-up reason." })).toEqual({ emptied: false, check: false })
+    expect(afterReply({ ok: false, error: { code: "unavailable" } })).toEqual({ emptied: false, check: false })
+  })
+})
+
+describe("what the form that adds a source says", () => {
+  it("says what connecting a source sends, and to whom", () => {
+    expect(connectingInWords()).toBe(
+      "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question."
+    )
+  })
+
+  it("says why a source was not connected: the shell's own words as they are, and a refusal of the core's as the row says it", () => {
+    const notSealed =
+      "The credential was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then try again."
+
+    expect(connectFailureInWords({ ok: false, message: notSealed })).toBe(notSealed)
+    expect(connectFailureInWords({ ok: false, error: { code: "unavailable" } })).toBe(
+      "Kuroko's core is not running right now. Try again in a moment."
+    )
+    expect(connectFailureInWords({ ok: false, error: { code: "internal" } })).toBe(
+      "Kuroko couldn't do that (internal). Try again in a moment."
+    )
+    expect(ERROR_CODES.map((code) => connectFailureInWords({ ok: false, error: { code } }))).toEqual(
+      ERROR_CODES.map((code) => accountFailureInWords({ code }))
+    )
+  })
+})
+
 describe("how far back an account can be set to read", () => {
   const NOT_SET_UP = { configured: false, since: null }
 
@@ -944,6 +1061,9 @@ describe("every one of the panel's texts", () => {
       accountFailureInWords({ code: "conflict" }),
       accountFailureInWords({ code: "not_found" }),
       ...SOURCE_NAMES.map((name) => sourceKind(name)?.containers),
+      ...SOURCE_NAMES.flatMap((name) => Object.values(sourceKind(name)?.secrets ?? {})),
+      ...SOURCE_NAMES.map((name) => sourceKind(name)?.credential),
+      connectingInWords(),
       ...sinceChoices({ configured: false, since: null }, NOW).map(({ label }) => label),
       sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
       leftOutInWords(),
@@ -968,6 +1088,15 @@ describe("every one of the panel's texts", () => {
       "Start reading",
       "Save",
       "Saved.",
+      // So are the words of the form that adds a source, and what the section says while none is connected and one can be added.
+      "Add a source",
+      "Source",
+      "Name",
+      "Paste the {secret}",
+      "Add",
+      "No source is connected yet. Add one below.",
+      // What the shell says of a credential it cannot take is said by the form as it is.
+      "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line.",
       // One with a placeholder is listed as it is written, and so is each half of what a source holds.
       "Acts as {name}",
       "1 event",

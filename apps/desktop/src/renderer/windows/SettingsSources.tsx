@@ -2,10 +2,11 @@ import { useId } from "react"
 import { t } from "@shared/i18n"
 import { useCoreCall, useCoreStatus } from "@/lib/core"
 import { useEvent, useRefreshWhileVisible } from "@/lib/hooks"
-import { failuresInWords, holdingsInWords, NO_SOURCE_IN_WORDS, sourceStateInWords, type Source } from "@/lib/sources"
+import { failuresInWords, holdingsInWords, NO_SOURCE_IN_WORDS, offeredSources, sourceStateInWords, type Source } from "@/lib/sources"
 import { unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { SourceAccount, SourceStreams } from "./SettingsSourceAccount"
+import { AddSource } from "./SettingsSourceCredential"
 import { SettingsUnread } from "./SettingsUnread"
 
 /** How often the core is asked again while the window is in sight: no event says that a source was read. */
@@ -17,10 +18,12 @@ const STATE_LOOKS: Record<Source["status"], string> = {
   error: "text-amber-200"
 }
 
-/** The sources the core is connected to: how each account it runs stands, and what it has read from each. */
+/** The sources the core is connected to: how each account it runs stands, what it has read from each, and the form that adds one. */
 export function SettingsSources() {
   const list = useCoreCall("sources.list", {})
   const unread = unreadOf(useCoreStatus(), list)
+  // None where every source this build has is one for development: such a source is connected from the command line.
+  const offered = offeredSources()
   useRefreshWhileVisible(list.reload, REFRESH_MS)
   // An account that was connected, set up, checked or removed changes the list, wherever that was asked for.
   useEvent("core:event", (said) => {
@@ -35,15 +38,28 @@ export function SettingsSources() {
         )}
       </p>
       <SettingsUnread unread={unread} retry={list.reload} />
-      {list.data && <Sources sources={list.data.accounts} onChanged={list.changed} />}
+      {list.data && <Sources sources={list.data.accounts} adding={offered.length > 0} onChanged={list.changed} />}
+      {/* Drawn also while the list is not: the form holds what is typed into it, and the shell answers for a core that is away. */}
+      {offered.length > 0 && <AddSource offered={offered} onAdded={list.changed} />}
     </div>
   )
 }
 
+interface SourcesProps {
+  sources: Source[]
+  /** Whether the form that adds a source stands under the list. */
+  adding: boolean
+  onChanged: () => void
+}
+
 /** Each source the core lists, in the core's order, or how one is connected while there is none. */
-function Sources({ sources, onChanged }: { sources: Source[]; onChanged: () => void }) {
+function Sources({ sources, adding, onChanged }: SourcesProps) {
   if (sources.length === 0) {
-    return <p className="selectable max-w-prose text-body text-fg-3">{NO_SOURCE_IN_WORDS}</p>
+    return (
+      <p className="selectable max-w-prose text-body text-fg-3">
+        {adding ? t("No source is connected yet. Add one below.") : NO_SOURCE_IN_WORDS}
+      </p>
+    )
   }
   const now = new Date()
   return (

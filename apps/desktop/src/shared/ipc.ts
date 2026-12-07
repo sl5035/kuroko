@@ -11,6 +11,7 @@ import type {
   MethodResult,
   METHODS,
   SecretName,
+  SourceName,
   SourceSecretSlot
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
@@ -135,6 +136,11 @@ export interface InvokeMap {
   /** Removes a key from the vault and has the core forget it. */
   "vault:remove": (key: { name: SecretName }) => VaultReply
 
+  /**
+   * Connects an account of a source: the core makes the account, and the shell seals its credential and hands it over.
+   * `secrets` holds one for each slot of the source. The window then asks the core to check it (`sources.check`).
+   */
+  "sources:connect": (request: { source: SourceName; label?: string; secrets: SourceSecrets }) => SourceConnectReply
   /** Removes an account, everything read through it, and its credential. */
   "sources:remove": (request: { accountId: string }) => SourceRemoveReply
 }
@@ -198,6 +204,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "capture:state",
   "vault:set",
   "vault:remove",
+  "sources:connect",
   "sources:remove"
 ]
 
