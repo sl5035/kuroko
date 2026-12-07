@@ -1,5 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
+import type { Clock } from "@kuroko/core/clock"
+import { FakeClock, type runRecorder } from "@kuroko/core/testing"
 import { describe, expect, test } from "vitest"
 import { run, SMALL_WORKSPACE_DIR } from "../src/cli"
 import { workspaceFiles } from "../src/workspaces/emit"
@@ -16,6 +18,17 @@ const USAGE = `usage: pnpm eval <command>
   bench-search [--chunks <n>]
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
                      unless told otherwise, and write the result to packages/evals/results/bench-search.json
+  record <source> --container <id> --during <instant> --planted <text> [options]
+                     ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
+                     fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's
+                     two groups of changes are made, and again with --after-removals when its removals are
+  probe <source> [--container <id>] [--during <instant>] [options]
+                     ask the account and print counts, statuses and the headers that tell of a limit; nothing is written
+      --container, --planted, --header, --reads and --replace <text>=<made-up> may each be given more than once;
+      --since <instant>, --options <json>, --out <folder> and --home <folder> once. The account's secret is read from
+      KUROKO_RECORD_ and the source's and the slot's names in capitals, as KUROKO_RECORD_GITHUB_TOKEN. With --home, the
+      source is asked at the address on this Mac that the setting sources.endpoints of the core serving that folder gives
+      it, and never at its own
 `
 const FILE_NAMES = [
   "docs.jsonl",
@@ -43,6 +56,25 @@ async function writtenWorkspaceDir(): Promise<string> {
 /** The text of every file in a folder, by name. */
 function readFolder(dir: string): Record<string, string> {
   return Object.fromEntries(fs.readdirSync(dir).map((name) => [name, fs.readFileSync(path.join(dir, name), "utf8")]))
+}
+
+/** What a recorder was handed of the command line and of the process it runs in. */
+interface Handed {
+  argv: string[]
+  env: Record<string, string | undefined>
+  clock: Clock
+}
+
+/** A recorder of a test's own, which asks no source: it keeps what it is handed, says a line on each stream and answers `status`. */
+function recorderOf(status: number): { recorder: typeof runRecorder; handed: Handed[] } {
+  const handed: Handed[] = []
+  const recorder: typeof runRecorder = (argv, host, seams) => {
+    handed.push({ argv, env: host.env, clock: seams.clock })
+    host.stdout.write("said\n")
+    host.stderr.write("failed\n")
+    return Promise.resolve(status)
+  }
+  return { recorder, handed }
 }
 
 describe("pnpm eval fixtures", () => {
@@ -179,7 +211,10 @@ describe("a command line that is not understood", () => {
     [["bench-search", "--chunks"]],
     [["bench-search", "--chunks", "0"]],
     [["bench-search", "2000"]],
-    [["Bench-search"]]
+    [["Bench-search"]],
+    [["Record", "fixture"]],
+    [["probes", "fixture"]],
+    [["--container", "chat", "record", "fixture"]]
   ])("%j prints the usage to stderr, exits with 2 and writes nothing", async (argv) => {
     const dir = ownWorkspaceDir()
     const { host, stdout, stderr } = fakeHost()
@@ -188,5 +223,47 @@ describe("a command line that is not understood", () => {
 
     expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: "", stderr: USAGE })
     expect(fs.existsSync(dir)).toBe(false)
+  })
+})
+
+describe("pnpm eval record and pnpm eval probe", () => {
+  test.each(["record", "probe"])("hand %s to the recorder with the process's environment, its streams and a clock", async (command) => {
+    const dir = ownWorkspaceDir()
+    const { host, stdout, stderr } = fakeHost()
+    const env = { KUROKO_RECORD_FIXTURE_TOKEN: "made-up-token" }
+    const clock = new FakeClock()
+    const { recorder, handed } = recorderOf(1)
+    const argv = [command, "fixture", "--container", "chat"]
+
+    expect(await run(argv, { ...host, env }, dir, { clock, recorder })).toBe(1)
+
+    expect(handed).toHaveLength(1)
+    expect(handed[0]?.argv).toEqual(argv)
+    expect(handed[0]?.env).toBe(env)
+    expect(handed[0]?.clock).toBe(clock)
+    expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: "said\n", stderr: "failed\n" })
+    expect(fs.existsSync(dir)).toBe(false)
+  })
+
+  test.each([0, 1, 2])("answer with the recorder's own status, %i", async (status) => {
+    const { recorder } = recorderOf(status)
+
+    expect(await run(["probe", "fixture"], fakeHost().host, ownWorkspaceDir(), { clock: new FakeClock(), recorder })).toBe(status)
+  })
+
+  test("a host that brings no environment hands the recorder an empty one", async () => {
+    const { recorder, handed } = recorderOf(0)
+
+    await run(["probe", "fixture"], fakeHost().host, ownWorkspaceDir(), { clock: new FakeClock(), recorder })
+
+    expect(handed.map(({ env }) => env)).toEqual([{}])
+  })
+
+  test("a run that brings no clock hands the recorder one all the same, as the process's own run does", async () => {
+    const { recorder, handed } = recorderOf(0)
+
+    await run(["probe", "fixture"], fakeHost().host, ownWorkspaceDir(), { recorder })
+
+    expect(handed.map(({ clock }) => typeof clock.sleep)).toEqual(["function"])
   })
 })

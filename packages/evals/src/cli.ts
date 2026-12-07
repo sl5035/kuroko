@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { systemClock, type Clock } from "@kuroko/core/clock"
+import { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder } from "@kuroko/core/testing"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { workspaceFiles } from "./workspaces/emit"
@@ -10,6 +11,8 @@ import { SMALL_WORLD } from "./workspaces/small"
 export interface EvalHost {
   stdout: { write(text: string): unknown }
   stderr: { write(text: string): unknown }
+  /** The environment the recorder reads a throwaway account's secret from; no other command reads it. */
+  env?: Record<string, string | undefined>
 }
 
 /** What a test hands a command in place of the real clock, which a benchmark times its work on, and of where a result is kept. */
@@ -19,6 +22,8 @@ export interface RunSeams {
   resultFile?: string
   /** The folder the retrieval suite's result is written into. */
   resultDir?: string
+  /** What runs `record` and `probe`, in place of the recorder, which asks a source. */
+  recorder?: typeof runRecorder
 }
 
 /** Where the small workspace is kept: fixtures/workspaces/small at the repository's root. */
@@ -33,7 +38,8 @@ const USAGE = `usage: pnpm eval <command>
                      packages/evals/results/retrieval-small.json; no model is called
   bench-search [--chunks <n>]
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
-                     unless told otherwise, and write the result to packages/evals/results/bench-search.json`
+                     unless told otherwise, and write the result to packages/evals/results/bench-search.json
+${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
 const EXIT_OK = 0
@@ -42,9 +48,14 @@ const EXIT_USAGE = 2
 
 /**
  * Runs one `pnpm eval` command and resolves to its exit status: 0 when it worked, 1 when the files in `dir` are not what
- * the code produces, 2 when the command was not understood.
+ * the code produces or a recording or a probe failed, 2 when the command was not understood.
  */
 export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WORKSPACE_DIR, seams: RunSeams = {}): Promise<number> {
+  if (RECORDER_COMMANDS.some((command) => command === argv[0])) {
+    // The recorder reads its own command line, and says in a line of its own what it does not understand of it.
+    const recorderHost = { env: host.env ?? {}, stdout: host.stdout, stderr: host.stderr }
+    return (seams.recorder ?? runRecorder)(argv, recorderHost, { clock: seams.clock ?? systemClock() })
+  }
   const benchOptions = argv[0] === BENCH_SEARCH ? parseBenchArgs(argv.slice(1)) : undefined
   if (benchOptions !== undefined) {
     return runSearchBench(benchOptions, host, { clock: seams.clock ?? systemClock(), resultFile: seams.resultFile ?? BENCH_RESULT_FILE })
