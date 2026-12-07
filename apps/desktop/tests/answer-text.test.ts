@@ -196,6 +196,17 @@ describe("how an answer ended, beyond the words for it", () => {
     )
   })
 
+  // A line that was withdrawn keeps its place and says nothing, so it is no line the answer rests on.
+  it("says of a partial answer what the lines that stand rest on, whatever a withdrawn line rested on", () => {
+    expect(endInWords(ended({ state: "partial", lines: [WITHDRAWN, OF_THE_SCREEN] }))).toBe(
+      "It rests on your screen alone: no source was checked against it."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [WITHDRAWN, CITING, OF_THE_SCREEN] }))).toBe(
+      "Only part of the reply passed its checks."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [WITHDRAWN] }))).toBe("Only part of the reply passed its checks.")
+  })
+
   it("says in the place of an answer the core has no more that it went with the meeting it was asked in", () => {
     expect(goneInWords()).toBe("An answer that was here is no longer kept: the meeting it was asked in has been erased.")
   })

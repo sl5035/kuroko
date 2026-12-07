@@ -8,6 +8,7 @@ import {
   namesSources,
   NO_ANSWERS,
   shownAnswers,
+  standingSources,
   unsettled,
   type AnswerAction,
   type AnswerEvent,
@@ -344,6 +345,36 @@ describe("what the check of a line came to", () => {
       unchecked(HEADLINE),
       withdrawn(BULLET, "contradicted")
     ])
+  })
+
+  it("leaves the sources an answer shows as the window was told them, the very list, while no line is withdrawn", () => {
+    const [answer] = shown(...both, check("a1", 1, SUPPORTED), check("a1", 2, NOT_STATED))
+    const [underWay] = shown(asked("a1"), state("a1", "generating"), cited("a1", [TICKET, MEETING]), line("a1", HEADLINE))
+
+    expect(standingSources(answer)).toBe(answer.sources)
+    expect(standingSources(answer)).toEqual([TICKET_KEPT, MEETING_KEPT])
+    // The core tells a source before the line that cites it: one that no line cites yet is shown all the same.
+    expect(standingSources(underWay)).toBe(underWay.sources)
+    expect(standingSources(underWay)).toEqual([TICKET_KEPT, MEETING_KEPT])
+  })
+
+  // The core tells an answer's sources once, and what only a withdrawn line rested on is no source of what is left.
+  it("takes what only a withdrawn line cited out of the sources an answer shows, and a line that comes later brings it back", () => {
+    expect(standingSources(shown(...both, check("a1", 2, CONTRADICTED))[0])).toEqual([TICKET_KEPT])
+    const headlineGone = shown(...both, check("a1", 1, CONTRADICTED), check("a1", 2, WENT_ALONG))[0]
+    expect(standingSources(headlineGone)).toEqual([])
+    // What the window was told is kept, since the core does not tell a source twice.
+    expect(headlineGone.sources).toEqual([TICKET_KEPT, MEETING_KEPT])
+    const third: AnswerLine = { ...BULLET, n: 3, citations: [2] }
+    expect(standingSources(shown(...both, check("a1", 2, CONTRADICTED), line("a1", third))[0])).toEqual([TICKET_KEPT, MEETING_KEPT])
+  })
+
+  it("shows of an answer read back with a withdrawn line the sources the core stored, which are the standing lines' already", () => {
+    const lines = [{ ...HEADLINE, state: "confirmed", reason: "supported", confirmed: true } as const, withdrawn(BULLET, "contradicted")]
+    const [answer] = shown(asked("a1"), stored("a1", { lines, citations: [{ n: 1, chunkId: "c1", source: "linear" }] }))
+
+    expect(answer.lines).toEqual(lines)
+    expect(standingSources(answer)).toEqual([TICKET_STORED])
   })
 })
 

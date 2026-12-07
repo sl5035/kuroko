@@ -241,6 +241,15 @@ export function namesSources({ lines }: Pick<AnswerView, "lines">): boolean {
   return lines.length > 0
 }
 
+/**
+ * The sources an answer shows. Once a line of it was withdrawn they are the ones a line that stands cites: the core
+ * tells an answer's sources once, and what only a withdrawn line rested on is no source of what is left.
+ */
+export function standingSources({ lines, sources }: Pick<AnswerView, "lines" | "sources">): AnswerSource[] {
+  if (!lines.some(({ state }) => state === "withdrawn")) return sources
+  return sources.filter(({ n }) => lines.some(({ citations }) => citations.includes(n)))
+}
+
 /** The answers a window holds, as a reducer over what the shell lists, what the core says and what the core has stored. */
 export function answersReducer(answers: AnswerView[], action: AnswerAction): AnswerView[] {
   switch (action.type) {

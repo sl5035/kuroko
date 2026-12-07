@@ -98,7 +98,9 @@ export function endInWords({ state, reason, error, lines, stored }: Ended): stri
   if (stored && lines.length === 0) return t("Its lines are no longer kept: a source it was written from has been deleted.")
   if (state === "conflicting") return t("Nothing says which of them holds.")
   if (state === "cited") return null
-  return lines.length > 0 && lines.every(({ screenOnly }) => screenOnly)
+  // A line that was withdrawn keeps its place and says nothing: what the answer rests on is what its other lines rest on.
+  const standing = lines.filter((line) => line.state !== "withdrawn")
+  return standing.length > 0 && standing.every(({ screenOnly }) => screenOnly)
     ? t("It rests on your screen alone: no source was checked against it.")
     : t("Only part of the reply passed its checks.")
 }

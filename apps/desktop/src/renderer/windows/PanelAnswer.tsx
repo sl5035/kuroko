@@ -1,8 +1,8 @@
 import { memo, useState } from "react"
-import { Check, CircleDashed, Minus, Split, Square, ThumbsDown, ThumbsUp, TriangleAlert, type LucideIcon } from "lucide-react"
+import { Check, CircleDashed, Minus, Split, Square, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, type LucideIcon } from "lucide-react"
 import { t } from "@shared/i18n"
 import { api, log } from "@/lib/api"
-import type { AnswerLine, AnswerSource, AnswerVerdict, AnswerView } from "@/lib/answerState"
+import { standingSources, type AnswerLine, type AnswerSource, type AnswerVerdict, type AnswerView } from "@/lib/answerState"
 import {
   askerInWords,
   checkInWords,
@@ -38,7 +38,7 @@ const ENDS: Record<Outcome, { mark: LucideIcon; look: string; judged: boolean }>
 
 /**
  * How the check of a line that stands is drawn behind it: its word in a chip, not confirmed plainly unlike confirmed.
- * A look for each such state the protocol has, which the compiler asks for.
+ * A look for each such state the protocol has, which the compiler asks for. A withdrawn line is a row of its own.
  */
 const CHECKS: Record<Exclude<AnswerLine["state"], "withdrawn">, string> = {
   checking: "text-fg-3",
@@ -79,7 +79,8 @@ interface PanelAnswerProps {
  * a link, a picture or markup. A source is opened by the shell, which is named the answer and the source's number.
  */
 export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource, onDescribeSource, ...controls }: PanelAnswerProps) {
-  const { answerId, question, lines, sources } = answer
+  const { answerId, question, lines } = answer
+  const sources = standingSources(answer)
   const [open, setOpen] = useState<number | null>(null)
   const notConfirmed = notConfirmedInWords(answer)
   const search = searchInWords(answer)
@@ -95,25 +96,27 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
         <span className="mr-1.5 text-meta font-medium text-fg-4">{askerInWords(answer)}</span>
         {question}
       </p>
-      {lines.map((line, i) => (
-        <p key={i} className={cn("text-content", line.kind === "headline" ? "font-semibold text-white" : "pl-3 text-fg-2")}>
-          {line.text}{" "}
-          {line.citations.map((n) => {
-            const source = sources.find((known) => known.n === n)
-            return <SourceChip key={n} n={n} open={open === n} onToggle={source && (() => toggle(source))} />
-          })}
-          {line.screenOnly && (
-            <span title={screenOnlyInWords()} className={cn(CHIP, "bg-white/[0.06] text-fg-3")}>
-              {t("Screen only")}
-            </span>
-          )}
-          {line.state !== "withdrawn" && (
+      {lines.map((line, i) =>
+        line.state === "withdrawn" ? (
+          <WithdrawnLine key={i} line={line} />
+        ) : (
+          <p key={i} className={cn("text-content", line.kind === "headline" ? "font-semibold text-white" : "pl-3 text-fg-2")}>
+            {line.text}{" "}
+            {line.citations.map((n) => {
+              const source = sources.find((known) => known.n === n)
+              return <SourceChip key={n} n={n} open={open === n} onToggle={source && (() => toggle(source))} />
+            })}
+            {line.screenOnly && (
+              <span title={screenOnlyInWords()} className={cn(CHIP, "bg-white/[0.06] text-fg-3")}>
+                {t("Screen only")}
+              </span>
+            )}
             <span title={checkReasonInWords(line)} className={cn(CHIP, CHECK_CHIP, CHECKS[line.state])}>
               {checkInWords(line.state)}
             </span>
-          )}
-        </p>
-      ))}
+          </p>
+        )
+      )}
       {sources.length > 0 && (
         <ul aria-label={t("Sources")} className="mt-2 space-y-0.5">
           {sources.map((source) => (
@@ -133,6 +136,20 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
     </article>
   )
 })
+
+/**
+ * What a withdrawn line leaves in its place: a mark, the word for it and why it went, and nothing of what it said.
+ * It was on screen before it was taken back, so its place is not closed up as if it had never been there.
+ */
+function WithdrawnLine({ line }: { line: AnswerLine }) {
+  return (
+    <p className={line.kind === "bullet" ? "pl-3 text-ui text-fg-3" : "text-ui text-fg-3"}>
+      <Undo2 aria-hidden className="mr-1 inline h-3 w-3 align-[-1px] text-amber-200" />
+      <span className="font-medium text-amber-200">{checkInWords(line.state)}</span>
+      {` · ${checkReasonInWords(line)}`}
+    </p>
+  )
+}
 
 /** The number of a source a line rests on. It opens that source's row, once the core has said what the source is. */
 function SourceChip({ n, open, onToggle }: { n: number; open: boolean; onToggle: (() => void) | undefined }) {
