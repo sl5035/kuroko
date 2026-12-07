@@ -16,6 +16,7 @@ import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { CLAIMS_VERSION } from "../../src/ledger/claims"
 import { ensureEntity } from "../../src/ledger/facts"
 import { entityIdOf, identityIdOf, recordDerivationIdOf } from "../../src/ledger/ids"
+import { subjectTimeline } from "../../src/ledger/timeline"
 import {
   dueJobs,
   insertClaim,
@@ -42,6 +43,8 @@ import {
   line,
   message,
   MINUTE,
+  NUMBER_FOURTEEN,
+  numberFourteen,
   openBench,
   OTHER_ACCOUNT,
   person,
@@ -137,12 +140,17 @@ function removalAsDocument(op: "tombstone" | "absent", objectId: string, minute:
 
 /** Stores by hand a version of the issue as another build might have stored it: the append takes no content the schema refuses. */
 function refused(db: Db, minute: number): string {
+  return byHand(db, minute, "issue", { key: `BAD-${minute}` })
+}
+
+/** Stores by hand, under the issue's id, a version of a kind and with a content that the append would not take there. */
+function byHand(db: Db, minute: number, kind: string, payload: unknown): string {
   const eventId = `event-by-hand-${minute}`
   insert(db, "source_event", {
     event_id: eventId,
     account_id: ACCOUNT,
     source: "linear",
-    kind: "issue",
+    kind,
     object_id: ITEM.objectId,
     source_version: at(minute),
     op: "upsert",
@@ -152,7 +160,7 @@ function refused(db: Db, minute: number): string {
     actor_ref: null,
     content_hash: "by-hand",
     visibility: "public",
-    payload_json: JSON.stringify({ key: `BAD-${minute}` })
+    payload_json: JSON.stringify(payload)
   })
   return eventId
 }
@@ -588,14 +596,37 @@ describe("the facts job", () => {
     expect(held(bench.db, "status", PULL)).toBe("open[09:03,open)")
   })
 
-  test("reads only the versions that are an item's: an older one of another kind under the item's id says nothing of it", async () => {
+  test("reads only the versions that are an item's: an older one of another kind that an earlier build stored under the item's id says nothing of it", async () => {
     const bench = openBench()
-    append(bench, [document(ITEM.objectId, {}, { source: "linear", occurredAt: at(1) }), version(5, [handOver(5)])])
+    // By hand: the append of this build takes no content of another kind under an id it holds content under.
+    byHand(bench.db, 1, "document", document(ITEM.objectId).payload)
+    append(bench, [version(5, [handOver(5)])])
 
     expect(await reader(bench).read()).toEqual({ done: 1, failed: 0 })
 
     expect(held(bench.db, "owner")).toBe("Maya Okafor[09:00,09:05) Theo Brandt[09:05,open)")
     expect(bench.db.all("SELECT DISTINCT event_seq AS seq FROM claim")).toEqual([{ seq: 2 }])
+  })
+
+  test("follows an issue that its source made a pull request under its id: each version asks for a reading, the merged state is the one believed, and the one subject is the pull request", async () => {
+    const bench = openBench()
+    const item: ObjectRef = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+    const { told, seams } = reader(bench)
+    const merged: Partial<PayloadOf<"issue">> = { fields: { status: "merged", assignee: null }, statusCategory: "done" }
+
+    // Open as an issue, open as the pull request it was made, and merged.
+    for (const event of [numberFourteen("issue", 1), numberFourteen("pull_request", 5), numberFourteen("pull_request", 9, merged)]) {
+      expect(append(bench, [event])).toMatchObject({ inserted: 1, failures: 0 })
+      expect(await drain(bench, factDerivationHandlers(seams), { ignoreDelays: true })).toEqual({ done: 1, failed: 0 })
+    }
+
+    expect(count(bench.db, "sync_failure")).toBe(0)
+    expect(held(bench.db, "status", item)).toBe("open[09:01,09:09) merged[09:09,open)")
+    const timeline = subjectTimeline(bench.db, entityIdOf(item))
+    expect(timeline?.subject).toMatchObject({ type: "pull_request", label: "#14" })
+    expect(timeline?.keys.map((key) => [key.predicate, key.current.map((fact) => fact.text)])).toEqual([["status", ["merged"]]])
+    expect(resolveName(bench.db, "#14")).toEqual([{ kind: "entity", entityId: entityIdOf(item), type: "pull_request" }])
+    expect(told).toEqual([[entityIdOf(item)], [entityIdOf(item)]])
   })
 
   test("counts in the log, with no word of the item, the changes whose earlier side is not what the record gave", async () => {
@@ -779,6 +810,35 @@ describe("the facts of an item that is gone", () => {
     expect(count(bench.db, "claim")).toBe(0)
     expect(told).toEqual([[SUBJECT], [SUBJECT]])
   })
+
+  test.each<[string, (page: SourceEvent, gone: SourceEvent, goneAsPage: SourceEvent) => SourceEvent[][]]>([
+    ["behind its absence, in the absence's batch", (page, gone) => [[gone, page]]],
+    ["while it is live, before its absence", (page, gone) => [[page], [gone]]],
+    ["while it is live, before an absence that names the document's kind", (page, _gone, goneAsPage) => [[page], [goneAsPage]]],
+    ["behind its absence, once the absence's reading has run", (page, gone) => [[gone], [page]]]
+  ])(
+    "stop being believed when the item goes out of sight also where a document arrived under its id, %s: the log took no such version, and the item is an item still",
+    async (_when, arriving) => {
+      const bench = openBench()
+      const { told, seams } = reader(bench)
+      const readWhatIsQueued = (): Promise<RunSummary> => drain(bench, factDerivationHandlers(seams), { ignoreDelays: true })
+      append(bench, [version(1, [handOver(1)])])
+      await readWhatIsQueued()
+      const page = document(ITEM.objectId, {}, { source: "linear", occurredAt: at(4) })
+
+      for (const batch of arriving(page, removal("absent", version(1), at(7)), removal("absent", page, at(7)))) {
+        append(bench, batch)
+        await readWhatIsQueued()
+      }
+
+      expect(held(bench.db, "owner")).toBe("")
+      expect(bench.db.all("SELECT retract_reason AS reason, count(*) AS n FROM fact GROUP BY 1")).toEqual([{ reason: "gone", n: 3 }])
+      expect(count(bench.db, "claim")).toBe(0)
+      expect(told).toEqual([[SUBJECT], [SUBJECT]])
+      expect(readHead(bench.db, ITEM)).toMatchObject({ kind: "issue", op: "absent" })
+      expect(bench.db.all("SELECT kind FROM source_event WHERE op = 'upsert'")).toEqual([{ kind: "issue" }])
+    }
+  )
 
   test("leave an item that is out of sight under the name it has: a version that arrived behind the absence gave its head another key, and the job writes no name", async () => {
     const bench = openBench()

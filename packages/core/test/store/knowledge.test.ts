@@ -5,6 +5,7 @@ import { insertAccount } from "../../src/store/accounts"
 import { openDatabase, type Db } from "../../src/store/database"
 import {
   erasePayloadsBefore,
+  hasContentOfAnotherKind,
   insertEvent,
   keptVersions,
   liveComments,
@@ -287,6 +288,79 @@ describe("the live set", () => {
     expect(steps).toContain("SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)")
     expect(steps).not.toContain("TEMP B-TREE")
   })
+
+  test("hasContentOfAnotherKind says whether the log holds a version with content of the object under a kind that is none of those given", () => {
+    const db = knowledgeDatabase()
+    insertAccount(db, {
+      id: "acct-side",
+      source: "fixture",
+      label: "Another workspace",
+      config: {},
+      status: "connected",
+      createdAt: minute(0)
+    })
+    const ref = (objectId: string) => ({ accountId: ACCOUNT, source: SOURCE, objectId })
+    put(db, { objectId: "issue-1", kind: "issue" })
+    put(db, { objectId: "issue-1", kind: "issue", createdAt: minute(2) })
+    // A removal carries no content: the kind it names is no kind of its object's.
+    put(db, { objectId: "issue-1", kind: "document", op: "absent", createdAt: minute(3) })
+    put(db, { objectId: "gone-1", kind: "message", op: "tombstone" })
+    // The same id under another source and in another account names another object.
+    put(db, { objectId: "issue-2", kind: "issue" })
+    put(db, { objectId: "issue-2", kind: "document", source: "linear" })
+    put(db, { objectId: "issue-2", kind: "document", accountId: "acct-side" })
+
+    expect(hasContentOfAnotherKind(db, ref("issue-1"), ["issue"])).toBe(false)
+    expect(hasContentOfAnotherKind(db, ref("issue-1"), ["document"])).toBe(true)
+    expect(hasContentOfAnotherKind(db, ref("gone-1"), ["issue"])).toBe(false)
+    expect(hasContentOfAnotherKind(db, ref("never-seen"), ["issue"])).toBe(false)
+    expect(hasContentOfAnotherKind(db, ref("issue-2"), ["issue"])).toBe(false)
+  })
+
+  test("hasContentOfAnotherKind takes each kind it is given as the object's own: an issue's content is no other kind for an item, and is one for a document", () => {
+    const db = knowledgeDatabase()
+    const ref = (objectId: string) => ({ accountId: ACCOUNT, source: SOURCE, objectId })
+    put(db, { objectId: "item-1", kind: "issue" })
+    put(db, { objectId: "item-2", kind: "issue" })
+    put(db, { objectId: "item-2", kind: "pull_request", createdAt: minute(2) })
+    put(db, { objectId: "page-1", kind: "document" })
+
+    for (const item of ["item-1", "item-2"]) {
+      expect(hasContentOfAnotherKind(db, ref(item), ["issue", "pull_request"]), item).toBe(false)
+      expect(hasContentOfAnotherKind(db, ref(item), ["pull_request", "issue"]), item).toBe(false)
+      expect(hasContentOfAnotherKind(db, ref(item), ["document"]), item).toBe(true)
+    }
+    // Asked with one of the two alone, the other is another kind: which kinds share an id is the caller's to say.
+    expect(hasContentOfAnotherKind(db, ref("item-2"), ["pull_request"])).toBe(true)
+    expect(hasContentOfAnotherKind(db, ref("page-1"), ["issue", "pull_request"])).toBe(true)
+    expect(hasContentOfAnotherKind(db, ref("page-1"), ["document"])).toBe(false)
+  })
+
+  test("hasContentOfAnotherKind counts a version whose content a deletion erased: its row still says its kind", () => {
+    const db = knowledgeDatabase()
+    const ref = { accountId: ACCOUNT, source: SOURCE, objectId: "issue-1" }
+    put(db, { objectId: "issue-1", kind: "issue" })
+    put(db, { objectId: "issue-1", kind: "issue", op: "tombstone", createdAt: minute(3) })
+
+    expect(erasePayloadsBefore(db, ref, { occurredAt: minute(3), sourceVersion: "v2" })).toBe(1)
+
+    expect(keptVersions(db, ref)).toEqual([])
+    expect(hasContentOfAnotherKind(db, ref, ["document"])).toBe(true)
+    expect(hasContentOfAnotherKind(db, ref, ["issue"])).toBe(false)
+  })
+
+  test.each([[["document"]], [["issue", "pull_request"]]])(
+    "hasContentOfAnotherKind finds an object's versions through the index of an object's versions, and walks no log: given %j",
+    (kinds) => {
+      const db = knowledgeDatabase()
+
+      const steps = planOf(db, (noting) =>
+        hasContentOfAnotherKind(noting, { accountId: ACCOUNT, source: SOURCE, objectId: "issue-1" }, kinds)
+      )
+
+      expect(steps).toBe("SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)")
+    }
+  )
 
   test("a message has replies while a live message names it as its parent", () => {
     const db = knowledgeDatabase()

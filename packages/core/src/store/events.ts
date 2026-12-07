@@ -208,6 +208,22 @@ export function hasLaterVersion(db: Db, { accountId, source, objectId }: ObjectR
   return later !== undefined
 }
 
+/**
+ * Whether the log holds a version with content of an object under a kind that is none of the given ones. A version that a
+ * deletion emptied still says its kind, and counts; a removal names a kind and has no content, and does not.
+ */
+export function hasContentOfAnotherKind(db: Db, { accountId, source, objectId }: ObjectRef, kinds: readonly string[]): boolean {
+  const other = db.get(
+    `SELECT 1 AS found FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'upsert' AND kind NOT IN (${kinds.map(() => "?").join(", ")}) LIMIT 1`,
+    accountId,
+    source,
+    objectId,
+    ...kinds
+  )
+  return other !== undefined
+}
+
 /** When each of the events named happened, by its place in the log; an event the log does not hold has no entry. */
 export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string> {
   if (seqs.length === 0) return new Map()

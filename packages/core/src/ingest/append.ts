@@ -1,6 +1,7 @@
 import { z } from "zod"
 import {
   isoTimeSchema,
+  ITEM_KINDS,
   sourceEventSchema,
   type Batch,
   type GoneItem,
@@ -18,6 +19,7 @@ import { deleteChunksNaming, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
   erasePayloadsBefore,
+  hasContentOfAnotherKind,
   hasLaterVersion,
   insertEvent,
   liveComments,
@@ -66,7 +68,7 @@ export interface AppendResult {
   inserted: number
   /** Events the log already held; they changed nothing. */
   duplicates: number
-  /** Items recorded as failed: those the connector reported, and events that do not match the schema. */
+  /** Items recorded as failed: those the connector reported, events that do not match the schema, and content the log refuses. */
   failures: number
   /** The ids of the answers that lost what they said: their model was sent an object a deletion of the batch erased. */
   erasedAnswers: string[]
@@ -112,6 +114,8 @@ const WAITS_FROM_THIRD_MS: readonly (number | null)[] = [null, null, HOUR_MS, 6 
 // The waits where a caller has an item set aside at its first failure; after the last it is given up.
 const WAITS_FROM_FIRST_MS: readonly number[] = [10 * MINUTE_MS, HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS]
 const INVALID_EVENT = "invalid_event"
+// Why content is set aside under an id that holds content of another kind: an id names one object.
+const KIND_CHANGED = "kind_changed"
 const UNKNOWN = "unknown"
 // What can still be told of an event that does not match the schema, to name it among the failures.
 const EVENT_LABELS_SCHEMA = z
@@ -207,7 +211,7 @@ function store(
     throw new AccountBeingRemovedError(`account ${accountId} is being removed: nothing more is stored for it`)
   }
   const counts = { inserted: 0, duplicates: 0 }
-  const invalid: ItemFailure[] = []
+  const refused: ItemFailure[] = []
   const read = new Map<string, Item>((items.settled ?? []).map((item) => [itemKey(item), item]))
   const stale = new Map<string, StaleUnit>()
   const tracked = new Map<string, ObjectRef>()
@@ -217,13 +221,18 @@ function store(
   for (const candidate of items.events) {
     const parsed = sourceEventSchema.safeParse(candidate)
     if (!parsed.success) {
-      invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
+      refused.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
       continue
     }
     const event = items.placed?.(parsed.data) ?? parsed.data
     const { source, kind, objectId } = event
     read.set(itemKey(event), { source, kind, objectId })
     const appended = appendEvent(db, { accountId, stream }, event, receivedAt)
+    // Not stored, so neither new nor a duplicate, and nothing follows from it: it is a failure of the item its event names.
+    if (appended === KIND_CHANGED) {
+      refused.push({ source, kind, objectId, reason: KIND_CHANGED })
+      continue
+    }
     if (appended === undefined) counts.duplicates += 1
     else counts.inserted += 1
     erased ||= appended?.erased === true
@@ -235,7 +244,7 @@ function store(
     // What was made on a deleted object goes out of sight with it, in the same transaction: its own stream may never say so.
     for (const absence of appended?.deleted === true ? commentAbsences(db, { accountId, source, objectId }, event) : []) {
       const hidden = appendEvent(db, { accountId, stream }, absence, receivedAt)
-      if (hidden !== undefined) written.push({ op: absence.op, staleKeys: hidden.staleKeys })
+      if (hidden !== undefined && hidden !== KIND_CHANGED) written.push({ op: absence.op, staleKeys: hidden.staleKeys })
     }
     for (const { op, staleKeys } of written) {
       for (const unitKey of staleKeys) {
@@ -244,7 +253,7 @@ function store(
       }
     }
   }
-  const failures = distinctItems([...items.failures, ...invalid])
+  const failures = distinctItems([...items.failures, ...refused])
   // An item that was read is failing no longer, unless the same batch or reading says that something of it still is.
   for (const failure of failures) read.delete(itemKey(failure))
   for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
@@ -318,10 +327,24 @@ export async function forgetOtherFailures(
   }
 }
 
-/** Stores one event, and returns what that did beside adding it; undefined when the log already holds it. */
-function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEvent, receivedAt: string): Appended | undefined {
+/**
+ * Stores one event, and returns what that did beside adding it; undefined when the log already holds it. Content of another
+ * kind than the log holds of its object is not stored: the reason is returned in its place.
+ */
+function appendEvent(
+  db: Db,
+  { accountId, stream }: StreamRef,
+  event: SourceEvent,
+  receivedAt: string
+): Appended | typeof KIND_CHANGED | undefined {
   const ref = { accountId, source: event.source, objectId: event.objectId }
   const head = readHead(db, ref)
+  const own = kindsOfOneObject(event.kind)
+  // An id names one object. The log is asked only under a head of a kind the event's shares no id with, which removals alone
+  // may have made: no content has then said what the object is, and the first is taken.
+  if (event.payload !== null && head !== undefined && !own.includes(head.kind) && hasContentOfAnotherKind(db, ref, own)) {
+    return KIND_CHANGED
+  }
   const newest = head === undefined || isNewer(event, head)
   // A version from before a deletion is logged without its content, whenever it turns up: the deletion stands.
   const withoutContent = event.payload === null || (!newest && hasLaterVersion(db, ref, event, "tombstone"))
@@ -429,6 +452,11 @@ function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEv
   const { createdAt, parentId, containerId, key } = head ?? { createdAt: null, parentId: null, containerId: null, key: null }
   // The key is how people name the object: a deletion takes it, and an object that is only out of sight keeps it.
   return { ...version, createdAt, parentId, containerId, key: event.op === "tombstone" ? null : key }
+}
+
+/** The kinds one object may hold content under, given one of them: both of an item's for either, and any other kind alone. */
+function kindsOfOneObject(kind: string): readonly string[] {
+  return ITEM_KINDS.includes(kind) ? ITEM_KINDS : [kind]
 }
 
 /** What kind of thing an event's object is: a removal names any kind and says nothing of it, so what the head knew stands. */

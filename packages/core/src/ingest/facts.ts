@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { isPersonRef, type PayloadOf, type SourceEvent } from "../connectors/contract"
+import { isPersonRef, ITEM_KINDS, type PayloadOf, type SourceEvent } from "../connectors/contract"
 import { CLAIMS_VERSION, claimsOfItem, ITEM_FIELDS, type ItemVersion } from "../ledger/claims"
 import { replaceObjectClaims } from "../ledger/facts"
 import { entityIdOf, recordDerivationIdOf } from "../ledger/ids"
@@ -28,8 +28,6 @@ export interface FactsSeams {
 
 type ItemPayload = PayloadOf<"issue"> | PayloadOf<"pull_request">
 
-// The kinds of object whose own record says who owns them, what state they are in and when they are due.
-const ITEM_KINDS: readonly string[] = ["issue", "pull_request"]
 const OBJECT_REF_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string(), objectId: z.string() })
 
 /** Whether an object of this kind has a record that is read for facts: an issue and a pull request, nothing else. */
