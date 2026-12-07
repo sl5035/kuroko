@@ -684,10 +684,10 @@ describe("what a batch names", () => {
   })
 })
 
-describe("a batch whose deletion lands behind a version the schema no longer takes", () => {
-  test("fails whole: the deletion is not stored, and the issue keeps what names it", () => {
+describe("a deletion that lands behind a version the schema no longer takes", () => {
+  test("is refused with its batch at every run, and with a reading that reports it: nothing is stored, the content from before it stays, and the issue keeps what names it", () => {
     const bench = openBench()
-    append(bench, [issue("issue-1", { key: "OPS-7" }, { occurredAt: at(9) })])
+    append(bench, [issue("issue-1", { key: "ENG-1" }, { occurredAt: at(1) }), issue("issue-1", { key: "OPS-7" }, { occurredAt: at(9) })])
     // A version as another build might have stored it, written by hand: the append takes no content the schema refuses.
     insert(bench.db, "source_event", {
       event_id: "event-by-hand",
@@ -706,12 +706,23 @@ describe("a batch whose deletion lands behind a version the schema no longer tak
       payload_json: JSON.stringify({ key: "OPS-6" })
     })
     const before = { things: things(bench.db), names: names(bench.db) }
+    const late = [removal("tombstone", issue("issue-1"), at(5))]
+    const reading: Reading = { events: [], gone: [{ objectId: "issue-1", kind: "issue", how: "deleted" }], failures: [], at: at(5) }
 
-    expect(() => append(bench, [removal("tombstone", issue("issue-1"), at(5))])).toThrow(ZodError)
+    expect(() => append(bench, late)).toThrow(ZodError)
+    // Nothing of the batch was stored, so the stream's next run brings the same deletion and is refused the same.
+    expect(() => append(bench, late)).toThrow(ZodError)
+    expect(() => appendReading(bench, { accountId: ACCOUNT, stream: STREAM, source: "linear", reading })).toThrow(ZodError)
 
-    expect(bench.db.all("SELECT op FROM source_event ORDER BY seq")).toEqual([{ op: "upsert" }, { op: "upsert" }])
+    expect(
+      bench.db.all("SELECT op, occurred_at AS occurredAt, payload_json IS NULL AS emptied FROM source_event ORDER BY occurred_at")
+    ).toEqual([
+      { op: "upsert", occurredAt: at(1), emptied: 0 },
+      { op: "upsert", occurredAt: at(7), emptied: 0 },
+      { op: "upsert", occurredAt: at(9), emptied: 0 }
+    ])
     expect({ things: things(bench.db), names: names(bench.db) }).toEqual(before)
-    expect(before).toMatchObject({ things: [{ type: "issue", label: "OPS-7" }], names: ["OPS-7"] })
+    expect(before).toMatchObject({ things: [{ type: "issue", label: "OPS-7" }], names: ["ENG-1", "OPS-7"] })
   })
 })
 
@@ -790,6 +801,27 @@ describe("an account that is removed", () => {
     expect(people(bench.db)).toEqual([{ id: maya, name: "Maya Okafor" }])
     expect(names(bench.db)).toEqual(["Maya Okafor", "Maya", "mo"])
     expect(held(bench.db)).toMatchObject({ identity: 1, principal: 1 })
+  })
+
+  test("leaves a person another account still knows under the id and the time they were made with, which its own identity and its own event gave", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [person("U01", {}, { source: "slack", occurredAt: at(3) })])
+    append(bench, [person("u-maya", {}, { occurredAt: at(7) })], { accountId: OTHER_ACCOUNT })
+    const madeFor = principalIdOf(identityIdOf(ACCOUNT, "slack", MAYA_CHAT))
+
+    disconnectAccount(bench, ACCOUNT)
+    expect(await drain(bench, disconnectHandlers(bench))).toMatchObject({ failed: 0 })
+
+    // No row of the removed account is left, and no event of it: the person's id and time are what still come from it.
+    expect(bench.db.all("SELECT id FROM source_account")).toEqual([{ id: OTHER_ACCOUNT }])
+    expect(bench.db.all("SELECT account_id AS accountId, occurred_at AS occurredAt FROM source_event")).toEqual([
+      { accountId: OTHER_ACCOUNT, occurredAt: at(7) }
+    ])
+    expect(bench.db.all("SELECT account_id AS accountId, principal_id AS principalId FROM identity")).toEqual([
+      { accountId: OTHER_ACCOUNT, principalId: madeFor }
+    ])
+    expect(bench.db.all("SELECT id, created_at AS createdAt FROM principal")).toEqual([{ id: madeFor, createdAt: at(3) }])
   })
 
   test("and connected again under its id gives the identity back to the person who was made for it and whom another account kept", async () => {
