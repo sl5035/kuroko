@@ -7,7 +7,7 @@ import { askedAt, replyMisfits, type Names } from "../connectors/linear/support"
 
 type QueryName = keyof typeof QUERIES
 
-/** The first moment a time can name: where a listing starts, and a first read of the people. */
+/** The first moment a time can name: where a first read of the people starts. */
 const EPOCH = "1970-01-01T00:00:00.000Z"
 /** A moment after everything the workspace holds. */
 const AT = "2026-10-10T10:00:00.000Z"
@@ -17,7 +17,7 @@ const OPS = id("0e2")
 /** The variables of a page that holds everything a stream ever held. */
 const WHOLE = { from: EPOCH, to: AT, first: 50, after: null }
 /** The variables of a page of ids that holds everything a team's stream holds. */
-const LISTED = { team: ENG, since: EPOCH, first: 250, after: null }
+const LISTED = { team: ENG, first: 250, after: null }
 // What every reply says of Linear's two budgets: nearly all of each is left, and each is whole again an hour after the reply.
 const BUDGETS = {
   "content-type": "application/json",
@@ -339,15 +339,6 @@ describe("the stand-in for Linear", () => {
     expect([7, 8, 9].map(hasNext)).toEqual([true, false, false])
   })
 
-  // The connector lists from the first moment there is, whatever its account's start: the bound it sends is kept to all the same.
-  test("lists what was changed at or after the moment a listing is asked from", () => {
-    const since = (moment: string): string[] => heldIn(dataOf("IssueIds", { ...LISTED, since: moment }), "issues")
-
-    // ENG-5 was changed last at four in the afternoon of the ninth.
-    expect(since("2026-10-09T16:00:00.000Z")).toEqual(["408", "407", "406", "405"])
-    expect(since("2026-10-09T16:00:00.001Z")).toEqual(["408", "407", "406"])
-  })
-
   test("lists the newest first: a slice by its changes, and every other list by when its items were made", () => {
     const byIds = { team: ENG, ids: [id("401"), id("408"), id("404")], first: 3 }
 
@@ -602,8 +593,8 @@ describe("the stand-in for Linear", () => {
       ["IssueChanged", { team: ENG }],
       ["IssueChanged", { from: EPOCH }],
       ["UserChanged", {}],
-      ["IssueIds", { ...LISTED, since: null }],
-      ["IssueIds", { since: EPOCH, first: 250, after: null }],
+      ["IssueIds", { ...LISTED, first: "250" }],
+      ["IssueIds", { first: 250, after: null }],
       ["IssuesByIds", { team: ENG, ids: id("401"), first: 1 }],
       ["IssuesByIds", { team: ENG, ids: [401], first: 1 }],
       ["IssuesByIds", { ids: [id("401")], first: 1 }],

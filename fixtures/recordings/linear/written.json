@@ -4937,10 +4937,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query IssueIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query IssueIds($team: ID!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": null
             }
@@ -4988,10 +4987,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query IssueIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query IssueIds($team: ID!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": "cursor-of-5b0e4d1c-0000-4000-8000-000000000403"
             }
@@ -5039,10 +5037,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query IssueIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query IssueIds($team: ID!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": "cursor-of-5b0e4d1c-0000-4000-8000-000000000402"
             }
@@ -5082,10 +5079,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query IssueIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query IssueIds($team: ID!, $first: Int!, $after: String) {\n  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": "cursor-of-5b0e4d1c-0000-4000-8000-000000000401"
             }
@@ -5120,10 +5116,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query CommentIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $since } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query CommentIds($team: ID!, $first: Int!, $after: String) {\n  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": null
             }
@@ -5194,10 +5189,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query CommentIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $since } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query CommentIds($team: ID!, $first: Int!, $after: String) {\n  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": "cursor-of-5b0e4d1c-0000-4000-8000-000000000506"
             }
@@ -5266,10 +5260,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query CommentIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $since } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query CommentIds($team: ID!, $first: Int!, $after: String) {\n  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": "cursor-of-5b0e4d1c-0000-4000-8000-000000000501"
             }
@@ -5304,10 +5297,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query ProjectIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } }, updatedAt: { gte: $since } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query ProjectIds($team: ID!, $first: Int!, $after: String) {\n  projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": null
             }
@@ -5351,10 +5343,9 @@
           "method": "POST",
           "url": "https://api.linear.app/graphql",
           "json": {
-            "query": "query ProjectIds($team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String) {\n  projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } }, updatedAt: { gte: $since } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
+            "query": "query ProjectIds($team: ID!, $first: Int!, $after: String) {\n  projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } } }) { nodes { id trashed } pageInfo { hasNextPage endCursor } }\n}",
             "variables": {
               "team": "5b0e4d1c-0000-4000-8000-0000000000e1",
-              "since": "1970-01-01T00:00:00.000Z",
               "first": 3,
               "after": "cursor-of-5b0e4d1c-0000-4000-8000-000000000301"
             }

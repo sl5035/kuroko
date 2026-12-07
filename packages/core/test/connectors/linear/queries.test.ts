@@ -95,14 +95,12 @@ const ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
   ],
   UserNames: ["users(first: $first, includeArchived: true, includeDisabled: true, filter: { id: { in: $ids } })"],
   StateNames: ["workflowStates(first: $first, includeArchived: true, filter: { id: { in: $ids } })"],
-  IssueIds: [
-    "issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } })"
-  ],
+  IssueIds: ["issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { team: { id: { eq: $team } } })"],
   CommentIds: [
-    "comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } }, updatedAt: { gte: $since } })"
+    "comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { issue: { team: { id: { eq: $team } } } })"
   ],
   ProjectIds: [
-    "projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } }, updatedAt: { gte: $since } })"
+    "projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { accessibleTeams: { some: { id: { eq: $team } } } })"
   ],
   IssuesByIds: [
     "teams(first: 1, includeArchived: true, filter: { id: { eq: $team } })",

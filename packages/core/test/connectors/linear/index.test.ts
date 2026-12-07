@@ -65,7 +65,6 @@ import {
 // Two teams of a made-up workspace as `Viewer` lists them: one that everybody of the workspace sees, and one that is its members' alone.
 const ENG = { id: "5b0e4d1c-0000-4000-8000-0000000000e1", key: "ENG", name: "Engineering", visibility: "public" }
 const OPS = { id: "5b0e4d1c-0000-4000-8000-0000000000e2", key: "OPS", name: "Operations", visibility: "private" }
-const EPOCH = "1970-01-01T00:00:00.000Z"
 // When Linear says it sent a reply by id, as its `date` holds it and in the form every time has: two months before the tests' clock.
 const DATE = "Sat, 10 Oct 2026 10:00:00 GMT"
 const SENT = "2026-10-10T10:00:00.000Z"
@@ -147,7 +146,7 @@ function untrashed(...numbers: number[]): object[] {
 
 /** The request for a page of the ids of t1's issues: 250 of them and the first page, unless `rest` says otherwise. */
 function issueIds(rest: { first?: number; after?: string } = {}): string {
-  return asking("IssueIds", { team: "t1", since: EPOCH, first: rest.first ?? 250, after: rest.after ?? null })
+  return asking("IssueIds", { team: "t1", first: rest.first ?? 250, after: rest.after ?? null })
 }
 
 /** Names the issue with this number, as whoever asks for it by id does. */
@@ -521,8 +520,8 @@ describe("the listing of a Linear stream", () => {
 
     // A listing names every object the stream holds now. Bounded by the account's since, it would leave out what was stored
     // before the account was set to read from a later time, and a sweep would take each such object for gone.
-    const whole = asking("IssueIds", { team: "t1", since: "1970-01-01T00:00:00.000Z", first: 250, after: null })
-    const small = asking("IssueIds", { team: "t1", since: "1970-01-01T00:00:00.000Z", first: 3, after: null })
+    const whole = asking("IssueIds", { team: "t1", first: 250, after: null })
+    const small = asking("IssueIds", { team: "t1", first: 3, after: null })
     expect(asked).toEqual([[whole], [whole], [small]])
   })
 
@@ -540,7 +539,7 @@ describe("the listing of a Linear stream", () => {
       asked.push(...askedOf(platform))
     }
 
-    const page = { team: "t1", since: EPOCH, first: 250, after: null }
+    const page = { team: "t1", first: 250, after: null }
     expect(asked).toEqual([asking("IssueIds", page), asking("CommentIds", page), asking("ProjectIds", page)])
   })
 

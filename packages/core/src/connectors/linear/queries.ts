@@ -56,7 +56,7 @@ const ON_TEAM_ISSUE = `issue: { team: { id: { eq: $team } } }`
 const OF_TEAM = `accessibleTeams: { some: { id: { eq: $team } } }`
 const SLICE = `updatedAt: { gte: $from, lt: $to }`
 const SLICE_VARS = `$from: DateTimeOrDuration!, $to: DateTimeOrDuration!, $first: Int!, $after: String`
-const IDS_VARS = `$team: ID!, $since: DateTimeOrDuration!, $first: Int!, $after: String`
+const IDS_VARS = `$team: ID!, $first: Int!, $after: String`
 
 /** Every query, by its name: the nineteen below. */
 export const QUERIES = {
@@ -167,21 +167,21 @@ ${USER}`
     name: "IssueIds",
     points: 302,
     text: `query IssueIds(${IDS_VARS}) {
-  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { ${IN_TEAM}, updatedAt: { gte: $since } }) { nodes { id trashed } ${PAGE_INFO} }
+  issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { ${IN_TEAM} }) { nodes { id trashed } ${PAGE_INFO} }
 }`
   },
   CommentIds: {
     name: "CommentIds",
     points: 1_377,
     text: `query CommentIds(${IDS_VARS}) {
-  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { ${ON_TEAM_ISSUE}, updatedAt: { gte: $since } }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } ${PAGE_INFO} }
+  comments(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { ${ON_TEAM_ISSUE} }) { nodes { id user { app } externalUser { id } botActor { type } issue { trashed } } ${PAGE_INFO} }
 }`
   },
   ProjectIds: {
     name: "ProjectIds",
     points: 302,
     text: `query ProjectIds(${IDS_VARS}) {
-  projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { ${OF_TEAM}, updatedAt: { gte: $since } }) { nodes { id trashed } ${PAGE_INFO} }
+  projects(first: $first, after: $after, includeArchived: true, orderBy: createdAt, filter: { ${OF_TEAM} }) { nodes { id trashed } ${PAGE_INFO} }
 }`
   },
   IssuesByIds: {

@@ -138,7 +138,7 @@ export function createLinearConnector(options: LinearConnectorOptions): Connecto
       for (;;) {
         keepHalf(client, ids)
         // Every object the stream holds now is listed, whatever the account's `since`: one left out would count as gone.
-        const variables = { team: scope.team, since: EPOCH, first: pageSize ?? LISTING_SIZE, after }
+        const variables = { team: scope.team, first: pageSize ?? LISTING_SIZE, after }
         const { nodes, pageInfo } = await client.ask(ids, variables, idsData, signal)
         const { hasNextPage, endCursor } = pageInfo
         // A team that holds nothing, or a listing asked to go on after its last page: there is no page to yield.

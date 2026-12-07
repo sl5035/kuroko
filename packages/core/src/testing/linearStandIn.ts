@@ -90,7 +90,7 @@ const afterSchema = z.string().nullable()
 const teamSchema = z.object({ team: z.string() })
 const changedSchema = z.object({ from: momentSchema })
 const sliceSchema = z.object({ from: momentSchema, to: momentSchema, first: firstSchema, after: afterSchema })
-const listingSchema = z.object({ since: momentSchema, first: firstSchema, after: afterSchema })
+const listingSchema = z.object({ first: firstSchema, after: afterSchema })
 const byIdsSchema = z.object({ ids: z.array(z.string()), first: firstSchema })
 const viewerSchema = z.object({ after: afterSchema })
 const historySchema = z.object({ id: z.string(), after: z.string() })
@@ -235,8 +235,8 @@ function slice(kind: Kind): Answer {
 /** Answers a page of a listing for a kind: of each item, what `named` tells of it. */
 function listing<Node extends Dated>(kind: Kind<Node>, named: (node: Node) => { id: string }): Answer {
   return (variables, standing) => {
-    const { since, first, after } = read(listingSchema, variables)
-    const held = newestFirst(kind.nodes(standing, variables)).filter(({ updatedAt }) => Date.parse(updatedAt) >= since)
+    const { first, after } = read(listingSchema, variables)
+    const held = newestFirst(kind.nodes(standing, variables))
     return { [kind.field]: paged(held.map(named), first, after) }
   }
 }
