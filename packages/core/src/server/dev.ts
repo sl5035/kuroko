@@ -22,7 +22,16 @@ import { KurokoError } from "../platform/errors"
 import { canonicalPath, type Files } from "../platform/files"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
-import { countAccountRows, insertAccount, listStreams, readAccount, readStream, saveCursor, type SourceAccount } from "../store/accounts"
+import {
+  countAccountRows,
+  insertAccount,
+  listStreams,
+  readAccount,
+  readFailure,
+  readStream,
+  saveCursor,
+  type SourceAccount
+} from "../store/accounts"
 import { recordReads } from "../store/answers"
 import { chunksHolding, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
@@ -176,8 +185,13 @@ async function settleLeftOut(
     // What a load has read of a stream runs from its start to the end of the load's window: there a line that is no event was left out.
     const rejected = new Set<string>()
     if (windowEnd !== null) {
-      for await (const { failures } of givingWay(clock, connector.sync(stream, null, { end: windowEnd }, signal))) {
+      for await (const { events, failures } of givingWay(clock, connector.sync(stream, null, { end: windowEnd }, signal))) {
         for (const failure of failures) rejected.add(itemKey(failure))
+        // An event whose item still fails is one the log refused: an item whose event was stored has no failure left.
+        for (const event of events) {
+          const { source, kind, objectId } = event
+          if (readFailure(db, { accountId, stream, source, kind, objectId }) !== undefined) rejected.add(itemKey(event))
+        }
       }
       // A failure recorded for a line that has gone, moved or been put right is over, and no event of its object would ever end it.
       await forgetOtherFailures({ db, clock }, { accountId, stream }, rejected)

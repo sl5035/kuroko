@@ -628,7 +628,8 @@ export const METHODS = {
       // What the account holds once the load is done.
       events: COUNT_SCHEMA,
       chunks: COUNT_SCHEMA,
-      // Items that are not events in what has been read of the streams, by this load or an earlier one: they were left out.
+      // Items that are not events, and events the log refused, in what has been read of the streams, by this load or an
+      // earlier one: they were left out.
       rejected: COUNT_SCHEMA,
       // Events left for a later load: each stream is read up to its first event dated after now.
       heldBack: COUNT_SCHEMA
