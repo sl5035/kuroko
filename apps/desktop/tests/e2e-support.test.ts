@@ -377,6 +377,22 @@ describe("the scripted model provider", () => {
   const NOT_STATED = '{"support":[],"against":[],"verdict":"NOT_STATED"}'
   /** The same excerpts as a line check brings them: each under its label line, cut into a segment for each line of its text. */
   const SEGMENTED = EXCERPTS.map(([label, text]) => [label, ...text.split("\n").filter((line) => line !== "")])
+  /**
+   * What a checker is told first: like the core's instructions, it ends in a worked example, written as a check's evidence
+   * and message are. A stand-in that reads more of a request than the check's own parts takes the example for them.
+   */
+  const CHECK_INSTRUCTIONS = [
+    "Say whether the numbered segments say the line.",
+    "",
+    "Example:",
+    "[E1] source: slack · title: #platform, 2025-03-10 14:00 · date: 2025-03-10 · visibility: public",
+    "[E1.1] Ravi Menon (2025-03-10 14:02): I will rotate the signing keys on Thursday.",
+    "[E1.2] Ingrid Solberg (2025-03-10 14:06): Thanks. I will tell support before you start.",
+    "Question: Who is rotating the signing keys?",
+    "Line: Ravi Menon is rotating the signing keys.",
+    "Cites: E1",
+    'Reply: {"support":["E1.1"],"against":[],"verdict":"SUPPORTED"}'
+  ].join("\n")
 
   /**
    * A line check as the core's adapter for OpenAI sends one: the instructions, the segmented excerpts as what is kept in
@@ -392,7 +408,7 @@ describe("the scripted model provider", () => {
     return {
       model: "gpt-made-up-small",
       input: [
-        { role: "developer", content: "Say whether the numbered segments say the line." },
+        { role: "developer", content: CHECK_INSTRUCTIONS },
         { role: "user", content: [{ ...cached, prompt_cache_breakpoint: { mode: "explicit" } }] },
         { role: "user", content: `Question: ${OWNER}\nLine: ${line}\nCites: ${cites.map((n) => `E${n}`).join(", ")}` }
       ],
@@ -570,6 +586,24 @@ describe("the scripted model provider", () => {
     expect(models.requests().map(({ kind }) => kind)).toEqual(["check", "check", "check", "check", "check", "check"])
   })
 
+  it("says that a line is supported by what the segments it cites hold between them, the twelfth of an excerpt among them", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    const [label, fields, , change] = SEGMENTED[1]
+    // Both names in a segment of one excerpt, and the day the owner changed in a segment of another.
+    const apart = [
+      [label, "Assignee: Theo Brandt, who took it over from Maya Okafor"],
+      ["source: slack", "The hand-over was on 2026-10-10."]
+    ]
+    // The core cuts an excerpt into as many as forty segments: here the change of owner is the issue's twelfth.
+    const long = [[label, fields, ...Array.from({ length: 10 }, () => "Nothing of it."), change]]
+
+    expect(await said(checking(OWNER_LINE, [1, 2], apart))).toBe('{"support":["E1.1","E2.1"],"against":[],"verdict":"SUPPORTED"}')
+    expect(await said(checking(OWNER_LINE, [1], apart))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, [2], apart))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, [1], long))).toBe('{"support":["E1.1","E1.12"],"against":[],"verdict":"SUPPORTED"}')
+  })
+
   it("answers a line check at once while a test holds the replies, and counts it as no question that has come", async () => {
     const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
     const held = models.holdReplies()
@@ -577,11 +611,14 @@ describe("the scripted model provider", () => {
     void held.arrived.then(() => (arrived = true))
 
     expect(await replyOf(await post(`${models.url}/responses`, checking(OWNER_LINE, [2])))).toContain("SUPPORTED")
+    // A check it is asked to find against is kept back no more than one it supports.
+    models.findAgainstLines()
+    expect(await replyOf(await post(`${models.url}/responses`, checking(OWNER_LINE, [2])))).toContain("CONTRADICTED")
     await new Promise((resolve) => setImmediate(resolve))
     expect(arrived).toBe(false)
     const reply = post(`${models.url}/responses`, asking(OWNER, EXCERPTS))
     await held.arrived
-    expect(models.requests().map(({ kind }) => kind)).toEqual(["check", "text"])
+    expect(models.requests().map(({ kind }) => kind)).toEqual(["check", "check", "text"])
     held.release()
 
     expect(await replyOf(await reply)).toContain("[E2]")
