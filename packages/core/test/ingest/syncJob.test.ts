@@ -534,6 +534,37 @@ describe("the job that reads a stream", () => {
     expect(reads(late.bench)).toEqual([waiting("issues", 20_000)])
   })
 
+  // No wait here lasts 20,000 ms: a run that counted from the batch before, and not from its own start, would read on both times.
+  test("counts the 20,000 ms from the start of the run: after batches stored at 10,000 and 19,999 ms it reads on, after 10,000 and 20,000 ms it stops", async () => {
+    const within = new ScriptedSource({ source: "linear" })
+    within.stream("issues").yields({ pauseMs: 10_000 }, [issue("a")], { pauseMs: 9_999 }, [issue("b")], [issue("c")])
+    const over = new ScriptedSource({ source: "linear" })
+    over.stream("issues").yields({ pauseMs: 10_000 }, [issue("a")], { pauseMs: 10_000 }, [issue("b")], [issue("c")])
+    const early = reading(within)
+    const late = reading(over)
+    const afterTheFirst: unknown[] = []
+
+    for (const [desk, secondMs] of [
+      [early, 9_999],
+      [late, 10_000]
+    ] as const) {
+      const running = run(desk)
+      await turns(desk, 1)
+      desk.bench.clock.advance(10_000)
+      await turns(desk, 2)
+      afterTheFirst.push(readStream(desk.bench.db, ISSUES))
+      desk.bench.clock.advance(secondMs)
+      await running
+    }
+
+    const first = { cursor: 2, windowEnd: after(0), lastOkAt: null, lastError: null, updatedAt: after(10_000) }
+    expect(afterTheFirst).toEqual([first, first])
+    expect(readStream(early.bench.db, ISSUES)).toMatchObject({ cursor: 5, lastOkAt: after(19_999) })
+    expect(reads(early.bench)).toEqual([waiting("issues", 19_999 + 60_000)])
+    expect(readStream(late.bench.db, ISSUES)).toMatchObject({ cursor: 4, lastOkAt: null })
+    expect(reads(late.bench)).toEqual([waiting("issues", 20_000)])
+  })
+
   test("does not cut a request that is under way when 20,000 ms have passed", async () => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")], { pauseMs: 29_999 }, [issue("b")], [issue("c")])
@@ -709,6 +740,34 @@ describe("the job that reads a stream", () => {
     expect(reads(desk.bench)).toEqual([waiting("issues", 90_000)])
     expect(rows(db, "sync_limit")).toEqual([])
     expect(desk.bench.logger.records).toStrictEqual([runRecord("paced", { batches: 2, inserted: 2 })])
+  })
+
+  // The batch that asks for the pause meets a limit of the run too, which would have the stream asked again at once: the pause wins.
+  test("a pause that the fifth batch of a run asks for is kept: the stream is queued for that time, and not at once", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields(...batchesOf(4), { events: [issue("issue-5")], resumeAt: after(90_000) }, [issue("issue-6")])
+    const desk = reading(tracker)
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(desk.bench.logger.records).toStrictEqual([runRecord("paced", { batches: 5, inserted: 5 })])
+    expect(reads(desk.bench)).toEqual([waiting("issues", 90_000)])
+  })
+
+  test("a pause that a batch stored 20,000 ms into the run asks for is kept too", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ pauseMs: 20_000 }, { events: [issue("a")], resumeAt: after(20_000 + 90_000) }, [issue("b")])
+    const desk = reading(tracker)
+
+    const running = run(desk)
+    await turns(desk, 1)
+    desk.bench.clock.advance(20_000)
+    const summary = await running
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(desk.bench.logger.records).toStrictEqual([runRecord("paced", { batches: 1, inserted: 1, durationMs: 20_000 })])
+    expect(reads(desk.bench)).toEqual([waiting("issues", 20_000 + 90_000)])
   })
 
   test("a pause that lies in the past is over at once, and one 86,400,001 ms on is cut to 86,400,000 ms", async () => {
@@ -1011,6 +1070,37 @@ describe("the job that reads a stream", () => {
     expect(outcomes(desk.bench)).toEqual(["current", "cursor_expired", "current"])
   })
 
+  // The mark is the stream's and not the run's: the run that goes on from a cursor reads on in the read from the start.
+  test("a read from the start that takes two runs marks what each of them stores, and the mark ends only with the second", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    tracker.stream("issues").yields({ fail: new CursorExpiredError() }, ...batchesOf(6))
+    clock.advance(60_000)
+
+    await run(desk)
+    await run(desk)
+    const between = { cursor: readStream(db, ISSUES)?.cursor, reconcile: standing(desk.bench).reconcile, reads: reads(desk.bench) }
+    await run(desk)
+
+    // The first run from the start stored five batches, the issue the log held and four new ones, and went back into the queue.
+    expect(between).toEqual({ cursor: 6, reconcile: true, reads: [waiting("issues", 60_000)] })
+    expect(asked(tracker)).toEqual([
+      ["issues", null],
+      ["issues", 1],
+      ["issues", null],
+      ["issues", 6]
+    ])
+    expect(db.all("SELECT object_id AS objectId, via FROM source_event ORDER BY seq")).toEqual([
+      { objectId: "a", via: "poll" },
+      ...Array.from({ length: 6 }, (_, index) => ({ objectId: `issue-${index + 1}`, via: "reconcile" }))
+    ])
+    expect(standing(desk.bench).reconcile).toBe(false)
+    expect(outcomes(desk.bench)).toEqual(["current", "cursor_expired", "more", "current"])
+  })
+
   test("a cursor that expires in a read from the start is the stream's error, and waits for the next check", async () => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")], { fail: new CursorExpiredError(), times: Infinity })
@@ -1156,6 +1246,48 @@ describe("the job that reads a stream", () => {
     // Once for each batch that erased an answer, and never for the one between them, which erased none.
     expect(desk.erased).toEqual([["answer-1"], ["answer-2"]])
     expect(["answer-1", "answer-2"].map((id) => readAnswer(db, id)?.text)).toEqual([null, null])
+  })
+
+  // A run tells of them before it looks at its limits: the batch that brought the deletion may be the one the run ends at.
+  test.each<[string, SyncStep[], number, RunOutcome["kind"]]>([
+    ["asks for a pause", [{ events: [removal("tombstone", issue("a"), at(1))], resumeAt: after(150_000) }, [issue("b")]], 0, "paced"],
+    ["is the fifth of its run", [...batchesOf(4), [removal("tombstone", issue("a"), at(1))], [issue("b")]], 0, "more"],
+    ["is stored 20,000 ms into its run", [{ pauseMs: 20_000 }, [removal("tombstone", issue("a"), at(1))], [issue("b")]], 20_000, "more"]
+  ])("tells of the answers erased by a batch that %s", async (_what, steps, waitMs, ended) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    insertAnswer(db, {
+      id: "answer-1",
+      meetingId: null,
+      askedAt: after(0),
+      trigger: "typed",
+      question: "Who rotates the keys?",
+      promptVersion: "made-up"
+    })
+    finishAnswer(db, "answer-1", {
+      state: "cited",
+      reason: null,
+      text: "Theo Brandt rotates the keys [E1]",
+      timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+      citations: [],
+      objects: [{ accountId: OWN, source: "linear", objectId: "a" }]
+    })
+    tracker.stream("issues").yields(...steps)
+    clock.advance(60_000)
+
+    const running = run(desk)
+    await turns(desk, 1)
+    clock.advance(waitMs)
+    await running
+
+    // The run read nothing after that batch.
+    expect(outcomes(desk.bench)).toEqual(["current", ended])
+    expect(storedEvents(db).map((event) => event.objectId)).not.toContain("b")
+    expect(desk.erased).toEqual([["answer-1"]])
+    expect(readAnswer(db, "answer-1")?.text).toBeNull()
   })
 
   test("a read that is called off ends with no failure recorded and nothing queued", async () => {
