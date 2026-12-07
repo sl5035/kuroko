@@ -309,6 +309,18 @@ describe("the steps of a removal", () => {
     return bench
   }
 
+  test("a step may take 8 chunks of 1,600 bytes in all, or 100 objects that answers name, 500 heads, 100 events of 1,000,000 bytes in all, 500 failures, 500 cursors or 500 limits, the tables in that order", () => {
+    expect(REMOVAL_STEPS).toEqual([
+      { table: "chunk", rows: 8, bytes: 1_600 },
+      { table: "answer_object", rows: 100 },
+      { table: "object_head", rows: 500 },
+      { table: "source_event", rows: 100, bytes: 1_000_000 },
+      { table: "sync_failure", rows: 500 },
+      { table: "sync_stream", rows: 500 },
+      { table: "sync_limit", rows: 500 }
+    ])
+  })
+
   test("a step is bounded by the content it takes too: long chunks and large events go one to a run, however few rows that is", async () => {
     const bench = openBench()
     const handlers = disconnectHandlers(bench)
