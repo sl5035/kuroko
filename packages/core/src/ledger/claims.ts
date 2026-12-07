@@ -84,9 +84,12 @@ interface Saying extends Place {
   actorRef: string | null
 }
 
-/** One thing a line is told, in the record's order: the two sides of a change. */
+/** What one entry of the record says of one property: the two sides of a change, or the values a version says hold. */
+type Spoken = Saying & ({ from: Value; to: Value } | { holds: Value[] })
+
+/** One thing a line is told, in the record's order: a change, or with no `from` what a version says holds. */
 interface Told extends Saying {
-  from: Value
+  from?: Value
   to: Value
 }
 
@@ -96,12 +99,14 @@ interface Step extends Saying {
   value: Value
 }
 
-/** What reads one property out of a change. */
+/** What reads one property out of a change and out of a version. */
 interface Property {
   predicate: Predicate
   field: string
   /** The value one side of a change names, or `UNREADABLE`. */
   side(name: string | null, ref: string | null, category: string | null): Value | typeof UNREADABLE
+  /** The values a version itself gives, none where the property is empty; undefined where the version does not speak of it. */
+  stated(version: ItemVersion): Value[] | typeof UNREADABLE | undefined
 }
 
 // Stands for a value code cannot compare, such as a person who has a name and no id.
@@ -117,15 +122,19 @@ export function claimsOfItem(item: ItemRecord): ItemClaims {
   const createdAt = item.versions.at(-1)?.createdAt
   if (createdAt === undefined) return { claims: [], disagreements: 0 }
   const entries = recordOf(item.versions)
+  // A record that holds a change was read from the source's history: what it shows no change of has held since the item was made.
+  const holdsChanges = entries.some((entry) => "change" in entry)
   const claims: ObjectClaim[] = []
   let disagreements = 0
   for (const property of propertiesOf(item)) {
     // A value code cannot compare would make the line wrong from there on: the item then says nothing of the property.
-    const told = spokenOf(entries, property)
-    if (told === UNREADABLE) continue
+    const spoken = spokenOf(entries, property)
+    if (spoken === UNREADABLE) continue
     // A line holds one value at a time, so where a source lets a property hold several at once nothing is said of it.
     if (!holdsOneValue(property.predicate, item.source)) continue
-    const line = lineOf(told, createdAt)
+    const told = toldOfOne(spoken)
+    if (told === UNREADABLE) continue
+    const line = lineOf(told, createdAt, holdsChanges)
     disagreements += line.disagreements
     for (const step of line.steps) claims.push(claimOf(item, property.predicate, "set", step))
   }
@@ -161,39 +170,68 @@ export function recordOf(versions: readonly ItemVersion[]): RecordEntry[] {
     .map(({ home: _home, index: _index, ...entry }, place) => ({ ...entry, ordinal: place + 1 }))
 }
 
-/** What each change of the record says of one property, or `UNREADABLE` when any of them names a value code cannot compare. */
-function spokenOf(entries: readonly RecordEntry[], { field, side }: Property): Told[] | typeof UNREADABLE {
-  const spoken: Told[] = []
+/** What each entry of the record says of one property, or `UNREADABLE` when any of them names a value code cannot compare. */
+function spokenOf(entries: readonly RecordEntry[], { field, side, stated }: Property): Spoken[] | typeof UNREADABLE {
+  const spoken: Spoken[] = []
   for (const entry of entries) {
-    if (!("change" in entry)) continue
-    const { change, ...place } = entry
-    if (change.field !== field) continue
-    const from = side(change.from, change.fromRef ?? null, change.fromCategory ?? null)
-    const to = side(change.to, change.toRef ?? null, change.toCategory ?? null)
-    if (from === UNREADABLE || to === UNREADABLE) return UNREADABLE
-    spoken.push({ ...place, actorRef: change.actorRef, from, to })
+    if ("change" in entry) {
+      const { change, ...place } = entry
+      if (change.field !== field) continue
+      const from = side(change.from, change.fromRef ?? null, change.fromCategory ?? null)
+      const to = side(change.to, change.toRef ?? null, change.toCategory ?? null)
+      if (from === UNREADABLE || to === UNREADABLE) return UNREADABLE
+      spoken.push({ ...place, actorRef: change.actorRef, from, to })
+    } else {
+      const { version, ...place } = entry
+      const holds = stated(version)
+      if (holds === UNREADABLE) return UNREADABLE
+      if (holds !== undefined) spoken.push({ ...place, actorRef: null, holds })
+    }
   }
   return spoken
 }
 
+/** What the record tells of a property that holds one value at a time, or `UNREADABLE` when a version gives it several. */
+function toldOfOne(spoken: readonly Spoken[]): Told[] | typeof UNREADABLE {
+  const told: Told[] = []
+  for (const said of spoken) {
+    if ("holds" in said) {
+      const { holds, ...place } = said
+      if (holds.length > 1) return UNREADABLE
+      told.push({ ...place, to: holds[0] ?? NOTHING })
+    } else {
+      told.push(said)
+    }
+  }
+  return told
+}
+
 /**
- * The values one line takes, in order: it begins when the item was made, with the earlier side of its first change, and
- * goes on with each change at its own time.
+ * The values one line takes, in order: what held when the item was made, then each change, and what a version says wherever
+ * the line gives nothing or another value. With no change, the line began when the item was made only where `sinceMade`.
  */
-function lineOf(told: readonly Told[], createdAt: string): { steps: Step[]; disagreements: number } {
+function lineOf(told: readonly Told[], createdAt: string, sinceMade: boolean): { steps: Step[]; disagreements: number } {
   const steps: Step[] = []
   let disagreements = 0
   const [first] = told
   if (first === undefined) return { steps, disagreements }
-  let holds = first.from
-  // Never after the first thing the record tells: a change dated before the item was made is still its first.
-  const began = createdAt < first.at ? createdAt : first.at
-  steps.push({ ordinal: 0, at: began, eventSeq: first.eventSeq, actorRef: null, basis: "created", value: holds })
+  // What held when the item was made is the earlier side of the line's first change; with none, what the oldest version shows.
+  const origin = told.find((each) => each.from !== undefined) ?? (sinceMade ? first : undefined)
+  if (origin !== undefined) {
+    // Never after the first thing the record tells: a change dated before the item was made is still its first.
+    const began = createdAt < first.at ? createdAt : first.at
+    steps.push({ ordinal: 0, at: began, eventSeq: origin.eventSeq, actorRef: null, basis: "created", value: origin.from ?? origin.to })
+  }
   for (const { from, to, ...place } of told) {
-    if (same(from, to)) continue
-    if (!same(from, holds)) disagreements += 1
-    steps.push({ ...place, basis: "recorded", value: to })
-    holds = to
+    const holds = steps.at(-1)?.value
+    if (from === undefined) {
+      if (same(holds, to)) continue
+      steps.push({ ...place, basis: "observed", value: to })
+    } else {
+      if (same(from, to)) continue
+      if (!same(holds, from)) disagreements += 1
+      steps.push({ ...place, basis: "recorded", value: to })
+    }
   }
   return { steps, disagreements }
 }
@@ -229,8 +267,9 @@ function claimOf(
 }
 
 // By the key alone, as the fold compares: a state is one value under one key, whatever category a change gives it.
-function same(a: Value, b: Value): boolean {
-  return a.key === b.key
+// A line that has taken no value yet gives `undefined`, which no value is the same as.
+function same(a: Value | undefined, b: Value): boolean {
+  return a?.key === b.key
 }
 
 /** How each of the three properties is read out of an item of this account and source. */
@@ -247,14 +286,46 @@ function propertiesOf({ accountId, source }: ObjectRef): Property[] {
     if (name === null) return NOTHING
     return DAY.test(name) ? { kind: "date", key: name, text: name, category: null } : UNREADABLE
   }
+  // The people a version gives as owners, by the ids beside its fields.
+  const owners = ({ fields, refs }: ItemVersion): Value[] | typeof UNREADABLE | undefined => {
+    const names = fields[ITEM_FIELDS.owner]
+    const ids = refs?.assignee
+    if (ids === undefined && names === undefined) return undefined
+    // With no id, a name is somebody code cannot compare: only a version that names nobody says that nobody owns the item.
+    if (ids === undefined || ids.length === 0) return (names ?? null) === null ? [] : UNREADABLE
+    const name = typeof names === "string" ? names : ""
+    const people: Value[] = []
+    for (const id of ids) {
+      if (id === null) return UNREADABLE
+      people.push(person(id, name))
+    }
+    return people
+  }
+  // The one value a version's field gives, or none where it holds none; a field that is neither text nor null cannot be read.
+  const oneOrNone = (
+    name: string | number | boolean | null | undefined,
+    read: (name: string | null) => Value | typeof UNREADABLE
+  ): Value[] | typeof UNREADABLE | undefined => {
+    if (name === undefined) return undefined
+    const said = name === null || typeof name === "string" ? read(name) : UNREADABLE
+    return said === UNREADABLE ? UNREADABLE : said.kind === NOTHING.kind ? [] : [said]
+  }
   return [
     // A name with no id of a person is somebody code cannot tell from anybody else of that name.
     {
       predicate: "owner",
       field: ITEM_FIELDS.owner,
-      side: (name, ref) => (ref !== null ? person(ref, name ?? "") : name === null ? NOTHING : UNREADABLE)
+      side: (name, ref) => (ref !== null ? person(ref, name ?? "") : name === null ? NOTHING : UNREADABLE),
+      stated: owners
     },
-    { predicate: "status", field: ITEM_FIELDS.status, side: state },
-    { predicate: "due_date", field: ITEM_FIELDS.dueDate, side: day }
+    {
+      predicate: "status",
+      field: ITEM_FIELDS.status,
+      side: state,
+      stated: ({ fields, refs, statusCategory }) => {
+        return oneOrNone(fields[ITEM_FIELDS.status], (name) => state(name, refs?.status ?? null, statusCategory ?? null))
+      }
+    },
+    { predicate: "due_date", field: ITEM_FIELDS.dueDate, side: day, stated: ({ fields }) => oneOrNone(fields[ITEM_FIELDS.dueDate], day) }
   ]
 }

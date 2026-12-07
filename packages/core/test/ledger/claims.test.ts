@@ -63,12 +63,17 @@ function record(versions: ItemVersion[], item = ISSUE): ItemRecord {
   return { ...item, subjectId: entityIdOf(item), derivationId: "derivation-1", versions }
 }
 
-/** Each claim on a line: its property, what it does, the value with its category, since when and how that is known, its number. */
-function told(claims: ObjectClaim[]): string[] {
-  return claims.map(({ predicate, op, valueKind, valueText, valueCategory, effectiveFrom, effectiveBasis, ordinal }) => {
-    const value = valueKind === "none" ? "nothing" : `${valueText}${valueCategory === null ? "" : ` (${valueCategory})`}`
-    return `${predicate} ${op} ${value} ${effectiveFrom.slice(5, 19)} ${effectiveBasis} #${ordinal}`
-  })
+/**
+ * Each claim on a line: its property, what it does, the value with its category, since when and how that is known, its number.
+ * With a property named, only the claims about it.
+ */
+function told(claims: ObjectClaim[], predicate?: string): string[] {
+  return claims
+    .filter((claim) => predicate === undefined || claim.predicate === predicate)
+    .map(({ predicate: of, op, valueKind, valueText, valueCategory, effectiveFrom, effectiveBasis, ordinal }) => {
+      const value = valueKind === "none" ? "nothing" : `${valueText}${valueCategory === null ? "" : ` (${valueCategory})`}`
+      return `${of} ${op} ${value} ${effectiveFrom.slice(5, 19)} ${effectiveBasis} #${ordinal}`
+    })
 }
 
 /** Each entry on a line: its number, what it is, when, and the newest version that holds it. */
@@ -250,6 +255,47 @@ describe("the claims of an item that holds one owner", () => {
     ])
   })
 
+  test("name the owner of an item that never changed hands by the id beside its fields, since the item was made where its record holds a change of anything", () => {
+    const fields = { assignee: "Sam Whitlock" }
+    const begun = state(["Todo", TODO, "todo"], ["In Progress", DOING, "started"], day(5))
+    const versions = [
+      version(3, day(1, 10), { fields, refs: { assignee: [SAM] } }),
+      version(8, day(5), { fields, refs: { assignee: [SAM] }, changes: [begun] })
+    ]
+
+    const { claims } = claimsOfItem(record(versions))
+
+    expect(told(claims, "owner")).toEqual(["owner set Sam Whitlock 10-01T09:00:00 created #0"])
+    expect(claims[0]).toMatchObject({
+      valueKind: "identity",
+      valueKey: identityIdOf("acct-work", "linear", SAM),
+      eventSeq: 3,
+      actorIdentityId: null
+    })
+  })
+
+  test("date an owner since the item was made also where the one change its record holds is of a field nothing reads", () => {
+    const label: RecordedChange = { field: "label", from: null, to: "bug", at: day(5), actorRef: null }
+    const shown = { fields: { assignee: "Sam Whitlock" }, refs: { assignee: [SAM] } }
+
+    const { claims } = claimsOfItem(record([version(3, day(1, 10), shown), version(8, day(5), { ...shown, changes: [label] })]))
+
+    expect(told(claims)).toEqual(["owner set Sam Whitlock 10-01T09:00:00 created #0"])
+  })
+
+  test("date an owner from the oldest version that shows them, as seen then, where no stored version holds a change of anything", () => {
+    const fields = { assignee: "Sam Whitlock" }
+    const versions = [
+      version(3, day(1, 10), { fields, refs: { assignee: [SAM] } }),
+      version(8, day(5), { fields, refs: { assignee: [SAM] } })
+    ]
+
+    const { claims } = claimsOfItem(record(versions))
+
+    expect(told(claims)).toEqual(["owner set Sam Whitlock 10-02T10:00:00 observed #1"])
+    expect(claims[0]).toMatchObject({ valueKey: identityIdOf("acct-work", "linear", SAM), eventSeq: 3 })
+  })
+
   test("say that nobody owns it as a stretch of its own: before a first owner, and after the last", () => {
     const changes = [owner(null, THEO, day(2)), owner(THEO, null, day(13))]
 
@@ -274,10 +320,42 @@ describe("the claims of an item that holds one owner", () => {
     ])
   })
 
+  test("say that nobody owns an item whose field is empty and whose record holds no change, from the version that shows it so", () => {
+    expect(told(claimsOfItem(record([version(1, day(3), { fields: { assignee: null } })])).claims)).toEqual([
+      "owner set nothing 10-04T09:00:00 observed #1"
+    ])
+    expect(told(claimsOfItem(record([version(1, day(3), { fields: { assignee: null }, refs: { assignee: [] } })])).claims)).toEqual([
+      "owner set nothing 10-04T09:00:00 observed #1"
+    ])
+  })
+
+  test("say that nobody owns an item that lists no owner beside its fields and has no such field", () => {
+    expect(told(claimsOfItem(record([version(1, day(3), { refs: { assignee: [] } })])).claims)).toEqual([
+      "owner set nothing 10-04T09:00:00 observed #1"
+    ])
+  })
+
+  test("take an id beside the fields for that person where the field gives no name, and leave the text empty", () => {
+    const unnamed = [
+      version(1, day(3), { fields: { assignee: null }, refs: { assignee: [SAM] } }),
+      version(2, day(4), { refs: { assignee: [SAM] } })
+    ]
+
+    const { claims } = claimsOfItem(record(unnamed))
+
+    expect(claims.map((claim) => [claim.valueKind, claim.valueKey, claim.valueText])).toEqual([
+      ["identity", identityIdOf("acct-work", "linear", SAM), ""]
+    ])
+  })
+
   test("say nothing of the owners of an item whose source lets it have several at once", () => {
     const { claims } = claimsOfItem(record([version(1, day(1), { changes: [owner(MAYA, THEO, day(1))] })], PULL))
 
     expect(claims).toEqual([])
+  })
+
+  test("say nothing of an owner where the version does not speak of one", () => {
+    expect(claimsOfItem(record([version(1, day(3), { fields: { reviewer: "Maya Okafor" } })])).claims).toEqual([])
   })
 })
 
@@ -313,6 +391,24 @@ describe("the claims of an item about its state", () => {
     expect(claims.map((claim) => [claim.valueKey, claim.valueCategory])).toEqual([
       ["open", "todo"],
       ["closed", null]
+    ])
+  })
+
+  test("take the state of an item with no change from what its version says, with the version's category and from the version's time", () => {
+    const { claims } = claimsOfItem(record([version(1, day(2), { fields: { status: "open" }, statusCategory: "started" })], PULL))
+
+    expect(told(claims)).toEqual(["status set open (started) 10-03T09:00:00 observed #1"])
+  })
+
+  test("key the state a version says by the id beside its fields, and by its name in lower case where there is none", () => {
+    const tracked = version(1, day(2), { fields: { status: "In Review" }, refs: { status: REVIEW }, statusCategory: "started" })
+    const hosted = version(1, day(2), { fields: { status: "Draft" }, statusCategory: "started" })
+
+    const said = [record([tracked]), record([hosted], PULL)].map((item) => claimsOfItem(item).claims)
+
+    expect(said.map((claims) => claims.map((claim) => [claim.valueKind, claim.valueKey, claim.valueText]))).toEqual([
+      [["category", REVIEW, "In Review"]],
+      [["category", "draft", "Draft"]]
     ])
   })
 
@@ -407,6 +503,10 @@ describe("the claims of an item about the day it is due", () => {
 
     expect(told(claims)).toEqual(["due_date set 2026-10-30 10-01T09:00:00 created #0", "due_date set nothing 10-07T09:00:00 recorded #1"])
     expect(claims[1]).toMatchObject({ valueKind: "none", valueKey: "", valueText: "", valueCategory: null })
+  })
+
+  test("say nothing of a day for an item whose versions have no such field", () => {
+    expect(told(claimsOfItem(record([version(1, day(2), { fields: { status: "open" } })], PULL)).claims, "due_date")).toEqual([])
   })
 })
 
@@ -522,6 +622,16 @@ describe("an item's whole record", () => {
       "owner set Theo Brandt 10-01T08:00:00 recorded #1"
     ])
   })
+
+  test("begins a line no later than the first thing it tells, also where that is what a version dated before the item was made says", () => {
+    const shown = { fields: { assignee: "Maya Okafor" }, refs: { assignee: [MAYA] } }
+    const versions = [version(1, day(0, 8), shown), version(2, day(9, 10), { createdAt: day(1), changes: [handOver] })]
+
+    expect(told(claimsOfItem(record(versions)).claims)).toEqual([
+      "owner set Maya Okafor 10-01T08:00:00 created #0",
+      "owner set Theo Brandt 10-10T10:00:00 recorded #2"
+    ])
+  })
 })
 
 describe("a change", () => {
@@ -574,6 +684,86 @@ describe("a change", () => {
   })
 })
 
+describe("what a version itself says", () => {
+  test("is a claim at the version's own time where the record gives nothing, or another value, for that moment", () => {
+    const versions = [
+      version(1, day(0), { fields: { status: "open" }, statusCategory: "started" }),
+      version(2, day(3), { fields: { status: "draft" }, statusCategory: "started" }),
+      version(3, day(8), { fields: { status: "merged" }, statusCategory: "done" })
+    ]
+
+    const { claims, disagreements } = claimsOfItem(record(versions, PULL))
+
+    expect(told(claims)).toEqual([
+      "status set open (started) 10-01T09:00:00 observed #1",
+      "status set draft (started) 10-04T09:00:00 observed #2",
+      "status set merged (done) 10-09T09:00:00 observed #3"
+    ])
+    expect(claims.map((claim) => claim.eventSeq)).toEqual([1, 2, 3])
+    expect(claims.every((claim) => claim.actorIdentityId === null)).toBe(true)
+    expect(disagreements).toBe(0)
+  })
+
+  test("is taken at the version's own time where it is another value than a line that began when the item was made", () => {
+    const changes = [state(["Todo", TODO, "todo"], ["In Progress", DOING, "started"], day(2))]
+    const versions = [
+      version(1, day(2), { fields: { dueDate: "2026-11-14" }, changes }),
+      version(2, day(6), { fields: { dueDate: "2026-11-21" }, changes })
+    ]
+
+    const { claims, disagreements } = claimsOfItem(record(versions))
+
+    expect(told(claims, "due_date")).toEqual([
+      "due_date set 2026-11-14 10-01T09:00:00 created #0",
+      "due_date set 2026-11-21 10-07T09:00:00 observed #3"
+    ])
+    expect(disagreements).toBe(0)
+  })
+
+  test("is what the line gives from then on: a later change whose earlier side it names is no disagreement", () => {
+    const versions = [
+      version(1, day(2), { fields: { assignee: "Theo Brandt" }, refs: { assignee: [THEO] }, changes: [owner(MAYA, THEO, day(2))] }),
+      version(2, day(4), { fields: { assignee: "Sam Whitlock" }, refs: { assignee: [SAM] } }),
+      version(3, day(6), { fields: { assignee: "Maya Okafor" }, refs: { assignee: [MAYA] }, changes: [owner(SAM, MAYA, day(6))] })
+    ]
+
+    const { claims, disagreements } = claimsOfItem(record(versions))
+
+    expect(told(claims)).toEqual([
+      "owner set Maya Okafor 10-01T09:00:00 created #0",
+      "owner set Theo Brandt 10-03T09:00:00 recorded #1",
+      "owner set Sam Whitlock 10-05T09:00:00 observed #3",
+      "owner set Maya Okafor 10-07T09:00:00 recorded #4"
+    ])
+    expect(disagreements).toBe(0)
+  })
+
+  test("makes no claim where the record gives that value", () => {
+    const versions = [
+      version(1, day(0), { fields: { assignee: "Maya Okafor" }, refs: { assignee: [MAYA] } }),
+      version(2, day(4), { fields: { assignee: "Theo Brandt" }, refs: { assignee: [THEO] }, changes: [owner(MAYA, THEO, day(4))] })
+    ]
+
+    expect(told(claimsOfItem(record(versions)).claims)).toEqual([
+      "owner set Maya Okafor 10-01T09:00:00 created #0",
+      "owner set Theo Brandt 10-05T09:00:00 recorded #2"
+    ])
+  })
+
+  test("does not undo a change of its own instant that only a later version carries", () => {
+    const at = day(4)
+    const versions = [
+      version(1, at, { fields: { assignee: "Maya Okafor" }, refs: { assignee: [MAYA] } }),
+      version(2, day(6), { fields: { assignee: "Theo Brandt" }, refs: { assignee: [THEO] }, changes: [owner(MAYA, THEO, at)] })
+    ]
+
+    expect(told(claimsOfItem(record(versions)).claims)).toEqual([
+      "owner set Maya Okafor 10-01T09:00:00 created #0",
+      "owner set Theo Brandt 10-05T09:00:00 recorded #2"
+    ])
+  })
+})
+
 describe("a value code cannot compare, in a change", () => {
   const begun = state(["Todo", TODO, "todo"], ["In Progress", DOING, "started"], day(1))
   const moved = due("2026-11-14", "2026-11-21", day(1))
@@ -589,6 +779,37 @@ describe("a value code cannot compare, in a change", () => {
     "leaves the property out of the item's claims, and no other: %s",
     (_what, change, left) => {
       const { claims } = claimsOfItem(record([version(1, day(3), { changes: [owner(null, MAYA, day(1)), begun, moved, change] })]))
+
+      expect([...new Set(claims.map((claim) => claim.predicate))]).toEqual(["owner", "status", "due_date"].filter((each) => each !== left))
+    }
+  )
+})
+
+describe("a value code cannot compare, in what a version says", () => {
+  const fields = { status: "Todo", assignee: "Sam Whitlock", dueDate: "2026-11-14" }
+  const refs = { assignee: [SAM] }
+  const named = { ...fields, assignee: "Maya Okafor" }
+
+  test.each([
+    ["an owner the version names without an id", { fields: named, refs: {} }, "owner"],
+    ["an owner the version names beside an empty list of ids", { fields: named, refs: { assignee: [] } }, "owner"],
+    ["an owner whose id is no person's", { fields: named, refs: { assignee: [null] } }, "owner"],
+    [
+      "two owners where the source holds one",
+      { fields: { ...fields, assignee: "Maya Okafor, Theo Brandt" }, refs: { assignee: [MAYA, THEO] } },
+      "owner"
+    ],
+    ["an owner that is no text", { fields: { ...fields, assignee: 7 }, refs: {} }, "owner"],
+    ["a day that is not written as a day", { fields: { ...fields, dueDate: "next Friday" } }, "due_date"],
+    ["a day that is a number", { fields: { ...fields, dueDate: 20261114 } }, "due_date"],
+    ["a state that is no text", { fields: { ...fields, status: true } }, "status"]
+  ] satisfies [string, Partial<ItemVersion>, string][])(
+    "leaves the property out of the item's claims, and no other: %s",
+    (_what, rest, left) => {
+      // The older version can be read whole: what the newer one says leaves the property out of both.
+      const versions = [version(1, day(1), { fields, refs }), version(2, day(3), { refs, ...rest })]
+
+      const { claims } = claimsOfItem(record(versions))
 
       expect([...new Set(claims.map((claim) => claim.predicate))]).toEqual(["owner", "status", "due_date"].filter((each) => each !== left))
     }
