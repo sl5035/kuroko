@@ -18,6 +18,7 @@ module.exports = {
         // Text levels: content, secondary, hints and meta, placeholders and the faintest labels.
         fg: { DEFAULT: "rgb(255 255 255 / 0.92)", 2: "rgb(255 255 255 / 0.72)", 3: "rgb(255 255 255 / 0.5)", 4: "rgb(255 255 255 / 0.36)" }
       },
+      // The type sizes. cn is told each by name (TYPE_SIZES), and tests/class-names.test.ts checks that the two lists agree.
       fontSize: {
         // 11 px is only for meta; what you read during a call is 13 to 14 px.
         meta: ["11px", "16px"],
