@@ -1,4 +1,14 @@
+import type { ClaimOp, EffectiveBasis, ValueKind } from "../store/claims"
 import type { ObjectRef } from "../store/events"
+import type { ObjectClaim } from "./facts"
+import { claimIdOf, identityIdOf } from "./ids"
+import { holdsOneValue, TIERS, type PREDICATES } from "./predicates"
+
+/** Names the rules below. A claim's derivation carries it, so that claims read under other rules can be told from these. */
+export const CLAIMS_VERSION = "item-claims-1"
+
+/** The fields of an issue or a pull request that the timeline reads, by the names every source writes them under. */
+export const ITEM_FIELDS = { owner: "assignee", status: "status", dueDate: "dueDate" } as const
 
 /** One change as an item's own record holds it: the source's words for each side, and its ids where it gives any. */
 export interface RecordedChange {
@@ -40,6 +50,23 @@ export interface ItemRecord extends ObjectRef {
   derivationId: string
 }
 
+export interface ItemClaims {
+  claims: ObjectClaim[]
+  /** Changes whose earlier side is not what the record gave until then; each was taken at its later side all the same. */
+  disagreements: number
+}
+
+/** The name of a property the timeline keeps facts about. */
+type Predicate = keyof typeof PREDICATES
+
+/** A value as a claim carries it: what code compares, what a person reads, and a state's category. */
+interface Value {
+  kind: ValueKind
+  key: string
+  text: string
+  category: string | null
+}
+
 /** Where in an item's record something is said. */
 interface Place {
   /** Its number in the item's whole record, which orders what is said at one instant. */
@@ -51,6 +78,59 @@ interface Place {
 
 /** One entry of an item's whole record: a change, or what one version itself says holds. */
 export type RecordEntry = Place & ({ change: RecordedChange } | { version: ItemVersion })
+
+/** Something said of one property, and whoever made the change that says it. */
+interface Saying extends Place {
+  actorRef: string | null
+}
+
+/** One thing a line is told, in the record's order: the two sides of a change. */
+interface Told extends Saying {
+  from: Value
+  to: Value
+}
+
+/** One value a line takes, and how its time is known. */
+interface Step extends Saying {
+  basis: EffectiveBasis
+  value: Value
+}
+
+/** What reads one property out of a change. */
+interface Property {
+  predicate: Predicate
+  field: string
+  /** The value one side of a change names, or `UNREADABLE`. */
+  side(name: string | null, ref: string | null, category: string | null): Value | typeof UNREADABLE
+}
+
+// Stands for a value code cannot compare, such as a person who has a name and no id.
+const UNREADABLE = "unreadable"
+const NOTHING: Value = { kind: "none", key: "", text: "", category: null }
+const DAY = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * The claims an item's own record makes about who owns it, what state it is in and when it is due, read from every version
+ * the log holds of it. The same versions give the same claims in whatever order they arrived.
+ */
+export function claimsOfItem(item: ItemRecord): ItemClaims {
+  const createdAt = item.versions.at(-1)?.createdAt
+  if (createdAt === undefined) return { claims: [], disagreements: 0 }
+  const entries = recordOf(item.versions)
+  const claims: ObjectClaim[] = []
+  let disagreements = 0
+  for (const property of propertiesOf(item)) {
+    // A value code cannot compare would make the line wrong from there on: the item then says nothing of the property.
+    const told = spokenOf(entries, property)
+    if (told === UNREADABLE) continue
+    // A line holds one value at a time, so where a source lets a property hold several at once nothing is said of it.
+    if (!holdsOneValue(property.predicate, item.source)) continue
+    const line = lineOf(told, createdAt)
+    disagreements += line.disagreements
+    for (const step of line.steps) claims.push(claimOf(item, property.predicate, "set", step))
+  }
+  return { claims, disagreements }
+}
 
 /**
  * The item's whole record in the source's order, each entry numbered from 1: the changes of every version, each once however
@@ -79,4 +159,102 @@ export function recordOf(versions: readonly ItemVersion[]): RecordEntry[] {
   return [...changes.values(), ...stated]
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.home - b.home || a.index - b.index))
     .map(({ home: _home, index: _index, ...entry }, place) => ({ ...entry, ordinal: place + 1 }))
+}
+
+/** What each change of the record says of one property, or `UNREADABLE` when any of them names a value code cannot compare. */
+function spokenOf(entries: readonly RecordEntry[], { field, side }: Property): Told[] | typeof UNREADABLE {
+  const spoken: Told[] = []
+  for (const entry of entries) {
+    if (!("change" in entry)) continue
+    const { change, ...place } = entry
+    if (change.field !== field) continue
+    const from = side(change.from, change.fromRef ?? null, change.fromCategory ?? null)
+    const to = side(change.to, change.toRef ?? null, change.toCategory ?? null)
+    if (from === UNREADABLE || to === UNREADABLE) return UNREADABLE
+    spoken.push({ ...place, actorRef: change.actorRef, from, to })
+  }
+  return spoken
+}
+
+/**
+ * The values one line takes, in order: it begins when the item was made, with the earlier side of its first change, and
+ * goes on with each change at its own time.
+ */
+function lineOf(told: readonly Told[], createdAt: string): { steps: Step[]; disagreements: number } {
+  const steps: Step[] = []
+  let disagreements = 0
+  const [first] = told
+  if (first === undefined) return { steps, disagreements }
+  let holds = first.from
+  // Never after the first thing the record tells: a change dated before the item was made is still its first.
+  const began = createdAt < first.at ? createdAt : first.at
+  steps.push({ ordinal: 0, at: began, eventSeq: first.eventSeq, actorRef: null, basis: "created", value: holds })
+  for (const { from, to, ...place } of told) {
+    if (same(from, to)) continue
+    if (!same(from, holds)) disagreements += 1
+    steps.push({ ...place, basis: "recorded", value: to })
+    holds = to
+  }
+  return { steps, disagreements }
+}
+
+/** A step of a line as the claim the timeline stores: the tracker's own word, read by code. */
+function claimOf(
+  item: ItemRecord,
+  predicate: Predicate,
+  op: ClaimOp,
+  { value, ordinal, at, eventSeq, actorRef, basis }: Step
+): ObjectClaim {
+  const { accountId, source, objectId, subjectId, derivationId } = item
+  return {
+    id: claimIdOf({ accountId, source, objectId, subjectId, predicate, op, valueKey: value.key, effectiveFrom: at, ordinal }),
+    subjectId,
+    predicate,
+    op,
+    ordinal,
+    eventSeq,
+    valueKind: value.kind,
+    valueKey: value.key,
+    valueText: value.text,
+    valueCategory: value.category,
+    effectiveFrom: at,
+    effectiveBasis: basis,
+    assertedAt: at,
+    actorIdentityId: actorRef === null ? null : identityIdOf(accountId, source, actorRef),
+    tier: TIERS.tracker,
+    method: "code",
+    quote: null,
+    derivationId
+  }
+}
+
+// By the key alone, as the fold compares: a state is one value under one key, whatever category a change gives it.
+function same(a: Value, b: Value): boolean {
+  return a.key === b.key
+}
+
+/** How each of the three properties is read out of an item of this account and source. */
+function propertiesOf({ accountId, source }: ObjectRef): Property[] {
+  const person = (ref: string, name: string): Value => {
+    return { kind: "identity", key: identityIdOf(accountId, source, ref), text: name, category: null }
+  }
+  const state = (name: string | null, ref: string | null, category: string | null): Value | typeof UNREADABLE => {
+    if (name === null && ref === null) return NOTHING
+    const key = ref ?? name?.toLowerCase() ?? ""
+    return key === "" ? UNREADABLE : { kind: "category", key, text: name ?? "", category }
+  }
+  const day = (name: string | null): Value | typeof UNREADABLE => {
+    if (name === null) return NOTHING
+    return DAY.test(name) ? { kind: "date", key: name, text: name, category: null } : UNREADABLE
+  }
+  return [
+    // A name with no id of a person is somebody code cannot tell from anybody else of that name.
+    {
+      predicate: "owner",
+      field: ITEM_FIELDS.owner,
+      side: (name, ref) => (ref !== null ? person(ref, name ?? "") : name === null ? NOTHING : UNREADABLE)
+    },
+    { predicate: "status", field: ITEM_FIELDS.status, side: state },
+    { predicate: "due_date", field: ITEM_FIELDS.dueDate, side: day }
+  ]
 }
