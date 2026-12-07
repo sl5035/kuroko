@@ -800,6 +800,71 @@ describe("the reading of a GitHub list from its cursor", () => {
     expect(askedOf(beforeAPass.platform)).toEqual([COMMENTS_LIST, REPOSITORY_PATH])
   })
 
+  test("on the issues list, asks for no further page and does not ask the list again once an item's timeline leaves 2,499 of 5,000", async () => {
+    const first = issueRow(1, at("09:01:00"))
+    const afterFirst = { v: 1, from: at("09:01:00"), seen: [81001], etag: null, caughtUp: false }
+    const onward = `${ISSUES_LIST}&after=Y3Vyc29yOjE&page=2`
+    const closing = `${ISSUES_LIST}&since=${at("09:01:00")}`
+    // The item is its page's last: the page its link names is there to be asked for, and is not.
+    const beforeAPage = feedOn([
+      get(ISSUES_LIST, json(200, [first], { ...nextPage(onward), ...left(2_500) })),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(timeline(1), json(200, [], left(2_499))),
+      get(onward, json(200, [issueRow(2, at("09:02:00"))], left(2_498)))
+    ])
+    // The item is the list's last: the list is there to be asked again from where the read ended, and is not.
+    const beforeAPass = feedOn([
+      get(ISSUES_LIST, json(200, [first], left(2_500))),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
+      get(timeline(1), json(200, [], left(2_499))),
+      get(closing, json(200, [first], left(2_498)))
+    ])
+
+    expect(await beforeAPage.read(ISSUES)).toStrictEqual([
+      { events: issueStored(first, "backfill"), cursor: afterFirst, failures: [] },
+      { events: [], cursor: afterFirst, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(beforeAPage.platform)).toEqual([ISSUES_LIST, REPOSITORY_PATH, timeline(1)])
+    expect(await beforeAPass.read(ISSUES)).toStrictEqual([
+      { events: issueStored(first, "backfill"), cursor: afterFirst, failures: [] },
+      // The pass reached the list's end, and the cursor says so.
+      { events: [], cursor: { ...afterFirst, caughtUp: true }, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(beforeAPass.platform)).toEqual([ISSUES_LIST, REPOSITORY_PATH, timeline(1)])
+  })
+
+  test("on the comments on diffs, reads a page's rows and asks no more once the repository's reply leaves 2,499 of 5,000", async () => {
+    const [comment, commentToo] = [reviewCommentRow(9101, at("09:01:00")), reviewCommentRow(9102, at("09:01:00"))]
+    const afterComments = { v: 1, from: at("09:01:00"), seen: [9101, 9102], etag: null, caughtUp: false }
+    const onward = `${REVIEW_COMMENTS_LIST}&page=2`
+    const closing = `${REVIEW_COMMENTS_LIST}&since=${at("09:01:00")}`
+    // The page after this one is there to be asked for, and is not.
+    const beforeAPage = feedOn([
+      get(REVIEW_COMMENTS_LIST, json(200, [comment, commentToo], { ...nextPage(onward), ...left(2_500) })),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_499))),
+      get(onward, json(200, [reviewCommentRow(9103, at("09:01:00"))], left(2_498)))
+    ])
+    // The list's last page: the list is there to be asked again from where the read ended, and is not.
+    const beforeAPass = feedOn([
+      get(REVIEW_COMMENTS_LIST, json(200, [comment, commentToo], left(2_500))),
+      get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_499))),
+      get(closing, json(200, [comment, commentToo], left(2_498)))
+    ])
+
+    // A comment costs no request of its own: the one behind the repository's reply is read as the one before it.
+    const page = [...reviewCommentEvents(REPOSITORY, comment, "backfill"), ...reviewCommentEvents(REPOSITORY, commentToo, "backfill")]
+    expect(await beforeAPage.read(REVIEW_COMMENTS)).toStrictEqual([
+      { events: page, cursor: afterComments, failures: [] },
+      { events: [], cursor: afterComments, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(beforeAPage.platform)).toEqual([REVIEW_COMMENTS_LIST, REPOSITORY_PATH])
+    expect(await beforeAPass.read(REVIEW_COMMENTS)).toStrictEqual([
+      { events: page, cursor: afterComments, failures: [] },
+      { events: [], cursor: { ...afterComments, caughtUp: true }, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(beforeAPass.platform)).toEqual([REVIEW_COMMENTS_LIST, REPOSITORY_PATH])
+  })
+
   test("looks at the budget only after a reply of its own: a read's first request is made whatever the read before it was left", async () => {
     const first = issueRow(1, at("09:01:00"))
     const closing = `${ISSUES_LIST}&since=${at("09:01:00")}`
@@ -818,6 +883,21 @@ describe("the reading of a GitHub list from its cursor", () => {
     expect(held).toStrictEqual([{ events: [], cursor: START, failures: [], resumeAt: HELD_UNTIL }])
     expect(resumed.map(ids)).toEqual([["7001#1"], []])
     expect(askedOf(platform)).toEqual([ISSUES_LIST, ISSUES_LIST, REPOSITORY_PATH, timeline(1), closing])
+  })
+
+  test("looks at the budget only before a row it is about to read: one its cursor has seen is passed, and one too new ends the read", async () => {
+    const cursor = { v: 1, from: at("09:01:00"), seen: [81001], etag: null, caughtUp: true }
+    const fromCursor = `${ISSUES_LIST}&since=${at("09:01:00")}`
+    // The list's reply leaves less, and brings only the row the cursor has seen.
+    const idle = feedOn([get(fromCursor, json(200, [issueRow(1, at("09:01:00"))], { ...left(2_499), etag: 'W/"quiet"' }))])
+    // The list's reply leaves less, and its first row is of the newest five seconds.
+    const tooNew = feedOn([get(ISSUES_LIST, json(200, [issueRow(1, at("09:59:56"))], left(2_499)))])
+
+    // Neither read has anything more to ask for, so neither is held. The idle one keeps the ETag: the poll after it costs nothing.
+    expect(await idle.read(ISSUES, cursor)).toStrictEqual([{ events: [], cursor: { ...cursor, etag: 'W/"quiet"' }, failures: [] }])
+    expect(askedOf(idle.platform)).toEqual([fromCursor])
+    expect(await tooNew.read(ISSUES)).toStrictEqual([{ events: [], cursor: { ...START, caughtUp: true }, failures: [] }])
+    expect(askedOf(tooNew.platform)).toEqual([ISSUES_LIST])
   })
 
   test("moves its cursor past a row that failed and shows its id and time, and leaves it before one that shows neither, without asking twice", async () => {

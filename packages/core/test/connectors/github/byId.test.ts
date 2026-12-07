@@ -84,6 +84,14 @@ function found(row: unknown): RecordedResponse {
   return json(200, row, sentAt("10:00:00"))
 }
 
+/** The same reply as sent at ten and leaving 2,499 of the hour's 5,000: one less than half. */
+function underHalf(response: RecordedResponse): RecordedResponse {
+  return { ...response, headers: { ...response.headers, ...sentAt("10:00:00"), ...left(2_499) } }
+}
+
+/** Two items asked for by id, and the replies to the requests of the first: the last of them leaves less than half, and stores nothing. */
+type Unstored = [label: string, place: Place, items: ItemRef[], answers: Array<[path: string, response: RecordedResponse]>]
+
 /** The `kind` and id of each event of a reading, a line each, with the version a person's event names. */
 function told(reading: Reading): string[] {
   return reading.events.map((event) => `${event.kind} ${event.objectId}${event.kind === "person" ? ` @${event.sourceVersion}` : ""}`)
@@ -573,6 +581,61 @@ describe("the asking of GitHub for items by id", () => {
     expect(askedOf(again.platform)).toEqual([commentAt(9001), REPOSITORY_PATH, commentAt(9002), commentAt(9001)])
   })
 
+  // A sweep asks by id for what a listing no longer names, so most of its replies store nothing: the floor holds after each.
+  test.each<Unstored>([
+    ["a deleted issue's 410", ISSUES, [item(5), item(6)], [[issueAt(5), underHalf({ status: 410 })]]],
+    ["a hidden issue's 404", ISSUES, [item(5), item(6)], [[issueAt(5), underHalf({ status: 404 })]]],
+    [
+      "a transferred issue's 301",
+      ISSUES,
+      [item(5), item(6)],
+      [[issueAt(5), underHalf({ status: 301, headers: { location: `${API}/repositories/7002/issues/5` } })]]
+    ],
+    ["a status nobody reads", ISSUES, [item(5), item(6)], [[issueAt(5), underHalf({ status: 422 })]]],
+    ["a reply of another issue", ISSUES, [item(5), item(6)], [[issueAt(5), underHalf(json(200, issueRow(7, "2026-10-10T09:05:00Z")))]]],
+    [
+      "a row that does not fit",
+      ISSUES,
+      [item(5), item(6)],
+      [[issueAt(5), underHalf(json(200, { ...issueRow(5, "2026-10-10T09:05:00Z"), title: 7 }))]]
+    ],
+    [
+      // The item's own reply and the repository's leave half: the last reply is the one that counts, whatever it answered.
+      "a timeline that is gone",
+      ISSUES,
+      [item(5), item(6)],
+      [
+        [issueAt(5), json(200, issueRow(5, "2026-10-10T09:05:00Z"), { ...sentAt("10:00:00"), ...left(2_500) })],
+        [REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))],
+        [timeline(5), json(404, { message: "Not Found" }, left(2_499))]
+      ]
+    ],
+    [
+      "a bot's comment",
+      COMMENTS,
+      [commentRef("comments", 9001), commentRef("comments", 9002)],
+      [[commentAt(9001), underHalf(json(200, commentRow(9001, "2026-10-10T09:05:00Z", { user: TIDY_BOT })))]]
+    ],
+    [
+      "the 404 of a hidden comment on a diff",
+      REVIEW_COMMENTS,
+      [commentRef("review_comments", 9101), commentRef("review_comments", 9102)],
+      [[reviewCommentAt(9101), underHalf({ status: 404 })]]
+    ]
+  ])(
+    "ends as limited before the next item also where the reply that leaves less than half stores nothing: %s",
+    async (_label, place, items, answers) => {
+      const { platform, fetch } = askOn(answers.map(([path, response]) => get(path, response)))
+
+      const limited = await failureOf(fetch(place, items))
+
+      expect(limited).toBeInstanceOf(RateLimitedError)
+      expect(limited).toMatchObject({ retryAt: Date.parse(HELD_UNTIL), resource: null })
+      // The second item is not asked for.
+      expect(askedOf(platform)).toEqual(answers.map(([path]) => path))
+    }
+  )
+
   test("hands its signal to every request of a read by id", async () => {
     const reason = new Error("the account was removed")
     const replies: Array<[string, RecordedResponse]> = [
@@ -853,6 +916,27 @@ describe("the listing of what a GitHub stream holds", () => {
       ended: undefined
     })
     expect(askedOf(again.platform)).toEqual([COMMENTS_LISTING, second])
+  })
+
+  test.each<[string, Place, string, unknown[], ItemRef[]]>([
+    ["of the issues", ISSUES, ISSUES_LISTING, [ISSUE], [{ objectId: "7001#1", kind: "issue" }]],
+    [
+      "of the comments on diffs",
+      REVIEW_COMMENTS,
+      REVIEW_COMMENTS_LISTING,
+      [REVIEW_COMMENT],
+      [{ objectId: "review_comment:9101", kind: "comment" }]
+    ],
+    // A bot's comment is not listed: the page has cost its request all the same.
+    ["behind a page that names nothing", COMMENTS, COMMENTS_LISTING, [commentRow(9001, "2026-10-10T09:01:30Z", { user: TIDY_BOT })], []]
+  ])("ends as limited before a further page also %s", async (_label, place, listing, rows, ids) => {
+    const second = `${listing}&page=2`
+    const { platform, cut } = askOn([get(listing, json(200, rows, { ...nextPage(second), ...left(2_499) }))])
+
+    const held = await cut(place)
+
+    expect(held).toStrictEqual({ pages: [{ ids, cursor: { v: 1, next: second } }], ended: "rate_limited" })
+    expect(askedOf(platform)).toEqual([listing])
   })
 
   test("hands its signal to every request of a listing", async () => {
