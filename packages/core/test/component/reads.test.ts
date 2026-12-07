@@ -572,6 +572,41 @@ describe("a core that reads its accounts in the background", () => {
     expect(limits()).toEqual([])
   })
 
+  test("a stream's count of unavailable runs holds across a restart and across read again: the core that starts next waits as after a fourth, then a fifth", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields({ fail: new UnavailableError(), times: 5 }, [issue("a")])
+    const clock = clockAtStart()
+    const temp = ownTempHome()
+    const first = await withAccount(tracker, clock, temp)
+    const { db, accountId } = first
+    const stands = () => ({ runs: db.get<{ runs: number }>("SELECT unavailable_runs AS runs FROM sync_stream")?.runs, reads: reads(db) })
+    await first.client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(first.testCore, db)
+    // The second try comes a minute after the first, and the third five minutes after that.
+    for (const waitMs of [60_000, 300_000]) {
+      clock.advance(waitMs)
+      await caughtUp(first.testCore, db)
+    }
+    const away = stands()
+    await stopped(first.testCore)
+    clock.advance(1_000)
+
+    const second = await coreOver(tracker, clock, temp)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
+    const started = stands()
+    clock.advance(1_000)
+    await second.client.call("sources.syncNow", { accountId })
+    await caughtUp(second, db)
+
+    const dueAfter = (ms: number) => [waiting("sync", `${accountId}:issues`, ms)]
+    expect(away).toEqual({ runs: 3, reads: dueAfter(360_000 + 1_800_000) })
+    // Tried once its secret was set, and again at "read now", the source was away a fourth and a fifth time in a row, and not a
+    // first: each wait is the 30 minutes, counted from its try.
+    expect(started).toEqual({ runs: 4, reads: dueAfter(361_000 + 1_800_000) })
+    expect(stands()).toEqual({ runs: 5, reads: dueAfter(362_000 + 1_800_000) })
+  })
+
   test("a core stopped while a read is under way records no failure, and the core that starts next goes on from the cursor", async () => {
     const tracker = trackerOf("issues")
     tracker.stream("issues").yields(...batchesOf(5), { pauseMs: 5_000 }, ...batchesOf(2, 6))
@@ -1036,6 +1071,44 @@ describe("a core that is told the Mac woke", () => {
       stream: { ...unread, lastOkAt: sinceStart(430_000), lastError: null, lagMs: 0, nextRunAt: sinceStart(490_000) },
       runs: 0
     })
+  })
+
+  test("a wake leaves a limit standing: the read it asks for goes back to the limit's time, and the source is asked nothing 1 ms before it", async () => {
+    const tracker = trackerOf("issues")
+    const retryAt = START + HOUR + 600_000
+    tracker.stream("issues").yields(...batchesOf(2), { fail: new RateLimitedError(retryAt, "requests") }, ...batchesOf(1, 3))
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    const stands = () => ({
+      limits: db.all("SELECT resource, limited_until AS limitedUntil FROM sync_limit"),
+      asked: asked(tracker),
+      built: tracker.builds.length,
+      reads: reads(db)
+    })
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const limited = stands()
+    clock.advance(10_000)
+
+    await client.call("system.resumed", {})
+    await caughtUp(testCore, db)
+    const woken = stands()
+    clock.advance(600_000 - 10_000 - 1)
+    await caughtUp(testCore, db)
+    const nearly = stands()
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    expect(limited).toMatchObject({
+      limits: [{ resource: "requests", limitedUntil: sinceStart(600_000) }],
+      asked: [["issues", null]],
+      reads: [waiting("sync", `${accountId}:issues`, 600_000)]
+    })
+    // The read the wake asked for was due at once and went back to the limit's time, with no connector built to ask the source.
+    expect([woken, nearly]).toEqual([limited, limited])
+    expect(asked(tracker).slice(1)).toEqual([["issues", 2]])
+    expect(stands().limits).toEqual([])
+    expect(storedObjects(db)).toEqual(["issue-1", "issue-2", "issue-3"])
   })
 
   test("a refused credential is not tried at a wake", async () => {
