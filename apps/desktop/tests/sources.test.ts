@@ -23,6 +23,7 @@ import {
   lagInWords,
   lastReadInWords,
   leftOutInWords,
+  MOST_LABEL_CHARACTERS,
   NO_SOURCE_IN_WORDS,
   nothingOfferedInWords,
   offeredSources,
@@ -664,6 +665,14 @@ describe("what a new account is called", () => {
 
     expect(labels).toEqual(["Fixture", "Fixture", "L".repeat(100), "L".repeat(98)])
     expect(labels.map((label) => METHODS["sources.connect"].params.shape.label.parse(label))).toEqual(labels)
+  })
+
+  it("is typed into a field that takes 100 characters, the most the protocol takes as a label: not 101", () => {
+    const label = METHODS["sources.connect"].params.shape.label
+
+    expect(MOST_LABEL_CHARACTERS).toBe(100)
+    expect(label.safeParse("L".repeat(MOST_LABEL_CHARACTERS)).success).toBe(true)
+    expect(label.safeParse("L".repeat(MOST_LABEL_CHARACTERS + 1)).success).toBe(false)
   })
 })
 

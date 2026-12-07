@@ -4,7 +4,16 @@ import { t } from "@shared/i18n"
 import type { SourceConnectReply, SourceCredentialReply } from "@shared/ipc"
 import { api, log } from "@/lib/api"
 import { core } from "@/lib/core"
-import { afterReply, connectFailureInWords, connectingInWords, sourceKind, typedLabel, typedSecrets, type Source } from "@/lib/sources"
+import {
+  afterReply,
+  connectFailureInWords,
+  connectingInWords,
+  MOST_LABEL_CHARACTERS,
+  sourceKind,
+  typedLabel,
+  typedSecrets,
+  type Source
+} from "@/lib/sources"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { FIELD_LOOK } from "@/components/ui/fields"
@@ -143,7 +152,7 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
           onChange={(event) => setName(event.target.value)}
           // What the account is called when no name is typed.
           placeholder={typedLabel("", source)}
-          maxLength={100}
+          maxLength={MOST_LABEL_CHARACTERS}
         />
       </div>
       <SecretFields source={source} slots={slots} typed={typed} onTyped={setTyped}>

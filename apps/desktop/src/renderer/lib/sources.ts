@@ -359,6 +359,9 @@ export function typedSecrets(slots: readonly string[], typed: Readonly<Record<st
   return slots.length > 0 && secrets.every(([, value]) => value !== "") ? Object.fromEntries(secrets) : null
 }
 
+/** The most characters a new account's name may have. The protocol's own limit for a label, which a test holds this to. */
+export const MOST_LABEL_CHARACTERS = 100
+
 /** What a new account is called: what was typed, or the source's name as its maker writes it when nothing was. */
 export function typedLabel(typed: string, source: SourceName): string {
   return typed.trim() === "" ? SOURCE_KINDS[source].name : typed.trim()
