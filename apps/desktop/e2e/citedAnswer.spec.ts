@@ -86,6 +86,7 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
   const opened = await noBrowser(app)
   const sentAsText = () => models.requests().filter((request) => request.kind === "text")
+  const sentAsChecks = () => models.requests().flatMap((request) => (request.kind === "check" ? [request] : []))
   const sentToEmbed = () => models.requests().flatMap((request) => (request.kind === "embeddings" ? request.texts : []))
 
   // Where prompts are sent is no window's to say: a client of the test's own names the scripted provider, and loads the sources.
@@ -131,11 +132,14 @@ test("a key typed into Settings has the core answer a question with its source, 
   expect(stored).toMatchObject({
     question: OWNER,
     state: "cited",
-    lines: [{ kind: "headline", text: OWNER_LINE, citations: [1], screenOnly: false }],
+    lines: [{ n: 1, kind: "headline", text: OWNER_LINE, citations: [1], screenOnly: false, state: "confirmed", reason: "supported" }],
     citations: [{ n: 1, source: "linear" }]
   })
   expect(sentAsText()).toMatchObject([{ question: OWNER, reply: `${OWNER_LINE} [E1]` }])
   expect(sentAsText()[0].excerpts[0].label).toContain(ISSUE_TITLE)
+  // The answer's one line was put to the provider once, by itself, with the question and the excerpt it cites.
+  expect(sentAsChecks()).toMatchObject([{ question: OWNER, line: OWNER_LINE, cites: [1] }])
+  expect(JSON.parse(sentAsChecks()[0].reply)).toMatchObject({ verdict: "SUPPORTED" })
   // Open has the shell hand the system the address the core has for that source, which is the tracker's, and no other.
   const issue = await first.call("search.open", { chunkId: stored.citations[0].chunkId })
   expect(issue.url).toMatch(/^https:.*\/issue\/ENG-101$/)
@@ -147,6 +151,7 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
   expect(sentToEmbed()).toContain(BUDGET)
   expect(sentAsText()).toHaveLength(1)
+  expect(sentAsChecks()).toHaveLength(1)
 
   // A core that is killed takes the answer it is working out with it, which the panel says of that answer at once.
   const firstPid = await coreProcessId(app)
@@ -171,6 +176,8 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 3)).toHaveText("Cited")
   await expect(answers.nth(3).getByText(OWNER_LINE)).toBeVisible()
   await expect(answers.nth(3).getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
+  // The answer that went with the first core had shown no line, so nothing of it was checked: this one's line is the second.
+  expect(sentAsChecks()).toHaveLength(2)
   expect(await second.call("answer.get", { answerId: (await ids())[2] })).toMatchObject({
     state: "failed",
     error: "interrupted",
