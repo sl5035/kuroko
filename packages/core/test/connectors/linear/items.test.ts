@@ -18,29 +18,21 @@ import {
   CREDITED,
   DONE,
   entry,
+  historyOf,
+  idOf,
   IN_PROGRESS,
   issue,
   MEMBER,
   NAMELESS,
+  numbered,
   OUTSIDER,
   person,
   project,
-  TODO
+  TODO,
+  type Named,
+  type State
 } from "./nodes"
-import { answered, askedOf, asking, clientOf, failureOf, NEVER, platformOn } from "./scripted"
-
-interface Named {
-  id: string
-  name: string
-}
-interface State extends Named {
-  type: string
-}
-
-/** The id of the item with this number: of the form Linear's ids have, and another for every number. */
-function idOf(number: number): string {
-  return `5b0e4d1c-0000-4000-8000-${String(number).padStart(12, "0")}`
-}
+import { answered, askedOf, asking, clientOf, failureOf, further, NEVER, platformOn, stateNames, userNames } from "./scripted"
 
 /**
  * What `eventsOf` is handed beside a page's items: a first read of a stream of an account that reads the public team t1, on
@@ -81,31 +73,6 @@ function eventOf(node: IssueNode, entries: HistoryEntry[] = [], names: KnownName
 /** The failure of an issue whose history could not be read whole. */
 function unread({ id }: IssueNode): ItemFailure {
   return { source: "linear", kind: "issue", objectId: `issue:${id}`, reason: "history_unread" }
-}
-
-/** A page of a history: these entries, and nothing after them unless `after` is the cursor that more follows. */
-function historyOf(entries: HistoryEntry[] = [], after: string | null = null): IssueNode["history"] {
-  return { nodes: entries, pageInfo: { hasNextPage: after !== null, endCursor: after } }
-}
-
-/** The issue of a page with this number. */
-function numbered(number: number, rest: Partial<IssueNode> = {}): IssueNode {
-  return issue({ id: idOf(number), identifier: `ENG-${number}`, ...rest })
-}
-
-/** What `IssueHistory` answers for an issue: a further page of its history. */
-function further(id: string, history: IssueNode["history"]): RecordedResponse {
-  return answered({ issues: { nodes: [{ id, history }] } })
-}
-
-/** What `UserNames` answers: these people, in a list that ends there unless `more`. */
-function userNames(nodes: Named[], more = false): RecordedResponse {
-  return answered({ users: { nodes, pageInfo: { hasNextPage: more } } })
-}
-
-/** What `StateNames` answers: these states, in a list that ends there unless `more`. */
-function stateNames(nodes: State[], more = false): RecordedResponse {
-  return answered({ workflowStates: { nodes, pageInfo: { hasNextPage: more } } })
 }
 
 /** Sends `count` requests through a read's client: those a read has made before it hands a page's items over. */

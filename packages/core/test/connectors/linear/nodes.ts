@@ -2,6 +2,16 @@ import type { CommentNode, HistoryEntry, IssueNode, ProjectNode, UserNode } from
 
 // The people and the states of a made-up workspace, and one bare item of each kind as Linear sends it.
 
+/** What Linear names a person by. */
+export interface Named {
+  id: string
+  name: string
+}
+/** A state of an issue, as Linear names it and places it. */
+export interface State extends Named {
+  type: string
+}
+
 export const ADA = { id: "5b0e4d1c-0000-4000-8000-000000000101", name: "Ada Lindqvist" }
 export const BRAM = { id: "5b0e4d1c-0000-4000-8000-000000000102", name: "Bram Osei" }
 export const CHIDI = { id: "5b0e4d1c-0000-4000-8000-000000000103", name: "Chidi Varga" }
@@ -115,4 +125,23 @@ export function person(rest: Partial<UserNode> = {}): UserNode {
     updatedAt: "2026-10-01T08:00:00.000Z",
     ...rest
   }
+}
+
+/** The id of the item with this number: of the form Linear's ids have, and another for every number. */
+export function idOf(number: number): string {
+  return `5b0e4d1c-0000-4000-8000-${String(number).padStart(12, "0")}`
+}
+
+/**
+ * A page of a history: these entries, and nothing after them unless `after` is the cursor that more follows. As Linear does,
+ * a last page tells the cursor of its last entry, and none when it is empty.
+ */
+export function historyOf(entries: HistoryEntry[] = [], after: string | null = null): IssueNode["history"] {
+  const endCursor = after ?? (entries.length === 0 ? null : "the-cursor-of-the-last-entry")
+  return { nodes: entries, pageInfo: { hasNextPage: after !== null, endCursor } }
+}
+
+/** The issue of a page with this number. */
+export function numbered(number: number, rest: Partial<IssueNode> = {}): IssueNode {
+  return issue({ id: idOf(number), identifier: `ENG-${number}`, ...rest })
 }

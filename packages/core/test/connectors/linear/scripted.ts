@@ -7,9 +7,11 @@ import {
   type LinearClientOptions
 } from "../../../src/connectors/linear/client"
 import { QUERIES } from "../../../src/connectors/linear/queries"
+import type { IssueNode } from "../../../src/connectors/linear/schemas"
 import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
 import { createTestPlatform, FakeClock, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
+import type { Named, State } from "./nodes"
 
 /** Where the clock of every test stands. */
 export const NOW = Date.parse("2026-12-06T12:00:00.000Z")
@@ -63,6 +65,21 @@ export function json(status: number, body: unknown, headers: Record<string, stri
 /** The reply that answers a query with `data`. */
 export function answered(data: unknown, headers: Record<string, string> = {}): RecordedResponse {
   return json(200, { data }, headers)
+}
+
+/** What `IssueHistory` answers for an issue: a further page of its history. */
+export function further(id: string, history: IssueNode["history"]): RecordedResponse {
+  return answered({ issues: { nodes: [{ id, history }] } })
+}
+
+/** What `UserNames` answers: these people, in a list that ends there unless `more`. */
+export function userNames(nodes: Named[], more = false): RecordedResponse {
+  return answered({ users: { nodes, pageInfo: { hasNextPage: more } } })
+}
+
+/** What `StateNames` answers: these states, in a list that ends there unless `more`. */
+export function stateNames(nodes: State[], more = false): RecordedResponse {
+  return answered({ workflowStates: { nodes, pageInfo: { hasNextPage: more } } })
 }
 
 /**
