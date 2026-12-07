@@ -69,7 +69,7 @@ One SQLite file holds everything Kuroko knows. The engine is the SQLite built in
 - **A connector turns a source's API into events and a cursor,** and never touches the store. One exists today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`.
 - **Ingest stores a batch's events, its cursor and each object's newest version in one transaction.** An event's identity is a hash of its account, source, kind, object and version, so storing it twice changes nothing.
 - **The log is append-only.** The database itself refuses any change to a stored event except erasing its content.
-- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it.
+- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it. The versions and the answers lose their content as the deletion is stored. The chunks, with their index entries and vectors, go when the queue comes to cut the object's unit again, and until then a search still finds the object's text.
 - **Chunks, indexes and vectors are derived,** by a job queue in the database, and can be rebuilt from the log and the newest versions (`index.rebuild`). A chunk remembers the objects and versions it was cut from, so a citation can point at one message.
 
 ### Search
@@ -108,7 +108,7 @@ The fast path is a fixed plan with no tools.
 - **Every finished line is stored before it is shown,** and audio is never stored.
 - **A kept meeting's lines enter the event log,** all but those the echo filter marked as the other side's voice coming back, so it can be searched like any other source. A meeting that is not kept is erased when it ends.
 - **Each stream is counted for its cost:** how long it was open and how much audio it was sent, with nothing of what was said. Usage shows it beside the model calls. The count outlives a meeting that is erased, and then names none.
-- **While a meeting is live, background work rests 200 ms after each job,** so the whole queue moves at five jobs a second at most. What a source's read brought in, and the meeting's own lines, reach the search later, and catch up when the meeting ends or pauses. An answer in the meeting waits for neither.
+- **While a meeting is live, background work rests 200 ms after each job,** so the whole queue moves at five jobs a second at most. What a source's read brought in, and the meeting's own lines, reach the search later, and catch up when the meeting ends or pauses. An answer in the meeting does not wait for the meeting's lines: it reads the last of them as they are stored. It does meet what a source changed: while an item that was changed or deleted at its source waits to be cut again, an answer whose search finds it says "not recorded", and a search still finds what was deleted.
 
 ## The shell
 
