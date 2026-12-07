@@ -409,15 +409,33 @@ describe("the scripted model provider", () => {
     return fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
   }
 
-  /** The text of a streamed reply, put together from its pieces. The stream has to end by saying that the reply is complete. */
-  async function replyOf(response: Response): Promise<string> {
+  /** An event of a streamed reply, as far as a test reads one: a piece of the text, or the finished response with its count of tokens. */
+  interface ReplyEvent {
+    type: string
+    delta?: string
+    response?: { usage?: unknown }
+  }
+
+  /** The events of a streamed reply. The stream has to end by saying that the reply is complete. */
+  async function eventsOf(response: Response): Promise<ReplyEvent[]> {
     expect(response.headers.get("content-type")).toBe("text/event-stream")
     const events = (await response.text())
       .split("\n\n")
       .filter((event) => event !== "")
-      .map((event) => JSON.parse(event.slice(event.indexOf("data: ") + "data: ".length)) as { type: string; delta?: string })
+      .map((event) => JSON.parse(event.slice(event.indexOf("data: ") + "data: ".length)) as ReplyEvent)
     expect(events.at(-1)?.type).toBe("response.completed")
+    return events
+  }
+
+  /** The text of a streamed reply, put together from its pieces. */
+  async function replyOf(response: Response): Promise<string> {
+    const events = await eventsOf(response)
     return events.flatMap(({ type, delta }) => (type === "response.output_text.delta" && delta !== undefined ? [delta] : [])).join("")
+  }
+
+  /** What a streamed reply counts as its tokens, which its last event says. */
+  async function tokensOf(response: Response): Promise<unknown> {
+    return (await eventsOf(response)).at(-1)?.response?.usage
   }
 
   /** A vector as OpenAI sends one when asked for base64: the bytes of its 32-bit floats, the low byte first. */
@@ -592,6 +610,19 @@ describe("the scripted model provider", () => {
     // Each check is listed with the verdict it was told, which is where a test of the whole app reads it.
     const listed = models.requests().flatMap((request) => (request.kind === "check" ? [request.reply] : []))
     expect(listed).toEqual([before, against("E2.1"), against("E3.1"), against("E1.1"), against("E12.1"), NOT_STATED, NOT_STATED])
+  })
+
+  it("counts the words of a request's one message as the tokens in and the pieces of its reply as the tokens out, for a line check as for a question", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const ofCheck = await tokensOf(await post(`${models.url}/responses`, checking(OWNER_LINE, [2])))
+    const ofQuestion = await tokensOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))
+
+    // The three lines of a check's message have 22 words: the segments it keeps in the provider's cache count for nothing.
+    // Its verdict has no blank in it, so it is one piece.
+    expect(ofCheck).toMatchObject({ input_tokens: 22, output_tokens: 1 })
+    // A question's excerpts are in its message, which has 110 words here, and the line that answers it comes in 12 pieces.
+    expect(ofQuestion).toMatchObject({ input_tokens: 110, output_tokens: 12 })
   })
 
   it("refuses a line check that comes without its key, and serves nothing of it", async () => {
