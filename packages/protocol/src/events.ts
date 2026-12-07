@@ -138,8 +138,8 @@ export const EVENTS = {
     params: z.strictObject({ answerIds: z.array(ANSWER_ID_SCHEMA).min(1) }),
     window: true
   },
-  // The subjects whose facts are no longer what a client read: a value changed, or what the facts rested on was deleted.
-  // Ids and nothing else: a client that wants the facts asks for them. No window can ask, so none is told.
+  // The subjects of which a value, or the time it held, is no longer what a client read: it changed, or what it rested on was
+  // deleted. What an owner is called and how a beginning is known can change with no event. Ids alone, and to no window.
   "facts.changed": {
     params: z.strictObject({ subjectIds: z.array(z.string().min(1)).min(1) }),
     window: false
