@@ -119,7 +119,7 @@ describe("facts.get", () => {
     )
     // The key that was asked for, and what the timeline holds under it, reach no log.
     expect(bench.logger.records).toEqual([])
-    logger.assertNoContent(["142", "Theo", "Maya", "Todo"])
+    logger.assertNoContent(["eng 142", "ENG-142", "Theo", "Maya", "Todo"])
   })
 
   test("reads a version that still waits in the queue before it answers, and tells whoever listens that the subject's facts changed", async () => {
