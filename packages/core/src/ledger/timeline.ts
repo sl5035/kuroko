@@ -42,8 +42,8 @@ export interface SubjectTimeline {
 }
 
 /**
- * What the timeline holds of a subject. Undefined for a subject that is none, or whose account is on its way out; a subject
- * nothing is believed of has no keys.
+ * What the timeline holds of a subject as it stands, which is behind while an event of the item waits for its reading. Undefined
+ * for a subject that is none, or whose account is on its way out; no keys where nothing is believed.
  */
 export function subjectTimeline(db: Db, subjectId: string): SubjectTimeline | undefined {
   const subject = readEntity(db, subjectId)
