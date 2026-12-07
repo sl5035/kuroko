@@ -450,7 +450,7 @@ describe("the steps of a removal", () => {
     expect(bench.db.all("SELECT object_id FROM source_event WHERE object_id = 'note-new'")).toEqual([])
   })
 
-  // A core takes due checks and a removal's steps before every other kind of job: there only a check or another removal gets this turn.
+  // A core takes due checks, a removal's steps and the log's emptying before every other kind of job: there only those get this turn.
   test("in a queue that takes the oldest job first, another job that falls due while an account is being removed is run after one more step at most, not after the last", async () => {
     const bench = await withNotes()
     const handlers = { ...derivationHandlers(bench), ...disconnectHandlers(bench) }

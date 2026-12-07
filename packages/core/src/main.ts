@@ -12,7 +12,7 @@ import { isoTime } from "./ingest/encoding"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
 import { createAccountStops, syncHandlers } from "./ingest/syncJob"
-import { truncationHandlers } from "./ingest/truncate"
+import { TRUNCATE_LOG_JOB, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { withCassette, type Cassette } from "./models/cassette"
@@ -342,8 +342,9 @@ async function serve(parts: Parts): Promise<Core> {
     db,
     clock,
     logger,
-    // Somebody waits for a check, and what a removal erases was asked to go: each is short, and reads and cuts are many.
-    first: [CHECK_JOB, DISCONNECT_JOB],
+    // Somebody waits for a check, and what a removal or an erasure takes away was asked to go, from the log file too: each is
+    // short, and reads and cuts are many.
+    first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
     // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
     inMeeting: () => meetings.sessionService.standing().state === "live",
     handlers: {

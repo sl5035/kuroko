@@ -1342,6 +1342,50 @@ describe("a core that reads its accounts while a meeting is held", () => {
     expect([atOnce, atTheWake, nearly, asked(tracker).length]).toEqual([1, 1, 1, 2])
   })
 
+  // By its time alone the emptying would stand behind the sixty cuts, which are older: at 200 ms a job, 12,300 ms after the erasure.
+  test("while a meeting is live the log file is emptied 2,000 ms after an erasure and the rest that is then under way, before sixty cuts that are due", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("a")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    await client.call("session.start", { source: "transcript" })
+    const session = await client.call("session.get", {})
+    // The source keeps the run 100 ms past the batch that erases: the rests then begin and end 100 ms off the emptying's time.
+    tracker.stream("issues").yields([...batchesOf(59).flat(), removal("tombstone", issue("a"), at(30))], { pauseMs: 100 })
+    const standing = () => ({
+      emptying: db.get("SELECT run_at AS runAt, attempts FROM job WHERE kind = 'truncate-log'"),
+      cuts: db.all("SELECT 1 FROM job WHERE kind = 'derive'").length
+    })
+
+    clock.advance(60_000)
+    await until(testCore, () => standing().emptying !== undefined)
+    await settled(testCore, 1)
+    const whenStored = standing()
+    clock.advance(100)
+    // A cut at 300 ms after the erasure and every 200 ms from then on: the ninth at 1,900 ms, whose rest lasts until 2,100 ms.
+    for (let cut = 0; cut < 9; cut++) {
+      await settled(testCore)
+      clock.advance(200)
+    }
+    await settled(testCore)
+    clock.advance(100)
+    await settled(testCore)
+    const atItsTime = standing()
+    clock.advance(99)
+    await settled(testCore)
+    const nearly = standing()
+    clock.advance(1)
+    await settled(testCore)
+
+    expect(session.state).toBe("live")
+    const notYet = { emptying: { runAt: sinceStart(60_000 + 2_000), attempts: 0 }, cuts: 51 }
+    expect([whenStored, atItsTime, nearly]).toEqual([{ ...notYet, cuts: 60 }, notYet, notYet])
+    // Taken at 2,100 ms, and no cut with it. A cut is still owed, so the job asked for itself again, 2,000 ms on.
+    expect(standing()).toEqual({ emptying: { runAt: sinceStart(60_000 + 2_100 + 2_000), attempts: 0 }, cuts: 51 })
+  })
+
   test("while a meeting is paused the second of two reads follows at once", async () => {
     const { testCore, client, tracker, clock, readBoth } = await beforeTwoReads()
     await client.call("session.start", { source: "transcript" })
