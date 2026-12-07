@@ -1,3 +1,4 @@
+import { ConnectorError, SchemaDriftError } from "../../../src/connectors/errors"
 import { createClient, GITHUB_HOSTS, GITHUB_RATE_PROFILE, type Client, type ClientOptions } from "../../../src/connectors/github/client"
 import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
@@ -47,6 +48,12 @@ export function failureOf(promise: Promise<unknown>): Promise<unknown> {
     () => undefined,
     (err: unknown) => err
   )
+}
+
+/** A failure in a word: a typed error's code, with where a reply did not fit. Anything else stays as it is, for a comparison to show. */
+export function wordOf(failure: unknown): unknown {
+  if (failure instanceof SchemaDriftError) return `${failure.code} at ${failure.path}`
+  return failure instanceof ConnectorError ? failure.code : failure
 }
 
 /** Gives the code under test its turns with no time passing: it runs on until it waits for a reply or for the clock. */

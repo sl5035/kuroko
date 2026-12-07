@@ -1,6 +1,6 @@
 import { inspect } from "node:util"
 import { describe, expect, test } from "vitest"
-import { AuthFailedError, ConnectorError, RateLimitedError, SchemaDriftError, SecretNotHeldError } from "../../../src/connectors/errors"
+import { AuthFailedError, RateLimitedError, SecretNotHeldError } from "../../../src/connectors/errors"
 import {
   budgetHold,
   GITHUB_API_VERSION,
@@ -13,7 +13,7 @@ import {
 import { STREAM_GONE } from "../../../src/connectors/github/streams"
 import type { Reply } from "../../../src/connectors/transport"
 import type { RecordedResponse } from "../../../src/testing/index"
-import { API, askedOf, clientOf, failureOf, get, json, NEVER, NOW, platformOn, STAND_IN, TOKEN, turns } from "./scripted"
+import { API, askedOf, clientOf, failureOf, get, json, NEVER, NOW, platformOn, STAND_IN, TOKEN, turns, wordOf } from "./scripted"
 
 const ISSUES = "/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100"
 const COMMENTS = "/repositories/7001/issues/comments?sort=updated&direction=asc&per_page=100"
@@ -41,12 +41,6 @@ function left(remaining: number): Record<string, string> {
 /** A reply written out, as `get` hands one back: these headers, and nothing else to tell. */
 function replyWith(headers: Record<string, string>): Reply {
   return { status: 200, headers: new Headers(headers), body: "[]", limited: null }
-}
-
-/** A failure in a word: a typed error's code, with where a reply did not fit. Anything else stays as it is, for a comparison to show. */
-function wordOf(failure: unknown): unknown {
-  if (failure instanceof SchemaDriftError) return `${failure.code} at ${failure.path}`
-  return failure instanceof ConnectorError ? failure.code : failure
 }
 
 /**
