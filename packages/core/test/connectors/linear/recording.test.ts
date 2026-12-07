@@ -243,7 +243,7 @@ describe("the responses written for the Linear connector", () => {
     expect(version > RECORDED.during).toBe(true)
   })
 
-  test("yields from the written file the events the documents show", async () => {
+  test("yields from the written file the events worked out by hand", async () => {
     const allowList = createAllowList()
     allowSource(allowList, CONNECTORS.linear, undefined)
     const platform = createTestPlatform({ clock: new FakeClock(Date.parse(RECORDED.at)), allowList, recordings: RECORDED.exchanges })

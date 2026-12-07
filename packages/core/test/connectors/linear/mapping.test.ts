@@ -122,7 +122,7 @@ function changesOf(...entries: HistoryEntry[]): PayloadOf<"issue">["changes"] {
   return payloadOf(issueEvent(issue(), entries, CONTEXT)).changes
 }
 
-/** The comment, the project and the person of the made-up workspace that the documents show as events, as Linear sends them. */
+/** The comment, the project and the person of the made-up workspace whose events are worked out by hand, as Linear sends them. */
 const WORKED = {
   comment: {
     id: "5b0e4d1c-0000-4000-8000-000000000501",
@@ -169,12 +169,12 @@ function textOf(event: SourceEvent): string | undefined {
 }
 
 describe("the mapping of an issue", () => {
-  test("makes of the worked issue the event the documents show", () => {
+  test("makes of the worked issue the event worked out by hand", () => {
     const node = issueSchema.parse(ENG_3)
     const event = issueEvent(node, node.history.nodes, CONTEXT)
 
     expect([SOURCE, issueObjectId(ENG_3.id)]).toEqual(["linear", "issue:5b0e4d1c-0000-4000-8000-000000000403"])
-    // Compared strictly: a member the documents do not show is not there at all, where it could be there and undefined.
+    // Compared strictly: a member the worked event lacks is not there at all, where it could be there and undefined.
     expect(event).toStrictEqual(WORKED_EVENTS.issue)
     expect(sourceEventSchema.parse(event)).toStrictEqual(event)
   })
@@ -451,7 +451,7 @@ describe("the mapping of a comment, a project and a person", () => {
     expect([listed, { ...listed, issue: { trashed: null } }].map((node) => isSkippedComment(node))).toEqual([true, false])
   })
 
-  test("makes of the worked comment, project and person the events the documents show", () => {
+  test("makes of the worked comment, project and person the events worked out by hand", () => {
     const events = [
       commentEvent(commentSchema.parse(WORKED.comment), "public", "backfill"),
       projectEvent(projectSchema.parse(WORKED.project), "backfill"),

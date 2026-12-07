@@ -1,8 +1,8 @@
 import type { SourceEvent } from "../../../src/connectors/contract"
 
 /**
- * The four events the documents show: what a first read of a public team makes of the issue ENG-3, of the comment that was
- * edited after it was written, of the project "Checkout rewrite" and of Chidi Varga, all of the made-up workspace.
+ * One event of each kind, worked out by hand: what a first read of a public team makes of the issue ENG-3, of the comment that
+ * was edited after it was written, of the project "Checkout rewrite" and of Chidi Varga, all of the made-up workspace.
  */
 export const WORKED_EVENTS = {
   issue: {
