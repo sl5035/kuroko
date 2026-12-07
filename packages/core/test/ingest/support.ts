@@ -211,6 +211,31 @@ export function issue(objectId: string, payload: Partial<PayloadOf<"issue">> = {
   return upsert("linear", "issue", objectId, whole, envelope)
 }
 
+/** The id the made-up code host's connector gives number 14 of its repository 7001, as an issue and as a pull request. */
+export const NUMBER_FOURTEEN = "7001#14"
+
+/**
+ * Number 14 of the made-up code host at a minute, as its connector writes it: an issue until its source makes it a pull
+ * request, which keeps the number and so the id. Each says a text of its own.
+ */
+export function numberFourteen(kind: "issue" | "pull_request", minute: number, payload: Partial<PayloadOf<"issue">> = {}): SourceEvent {
+  const whole: PayloadOf<"issue"> = {
+    url: null,
+    createdAt: at(0),
+    authorName: "Theo Brandt",
+    key: "#14",
+    title: "Move the writes to the ledger",
+    text: kind === "issue" ? "The old path stays readable until the cutover." : "The branch that moves the writes, ready for review.",
+    containerId: "tallybrook/ledger-service",
+    fields: { status: "open", assignee: null },
+    refs: { assignee: [] },
+    statusCategory: "started",
+    changes: [],
+    ...payload
+  }
+  return upsert("github", kind, NUMBER_FOURTEEN, whole, { occurredAt: at(minute) })
+}
+
 export function comment(objectId: string, payload: Partial<PayloadOf<"comment">> = {}, envelope: Envelope = {}): SourceEvent {
   const whole: PayloadOf<"comment"> = {
     url: `https://tracker.example.test/comment/${objectId}`,

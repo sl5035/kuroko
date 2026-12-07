@@ -18,11 +18,12 @@ export interface Entity {
 const COLUMNS = "id, type, account_id AS accountId, source, object_id AS objectId, label, created_at AS createdAt"
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
 
-/** Stores an entity. One whose id is already there keeps its row and takes the label, when that differs. */
+/** Stores an entity. One whose id is already there keeps its row and its date, and takes the type and the label where either differs. */
 export function upsertEntity(db: Db, entity: Entity): void {
   db.run(
     `INSERT INTO entity (id, type, account_id, source, object_id, label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET label = excluded.label WHERE entity.label <> excluded.label`,
+     ON CONFLICT (id) DO UPDATE SET type = excluded.type, label = excluded.label
+     WHERE entity.type <> excluded.type OR entity.label <> excluded.label`,
     entity.id,
     entity.type,
     entity.accountId,
