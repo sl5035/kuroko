@@ -569,6 +569,31 @@ describe("the scripted model provider", () => {
     expect(await replyOf(await reply)).toContain("[E2]")
   })
 
+  it("finds against every line once a test asks it to, by the first segment of an excerpt the line cites, and against none before", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    const against = (id: string): string => `{"support":[],"against":["${id}"],"verdict":"CONTRADICTED"}`
+    const twelve = [...Array.from({ length: 11 }, () => ["source: slack", "Nothing of it."]), SEGMENTED[1]]
+
+    const before = await said(checking(OWNER_LINE, [2]))
+    expect(before).toContain("SUPPORTED")
+    models.findAgainstLines()
+
+    expect(await said(checking(OWNER_LINE, [2]))).toBe(against("E2.1"))
+    // A line it did not write is found against as well, and one that cites two excerpts by the first of them that was sent.
+    expect(await said(checking("Maya Okafor owns the billing migration", [3]))).toBe(against("E3.1"))
+    expect(await said(checking(OWNER_LINE, [3, 1]))).toBe(against("E1.1"))
+    expect(await said(checking(OWNER_LINE, [12], twelve))).toBe(against("E12.1"))
+    // With no segment of a cited excerpt to point at there is nothing to find against a line with.
+    expect(await said(checking(OWNER_LINE, []))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, [2], []))).toBe(NOT_STATED)
+    // A question is answered as before: only what is said of a line changed.
+    expect(await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))).toBe(`${OWNER_LINE} [E2]`)
+    // Each check is listed with the verdict it was told, which is where a test of the whole app reads it.
+    const listed = models.requests().flatMap((request) => (request.kind === "check" ? [request.reply] : []))
+    expect(listed).toEqual([before, against("E2.1"), against("E3.1"), against("E1.1"), against("E12.1"), NOT_STATED, NOT_STATED])
+  })
+
   it("refuses a line check that comes without its key, and serves nothing of it", async () => {
     const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
 

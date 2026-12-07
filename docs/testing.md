@@ -1,6 +1,6 @@
 # The tests of the whole app
 
-`pnpm e2e` builds the desktop app and starts it under Playwright: 46 tests in the 14 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
+`pnpm e2e` builds the desktop app and starts it under Playwright: 47 tests in the 14 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
 
 ## In short
 
@@ -19,8 +19,8 @@ Paths are from `apps/desktop`.
 - The app is the build `pnpm e2e` has just made in `out/`. It is not packaged, so its core serves the development methods, which is how a test loads the sample workspace.
 - Every launch is given Chromium's `--use-mock-keychain`: the vault seals with a stand-in for the Keychain's key, and no test reads or writes a real keychain.
 - Most tests also connect to the app's core as a client of their own (`connectWhenServed`), to set it up and to check a window against what the core holds.
-- The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key. It tells the check of a line from a question by the reply that is asked for: it says that its own line is supported, pointing at the segments, when the excerpts the line cites hold what the line says, and that a line is not stated in every other case. `requests()` lists such a request as a check. The stand-in for Linear (`e2e/support/linearServer.ts`) answers the core's requests from that made-up workspace as a first read finds it, with the answers the core's own tests use (`@kuroko/core/linear-stand-in`). It accepts any key, and notes the one each request carried.
-- 25 tests end by reading the app's two logs for what was said, asked or answered in them, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
+- The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key. It tells the check of a line from a question by the reply that is asked for: it says that its own line is supported, pointing at the segments, when the excerpts the line cites hold what the line says, and that a line is not stated in every other case. `requests()` lists such a request as a check. A test can have it find against every line put to it from then on (`findAgainstLines`): it then says that the first segment of an excerpt the line cites says otherwise. The stand-in for Linear (`e2e/support/linearServer.ts`) answers the core's requests from that made-up workspace as a first read finds it, with the answers the core's own tests use (`@kuroko/core/linear-stand-in`). It accepts any key, and notes the one each request carried.
+- 26 tests end by reading the app's two logs for what was said, asked or answered in them, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
 - The helpers have unit tests of their own (`tests/e2e-support.test.ts`), which `pnpm check` runs.
 
 ### When a test skips itself or checks less
@@ -110,13 +110,14 @@ Four tests of what the toolbar, the Transcript tab and the Meetings section show
 
 ### e2e/citedAnswer.spec.ts
 
-Six tests on the scripted model provider. `shell.openExternal` is replaced, so no browser starts.
+Seven tests on the scripted model provider. `shell.openExternal` is replaced, so no browser starts.
 
 - A key typed into Keys has the core embed the sample workspace and answer who owns the billing migration as `Cited`, with the tracker issue behind its chip, whose address Open hands the system. The answer's one line is put to the provider once to be checked, and the panel then shows it as Confirmed, with why as that word's title. A question that no source mentions ends as not recorded, with no text request and no check sent.
 - A core killed under an answer is said in the panel, and the core started in its place answers with the key the vault hands it again: its answer brings the second check, since the one that went with the killed core had shown no line. Once the key is removed the answer fails and leads to Keys, and no file of the data folder holds the key.
+- A line that the provider's check finds against stays, marked Not confirmed, with why as that word's title and in the sentence under the lines, and nothing in its answer reads Confirmed. Once a client of the test's own has switched `answer.withdraw` on and the question is asked again, its line is taken back: Withdrawn and the reason stand in its place, with nothing of what it said and no source listed, and the answer ends as not recorded. The answer from before the switch stays as it was.
 - An answer loses its lines when a meeting, an issue or a document its model was sent is deleted, and leaves the panel when the meeting it was asked in is erased. No window is made when the issue is deleted or the meeting erased.
 - An answer is judged and stopped with its buttons, and a panel that is made again shows the verdict the core kept and opens a cited source.
-- Reached by no test: what the panel says when the core refuses a verdict or a Stop, and that it reads an answer back when Stop finds that the answer had already ended.
+- Reached by no test: what the panel says when the core refuses a verdict or a Stop, that it reads an answer back when Stop finds that the answer had already ended, a line while its check is under way, the sources listed between a line's withdrawal and its answer's end, and how any of the marks looks.
 
 ### e2e/meetingAnswer.spec.ts
 

@@ -47,6 +47,11 @@ export interface ScriptedModelServer {
    * a question has come, and `release` has the replies sent, the ones kept back first. A line check is never kept back.
    */
   holdReplies(): { arrived: Promise<void>; release(): void }
+  /**
+   * Has the provider find against every line put to it from now on: it says that the first segment of an excerpt the
+   * line cites says otherwise. Until a test asks for this it finds against no line.
+   */
+  findAgainstLines(): void
 }
 
 /** What an embeddings request asks for: vectors of `dimensions` numbers for the texts, as base64 or as lists of numbers. */
@@ -168,6 +173,11 @@ function verdictOn(line: string, cited: readonly SentSegment[]): string {
   return JSON.stringify(stated ? { support: support.map(({ id }) => id), against: [], verdict: "SUPPORTED" } : NOT_STATED)
 }
 
+/** A checker's reply that finds against a line: the first segment of an excerpt it cites says otherwise. With none sent, NOT_STATED. */
+function verdictAgainst(cited: readonly SentSegment[]): string {
+  return JSON.stringify(cited.length === 0 ? NOT_STATED : { support: [], against: [cited[0].id], verdict: "CONTRADICTED" })
+}
+
 /**
  * A reply as OpenAI streams one from its text endpoint: the events of a message with one part, whose text comes a
  * word at a time, and a last event with the finished response and its count of tokens, which here is a count of words.
@@ -275,6 +285,7 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
   let released: Promise<void> = Promise.resolve()
   let release = (): void => {}
   let arrived = (): void => {}
+  let findsAgainst = false
 
   async function reply(body: unknown, response: ServerResponse): Promise<void> {
     const asked = textRequest(body)
@@ -295,7 +306,7 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     const { question, line, cites, segments } = checkOf(message, cached)
     // The dot keeps excerpt 1 from taking the segments of excerpt 12.
     const cited = segments.filter(({ id }) => cites.some((n) => id.startsWith(`E${n}.`)))
-    const text = verdictOn(line, cited)
+    const text = findsAgainst ? verdictAgainst(cited) : verdictOn(line, cited)
     served.push({ kind: "check", model, message, question, line, cites, segments, reply: text })
     response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
   }
@@ -334,6 +345,9 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
       holdReplies() {
         released = new Promise((resolve) => (release = resolve))
         return { arrived: new Promise((resolve) => (arrived = resolve)), release: () => release() }
+      },
+      findAgainstLines() {
+        findsAgainst = true
       }
     },
     close: () =>
