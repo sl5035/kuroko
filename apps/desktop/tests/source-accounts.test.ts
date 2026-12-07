@@ -39,9 +39,8 @@ const NOT_SEALED = /^The credential was not saved: .*Keychain.*then try again\.$
 type Listener = (state: CoreState, reason: CoreStateReason) => void
 
 /**
- * The core's supervisor, as much as the accounts use: the connection it has while the core is ready, which the test gives
- * it, and its listeners, told in the order they came as the supervisor tells them. It has one connection at a time: the one
- * before is closed as the next becomes ready, and still open once it was asked to stop, as the supervisor's is.
+ * The core's supervisor, as much as the accounts use: the connection the test gives it, and its listeners, told in the order they came.
+ * It has one connection at a time, as the supervisor has: closed as the next becomes ready, and still open once it was asked to stop.
  */
 function supervised() {
   const listeners: Listener[] = []
@@ -1447,8 +1446,7 @@ describe("a credential that replaces an account's own", () => {
 
   /**
    * A core with one account that the shell connected, and that no check has named anybody for yet: the vault holds its
-   * credential, and the core uses it. `shown` holds each credential the source is asked about, and `startedAgain` stops that
-   * core and starts another on its folder, as the supervisor does with a process that went.
+   * credential, and the core uses it. `shown` holds each credential the source is asked about.
    */
   async function connectedAccount() {
     const tracker = new ScriptedSource()
@@ -1472,6 +1470,7 @@ describe("a credential that replaces an account's own", () => {
     await connection.quiet()
     // What connecting the account logged is none of what a test here looks at.
     made.logged.length = 0
+    // As the supervisor does with a process that went: that core is stopped, and another started on its folder.
     const startedAgain = async () => {
       client.close()
       await first.core.stop()
@@ -1508,7 +1507,6 @@ describe("a credential that replaces an account's own", () => {
   /**
    * The accounts alone, on a connection the test answers as a core would: a hand-over would ask it for more. The vault holds
    * the credential of the one account that is listed, and a request to replace it has had its offer answered under `OFFER`.
-   * The listing the shell asks for next, the request made as the fourth, is the test's to answer.
    */
   async function offeredOverScripted() {
     const made = shell({ handOver: false })
@@ -1522,6 +1520,7 @@ describe("a credential that replaces an account's own", () => {
     await turn()
     core.answer(3, { offerId: OFFER })
     await turn()
+    // The listing the shell asks for next, the request made as the fourth, is the test's to answer.
     return { ...made, core, replacing }
   }
 

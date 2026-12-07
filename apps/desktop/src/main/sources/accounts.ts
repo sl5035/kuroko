@@ -169,9 +169,8 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
   }
 
   /**
-   * Reads the core's accounts once and holds them against the vault: an entry whose account is gone is dropped, and in a
-   * connection's first look that read them the accounts that never had a credential are removed. Then it ends the wait for
-   * each offered credential the core has settled.
+   * Reads the core's accounts once and holds them against the vault: an entry whose account is gone is dropped, and a connection's first
+   * look that read them removes the accounts that never had a credential. Then it ends the wait for each offer the core has settled.
    */
   async function look(): Promise<void> {
     const client = core.client
@@ -265,9 +264,8 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
   }
 
   /**
-   * Has the core take a credential in place of an account's own: at once while no check has named who the account acts as,
-   * and as an offer the core checks from then on. Resolves to the connection on which the core took the credential, or said
-   * that it uses it, else to what the window is told.
+   * Has the core take a credential in place of an account's own: at once while no check has named who the account acts as, and as an offer
+   * the core checks from then on. Resolves to the connection on which the core took it or said it uses it, else to the window's answer.
    */
   async function handToCore(
     client: Client,
