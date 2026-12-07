@@ -242,6 +242,22 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
     })
   }
 
+  /**
+   * Hands the core a credential for an account whose first one no check has named anybody for. "named" when a check
+   * has named somebody meanwhile: such an account takes a new credential only as an offer.
+   */
+  async function setAgain(
+    client: Client,
+    accountId: string,
+    secrets: ReadonlyArray<[SourceSecretSlot, string]>
+  ): Promise<"taken" | "named" | Refused> {
+    for (const [slot, value] of secrets) {
+      const set = await ask(client, "sources.setSecret", { accountId, slot, value })
+      if (!set.ok) return set.error.code === "conflict" ? "named" : set
+    }
+    return "taken"
+  }
+
   /** Offers the core a credential in place of the account's own, and waits for the core's check of it. */
   async function offer(client: Client, accountId: string, secrets: SourceSecrets): Promise<Settled | Refused> {
     const offered = await ask(client, "sources.replaceCredential", { accountId, secrets })
@@ -249,14 +265,20 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
   }
 
   /**
-   * Has the core take a credential in place of an account's own, as an offer the core checks. Resolves to the connection on
-   * which the core said that it uses the credential, else to what the window is told.
+   * Has the core take a credential in place of an account's own: at once while no check has named who the account acts as,
+   * and as an offer the core checks from then on. Resolves to the connection on which the core took the credential, or said
+   * that it uses it, else to what the window is told.
    */
   async function handToCore(
     client: Client,
-    accountId: string,
+    { accountId, identity }: Pick<ListedAccount, "accountId" | "identity">,
     secrets: ReadonlyArray<[SourceSecretSlot, string]>
   ): Promise<SourceCredentialReply | { took: Client }> {
+    if (identity === null) {
+      const set = await setAgain(client, accountId, secrets)
+      if (set === "taken") return { took: client }
+      if (set !== "named") return set
+    }
     const how = await offer(client, accountId, Object.fromEntries(secrets))
     if ("ok" in how) return how
     if (how.state === "accepted") return { took: how.on }
@@ -329,7 +351,7 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
         const offered = slots === null ? null : inSlots(secrets, slots)
         if (offered === null) return refused("invalid_params")
         // The core has the credential first, and the vault only once the core uses it: nothing is sealed that the core did not take.
-        const handed = await handToCore(client, accountId, offered)
+        const handed = await handToCore(client, account, offered)
         if (!("took" in handed)) return handed
         try {
           await seal(accountId, offered)
