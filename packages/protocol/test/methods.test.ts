@@ -34,6 +34,9 @@ const CHANGED: Settings = {
   "answer.withdraw": true,
   "stt.provider": "deepgram",
   "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" },
+  "stt.keyterms": true,
+  "stt.ownTerms": ["Tallybrook", "ledger-service"],
+  "stt.blockedTerms": ["Project Quoll"],
   "models.roles": {
     "answer.fast": { provider: "openai", model: "made-up-wombat-2", effort: "low" },
     "answer.deep": null,

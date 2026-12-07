@@ -28,6 +28,15 @@ function isSttEndpoint(address: string): boolean {
 
 const STT_ENDPOINT_SCHEMA = z.string().max(500).refine(isSttEndpoint)
 
+// A name or a word for the speech-to-text provider to listen for: 2 to 50 characters on one line, six words at the most,
+// with no space at either end. A provider ignores a longer one, and the settings hold none that would never be sent.
+const KEYTERM_SCHEMA = z
+  .string()
+  .min(2)
+  .max(50)
+  .regex(/^\S+( \S+){0,5}$/)
+const KEYTERMS_SCHEMA = z.array(KEYTERM_SCHEMA).max(100)
+
 const PROVIDER_SCHEMA = z.enum(["openai", "anthropic"])
 // A model's name as its provider writes it. It is logged and kept with every call, so it holds no white space.
 const MODEL_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/)
@@ -65,6 +74,13 @@ export const SETTINGS = {
     default: {},
     window: false
   },
+  // Whether a meeting's speech-to-text provider is sent names to listen for: the user's own terms, and the names of the
+  // people, projects and repositories and the issue prefixes of the connected sources.
+  "stt.keyterms": { schema: z.boolean(), default: false, window: true },
+  // The user's own names and words for the speech-to-text provider, the first to be sent while key terms are on.
+  "stt.ownTerms": { schema: KEYTERMS_SCHEMA, default: [], window: true },
+  // Names and words the speech-to-text provider is never sent, alone or as part of a longer term.
+  "stt.blockedTerms": { schema: KEYTERMS_SCHEMA, default: [], window: true },
   // The provider, model and effort that serve each role a language model has.
   "models.roles": {
     schema: z.strictObject({

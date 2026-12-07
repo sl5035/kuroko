@@ -28,6 +28,9 @@ function withRole(role: TextRole, provider: ProviderName): Settings {
     "answer.withdraw": false,
     "stt.provider": null,
     "stt.endpoints": {},
+    "stt.keyterms": false,
+    "stt.ownTerms": [],
+    "stt.blockedTerms": [],
     "sources.endpoints": {},
     ...settingsAsNew()
   }
@@ -41,6 +44,9 @@ function withEmbedding(provider: ProviderName): Settings {
     "answer.withdraw": false,
     "stt.provider": null,
     "stt.endpoints": {},
+    "stt.keyterms": false,
+    "stt.ownTerms": [],
+    "stt.blockedTerms": [],
     "sources.endpoints": {},
     ...settingsAsNew(),
     "models.embedding": { provider, model: `made-up-${provider}-embedding`, dimensions: 256 }
