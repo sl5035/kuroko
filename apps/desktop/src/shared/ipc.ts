@@ -58,6 +58,17 @@ export type SourceSecrets = Partial<Record<SourceSecretSlot, string>>
  */
 export type SourceConnectReply = { ok: true; accountId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
 
+/**
+ * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold
+ * the old one. `saved: false`: the vault lacks it, for the reason in `message`. `refused`: the core checked it and kept the old one.
+ */
+export type SourceCredentialReply =
+  | { ok: true; saved: true; inUse: boolean }
+  | { ok: true; saved: false; message: string }
+  | { ok: false; refused: string }
+  | { ok: false; message: string }
+  | { ok: false; error: CoreFailure }
+
 /** The answer to an account's removal: done, with its credential dropped from the vault, or the core's code for why not. */
 export type SourceRemoveReply = { ok: true } | { ok: false; error: CoreFailure }
 

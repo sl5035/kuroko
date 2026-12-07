@@ -32,6 +32,8 @@ const GONE = sourceSecretName(GONE_ACCOUNT, "token")
 const QUOTING = `made-up message that quotes ${LABEL} and ${TOKEN}`
 const SUBSCRIPTION = ["events.subscribe", { topics: ["sources.changed"] }]
 const LISTING = ["sources.list", {}]
+/** The vault's words for a credential the Keychain would not seal. */
+const NOT_SEALED = /^The credential was not saved: .*Keychain.*then try again\.$/
 
 type Listener = (state: CoreState, reason: CoreStateReason) => void
 
@@ -53,7 +55,11 @@ function supervised() {
       if (core.client !== client) core.client?.close()
       tell(client, "ready", "connected")
     },
-    stopped: (): void => tell(null, "stopped", "stop_requested")
+    stopped: (): void => tell(null, "stopped", "stop_requested"),
+    /** The core's process went, and another is waited for: the supervisor has no connection until that one is ready. */
+    restarting: (): void => tell(null, "restarting", "process_exited"),
+    /** The core's process went once too often, and the supervisor starts no other. */
+    failed: (): void => tell(null, "failed", "too_many_exits")
   }
 }
 
@@ -200,6 +206,11 @@ function turn(): Promise<void> {
 /** What an answer of the shell's, the lines it logged and the vault's file hold between them: no credential may be in it. */
 function everythingSaid(reply: unknown, logged: unknown[][], file: string): string {
   return JSON.stringify([reply, logged, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null])
+}
+
+/** The calls made on a connection but for the listings, which follow the core's events in whatever number. */
+function asked(connection: { calls: Array<[string, unknown]> }, from = 0): Array<[string, unknown]> {
+  return connection.calls.slice(from).filter(([method]) => method !== "sources.list")
 }
 
 /** A core that reads a scripted source in the fixture's place and runs no account yet. */
@@ -871,10 +882,6 @@ describe("an account of a source that the shell removes", () => {
 // The core makes the account first, and the vault seals its credential then: one that cannot be sealed leaves no account.
 describe("an account of a source that the shell connects", () => {
   const ID = /^[0-9A-HJKMNP-TV-Z]{26}$/
-  const NOT_SEALED = /^The credential was not saved: .*Keychain.*then try again\.$/
-  /** The calls made on a connection but for the listings, which follow the core's events in whatever number. */
-  const asked = (connection: { calls: Array<[string, unknown]> }, from = 0): Array<[string, unknown]> =>
-    connection.calls.slice(from).filter(([method]) => method !== "sources.list")
   /** The accounts the shell had the core remove on a connection, oldest first. */
   const removedOn = (connection: { calls: Array<[string, unknown]> }): unknown[] =>
     connection.calls.filter(([method]) => method === "sources.remove").map(([, params]) => params)
@@ -1408,5 +1415,697 @@ describe("an account of a source that the shell connects", () => {
     await connection.quiet()
     expect(await vault.open(sourceSecretName(accountId, "token"))).toBe(TOKEN)
     expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+})
+
+// The core has a credential before the vault does. The source of these tests takes every credential for the account's own
+// person but two: one acts as somebody else, and one is refused.
+describe("a credential that replaces an account's own", () => {
+  const NEW_TOKEN = "made-up-token-of-the-same-person"
+  const STRANGERS_TOKEN = "made-up-token-of-somebody-else"
+  const REFUSED_TOKEN = "made-up-token-the-source-refuses"
+  const TAKEN = { ok: true, saved: true, inUse: true }
+  const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
+  const NOT_FOUND = { ok: false, error: { code: "not_found" } }
+  const INVALID = { ok: false, error: { code: "invalid_params" } }
+  const CONFLICT = { ok: false, error: { code: "conflict" } }
+  /** The account a connection that the test answers lists, the name its secret is sealed under, and the ids of two offers. */
+  const SCRIPTED_ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ4"
+  const SCRIPTED = sourceSecretName(SCRIPTED_ACCOUNT, "token")
+  const OFFER = "01JABCDEFGHJKMNPQRSTVWXYZ5"
+  const ANOTHER_OFFER = "01JABCDEFGHJKMNPQRSTVWXYZ6"
+  /** The call that offers the core a credential for an account, and the one that hands it over as the vault has sealed it. */
+  const offered = (accountId: string, token: string): unknown => ["sources.replaceCredential", { accountId, secrets: { token } }]
+  const handedOver = (accountId: string, token: string): unknown => ["sources.setSecret", { accountId, slot: "token", value: token }]
+
+  /** Holds an answer of the shell's, the lines it logged and the vault's file to holding none of the credentials of these tests. */
+  function holdsNoCredential(reply: unknown, logged: unknown[][], file: string): void {
+    const said = everythingSaid(reply, logged, file)
+    for (const credential of [TOKEN, NEW_TOKEN, STRANGERS_TOKEN, REFUSED_TOKEN]) expect(said).not.toContain(credential)
+  }
+
+  /**
+   * A core with one account that the shell connected and a check has named: the vault holds its credential, and the core uses
+   * it. `shown` holds each credential the source is asked about from here on, and `startedAgain` stops that core and starts
+   * another on its folder, as the supervisor does with a process that went.
+   */
+  async function checkedAccount() {
+    const tracker = new ScriptedSource()
+    const shown: string[] = []
+    tracker.checks((secrets, passed) => {
+      shown.push(secrets.token)
+      if (secrets.token === REFUSED_TOKEN) return { ...passed, problem: "auth_failed", identity: null }
+      return secrets.token === STRANGERS_TOKEN ? { ...passed, identity: { ref: "scripted:user:else", name: "Somebody Else" } } : passed
+    })
+    const temp = ownTempHome()
+    const options = { devMethods: true, connectors: tracker.registry }
+    const first = await ownTestCore(options, temp)
+    const { client, home } = first
+    await client.subscribe(["sources.changed"])
+    const made = shell()
+    const connection = await connectionTo(home)
+    made.ready(connection.client)
+    await connection.quiet()
+    await made.accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    const [{ accountId }] = await accountsOf(client)
+    await client.call("sources.check", { accountId })
+    await listed(client, ([account]) => !account.checking && account.identity !== null)
+    await connection.quiet()
+    // What connecting the account logged and showed its source is none of what a test here looks at.
+    made.logged.length = 0
+    shown.length = 0
+    const startedAgain = async () => {
+      client.close()
+      await first.core.stop()
+      const second = await ownTestCore(options, temp)
+      await second.client.subscribe(["sources.changed"])
+      return second
+    }
+    const name = sourceSecretName(accountId, "token")
+    return { ...made, client, home, clock: first.platform.clock, tracker, shown, connection, accountId, name, startedAgain }
+  }
+
+  /** An account as a core lists one that a check has named, with the credential that was last offered in its place, if one was. */
+  function namedAccount(candidate: Account["candidate"] = null): Account {
+    return {
+      ...neverSetUp(SCRIPTED_ACCOUNT),
+      identity: { ref: "scripted:user:scripted", name: "Scripted Person" },
+      check: { at: "2025-01-01T00:00:00.000Z", error: null, answer: { problem: null, missing: [], containers: [], expiresAt: null } },
+      secrets: [{ slot: "token", held: true }],
+      candidate
+    }
+  }
+
+  /**
+   * The accounts alone, on a connection the test answers as a core would: a hand-over would ask it for more. The vault holds
+   * the credential of the one account that is listed, and a request to replace it has had its offer answered under `OFFER`.
+   * The listing the shell asks for next, the request made as the fourth, is the test's to answer.
+   */
+  async function offeredOverScripted() {
+    const made = shell({ handOver: false })
+    const core = scriptedConnection()
+    made.ready(core.client)
+    core.answer(1, { accounts: [namedAccount()] })
+    await turn()
+    await made.vault.set(SCRIPTED, TOKEN)
+    const replacing = made.accounts.replaceCredential({ accountId: SCRIPTED_ACCOUNT, secrets: { token: NEW_TOKEN } })
+    core.answer(2, { accounts: [namedAccount()] })
+    await turn()
+    core.answer(3, { offerId: OFFER })
+    await turn()
+    return { ...made, core, replacing }
+  }
+
+  it("of the same person is taken by the core, and sealed only then", async () => {
+    const { client, clock, tracker, shown, accounts, vault, file, logged, connection, accountId, name } = await checkedAccount()
+    tracker.checking({ pauseMs: 1_000 })
+    const before = connection.calls.length
+    let reply: unknown
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } }).then((answered) => (reply = answered))
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+    // By this answer the core's check of the offer has reached its wait.
+    await client.call("health", {})
+
+    clock.advance(999)
+    await connection.quiet()
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: { state: "checking" } }])
+    expect(reply).toBeUndefined()
+    expect(await vault.open(name)).toBe(TOKEN)
+
+    clock.advance(1)
+    await replacing
+    expect(reply).toStrictEqual(TAKEN)
+    expect(await vault.open(name)).toBe(NEW_TOKEN)
+    expect(vault.held()).toEqual([name])
+    await connection.quiet()
+    // Offered once, and handed over once more as the vault sealed it, which changes nothing in a core that uses it already.
+    expect(asked(connection, before)).toStrictEqual([offered(accountId, NEW_TOKEN), handedOver(accountId, NEW_TOKEN)])
+    expect(await accountsOf(client)).toMatchObject([
+      { accountId, candidate: { state: "accepted", problem: null }, secrets: [{ slot: "token", held: true }] }
+    ])
+    expect(shown).toEqual([NEW_TOKEN])
+    expect(logged).toEqual([["info", "sources", "credential replaced", { accountId }]])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("of another person is refused as other_identity, and the vault keeps the old one", async () => {
+    const { client, shown, accounts, vault, file, logged, connection, accountId, name } = await checkedAccount()
+    const before = connection.calls.length
+
+    const reply = await accounts.replaceCredential({ accountId, secrets: { token: STRANGERS_TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, refused: "other_identity" })
+    await connection.quiet()
+    expect(shown).toEqual([STRANGERS_TOKEN])
+    expect(vault.held()).toEqual([name])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(asked(connection, before)).toStrictEqual([offered(accountId, STRANGERS_TOKEN)])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: { state: "refused", problem: "other_identity" } }])
+    expect(logged).toEqual([])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("that the source refuses is answered with the check's own code", async () => {
+    const { client, shown, accounts, vault, file, logged, connection, accountId, name } = await checkedAccount()
+    const before = connection.calls.length
+
+    const reply = await accounts.replaceCredential({ accountId, secrets: { token: REFUSED_TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, refused: "auth_failed" })
+    await connection.quiet()
+    expect(shown).toEqual([REFUSED_TOKEN])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(asked(connection, before)).toStrictEqual([offered(accountId, REFUSED_TOKEN)])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: { state: "refused", problem: "auth_failed" } }])
+    expect(logged).toEqual([])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  // The protocol lets a core refuse an offer and name no code: the answer then says that much.
+  it("that the core refuses with no code is answered as refused", async () => {
+    const { core, replacing, vault, logged } = await offeredOverScripted()
+
+    core.answer(4, { accounts: [namedAccount({ offerId: OFFER, state: "refused", problem: null })] })
+
+    expect(await replacing).toStrictEqual({ ok: false, refused: "refused" })
+    expect(await vault.open(SCRIPTED)).toBe(TOKEN)
+    expect(logged).toEqual([])
+  })
+
+  it("is in use and not saved when the core took it and the Keychain cannot seal it", async () => {
+    const { client, accounts, vault, storage, file, logged, connection, accountId, name } = await checkedAccount()
+    storage.seals = false
+
+    const reply = await accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: true, saved: false, message: expect.stringMatching(NOT_SEALED) })
+    await connection.quiet()
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: { state: "accepted", problem: null } }])
+    expect(logged).toEqual([
+      ["warn", "vault", "key not sealed", { name, error: "Error" }],
+      ["warn", "sources", "credential in use and not sealed", { accountId, error: "Error" }]
+    ])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("is in use and not saved when the vault's file cannot be read, and that file is left as it was written", async () => {
+    const { client, accounts, file, logged, connection, accountId } = await checkedAccount()
+    // The account's entry as the vault wrote it, beside a value of a later build's.
+    const unreadable = JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>), "later.setting": 5 })
+    fs.writeFileSync(file, unreadable)
+
+    const reply = await accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+
+    expect(reply).toStrictEqual({
+      ok: true,
+      saved: false,
+      message: expect.stringMatching(/^The credential was not saved: Kuroko cannot read vault\.json .*then try again\.$/)
+    })
+    await connection.quiet()
+    expect(fs.readFileSync(file, "utf8")).toBe(unreadable)
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: { state: "accepted", problem: null } }])
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
+      ["warn", "sources", "credential in use and not sealed", { accountId, error: "VaultError" }]
+    ])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("is refused as not_found for an account the core does not run, and for an id no account has", async () => {
+    const { client, accounts, vault, logged, connection, accountId, name } = await checkedAccount()
+    const before = connection.calls.length
+
+    expect(await accounts.replaceCredential({ accountId: GONE_ACCOUNT, secrets: { token: NEW_TOKEN } })).toStrictEqual(NOT_FOUND)
+
+    // The shell's own reading of the core's accounts answered: the core was offered nothing.
+    await connection.quiet()
+    expect(connection.calls.slice(before)).toEqual([LISTING])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: null }])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(logged).toEqual([])
+
+    // An account the core does not run is listed with no secret to hold: on a connection the test answers.
+    const alone = shell({ handOver: false })
+    const core = scriptedConnection()
+    alone.ready(core.client)
+    core.listNone(1)
+    await turn()
+    const replacing = alone.accounts.replaceCredential({ accountId: SCRIPTED_ACCOUNT, secrets: { token: NEW_TOKEN } })
+    core.answer(2, { accounts: [{ ...namedAccount(), managed: false, secrets: [] }] })
+    expect(await replacing).toStrictEqual(NOT_FOUND)
+    expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.list"])
+    expect(alone.logged).toEqual([])
+  })
+
+  it("is refused as invalid_params when the secrets are not one for each slot the listing names", async () => {
+    const { client, accounts, vault, logged, connection, accountId, name } = await checkedAccount()
+    const before = connection.calls.length
+
+    expect(await accounts.replaceCredential({ accountId, secrets: {} })).toStrictEqual(INVALID)
+    // Past the compiler, as whatever a window sends is: a slot the source lacks, alone and beside its own.
+    expect(await accounts.replaceCredential({ accountId, secrets: { newSlot: NEW_TOKEN } as never })).toStrictEqual(INVALID)
+    expect(await accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN, newSlot: OTHER_TOKEN } as never })).toStrictEqual(
+      INVALID
+    )
+    // A slot that is named with nothing in it holds no secret.
+    expect(await accounts.replaceCredential({ accountId, secrets: { token: undefined } })).toStrictEqual(INVALID)
+
+    // Each was held against the slots the core lists for the account, and the core was offered nothing.
+    await connection.quiet()
+    expect(connection.calls.slice(before)).toEqual([LISTING, LISTING, LISTING, LISTING])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: null }])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(logged).toEqual([])
+  })
+
+  // A credential for one slot fewer than the account keeps would pass for a whole one.
+  it("is refused as invalid_params when the listing names a slot this build keeps no secret under", async () => {
+    const { ready, accounts, logged } = shell({ handOver: false })
+    const core = scriptedConnection()
+    ready(core.client)
+    core.listNone(1)
+    await turn()
+    const laterSlots = [
+      { slot: "token", held: true },
+      { slot: "laterSlot", held: true }
+    ]
+
+    const replacing = accounts.replaceCredential({ accountId: SCRIPTED_ACCOUNT, secrets: { token: NEW_TOKEN } })
+    core.answer(2, { accounts: [{ ...namedAccount(), secrets: laterSlots }] })
+
+    expect(await replacing).toStrictEqual(INVALID)
+    expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.list"])
+    expect(logged).toEqual([])
+  })
+
+  it("is answered the core's conflict for an account no check has named anybody for", async () => {
+    const { client, accounts, vault, file, logged, connection } = await readyShell()
+    await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    const [{ accountId }] = await accountsOf(client)
+    await connection.quiet()
+    const before = connection.calls.length
+
+    const reply = await accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+
+    expect(reply).toStrictEqual(CONFLICT)
+    await connection.quiet()
+    expect(asked(connection, before)).toStrictEqual([offered(accountId, NEW_TOKEN)])
+    expect(await vault.open(sourceSecretName(accountId, "token"))).toBe(TOKEN)
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "fixture" }]])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("is not asked for while no core is ready", async () => {
+    const { client, stopped, accounts, vault, logged, connection, accountId, name } = await checkedAccount()
+    const before = connection.calls.length
+
+    expect(await shell().accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })).toStrictEqual(UNAVAILABLE)
+
+    // Nor on a connection the supervisor has let go of, on which the core still answers.
+    stopped()
+    expect(await accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })).toStrictEqual(UNAVAILABLE)
+    await connection.quiet()
+    expect(connection.calls.slice(before)).toEqual([])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: null }])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(logged).toEqual([])
+  })
+
+  // On another folder the vault's entry would go as one whose account is gone, and the test would pass for that.
+  it("is lost with a core that is started again on the same folder: unavailable, nothing sealed, and the old credential still opens", async () => {
+    const made = await checkedAccount()
+    const { client, tracker, ready, restarting, accounts, vault, file, logged, connection, accountId, name, startedAgain } = made
+    tracker.checking({ pauseMs: 1_000 })
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+    await connection.quiet()
+
+    // The core's process goes while the source is being asked about the offer.
+    restarting()
+    const second = await startedAgain()
+    const again = await connectionTo(second.home)
+    ready(again.client)
+    const reply = await replacing
+
+    expect(reply).toStrictEqual(UNAVAILABLE)
+    await again.quiet()
+    expect(vault.held()).toEqual([name])
+    expect(await vault.open(name)).toBe(TOKEN)
+    // The core that started knows of no offer, and was handed the credential the vault holds.
+    expect(await accountsOf(second.client)).toMatchObject([{ accountId, candidate: null, secrets: [{ slot: "token", held: true }] }])
+    expect(asked(again)).toStrictEqual([SUBSCRIPTION, handedOver(accountId, TOKEN)])
+    expect(logged).toEqual([])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it.each(["failed", "stopped"] as const)("is lost when the supervisor gives the core up: %s", async (givenUp) => {
+    const made = await checkedAccount()
+    const { client, clock, tracker, accounts, vault, logged, connection, accountId, name } = made
+    tracker.checking({ pauseMs: 1_000 })
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+    await connection.quiet()
+
+    made[givenUp]()
+
+    expect(await replacing).toStrictEqual(UNAVAILABLE)
+    // A core that still answers takes the credential after all, and nothing follows it here.
+    await client.call("health", {})
+    clock.advance(1_000)
+    await listed(client, ([account]) => account.candidate?.state === "accepted")
+    await connection.quiet()
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(logged).toEqual([])
+  })
+
+  // A supervisor that was asked to stop has let go of a connection on which the core still answers: no look would end the wait.
+  it("is lost when its offer is answered only once the supervisor has given the core up", async () => {
+    const { client, home, ready, stopped, accounts, vault, logged, accountId, name } = await checkedAccount()
+    const connection = await connectionTo(home)
+    const slow = holding(connection.client, "sources.replaceCredential")
+    ready(slow.client)
+    await connection.quiet()
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await listed(client, ([account]) => account.candidate?.state === "accepted")
+    await connection.quiet()
+
+    stopped()
+    slow.release()
+
+    expect(await replacing).toStrictEqual(UNAVAILABLE)
+    await connection.quiet()
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(logged).toEqual([])
+  })
+
+  // The core keeps an offer's standing whichever connection asks: the listing of the next one still holds it.
+  it("is followed over a connection that is made again to the same core, and is in use on that one", async () => {
+    const { client, clock, home, tracker, ready, accounts, vault, logged, connection, accountId, name } = await checkedAccount()
+    tracker.checking({ pauseMs: 1_000 })
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+    // The offer's id was heard on the first connection, which is closed as the second becomes ready.
+    await connection.quiet()
+    const second = await connectionTo(home)
+
+    ready(second.client)
+    await second.quiet()
+    await client.call("health", {})
+    clock.advance(1_000)
+
+    expect(await replacing).toStrictEqual(TAKEN)
+    await second.quiet()
+    expect(await vault.open(name)).toBe(NEW_TOKEN)
+    // Handed what the vault held as the connection was made, and the new one as the vault sealed it.
+    expect(asked(second)).toStrictEqual([SUBSCRIPTION, handedOver(accountId, TOKEN), handedOver(accountId, NEW_TOKEN)])
+    expect(logged).toEqual([["info", "sources", "credential replaced", { accountId }]])
+  })
+
+  it.each(["accepted", "refused", "checking"] as const)(
+    "is lost, and seals nothing, when the listing holds another offer's candidate in its place: one that is %s",
+    async (state) => {
+      const { core, replacing, vault, logged } = await offeredOverScripted()
+      // Asked for as the wait began: no event of the core's says that an offer was taken.
+      expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.list", "sources.replaceCredential", "sources.list"])
+
+      const problem = state === "refused" ? "other_identity" : null
+      core.answer(4, { accounts: [namedAccount({ offerId: ANOTHER_OFFER, state, problem })] })
+
+      expect(await replacing).toStrictEqual(UNAVAILABLE)
+      expect(await vault.open(SCRIPTED)).toBe(TOKEN)
+      expect(core.asked()).toHaveLength(5)
+      expect(logged).toEqual([])
+    }
+  )
+
+  // An answer of the core's is acted on before any that came after it: a listing from before the offer says nothing of it.
+  it("is not lost by a listing the core answered before its offer, where the two answers come together", async () => {
+    const { ready, accounts, vault } = shell({ handOver: false })
+    const core = scriptedConnection()
+    ready(core.client)
+    core.answer(1, { accounts: [namedAccount()] })
+    await turn()
+    await vault.set(SCRIPTED, TOKEN)
+    const replacing = accounts.replaceCredential({ accountId: SCRIPTED_ACCOUNT, secrets: { token: NEW_TOKEN } })
+    // The core tells of a change, so its accounts are asked for before the request's own listing is answered.
+    core.changed()
+    core.answer(2, { accounts: [namedAccount()] })
+    await turn()
+    const requests = ["events.subscribe", "sources.list", "sources.list", "sources.list", "sources.replaceCredential"]
+    expect(core.asked()).toEqual(requests)
+
+    core.answer(3, { accounts: [namedAccount()] })
+    core.answer(4, { offerId: OFFER })
+    await turn()
+
+    // The listing that holds no offer ended no wait: the accounts are asked for again, and the offer is read from that answer.
+    expect(core.asked()).toEqual([...requests, "sources.list"])
+    core.answer(5, { accounts: [namedAccount({ offerId: OFFER, state: "accepted", problem: null })] })
+    expect(await replacing).toStrictEqual(TAKEN)
+    expect(await vault.open(SCRIPTED)).toBe(NEW_TOKEN)
+  })
+
+  it("is lost when the account is removed while its offer is checked", async () => {
+    const { client, tracker, accounts, vault, file, logged, connection, accountId } = await checkedAccount()
+    tracker.checking({ pauseMs: 1_000 })
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+
+    // As the command line removes an account beside the app.
+    await client.call("sources.remove", { accountId })
+    const reply = await replacing
+
+    expect(reply).toStrictEqual(UNAVAILABLE)
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    // Nothing was sealed, and what the vault held for the account went with it.
+    expect(vault.held()).toEqual([])
+    expect(logged).toEqual([])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("is asked about again 5,000 ms after the listing could not be read: not at 4,999", async () => {
+    const { client, clock, home, tracker, ready, accounts, vault, timers, logged, accountId, name } = await checkedAccount()
+    const core = refusing(await connectedAgain(home))
+    const connection = noting(core.client)
+    ready(connection.client)
+    await connection.quiet()
+    tracker.checking({ pauseMs: 1_000 })
+    let reply: unknown
+    void accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } }).then((answered) => (reply = answered))
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+    await connection.quiet()
+    // The listing that the end of the core's check has the shell ask for is not read.
+    core.refuse("sources.list", new RpcError("internal", QUOTING))
+    await client.call("health", {})
+    clock.advance(1_000)
+    await listed(client, ([account]) => account.candidate?.state === "accepted")
+    await connection.quiet()
+    const notRead = ["warn", "sources", "accounts not read", { code: "internal" }]
+    expect(logged).toEqual([notRead])
+    expect(timers.pending()).toBe(1)
+
+    timers.advance(4_999)
+    await connection.quiet()
+    expect(reply).toBeUndefined()
+    expect(await vault.open(name)).toBe(TOKEN)
+
+    timers.advance(1)
+    await connection.quiet()
+    expect(reply).toStrictEqual(TAKEN)
+    expect(await vault.open(name)).toBe(NEW_TOKEN)
+    expect(timers.pending()).toBe(0)
+    // The wait is over: a listing that is not read from here on is left to the next change the core tells of.
+    core.refuse("sources.list", new RpcError("internal", QUOTING))
+    await client.call("sources.connect", { source: "fixture" })
+    await connection.quiet()
+    expect(logged).toEqual([notRead, ["info", "sources", "credential replaced", { accountId }], notRead])
+    expect(timers.pending()).toBe(0)
+  })
+
+  it("is answered conflict while the shell is replacing that account's credential, with the core asked nothing, and the first request is answered", async () => {
+    const { client, clock, tracker, accounts, vault, storage, connection, accountId, name } = await checkedAccount()
+    tracker.checking({ pauseMs: 1_000 })
+    const sealing = storage.holdSealOf(NEW_TOKEN)
+    const before = connection.calls.length
+    const again = (): Promise<unknown> => accounts.replaceCredential({ accountId, secrets: { token: STRANGERS_TOKEN } })
+
+    const first = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    // From the first request's start: nothing was awaited, and it has not read the core's accounts yet.
+    expect(await again()).toStrictEqual(CONFLICT)
+    // While the core checks its offer, during which another account's credential is the shell's to ask about.
+    await listed(client, ([account]) => account.candidate?.state === "checking")
+    expect(await again()).toStrictEqual(CONFLICT)
+    expect(await accounts.replaceCredential({ accountId: GONE_ACCOUNT, secrets: { token: NEW_TOKEN } })).toStrictEqual(NOT_FOUND)
+    // And until its seal has ended: the core has taken the credential, and the Keychain holds the seal.
+    await client.call("health", {})
+    clock.advance(1_000)
+    await sealing
+    expect(await again()).toStrictEqual(CONFLICT)
+    await connection.quiet()
+    expect(asked(connection, before)).toStrictEqual([offered(accountId, NEW_TOKEN)])
+
+    storage.release()
+    expect(await first).toStrictEqual(TAKEN)
+    expect(await vault.open(name)).toBe(NEW_TOKEN)
+    // The next request is taken: the core is offered its credential, and refuses that one.
+    tracker.checking()
+    expect(await again()).toStrictEqual({ ok: false, refused: "other_identity" })
+  })
+
+  it("is given up as unavailable when the core has not answered the offer within 15,000 ms: not at 14,999, and an offer the core takes after all is followed by no seal", async () => {
+    const { client, home, ready, accounts, vault, timers, logged, accountId, name } = await checkedAccount()
+    const connection = await connectionTo(home)
+    const slow = holding(connection.client, "sources.replaceCredential")
+    ready(slow.client)
+    await connection.quiet()
+    const before = connection.calls.length
+    let reply: unknown
+    void accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } }).then((answered) => (reply = answered))
+    // The core took the offer at once, and its check has passed. Only its answer is on its way for longer than the shell waits.
+    await listed(client, ([account]) => account.candidate?.state === "accepted")
+    await connection.quiet()
+
+    timers.advance(14_999)
+    await connection.quiet()
+    expect(reply).toBeUndefined()
+
+    timers.advance(1)
+    await connection.quiet()
+    expect(reply).toStrictEqual(UNAVAILABLE)
+    expect(logged).toEqual([["warn", "sources", "call not answered", { method: "sources.replaceCredential", waitedMs: 15_000 }]])
+
+    slow.release()
+    await connection.quiet()
+    // The window was told that nothing came of it, so the answer that names the offer is followed by nothing.
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(asked(connection, before)).toStrictEqual([offered(accountId, NEW_TOKEN)])
+    expect(logged).toHaveLength(1)
+    expect(timers.pending()).toBe(0)
+  })
+
+  // The core that took the credential is gone, and the one in its place was handed what the vault held then.
+  it("is saved and not said to be in use when a core that started while it was being sealed was handed the old one", async () => {
+    const { client, shown, ready, restarting, accounts, vault, storage, file, logged, accountId, name, startedAgain } =
+      await checkedAccount()
+    const sealing = storage.holdSealOf(NEW_TOKEN)
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await sealing
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: { state: "accepted" } }])
+    restarting()
+    const second = await startedAgain()
+    const connection = await connectionTo(second.home)
+    ready(connection.client)
+    await connection.quiet()
+
+    storage.release()
+    const reply = await replacing
+
+    expect(reply).toStrictEqual({ ok: true, saved: true, inUse: false })
+    await connection.quiet()
+    expect(await vault.open(name)).toBe(NEW_TOKEN)
+    expect(asked(connection)).toStrictEqual([SUBSCRIPTION, handedOver(accountId, TOKEN), handedOver(accountId, NEW_TOKEN)])
+    expect(logged).toEqual([
+      ["info", "sources", "credential replaced", { accountId }],
+      ["warn", "vault", "key not handed over", { name, error: "conflict" }]
+    ])
+    // Checked on the core that started, the account shows its source the old credential.
+    await second.client.call("sources.check", { accountId })
+    await listed(second.client, ([account]) => !account.checking)
+    expect(shown).toEqual([NEW_TOKEN, TOKEN])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  it("is said only to be not saved when its seal failed and a core started meanwhile", async () => {
+    const { ready, restarting, accounts, vault, storage, file, logged, accountId, name, startedAgain } = await checkedAccount()
+    const sealing = storage.holdSealOf(NEW_TOKEN)
+    const replacing = accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })
+    await sealing
+    restarting()
+    const second = await startedAgain()
+    const connection = await connectionTo(second.home)
+    ready(connection.client)
+    await connection.quiet()
+
+    storage.seals = false
+    storage.release()
+    const reply = await replacing
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(NOT_SEALED) })
+    await connection.quiet()
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(asked(connection)).toStrictEqual([SUBSCRIPTION, handedOver(accountId, TOKEN)])
+    expect(logged).toEqual([
+      ["warn", "vault", "key not sealed", { name, error: "Error" }],
+      ["warn", "sources", "credential in use and not sealed", { accountId, error: "Error" }]
+    ])
+    holdsNoCredential(reply, logged, file)
+  })
+
+  // By design the vault throws nothing but its own error. What it throws all the same is no answer to a window.
+  it("has a failure the vault has no words for thrown on, and takes the next request for the account", async () => {
+    const { home, accountId, name } = await checkedAccount()
+    const supervisor = supervised()
+    const { logged, logger } = collectingLogger()
+    const failure = new TypeError(QUOTING)
+    const vault = { held: (): string[] => [name], remove: (): void => {}, set: (): Promise<void> => Promise.reject(failure) }
+    const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    const connection = await connectionTo(home)
+    supervisor.ready(connection.client)
+    await connection.quiet()
+
+    await expect(accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })).rejects.toBe(failure)
+
+    // Not refused as one that is still being replaced: the core is offered the next one too.
+    await expect(accounts.replaceCredential({ accountId, secrets: { token: NEW_TOKEN } })).rejects.toBe(failure)
+    await connection.quiet()
+    expect(asked(connection)).toStrictEqual([SUBSCRIPTION, offered(accountId, NEW_TOKEN), offered(accountId, NEW_TOKEN)])
+    expect(logged).toEqual([])
+  })
+
+  it("puts no credential into an answer or the log", async () => {
+    const { home, ready, accounts, storage, file, logged, accountId, name } = await checkedAccount()
+    const core = refusing(await connectedAgain(home))
+    const connection = noting(core.client)
+    ready(connection.client)
+    const replies: unknown[] = []
+    /** Replaces the credential once the shell has nothing under way, so that a call refused here is the request's own. */
+    const replace = async (token: string, refuse: () => void = () => {}): Promise<void> => {
+      await connection.quiet()
+      refuse()
+      replies.push(await accounts.replaceCredential({ accountId, secrets: { token } }))
+    }
+
+    await replace(STRANGERS_TOKEN)
+    await replace(REFUSED_TOKEN)
+    await replace(NEW_TOKEN, () => core.refuse("sources.list", new RpcError("internal", QUOTING)))
+    await replace(NEW_TOKEN, () =>
+      core.refuse("sources.replaceCredential", new RpcError("conflict", QUOTING, { messageKey: "sources.madeUp" }))
+    )
+    await replace(NEW_TOKEN, () => core.refuse("sources.replaceCredential", new TypeError(QUOTING)))
+    storage.seals = false
+    await replace(NEW_TOKEN)
+    storage.seals = true
+    await replace(NEW_TOKEN)
+    await connection.quiet()
+
+    expect(replies).toStrictEqual([
+      { ok: false, refused: "other_identity" },
+      { ok: false, refused: "auth_failed" },
+      { ok: false, error: { code: "internal" } },
+      // The core's own words for a refusal are a developer's: a window gets the code, and the key of the words to show.
+      { ok: false, error: { code: "conflict", messageKey: "sources.madeUp" } },
+      { ok: false, error: { code: "internal" } },
+      { ok: true, saved: false, message: expect.stringMatching(NOT_SEALED) },
+      TAKEN
+    ])
+    expect(logged).toEqual([
+      ["error", "sources", "call failed", { method: "sources.replaceCredential", error: "TypeError" }],
+      ["warn", "vault", "key not sealed", { name, error: "Error" }],
+      ["warn", "sources", "credential in use and not sealed", { accountId, error: "Error" }],
+      ["info", "sources", "credential replaced", { accountId }]
+    ])
+    holdsNoCredential(replies, logged, file)
+    expect(JSON.stringify([replies, logged])).not.toContain(LABEL)
   })
 })

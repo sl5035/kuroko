@@ -1,5 +1,6 @@
 import {
   RpcError,
+  SOURCE_SECRET_SLOT_SCHEMA,
   SOURCE_SECRET_SLOTS,
   sourceSecretName,
   type Client,
@@ -9,11 +10,12 @@ import {
   type SourceName,
   type SourceSecretSlot
 } from "@kuroko/protocol"
-import type { CoreFailure, SourceConnectReply, SourceRemoveReply, SourceSecrets } from "../../shared/ipc"
+import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceRemoveReply, SourceSecrets } from "../../shared/ipc"
+import type { CoreState } from "../../shared/types"
 import { errorLabel, type Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
 import { VaultError, type Vault, type VaultName } from "../vault/vault"
-import { accountsWithoutCredential, orphanedSecrets, secretsOf } from "./reconcile"
+import { accountsWithoutCredential, orphanedSecrets, secretsOf, type ListedAccount } from "./reconcile"
 
 export interface SourceAccountsDeps {
   vault: Pick<Vault, "set" | "remove" | "held">
@@ -26,17 +28,22 @@ export interface SourceAccountsDeps {
 
 /**
  * The accounts of sources, as the shell runs them: each is an account of the core's and the credential the vault holds
- * for it, made and removed together. No answer of these holds a credential.
+ * for it, made, replaced and removed together. No answer of these holds a credential.
  */
 export interface SourceAccounts {
   /** Has the core make an account, and seals its credential. A credential that cannot be sealed leaves no account. */
   connect(request: { source: SourceName; label?: string; secrets: SourceSecrets }): Promise<SourceConnectReply>
+  /** Offers the core a credential in place of an account's own, and seals it only once the core uses it. */
+  replaceCredential(request: { accountId: string; secrets: SourceSecrets }): Promise<SourceCredentialReply>
   /** Has the core remove an account, and drops its credential from the vault. */
   remove(request: { accountId: string }): Promise<SourceRemoveReply>
 }
 
 type Refused = { ok: false; error: CoreFailure }
 type Asked<M extends MethodName> = { ok: true; result: MethodResult<M> } | Refused
+
+/** How a credential offered to the core ended: in use, on the connection that said so; refused with the check's code; or gone. */
+type Settled = { state: "accepted"; on: Client } | { state: "refused"; problem: string | null } | { state: "lost" }
 
 const SCOPE = "sources"
 /** How long the core has to answer. A core that is suspended or stuck answers nothing, so the shell does. */
@@ -73,6 +80,12 @@ function inSlots(secrets: SourceSecrets, slots: readonly SourceSecretSlot[]): Ar
   return offered.length === slots.length && Object.keys(secrets).length === slots.length ? offered : null
 }
 
+/** The slots a core lists for an account as the protocol types them, or null when it lists one this build keeps no secret under. */
+function listedSlots({ secrets }: Pick<ListedAccount, "secrets">): SourceSecretSlot[] | null {
+  const slots = secrets.flatMap(({ slot }) => SOURCE_SECRET_SLOT_SCHEMA.safeParse(slot).data ?? [])
+  return slots.length === secrets.length ? slots : null
+}
+
 /**
  * Runs the accounts of sources through the core, and keeps the vault and the core's accounts in step: a credential the
  * vault holds for an account the core lists no more is dropped, and an account that never had one is removed.
@@ -80,6 +93,12 @@ function inSlots(secrets: SourceSecrets, slots: readonly SourceSecretSlot[]): Ar
 export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccountsDeps): SourceAccounts {
   // The accounts being connected here: made in the core, their credential not sealed yet.
   const connecting = new Set<string>()
+  // The accounts whose credential is being replaced here, from the request until its seal has ended: one at a time for each.
+  const replacing = new Set<string>()
+  // The credentials offered to the core that it has not settled, by account: the offer's id, and what ends the wait for it.
+  const offers = new Map<string, { offerId: string; settle(how: Settled): void }>()
+  // Whether the supervisor gave the core up and has had no connection since: nothing would settle an offer that waits from then.
+  let givenUp = false
   // The connection whose events are listened to, and the one that is still owed the look in which accounts are removed.
   let followed: Client | null = null
   let unreconciled: Client | null = null
@@ -151,7 +170,8 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
 
   /**
    * Reads the core's accounts once and holds them against the vault: an entry whose account is gone is dropped, and in a
-   * connection's first look that read them the accounts that never had a credential are removed.
+   * connection's first look that read them the accounts that never had a credential are removed. Then it ends the wait for
+   * each offered credential the core has settled.
    */
   async function look(): Promise<void> {
     const client = core.client
@@ -161,8 +181,8 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
     if (core.client !== client) return
     if (!listed.ok) {
       logger.warn(SCOPE, "accounts not read", { code: listed.error.code })
-      // Only a connection's first look is owed: any other is made again when the core next tells of a change.
-      if (unreconciled === client) cancelLookAgain = setTimer(lookSoon, LOOK_AGAIN_MS)
+      // A connection's first look is owed, and an offer waits on one: any other is made again when the core next tells of a change.
+      if (offers.size > 0 || unreconciled === client) cancelLookAgain = setTimer(lookSoon, LOOK_AGAIN_MS)
       return
     }
     const { accounts } = listed.result
@@ -178,6 +198,13 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
     }
     // Accounts are removed in this one look of a connection or in none: never when the core tells of a change.
     if (unreconciled === client) unreconciled = null
+    for (const [accountId, waiting] of offers) {
+      const candidate = accounts.find((account) => account.accountId === accountId)?.candidate ?? null
+      // The account went, the core was started again, or another offer stands in its place: a standing under another id is not its own.
+      if (candidate === null || candidate.offerId !== waiting.offerId) waiting.settle({ state: "lost" })
+      else if (candidate.state === "accepted") waiting.settle({ state: "accepted", on: client })
+      else if (candidate.state === "refused") waiting.settle({ state: "refused", problem: candidate.problem })
+    }
   }
 
   /** Looks at the core's accounts now, or once more after the look that is under way, whose listing may be the older. */
@@ -200,18 +227,58 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
       })
   }
 
-  // The supervisor has a connection only while the core is ready, and a new one each time the core becomes so.
-  const coreChanged = (): void => {
-    const client = core.client
-    if (client === null || client === followed) return
-    followed = client
-    unreconciled = client
-    client.on("sources.changed", lookSoon)
-    // Asked for here, and not left to what the windows are passed: a subscription adds to the connection's others.
-    void client.subscribe(["sources.changed"]).catch((err: unknown) => {
-      logger.warn(SCOPE, "events not subscribed to", { error: errorLabel(err) })
+  /** Waits until the core has settled a credential that was offered to it, or until the offer is lost. */
+  function settled(accountId: string, offerId: string): Promise<Settled> {
+    // The core answered the offer on a connection the supervisor had let go of for good: no listing will be read for it.
+    if (givenUp) return Promise.resolve({ state: "lost" })
+    return new Promise((resolve) => {
+      const settle = (how: Settled): void => {
+        offers.delete(accountId)
+        resolve(how)
+      }
+      offers.set(accountId, { offerId, settle })
+      // The core may have settled it before this heard the offer's id: an event of the core's is no promise of order.
+      lookSoon()
     })
-    lookSoon()
+  }
+
+  /** Offers the core a credential in place of the account's own, and waits for the core's check of it. */
+  async function offer(client: Client, accountId: string, secrets: SourceSecrets): Promise<Settled | Refused> {
+    const offered = await ask(client, "sources.replaceCredential", { accountId, secrets })
+    return offered.ok ? settled(accountId, offered.result.offerId) : offered
+  }
+
+  /**
+   * Has the core take a credential in place of an account's own, as an offer the core checks. Resolves to the connection on
+   * which the core said that it uses the credential, else to what the window is told.
+   */
+  async function handToCore(
+    client: Client,
+    accountId: string,
+    secrets: ReadonlyArray<[SourceSecretSlot, string]>
+  ): Promise<SourceCredentialReply | { took: Client }> {
+    const how = await offer(client, accountId, Object.fromEntries(secrets))
+    if ("ok" in how) return how
+    if (how.state === "accepted") return { took: how.on }
+    return how.state === "lost" ? refused("unavailable") : { ok: false, refused: how.problem ?? "refused" }
+  }
+
+  // The supervisor has a connection only while the core is ready, and a new one each time the core becomes so.
+  const coreChanged = (state?: CoreState): void => {
+    const client = core.client
+    if (client !== null && client !== followed) {
+      followed = client
+      unreconciled = client
+      client.on("sources.changed", lookSoon)
+      // Asked for here, and not left to what the windows are passed: a subscription adds to the connection's others.
+      void client.subscribe(["sources.changed"]).catch((err: unknown) => {
+        logger.warn(SCOPE, "events not subscribed to", { error: errorLabel(err) })
+      })
+      lookSoon()
+    }
+    // A core that is given up settles nothing more, and its accounts are read no more: an offer that waited on it is lost.
+    givenUp = state === "failed" || state === "stopped"
+    if (givenUp) for (const waiting of offers.values()) waiting.settle({ state: "lost" })
   }
   coreChanged()
   core.onChange(coreChanged)
@@ -245,6 +312,38 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
       }
       logger.info(SCOPE, "account connected", { accountId, source })
       return { ok: true, accountId }
+    },
+
+    async replaceCredential({ accountId, secrets }) {
+      const client = core.client
+      if (client === null) return refused("unavailable")
+      // One at a time: the core takes a second offer once it has settled the first, whose standing may not have been read by then.
+      if (replacing.has(accountId)) return refused("conflict")
+      replacing.add(accountId)
+      try {
+        const listed = await ask(client, "sources.list", {})
+        if (!listed.ok) return listed
+        const account = listed.result.accounts.find((one) => one.accountId === accountId)
+        if (account === undefined || !account.managed) return refused("not_found")
+        const slots = listedSlots(account)
+        const offered = slots === null ? null : inSlots(secrets, slots)
+        if (offered === null) return refused("invalid_params")
+        // The core has the credential first, and the vault only once the core uses it: nothing is sealed that the core did not take.
+        const handed = await handToCore(client, accountId, offered)
+        if (!("took" in handed)) return handed
+        try {
+          await seal(accountId, offered)
+        } catch (err) {
+          if (!(err instanceof VaultError)) throw err
+          logger.warn(SCOPE, "credential in use and not sealed", { accountId, error: vaultFailure(err) })
+          // A core that started meanwhile was handed the old one: then all that is known is that this one was not saved.
+          return core.client === handed.took ? { ok: true, saved: false, message: err.message } : { ok: false, message: err.message }
+        }
+        logger.info(SCOPE, "credential replaced", { accountId })
+        return { ok: true, saved: true, inUse: core.client === handed.took }
+      } finally {
+        replacing.delete(accountId)
+      }
     },
 
     async remove({ accountId }) {
