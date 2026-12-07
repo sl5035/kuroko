@@ -2428,7 +2428,7 @@ describe("the method table", () => {
   })
 
   it("gives the method that reads the fact timeline its own parameter and result types", () => {
-    type Stretch = {
+    interface Stretch {
       status: "asserted" | "proposed" | "disputed"
       valueKind: "none" | "identity" | "category" | "date" | "text"
       valueKey: string
