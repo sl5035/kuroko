@@ -206,10 +206,11 @@ describe("the check of each hit before it is used", () => {
     }
   )
 
-  test("ends the answer as stale when a hit's object has been deleted since, while its chunk still says what the object said", async () => {
+  test("ends the answer as stale when a hit's object was deleted after the search found it: its chunk went with the deletion", async () => {
     const bench = await seededBench()
+    const found = idsOf(bench, ALL_TITLES)
     append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-01T10:00:00.000Z")])
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES))
+    const plan = planOver(bench, found)
 
     const ending = await plan.start()
 
@@ -1065,8 +1066,8 @@ describe("a source that changes while the model is asked", () => {
   test.each([
     ["is edited, before its chunk is cut again", REASSIGNED, false],
     ["is edited, and its chunk is cut again", REASSIGNED, true],
-    ["is deleted, before its chunk goes", DELETED, false],
-    ["is deleted, and its chunk goes", DELETED, true]
+    ["is deleted, before its unit is cut again", DELETED, false],
+    ["is deleted, and its unit is cut again", DELETED, true]
   ])(
     "is not answered from: when the source of an excerpt %s, no line is handed on and the answer ends as stale",
     async (_how, change, derived) => {

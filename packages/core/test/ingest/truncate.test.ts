@@ -353,12 +353,13 @@ describe("the job that empties the log, and a derivation that is still owed", ()
     const bench = openBench()
     append(bench, [document("doc-1")])
     await deriveQueued(bench)
-    bench.db.exec("CREATE TRIGGER refuse_deletes BEFORE DELETE ON chunk BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
-    append(bench, [removal("tombstone", document("doc-1"), at(1))])
-    // The derivation fails a second after the deletion, and so is tried again thirty-one seconds after it.
+    bench.db.exec("CREATE TRIGGER refuse_chunks BEFORE INSERT ON chunk BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    // A deletion, whose chunk goes with it, and beside it a document whose chunk the database refuses.
+    append(bench, [removal("tombstone", document("doc-1"), at(1)), document("doc-2")])
+    // That document's derivation fails a second after the deletion, and so is tried again thirty-one seconds after it.
     bench.clock.advance(SECOND)
     const failed = await drain(bench, handlers(bench))
-    bench.db.exec("DROP TRIGGER refuse_deletes")
+    bench.db.exec("DROP TRIGGER refuse_chunks")
     bench.clock.advance(SECOND)
     const runs: unknown[] = []
 
@@ -367,11 +368,12 @@ describe("the job that empties the log, and a derivation that is still owed", ()
       bench.clock.advance(TRUNCATE_QUIET_MS)
     }
 
-    expect(failed).toEqual({ done: 0, failed: 1 })
-    // Until then the log is emptied every two seconds, the chunk still holding what was deleted.
-    expect(runs.slice(0, 15)).toEqual(Array.from({ length: 15 }, (_, n) => ({ second: 2 * n + 2, done: 1, failed: 0, chunks: 1 })))
+    // The derivation of the deleted document's unit has nothing to do, and the other's fails.
+    expect(failed).toEqual({ done: 1, failed: 1 })
+    // Until then the log is emptied every two seconds, a derivation being owed.
+    expect(runs.slice(0, 15)).toEqual(Array.from({ length: 15 }, (_, n) => ({ second: 2 * n + 2, done: 1, failed: 0, chunks: 0 })))
     // At thirty-two seconds the derivation runs first, being due since the second before, and the last emptying follows it.
-    expect(runs.slice(15)).toEqual([{ second: 32, done: 2, failed: 0, chunks: 0 }])
+    expect(runs.slice(15)).toEqual([{ second: 32, done: 2, failed: 0, chunks: 1 }])
     expect(bench.db.all("SELECT kind FROM job")).toEqual([])
   })
 

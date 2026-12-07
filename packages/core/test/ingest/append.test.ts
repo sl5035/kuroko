@@ -3,11 +3,13 @@ import { describe, expect, test } from "vitest"
 import type { ItemFailure, SourceEvent } from "../../src/connectors/contract"
 import {
   AccountBeingRemovedError,
+  appendReading,
   eventIdOf,
   FAILURE_PAGE_SIZE,
   failureRetryDelayMs,
   forgetOtherFailures,
-  itemKey
+  itemKey,
+  type AppendResult
 } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { type Random, seededRandom } from "../../src/platform/random"
@@ -16,6 +18,7 @@ import {
   ACCOUNT,
   afterMs,
   append,
+  assertIndexInStep,
   at,
   comment,
   connect,
@@ -33,8 +36,10 @@ import {
   refuseObject,
   removal,
   rows,
+  search,
   SECOND,
   START,
+  storedChunks,
   storedEvents,
   STREAM,
   TurnCountingClock,
@@ -1118,6 +1123,323 @@ describe("appendBatch and the units an event leaves stale", () => {
     append(bench, [comment("c1", { parentId: "issue-1" })])
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:c1"])
+  })
+})
+
+describe("a removal and the chunks that name its object", () => {
+  const QUORUM = issue("issue-1", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+  const PRINTER = issue("issue-2", { key: "OPS-8", title: "Order the badge printer", text: "The printer is on order." })
+  const NOTE = comment("comment-1", { parentId: "issue-1", text: "The staging keys are done.", createdAt: at(1) }, { occurredAt: at(1) })
+  const NOTE_TEXT = "Priya Raman (2026-10-10 09:01): The staging keys are done."
+  const long = (word: string): string => Array.from({ length: 150 }, () => word).join(" ")
+  // A thread of three chunks: its first message and the first reply, then a reply each.
+  const OPENING = message("m-opening", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { occurredAt: at(1) })
+  const reply = (n: number): SourceEvent =>
+    message(`m-reply-${n}`, { text: long(`reply${n}`), createdAt: at(1 + n), parentId: "m-opening" }, { occurredAt: at(1 + n) })
+  const THREAD = "#launch: Zebrafinch quorum meets in the vault."
+  const AGREED = message("m-agreed", { text: "Agreed.", createdAt: at(3), parentId: "m-opening" }, { occurredAt: at(3) })
+  const STRETCH = `window:C-launch:${at(0)}`
+  // The four ways a removal is stored: as an event of a batch, and as what a reading says is gone.
+  const WAYS = ["tombstone", "absent", "hidden", "deleted"] as const
+  const due = (unitKey: string) => ({ kind: "derive", unitKey, status: "pending", runAt: at(0) })
+
+  /** A bench whose store holds the chunks of these events, and whose queue holds no job. */
+  async function cut(events: SourceEvent[]): Promise<Bench> {
+    const bench = openBench()
+    append(bench, events)
+    await deriveQueued(bench)
+    return bench
+  }
+
+  function titles(bench: Bench): string[] {
+    return storedChunks(bench.db).map((chunk) => chunk.title)
+  }
+
+  /** Stores the removal of an object so many minutes after the start, in one of the four ways. */
+  function remove(bench: Bench, way: (typeof WAYS)[number], of: SourceEvent, minutes: number): AppendResult {
+    if (way === "tombstone" || way === "absent") return append(bench, [removal(way, of, at(minutes))])
+    const reading = { events: [], gone: [{ objectId: of.objectId, kind: of.kind, how: way }], failures: [], at: at(minutes) }
+    return appendReading(bench, { accountId: ACCOUNT, stream: STREAM, source: of.source, reading })
+  }
+
+  test.each(WAYS)("an item loses its chunks in the transaction that stores its removal (%s), and its cut stays queued", async (way) => {
+    const agenda = issue("issue-1", { key: "OPS-7", title: "Zebrafinch quorum", text: `${long("zebrafinch")} ${long("quorum")}` })
+    const bench = await cut([agenda, PRINTER])
+    const before = titles(bench)
+
+    remove(bench, way, agenda, 5)
+    const stored = { titles: titles(bench), found: search(bench.db, "zebrafinch OR quorum"), queued: queuedUnits(bench.db) }
+    assertIndexInStep(bench.db)
+    await deriveQueued(bench)
+
+    expect(before).toEqual(["OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum", "OPS-8 Order the badge printer"])
+    expect(stored).toEqual({ titles: ["OPS-8 Order the badge printer"], found: [], queued: [due("object:issue-1")] })
+    expect(titles(bench)).toEqual(["OPS-8 Order the badge printer"])
+  })
+
+  // A comment's chunk is cut from the comment alone, and its title names what the comment was made on.
+  test.each(WAYS)(
+    "a comment on an item that is removed (%s) loses its chunk with the item's, and is cut again under the title that names nothing",
+    async (way) => {
+      const bench = await cut([QUORUM, PRINTER, NOTE, comment("comment-2", { parentId: "issue-2", text: "It ships on Tuesday." })])
+      const before = titles(bench)
+
+      remove(bench, way, QUORUM, 5)
+      const stored = { titles: titles(bench), found: search(bench.db, "zebrafinch OR staging"), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+
+      expect(before).toEqual([
+        "Comment on OPS-7 Zebrafinch quorum",
+        "Comment on OPS-8 Order the badge printer",
+        "OPS-7 Zebrafinch quorum",
+        "OPS-8 Order the badge printer"
+      ])
+      // The other item and the comment on it stay as they are.
+      expect(stored).toEqual({
+        titles: ["Comment on OPS-8 Order the badge printer", "OPS-8 Order the badge printer"],
+        found: [],
+        queued: [due("object:comment-1"), due("object:issue-1")]
+      })
+      expect(titles(bench)).toEqual(["Comment", "Comment on OPS-8 Order the badge printer", "OPS-8 Order the badge printer"])
+      expect(search(bench.db, "zebrafinch OR staging")).toEqual([NOTE_TEXT])
+    }
+  )
+
+  // Every chunk of a thread is titled after its first message, also one that is cut from later messages alone.
+  test.each(WAYS)(
+    "every chunk of a thread goes with its first message (%s), whose words open each title, and the thread is cut again without them",
+    async (way) => {
+      const bench = await cut([OPENING, reply(1), reply(2), reply(3)])
+      const before = titles(bench)
+
+      remove(bench, way, OPENING, 30)
+      const stored = { titles: titles(bench), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+
+      expect(before).toEqual([THREAD, THREAD, THREAD])
+      expect(stored).toEqual({ titles: [], queued: [due("thread:m-opening")] })
+      // The oldest reply stands in for the first message.
+      expect(titles(bench).map((title) => title.slice(0, 22))).toEqual(Array.from({ length: 3 }, () => "#launch: reply1 reply1"))
+      expect(search(bench.db, "zebrafinch")).toEqual([])
+    }
+  )
+
+  test.each(WAYS)(
+    "of a thread of three chunks, the one that holds a later message goes with that message (%s), and the two others stay",
+    async (way) => {
+      const bench = await cut([OPENING, reply(1), reply(2), reply(3)])
+      const [first, second, third] = storedChunks(bench.db)
+      const lastWords = (chunks: (typeof first)[]): unknown[] => chunks.map((chunk) => chunk?.text.slice(-13))
+
+      remove(bench, way, reply(2), 30)
+      const stored = { chunks: storedChunks(bench.db), found: search(bench.db, "reply2"), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+
+      expect(lastWords([first, second, third])).toEqual(["reply1 reply1", "reply2 reply2", "reply3 reply3"])
+      expect(stored).toEqual({ chunks: [first, third], found: [], queued: [due("thread:m-opening")] })
+      expect(lastWords(storedChunks(bench.db))).toEqual(["reply1 reply1", "reply3 reply3"])
+    }
+  )
+
+  // A stretch of a channel is titled after the channel and a time: only the chunk a message is in holds a word of it.
+  test.each(WAYS)(
+    "of a stretch of a channel, the chunk that holds a message goes with it (%s), and a chunk that holds none of its words stays",
+    async (way) => {
+      const early = message("m-early", { text: `Zebrafinch ${long("early")}`, createdAt: at(1) }, { occurredAt: at(1) })
+      const late = message("m-late", { text: long("late"), createdAt: at(2) }, { occurredAt: at(2) })
+      const bench = await cut([early, late])
+      const [, other] = storedChunks(bench.db)
+
+      remove(bench, way, early, 30)
+      const stored = { chunks: storedChunks(bench.db), found: search(bench.db, "zebrafinch OR early"), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+
+      expect(other).toMatchObject({ unitKey: STRETCH, ordinal: 1, title: "#launch, 2026-10-10 09:00" })
+      expect(stored).toEqual({ chunks: [other], found: [], queued: [due(STRETCH)] })
+      // Cut again, the stretch is the one chunk of the message that is left.
+      expect(storedChunks(bench.db)).toMatchObject([{ unitKey: STRETCH, ordinal: 0, text: other?.text }])
+    }
+  )
+
+  test("a removal takes no chunk that names an object of the same id in another account or under another source", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [QUORUM, { ...QUORUM, source: "github" }])
+    append(bench, [QUORUM], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+
+    append(bench, [removal("tombstone", QUORUM, at(5))])
+
+    expect(bench.db.all("SELECT account_id AS accountId, source FROM chunk ORDER BY rowid")).toEqual([
+      { accountId: ACCOUNT, source: "github" },
+      { accountId: OTHER_ACCOUNT, source: "linear" }
+    ])
+    expect(queuedUnits(bench.db)).toEqual([due("object:issue-1")])
+  })
+
+  // The message's newest version places it in its thread: only the chunk's own note of what it was cut from finds the stretch.
+  test.each<[how: string, store: (bench: Bench) => void]>([
+    ["deleted in the batch that brings its first reply", (bench) => append(bench, [AGREED, removal("tombstone", OPENING, at(4))])],
+    ["out of sight in the batch that brings its first reply", (bench) => append(bench, [AGREED, removal("absent", OPENING, at(4))])],
+    [
+      "deleted in the batch after the one that brought its first reply",
+      (bench) => {
+        append(bench, [AGREED])
+        append(bench, [removal("tombstone", OPENING, at(4))])
+      }
+    ]
+  ])(
+    "a message that left its stretch of a channel for a thread, and is %s before the stretch is cut again, is in no chunk",
+    async (_how, store) => {
+      const lunch = message("m-lunch", { text: "Lunch is at noon.", createdAt: at(2) }, { occurredAt: at(2) })
+      const bench = await cut([OPENING, lunch])
+      const before = storedChunks(bench.db).map((chunk) => chunk.unitKey)
+
+      store(bench)
+      const stored = { titles: titles(bench), found: search(bench.db, "zebrafinch OR lunch"), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+
+      expect(before).toEqual([STRETCH])
+      expect(stored).toEqual({ titles: [], found: [], queued: [due("thread:m-opening"), due(STRETCH)] })
+      // Cut again at their turn, the stretch is the message that is left, and the thread the reply.
+      expect(storedChunks(bench.db).map((chunk) => [chunk.unitKey, chunk.text])).toEqual([
+        ["thread:m-opening", "Maya Okafor (2026-10-10 09:03): Agreed."],
+        [STRETCH, "Maya Okafor (2026-10-10 09:02): Lunch is at noon."]
+      ])
+      expect(search(bench.db, "zebrafinch")).toEqual([])
+    }
+  )
+
+  // The comment's newest version says what it is made on now, and its chunk is titled after what an older version was made on.
+  test.each(["tombstone", "absent"] as const)(
+    "a comment that was moved to another item is in no chunk titled after the first once that item is %s, before the comment is cut again",
+    async (op) => {
+      const moved = comment(
+        "comment-1",
+        { parentId: "issue-2", text: "The staging keys are done.", createdAt: at(1) },
+        { occurredAt: at(4) }
+      )
+      const bench = await cut([QUORUM, PRINTER, NOTE])
+      const before = titles(bench)
+
+      append(bench, [moved, removal(op, QUORUM, at(5))])
+      const stored = { titles: titles(bench), found: search(bench.db, "zebrafinch OR staging"), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+
+      expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum", "OPS-8 Order the badge printer"])
+      expect(stored).toEqual({
+        titles: ["OPS-8 Order the badge printer"],
+        found: [],
+        queued: [due("object:comment-1"), due("object:issue-1")]
+      })
+      expect(titles(bench)).toEqual(["Comment on OPS-8 Order the badge printer", "OPS-8 Order the badge printer"])
+      expect(search(bench.db, "zebrafinch OR staging")).toEqual([NOTE_TEXT])
+    }
+  )
+
+  test("a deletion stored behind a newer version, whose cut still waits, takes away the chunk cut from the version it erased", async () => {
+    const restored = issue(
+      "issue-1",
+      { key: "OPS-7", title: "Wombat quorum", text: "The wombat quorum meets on Monday." },
+      { occurredAt: at(9) }
+    )
+    const bench = await cut([QUORUM])
+    append(bench, [restored])
+
+    append(bench, [removal("tombstone", QUORUM, at(5))])
+    const stored = { titles: titles(bench), queued: queuedUnits(bench.db) }
+    assertIndexInStep(bench.db)
+    await deriveQueued(bench)
+
+    expect(bench.db.all("SELECT op, payload_json IS NULL AS erased FROM source_event ORDER BY occurred_at")).toEqual([
+      { op: "upsert", erased: 1 },
+      { op: "tombstone", erased: 1 },
+      { op: "upsert", erased: 0 }
+    ])
+    expect(stored).toEqual({ titles: [], queued: [due("object:issue-1")] })
+    expect(titles(bench)).toEqual(["OPS-7 Wombat quorum"])
+    expect(search(bench.db, "zebrafinch")).toEqual([])
+  })
+
+  // Nothing says which version a chunk's words are from once a deletion has reached behind it: the chunk goes, and is cut anew.
+  test("a deletion stored behind a newer version that is cut already takes that chunk too, and has the unit cut again at once", async () => {
+    const written = message("m1", { text: "Written again after a deletion." }, { occurredAt: at(9) })
+    const bench = await cut([written])
+    const before = search(bench.db, "written")
+
+    append(bench, [removal("tombstone", written, at(5))])
+    const stored = { found: search(bench.db, "written"), jobs: bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY kind") }
+    await deriveQueued(bench)
+
+    expect(before).toEqual(["Maya Okafor (2026-10-10 09:00): Written again after a deletion."])
+    // The message's stretch waits for no quiet, and the log file is emptied though no version lost its content.
+    expect(stored).toEqual({
+      found: [],
+      jobs: [
+        { kind: "derive", runAt: at(0) },
+        { kind: "truncate-log", runAt: at(0, 2) }
+      ]
+    })
+    expect(storedEvents(bench.db)[0]).toMatchObject({ payload: { text: "Written again after a deletion." } })
+    expect(search(bench.db, "written")).toEqual(before)
+  })
+
+  // What changed is not removed: its chunk says the older words until its unit is cut again, and a search finds them.
+  test("an item that changed, and a comment on an item that was renamed, keep their chunks until they are cut again", async () => {
+    const bench = await cut([QUORUM, NOTE])
+
+    append(bench, [
+      issue("issue-1", { key: "OPS-7", title: "Wombat quorum", text: "The wombat quorum meets on Monday." }, { occurredAt: at(5) })
+    ])
+
+    expect(titles(bench)).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect(search(bench.db, "zebrafinch")).toHaveLength(2)
+    expect(queuedUnits(bench.db)).toEqual([due("object:comment-1"), due("object:issue-1")])
+  })
+
+  test("a message that gains its first reply leaves the chunk of its stretch in the search until the stretch is cut again", async () => {
+    const lunch = message("m-lunch", { text: "Lunch is at noon.", createdAt: at(2) }, { occurredAt: at(2) })
+    const bench = await cut([OPENING, lunch])
+    const before = storedChunks(bench.db)
+
+    append(bench, [AGREED])
+
+    expect(storedChunks(bench.db)).toEqual(before)
+    expect(search(bench.db, "zebrafinch")).toHaveLength(1)
+    // Nothing was removed: both units wait out their quiet period.
+    expect(queuedUnits(bench.db).map((job) => [job.unitKey, job.runAt])).toEqual([
+      ["thread:m-opening", at(0, 10)],
+      [STRETCH, at(0, 10)]
+    ])
+  })
+
+  // The object is in sight in its newest version, and nothing of it was erased.
+  test("an absence stored behind a newer version takes no chunk away, and asks for no cut", async () => {
+    const newer = issue("issue-1", { key: "OPS-7", title: "Zebrafinch quorum" }, { occurredAt: at(9) })
+    const bench = await cut([newer, NOTE])
+
+    expect(append(bench, [removal("absent", newer, at(5))])).toMatchObject({ inserted: 1 })
+
+    expect(titles(bench)).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect(search(bench.db, "zebrafinch")).toHaveLength(2)
+    expect(rows(bench.db, "job")).toEqual([])
+  })
+
+  test("a batch that fails after its removal takes no chunk away", async () => {
+    const bench = await cut([QUORUM, NOTE])
+    refuseObject(bench.db, "issue-refused")
+
+    expect(() => append(bench, [removal("tombstone", QUORUM, at(5)), issue("issue-refused")])).toThrow("refused by the test")
+
+    expect(titles(bench)).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect(search(bench.db, "zebrafinch")).toHaveLength(2)
+    assertIndexInStep(bench.db)
   })
 })
 

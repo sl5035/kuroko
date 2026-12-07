@@ -799,8 +799,8 @@ describe("a core that reads its accounts in the background", () => {
     expect(answers()).toEqual(erased)
   })
 
-  // The embedding provider is sent the title and text of chunks, and the cut that takes a deleted item's chunk away is a job
-  // behind the one that sends: an item whose deletion is stored has nothing left to send.
+  // The embedding provider is sent the title and text of chunks, and the job that sends stands behind the read that stores the
+  // deletion: the item's chunk goes as that is stored, so nothing of it is left to send.
   test("an item whose deletion is read while its chunk waits for its vector is not sent to the embedding provider", async () => {
     const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
     const tracker = trackerOf("issues")
@@ -837,13 +837,17 @@ describe("a core that reads its accounts in the background", () => {
       await settled(testCore, 2)
       clock.advance(10)
     }
+    await until(testCore, () => cut().length === 1)
+    const whenCut = { sent: sent(), deleted: deleted() }
     await until(testCore, deleted)
     const whenDeleted = { sent: sent(), cut: cut().length }
     await caughtUp(testCore, db)
 
     expect(embeddedAtFirst).toEqual({ embedded: 1, waiting: 0 })
-    // When the deletion was stored the item had been cut, and nothing of it had been sent yet.
-    expect(whenDeleted).toEqual({ sent: [], cut: 1 })
+    // The item was cut before its deletion was stored, and nothing of it had been sent yet.
+    expect(whenCut).toEqual({ sent: [], deleted: false })
+    // Its chunk went as the deletion was stored, with the item's unit still to be cut again.
+    expect(whenDeleted).toEqual({ sent: [], cut: 0 })
     expect(cut()).toEqual([])
     expect(sent()).toEqual([])
     // What was read beside it is sent as ever: the seed, and the four other items of the run.
@@ -851,7 +855,7 @@ describe("a core that reads its accounts in the background", () => {
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 5, waiting: 0 })
   })
 
-  // A comment's chunk is titled after the item the comment was made on: the item's key and title wait in it for a cut of its own.
+  // A comment's chunk is titled after the item the comment was made on: it names the item, and goes with it.
   test("a comment on an item whose deletion is read while the comment's chunk waits for its vector is sent under no name of the item", async () => {
     const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
     const note = comment("c", { parentId: "a", text: "The staging keys are done." })
@@ -886,12 +890,16 @@ describe("a core that reads its accounts in the background", () => {
       await settled(testCore, 2)
       clock.advance(10)
     }
+    await until(testCore, () => titled().length === 2)
+    const whenCut = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled(), deleted: deleted() }
     await until(testCore, deleted)
     const whenDeleted = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled() }
     await caughtUp(testCore, db)
 
-    // When the deletion was stored both chunks had been cut, the comment's under the item's key and title, and neither had been sent.
-    expect(whenDeleted).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"] })
+    // Both chunks were cut before the deletion was stored, the comment's under the item's key and title, and neither had been sent.
+    expect(whenCut).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"], deleted: false })
+    // Both went as the deletion was stored, with the comment's unit still to be cut again.
+    expect(whenDeleted).toEqual({ sent: [], titled: [] })
     expect(titled()).toEqual([])
     expect(sent().filter((text) => /zebrafinch|OPS-7/i.test(text))).toEqual([])
     // The comment is sent once it is cut again, with the seed and the four other items of the run.

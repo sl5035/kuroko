@@ -328,13 +328,15 @@ describe("the objects an answer was cut from", () => {
 
     const id = engine.ask({ question: QUESTION, trigger: "typed" })
     await afterTheHeadline.reached
+    // Read while the chunks are there: the message's goes with its deletion.
+    const cited = citations(bench).stored
     append(bench, [removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")])
     afterTheHeadline.resume()
     const end = await told.end(id)
 
     expect(end).toMatchObject({ outcome: "cited", reason: null })
     expect(told.of(id)).toContainEqual(HEADLINE_TOLD)
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, citations: citations(bench).stored })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, citations: cited })
     expect(objectsOf(bench)).toEqual([])
   })
 })

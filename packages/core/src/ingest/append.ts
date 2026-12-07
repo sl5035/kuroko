@@ -13,7 +13,7 @@ import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
 import { clearFailure, isBeingRemoved, listFailures, readFailure, saveCursor, saveFailure, type StreamRef } from "../store/accounts"
 import { eraseAnswersFrom } from "../store/answers"
-import type { UnitRef } from "../store/chunks"
+import { deleteChunksNaming, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import {
   erasePayloadsBefore,
@@ -122,8 +122,8 @@ export function failureRetryDelayMs(attempts: number, holdAtFirstFailure = false
 }
 
 /**
- * Stores a batch in one transaction: its events, the heads they move, the derivations they make due, its failures and its
- * cursor. If anything throws, nothing of the batch is stored, the cursor included; it throws for an account that is being removed.
+ * Stores a batch in one transaction: its events, the heads they move, the chunks its removals take away, the derivations they make due,
+ * its failures and its cursor. If anything throws, nothing of it is stored, the cursor included; it throws for an account being removed.
  */
 export function appendBatch(
   seams: { db: Db; clock: Clock; random: Random },
@@ -315,13 +315,18 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
     payloadJson: withoutContent ? null : JSON.stringify(event.payload)
   })
   if (seq === undefined) return undefined
-  const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq, stream) : keepHead(db, ref, head, event)
+  const stale = head === undefined || newest ? moveHead(db, ref, head, event, seq, stream) : keepHead(db, ref, head, event)
+  // A removal takes every chunk that names its object with it, whichever unit it lies in: none waits for a cut to leave the search.
+  // A deletion does so behind a newer version too, where a chunk may be of what it erases; an absence there leaves the object in sight.
+  const removes = event.op === "tombstone" || (event.op === "absent" && newest)
+  const taken = removes ? deleteChunksNaming(db, ref) : []
+  const staleKeys = [...stale, ...taken]
   if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
   const erasedAnswers = eraseAnswersFrom(db, ref)
-  return { staleKeys, erased: payloads + erasedAnswers.length > 0, erasedAnswers }
+  return { staleKeys, erased: payloads + erasedAnswers.length + taken.length > 0, erasedAnswers }
 }
 
 /** Takes in a version older than the head: it is kept in the log, moves no head and leaves no unit stale. */

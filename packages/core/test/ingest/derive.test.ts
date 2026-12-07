@@ -507,16 +507,19 @@ describe("the objects a unit's chunks name", () => {
 })
 
 describe("deriving what was removed", () => {
-  test("a tombstone removes the object's chunks once its unit is derived, and the log keeps its rows without their content", async () => {
+  test("a tombstone has taken the object's chunks before its unit is derived, which writes none, and the log keeps its rows without their content", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1"), document("doc-1")])
     await deriveQueued(bench)
+    const before = storedChunks(bench.db).map((chunk) => chunk.unitKey)
 
     append(bench, [removal("tombstone", issue("issue-1"), at(30))])
     const beforeDerivation = storedChunks(bench.db).map((chunk) => chunk.unitKey)
-    await deriveQueued(bench)
+    const derived = await deriveQueued(bench)
 
-    expect(beforeDerivation).toEqual(["doc:doc-1", "object:issue-1"])
+    expect(before).toEqual(["doc:doc-1", "object:issue-1"])
+    expect(beforeDerivation).toEqual(["doc:doc-1"])
+    expect(derived).toEqual({ done: 1, failed: 0 })
     expect(storedChunks(bench.db).map((chunk) => chunk.unitKey)).toEqual(["doc:doc-1"])
     expect(storedEvents(bench.db)).toMatchObject([
       { seq: 1, objectId: "issue-1", op: "upsert", payload: null },

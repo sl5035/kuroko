@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
-import { drain, type JobHandlers } from "../../src/ingest/jobs"
+import { drain, runDue, type JobHandlers } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS, truncationHandlers } from "../../src/ingest/truncate"
 import { backupDatabase, openDatabase, readAnswer } from "../../src/store"
 import { ended, engineOver, said } from "../answer/support"
@@ -19,6 +19,7 @@ import {
   message,
   openBench,
   OTHER_ACCOUNT,
+  queuedUnits,
   removal,
   search,
   storedEvents,
@@ -255,7 +256,7 @@ describe("what an erasure leaves in the files of the database once its log is em
     expect(tracesInFolder(bench)).toEqual({})
   })
 
-  test("a message deleted while an earlier emptying was due and had not run is in no file once the log is emptied after its unit is cut", async () => {
+  test("a message deleted while an earlier emptying was due and had not run is in no file once that emptying runs, its unit still to be cut again", async () => {
     const bench = openBench()
     append(bench, [...others(), DOOMED])
     await deriveQueued(bench)
@@ -264,18 +265,18 @@ describe("what an erasure leaves in the files of the database once its log is em
     // Three seconds on, the emptying is a second overdue: the background work was busy. Then the message is deleted.
     bench.clock.advance(3_000)
     append(bench, [removal("tombstone", DOOMED, at(121))])
+    const stored = Object.keys(tracesInFolder(bench))
 
-    // The older job runs first: the log is emptied before the message's unit is cut again, which leaves its text in a file anew.
-    const ran = await drain(bench, background(bench))
-    const afterItsUnitWasCut = Object.keys(tracesInFolder(bench))
-    const asked = bench.db.all("SELECT kind FROM job")
-    bench.clock.advance(TRUNCATE_QUIET_MS)
-    const emptied = await drain(bench, background(bench))
+    // The older job is taken first: the log is emptied before the message's unit is cut again. Its chunk went with the deletion.
+    const first = await runDue(bench, background(bench), { limit: 1 })
+    const emptied = { files: tracesInFolder(bench), uncut: queuedUnits(bench.db).map((job) => job.unitKey) }
+    const rest = await drain(bench, background(bench))
 
-    expect(ran).toEqual({ done: 2, failed: 0 })
-    expect(afterItsUnitWasCut).not.toEqual([])
-    expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB }])
-    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(stored).toContain("kuroko.db-wal")
+    expect(first).toEqual({ done: 1, failed: 0 })
+    expect(emptied).toEqual({ files: {}, uncut: [`window:C-launch:${at(30)}`] })
+    // The cut that follows finds nothing to take away, and leaves nothing in a file anew.
+    expect(rest).toEqual({ done: 1, failed: 0 })
     expect(tracesInFolder(bench)).toEqual({})
   })
 })
@@ -470,11 +471,15 @@ describe("what an answer copied from a text that is deleted", () => {
 
     // The source deleted the message and wrote it again, and tells of the deletion last.
     append(bench, [removal("tombstone", DOOMED, at(29))])
+    const stored = { jobs: bench.db.all("SELECT kind FROM job ORDER BY kind"), found: search(bench.db, "xylophonequartzzebra") }
+    await deriveQueued(bench)
 
     expect(before).toBe(ANSWER)
     expect(storedEvents(bench.db).filter((event) => event.payload !== null)).toHaveLength(13)
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
-    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
+    // The chunk that names the message goes too, and its unit is cut again at once, from the version that was written again.
+    expect(stored).toEqual({ jobs: [{ kind: "derive" }, { kind: TRUNCATE_LOG_JOB }], found: [] })
+    expect(search(bench.db, "xylophonequartzzebra")).toHaveLength(1)
   })
 
   test("goes with a reply in a thread too, though the answer's citation names the thread by the message it begins with", async () => {

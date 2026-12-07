@@ -1,6 +1,6 @@
 import { z } from "zod"
 import type { Db } from "./database"
-import type { Visibility } from "./events"
+import type { ObjectRef, Visibility } from "./events"
 import { removeVectors, syncChunkVectors } from "./vectors"
 
 /** Names one unit: the thing chunks are cut from. */
@@ -196,5 +196,25 @@ export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef
     const rowids = deleted.map((chunk) => chunk.rowid)
     removeVectors(db, rowids)
     return rowids.length
+  })
+}
+
+/**
+ * Deletes every chunk that names the object, in a span or as what its title was taken from, each with its vectors, and
+ * returns the keys of the units they were in, each once.
+ */
+export function deleteChunksNaming(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
+  return db.transaction(() => {
+    // The names are asked for the account and the source: asked of the chunks, the engine walks every chunk of the account's source.
+    const deleted = db.all<{ rowid: number; unitKey: string }>(
+      `DELETE FROM chunk WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ? AND source = ? AND object_id = ?)
+       RETURNING rowid, unit_key AS unitKey`,
+      accountId,
+      source,
+      objectId
+    )
+    const rowids = deleted.map((chunk) => chunk.rowid)
+    removeVectors(db, rowids)
+    return [...new Set(deleted.map((chunk) => chunk.unitKey))]
   })
 }

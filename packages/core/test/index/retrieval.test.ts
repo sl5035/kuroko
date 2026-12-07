@@ -288,16 +288,20 @@ describe("what a question names by key", () => {
     expect(found(bench, await retrieve({ query: "rollout ENG-999 #999", limit: 10 })).flat()).not.toContain("exact")
   })
 
-  test("is no longer found by its key once it is deleted, and not at all once its chunk is cut away", async () => {
+  test("is found by no leg from the moment its deletion is stored, before its unit is cut again as after", async () => {
     const { bench, models, retrieve } = await searching([ROLLOUT, TICKET])
+    const before = found(bench, await retrieve({ query: "rollout ENG-142", limit: 10 }))
 
     append(bench, [removal("tombstone", TICKET, at(5))])
     const deleted = found(bench, await retrieve({ query: "rollout ENG-142", limit: 10 }))
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
 
-    // Until its chunk is cut away the deleted ticket is still found by its words, as keyword search finds it.
-    expect(deleted.map(([title]) => title).sort()).toEqual(["ENG-142 Rotate the signing keys", "Launch plan"])
-    expect(deleted.flat()).not.toContain("exact")
+    expect(before).toEqual([
+      ["ENG-142 Rotate the signing keys", "exact", "keyword", "vector"],
+      ["Launch plan", "keyword", "vector"]
+    ])
+    // Its chunk went with the deletion, and the chunk's vector with it: neither its key, its words nor their meaning find it.
+    expect(deleted).toEqual([["Launch plan", "keyword", "vector"]])
     expect(found(bench, await retrieve({ query: "rollout ENG-142", limit: 10 }))).toEqual([["Launch plan", "keyword", "vector"]])
   })
 })

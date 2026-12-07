@@ -4,16 +4,21 @@ import {
   deleteAccount,
   deleteAccountRows,
   deleteChunksFrom,
+  deleteChunksNaming,
   meetingChunkRowids,
+  queueUnit,
   readChunk,
   setAccountStatus,
   unitChunkHashes,
   writeChunk,
   writeChunkSpans,
   type ChunkRow,
+  type ChunkSpan,
   type Db
 } from "../../src/store/index"
+import { chunkOf, embedded, embeddings, fullVectorRows, openVectorBench, queued, rowidOf, storedVectors, wordIndex } from "../index/support"
 import { ACCOUNT, assertIndexInStep, at, connect, openBench, OTHER_ACCOUNT, search } from "../ingest/support"
+import { planOf } from "./support"
 
 const CHUNK: ChunkRow = {
   id: "c0ffee",
@@ -343,6 +348,144 @@ describe("the objects a chunk names", () => {
     expect(before).toHaveLength(6)
     expect(db.all("SELECT id FROM chunk")).toEqual([{ id: "c0ffee" }])
     expect(names(db)).toEqual(named(1, "m0", "m1", "m2"))
+  })
+})
+
+describe("deleteChunksNaming", () => {
+  const M1 = { accountId: ACCOUNT, source: "slack", objectId: "m1" }
+  const STRETCH = "window:C-launch:2026-10-10T09:00:00.000Z"
+  const spanOf = (objectId: string): ChunkSpan => ({ objectId, eventSeq: 4, start: 0, end: 42 })
+  const ids = (db: Db): string[] => db.all<{ id: string }>("SELECT id FROM chunk ORDER BY rowid").map((chunk) => chunk.id)
+
+  // The other thread's reply has an id that begins as the object's does.
+  test("deletes each chunk that names the object in a span, and each whose title was taken from it, and no other", () => {
+    const { db } = openBench()
+    writeChunk(db, { ...CHUNK, id: "opens the thread", ordinal: 0, spans: [spanOf("m1"), spanOf("m2")], titleObjectId: "m1" })
+    writeChunk(db, { ...CHUNK, id: "later in the thread", ordinal: 1, spans: [spanOf("m3")], titleObjectId: "m1" })
+    writeChunk(db, { ...CHUNK, id: "a stretch it had left", unitKey: STRETCH, ordinal: 0, spans: [spanOf("m4"), spanOf("m1")] })
+    writeChunk(db, { ...CHUNK, id: "later in that stretch", unitKey: STRETCH, ordinal: 1, spans: [spanOf("m5")] })
+    writeChunk(db, { ...CHUNK, id: "another thread", unitKey: "thread:m7", ordinal: 0, spans: [spanOf("m10")], titleObjectId: "m7" })
+
+    deleteChunksNaming(db, M1)
+
+    expect(ids(db)).toEqual(["later in that stretch", "another thread"])
+    expect(names(db)).toEqual([...named(4, "m5"), ...named(5, "m10", "m7")])
+    assertIndexInStep(db)
+  })
+
+  test("returns the key of each unit a chunk went from once, however many went from it, and none where no chunk names the object", () => {
+    const { db } = openBench()
+    for (const ordinal of [0, 1, 2]) writeChunk(db, { ...CHUNK, id: `part ${ordinal} of the thread`, ordinal, titleObjectId: "m1" })
+    writeChunk(db, { ...CHUNK, id: "a stretch it had left", unitKey: STRETCH, ordinal: 0, spans: [spanOf("m1")] })
+
+    const ofNone = deleteChunksNaming(db, { ...M1, objectId: "m9" })
+    const held = ids(db).length
+    const units = deleteChunksNaming(db, M1)
+
+    expect([ofNone, held]).toEqual([[], 4])
+    expect(units.toSorted()).toEqual(["thread:m1", STRETCH])
+    expect(deleteChunksNaming(db, M1)).toEqual([])
+  })
+
+  test("deletes for the account and the source it is asked for alone: an object of that id elsewhere keeps the chunks that name it", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const byTitle = { ordinal: 3, spans: [], titleObjectId: "m1" }
+    writeChunk(db, { ...CHUNK, id: "asked for" })
+    writeChunk(db, { ...CHUNK, id: "of another source", source: "teams" })
+    writeChunk(db, { ...CHUNK, ...byTitle, id: "of another source, by its title", source: "teams" })
+    writeChunk(db, { ...CHUNK, id: "of another account", accountId: OTHER_ACCOUNT })
+    writeChunk(db, { ...CHUNK, ...byTitle, id: "of another account, by its title", accountId: OTHER_ACCOUNT })
+
+    expect(deleteChunksNaming(db, M1)).toEqual(["thread:m1"])
+
+    expect(ids(db)).toEqual([
+      "of another source",
+      "of another source, by its title",
+      "of another account",
+      "of another account, by its title"
+    ])
+    expect(db.all("SELECT chunk_rowid AS chunk FROM chunk_object WHERE object_id = 'm1' ORDER BY chunk_rowid")).toEqual([
+      { chunk: 2 },
+      { chunk: 3 },
+      { chunk: 4 },
+      { chunk: 5 }
+    ])
+  })
+
+  test("takes each chunk's vector and its place in the embedding queue with it, and leaves those of the chunks that stay", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    const item = embedded(db, index, chunkOf("keys are rotated every quarter", { spans: [spanOf("doc-keys")] }))
+    const stays = embedded(db, index, chunkOf("lunch is pizza on friday", { spans: [spanOf("doc-lunch")] }))
+    const waiting = [chunkOf("staging keys are done", { titleObjectId: "doc-keys" }), chunkOf("rollout starts on monday")]
+    for (const chunk of waiting) {
+      writeChunk(db, chunk)
+      queueUnit(db, index, chunk, at(1))
+    }
+    const [note, rollout] = waiting.map((chunk) => rowidOf(db, chunk.id))
+    const held = () => ({
+      vectors: storedVectors(db, index).map((vector) => vector.rowid),
+      whole: fullVectorRows(db, index),
+      noted: embeddings(db).map((row) => row.chunkRowid),
+      queued: queued(db).map((row) => row.chunkRowid)
+    })
+    const before = held()
+
+    deleteChunksNaming(db, { accountId: ACCOUNT, source: "gdrive", objectId: "doc-keys" })
+
+    expect(before).toEqual({ vectors: [item, stays], whole: [item, stays], noted: [item, stays], queued: [note, rollout] })
+    expect(held()).toEqual({ vectors: [stays], whole: [stays], noted: [stays], queued: [rollout] })
+    expect(ids(db)).toEqual(["lunch", "rollout"])
+  })
+
+  test("an object that 101 chunks name loses them all, and the full-text index is in step", () => {
+    const { db } = openBench()
+    const tracked = { ...CHUNK, source: "linear", ordinal: 0 }
+    const comments = Array.from({ length: 100 }, (_, n) => `comment-${n}`)
+    writeChunk(db, { ...tracked, id: "the item", unitKey: "object:issue-1", title: "OPS-7 Zebrafinch quorum", spans: [spanOf("issue-1")] })
+    for (const id of comments) {
+      const comment = { id, unitKey: `object:${id}`, title: "Comment on OPS-7 Zebrafinch quorum", spans: [spanOf(id)] }
+      writeChunk(db, { ...tracked, ...comment, titleObjectId: "issue-1" })
+    }
+    writeChunk(db, {
+      ...tracked,
+      id: "another item",
+      unitKey: "object:issue-2",
+      title: "OPS-8 Order the badge printer",
+      spans: [spanOf("issue-2")]
+    })
+    const before = search(db, "zebrafinch").length
+
+    const units = deleteChunksNaming(db, { accountId: ACCOUNT, source: "linear", objectId: "issue-1" })
+
+    expect(before).toBe(101)
+    expect(units.toSorted()).toEqual(["issue-1", ...comments].map((id) => `object:${id}`).toSorted())
+    expect(ids(db)).toEqual(["another item"])
+    expect(search(db, "zebrafinch")).toEqual([])
+    expect(names(db)).toEqual([{ chunk: 102, accountId: ACCOUNT, source: "linear", objectId: "issue-2" }])
+    assertIndexInStep(db)
+  })
+
+  test("finds the names by the account, the source and the object, and each chunk by its row", () => {
+    const { db } = openBench()
+    writeChunk(db, { ...CHUNK, titleObjectId: "m0" })
+    writeChunk(db, { ...CHUNK, id: "decaf", ordinal: 3, spans: [] })
+
+    const plan = planOf(db, (noting) => deleteChunksNaming(noting, M1))
+    const [deletion] = plan.split(" || ")
+
+    expect(ids(db)).toEqual(["decaf"])
+    // The last two steps are the engine's own: what refers to a deleted chunk goes with it, found by the chunk's row.
+    expect(deletion?.split(" | ")).toEqual([
+      "SEARCH chunk USING INTEGER PRIMARY KEY (rowid=?)",
+      "LIST SUBQUERY 1",
+      "SEARCH chunk_object USING COVERING INDEX chunk_object_object (account_id=? AND source=? AND object_id=?)",
+      "SEARCH embed_queue USING COVERING INDEX sqlite_autoindex_embed_queue_1 (chunk_rowid=?)",
+      "SEARCH chunk_embedding USING COVERING INDEX sqlite_autoindex_chunk_embedding_1 (chunk_rowid=?)"
+    ])
+    // Asked of the chunks themselves, the account and the source are answered by walking every chunk of the account's source.
+    expect(plan).not.toMatch(/sqlite_autoindex_chunk_2|SCAN chunk(_object)?\b/)
   })
 })
 

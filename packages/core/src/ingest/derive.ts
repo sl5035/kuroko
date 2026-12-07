@@ -56,7 +56,7 @@ const UNIT_REF_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string
 
 /**
  * Queues a unit for derivation: due at once, or for a thread or a stretch of a channel after its quiet period. A unit that lost a
- * member to a removal has no quiet period: what was deleted stays searchable until its job's turn comes, and not a burst longer.
+ * member to a removal has no quiet period: what else its deleted chunks held is in no search until it is cut again.
  */
 export function enqueueDerivation(
   seams: { db: Db; clock: Clock; random: Random },
