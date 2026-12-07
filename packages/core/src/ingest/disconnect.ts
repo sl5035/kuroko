@@ -12,7 +12,7 @@ import {
   type RowLimit
 } from "../store/accounts"
 import type { Db } from "../store/database"
-import { deleteJobs } from "../store/jobs"
+import { deleteFailedJobsOf, deleteJobs } from "../store/jobs"
 import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
 import { truncateLogSoon } from "./truncate"
@@ -109,6 +109,8 @@ function removeStep(seams: RemovalSeams, accountId: string): { gone: boolean; er
     if (deleteAccount(db, accountId)) truncateLogSoon(seams)
     // The request goes with the account: one left behind could remove an account made later under the same id.
     deleteJobs(db, DISCONNECT_JOB, accountId)
+    // So does what the queue gave up of the account, a cut or a reading: such a request names it and one of its objects for good.
+    deleteFailedJobsOf(db, accountId)
     return true
   })
   return { gone, erasedAnswers, changedSubjects }

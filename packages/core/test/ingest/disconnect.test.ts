@@ -100,6 +100,13 @@ async function twoAccounts(): Promise<Bench> {
   return bench
 }
 
+/** The requests the queue gave up after their five tries, by their kind and the account each was handed. */
+function givenUp(bench: Bench): unknown[] {
+  return bench.db.all(
+    "SELECT kind, json_extract(payload_json, '$.accountId') AS accountId FROM job WHERE status = 'failed' ORDER BY kind, accountId"
+  )
+}
+
 /** Runs the removals that were asked for until none is due, as the background work does. */
 function removing(bench: Bench, options?: { ignoreDelays?: boolean }): Promise<RunSummary> {
   return drain(bench, disconnectHandlers(bench), options)
@@ -186,6 +193,42 @@ describe("the removal of an account, run to its end by the background work", () 
     expect(held(bench, ACCOUNT)).toEqual([0, 0, 0, 0, 0])
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
     expect(requests(bench)).toEqual([])
+  })
+
+  test("takes the requests to cut a unit and to read an item of it that failed for good, in the run that takes the account, and leaves another account's", async () => {
+    const bench = await twoAccounts()
+    for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) append(bench, [issue("issue-9", { key: "ENG-9" })], { accountId })
+    // The database refuses every chunk and every claim: the cut and the reading of each account's new issue fail at their five tries.
+    bench.db.exec(
+      `CREATE TRIGGER refuse_chunks BEFORE INSERT ON chunk BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+       CREATE TRIGGER refuse_claims BEFORE INSERT ON claim BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`
+    )
+    const tried = await drain(bench, { ...derivationHandlers(bench), ...factDerivationHandlers(bench) }, { ignoreDelays: true })
+    bench.db.exec("DROP TRIGGER refuse_chunks; DROP TRIGGER refuse_claims")
+    const before = givenUp(bench)
+    const refusal = refuseDeletes(bench, "source_account")
+    disconnectAccount(bench, ACCOUNT)
+
+    // Every step but the last, which is refused: the account still has its row, and the queue what it gave up of it.
+    await removing(bench)
+    const beforeTheLastStep = { account: readAccount(bench.db, ACCOUNT)?.status, givenUp: givenUp(bench) }
+    refusal.allow()
+    bench.clock.advance(30 * SECOND)
+    expect(await removing(bench)).toMatchObject({ failed: 0 })
+
+    expect(tried).toEqual({ done: 0, failed: 20 })
+    expect(before).toEqual([
+      { kind: "derive", accountId: OTHER_ACCOUNT },
+      { kind: "derive", accountId: ACCOUNT },
+      { kind: "facts", accountId: OTHER_ACCOUNT },
+      { kind: "facts", accountId: ACCOUNT }
+    ])
+    expect(beforeTheLastStep).toEqual({ account: "disconnected", givenUp: before })
+    expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
+    expect(givenUp(bench)).toEqual([
+      { kind: "derive", accountId: OTHER_ACCOUNT },
+      { kind: "facts", accountId: OTHER_ACCOUNT }
+    ])
   })
 
   test("asks for the database's log file to be emptied in the run that takes the account, two seconds on, and in no run before", async () => {

@@ -180,6 +180,7 @@ export {
 export {
   countJobs,
   deleteAccountJobs,
+  deleteFailedJobsOf,
   deleteJobs,
   dueJobs,
   dueJobsOfKinds,
