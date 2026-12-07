@@ -31,6 +31,7 @@ export {
   type LoadedRecordedSource,
   type RecordedSourceFile
 } from "./recordedSource"
+export { scanRecordings, scanText } from "./recorder/scan"
 export { ScriptedLlm, UnscriptedCallError, type EmbedStep, type ReplyStep, type ScriptedReply } from "./scriptedLlm"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
