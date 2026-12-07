@@ -2,10 +2,11 @@ import { inspect } from "node:util"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { ConnectorError, RateLimitedError, SchemaDriftError, SecretNotHeldError, UnavailableError } from "../../../src/connectors/errors"
-import type { LinearClient } from "../../../src/connectors/linear/client"
+import { PUBLISHED_POINTS_AN_HOUR, PUBLISHED_REQUESTS_AN_HOUR, type LinearClient } from "../../../src/connectors/linear/client"
 import { QUERIES } from "../../../src/connectors/linear/queries"
 import { viewerSchema } from "../../../src/connectors/linear/schemas"
 import { REQUEST_LIMIT_MS } from "../../../src/connectors/transport"
+import type { TestPlatform } from "../../../src/testing/index"
 import { budgets, clientOf, failureOf, HOUR_MS, json, NEVER, NOW, platformOn, STAND_IN } from "./scripted"
 
 /** A made-up text, put where Linear writes sentences of its own: nothing of it may be repeated. */
@@ -55,6 +56,13 @@ async function toldBy(headers: Record<string, string>): Promise<LinearClient> {
   const client = clientOf(platformOn([json(200, { data: VIEWER }, headers)]))
   await viewer(client)
   return client
+}
+
+/** A client that has had no reply, as a call's is before its first request, on seams an earlier client's one reply told by `headers`. */
+async function unansweredAfter(headers: Record<string, string>): Promise<{ platform: TestPlatform; client: LinearClient }> {
+  const platform = platformOn([json(200, { data: VIEWER }, headers)])
+  await viewer(clientOf(platform))
+  return { platform, client: clientOf(platform) }
 }
 
 describe("asking Linear", () => {
@@ -459,38 +467,104 @@ describe("the half of each budget that stays", () => {
     expect(shortOfPoints.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:00.001Z")
   })
 
-  // The seam's word on what is left has no age. A read that ended on what an earlier read left could never learn better.
-  test("asks for no wait of a budget it was told nothing of", async () => {
-    const platform = platformOn([json(200, { data: VIEWER }, budgets(SPENT))])
-    const earlier = clientOf(platform)
-    await viewer(earlier)
-    const notYetAnswered = clientOf(platform)
+  // A call's first request keeps the half too. Of 2,500 requests and 3,000,000 points with nothing left, the requests need
+  // 1,801,440 ms, a page's points 1,803,579 and the points of a query of 7 need 1,800,009.
+  test("holds a budget whose size no reply told it to Linear's published size, before its first reply and after one", async () => {
+    // The sizes an earlier client was told are not this one's to know: of 5,000 and 6,000,000 the waits would be shorter.
+    const { client: notYetAnswered } = await unansweredAfter(budgets(SPENT, { requests: "5000", complexity: "6000000" }))
     const toldNoSize = await toldBy(budgets(SPENT, null))
     const toldAWord = await toldBy(budgets(SPENT, { requests: "many", complexity: "many" }))
-    const toldNoRemainder = await toldBy({ "x-ratelimit-requests-limit": "2500", "x-ratelimit-complexity-limit": "3000000" })
-    const toldOfRequests = await toldBy(budgets(SPENT, { complexity: "many" }))
-    const toldOfPoints = await toldBy(budgets(SPENT, { requests: "many" }))
 
-    expect(earlier.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.579Z")
-    expect([notYetAnswered, toldNoSize, toldAWord, toldNoRemainder].map((client) => client.resumeAt(PAGE_POINTS))).toEqual([
-      null,
-      null,
-      null,
-      null
-    ])
-    expect(toldOfRequests.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:01.440Z")
-    expect(toldOfPoints.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.579Z")
+    expect([notYetAnswered, toldNoSize, toldAWord].map((client) => [client.resumeAt(PAGE_POINTS), client.resumeAt(7)])).toEqual(
+      Array(3).fill(["2026-12-06T12:30:03.579Z", "2026-12-06T12:30:01.440Z"])
+    )
   })
 
-  // Half of nought is nothing to keep, and a number of 400 digits is none that a wait can be worked out from. Of a budget
-  // of one request an hour, spending the one that is left would leave half a request too little: that is back in half an hour.
+  test("holds the published sizes at 2,500 requests and 3,000,000 points, and keeps exactly half of each", async () => {
+    const after = async (left: Partial<typeof SPENT>): Promise<string | null> =>
+      (await unansweredAfter(budgets(left))).client.resumeAt(PAGE_POINTS)
+
+    expect({ PUBLISHED_REQUESTS_AN_HOUR, PUBLISHED_POINTS_AN_HOUR }).toEqual({
+      PUBLISHED_REQUESTS_AN_HOUR: 2_500,
+      PUBLISHED_POINTS_AN_HOUR: 3_000_000
+    })
+    // The request that leaves exactly 1,250 goes, and the one that would leave 1,249 waits; so with 1,500,000 points.
+    expect([await after({ requests: 1_251 }), await after({ requests: 1_250 })]).toEqual([null, "2026-12-06T12:00:01.440Z"])
+    expect([await after({ complexity: 1_502_982 }), await after({ complexity: 1_502_981 })]).toEqual([null, "2026-12-06T12:00:00.002Z"])
+  })
+
+  // Of 5,000 requests with nothing left the requests need 1,800,720 ms, and of 6,000,000 points a page's points need 1,801,790.
+  test("takes for each budget the size a reply told it over the published one", async () => {
+    const toldOfRequests = await toldBy(budgets(SPENT, { requests: "5000", complexity: "many" }))
+    const toldOfPoints = await toldBy(budgets(SPENT, { requests: "many", complexity: "6000000" }))
+
+    // A query of 7 points waits for the requests, by the size that was told and by the published one.
+    expect([toldOfRequests.resumeAt(7), toldOfPoints.resumeAt(7)]).toEqual(["2026-12-06T12:30:00.720Z", "2026-12-06T12:30:01.440Z"])
+    // A page of issues waits for its points, by the published size and by the one that was told.
+    expect([toldOfRequests.resumeAt(PAGE_POINTS), toldOfPoints.resumeAt(PAGE_POINTS)]).toEqual([
+      "2026-12-06T12:30:03.579Z",
+      "2026-12-06T12:30:01.790Z"
+    ])
+  })
+
+  // Linear dates a reset an hour after the request it answers, so what the seam holds was said an hour before its reset. A
+  // wait that began anew at every asking would never end for a call that is held: it sends nothing that could tell it better.
+  test("counts the wait of a budget it was told no size of from when Linear said what is left, to the millisecond", async () => {
+    const { platform, client } = await unansweredAfter(budgets({ requests: 1_250 }))
+
+    // One request short of half is back 1,440 ms after the reply that said so.
+    const times = [0, 1_439, 1].map((ms) => {
+      platform.clock.advance(ms)
+      return client.resumeAt(PAGE_POINTS)
+    })
+
+    expect(times).toEqual(["2026-12-06T12:00:01.440Z", "2026-12-06T12:00:01.440Z", null])
+  })
+
+  test("takes nothing off the wait while its clock stands before the hour that the reset names", async () => {
+    // A reset an hour and a minute away: by it, what is left was said a minute after where this Mac's clock stands.
+    const ahead = { ...budgets({ requests: 1_250 }), "x-ratelimit-requests-reset": String(NOW + HOUR_MS + 60_000) }
+    const { platform, client } = await unansweredAfter(ahead)
+
+    const times = [0, 59_999, 1, 1_439, 1].map((ms) => {
+      platform.clock.advance(ms)
+      return client.resumeAt(PAGE_POINTS)
+    })
+
+    // The whole 1,440 ms from each asking until the clock reaches that minute, and from that minute once it has.
+    expect(times).toEqual([
+      "2026-12-06T12:00:01.440Z",
+      "2026-12-06T12:01:01.439Z",
+      "2026-12-06T12:01:01.440Z",
+      "2026-12-06T12:01:01.440Z",
+      null
+    ])
+  })
+
+  // Without a reset nothing says how old a remainder is: held to it, a call that asks nothing could never learn better.
+  test("asks for no wait of what is left where the seam holds no reset for it, or knows nothing of the budget", async () => {
+    const undated = { "x-ratelimit-requests-remaining": "0", "x-ratelimit-complexity-remaining": "0" }
+    const sized = { "x-ratelimit-requests-limit": "2500", "x-ratelimit-complexity-limit": "3000000" }
+    const { platform, client: afterUndated } = await unansweredAfter(undated)
+    const { client: afterNothing } = await unansweredAfter({})
+    const toldNoRemainder = await toldBy(sized)
+    const toldASizeUndated = await toldBy({ ...undated, ...sized })
+
+    expect(platform.http.rateLimit("api.linear.app", "requests")).toEqual({ remaining: 0, resetAt: null, retryAt: null })
+    expect([afterUndated, afterNothing, toldNoRemainder].map((client) => client.resumeAt(PAGE_POINTS))).toEqual([null, null, null])
+    // A client that a reply told a size is held by what is left, as ever: it asks the rule after replies of its own.
+    expect(toldASizeUndated.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.579Z")
+  })
+
+  // A size of nought has no half to keep, and one of 400 digits is no number: a budget told either is held to its published
+  // size. Of a budget of one request an hour, spending the one that is left leaves half a request too little for half an hour.
   test("takes a size of one, and none of nought or of more digits than a number holds", async () => {
     const one = await toldBy(budgets({ requests: 1 }, { requests: "1" }))
     const nought = await toldBy(budgets(SPENT, { requests: "0", complexity: "0" }))
     const endless = await toldBy(budgets(SPENT, { requests: "9".repeat(400), complexity: "9".repeat(400) }))
 
     expect(one.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:00.000Z")
-    expect([nought.resumeAt(PAGE_POINTS), endless.resumeAt(PAGE_POINTS)]).toEqual([null, null])
+    expect([nought.resumeAt(PAGE_POINTS), endless.resumeAt(PAGE_POINTS)]).toEqual(Array(2).fill("2026-12-06T12:30:03.579Z"))
   })
 
   // The four replies that tell no size each leave one request fewer than the one before, so that each wait says which size it

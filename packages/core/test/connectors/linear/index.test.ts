@@ -45,6 +45,7 @@ import {
   failureOf,
   firstReply,
   further,
+  HOUR_MS,
   json,
   KEY,
   LATELY,
@@ -137,6 +138,11 @@ function fetched(connector: Connector, stream: string, items: ItemRef[], signal:
   const { fetch } = connector
   if (fetch === undefined) throw new Error("the connector cannot be asked by id")
   return fetch.call(connector, stream, items, signal)
+}
+
+/** What a limit says: when to ask again, and of which budget. A failure that is no limit stays as it is, for a comparison to show. */
+function limitOf(failure: unknown): unknown {
+  return failure instanceof RateLimitedError ? { retryAt: failure.retryAt, resource: failure.resource } : failure
 }
 
 /** What a listing reads of the issues, or of the projects, with these numbers: none of them is in the trash. */
@@ -752,17 +758,26 @@ describe("the listing of a Linear stream", () => {
     expect(whole).toMatchObject({ pages: [{ ids: [issueRef(1)] }], failure: undefined })
   })
 
-  test("asks for its first page whatever an earlier call left of the budgets", async () => {
+  // A listing that is taken up again is a call of its own: held only after a page of its own, each such call would spend a page first.
+  test("asks for no first page where an earlier call left less than half of a budget, and lists once the half is back", async () => {
     const replies = [teamsPage([ENG], null, budgets(SPENT)), pageOf(untrashed(1), null, { field: "issues" })]
     const { platform, connector } = connecting(replies)
 
     await connector.check(NEVER)
-    const { pages, failure } = await listed(connector, "issues:t1")
+    const outcomes: unknown[] = []
+    for (const ms of [0, 1_801_439, 1]) {
+      platform.clock.advance(ms)
+      const { pages, failure } = await listed(connector, "issues:t1")
+      outcomes.push([pages.length, platform.http.requests.length, limitOf(failure)])
+    }
 
-    // A listing learns the size of a budget from its own replies: what another call was told is no reason to hold its first request back.
-    expect(failure).toBeUndefined()
-    expect(pages).toHaveLength(1)
-    expect(platform.http.requests).toHaveLength(2)
+    // Of 2,500 requests with none left, half and one more are back 1,801,440 ms after the reply that said so.
+    const held = { retryAt: NOW + 1_801_440, resource: null }
+    expect(outcomes).toEqual([
+      [0, 1, held],
+      [0, 1, held],
+      [1, 2, undefined]
+    ])
   })
 
   test("judges a stream's name before anything is asked", async () => {
@@ -1193,14 +1208,58 @@ describe("a read by id through the Linear connector", () => {
     expect(whole.events).toHaveLength(50)
   })
 
-  test("asks its first request whatever an earlier call left of the budgets", async () => {
-    const { platform, connector } = connecting([teamsPage([ENG], null, budgets(SPENT)), byIds("issues", [numbered(1)])])
+  // The longest a call is held: with nothing left of either budget, a request for issues by id waits half an hour and the
+  // share of its own 2,985 points, 1,803,582 ms. Both resets are an hour from the clock, so both remainders were said at it.
+  test("asks nothing where an earlier call left less than half of a budget, and reads once the half is back", async () => {
+    const spent = { ...budgets(SPENT), "x-ratelimit-complexity-reset": String(NOW + HOUR_MS) }
+    const { platform, connector } = connecting([teamsPage([ENG], null, spent), byIds("issues", [numbered(1)])])
 
     await connector.check(NEVER)
+    const outcomes: unknown[] = []
+    for (const ms of [0, 1_803_581]) {
+      platform.clock.advance(ms)
+      const failure = await failureOf(fetched(connector, "issues:t1", [issueRef(1)]))
+      outcomes.push([platform.http.requests.length, limitOf(failure)])
+    }
+    platform.clock.advance(1)
     const reading = await fetched(connector, "issues:t1", [issueRef(1)])
 
+    const held = { retryAt: NOW + 1_803_582, resource: null }
+    expect(outcomes).toEqual([
+      [1, held],
+      [1, held]
+    ])
     expect(reading.events).toEqual([polled(numbered(1))])
     expect(platform.http.requests).toHaveLength(2)
+  })
+
+  // Fifty items are one request by id: a rule that stood only between two requests of one call would never hold a caller
+  // that reads fifty items a call, one call after another.
+  test("is refused before it asks for 50 items where the read before left less than half, and reads at the time it was told", async () => {
+    const nodes = Array.from({ length: 100 }, (_, at) => numbered(at + 1))
+    const items = nodes.map((_, at) => issueRef(at + 1))
+    // The first read's reply leaves 1,250 of 2,500 requests: the next request would leave one less than half.
+    const short = { date: DATE, ...budgets({ requests: 1_250 }) }
+    const { platform, connector } = connecting([byIds("issues", nodes.slice(0, 50), { headers: short }), byIds("issues", nodes.slice(50))])
+
+    const read = await fetched(connector, "issues:t1", items.slice(0, 50))
+    const outcomes: unknown[] = []
+    for (const ms of [0, 1_439]) {
+      platform.clock.advance(ms)
+      const failure = await failureOf(fetched(connector, "issues:t1", items.slice(50)))
+      outcomes.push([platform.http.requests.length, limitOf(failure)])
+    }
+    platform.clock.advance(1)
+    const readLater = await fetched(connector, "issues:t1", items.slice(50))
+
+    // One request short of half is back 1,440 ms after the reply that left it so.
+    const held = { retryAt: NOW + 1_440, resource: null }
+    expect(outcomes).toEqual([
+      [1, held],
+      [1, held]
+    ])
+    expect([read.events.length, readLater.events.length]).toEqual([50, 50])
+    expect(askedOf(platform).map((request) => request.split(" ")[0])).toEqual(["IssuesByIds", "IssuesByIds"])
   })
 
   test("judges a stream's name before anything is asked", async () => {

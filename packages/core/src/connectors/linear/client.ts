@@ -24,6 +24,11 @@ const SCOPE = "linear"
 const HOUR_MS = 3_600_000
 // Linear's two budgets, by the names the rate profile gives them. A reply tells the size of each in a header of that name.
 const BUDGETS = ["requests", "complexity"] as const
+/** The requests Linear's page on rate limiting gives a personal key in an hour: the budget's size until a reply tells another. */
+export const PUBLISHED_REQUESTS_AN_HOUR = 2_500
+/** The complexity points that page gives a personal key in an hour. */
+export const PUBLISHED_POINTS_AN_HOUR = 3_000_000
+const PUBLISHED_SIZES = { requests: PUBLISHED_REQUESTS_AN_HOUR, complexity: PUBLISHED_POINTS_AN_HOUR }
 // What `extensions.type` holds when Linear says that it failed itself: the same query may be answered when it is asked again.
 const OWN_FAILURES: ReadonlySet<string> = new Set(["internal error", "network error", "lock timeout", "bootstrap error"])
 
@@ -95,15 +100,20 @@ export function createLinearClient({ http, clock, logger, apiKey, baseUrl }: Lin
     sent: () => sent,
     resumeAt(points) {
       const needs = { requests: 1, complexity: points }
+      const now = clock.now()
       const waits = BUDGETS.map((budget) => {
-        const limit = limits.get(budget)
-        const { remaining } = http.rateLimit(host, budget)
-        // What the seam knows is left has no age: before a reply told this client a size, it may be what an earlier read left.
-        if (limit === undefined || remaining === null) return 0
-        return waitMs(limit / 2 - (remaining - needs[budget]), limit)
+        const { remaining, resetAt } = http.rateLimit(host, budget)
+        if (remaining === null) return 0
+        const told = limits.get(budget)
+        if (told !== undefined) return waitMs(told / 2 - (remaining - needs[budget]), told)
+        // Before a reply told this client a size, what is left may be what an earlier call was told. Linear dates a reset an
+        // hour after the request it answers, so the wait is counted from then: counted anew, a held call would never go.
+        if (resetAt === null) return 0
+        const size = PUBLISHED_SIZES[budget]
+        return waitMs(size / 2 - (remaining - needs[budget]), size) - Math.max(now - (resetAt - HOUR_MS), 0)
       })
       const wait = Math.max(...waits)
-      return wait > 0 ? new Date(clock.now() + wait).toISOString() : null
+      return wait > 0 ? new Date(now + wait).toISOString() : null
     }
   }
 }
