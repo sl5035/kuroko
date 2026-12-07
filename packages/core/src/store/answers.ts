@@ -101,7 +101,7 @@ export function insertAnswer(db: Db, answer: NewAnswer): void {
 export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
   db.transaction(() => {
     // A source that was deleted while the answer was worked out is erased already: what was copied from it is not stored after it.
-    const text = end.objects.some((object) => isErased(db, object)) ? null : end.text
+    const text = end.objects.some((object) => isErased(db, object) || deletedSinceAsked(db, id, object)) ? null : end.text
     const ended = db.run(
       "UPDATE answer SET state = ?, reason = ?, text = ?, timings_json = ? WHERE id = ? AND state = 'running'",
       end.state,
@@ -138,6 +138,24 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
 function isErased(db: Db, object: ObjectRef): boolean {
   const account = readAccount(db, object.accountId)
   return account === undefined || account.status === "disconnected" || readHead(db, object)?.op === "tombstone"
+}
+
+/**
+ * Whether the log received a deletion of an object since an answer was asked. Written anew, or deleted behind a newer version, the
+ * object is live again by the answer's end: its newest version does not tell that the one the answer read has lost its content.
+ */
+function deletedSinceAsked(db: Db, answerId: string, { accountId, source, objectId }: ObjectRef): boolean {
+  // At or after the question: of a deletion and a question of one millisecond, nothing says which came first.
+  const deletion = db.get(
+    `SELECT 1 AS found FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'tombstone'
+       AND received_at >= (SELECT asked_at FROM answer WHERE id = ?) LIMIT 1`,
+    accountId,
+    source,
+    objectId,
+    answerId
+  )
+  return deletion !== undefined
 }
 
 /**

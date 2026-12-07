@@ -4,13 +4,15 @@ import { shownLines, type AnswerEvent } from "../../src/answer/engine"
 import type { Retrieval } from "../../src/index/types"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { readAnswer } from "../../src/store/answers"
+import { newestVersion } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
 import { writeSetting } from "../../src/store/settings"
-import { append, at, deriveQueued, issue, removal, type Bench } from "../ingest/support"
+import { ACCOUNT, append, at, deriveQueued, issue, message, removal, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   ALL_LEGS_OK,
   chunkTitled,
+  DESIGN_DOCUMENT,
   DESIGN_TITLE,
   ended,
   engineOver,
@@ -269,6 +271,21 @@ describe("ask", () => {
 })
 
 describe("the objects an answer was cut from", () => {
+  const KICKOFF = { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" }
+  // Dated a minute before the questions here are asked: what counts is when the log receives it.
+  const KICKOFF_DELETED = removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")
+  // The message under the id it had, in a version newer than its deletion that says something else.
+  const KICKOFF_ANEW = message(
+    "m-kickoff",
+    {
+      authorName: "Jonas Reiter",
+      containerId: "C-billing",
+      containerName: "billing-migration",
+      text: "The billing migration is kicked off."
+    },
+    { occurredAt: "2026-12-04T14:59:30.000Z" }
+  )
+
   function objectsOf(bench: Bench): unknown[] {
     return bench.db.all("SELECT source, object_id AS objectId FROM answer_object ORDER BY source")
   }
@@ -338,6 +355,73 @@ describe("the objects an answer was cut from", () => {
     expect(told.of(id)).toContainEqual(HEADLINE_TOLD)
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, citations: cited })
     expect(objectsOf(bench)).toEqual([])
+  })
+
+  test.each([
+    ["deleted and written anew under its id", [KICKOFF_DELETED, KICKOFF_ANEW]],
+    ["written anew and its deletion stored behind that version", [KICKOFF_ANEW, KICKOFF_DELETED]]
+  ])(
+    "keep the answer from storing what it said when one is %s after a line of it was shown: it is live again as the answer ends",
+    async (_how, since) => {
+      const bench = await seededBench()
+      const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+      const afterTheHeadline = pause()
+      runner.reply(said(`${HEADLINE}\n`, 400), afterTheHeadline.step, ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await afterTheHeadline.reached
+      append(bench, since)
+      afterTheHeadline.resume()
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(told.of(id)).toContainEqual(HEADLINE_TOLD)
+      expect(newestVersion(bench.db, KICKOFF)).toMatchObject({ op: "upsert" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+      expect(objectsOf(bench)).toEqual([])
+    }
+  )
+
+  test("keep an answer from storing what it said when the log received a deletion of one in the millisecond the answer was asked, and not when it received it 1 ms before", async () => {
+    const bench = await seededBench()
+    // Written anew and cut again before either question: neither answer is sent a word of the deleted version.
+    append(bench, [KICKOFF_DELETED, KICKOFF_ANEW])
+    await deriveQueued(bench)
+    const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE])
+    const line = "The billing migration is kicked off [E1]"
+    runner.reply(said(`${line}\n`), ended())
+    runner.reply(said(`${line}\n`), ended())
+
+    const inThatMillisecond = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(inThatMillisecond)
+    bench.clock.advance(1)
+    const aMillisecondLater = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(aMillisecondLater)
+
+    expect([inThatMillisecond, aMillisecondLater].map((id) => told.kinds(id).includes("line"))).toEqual([true, true])
+    expect([inThatMillisecond, aMillisecondLater].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, line])
+  })
+
+  test.each([
+    ["one only changes", KICKOFF_ANEW],
+    ["an object its model was not sent is deleted", removal("tombstone", DESIGN_DOCUMENT, "2026-12-04T14:59:00.000Z")]
+  ])("leave the answer what it said when %s after a line of it was shown", async (_what, since) => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, [OWNER_TITLE, KICKOFF_TITLE])
+    const afterTheHeadline = pause()
+    runner.reply(said(`${HEADLINE}\n`, 400), afterTheHeadline.step, ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await afterTheHeadline.reached
+    append(bench, [since])
+    afterTheHeadline.resume()
+    await told.end(id)
+
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: HEADLINE })
+    expect(objectsOf(bench)).toEqual([
+      { source: "linear", objectId: "issue-101" },
+      { source: "slack", objectId: "m-kickoff" }
+    ])
   })
 })
 
