@@ -39,7 +39,10 @@ export interface SourceAccounts {
   remove(request: { accountId: string }): Promise<SourceRemoveReply>
 }
 
-type Refused = { ok: false; error: CoreFailure }
+interface Refused {
+  ok: false
+  error: CoreFailure
+}
 type Asked<M extends MethodName> = { ok: true; result: MethodResult<M> } | Refused
 
 /** How a credential offered to the core ended: in use, on the connection that said so; refused with the check's code; or gone. */
