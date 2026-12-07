@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import { addAlias, foldName, hasAliases, resolveName, type NameMatch } from "../../src/store/aliases"
+import { insertClaim, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import { insert } from "./migrations/support"
@@ -47,6 +48,33 @@ function nameByUser(db: Db, principalId: string, alias: string): void {
     kind: "name",
     origin: "user"
   })
+}
+
+/** A decision that a model read from a message of an account, about a subject. */
+function decision(id: string, accountId: string, subjectId: string): NewClaim {
+  return {
+    id,
+    accountId,
+    source: accountId === CODE ? "github" : "linear",
+    objectId: `message:${id}`,
+    eventSeq: 1,
+    ordinal: 0,
+    subjectId,
+    predicate: "decision",
+    op: "set",
+    valueKind: "text",
+    valueKey: "three",
+    valueText: "three",
+    valueCategory: null,
+    effectiveFrom: CREATED,
+    effectiveBasis: "said",
+    assertedAt: CREATED,
+    actorIdentityId: null,
+    tier: 2,
+    method: "llm",
+    quote: { speechAct: "states", start: 0, end: 10 },
+    derivationId: "derivation-1"
+  }
 }
 
 describe("a folded name", () => {
@@ -262,6 +290,47 @@ describe("looking a name up", () => {
     setAccountStatus(db, ACCOUNT, "disconnected")
 
     expect(resolveName(db, "Retry cap")).toEqual(topic)
+  })
+
+  test("leaves out a topic's name while accounts on their way out alone speak of the topic, exactly as the read of the topic does", () => {
+    const db = twoAccounts()
+    insert(db, "entity", { id: "topic-1", type: "topic", label: "What is the retry cap?", created_at: CREATED })
+    addAlias(db, { targetKind: "entity", targetId: "topic-1", alias: "retry cap", kind: "phrase" })
+    insertClaim(db, decision("claim-code", CODE, "topic-1"))
+    const topic = [{ kind: "entity", entityId: "topic-1", type: "topic" }]
+    const asked = () => ({ read: readEntity(db, "topic-1")?.id, found: resolveName(db, "retry cap") })
+    const before = asked()
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(before).toEqual({ read: "topic-1", found: topic })
+    expect(asked()).toEqual({ read: undefined, found: [] })
+    // Once the tracker, which stays in use, speaks of it too, it is read and found again.
+    insertClaim(db, decision("claim-tracker", ACCOUNT, "topic-1"))
+    expect(asked()).toEqual({ read: "topic-1", found: topic })
+  })
+
+  test("leaves out a name read from a claim while that claim's account is on its way out, also where the thing is of an account in use", () => {
+    const db = twoAccounts()
+    insertClaim(db, decision("claim-code", CODE, ISSUE))
+    insert(db, "alias", {
+      target_kind: "entity",
+      target_id: ISSUE,
+      alias: "the retry issue",
+      alias_norm: "the retry issue",
+      kind: "phrase",
+      origin: "llm",
+      claim_id: "claim-code"
+    })
+    addAlias(db, { targetKind: "entity", targetId: ISSUE, alias: "ENG-101", kind: "key" })
+    const before = resolveName(db, "the retry issue")
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(before).toEqual([ISSUE_MATCH])
+    expect(resolveName(db, "the retry issue")).toEqual([])
+    // The issue is the tracker's, and the name that code read still finds it.
+    expect(resolveName(db, "ENG-101")).toEqual([ISSUE_MATCH])
   })
 
   test("searches the index on the folded name in each of its three parts, and scans no table", () => {
