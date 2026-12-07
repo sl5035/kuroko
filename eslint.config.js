@@ -185,8 +185,13 @@ const USE_WIRING =
 
 const TIMERS = ["setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate"]
 const CRYPTO_RANDOM = ["randomUUID", "getRandomValues", "randomBytes", "randomInt", "randomFill", "randomFillSync"]
+// What the recorder wraps the real HTTP seam in: each reaches the network as createHttp does, and is kept as closely.
+const RECORDER_NETWORK = ["liveNetwork", "recordingHttp"]
 // What builds a real seam, a whole platform of them, or takes hold of a data folder and its socket.
-const REAL_SEAMS = ["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"]
+const REAL_SEAMS = [
+  ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
+  ...RECORDER_NETWORK
+]
 const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
 const WIRING = [...REAL_SEAMS, ...FOLDER_AND_SOCKET]
 // What loads a module from a string the import rules never see.
@@ -514,6 +519,18 @@ export default tseslint.config(
     // core's `clock` entry, and hands it on; it builds no other seam.
     files: ["packages/evals/src/cli.ts"],
     rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock") })
+  },
+  {
+    // A recording is made by asking the source itself, so the recorder builds the real HTTP seam, around a network of
+    // its own that keeps what was said. It is handed its clock, and builds no other seam.
+    files: [`${CORE_SRC}/testing/recorder/live.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "createHttp") })
+  },
+  {
+    // What that file makes of the seam reaches the network too, so one file alone takes it: the one that opens a session
+    // with a source, on an allow-list of its own.
+    files: [`${CORE_SRC}/testing/recorder/session.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => !RECORDER_NETWORK.includes(name)) })
   },
   {
     // A process's first file hands the command the streams of its own process.

@@ -594,8 +594,15 @@ describe("loading a module the import rules cannot read", () => {
 
 describe("the real seams", () => {
   const wiring = "Only the wiring builds the real seams and takes a data folder"
-  const REAL = ["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"]
+  // What the recorder makes of the real HTTP seam: each reaches the network as createHttp does, so the list holds both.
+  const RECORDER_NETWORK = ["liveNetwork", "recordingHttp"]
+  const REAL = [
+    ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
+    ...RECORDER_NETWORK
+  ]
   const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
+  const RECORDER_LIVE = "packages/core/src/testing/recorder/live.ts"
+  const RECORDER_SESSION = "packages/core/src/testing/recorder/session.ts"
   const LAYERS = ["store/settings.ts", "connectors/slack/client.ts", "models/roles.ts", "answer/router.ts", "live/session.ts"]
   const OTHER_WIRING = ["server/rpc.ts", "cli/flags.ts", "cli/main.ts", "entry.ts", "client/index.ts", "testing/testPlatform.ts"]
 
@@ -649,6 +656,67 @@ describe("the real seams", () => {
     const code = `import { ${name} as _taken } from "@kuroko/core"`
 
     expect(await lint(UNTYPED, "packages/evals/src/cli.ts", code)).toEqual([finding("no-restricted-syntax", wiring)])
+  })
+
+  it("the recorder's one file for the real seam may build the HTTP seam, and no other file of the test doubles may", async () => {
+    // The second line uses the name: an import alone is an unused name, which is a finding of another rule.
+    const http = 'import { createHttp } from "../../platform/http"\nexport const made = createHttp'
+
+    expect(await lint(UNTYPED, RECORDER_LIVE, http)).toEqual([])
+    for (const file of ["testing/recorder/tape.ts", "testing/recorder/session.ts", "testing/recorder/command.ts"]) {
+      expect(await lint(UNTYPED, `packages/core/src/${file}`, http), file).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+    const beside = http.replace("../../platform/http", "../platform/http")
+    expect(await lint(UNTYPED, "packages/core/src/testing/testPlatform.ts", beside)).toEqual([finding("no-restricted-syntax", wiring)])
+  })
+
+  it("the recorder's network may be taken by the one file that opens its session, and by no other file or test", async () => {
+    const network = 'import { liveNetwork, recordingHttp } from "./live"\nexport const made = [liveNetwork, recordingHttp]'
+    // One finding for each of the two names.
+    const twice = [finding("no-restricted-syntax", wiring), finding("no-restricted-syntax", wiring)]
+
+    expect(await lint(UNTYPED, RECORDER_SESSION, network)).toEqual([])
+    for (const file of ["tape.ts", "record.ts", "probe.ts", "command.ts"]) {
+      expect(await lint(UNTYPED, `packages/core/src/testing/recorder/${file}`, network), file).toEqual(twice)
+    }
+    const beside = network.replace("./live", "./recorder/live")
+    expect(await lint(UNTYPED, "packages/core/src/testing/testPlatform.ts", beside)).toEqual(twice)
+    const fromTest = network.replace("./live", "../../../src/testing/recorder/live")
+    expect(await lint(UNTYPED, "packages/core/test/testing/recorder/session.test.ts", fromTest)).toEqual(twice)
+    const fromPlatformTest = network.replace("./live", "../../src/testing/recorder/live")
+    expect(await lint(UNTYPED, "packages/core/test/platform/recorderLive.test.ts", fromPlatformTest)).toEqual([])
+  })
+
+  it.each([...REAL.filter((name) => name !== "createHttp"), ...FOLDER_AND_SOCKET])(
+    "the recorder's file for the real seam may not take %s",
+    async (name) => {
+      const code = `import { ${name} as _taken } from "../../platform/index"`
+
+      expect(await lint(UNTYPED, RECORDER_LIVE, code)).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+  )
+
+  it.each([...REAL.filter((name) => !RECORDER_NETWORK.includes(name)), ...FOLDER_AND_SOCKET])(
+    "the file that opens the recorder's session may not take %s",
+    async (name) => {
+      const code = `import { ${name} as _taken } from "../../platform/index"`
+
+      expect(await lint(UNTYPED, RECORDER_SESSION, code)).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+  )
+
+  it("both of the recorder's files are still refused the clock, the network's own name and the process's streams", async () => {
+    for (const file of [RECORDER_LIVE, RECORDER_SESSION]) {
+      expect(await lint(UNTYPED, file, "export const now = Date.now()"), file).toEqual([
+        finding("no-restricted-properties", "use the Clock seam")
+      ])
+      expect(await lint(UNTYPED, file, "export const network = fetch"), file).toEqual([
+        finding("no-restricted-globals", "use the Http seam")
+      ])
+      expect(await lint(UNTYPED, file, "process.stdout.write('')"), file).toEqual([
+        finding("no-restricted-properties", "Only the command line writes")
+      ])
+    }
   })
 
   it("every part may still import the types of the seams, and what builds nothing real", async () => {
