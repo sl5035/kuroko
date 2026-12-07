@@ -226,7 +226,8 @@ function store(
     }
     const event = items.placed?.(parsed.data) ?? parsed.data
     const { source, kind, objectId } = event
-    read.set(itemKey(event), { source, kind, objectId })
+    // Read under one of an item's two kinds, the object fails under neither: an issue made a pull request is one object.
+    for (const own of kindsOfOneObject(kind)) read.set(itemKey({ source, kind: own, objectId }), { source, kind: own, objectId })
     const appended = appendEvent(db, { accountId, stream }, event, receivedAt)
     // Not stored, so neither new nor a duplicate, and nothing follows from it: it is a failure of the item its event names.
     if (appended === KIND_CHANGED) {

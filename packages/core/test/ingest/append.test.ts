@@ -987,6 +987,33 @@ describe("appendBatch and items that failed", () => {
     expect(failures(bench)).toEqual([])
   })
 
+  test.each([
+    ["an issue that its source made a pull request", "issue", "pull_request"],
+    ["a pull request of which a version from before it was one arrives", "pull_request", "issue"]
+  ] as const)(
+    "an item that failed under one of its two kinds is failing no longer once it is read under the other: %s",
+    (_name, failed, read) => {
+      const bench = openBench()
+      const item: ItemFailure = { source: "github", kind: failed, objectId: NUMBER_FOURTEEN, reason: "unreadable_item" }
+      // A document's failure under the item's id is another item's: nothing of an issue or a pull request ends it.
+      append(bench, [], { failures: [item, { ...item, kind: "document" }] })
+
+      append(bench, [numberFourteen(read, 5)])
+
+      expect(failures(bench)).toMatchObject([{ kind: "document", objectId: NUMBER_FOURTEEN }])
+    }
+  )
+
+  test("a batch that reads an item under one of its two kinds and says that it fails under the other keeps that failure", () => {
+    const bench = openBench()
+    const asIssue: ItemFailure = { source: "github", kind: "issue", objectId: NUMBER_FOURTEEN, reason: "unreadable_item" }
+    append(bench, [], { failures: [asIssue] })
+
+    append(bench, [numberFourteen("pull_request", 5)], { failures: [asIssue] })
+
+    expect(failures(bench)).toMatchObject([{ kind: "issue", objectId: NUMBER_FOURTEEN, attempts: 2 }])
+  })
+
   test("a batch that brings an event of an item and a failure of it keeps the failure, and goes on counting", () => {
     const bench = openBench()
     append(bench, [], { failures: [unreadable] })
