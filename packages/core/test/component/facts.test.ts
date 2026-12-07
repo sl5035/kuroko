@@ -1,12 +1,43 @@
 import fs from "node:fs"
 import path from "node:path"
+import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
-import { entityIdOf } from "../../src/ledger/ids"
-import { openDatabase, type Db } from "../../src/store/index"
-import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { personRef } from "../../src/connectors/contract"
+import { entityIdOf, identityIdOf } from "../../src/ledger/ids"
+import { openDatabase, readIdentity, readPrincipal, type Db } from "../../src/store/index"
+import { FakeClock, MemoryLogger, type TempHome, type TestCore } from "../../src/testing/index"
 import { issue, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+
+type Stretch = MethodResult<"facts.get">["facts"][number]["history"][number]
+type Value = Pick<Stretch, "valueKind" | "valueKey" | "text" | "category">
+
+/** The account a load of the sample workspace makes, named after its folder. */
+const SMALL = "fixture-small"
+/** When the workspace's first issue was made, when it changed hands and when its due date moved, by its tracker's clock. */
+const MADE = "2026-10-01T09:30:00.000Z"
+const HANDED_OVER = "2026-10-10T10:05:00.000Z"
+const MOVED = "2026-11-05T09:10:00.000Z"
+/** The id the workspace's tracker gives a person or a state: its generator numbers them. */
+const trackerId = (n: number): string => `00000000-0000-4000-8000-000000000${n}`
+/** The identity of one of the tracker's people, which is what an owner is keyed by. */
+const identityOf = (n: number): string => identityIdOf(SMALL, "linear", personRef("linear", trackerId(n)))
+const MAYA = identityOf(101)
+const THEO = identityOf(102)
+const SAM = identityOf(103)
+/** The id of the entity that an object of the workspace is: the subject of its facts. */
+const subjectOf = (source: string, objectId: string): string => entityIdOf({ accountId: SMALL, source, objectId })
+
+/** The three kinds of value an item's own record gives: a person by their identity, a state by its id or its name, and a day. */
+const owner = (valueKey: string, text: string): Value => ({ valueKind: "identity", valueKey, text, category: null })
+const state = (valueKey: string, text: string, category: string): Value => ({ valueKind: "category", valueKey, text, category })
+const day = (text: string): Value => ({ valueKind: "date", valueKey: text, text, category: null })
+
+/** One stretch of an answer: asserted, and still holding since a change its source recorded, unless the test says otherwise. */
+function stretch(value: Value, validFrom: string, rest: Partial<Stretch> = {}): Stretch {
+  return { status: "asserted", ...value, validFrom, validTo: null, basis: "recorded", ...rest }
+}
 
 /** A connection of the test's own to the database of a data folder, closed when the test finishes. */
 function ownConnection(dbFile: string): Db {
@@ -14,6 +45,108 @@ function ownConnection(dbFile: string): Db {
   onTestFinished(() => db.close())
   return db
 }
+
+/** A whole core that has loaded the sample workspace as far as its clock stands. */
+async function loaded(clock: FakeClock = clockAfter(SMALL_WORKSPACE), temp?: TempHome): Promise<TestCore> {
+  const testCore = await ownTestCore({ devMethods: true, clock }, temp)
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  return testCore
+}
+
+describe("the facts of the sample workspace's tracker items", () => {
+  test("give the first issue's first owner and its second, each with its time, and its due date with the time it moved", async () => {
+    const { client } = await loaded()
+    const [begun, reviewed] = ["2026-10-12T09:20:00.000Z", "2026-11-03T10:00:00.000Z"]
+    const theo = stretch(owner(THEO, "Theo Brandt"), HANDED_OVER)
+    const maya = stretch(owner(MAYA, "Maya Okafor"), MADE, { validTo: HANDED_OVER, basis: "created" })
+    const inReview = stretch(state(trackerId(203), "In Review", "started"), reviewed)
+    const inProgress = stretch(state(trackerId(202), "In Progress", "started"), begun, { validTo: reviewed })
+    const toDo = stretch(state(trackerId(201), "Todo", "todo"), MADE, { validTo: begun, basis: "created" })
+    const later = stretch(day("2026-11-21"), MOVED)
+    const sooner = stretch(day("2026-11-14"), MADE, { validTo: MOVED, basis: "created" })
+
+    expect(await client.call("facts.get", { key: "ENG-101" })).toEqual({
+      subject: { id: subjectOf("linear", "issue:ENG-101"), type: "issue", label: "ENG-101", source: "linear" },
+      facts: [
+        { predicate: "owner", single: true, current: [theo], replaced: maya, history: [theo, maya] },
+        // Its last two states are of one category under two ids: both are kept.
+        { predicate: "status", single: true, current: [inReview], replaced: inProgress, history: [inReview, inProgress, toDo] },
+        { predicate: "due_date", single: true, current: [later], replaced: sooner, history: [later, sooner] }
+      ]
+    })
+  })
+
+  test("key the owner of the issue that never changed hands by the identity its version's own ids name, who is the one person the chat knows too", async () => {
+    const { client, core } = await loaded()
+    const db = ownConnection(core.paths.dbFile)
+
+    const [who] = (await client.call("facts.get", { key: "ENG-102" })).facts
+
+    // Since the issue was made: its record holds changes, and none of them is of its owner.
+    const sam = stretch(owner(SAM, "Sam Whitlock"), "2026-10-02T10:00:00.000Z", { basis: "created" })
+    expect(who).toEqual({ predicate: "owner", single: true, current: [sam], replaced: null, history: [sam] })
+    // Two of the issue's three versions hold a change of its state, and none a change of hands: the id is the one beside its fields.
+    expect(
+      db.get(
+        `SELECT count(*) AS versions, sum(payload_json LIKE '%"field":"status"%') AS changedState,
+           sum(payload_json LIKE '%"field":"assignee"%') AS changedHands
+         FROM source_event WHERE object_id = 'issue:ENG-102'`
+      )
+    ).toEqual({ versions: 3, changedState: 2, changedHands: 0 })
+    // The identity is one the tracker's events named, and its person is the chat's too: one person of two identities.
+    const principalId = readIdentity(db, SAM)?.principalId ?? ""
+    expect(readIdentity(db, identityIdOf(SMALL, "slack", personRef("slack", "U03")))?.principalId).toBe(principalId)
+    expect(readPrincipal(db, principalId)?.displayName).toBe("Sam Whitlock")
+    expect(db.get("SELECT count(*) AS identities FROM identity WHERE principal_id = ?", principalId)).toEqual({ identities: 2 })
+  })
+
+  test("give the pull request its state when it was opened and when it was merged, and neither an owner nor a day", async () => {
+    const { client } = await loaded()
+    const [opened, mergedAt] = ["2026-10-27T11:00:00.000Z", "2026-11-02T09:45:00.000Z"]
+    // The code host gives a state no id, so each is keyed by its name.
+    const merged = stretch(state("merged", "merged", "done"), mergedAt)
+    const open = stretch(state("open", "open", "started"), opened, { validTo: mergedAt, basis: "created" })
+
+    expect(await client.call("facts.get", { key: "#214" })).toEqual({
+      subject: {
+        id: subjectOf("github", "pull_request:tallybrook/ledger-service#214"),
+        type: "pull_request",
+        label: "#214",
+        source: "github"
+      },
+      // Its record names no owner and no day: the timeline holds neither property of it.
+      facts: [{ predicate: "status", single: true, current: [merged], replaced: open, history: [merged, open] }]
+    })
+  })
+
+  test("follow the workspace as it is loaded further: the owner a load of the fifth of October names is replaced by the next load's", async () => {
+    const clock = new FakeClock(Date.parse("2026-10-05T00:00:00.000Z"))
+    const { client } = await loaded(clock)
+    const early = await client.call("facts.get", { key: "ENG-101" })
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+
+    // By the eleventh the tracker holds two versions more: the first issue changed hands, and work began on the second.
+    clock.advance(Date.parse("2026-10-11T00:00:00.000Z") - clock.now())
+    await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    const [who] = (await client.call("facts.get", { key: "ENG-101" })).facts
+
+    // One stored version, which holds no change: each value is what that version shows, at the version's own time.
+    expect(early.facts.map(({ predicate, current, replaced }) => [predicate, current, replaced])).toEqual([
+      ["owner", [stretch(owner(MAYA, "Maya Okafor"), MADE, { basis: "observed" })], null],
+      ["status", [stretch(state(trackerId(201), "Todo", "todo"), MADE, { basis: "observed" })], null],
+      ["due_date", [stretch(day("2026-11-14"), MADE, { basis: "observed" })], null]
+    ])
+    // The hand-over names her as its earlier side: she is now known to have owned the issue since it was made.
+    const theo = stretch(owner(THEO, "Theo Brandt"), HANDED_OVER)
+    const maya = stretch(owner(MAYA, "Maya Okafor"), MADE, { validTo: HANDED_OVER, basis: "created" })
+    expect(who).toEqual({ predicate: "owner", single: true, current: [theo], replaced: maya, history: [theo, maya] })
+    // The load told of each issue whose facts it read anew, once; the method then found nothing left to read or to tell.
+    const subjects = [subjectOf("linear", "issue:ENG-101"), subjectOf("linear", "issue:ENG-102")]
+    expect(told.map((subjectIds) => subjectIds.join()).toSorted()).toEqual(subjects.toSorted())
+  })
+})
 
 describe("a load that fails before the facts of what it stored are read", () => {
   test("leaves them to the background work, which tells whoever listens whose facts it read: each subject's id, once", async () => {
@@ -45,8 +178,7 @@ describe("a load that fails before the facts of what it stored are read", () => 
 describe("a core that starts on a folder whose items an earlier build stored", () => {
   test("has queued each live issue and pull request by the time it has started, and reads their facts in the background", async () => {
     const temp = ownTempHome()
-    const first = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) }, { ...temp, remove: () => {} })
-    await first.client.call("dev.seed", { path: SMALL_WORKSPACE })
+    const first = await loaded(clockAfter(SMALL_WORKSPACE), { ...temp, remove: () => {} })
     const dbFile = first.core.paths.dbFile
     await first.stop()
     // What an earlier build left of the workspace: its events and its chunks, with nothing named, claimed or queued.
