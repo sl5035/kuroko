@@ -1146,10 +1146,15 @@ describe("sources.setSecret", () => {
     expect(await told()).toEqual([[OTHER], [OWN]])
   })
 
-  test("refuses a slot the account's source does not keep", async () => {
-    const { bench, secrets, peer, logs, told, wiring } = await servingOwn({ source: "meeting" })
+  // The slots are each source's own: a source that keeps none, then Linear and the fixture, each handed the other's slot.
+  test.each([
+    ["meeting", "token"],
+    ["linear", "token"],
+    ["fixture", "apiKey"]
+  ])("refuses for an account of %s the slot %s, which its source does not keep", async (source, slot) => {
+    const { bench, secrets, peer, logs, told, wiring } = await servingOwn({ source })
 
-    const refusal = await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
+    const refusal = await peer.request(1, "sources.setSecret", { accountId: OWN, slot, value: TOKEN })
 
     expect(refusal).toEqual(
       errorOf(1, "invalid_params", "sources.setSecret params are invalid: slot: the account's source keeps no secret there")
@@ -2211,6 +2216,29 @@ describe("sources.remove", () => {
     ])
   })
 
+  // What a removal forgets goes by the slots of the account's source, and Linear keeps its key in a slot of its own.
+  test("forgets the key of an account of Linear, and a key offered in its place", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, source: "linear" })
+    saveCheckAnswer(bench.db, OWN, { at: at(1), identity: MAYA, answer: OFFERED })
+    const { secrets, candidates, peer, listed } = await serving(bench)
+    await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "apiKey", value: TOKEN })
+    await peer.request(2, "sources.replaceCredential", { accountId: OWN, secrets: { apiKey: OTHER_TOKEN } })
+    const before = [held(secrets), (await listed(OWN))?.secrets]
+
+    const answer = await peer.request(3, "sources.remove", { accountId: OWN })
+
+    expect(answer).toEqual(successOf(3, {}))
+    expect(before).toEqual([
+      [
+        [`source.${OWN}.apiKey`, TOKEN],
+        [`candidate.${OWN}.apiKey`, OTHER_TOKEN]
+      ],
+      [{ slot: "apiKey", held: true }]
+    ])
+    expect([held(secrets), [...candidates]]).toEqual([[], []])
+  })
+
   test("keeps a credential that is being checked for an account whose removal could not be stored", async () => {
     const { bench, secrets, candidates, peer, listed } = await servingChecked()
     const offerId = offered(await peer.request(1, "sources.replaceCredential", { accountId: OWN, secrets: { token: OTHER_TOKEN } }))
@@ -2478,13 +2506,20 @@ describe("sources.replaceCredential", () => {
     ])
   })
 
-  test("refuses a secret for a slot the account's source does not keep", async () => {
+  // The slots are each source's own, and an offer is refused whole: a kept slot beside one that is not kept is not taken either.
+  test.each<[string, string[]]>([
+    ["meeting", ["token"]],
+    ["linear", ["token"]],
+    ["linear", ["apiKey", "token"]],
+    ["fixture", ["apiKey"]]
+  ])("refuses for an account of %s an offer that names %j, a slot its source does not keep among them", async (source, slots) => {
     const bench = openBench()
-    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, source: "meeting" })
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, source })
     saveCheckAnswer(bench.db, OWN, { at: at(1), identity: MAYA, answer: OFFERED })
     const { secrets, candidates, peer, logs, listed, told, wakes, wiring } = await serving(bench)
+    const offer = { accountId: OWN, secrets: Object.fromEntries(slots.map((slot) => [slot, OTHER_TOKEN])) }
 
-    const refusal = await peer.request(1, "sources.replaceCredential", OFFER)
+    const refusal = await peer.request(1, "sources.replaceCredential", offer)
 
     expect(refusal).toEqual(errorOf(1, "invalid_params", NOT_KEPT))
     expect([held(secrets), [...candidates], rows(bench.db, "job"), bench.logger.records]).toEqual([[], [], [], []])
