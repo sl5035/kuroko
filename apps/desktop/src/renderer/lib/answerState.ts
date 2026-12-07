@@ -5,9 +5,26 @@ import type { CoreState } from "@shared/types"
 export type AnswerLine = EventParams<"answer.line">["line"]
 type AnswerEnd = EventParams<"answer.done">
 type StoredAnswer = MethodResult<"answer.get">
+type LineCheck = Pick<EventParams<"answer.check">, "state" | "reason">
 
 /** What the core says of an answer as it works one out. */
-export type AnswerEvent = Extract<CoreEvent, { event: "answer.state" | "answer.line" | "answer.citations" | "answer.done" }>
+export type AnswerEvent = Extract<
+  CoreEvent,
+  { event: "answer.state" | "answer.line" | "answer.check" | "answer.citations" | "answer.done" }
+>
+
+const ANSWER_EVENTS: ReadonlySet<CoreEvent["event"]> = new Set<AnswerEvent["event"]>([
+  "answer.state",
+  "answer.line",
+  "answer.check",
+  "answer.citations",
+  "answer.done"
+])
+
+/** Whether an event of the core's is said of an answer as it is worked out: a window takes up each of those. */
+export function isAnswerEvent(said: CoreEvent): said is AnswerEvent {
+  return ANSWER_EVENTS.has(said.event)
+}
 
 export type AnswerVerdict = NonNullable<StoredAnswer["verdict"]>
 
@@ -49,7 +66,10 @@ export interface AnswerView {
   reason: StoredAnswer["reason"]
   /** What failed, for an answer that failed. */
   error: StoredAnswer["error"]
-  /** The lines that passed the core's checks, in the order they came. Nothing else of a model's reply is ever here. */
+  /**
+   * The lines that passed the core's checks in code, in the order they came, each with where the check of its claim
+   * stands. One that was withdrawn keeps its place and none of its text. Nothing else of a model's reply is ever here.
+   */
   lines: AnswerLine[]
   sources: AnswerSource[]
   /** How each leg of its search ended. Only the end of an answer says so: null for one this window did not hear end. */
@@ -146,6 +166,17 @@ function changed(answers: AnswerView[], answerId: string, change: (answer: Answe
   return all.filter((answer) => kept.has(answer))
 }
 
+/** A line as its check left it. One that was withdrawn keeps its number and its kind, and nothing of what it said. */
+function checked(line: AnswerLine, { state, reason }: LineCheck): AnswerLine {
+  const kept = state === "withdrawn" ? { text: "", citations: [], screenOnly: false } : {}
+  return { ...line, ...kept, state, reason, confirmed: state === "confirmed" }
+}
+
+/** A line of an answer that has ended: one whose check this window did not hear the end of counts as not checked. */
+function unchecked(line: AnswerLine): AnswerLine {
+  return line.state === "checking" ? checked(line, { state: "not_confirmed", reason: "unavailable" }) : line
+}
+
 function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
   // What is said of an answer the core has let go of was overtaken: nothing of it is taken up again.
   if (answer.gone) return answer
@@ -159,6 +190,10 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
       // A line is the model's, so the search is over: a window that was made since was not told that it is. One that comes
       // while the answer waits for its checks was held back for one, and leaves the answer waiting.
       return { ...answer, state: answer.state === "checking" ? "checking" : "generating", lines: [...answer.lines, params.line] }
+    case "answer.check":
+      // Said of a line this window was told, while its answer runs: a window that was made since holds no such line.
+      if (!running(answer)) return answer
+      return { ...answer, lines: answer.lines.map((line) => (line.n === params.n ? checked(line, params) : line)) }
     case "answer.citations": {
       const told = params.citations.map(({ n, chunkId, source, title, url, ts }): AnswerSource => ({
         n,
@@ -171,8 +206,10 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
       const numbers = new Set(told.map(({ n }) => n))
       return { ...answer, sources: [...answer.sources.filter(({ n }) => !numbers.has(n)), ...told].sort((a, b) => a.n - b.n) }
     }
-    case "answer.done":
-      return { ...answer, state: params.outcome, reason: params.reason ?? null, error: params.error ?? null, legs: params.legs }
+    case "answer.done": {
+      const { outcome, reason = null, error = null, legs } = params
+      return { ...answer, state: outcome, reason, error, legs, lines: answer.lines.map(unchecked) }
+    }
   }
 }
 
@@ -245,7 +282,9 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
     case "coreIs":
       if (!processGone(action.state)) return answers
       // The next core to start ends them the same way, as answers it found unfinished, and is asked what it has of them.
-      return answers.map((answer) => (running(answer) ? { ...answer, state: "failed", error: "interrupted" } : answer))
+      return answers.map((answer) => {
+        return running(answer) ? { ...answer, state: "failed", error: "interrupted", lines: answer.lines.map(unchecked) } : answer
+      })
   }
 }
 

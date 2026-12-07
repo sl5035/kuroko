@@ -125,7 +125,7 @@ The code is in `src/main/sources`. `src/main/bridge/sources.ts` holds what a win
 
 ## Answers and the question about the screen
 
-**Answers are the core's.** A window asks with `answer.ask` on `core:call` and follows the answer as `answer.state`, `answer.citations`, `answer.line` and `answer.done` on `core:event`. The shell forwards `answer.check` too, which says what a line's check came to, and the panel does not read it yet. What only the shell can do for an answer is in `src/main/answers`.
+**Answers are the core's.** A window asks with `answer.ask` on `core:call` and follows the answer as `answer.state`, `answer.citations`, `answer.line`, `answer.check` and `answer.done` on `core:event`. What only the shell can do for an answer is in `src/main/answers`.
 
 - `RunAnswers` is the answers of this run: the last hundred the app asked for, in memory alone. The relay tells it the id of each answer the app asks for, and the sources each `answer.citations` names, before any window hears of them.
 - `answers:ids` lists those ids, oldest first, so a window that is made again reads each answer back (`answer.get`). An answer the core answers `not_found` for went with its meeting: the shell forgets it, lists it for no window and opens no source of it.
@@ -136,8 +136,9 @@ The code is in `src/main/sources`. `src/main/bridge/sources.ts` holds what a win
 
 In the panel (`src/renderer/lib`, `src/renderer/windows/PanelAnswer.tsx` and `PanelWindow.tsx`):
 
-- `answerState.ts` is the answers a window holds, as a reducer, and `answers.ts` has the hook `useAnswers`. An answer is held from the first thing known of it: an event can arrive before the reply to the call that asked.
-- While an answer waits for its lines' checks the panel says "Checking…", with Stop. A line that `answer.withdraw` held back for a check can still arrive then: the panel takes it up and goes on saying so. What each check came to it reads with the stored answer, so a line that was withdrawn keeps its text on the panel until its answer has ended, and is drawn with none after that.
+- `answerState.ts` is the answers a window holds, as a reducer, and `answers.ts` has the hook `useAnswers`. An answer is held from the first thing known of it: an event can arrive before the reply to the call that asked. `isAnswerEvent` names the events a window follows an answer by, and a test holds it to the protocol.
+- While an answer waits for its lines' checks the panel says "Checking…", with Stop. A line that `answer.withdraw` held back for a check can still arrive then: the panel takes it up and goes on saying so.
+- **What a line's check came to is taken up as it comes,** by the line's number (`answer.check`), while the answer runs. A line that was withdrawn keeps its number and its kind, and nothing of what it said. A check for a line the window was never told is dropped: a window made in the middle of an answer holds no such line. An answer that has ended, or whose core went, holds no line as checking: such a line counts as not checked.
 - What the core has stored replaces what was heard. A window reads an answer back when it ends, when the window is made, when `answers.changed` names it, and each time a core is ready. An answer the core no longer has leaves the panel, and its question is not kept.
 - `answerText.ts` has the words. Each set is a `switch` with no default, so a value the protocol gains fails the typecheck until it has its words and its mark.
 - **Nothing in an answer becomes markup, a link or a picture.** `tests/plain-text.test.ts` fails when the interface's code draws one anywhere. Where an answer stands is a mark and words, never a number.
