@@ -130,7 +130,7 @@ The fast path is a fixed plan with no tools.
 └── shell/                     window placement, shell settings, Chromium's own files
 ```
 
-- Neither log holds content. A backup still holds text deleted after it was made, until it is pruned.
+- Neither log holds content. A backup still holds text deleted after it was made, and what the update it was made before erased, until it is pruned.
 - A run from the source tree uses `Kuroko-dev` beside it, and so does the command line unless it is told otherwise. Tests use temporary folders. `KUROKO_HOME` overrides the location.
 
 ## What leaves the Mac
