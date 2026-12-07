@@ -23,8 +23,11 @@ export interface CoreRelayDeps {
   core: Pick<Supervisor, "onChange"> & { readonly client: Client | null }
   /** The shell's meeting. Of what a core that stops under it leaves of it, the windows hear from the shell. */
   meeting: Pick<MeetingController, "interruptedBy">
-  /** The answers of this run: told of each one the app asks for, of the sources one cites, and of one the core has no more. */
-  answers: Pick<RunAnswers, "asked" | "cited" | "askedAmong" | "forget">
+  /**
+   * The answers of this run: told of each one the app asks for, of the sources one cites, of each one as it is read back,
+   * and of one the core has no more.
+   */
+  answers: Pick<RunAnswers, "asked" | "cited" | "readBack" | "askedAmong" | "forget">
   windows: Pick<WindowManager, "broadcast">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
@@ -149,6 +152,8 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
   async function read(params: unknown): Promise<CoreCallReply<"answer.get">> {
     const reply = await forward("answer.get", params)
     const named = METHODS["answer.get"].params.safeParse(params)
+    // One the core still has can have lost its lines to a source that was deleted: no address is kept past the lines that cite it.
+    if (reply.ok) answers.readBack(reply.result)
     if (!reply.ok && reply.error.code === "not_found" && named.success) answers.forget(named.data.answerId)
     return reply
   }

@@ -4,6 +4,24 @@ import { RunAnswers } from "../src/main/answers/runAnswers"
 const TICKET = "https://linear.example/issue/ENG-101"
 const THREAD = "https://slack.example/archives/C01/p1792492500000000"
 
+/** The answers of a run in which the app asked for each of these, and the core said of each that it cites the ticket and the thread. */
+function citingBoth(...answerIds: string[]): RunAnswers {
+  const answers = new RunAnswers()
+  for (const answerId of answerIds) {
+    answers.asked(answerId)
+    answers.cited(answerId, [
+      { n: 1, url: TICKET },
+      { n: 2, url: THREAD }
+    ])
+  }
+  return answers
+}
+
+/** The addresses kept of an answer's two sources, in the order of their numbers. */
+function keptOf(answers: RunAnswers, answerId: string): Array<string | null> {
+  return [answers.sourceOf(answerId, 1), answers.sourceOf(answerId, 2)]
+}
+
 describe("the answers of this run", () => {
   it("are listed by their ids, in the order the app asked for them, each one once", () => {
     const answers = new RunAnswers()
@@ -63,6 +81,59 @@ describe("the answers of this run", () => {
     // What the core says of it afterwards was overtaken: the app has not asked for an answer of that id.
     answers.cited("a1", [{ n: 1, url: THREAD }])
     expect(answers.sourceOf("a1", 1)).toBeNull()
+  })
+
+  // The core keeps an answer whose lines it erased, and goes on naming what it cited: the deleted source can be any of it.
+  it.each([
+    ["that lost its lines to a source that was deleted", "cited"],
+    ["whose core died under it before a line was stored", "failed"]
+  ] as const)("keep no address of an answer %s, once it is read back with no line, and list it still", (_which, state) => {
+    const answers = citingBoth("a1", "a2")
+
+    answers.readBack({ answerId: "a1", state, lines: [] })
+
+    expect(keptOf(answers, "a1")).toEqual([null, null])
+    expect(keptOf(answers, "a2")).toEqual([TICKET, THREAD])
+    expect(answers.ids()).toEqual(["a1", "a2"])
+  })
+
+  it("keep every address of an answer that is read back with its lines, whichever of them cites which source", () => {
+    const answers = citingBoth("a1")
+
+    answers.readBack({ answerId: "a1", state: "cited", lines: [{ citations: [2] }, { citations: [] }, { citations: [2, 1] }] })
+
+    expect(keptOf(answers, "a1")).toEqual([TICKET, THREAD])
+  })
+
+  it("keep the address of the one source an answer still cites when it is read back citing one of two, and not the other's", () => {
+    const answers = citingBoth("a1")
+
+    answers.readBack({ answerId: "a1", state: "cited", lines: [{ citations: [2] }] })
+
+    expect(keptOf(answers, "a1")).toEqual([null, THREAD])
+  })
+
+  // An answer's lines are stored when it ends: one that is still worked out is read back with none, and cites what was told.
+  it("keep what the core told of an answer that is still worked out, though it is read back with no line", () => {
+    const answers = citingBoth("a1")
+
+    answers.readBack({ answerId: "a1", state: "running", lines: [] })
+
+    expect(keptOf(answers, "a1")).toEqual([TICKET, THREAD])
+  })
+
+  it("take up no answer for being read back: one they hold nothing of takes the place of none they heard of", () => {
+    const answers = new RunAnswers()
+    answers.cited("first", [{ n: 1, url: TICKET }])
+    for (let heard = 1; heard <= 19; heard++) answers.cited(`elsewhere-${heard}`, [{ n: 1, url: THREAD }])
+
+    answers.readBack({ answerId: "never-heard-of", state: "cited", lines: [{ citations: [1] }] })
+    // The twentieth answer heard of is told of once more: were the one read back held too, the first would go for it.
+    answers.cited("elsewhere-19", [{ n: 1, url: THREAD }])
+    answers.asked("first")
+
+    expect(answers.sourceOf("first", 1)).toBe(TICKET)
+    expect(answers.ids()).toEqual(["first"])
   })
 
   it("say which of some answers the app asked for: not one it only heard of, and not one it has let go of", () => {

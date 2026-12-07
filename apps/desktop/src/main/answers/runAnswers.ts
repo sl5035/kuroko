@@ -1,9 +1,20 @@
+import type { MethodResult } from "@kuroko/protocol"
+
 /** A source as the core tells of it with an answer, as much of it as the shell keeps. */
 export interface CitedSource {
   /** The number the answer's lines cite it by. */
   n: number
   /** Its address at its source, or null when it has none. */
   url: string | null
+}
+
+/** An answer as the core has it stored, as much of it as the shell reads: none of its words. */
+interface StoredAnswer {
+  answerId: string
+  /** Where it stands: `running` until it has ended, and no line of it is stored before that. */
+  state: MethodResult<"answer.get">["state"]
+  /** Its lines, each as the numbers of the sources it cites. */
+  lines: readonly { citations: readonly number[] }[]
 }
 
 /**
@@ -41,6 +52,18 @@ export class RunAnswers {
     this.dropOldest(false, MOST_HEARD)
   }
 
+  /**
+   * Takes an answer as the core has it stored, and lets go of the address of each source that none of its lines cites any
+   * more: a source that is deleted takes the answer's lines with it, and its address is not to outlast them.
+   */
+  readBack({ answerId, state, lines }: StoredAnswer): void {
+    const answer = this.answers.get(answerId)
+    // One that is still worked out is read back with no line, and cites what the core has told of it so far.
+    if (answer === undefined || state === "running") return
+    const cited = new Set(lines.flatMap((line) => line.citations))
+    for (const n of answer.urls.keys()) if (!cited.has(n)) answer.urls.delete(n)
+  }
+
   /** Lets go of an answer the core no longer has: it is listed no more, and no source of it is opened. */
   forget(answerId: string): void {
     this.answers.delete(answerId)
@@ -56,7 +79,7 @@ export class RunAnswers {
     return [...this.answers].filter(([, { asked }]) => asked).map(([answerId]) => answerId)
   }
 
-  /** The address of the source an answer of this app's cites under a number, or null when the core told of none. */
+  /** The address of the source an answer of this app's cites under a number, or null when none is kept. */
   sourceOf(answerId: string, n: number): string | null {
     const answer = this.answers.get(answerId)
     return answer?.asked ? (answer.urls.get(n) ?? null) : null
