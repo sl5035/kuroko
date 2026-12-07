@@ -13,11 +13,13 @@ import {
   projectSchema,
   stateNamesSchema,
   teamOfStreamSchema,
+  trashedProjectSchema,
+  trashedSchema,
   userSchema,
   viewerSchema
 } from "../../../src/connectors/linear/schemas"
 import { readItems } from "../../../src/connectors/transport"
-import { askedAt, partings } from "./support"
+import { askedAt, partings, unasked } from "./support"
 
 type SchemaName = keyof typeof schemas
 
@@ -128,6 +130,8 @@ const SAMPLES: Record<SchemaName, unknown> = {
   userNamesSchema: { users: { nodes: [ADA, BRAM], pageInfo: ENDS } },
   stateNamesSchema: { workflowStates: { nodes: [BACKLOG], pageInfo: ENDS } },
   moreHistorySchema: { issues: { nodes: [{ id: ISSUE.id, history: HISTORY }] } },
+  trashedSchema: { id: ISSUE.id, updatedAt: ISSUE.updatedAt, trashed: true },
+  trashedProjectSchema: { id: PROJECT.id, updatedAt: PROJECT.updatedAt, trashed: true, teams: PROJECT.teams },
   issueIdSchema: { id: ISSUE.id, trashed: false },
   commentIdSchema: COMMENT_ID
 }
@@ -163,9 +167,21 @@ const READS: Record<SchemaName, readonly string[]> = {
   userNamesSchema: ["UserNames"],
   stateNamesSchema: ["StateNames"],
   moreHistorySchema: ["IssueHistory"],
+  // Each reads a part of an item only, on purpose: `SECOND_READS` has where, and holds it to what is asked for there.
+  trashedSchema: [],
+  trashedProjectSchema: [],
   issueIdSchema: ["IssueIds.issues.nodes", "ProjectIds.projects.nodes"],
   commentIdSchema: ["CommentIds.comments.nodes"]
 }
+/** Where an item that fits no whole schema is read again, by the schema of the few members that say whether it is gone. */
+const SECOND_READS: readonly [SchemaName, string][] = [
+  ["trashedSchema", "Issues.issues.nodes"],
+  ["trashedSchema", "IssuesByIds.issues.nodes"],
+  ["trashedProjectSchema", "Projects.projects.nodes"],
+  ["trashedProjectSchema", "ProjectsByIds.projects.nodes"],
+  ["commentIdSchema", "Comments.comments.nodes"],
+  ["commentIdSchema", "CommentsByIds.comments.nodes"]
+]
 /** The value with a member more in every object it holds, as a reply has them the day Linear's schema grows. */
 function grown(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(grown)
@@ -195,6 +211,36 @@ describe("the reading of Linear's replies", () => {
 
     expect(new Set(places.map(([, place]) => place.split(".")[0]))).toEqual(new Set(Object.keys(QUERIES)))
     expect(places.flatMap(([name, place]) => partings(schemas[name], askedAt(place), `${name}, put to ${place},`))).toEqual([])
+  })
+
+  // A member read there and not asked for would be in no reply: no item that does not fit would then be told as gone.
+  test("reads of an item that fits no whole schema only what its query asks for, to say whether it is gone", () => {
+    expect(SECOND_READS.flatMap(([name, place]) => unasked(schemas[name], askedAt(place), `${name}, put to ${place},`))).toEqual([])
+    // What the walk says of a member that no query asks for.
+    expect(unasked(trashedSchema, askedAt("IssueIds.issues.nodes"), "trashedSchema")).toEqual([
+      "trashedSchema reads updatedAt, which is not asked for"
+    ])
+  })
+
+  test("takes for the trash Linear's own word alone, and a time to date the deletion by", () => {
+    const trashed = { id: ISSUE.id, updatedAt: "2026-10-08T11:00:00+02:00", trashed: true }
+
+    expect(trashedSchema.parse({ ...ISSUE, ...trashed })).toEqual({ ...trashed, updatedAt: ISSUE.updatedAt })
+    expect([null, false, "true", 1].map((word) => misfitAt(trashedSchema, { ...trashed, trashed: word }))).toEqual(Array(4).fill("trashed"))
+    expect(misfitAt(trashedSchema, { ...trashed, updatedAt: "yesterday" })).toBe("updatedAt")
+    expect(misfitAt(trashedSchema, { ...trashed, id: "" })).toBe("id")
+  })
+
+  test("reads a trashed project's teams where it can, and as none shown where it cannot", () => {
+    const trashed = { id: PROJECT.id, updatedAt: PROJECT.updatedAt, trashed: true }
+    const none = { nodes: [], pageInfo: ENDS }
+    const unreadable = [undefined, null, "public", { nodes: [{ visibility: 7 }], pageInfo: ENDS }, { nodes: [{ visibility: "public" }] }]
+
+    expect(trashedProjectSchema.parse({ ...PROJECT, trashed: true })).toEqual({ ...trashed, teams: PROJECT.teams })
+    expect(unreadable.map((teams) => trashedProjectSchema.parse({ ...trashed, teams }))).toEqual(
+      unreadable.map(() => ({ ...trashed, teams: none }))
+    )
+    expect(misfitAt(trashedProjectSchema, { ...trashed, trashed: null, teams: PROJECT.teams })).toBe("trashed")
   })
 
   test("puts a time in the one form, and takes no text for a time that is none or names no zone", () => {

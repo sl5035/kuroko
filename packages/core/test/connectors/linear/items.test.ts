@@ -178,6 +178,119 @@ describe("a page's items as events", () => {
     })
   })
 
+  // The trash is Linear's only word for a deletion, and a deletion takes an id and a time of an item: no other member may lose it.
+  test.each<[string, object]>([
+    ["a label of its priority that is null", { ...numbered(1, { trashed: true }), priorityLabel: null }],
+    ["no state", { ...numbered(1, { trashed: true }), state: null }],
+    [
+      "a history that says more follows and holds an entry whose priority is a word",
+      { ...numbered(1, { trashed: true }), history: { ...historyOf([], "after-1"), nodes: [{ ...entry(), fromPriority: "high" }] } }
+    ],
+    [
+      "nothing but its id, its time in another zone and the trash's word",
+      { id: idOf(1), updatedAt: "2026-10-10T11:30:00+02:00", trashed: true }
+    ]
+  ])("makes of a trashed issue the deletion it is, though it has %s", async (_drift, trashed) => {
+    const { platform, context } = reading("issues:t1", [], { visibility: "private", via: "poll" })
+
+    const read = await eventsOf([trashed, numbered(2)], context)
+
+    expect(read).toStrictEqual({
+      events: [
+        {
+          source: "linear",
+          objectId: `issue:${idOf(1)}`,
+          kind: "issue",
+          sourceVersion: "2026-10-10T09:30:00.000Z",
+          via: "poll",
+          occurredAt: "2026-10-10T09:30:00.000Z",
+          actorRef: null,
+          visibility: "private",
+          op: "tombstone",
+          payload: null
+        },
+        issueEvent(numbered(2), [], { team: "t1", visibility: "private", via: "poll", names: known() })
+      ],
+      failures: []
+    })
+    // Nothing is asked of a trashed issue's history, whether or not the rest of it could be read.
+    expect(platform.http.requests).toEqual([])
+  })
+
+  test("makes of a trashed project that does not fit otherwise its deletion, labelled by its teams where they can be read", async () => {
+    const everybodys = { nodes: [{ visibility: "public" }], pageInfo: { hasNextPage: false } }
+    const binned = { ...project({ trashed: true, teams: everybodys }), description: null }
+    // A project that is not in the trash is to be stored: one that cannot be read is a failure.
+    const kept = { ...project({ id: idOf(4), teams: everybodys }), description: null }
+    const nodes = [
+      { ...binned, id: idOf(1) },
+      { ...binned, id: idOf(2), teams: { nodes: [{ visibility: 7 }], pageInfo: { hasNextPage: false } } },
+      { id: idOf(3), updatedAt: binned.updatedAt, trashed: true },
+      kept
+    ]
+
+    const read = await eventsOf(nodes, reading("projects:t1", [], { via: "poll" }).context)
+
+    // Teams that cannot be read show no team that is public, so such a deletion is labelled as a project of no team is.
+    const deletion = (number: number, visibility: string): object => ({
+      source: "linear",
+      objectId: `project:${idOf(number)}`,
+      kind: "document",
+      sourceVersion: "2026-10-09T15:00:00.000Z",
+      via: "poll",
+      occurredAt: "2026-10-09T15:00:00.000Z",
+      actorRef: null,
+      visibility,
+      op: "tombstone",
+      payload: null
+    })
+    expect(read).toStrictEqual({
+      events: [deletion(1, "public"), deletion(2, "private"), deletion(3, "private")],
+      failures: [{ source: "linear", kind: "document", objectId: `project:${idOf(4)}`, reason: "schema_drift" }]
+    })
+  })
+
+  test("passes over a comment that is left unread, though it does not fit otherwise", async () => {
+    const onTrashed = { ...comment({ id: idOf(1), user: MEMBER, issue: { trashed: true } }), body: null }
+    const [apps, credited] = [
+      { ...comment({ id: idOf(2), user: APP }), url: "no link" },
+      { id: idOf(3), user: null, externalUser: null, botActor: CREDITED, issue: { trashed: null } }
+    ]
+    // A member's comment on an issue that is not in the trash is to be stored: one that cannot be read is a failure.
+    const members = { ...comment({ id: idOf(4), user: MEMBER }), body: null }
+
+    const read = await eventsOf([onTrashed, apps, credited, members], reading("comments:t1").context)
+
+    expect(read).toStrictEqual({
+      events: [],
+      failures: [{ source: "linear", kind: "comment", objectId: `comment:${idOf(4)}`, reason: "schema_drift" }]
+    })
+  })
+
+  test("calls no item deleted that does not say it is in the trash, or gives no time to date its deletion by", async () => {
+    const drifted = { ...numbered(1), priorityLabel: null }
+    const nodes = [
+      { ...drifted, id: idOf(1), trashed: null },
+      { ...drifted, id: idOf(2), trashed: false },
+      // Linear's word for the trash is `true`, and no text that reads like it.
+      { ...drifted, id: idOf(3), trashed: "true" },
+      { ...drifted, id: idOf(4), trashed: true, updatedAt: "yesterday" },
+      { ...drifted, id: idOf(5), trashed: true, updatedAt: null }
+    ]
+
+    const read = await eventsOf(nodes, reading("issues:t1").context)
+
+    expect(read).toStrictEqual({
+      events: [],
+      failures: [1, 2, 3, 4, 5].map((number) => ({
+        source: "linear",
+        kind: "issue",
+        objectId: `issue:${idOf(number)}`,
+        reason: "schema_drift"
+      }))
+    })
+  })
+
   test("asks for no name the page itself gives", async () => {
     // The first issue's history names its own assignee, creator and state, and the creator and the state of the issue after it.
     // Who made a change is told by their id alone: no name is asked for, though nobody has named them.

@@ -103,6 +103,22 @@ export function partings(schema: z.core.$ZodType, asked: Names | null, at: strin
 }
 
 /**
+ * Each member a schema reads that is not asked for at a place, level by level. For a schema that is put to an item to read a
+ * part of it: such a schema may read less than is asked for there, and nothing more.
+ */
+export function unasked(schema: z.core.$ZodType, asked: Names | null, at: string): string[] {
+  if (schema instanceof z.ZodArray) return unasked(schema.element, asked, at)
+  if (schema instanceof z.ZodNullable || schema instanceof z.ZodCatch) return unasked(schema.unwrap(), asked, at)
+  if (schema instanceof z.ZodPipe) return unasked(schema.in, asked, at)
+  const members = schema instanceof z.ZodObject ? Object.entries<z.core.$ZodType>(schema.shape) : []
+  return members.flatMap(([name, member]) => {
+    const told = [name, `${name}?`].find((one) => asked !== null && one in asked)
+    if (told === undefined) return [`${at} reads ${name}, which is not asked for`]
+    return unasked(member, asked?.[told] ?? null, `${at}.${name}`)
+  })
+}
+
+/**
  * Each place where a reply's `data` is untrue to Linear's schema for the query that asked for it: a field asked for and not
  * there, a null where the schema says `!`, a value that is not of its field's kind, and a member that was not asked for.
  */

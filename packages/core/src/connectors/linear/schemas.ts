@@ -87,6 +87,9 @@ export const commentSchema = z.object({
 })
 export type CommentNode = z.output<typeof commentSchema>
 
+/** The first of a project's teams, for its visibility: a list that goes on does not say that every team is public. */
+const teamsSchema = z.object({ nodes: z.array(z.object({ visibility: z.string() })), pageInfo: moreSchema })
+
 export const projectSchema = z.object({
   id: idSchema,
   name: z.string(),
@@ -100,8 +103,7 @@ export const projectSchema = z.object({
   status: stateSchema,
   lead: namedSchema.nullable(),
   creator: namedSchema.nullable(),
-  /** The first of the project's teams, for its visibility: a list that goes on does not say that every team is public. */
-  teams: z.object({ nodes: z.array(z.object({ visibility: z.string() })), pageInfo: moreSchema })
+  teams: teamsSchema
 })
 export type ProjectNode = z.output<typeof projectSchema>
 
@@ -144,6 +146,14 @@ export const userNamesSchema = z.object({ users: z.object({ nodes: z.array(named
 export const stateNamesSchema = z.object({ workflowStates: z.object({ nodes: z.array(stateSchema), pageInfo: moreSchema }) })
 /** What `IssueHistory` answers: a further page of one issue's history, in a list that is empty once the issue is gone. */
 export const moreHistorySchema = z.object({ issues: z.object({ nodes: z.array(z.object({ id: idSchema, history: historySchema })) }) })
+
+/**
+ * All that a deletion takes of an issue: its id, when Linear last updated it, and Linear's word that it is in the trash. An
+ * issue that fits no other schema is read by this one, so that no other member of it can keep its deletion from being told.
+ */
+export const trashedSchema = z.object({ id: idSchema, updatedAt: timeSchema, trashed: z.literal(true) })
+/** The same of a project, with the teams that label it. Teams that cannot be read are read as none shown: it is deleted all the same. */
+export const trashedProjectSchema = trashedSchema.extend({ teams: teamsSchema.catch({ nodes: [], pageInfo: { hasNextPage: false } }) })
 
 /** What a listing reads of an issue, and of a project: its id, and whether it is in the trash. */
 export const issueIdSchema = z.object({ id: idSchema, trashed: z.boolean().nullable() })

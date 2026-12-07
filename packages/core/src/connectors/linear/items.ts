@@ -2,22 +2,35 @@ import { z } from "zod"
 import { KurokoError } from "../../platform/errors"
 import type { ItemFailure, SourceEvent, Visibility } from "../contract"
 import { SchemaDriftError } from "../errors"
-import { readItems } from "../transport"
+import { readItems, type Misfit } from "../transport"
 import type { LinearClient } from "./client"
-import { commentEvent, isSkippedComment, issueEvent, issueObjectId, personEvent, projectEvent, SOURCE } from "./mapping"
+import {
+  commentEvent,
+  isSkippedComment,
+  issueDeletion,
+  issueEvent,
+  issueObjectId,
+  personEvent,
+  projectDeletion,
+  projectEvent,
+  SOURCE
+} from "./mapping"
 import { LISTING_SIZE, QUERIES } from "./queries"
 import {
+  commentIdSchema,
   commentSchema,
   issueSchema,
   moreHistorySchema,
   projectSchema,
   stateNamesSchema,
+  trashedProjectSchema,
+  trashedSchema,
   userNamesSchema,
   userSchema,
   type HistoryEntry,
   type IssueNode
 } from "./schemas"
-import type { Scope, StreamKind } from "./streams"
+import type { Scope } from "./streams"
 
 /** The most requests one batch makes, the first request of a read counted with its first batch. */
 export const REQUESTS_A_BATCH = 20
@@ -69,23 +82,62 @@ export async function eventsOf(nodes: readonly unknown[], context: ItemsContext)
       return issueEvents(nodes, team, context)
     case "comments":
       // A bot's comment and a comment on an issue that is in the trash are left unread: neither an event nor a failure.
-      return eventsBy(nodes, commentSchema, stream, (node) => (isSkippedComment(node) ? [] : [commentEvent(node, visibility, via)]))
+      return eventsBy(nodes, commentSchema, context, (node) => (isSkippedComment(node) ? [] : [commentEvent(node, visibility, via)]))
     case "projects":
-      return eventsBy(nodes, projectSchema, stream, (node) => [projectEvent(node, via)])
+      return eventsBy(nodes, projectSchema, context, (node) => [projectEvent(node, via)])
     case "users":
-      return eventsBy(nodes, userSchema, stream, (node) => [personEvent(node, via)])
+      return eventsBy(nodes, userSchema, context, (node) => [personEvent(node, via)])
   }
 }
 
-/** Reads each item by its schema: the events of those that fit, and one failure for each that does not. */
-function eventsBy<T>(nodes: readonly unknown[], schema: z.ZodType<T>, stream: StreamKind, eventsOfOne: (node: T) => SourceEvent[]): Read {
+/** Reads each item by its schema: the events of those that fit, and what `unfitOf` makes of those that do not. */
+function eventsBy<T>(
+  nodes: readonly unknown[],
+  schema: z.ZodType<T>,
+  context: ItemsContext,
+  eventsOfOne: (node: T) => SourceEvent[]
+): Read {
   const { items, misfits } = readItems(nodes, schema)
-  return { events: items.flatMap(eventsOfOne), failures: misfits.map(({ item }) => misfitOf(stream, item)) }
+  const unfit = unfitOf(misfits, context)
+  return { events: [...unfit.events, ...items.flatMap(eventsOfOne)], failures: unfit.failures }
 }
 
-/** The failure of an item that does not fit its schema, named as its event would be. */
-function misfitOf({ kind, prefix }: StreamKind, item: unknown): ItemFailure {
-  return { source: SOURCE, kind, objectId: `${prefix}${labelSchema.parse(item).id}`, reason: "schema_drift" }
+/**
+ * What the items that do not fit become. One that says it is gone is heard first, by the few members that say so, so that
+ * nothing else of it can keep that from being told. Any other is one failure, named as its event would be.
+ */
+function unfitOf(misfits: readonly Misfit[], context: ItemsContext): Read {
+  const { kind, prefix } = context.scope.stream
+  const read: Read = { events: [], failures: [] }
+  for (const { item } of misfits) {
+    const gone = goneOf(item, context)
+    if (gone !== null) read.events.push(...gone)
+    else read.failures.push({ source: SOURCE, kind, objectId: `${prefix}${labelSchema.parse(item).id}`, reason: "schema_drift" })
+  }
+  return read
+}
+
+/**
+ * What an item says of being gone, whatever else of it fits: the deletion of an issue or a project that is in the trash, and
+ * nothing for a comment that is left unread. Null where it says neither.
+ */
+function goneOf(item: unknown, { scope, visibility, via }: ItemsContext): SourceEvent[] | null {
+  switch (scope.stream.field) {
+    case "issues": {
+      const trashed = trashedSchema.safeParse(item)
+      return trashed.success ? [issueDeletion(trashed.data, visibility, via)] : null
+    }
+    case "projects": {
+      const trashed = trashedProjectSchema.safeParse(item)
+      return trashed.success ? [projectDeletion(trashed.data, via)] : null
+    }
+    case "comments": {
+      const told = commentIdSchema.safeParse(item)
+      return told.success && isSkippedComment(told.data) ? [] : null
+    }
+    case "users":
+      return null
+  }
 }
 
 /**
@@ -99,8 +151,7 @@ async function issueEvents(nodes: readonly unknown[], team: string, context: Ite
   const issues: ReadIssue[] = []
   for (const node of items) issues.push({ node, entries: await wholeHistory(node, context) })
   await learnNames(issues, context)
-  const events: SourceEvent[] = []
-  const failures = misfits.map(({ item }) => misfitOf(stream, item))
+  const { events, failures } = unfitOf(misfits, context)
   for (const { node, entries } of issues) {
     // An event with a history cut short would later give a wrong first value, so there is none: the item is read again by id.
     if (entries === null) failures.push({ source: SOURCE, kind: stream.kind, objectId: issueObjectId(node.id), reason: "history_unread" })

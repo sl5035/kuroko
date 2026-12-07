@@ -413,6 +413,25 @@ describe("a read of a stream through the Linear connector", () => {
     ])
   })
 
+  test("yields the deletion of a trashed issue that does not fit otherwise, beside the page's other items", async () => {
+    const trashed = { ...numbered(1, { trashed: true }), state: null }
+    const page = pageOf([trashed, numbered(2)], null, { field: "issues" })
+    const { platform, connector } = connecting([firstReply({ field: "issues" }), page], { since: LATELY })
+
+    const { batches, failure } = await ended(connector.sync("issues:t1", null, windowAt(platform), NEVER))
+
+    expect(failure).toBeUndefined()
+    expect(batches.map(({ events, failures }) => [events.map(({ objectId, op }) => [objectId, op]), failures])).toStrictEqual([
+      [
+        [
+          [`issue:${idOf(1)}`, "tombstone"],
+          [`issue:${idOf(2)}`, "upsert"]
+        ],
+        []
+      ]
+    ])
+  })
+
   test("judges a stream's name before anything is asked", async () => {
     let keysAsked = 0
     const apiKey = (): Promise<string> => {
@@ -892,6 +911,40 @@ describe("a read by id through the Linear connector", () => {
       events: [commentEvent(members, "public", "poll"), commentEvent(outsiders, "public", "poll")],
       gone: [2, 3, 5].map((number) => ({ ...ref(number), how: "hidden" })),
       failures: [{ source: "linear", kind: "comment", objectId: `comment:${idOf(6)}`, reason: "unanswered" }],
+      at: SENT
+    })
+  })
+
+  test("calls a trashed item deleted and hides a comment that is left unread, though the item does not fit otherwise", async () => {
+    // In the trash a quarter of a second after its reply's own second: the reading that removes it is dated no earlier than that.
+    const trashed = { ...numbered(1, { trashed: true, updatedAt: "2026-10-10T10:00:00.250Z" }), priorityLabel: null }
+    const binned = { ...project({ trashed: true }), description: null }
+    const onTrashed = { ...comment({ id: idOf(5), user: MEMBER, issue: { trashed: true } }), body: null }
+    const ofIssues = connecting([byIds("issues", [trashed, numbered(2)])])
+    const ofProjects = connecting([byIds("projects", [binned])])
+    // The list says it goes on, so the comment is hidden because Linear returned it, and not for being missing.
+    const ofComments = connecting([byIds("comments", [onTrashed], { more: true })])
+
+    const issues = await fetched(ofIssues.connector, "issues:t1", [issueRef(1), issueRef(2)])
+    const projects = await fetched(ofProjects.connector, "projects:t1", [{ objectId: `project:${binned.id}`, kind: "document" }])
+    const comments = await fetched(ofComments.connector, "comments:t1", [{ objectId: `comment:${idOf(5)}`, kind: "comment" }])
+
+    expect(issues).toStrictEqual({
+      events: [polled(numbered(2))],
+      gone: [{ objectId: `issue:${idOf(1)}`, kind: "issue", how: "deleted" }],
+      failures: [],
+      at: "2026-10-10T10:00:00.250Z"
+    })
+    expect(projects).toStrictEqual({
+      events: [],
+      gone: [{ objectId: `project:${binned.id}`, kind: "document", how: "deleted" }],
+      failures: [],
+      at: SENT
+    })
+    expect(comments).toStrictEqual({
+      events: [],
+      gone: [{ objectId: `comment:${idOf(5)}`, kind: "comment", how: "hidden" }],
+      failures: [],
       at: SENT
     })
   })

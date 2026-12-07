@@ -27,6 +27,12 @@ export interface IssueContext {
   names: Names
 }
 
+/** All that a deletion takes of an item that is in the trash: Linear's own id of it, and when Linear last updated it. */
+interface Trashed {
+  id: string
+  updatedAt: string
+}
+
 type Change = z.output<typeof fieldChangeSchema>
 type Version = Pick<SourceEvent, "source" | "objectId" | "kind" | "sourceVersion" | "via" | "occurredAt">
 
@@ -60,9 +66,8 @@ export function issueObjectId(id: string): string {
 
 /** An issue with its whole history as an event; a trashed one as the deletion it is. `entries` come as Linear sent them. */
 export function issueEvent(node: IssueNode, entries: readonly HistoryEntry[], { team, visibility, via, names }: IssueContext): SourceEvent {
-  const version = versionOf("issue", issueObjectId(node.id), node, via)
   // A trashed issue's history is not read whole, so nothing of it is taken: nothing says whose act the deletion was.
-  if (node.trashed === true) return { ...version, actorRef: null, visibility, op: "tombstone", payload: null }
+  if (node.trashed === true) return issueDeletion(node, visibility, via)
   const history = oldestFirst(entries)
   const payload: PayloadOf<"issue"> = {
     url: node.url,
@@ -84,7 +89,13 @@ export function issueEvent(node: IssueNode, entries: readonly HistoryEntry[], { 
     refs: { assignee: node.assignee === null ? [] : [personRef(SOURCE, node.assignee.id)], status: node.state.id },
     statusCategory: ISSUE_CATEGORIES.get(node.state.type) ?? null
   }
+  const version = versionOf("issue", issueObjectId(node.id), node, via)
   return { ...version, actorRef: personOf(actorOf(node, history)), visibility, op: "upsert", payload }
+}
+
+/** The deletion of an issue that is in the trash. It takes the issue's id and its time, and nothing else of it has to fit. */
+export function issueDeletion(node: Trashed, visibility: Visibility, via: SourceEvent["via"]): SourceEvent {
+  return deletionOf(versionOf("issue", issueObjectId(node.id), node, via), visibility)
 }
 
 /** Whether a comment is a bot's: its author is an app's user, or Linear credits it to a bot and names no external person. */
@@ -117,9 +128,7 @@ export function commentEvent(node: CommentNode, visibility: Visibility, via: Sou
 
 /** A project as a document that carries fields, labelled by its own teams; a trashed one as the deletion it is. */
 export function projectEvent(node: ProjectNode, via: SourceEvent["via"]): SourceEvent {
-  const version = versionOf("document", `project:${node.id}`, node, via)
-  const visibility = projectVisibility(node.teams)
-  if (node.trashed === true) return { ...version, actorRef: null, visibility, op: "tombstone", payload: null }
+  if (node.trashed === true) return projectDeletion(node, via)
   const payload: PayloadOf<"document"> = {
     url: node.url,
     createdAt: node.createdAt,
@@ -133,7 +142,13 @@ export function projectEvent(node: ProjectNode, via: SourceEvent["via"]): Source
   }
   // No history of a project is read, so an actor is known only for the version that is the project's creation.
   const actorRef = node.updatedAt === node.createdAt ? personOf(node.creator?.id ?? null) : null
-  return { ...version, actorRef, visibility, op: "upsert", payload }
+  const version = versionOf("document", `project:${node.id}`, node, via)
+  return { ...version, actorRef, visibility: projectVisibility(node.teams), op: "upsert", payload }
+}
+
+/** The deletion of a project that is in the trash, labelled by its own teams as the project is. Nothing else of it has to fit. */
+export function projectDeletion(node: Trashed & Pick<ProjectNode, "teams">, via: SourceEvent["via"]): SourceEvent {
+  return deletionOf(versionOf("document", `project:${node.id}`, node, via), projectVisibility(node.teams))
 }
 
 /** A person of the workspace as an event, under the id every other event names them by. */
@@ -156,6 +171,11 @@ export function personEvent(node: UserNode, via: SourceEvent["via"]): SourceEven
  */
 function versionOf(kind: EventKind, objectId: string, node: { updatedAt: string }, via: SourceEvent["via"]): Version {
   return { source: SOURCE, objectId, kind, sourceVersion: node.updatedAt, via, occurredAt: node.updatedAt }
+}
+
+/** A deletion under the version its item's time names. It has no content, and no actor: nothing read says whose act it was. */
+function deletionOf(version: Version, visibility: Visibility): SourceEvent {
+  return { ...version, actorRef: null, visibility, op: "tombstone", payload: null }
 }
 
 /** The id a person has in every event, for Linear's own id of them; null for nobody. */
