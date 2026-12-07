@@ -10,7 +10,8 @@ import type {
   MethodParams,
   MethodResult,
   METHODS,
-  SecretName
+  SecretName,
+  SourceSecretSlot
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
@@ -46,6 +47,15 @@ export type VaultReply = { ok: true } | { ok: false; message: string }
  * did not take is answered with the core's code.
  */
 export type ScreenAskReply = { ok: true; answerId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
+
+/** A credential as a window hands it to the shell: one secret for each slot of the source, by slot. */
+export type SourceSecrets = Partial<Record<SourceSecretSlot, string>>
+
+/**
+ * The answer to a source being connected: the id of the account the core made for it, or why there is none. A credential
+ * the vault could not seal is said in words for the user, and no account is left then. It never holds a credential.
+ */
+export type SourceConnectReply = { ok: true; accountId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
 
 /** The answer to an account's removal: done, with its credential dropped from the vault, or the core's code for why not. */
 export type SourceRemoveReply = { ok: true } | { ok: false; error: CoreFailure }

@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest"
 import { sourceAccounts } from "../src/main/sources/accounts"
 import { handOverKeys } from "../src/main/vault/handOver"
 import { keychainBox } from "../src/main/vault/secretBox"
-import { Vault } from "../src/main/vault/vault"
+import { Vault, VaultError } from "../src/main/vault/vault"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 import { manualTimers } from "./manualTimers"
 import { ownTempHome, ownTestCore } from "./ownTestCore"
@@ -119,16 +119,61 @@ function scriptedConnection() {
     onMessage: (fn) => void (hear = fn),
     onClose: () => {}
   })
+  const answer = (nth: number, result: unknown): void => hear(JSON.stringify(buildSuccessResponse(requests[nth].id, result)))
   return {
     client,
     /** The methods the client has asked for, oldest first. */
     asked: (): string[] => requests.map(({ method }) => method),
-    /** Answers the request that was made as the nth, counted from 0, with no account listed. */
-    listNone: (nth: number): void => hear(JSON.stringify(buildSuccessResponse(requests[nth].id, { accounts: [] }))),
-    /** Answers the request that was made as the nth, counted from 0, with nothing more than that it was done. */
-    done: (nth: number): void => hear(JSON.stringify(buildSuccessResponse(requests[nth].id, {}))),
+    /** Answers the request that was made as the nth, counted from 0, with what a core would say to it. */
+    answer,
+    /** Answers the request that was made as the nth with no account listed. */
+    listNone: (nth: number): void => answer(nth, { accounts: [] }),
+    /** Answers the request that was made as the nth with nothing more than that it was done. */
+    done: (nth: number): void => answer(nth, {}),
     /** Tells of a change of an account, as the core does of each. */
     changed: (): void => hear(JSON.stringify(buildNotification("sources.changed", { accountIds: [GONE_ACCOUNT] })))
+  }
+}
+
+/**
+ * A connection that keeps back the answer to each call of one method until the test lets go, as a core does that is slow to
+ * answer. The call itself goes on at once, so the core has done what was asked long before the answer is in.
+ */
+function holding(client: Client, held: MethodName) {
+  let release = (): void => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const wrapped: Client = {
+    ...client,
+    call(method, params, options) {
+      const answer = client.call(method, params, options)
+      return method === held ? gate.then(() => answer) : answer
+    }
+  }
+  return { client: wrapped, release: (): void => release() }
+}
+
+/** An account as a core lists one it runs that was never set up and of which it holds no secret. */
+function neverSetUp(accountId: string): Account {
+  return {
+    accountId,
+    source: "fixture",
+    label: "fixture",
+    status: "connected",
+    managed: true,
+    configured: false,
+    containers: [],
+    since: null,
+    identity: null,
+    checking: false,
+    check: null,
+    secrets: [{ slot: "token", held: false }],
+    candidate: null,
+    streams: [],
+    events: 0,
+    chunks: 0,
+    failures: 0
   }
 }
 
@@ -149,6 +194,28 @@ async function setUp(client: Client, accountId: string): Promise<void> {
 /** One turn of the event loop: what a timer that ran has set off is over by then, where no core is asked. */
 function turn(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
+}
+
+/** What an answer of the shell's, the lines it logged and the vault's file hold between them: no credential may be in it. */
+function everythingSaid(reply: unknown, logged: unknown[][], file: string): string {
+  return JSON.stringify([reply, logged, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null])
+}
+
+/** A core that reads a scripted source in the fixture's place and runs no account yet. */
+async function emptyCore() {
+  const tracker = new ScriptedSource()
+  const { client, home } = await ownTestCore({ devMethods: true, connectors: tracker.registry })
+  return { client, home }
+}
+
+/** That core with the shell beside it, whose connection to it was made ready and has nothing more under way. */
+async function readyShell() {
+  const { client, home } = await emptyCore()
+  const made = shell()
+  const connection = await connectionTo(home)
+  made.ready(connection.client)
+  await connection.quiet()
+  return { ...made, client, home, connection }
 }
 
 // A whole core on a folder of the test's own, which reads a scripted source in the fixture's place. Its accounts are made
@@ -557,7 +624,8 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
         if (fails) throw new TypeError(QUOTING)
         return []
       },
-      remove: (): void => {}
+      remove: (): void => {},
+      set: (): Promise<void> => Promise.resolve()
     }
     sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
     const connection = await connectionTo(home)
@@ -796,5 +864,516 @@ describe("an account of a source that the shell removes", () => {
     // Whoever asked the vault what its file holds was told that it cannot be read, and the accounts said nothing of a drop.
     expect(logged).toContainEqual(["warn", "vault", "file not read", { error: "not_a_vault" }])
     expect(logged.filter(([, scope]) => scope === "sources")).toEqual([["info", "sources", "account removed", { accountId }]])
+  })
+})
+
+// The core makes the account first, and the vault seals its credential then: one that cannot be sealed leaves no account.
+describe("an account of a source that the shell connects", () => {
+  const ID = /^[0-9A-HJKMNP-TV-Z]{26}$/
+  const NOT_SEALED = /^The credential was not saved: .*Keychain.*then try again\.$/
+  /** The calls made on a connection but for the listings, which follow the core's events in whatever number. */
+  const asked = (connection: { calls: Array<[string, unknown]> }, from = 0): Array<[string, unknown]> =>
+    connection.calls.slice(from).filter(([method]) => method !== "sources.list")
+  /** The accounts the shell had the core remove on a connection, oldest first. */
+  const removedOn = (connection: { calls: Array<[string, unknown]> }): unknown[] =>
+    connection.calls.filter(([method]) => method === "sources.remove").map(([, params]) => params)
+
+  it("is made in the core, its credential sealed under the account's name and handed over, and no answer holds the credential", async () => {
+    const { client, accounts, vault, file, logged, connection } = await readyShell()
+    const before = connection.calls.length
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    // Noted as the shell answers: the secret is on its way to the core by then, so a check that is asked for next finds it there.
+    const sent = asked(connection, before)
+
+    const [{ accountId }] = await accountsOf(client)
+    const name = sourceSecretName(accountId, "token")
+    expect(accountId).toMatch(ID)
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(sent).toStrictEqual([
+      ["sources.connect", { source: "fixture" }],
+      ["sources.setSecret", { accountId, slot: "token", value: TOKEN }]
+    ])
+    await connection.quiet()
+    expect(await accountsOf(client)).toMatchObject([
+      { accountId, managed: true, configured: false, secrets: [{ slot: "token", held: true }] }
+    ])
+    expect(vault.held()).toEqual([name])
+    expect(await vault.open(name)).toBe(TOKEN)
+    expect(asked(connection, before)).toHaveLength(2)
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "fixture" }]])
+    expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+
+  it("carries the label to the core when one is given, and lets the core name the account when none is", async () => {
+    const { client, accounts, logged, connection } = await readyShell()
+
+    const named = await accounts.connect({ source: "fixture", label: LABEL, secrets: { token: TOKEN } })
+    const unnamed = await accounts.connect({ source: "fixture", secrets: { token: OTHER_TOKEN } })
+
+    await connection.quiet()
+    const byLabel = new Map((await accountsOf(client)).map(({ accountId, label }) => [label, accountId]))
+    expect(byLabel.size).toBe(2)
+    expect(named).toStrictEqual({ ok: true, accountId: byLabel.get(LABEL) })
+    // The core calls an account that is given no name after its source.
+    expect(unnamed).toStrictEqual({ ok: true, accountId: byLabel.get("fixture") })
+    expect(connection.calls.filter(([method]) => method === "sources.connect")).toStrictEqual([
+      ["sources.connect", { source: "fixture", label: LABEL }],
+      ["sources.connect", { source: "fixture" }]
+    ])
+    expect(JSON.stringify(logged)).not.toContain(LABEL)
+  })
+
+  it("is removed again when its credential cannot be sealed, and the window is told in the vault's words", async () => {
+    const { client, accounts, vault, storage, file, logged, connection } = await readyShell()
+    storage.seals = false
+
+    const reply = await accounts.connect({ source: "fixture", label: LABEL, secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(NOT_SEALED) })
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(removedOn(connection)).toHaveLength(1)
+    expect(vault.held()).toEqual([])
+    expect(fs.existsSync(file)).toBe(false)
+    const said = everythingSaid(reply, logged, file)
+    expect(said).not.toContain(TOKEN)
+    expect(said).not.toContain(LABEL)
+  })
+
+  it("is removed again when the vault cannot write its file", async () => {
+    const { client, accounts, vault, file, logged, connection } = await readyShell()
+    // A folder where the vault writes beside its file.
+    fs.mkdirSync(`${file}.tmp`)
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({
+      ok: false,
+      message: expect.stringMatching(/^The credential was not saved: .*data folder \(EISDIR\)\. .*then try again\.$/)
+    })
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(removedOn(connection)).toHaveLength(1)
+    expect(vault.held()).toEqual([])
+    expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+
+  it("leaves nothing sealed and no account when the core refuses", async () => {
+    // A core that serves no development methods connects no source that exists for development.
+    const tracker = new ScriptedSource()
+    const { client, home } = await ownTestCore({ connectors: tracker.registry })
+    const { ready, accounts, file, logged } = shell()
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, error: { code: "not_found" } })
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(asked(connection)).toStrictEqual([SUBSCRIPTION, ["sources.connect", { source: "fixture" }]])
+    expect(fs.existsSync(file)).toBe(false)
+    expect(logged).toEqual([])
+  })
+
+  it("is not asked for while no core is ready", async () => {
+    const { client, home } = await emptyCore()
+    const { ready, stopped, accounts, file, logged } = shell()
+    const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
+
+    expect(await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })).toStrictEqual(UNAVAILABLE)
+
+    // Nor on a connection the supervisor has let go of, on which the core still answers.
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+    stopped()
+    expect(await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })).toStrictEqual(UNAVAILABLE)
+    await connection.quiet()
+    expect(asked(connection)).toStrictEqual([SUBSCRIPTION])
+    expect(await accountsOf(client)).toEqual([])
+    expect(fs.existsSync(file)).toBe(false)
+    expect(logged).toEqual([])
+  })
+
+  it("is refused as invalid_params when the secrets are not one for each slot of the source", async () => {
+    const { client, stopped, accounts, file, logged, connection } = await readyShell()
+    const INVALID = { ok: false, error: { code: "invalid_params" } }
+    const before = connection.calls.length
+
+    expect(await accounts.connect({ source: "fixture", secrets: {} })).toStrictEqual(INVALID)
+    // Past the compiler, as whatever a window sends is: a slot the source lacks, alone and beside its own.
+    expect(await accounts.connect({ source: "fixture", secrets: { newSlot: TOKEN } as never })).toStrictEqual(INVALID)
+    expect(await accounts.connect({ source: "fixture", secrets: { token: TOKEN, newSlot: OTHER_TOKEN } as never })).toStrictEqual(INVALID)
+    // A slot that is named with nothing in it holds no secret.
+    expect(await accounts.connect({ source: "fixture", secrets: { token: undefined } })).toStrictEqual(INVALID)
+
+    expect(connection.calls.slice(before)).toEqual([])
+    expect(await accountsOf(client)).toEqual([])
+    expect(fs.existsSync(file)).toBe(false)
+    expect(logged).toEqual([])
+    // What is no credential for the source is refused before the core is looked for.
+    stopped()
+    expect(await accounts.connect({ source: "fixture", secrets: {} })).toStrictEqual(INVALID)
+  })
+
+  it("is given up after 15,000 ms, and the account the core makes after all is removed", async () => {
+    const { client, home } = await emptyCore()
+    const { ready, accounts, vault, timers, logged } = shell()
+    const connection = await connectionTo(home)
+    const slow = holding(connection.client, "sources.connect")
+    ready(slow.client)
+    await connection.quiet()
+    let reply: unknown
+    void accounts.connect({ source: "fixture", secrets: { token: TOKEN } }).then((answered) => (reply = answered))
+    await connection.quiet()
+    // The core made the account at once. Only its answer is on its way for longer than the shell waits.
+    const [{ accountId }] = await accountsOf(client)
+
+    timers.advance(14_999)
+    await connection.quiet()
+    expect(reply).toBeUndefined()
+
+    timers.advance(1)
+    await connection.quiet()
+    expect(reply).toStrictEqual({ ok: false, error: { code: "unavailable" } })
+    expect(logged).toEqual([["warn", "sources", "call not answered", { method: "sources.connect", waitedMs: 15_000 }]])
+    expect(await accountsOf(client)).toMatchObject([{ accountId }])
+
+    slow.release()
+    await connection.quiet()
+    // The window was told that no source was connected, so the account the answer names is removed.
+    expect(await accountsOf(client)).toEqual([])
+    expect(removedOn(connection)).toEqual([{ accountId }])
+    expect(vault.held()).toEqual([])
+    expect(logged.at(-1)).toEqual(["info", "sources", "account without a credential removed", { accountId }])
+    expect(logged).toHaveLength(2)
+    expect(timers.pending()).toBe(0)
+  })
+
+  // The look that is owed to a new connection finds the account with a credential nowhere: not set up, not held, not sealed.
+  it("is kept when a core becomes ready again while its credential is being sealed", async () => {
+    const { client, home, ready, accounts, vault, storage, logged } = await readyShell()
+    const sealing = storage.holdSealOf(TOKEN)
+    const connecting = accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    await sealing
+    const second = await connectionTo(home)
+
+    ready(second.client)
+    await second.quiet()
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(await accountsOf(client)).toMatchObject([{ accountId, configured: false, secrets: [{ slot: "token", held: false }] }])
+    expect(second.calls).toEqual([SUBSCRIPTION, LISTING])
+    expect(vault.held()).toEqual([])
+
+    storage.release()
+    expect(await connecting).toStrictEqual({ ok: true, accountId })
+    await second.quiet()
+    expect(await accountsOf(client)).toMatchObject([{ accountId, secrets: [{ slot: "token", held: true }] }])
+    expect(vault.held()).toEqual([sourceSecretName(accountId, "token")])
+    expect(removedOn(second)).toEqual([])
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "fixture" }]])
+  })
+
+  // Asked on the connection the account was made on, which is closed by then, the removal would be answered by nobody.
+  it("is removed again when its credential cannot be sealed after the connection was made again", async () => {
+    const { client, home, ready, accounts, vault, storage, file, logged } = await readyShell()
+    const sealing = storage.holdSealOf(TOKEN)
+    const connecting = accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    await sealing
+    const second = await connectionTo(home)
+    ready(second.client)
+    await second.quiet()
+    const [{ accountId }] = await accountsOf(client)
+
+    storage.seals = false
+    storage.release()
+    const reply = await connecting
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(NOT_SEALED) })
+    await second.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(removedOn(second)).toEqual([{ accountId }])
+    expect(vault.held()).toEqual([])
+    expect(logged).toEqual([
+      ["warn", "vault", "key not sealed", { name: sourceSecretName(accountId, "token"), error: "Error" }],
+      ["warn", "sources", "credential not sealed", { accountId, error: "Error" }],
+      ["info", "sources", "account without a credential removed", { accountId }]
+    ])
+    expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+
+  // The core refuses the hand-over for an account it knows no more, which tells nobody: the look after the seal finds the entry.
+  it("leaves no credential behind when the account was removed while it was being sealed", async () => {
+    const { client, accounts, vault, storage, logged, connection } = await readyShell()
+    const sealing = storage.holdSealOf(TOKEN)
+    const connecting = accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    await sealing
+    const [{ accountId }] = await accountsOf(client)
+    const name = sourceSecretName(accountId, "token")
+
+    // As the command line removes an account beside the app.
+    await client.call("sources.remove", { accountId })
+    await connection.quiet()
+    storage.release()
+    await connecting
+    await connection.quiet()
+
+    expect(vault.held()).toEqual([])
+    expect(await accountsOf(client)).toEqual([])
+    expect(logged).toEqual([
+      ["info", "sources", "account connected", { accountId, source: "fixture" }],
+      ["warn", "vault", "key not handed over", { name, error: "not_found" }]
+    ])
+  })
+
+  // A look that waited for anything between a listing's answer and its drop would take this entry for one whose account is gone.
+  it("keeps the credential of an account that was connected while a listing asked for before it was on its way", async () => {
+    const { client, home } = await emptyCore()
+    const { ready, accounts, vault, logged } = shell()
+    const connection = await connectionTo(home)
+
+    ready(connection.client)
+    // Nothing was awaited: the accounts are asked for, and the answer will not hold the account that is made next.
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    await connection.quiet()
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(connection.calls.slice(0, 3)).toEqual([SUBSCRIPTION, LISTING, ["sources.connect", { source: "fixture" }]])
+    expect(vault.held()).toEqual([sourceSecretName(accountId, "token")])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, secrets: [{ slot: "token", held: true }] }])
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "fixture" }]])
+  })
+
+  it("seals nothing in a vault file it cannot read, and leaves that file as it was written: the account is removed again, and the window is told why", async () => {
+    const { client, home } = await emptyCore()
+    const other = await client.call("sources.connect", { source: "fixture" })
+    const { ready, accounts, file, logged } = shell()
+    // A key and the entry of an account that was never set up, both whole, beside a value of a later build's.
+    const unreadable = JSON.stringify({
+      "openai.apiKey": "enc:b3BlbmFp",
+      [sourceSecretName(other.accountId, "token")]: "enc:b3RoZXI=",
+      "later.setting": 5
+    })
+    fs.writeFileSync(file, unreadable)
+    const connection = await connectionTo(home)
+    ready(connection.client)
+    await connection.quiet()
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({
+      ok: false,
+      message: expect.stringMatching(/^The credential was not saved: Kuroko cannot read vault\.json .*then try again\.$/)
+    })
+    await connection.quiet()
+    expect(fs.readFileSync(file, "utf8")).toBe(unreadable)
+    expect(await accountsOf(client)).toMatchObject([{ accountId: other.accountId }])
+    const [removed] = removedOn(connection)
+    expect(removedOn(connection)).toHaveLength(1)
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
+      ["warn", "sources", "credential not sealed", { ...(removed as object), error: "VaultError" }],
+      ["info", "sources", "account without a credential removed", removed]
+    ])
+    // The account whose entry the file may hold whole is still there after the next connection's look.
+    const second = await connectionTo(home)
+    ready(second.client)
+    await second.quiet()
+    expect(await accountsOf(client)).toMatchObject([{ accountId: other.accountId }])
+    expect(fs.readFileSync(file, "utf8")).toBe(unreadable)
+    expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+
+  it("logs a seal that failed by the file system's code, and by the Keychain's bare label", async () => {
+    const { accounts, storage, file, logged, connection } = await readyShell()
+
+    // A folder where the vault writes beside its file, and then a Keychain that seals nothing.
+    fs.mkdirSync(`${file}.tmp`)
+    await accounts.connect({ source: "fixture", label: LABEL, secrets: { token: TOKEN } })
+    fs.rmdirSync(`${file}.tmp`)
+    storage.seals = false
+    await accounts.connect({ source: "fixture", label: LABEL, secrets: { token: TOKEN } })
+
+    await connection.quiet()
+    const [first, second] = removedOn(connection) as Array<{ accountId: string }>
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
+      ["warn", "sources", "credential not sealed", { accountId: first.accountId, error: "EISDIR" }],
+      ["info", "sources", "account without a credential removed", { accountId: first.accountId }],
+      ["warn", "sources", "credential not sealed", { accountId: second.accountId, error: "Error" }],
+      ["info", "sources", "account without a credential removed", { accountId: second.accountId }]
+    ])
+    const said = JSON.stringify(logged)
+    expect(said).not.toContain(LABEL)
+    expect(said).not.toContain(TOKEN)
+  })
+
+  it("is told in the vault's words also when the core would not remove the account again, which is logged by its code", async () => {
+    const { client, home } = await emptyCore()
+    const { ready, accounts, storage, file, logged } = shell()
+    const core = refusing(await connectedAgain(home))
+    const connection = noting(core.client)
+    ready(connection.client)
+    await connection.quiet()
+    storage.seals = false
+    core.refuse("sources.remove", new RpcError("conflict", QUOTING))
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(NOT_SEALED) })
+    await connection.quiet()
+    // The account is left to the next connection's look, which removes one that never had a credential.
+    const [{ accountId }] = await accountsOf(client)
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
+      ["warn", "sources", "credential not sealed", { accountId, error: "Error" }],
+      ["warn", "sources", "account without a credential not removed", { accountId, code: "conflict" }]
+    ])
+    const said = everythingSaid(reply, logged, file)
+    expect(said).not.toContain(TOKEN)
+    expect(said).not.toContain(LABEL)
+  })
+
+  // No source of this build keeps two secrets, so the vault here stands in for one that sealed a first and could not seal a second.
+  it("drops what the vault holds for the account before the account is removed, when not every secret could be sealed", async () => {
+    const { client, home } = await emptyCore()
+    const supervisor = supervised()
+    const { logged, logger } = collectingLogger()
+    const did: string[] = []
+    const sealed = new Set<string>()
+    const vault = {
+      held: (): string[] => ["openai.apiKey", ...sealed],
+      remove(name: string): void {
+        sealed.delete(name)
+        did.push(`dropped ${name}`)
+      },
+      set(name: string): Promise<void> {
+        sealed.add(name)
+        return Promise.reject(new VaultError("made-up words of the vault"))
+      }
+    }
+    const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    const real = await connectedAgain(home)
+    const connection = noting({
+      ...real,
+      call(method, params, options) {
+        if (method === "sources.remove") did.push("asked the core to remove the account")
+        return real.call(method, params, options)
+      }
+    })
+    supervisor.ready(connection.client)
+    await connection.quiet()
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, message: "made-up words of the vault" })
+    await connection.quiet()
+    const [{ accountId }] = removedOn(connection) as Array<{ accountId: string }>
+    // The entry first: left behind, it would keep an account whose removal the core refused, at every later look.
+    expect(did).toEqual([`dropped ${sourceSecretName(accountId, "token")}`, "asked the core to remove the account"])
+    expect(await accountsOf(client)).toEqual([])
+    expect(logged).toEqual([
+      ["warn", "sources", "credential not sealed", { accountId, error: "VaultError" }],
+      ["info", "sources", "account without a credential removed", { accountId }]
+    ])
+  })
+
+  // By design the vault throws nothing but its own error. What it throws all the same is no answer to a window.
+  it("has a failure the vault has no words for thrown on, and leaves the account to the next connection's look", async () => {
+    const { client, home } = await emptyCore()
+    const supervisor = supervised()
+    const { logged, logger } = collectingLogger()
+    const failure = new TypeError(QUOTING)
+    const vault = { held: (): string[] => [], remove: (): void => {}, set: (): Promise<void> => Promise.reject(failure) }
+    const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    const connection = await connectionTo(home)
+    supervisor.ready(connection.client)
+    await connection.quiet()
+
+    await expect(accounts.connect({ source: "fixture", secrets: { token: TOKEN } })).rejects.toBe(failure)
+
+    await connection.quiet()
+    const [{ accountId }] = await accountsOf(client)
+    expect(removedOn(connection)).toEqual([])
+    expect(logged).toEqual([])
+    // It is noted as being connected no longer, so the look that is owed to the next connection takes it.
+    const second = await connectionTo(home)
+    supervisor.ready(second.client)
+    await second.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(logged).toEqual([["info", "sources", "account without a credential removed", { accountId }]])
+  })
+
+  // An answer of the core's is acted on before any that came after it, however close: here the two come in one breath.
+  it("is kept by a look that is owed to its connection, where the answer that made it and a listing that holds it come together", async () => {
+    const made = "01JABCDEFGHJKMNPQRSTVWXYZ3"
+    // The accounts alone, on a connection the test answers: a hand-over would ask it for more.
+    const { ready, accounts, vault, storage, timers } = shell({ handOver: false })
+    const core = scriptedConnection()
+    ready(core.client)
+    // The connection's first listing is given up, so the look in which accounts are removed stays owed.
+    timers.advance(15_000)
+    await turn()
+    const sealing = storage.holdSealOf(TOKEN)
+    const connecting = accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    // A core tells of the account it made before it answers, and the accounts are asked for at once.
+    core.changed()
+    const requests = ["events.subscribe", "sources.list", "sources.connect", "sources.list"]
+    expect(core.asked()).toEqual(requests)
+
+    core.answer(2, { accountId: made })
+    core.answer(3, { accounts: [neverSetUp(made)] })
+    await sealing
+    await turn()
+
+    // Not set up, not held and not sealed yet, and left alone.
+    expect(vault.held()).toEqual([])
+    expect(core.asked()).toEqual(requests)
+    storage.release()
+    expect(await connecting).toStrictEqual({ ok: true, accountId: made })
+    // The look that was owed is made, so a later listing removes nothing either.
+    expect(core.asked()).toEqual([...requests, "sources.list"])
+    core.answer(4, { accounts: [neverSetUp(made)] })
+    await turn()
+    expect(core.asked()).toEqual([...requests, "sources.list"])
+  })
+
+  // The account stays noted as being connected until its removal was answered: a look meanwhile must not ask for a second one.
+  it("is removed once when its credential cannot be sealed while a look is owed to the connection", async () => {
+    const { client, home } = await emptyCore()
+    const { ready, accounts, storage, logged } = shell()
+    const core = refusing(await connectedAgain(home))
+    const connection = noting(core.client)
+    core.refuse("sources.list", new RpcError("internal", QUOTING))
+    ready(connection.client)
+    await connection.quiet()
+    // Neither the connection's first listing nor the one the account's own event asks for is read.
+    core.refuse("sources.list", new RpcError("internal", QUOTING))
+    storage.seals = false
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(NOT_SEALED) })
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    const [removed] = removedOn(connection)
+    // The look that the failed seal asked for read the account before its removal was answered, and asked for no second one.
+    expect(connection.calls).toEqual([
+      SUBSCRIPTION,
+      LISTING,
+      ["sources.connect", { source: "fixture" }],
+      LISTING,
+      LISTING,
+      ["sources.remove", removed],
+      LISTING
+    ])
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
+      ["warn", "sources", "accounts not read", { code: "internal" }],
+      ["warn", "sources", "accounts not read", { code: "internal" }],
+      ["warn", "sources", "credential not sealed", { ...(removed as object), error: "Error" }],
+      ["info", "sources", "account without a credential removed", removed]
+    ])
   })
 })

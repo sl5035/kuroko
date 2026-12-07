@@ -25,11 +25,15 @@ export function orphanedSecrets(accounts: readonly ListedAccount[], held: readon
 
 /**
  * The accounts to remove for want of a credential: the core runs each, none was ever set up, each one's source needs a secret,
- * and neither the core nor the vault holds any for it, under any slot.
+ * and neither the core nor the vault holds any for it, under any slot. An account the shell is connecting right now is left out.
  */
-export function accountsWithoutCredential(accounts: readonly ListedAccount[], held: readonly string[]): string[] {
+export function accountsWithoutCredential(
+  accounts: readonly ListedAccount[],
+  held: readonly string[],
+  connecting: ReadonlySet<string>
+): string[] {
   return accounts
     .filter(({ managed, configured, secrets }) => managed && !configured && secrets.length > 0 && secrets.every((secret) => !secret.held))
     .map(({ accountId }) => accountId)
-    .filter((accountId) => !held.some((name) => name.startsWith(prefixOf(accountId))))
+    .filter((accountId) => !connecting.has(accountId) && !held.some((name) => name.startsWith(prefixOf(accountId))))
 }

@@ -8,19 +8,20 @@ import { ownTestCore } from "./ownTestCore"
 export type Account = MethodResult<"sources.list">["accounts"][number]
 
 /**
- * Stands in for Electron's safeStorage. `opens` is the test's to turn off, and `openings` counts the openings asked for.
+ * Stands in for Electron's safeStorage. `opens` and `seals` are the test's to turn off, and `openings` counts the openings asked for.
  * `holdOpening(n)` makes the nth opening asked for from then on wait for `release()`, and resolves once it was asked for.
- * `holdOpeningOf(text)` does so for the opening of what was sealed from that text, however many are asked for before it.
+ * `holdOpeningOf(text)` does so for the opening of what was sealed from that text, and `holdSealOf(text)` for the seal of that text.
  */
 export function standInStorage() {
   const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
-  let untilHeld = 0
-  let heldText: string | null = null
+  // What waits at the gate while it is shut: the openings from the nth on, the opening of one text, or the seal of one.
+  let held: { opening: number } | { openingOf: string } | { sealOf: string } | null = null
   let asked = (): void => {}
   let release = (): void => {}
-  let gate: Promise<void> | null = null
-  /** Shuts the gate an opening is held at, and resolves once that opening was asked for. */
-  const hold = (): Promise<void> => {
+  let gate = Promise.resolve()
+  /** Shuts the gate for what is held at it, and resolves once that was asked for. */
+  const hold = (what: NonNullable<typeof held>): Promise<void> => {
+    held = what
     gate = new Promise((resolve) => {
       release = resolve
     })
@@ -30,30 +31,32 @@ export function standInStorage() {
   }
   const storage = {
     opens: true,
+    seals: true,
     openings: 0,
     isAsyncEncryptionAvailable: () => Promise.resolve(true),
-    encryptStringAsync: (value: string) => Promise.resolve(flipped(Buffer.from(value))),
+    async encryptStringAsync(value: string): Promise<Buffer> {
+      if (held !== null && "sealOf" in held && held.sealOf === value) {
+        asked()
+        await gate
+      }
+      if (!storage.seals) throw new Error("made-up failure of the Keychain")
+      return flipped(Buffer.from(value))
+    },
     async decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }> {
       storage.openings += 1
       const result = flipped(sealed).toString()
-      if (gate !== null && (heldText === null ? --untilHeld <= 0 : result === heldText)) {
+      if (held !== null && ("opening" in held ? --held.opening <= 0 : "openingOf" in held && held.openingOf === result)) {
         asked()
         await gate
       }
       if (!storage.opens) throw new Error("made-up failure of the Keychain")
       return { result, shouldReEncrypt: false }
     },
-    holdOpening(nth: number): Promise<void> {
-      untilHeld = nth
-      heldText = null
-      return hold()
-    },
-    holdOpeningOf(text: string): Promise<void> {
-      heldText = text
-      return hold()
-    },
+    holdOpening: (nth: number): Promise<void> => hold({ opening: nth }),
+    holdOpeningOf: (text: string): Promise<void> => hold({ openingOf: text }),
+    holdSealOf: (text: string): Promise<void> => hold({ sealOf: text }),
     release(): void {
-      gate = null
+      held = null
       release()
     }
   }

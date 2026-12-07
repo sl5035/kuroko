@@ -5,6 +5,8 @@ import { accountsWithoutCredential, orphanedSecrets, secretsOf, type ListedAccou
 const ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ0"
 const OTHER_ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ1"
 const GONE_ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ2"
+/** The accounts the shell is connecting while it connects none. */
+const NONE: ReadonlySet<string> = new Set()
 
 /**
  * An account as the core lists one it runs that was never set up and holds no secret, unless the test says otherwise.
@@ -86,13 +88,13 @@ describe("the vault's entries to drop", () => {
 
 describe("the accounts to remove for want of a credential", () => {
   it("names an account the core runs that was never set up, whose source needs a secret, with none held and no entry", () => {
-    expect(accountsWithoutCredential([listed(ACCOUNT)], [])).toEqual([ACCOUNT])
+    expect(accountsWithoutCredential([listed(ACCOUNT)], [], NONE)).toEqual([ACCOUNT])
   })
 
   it("names each such account in the listing's order, whatever the file holds for others", () => {
     const accounts = [listed(OTHER_ACCOUNT), listed(GONE_ACCOUNT, { configured: true }), listed(ACCOUNT)]
 
-    expect(accountsWithoutCredential(accounts, ["openai.apiKey", `source.${GONE_ACCOUNT}.token`])).toEqual([OTHER_ACCOUNT, ACCOUNT])
+    expect(accountsWithoutCredential(accounts, ["openai.apiKey", `source.${GONE_ACCOUNT}.token`], NONE)).toEqual([OTHER_ACCOUNT, ACCOUNT])
   })
 
   it.each<[string, Partial<ListedAccount>, string[]]>([
@@ -113,11 +115,21 @@ describe("the accounts to remove for want of a credential", () => {
     ["the file holds an entry for under its slot", {}, [`source.${ACCOUNT}.token`]],
     ["the file holds an entry for under a slot this build cannot read", {}, [`source.${ACCOUNT}.newSlot`]]
   ])("names none for one %s", (_which, more, held) => {
-    expect(accountsWithoutCredential([listed(ACCOUNT, more)], held)).toEqual([])
+    expect(accountsWithoutCredential([listed(ACCOUNT, more)], held, NONE)).toEqual([])
   })
 
   // The dot after the id ends it: an entry of an account whose id only begins with this one's is not this one's.
   it("counts no entry of an account whose id only begins with its own", () => {
-    expect(accountsWithoutCredential([listed(ACCOUNT)], [`source.${ACCOUNT}X.token`])).toEqual([ACCOUNT])
+    expect(accountsWithoutCredential([listed(ACCOUNT)], [`source.${ACCOUNT}X.token`], NONE)).toEqual([ACCOUNT])
+  })
+
+  // Its credential is on its way to the vault: between the account's making and the seal it has one nowhere.
+  it("leaves alone an account the shell is connecting", () => {
+    const accounts = [listed(ACCOUNT), listed(OTHER_ACCOUNT)]
+
+    expect(accountsWithoutCredential(accounts, [], new Set([ACCOUNT]))).toEqual([OTHER_ACCOUNT])
+    expect(accountsWithoutCredential(accounts, [], new Set([OTHER_ACCOUNT, ACCOUNT]))).toEqual([])
+    // An id is held against the set as a whole, and an account that is connected and not listed changes nothing.
+    expect(accountsWithoutCredential(accounts, [], new Set([ACCOUNT.slice(0, 20), GONE_ACCOUNT]))).toEqual([ACCOUNT, OTHER_ACCOUNT])
   })
 })
