@@ -1,7 +1,4 @@
-import fs from "node:fs"
-import path from "node:path"
 import {
-  buildSchema,
   getNamedType,
   isEnumType,
   isObjectType,
@@ -29,9 +26,8 @@ import {
   QUERY_CEILING,
   type LinearQuery
 } from "../../../src/connectors/linear/queries"
+import { SCHEMA } from "./support"
 
-// Linear's schema as its repository publishes it, taken for sound: what is checked here is the queries.
-const SCHEMA = buildSchema(fs.readFileSync(path.resolve(import.meta.dirname, "vendor/schema.graphql"), "utf8"), { assumeValid: true })
 // What a field of an enum type counts, in tenths of a point: a property's tenth by Linear's documented rule, and the
 // whole point its server was once seen to count for one.
 const ENUM_AS_DOCUMENTED = 1
