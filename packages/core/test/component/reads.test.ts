@@ -851,6 +851,57 @@ describe("a core that reads its accounts in the background", () => {
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 5, waiting: 0 })
   })
 
+  // A comment's chunk is titled after the item the comment was made on: the item's key and title wait in it for a cut of its own.
+  test("a comment on an item whose deletion is read while the comment's chunk waits for its vector is sent under no name of the item", async () => {
+    const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+    const note = comment("c", { parentId: "a", text: "The staging keys are done." })
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("seed")])
+    const clock = clockAtStart()
+    const testCore = await ownTestCore({
+      devMethods: true,
+      clock,
+      secrets: memorySecrets({ "openai.apiKey": "made-up-openai-key-0123456789" }),
+      connectors: { ...CONNECTORS, fixture: tracker.entry }
+    })
+    const { client, providers } = testCore
+    await client.subscribe(["sources.changed"])
+    const db = ownConnection(testCore)
+    const accountId = await checkedAccount(testCore)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const sent = (): string[] => providers.openai.embedRequests.flatMap((request) => (request.purpose === "document" ? request.texts : []))
+    const titled = (): string[] =>
+      db.all<{ title: string }>("SELECT title FROM chunk WHERE title LIKE '%Zebrafinch%' ORDER BY title").map((chunk) => chunk.title)
+    const deleted = (): boolean => db.get("SELECT 1 FROM source_event WHERE object_id = 'a' AND op = 'tombstone'") !== undefined
+
+    // A run of five batches, 10 ms apart, the first of them the item and the comment: the run that follows brings the item's deletion.
+    tracker
+      .stream("issues")
+      .yields([doomed, note], ...batchesOf(4).flatMap((batch) => [{ pauseMs: 10 }, batch]))
+      .yields([removal("tombstone", doomed, at(30))])
+    clock.advance(60_000)
+    for (let batch = 2; batch <= 5; batch++) {
+      await until(testCore, () => storedObjects(db).length === batch + 1)
+      await settled(testCore, 2)
+      clock.advance(10)
+    }
+    await until(testCore, deleted)
+    const whenDeleted = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled() }
+    await caughtUp(testCore, db)
+
+    // When the deletion was stored both chunks had been cut, the comment's under the item's key and title, and neither had been sent.
+    expect(whenDeleted).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"] })
+    expect(titled()).toEqual([])
+    expect(sent().filter((text) => /zebrafinch|OPS-7/i.test(text))).toEqual([])
+    // The comment is sent once it is cut again, with the seed and the four other items of the run.
+    expect(sent().filter((text) => text.includes("The staging keys are done."))).toEqual([
+      "Comment\nPriya Raman (2026-10-10 09:00): The staging keys are done."
+    ])
+    expect(sent()).toHaveLength(6)
+    expect((await client.call("health", {})).vectors).toEqual({ embedded: 6, waiting: 0 })
+  })
+
   test("the list says how a stream that was read stands", async () => {
     const tracker = trackerOf("issues")
     tracker.stream("issues").yields(...batchesOf(12))

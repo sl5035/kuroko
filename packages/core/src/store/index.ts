@@ -178,6 +178,7 @@ export {
   type SttUsageRow
 } from "./sttUsage"
 export {
+  BARE_COMMENT_TITLE,
   correctVectorTimes,
   countVectors,
   dueEmbeddings,

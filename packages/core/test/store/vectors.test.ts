@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest"
 import { searchVectors } from "../../src/index/vectors"
 import { KurokoError } from "../../src/platform/errors"
 import {
+  BARE_COMMENT_TITLE,
   correctVectorTimes,
   countVectors,
   deleteAccountRows,
@@ -28,6 +29,7 @@ import {
   writeVectors,
   type ChunkRow,
   type Db,
+  type ObjectHead,
   type VectorIndex
 } from "../../src/store"
 import {
@@ -81,8 +83,16 @@ function cutFrom(chunk: ChunkRow, objectIds: string[]): ChunkRow {
   return { ...chunk, spans: objectIds.map((objectId, position) => ({ objectId, eventSeq: 1, start: position, end: position + 1 })) }
 }
 
-/** Stores what the newest version of an object is: of the account and the source of the chunks `chunkOf` makes, unless told otherwise. */
-function head(db: Db, objectId: string, op: "upsert" | "tombstone" | "absent", of: { accountId?: string; source?: string } = {}): void {
+/**
+ * Stores what the newest version of an object is: of the account and the source of the chunks `chunkOf` makes, made on nothing and
+ * the first event of the log, unless told otherwise.
+ */
+function head(
+  db: Db,
+  objectId: string,
+  op: "upsert" | "tombstone" | "absent",
+  of: Partial<Pick<ObjectHead, "accountId" | "source" | "parentId" | "latestSeq">> = {}
+): void {
   const placed = { createdAt: at(0), parentId: null, containerId: null, key: null, stream: null }
   const version = { kind: "document", latestSeq: 1, op, occurredAt: at(5), sourceVersion: at(5) }
   writeHead(db, { accountId: ACCOUNT, source: "gdrive", objectId, ...version, ...placed, ...of })
@@ -97,6 +107,50 @@ const CUT = [cutFrom(KEYS, ["doc-keys"]), cutFrom(LUNCH, ["doc-lunch", "doc-menu
 /** Stores a live newest version for each object those three chunks were cut from. */
 function allLive(db: Db): void {
   for (const objectId of ["doc-keys", "doc-lunch", "doc-menu", "doc-rollout"]) head(db, objectId, "upsert")
+}
+
+// A thread of two chunks, each cut from a message of its own; another thread; and one of the first's key under another account and source.
+const THREAD = { unitKey: "thread:m-1", unitKind: "thread" }
+const OPENING = cutFrom(chunkOf("opening names the plan", { id: "opening", ...THREAD }), ["m-1"])
+const REPLIES = cutFrom(chunkOf("replies agree with it", { id: "replies", ...THREAD, ordinal: 1 }), ["m-2"])
+const ANOTHER = cutFrom(chunkOf("another thread entirely", { id: "another", ...THREAD, unitKey: "thread:m-5" }), ["m-5"])
+const ELSEWHERE = cutFrom(chunkOf("elsewhere a thread goes on", { id: "elsewhere", ...THREAD, accountId: OTHER_ACCOUNT }), ["m-7"])
+const ASIDE = cutFrom(chunkOf("aside in the tracker", { id: "aside", ...THREAD, source: "linear" }), ["m-8"])
+// A stretch of a channel in two chunks, each cut from a message of its own: its title names the channel and a time, and no message.
+const STRETCH = { unitKey: "window:C-launch:2026-10-10T09:00:00.000Z", unitKind: "window" }
+const EARLY = cutFrom(chunkOf("early talk of lunch", { id: "early", ...STRETCH }), ["m-3"])
+const LATE = cutFrom(chunkOf("late talk of dinner", { id: "late", ...STRETCH, ordinal: 1 }), ["m-4"])
+const MESSAGE_CHUNKS = [OPENING, REPLIES, EARLY, LATE, ANOTHER, ELSEWHERE, ASIDE]
+// Two comments on one issue: the title of the first's chunk names the issue, as no span of it does, and the second's names nothing.
+const COMMENT = { unitKind: "comment", title: "Comment on OPS-7 Quorum" }
+const NAMING = cutFrom(chunkOf("staging keys are done", { id: "naming", unitKey: "object:c-1", ...COMMENT }), ["c-1"])
+const BARE = cutFrom(chunkOf("prod keys are next", { id: "bare", unitKey: "object:c-2", ...COMMENT, title: BARE_COMMENT_TITLE }), ["c-2"])
+// A comment of the same id on an issue of the same id, under another account.
+const NAMING_ELSEWHERE = { ...NAMING, id: "naming-elsewhere", accountId: OTHER_ACCOUNT }
+const COMMENTS = [NAMING, BARE, NAMING_ELSEWHERE]
+// How the engine finds a thread's other chunks and what a comment was made on, and what would show that it walked more than those.
+const UNIT_BY_KEY = "SEARCH u USING INDEX sqlite_autoindex_chunk_2 (account_id=? AND source=? AND unit_key=?)"
+const COMMENTED_ON_BY_ID = "SEARCH p USING INDEX sqlite_autoindex_object_head_1 (account_id=? AND source=? AND object_id=?)"
+const UNITS_OR_PARENTS_WALKED = /SCAN [up]\b|chunk_source_ts/
+
+/** Stores a live newest version for each message those threads and that stretch were cut from, under its chunk's account and source. */
+function messagesLive(db: Db): void {
+  for (const objectId of ["m-1", "m-2", "m-3", "m-4", "m-5"]) head(db, objectId, "upsert")
+  head(db, "m-7", "upsert", { accountId: OTHER_ACCOUNT })
+  head(db, "m-8", "upsert", { source: "linear" })
+}
+
+/** Stores a live newest version for the issue and for each comment on it, under both accounts. */
+function commentsLive(db: Db): void {
+  for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) {
+    head(db, "i-1", "upsert", { accountId })
+    for (const objectId of ["c-1", "c-2"]) head(db, objectId, "upsert", { accountId, parentId: "i-1" })
+  }
+}
+
+/** The rows of the chunks with these ids, in their order. */
+function rowsOf(db: Db, ...chunkIds: string[]): number[] {
+  return chunkIds.map((chunkId) => rowidOf(db, chunkId))
 }
 
 /** Takes an index away, at most so many rows to a part, and returns how many parts that took. */
@@ -353,6 +407,76 @@ describe("queueUnembedded", () => {
     expect(plan).not.toMatch(HEADS_WALKED)
   })
 
+  // Every chunk of a thread opens with the thread's first message: its title can hold the words of an object another chunk was cut from.
+  test.each(["tombstone", "absent"] as const)(
+    "queues no chunk of a thread once the newest version of a message any of them was cut from is %s",
+    (op) => {
+      const { db } = openVectorBench()
+      const index = wordIndex(db)
+      connect(db, OTHER_ACCOUNT)
+      for (const chunk of [cutFrom(KEYS, ["doc-keys"]), ...MESSAGE_CHUNKS]) writeChunk(db, chunk)
+      head(db, "doc-keys", "upsert")
+      messagesLive(db)
+      for (const objectId of ["m-2", "m-3"]) head(db, objectId, op)
+      // A thread of the same key under another account or source is another thread, and a message of the same id there another message.
+      head(db, "m-2", op, { accountId: OTHER_ACCOUNT })
+      head(db, "m-2", op, { source: "linear" })
+
+      expect(queueUnembedded(db, index, { afterRowid: 0, limit: 10 }, at(5))).toEqual({ queued: 5, lastRowid: rowidOf(db, "aside") })
+      // Of no other unit: the stretch of a channel loses only the chunk that was cut from the removed message.
+      expect(queued(db).map((row) => row.chunkRowid)).toEqual(rowsOf(db, "keys", "late", "another", "elsewhere", "aside"))
+    }
+  )
+
+  test.each(["tombstone", "absent"] as const)(
+    "queues no chunk of a comment once the newest version of what the comment was made on is %s, unless its title names nothing",
+    (op) => {
+      const { db } = openVectorBench()
+      const index = wordIndex(db)
+      connect(db, OTHER_ACCOUNT)
+      for (const chunk of COMMENTS) writeChunk(db, chunk)
+      commentsLive(db)
+      head(db, "i-1", op)
+
+      expect(queueUnembedded(db, index, { afterRowid: 0, limit: 10 }, at(5))).toEqual({
+        queued: 2,
+        lastRowid: rowidOf(db, "naming-elsewhere")
+      })
+      expect(queued(db).map((row) => row.chunkRowid)).toEqual(rowsOf(db, "bare", "naming-elsewhere"))
+    }
+  )
+
+  // The newest version of a comment says what the comment was made on now: of a title cut from an older one, nothing says what it names.
+  test("queues no comment's chunk that names something once the comment has a newer version, and any other chunk of an older version", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    for (const chunk of [...COMMENTS, cutFrom(KEYS, ["doc-keys"])]) writeChunk(db, chunk)
+    commentsLive(db)
+    head(db, "i-2", "upsert")
+    for (const objectId of ["c-1", "c-2"]) head(db, objectId, "upsert", { parentId: "i-2", latestSeq: 2 })
+    head(db, "doc-keys", "upsert", { latestSeq: 2 })
+
+    expect(queueUnembedded(db, index, { afterRowid: 0, limit: 10 }, at(5))).toEqual({ queued: 3, lastRowid: rowidOf(db, "keys") })
+    expect(queued(db).map((row) => row.chunkRowid)).toEqual(rowsOf(db, "bare", "naming-elsewhere", "keys"))
+  })
+
+  test("finds the other chunks of a thread by the thread's key and what a comment was made on by its id, and walks no other", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    for (const chunk of [...MESSAGE_CHUNKS, ...COMMENTS]) writeChunk(db, chunk)
+    messagesLive(db)
+    commentsLive(db)
+
+    const plan = planOf(db, (noting) => queueUnembedded(noting, index, { afterRowid: 0, limit: 10 }, at(5)))
+
+    expect(plan).toContain(UNIT_BY_KEY)
+    expect(plan).toContain(COMMENTED_ON_BY_ID)
+    expect(plan).not.toMatch(UNITS_OR_PARENTS_WALKED)
+    expect(plan).not.toMatch(HEADS_WALKED)
+  })
+
   test("queues a chunk again whose vector is of a text it no longer has", () => {
     const bench = openVectorBench()
     const index = wordIndex(bench.db)
@@ -450,6 +574,82 @@ describe("dueEmbeddings", () => {
     const plan = planOf(db, (noting) => dueEmbeddings(noting, index, { now: at(10), limit: 64 }))
 
     expect(plan).toContain(HEAD_BY_ID)
+    expect(plan).not.toMatch(HEADS_WALKED)
+  })
+
+  // Every chunk of a thread opens with the thread's first message: its title can hold the words of an object another chunk was cut from.
+  test.each(["tombstone", "absent"] as const)(
+    "takes every chunk of a thread off the queue once the newest version of a message any of them was cut from is %s",
+    (op) => {
+      const { db } = openVectorBench()
+      const index = wordIndex(db)
+      connect(db, OTHER_ACCOUNT)
+      queueAll(db, index, [cutFrom(KEYS, ["doc-keys"]), ...MESSAGE_CHUNKS])
+      head(db, "doc-keys", "upsert")
+      messagesLive(db)
+      const before = dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)
+      for (const objectId of ["m-2", "m-3"]) head(db, objectId, op)
+      // A thread of the same key under another account or source is another thread, and a message of the same id there another message.
+      head(db, "m-2", op, { accountId: OTHER_ACCOUNT })
+      head(db, "m-2", op, { source: "linear" })
+
+      expect(before).toEqual(["keys", "opening", "replies", "early", "late", "another", "elsewhere", "aside"])
+      // Of no other unit: the stretch of a channel loses only the chunk that was cut from the removed message.
+      const left = ["keys", "late", "another", "elsewhere", "aside"]
+      expect(dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)).toEqual(left)
+      expect(queued(db).map((row) => row.chunkRowid)).toEqual(rowsOf(db, ...left))
+    }
+  )
+
+  test.each(["tombstone", "absent"] as const)(
+    "takes a comment's chunk off the queue once the newest version of what the comment was made on is %s, unless its title names nothing",
+    (op) => {
+      const { db } = openVectorBench()
+      const index = wordIndex(db)
+      connect(db, OTHER_ACCOUNT)
+      queueAll(db, index, COMMENTS)
+      commentsLive(db)
+      const before = dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.chunkRowid)
+      head(db, "i-1", op)
+
+      expect(before).toEqual(rowsOf(db, "naming", "bare", "naming-elsewhere"))
+      expect(dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.chunkRowid)).toEqual(
+        rowsOf(db, "bare", "naming-elsewhere")
+      )
+      expect(queued(db).map((row) => row.chunkRowid)).toEqual(rowsOf(db, "bare", "naming-elsewhere"))
+    }
+  )
+
+  // The newest version of a comment says what the comment was made on now: of a title cut from an older one, nothing says what it names.
+  test("takes a comment's chunk that names something off the queue once the comment has a newer version, and no other chunk of an older one", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    queueAll(db, index, [...COMMENTS, cutFrom(KEYS, ["doc-keys"])])
+    commentsLive(db)
+    head(db, "i-2", "upsert")
+    for (const objectId of ["c-1", "c-2"]) head(db, objectId, "upsert", { parentId: "i-2", latestSeq: 2 })
+    head(db, "doc-keys", "upsert", { latestSeq: 2 })
+
+    expect(dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.chunkRowid)).toEqual(
+      rowsOf(db, "bare", "naming-elsewhere", "keys")
+    )
+    expect(queued(db).map((row) => row.chunkRowid)).toEqual(rowsOf(db, "bare", "naming-elsewhere", "keys"))
+  })
+
+  test("finds the other chunks of a thread by the thread's key and what a comment was made on by its id, and walks no other", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    queueAll(db, index, [...MESSAGE_CHUNKS, ...COMMENTS])
+    messagesLive(db)
+    commentsLive(db)
+
+    const plan = planOf(db, (noting) => dueEmbeddings(noting, index, { now: at(10), limit: 64 }))
+
+    expect(plan).toContain(UNIT_BY_KEY)
+    expect(plan).toContain(COMMENTED_ON_BY_ID)
+    expect(plan).not.toMatch(UNITS_OR_PARENTS_WALKED)
     expect(plan).not.toMatch(HEADS_WALKED)
   })
 
