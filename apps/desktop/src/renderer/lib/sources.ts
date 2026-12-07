@@ -6,6 +6,9 @@ import { dayInWords, timeOfDay } from "./meetings"
 /** A connected source as the core lists it. */
 export type Source = MethodResult<"sources.list">["accounts"][number]
 
+/** One stream of a source as the core lists it. */
+export type SourceStream = Source["streams"][number]
+
 // A line for each state the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
 const STATE_WORDS: Record<Source["status"], string> = {
   connected: t("Connected"),
@@ -76,6 +79,7 @@ export function accountStateInWords({ managed, configured, status }: Pick<Source
   return managed && !configured ? t("Finish setting up") : STATE_WORDS[status]
 }
 
+const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
 
 /** How many days after `now`'s day a moment's day lies, by this Mac's clock: 0 for today, 1 for tomorrow, less for a day past. */
@@ -180,4 +184,51 @@ function refusalInWords(code: string): string {
 /** What a row says of the credential last offered in place of the account's own, when the core did not take it; null otherwise. */
 export function candidateInWords({ candidate }: Pick<Source, "candidate">): string | null {
   return candidate?.state === "refused" ? refusalInWords(candidate.problem ?? "refused") : null
+}
+
+/**
+ * A stream's name as its row shows it: with a container's name in the place of its id, where the last check offered a
+ * container whose id is a whole part of the name. Parts are what ":" and "/" set apart.
+ */
+export function streamInWords(stream: string, offered: ReadonlyArray<{ id: string; name: string }>): string {
+  return stream
+    .split(/([:/])/)
+    .map((part) => offered.find(({ id }) => id === part)?.name ?? part)
+    .join("")
+}
+
+/** How far behind a stream is, in words; null under an hour, which every stream is between two reads at its own pace. */
+export function lagInWords(lagMs: number | null): string | null {
+  if (lagMs === null || lagMs < HOUR_MS) return null
+  if (lagMs < DAY_MS) return t("{count} h behind", { count: Math.floor(lagMs / HOUR_MS) })
+  const days = Math.floor(lagMs / DAY_MS)
+  return days === 1 ? t("1 day behind") : t("{count} days behind", { count: counted(days) })
+}
+
+/** Until when a stream's reading is limited, in words that never say who limits it: the source, or a pace Kuroko keeps of its own. */
+function limitInWords(limitedUntil: string, now: Date): string {
+  const until = new Date(limitedUntil)
+  const time = timeOfDay(limitedUntil)
+  if (daysAhead(until, now) === 0) return t("Reading is limited until {time}", { time })
+  return t("Reading is limited until {date}, {time}", { date: dateInWords(until, now), time })
+}
+
+/** How many of a stream's items are set aside to be read again, in words; null when none is. */
+function setAsideInWords(setAside: number | null): string | null {
+  if (setAside === null || setAside === 0) return null
+  return setAside === 1
+    ? t("1 item set aside to be read again")
+    : t("{count} items set aside to be read again", { count: counted(setAside) })
+}
+
+/** What a stream's row says beside when it was last read: how far behind it is, until when it is limited, what is set aside. */
+export function streamFactsInWords(
+  { lagMs, limitedUntil, setAside }: Pick<SourceStream, "lagMs" | "limitedUntil" | "setAside">,
+  { status }: Pick<Source, "status">,
+  now: Date
+): string[] {
+  // A paused account is not behind: nothing is to be read while it rests.
+  const lag = status === "paused" ? null : lagInWords(lagMs)
+  const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
+  return [lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
 }

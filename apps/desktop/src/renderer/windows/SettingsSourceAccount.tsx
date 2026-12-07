@@ -10,6 +10,8 @@ import {
   lastReadInWords,
   runFailureInWords,
   sourceKind,
+  streamFactsInWords,
+  streamInWords,
   type Source
 } from "@/lib/sources"
 import { cn } from "@/lib/utils"
@@ -46,9 +48,10 @@ export function SourceAccount({ source, now }: { source: Source; now: Date }) {
   )
 }
 
-/** The streams of one source: when each was last read through, and that its last run failed where it did. */
+/** The streams of one source: when each was last read through, how its reading stands, and that its last run failed where it did. */
 export function SourceStreams({ source, now }: { source: Source; now: Date }) {
   if (source.streams.length === 0) return null
+  const offered = source.check?.answer?.containers ?? []
   return (
     <Table>
       <thead>
@@ -58,13 +61,18 @@ export function SourceStreams({ source, now }: { source: Source; now: Date }) {
         </tr>
       </thead>
       <tbody>
-        {source.streams.map(({ stream, lastOkAt, lastError }) => {
-          const failure = runFailureInWords(lastError)
+        {source.streams.map((stream) => {
+          const failure = runFailureInWords(stream.lastError)
           return (
-            <tr key={stream}>
-              <RowName>{stream}</RowName>
+            <tr key={stream.stream}>
+              <RowName>{streamInWords(stream.stream, offered)}</RowName>
               <Cell>
-                {lastReadInWords(lastOkAt, now)}
+                {lastReadInWords(stream.lastOkAt, now)}
+                {streamFactsInWords(stream, source, now).map((fact) => (
+                  <span key={fact} className="ml-3 text-fg-3">
+                    {fact}
+                  </span>
+                ))}
                 {failure && <span className="ml-3 text-amber-200">{failure}</span>}
               </Cell>
             </tr>

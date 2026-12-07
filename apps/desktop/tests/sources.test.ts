@@ -11,13 +11,17 @@ import {
   credentialInWords,
   failuresInWords,
   holdingsInWords,
+  lagInWords,
   lastReadInWords,
   NO_SOURCE_IN_WORDS,
   runFailureInWords,
   sourceKind,
   sourceStateInWords,
+  streamFactsInWords,
+  streamInWords,
   type CredentialWords,
-  type Source
+  type Source,
+  type SourceStream
 } from "../src/renderer/lib/sources"
 import { unreadOf } from "../src/renderer/lib/unread"
 import type { CoreCallReply } from "../src/shared/ipc"
@@ -415,6 +419,122 @@ describe("that a stream's last run failed", () => {
   })
 })
 
+describe("a stream's name, as its row shows it", () => {
+  const TEAM = { id: "5b1f7c1e-2d3a-4e6f-8a9b-0c1d2e3f4a5b", name: "Engineering (ENG)" }
+  // The first one's id begins the second one's.
+  const REPOSITORIES = [
+    { id: "700", name: "acme/gears" },
+    { id: "7001", name: "acme/widgets" }
+  ]
+
+  it("puts a team's name in the place of its id", () => {
+    expect(streamInWords(`issues:${TEAM.id}`, [TEAM])).toBe("issues:Engineering (ENG)")
+  })
+
+  it("puts a repository's name in the place of its id", () => {
+    expect(streamInWords("7001/review_comments", REPOSITORIES)).toBe("acme/widgets/review_comments")
+  })
+
+  it("leaves an id that only begins another part", () => {
+    expect(streamInWords("700/issues", REPOSITORIES)).toBe("acme/gears/issues")
+    expect(streamInWords("7001/issues", REPOSITORIES)).toBe("acme/widgets/issues")
+    expect(streamInWords("70/issues", REPOSITORIES)).toBe("70/issues")
+  })
+
+  it("leaves a name with no container, and every name when nothing was offered", () => {
+    const sample = ["docs", "github", "linear", "meetings", "people", "slack"]
+
+    expect(streamInWords("people", [TEAM, ...REPOSITORIES])).toBe("people")
+    expect(sample.map((stream) => streamInWords(stream, []))).toEqual(sample)
+    // A container that the credential is offered no more is named by its id.
+    expect(streamInWords(`issues:${TEAM.id}`, REPOSITORIES)).toBe(`issues:${TEAM.id}`)
+  })
+})
+
+describe("how far behind a stream is, in words", () => {
+  it("says nothing of a lag under an hour: nothing at 3,599,999 ms, and 1 h behind at 3,600,000", () => {
+    expect(lagInWords(0)).toBeNull()
+    expect(lagInWords(3_599_999)).toBeNull()
+    expect(lagInWords(3_600_000)).toBe("1 h behind")
+  })
+
+  it("counts whole hours: 1 h behind at 7,199,999 and 2 h behind at 7,200,000", () => {
+    expect(lagInWords(7_199_999)).toBe("1 h behind")
+    expect(lagInWords(7_200_000)).toBe("2 h behind")
+  })
+
+  it("is 23 h behind at 86,399,999 and 1 day behind at 86,400,000", () => {
+    expect(lagInWords(86_399_999)).toBe("23 h behind")
+    expect(lagInWords(86_400_000)).toBe("1 day behind")
+  })
+
+  it("is 2 days behind at 172,800,000, and sets the thousands of its days apart", () => {
+    expect(lagInWords(172_799_999)).toBe("1 day behind")
+    expect(lagInWords(172_800_000)).toBe("2 days behind")
+    expect(lagInWords(1_000 * 86_400_000)).toBe("1,000 days behind")
+  })
+
+  it("says nothing of a stream the core gives no lag for", () => {
+    expect(lagInWords(null)).toBeNull()
+  })
+})
+
+describe("what a stream's row says beside when it was last read", () => {
+  type Reading = Pick<SourceStream, "lagMs" | "limitedUntil" | "setAside">
+
+  /** What is said of a stream with no lag, no limit and nothing set aside unless the test says more, a time's blank made a plain one. */
+  function facts(more: Partial<Reading>, status: Source["status"] = "connected"): string[] {
+    const stream = { lagMs: 0, limitedUntil: null, setAside: 0, ...more }
+    return streamFactsInWords(stream, { status }, NOW).map((fact) => fact.replace(/\s/g, " "))
+  }
+
+  it("says nothing of the lag of an account that is paused", () => {
+    expect(facts({ lagMs: 259_200_000 }, "paused")).toEqual([])
+    expect(facts({ lagMs: 259_200_000 })).toEqual(["3 days behind"])
+    expect(facts({ lagMs: 259_200_000 }, "error")).toEqual(["3 days behind"])
+  })
+
+  it("says until when reading is limited by the time alone on this day, and with the date on another, and never who limits it", () => {
+    const today = facts({ limitedUntil: at(2026, 12, 6, 15, 55) })
+    const tomorrow = facts({ limitedUntil: at(2026, 12, 7, 0, 5) })
+
+    expect(today).toEqual(["Reading is limited until 3:55 PM"])
+    expect(tomorrow).toEqual(["Reading is limited until December 7, 12:05 AM"])
+    // The time can be a pace Kuroko keeps of its own as well as a source's refusal.
+    expect([...today, ...tomorrow].filter((fact) => /refus|source/i.test(fact))).toEqual([])
+  })
+
+  it("takes this day to end at 23:59, and gives the date from 00:00 of the next", () => {
+    expect(facts({ limitedUntil: at(2026, 12, 6, 23, 59) })).toEqual(["Reading is limited until 11:59 PM"])
+    expect(facts({ limitedUntil: at(2026, 12, 7, 0, 0) })).toEqual(["Reading is limited until December 7, 12:00 AM"])
+  })
+
+  it("says the limit of an account that is paused as of any other", () => {
+    expect(facts({ limitedUntil: at(2026, 12, 6, 15, 55) }, "paused")).toEqual(["Reading is limited until 3:55 PM"])
+  })
+
+  it("counts what is set aside: nothing for 0, one, two, and 1,000 with its thousands set apart", () => {
+    expect([0, 1, 2, 1_000].map((setAside) => facts({ setAside }))).toEqual([
+      [],
+      ["1 item set aside to be read again"],
+      ["2 items set aside to be read again"],
+      ["1,000 items set aside to be read again"]
+    ])
+  })
+
+  it("gives the facts in one order: the lag, the limit, what is set aside", () => {
+    expect(facts({ lagMs: 7_200_000, limitedUntil: at(2026, 12, 6, 15, 55), setAside: 3 })).toEqual([
+      "2 h behind",
+      "Reading is limited until 3:55 PM",
+      "3 items set aside to be read again"
+    ])
+  })
+
+  it("has no fact for a stream of an account the core does not run", () => {
+    expect(streamFactsInWords(NOT_RUN, { status: "connected" }, NOW)).toEqual([])
+  })
+})
+
 /** Lets everything that promises already settled have set off run. */
 function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
@@ -528,6 +648,8 @@ describe("every one of the panel's texts", () => {
       lastReadInWords(null, new Date(2026, 11, 5, 15, 30)),
       ...Object.values(LINES).map(({ words }) => words),
       ...["other_identity", "auth_failed", "forbidden"].map((problem) => candidateInWords(refused(problem))),
+      lagInWords(86_400_000),
+      streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
       // One with a placeholder is listed as it is written, and so is each half of what a source holds.
       "Acts as {name}",
       "1 event",
@@ -542,7 +664,12 @@ describe("every one of the panel's texts", () => {
       "The last check could not be made ({code}). Check again in a moment.",
       "The credential was to stop working on {date}. Check it, and replace it if the source refuses it.",
       "The credential stops working on {date}.",
-      "The new credential could not be checked ({code}), so Kuroko kept the old one. Try again in a moment."
+      "The new credential could not be checked ({code}), so Kuroko kept the old one. Try again in a moment.",
+      "{count} h behind",
+      "{count} days behind",
+      "Reading is limited until {time}",
+      "Reading is limited until {date}, {time}",
+      "{count} items set aside to be read again"
     ]
     for (const text of told) expect(listed).toContain(text)
   })
