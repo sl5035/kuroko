@@ -130,6 +130,11 @@ function pullRequest(assignee: string | null, owners: string[], changes: Change[
   }
 }
 
+/** A removal of an object of the tracker that says a document went: it has no content, so no schema holds it to its object's kind. */
+function removalAsDocument(op: "tombstone" | "absent", objectId: string, minute: number): SourceEvent {
+  return removal(op, document(objectId, {}, { source: "linear" }), at(minute))
+}
+
 /** Stores by hand a version of the issue as another build might have stored it: the append takes no content the schema refuses. */
 function refused(db: Db, minute: number): string {
   const eventId = `event-by-hand-${minute}`
@@ -299,6 +304,18 @@ describe("the facts job", () => {
     expect(queued(bench.db)).toEqual([])
 
     append(bench, [removal("tombstone", version(0), at(3)), removal("absent", other, at(3))])
+
+    expect(queued(bench.db).map((job) => job.key)).toEqual(['["acct-work","linear","issue-1"]', '["acct-work","linear","issue-2"]'])
+  })
+
+  test("is queued for a removal that names another kind than the item's: a deletion stored behind a newer version, and an absence", async () => {
+    const bench = openBench()
+    const other = issue("issue-2", { key: "ENG-143" })
+    append(bench, [version(0), version(9), other])
+    await reader(bench).read()
+    expect(queued(bench.db)).toEqual([])
+
+    append(bench, [removalAsDocument("tombstone", ITEM.objectId, 3), removalAsDocument("absent", other.objectId, 3)])
 
     expect(queued(bench.db).map((job) => job.key)).toEqual(['["acct-work","linear","issue-1"]', '["acct-work","linear","issue-2"]'])
   })
@@ -747,6 +764,22 @@ describe("the facts of an item that is gone", () => {
     expect(told).toEqual([[SUBJECT], [SUBJECT], [SUBJECT]])
   })
 
+  test("stop being believed also where the absence names another kind than the item's, by the reading the log asks for: one object under an id", async () => {
+    const bench = openBench()
+    const { told, seams } = reader(bench)
+    const readWhatIsQueued = (): Promise<RunSummary> => drain(bench, factDerivationHandlers(seams), { ignoreDelays: true })
+    append(bench, [version(5, [handOver(5)])])
+    await readWhatIsQueued()
+
+    append(bench, [removalAsDocument("absent", ITEM.objectId, 7)])
+    expect(await readWhatIsQueued()).toEqual({ done: 1, failed: 0 })
+
+    expect(held(bench.db, "owner")).toBe("")
+    expect(bench.db.all("SELECT retract_reason AS reason, count(*) AS n FROM fact GROUP BY 1")).toEqual([{ reason: "gone", n: 3 }])
+    expect(count(bench.db, "claim")).toBe(0)
+    expect(told).toEqual([[SUBJECT], [SUBJECT]])
+  })
+
   test("leave an item that is out of sight under the name it has: a version that arrived behind the absence gave its head another key, and the job writes no name", async () => {
     const bench = openBench()
     const { read } = reader(bench)
@@ -928,6 +961,22 @@ describe("an item that an earlier build stored", () => {
 
     // Out of sight it is a document still: nothing of it is this reader's to take back.
     append(bench, [removal("absent", page, at(5))])
+    expect(await reader(bench).read(object)).toEqual({ done: 1, failed: 0 })
+    bringFactsUpToDate(bench, subjectId)
+    expect(count(bench.db, "claim")).toBe(1)
+  })
+
+  test("is the only kind of object read also where a document's absence says that an issue went: what another reader stored of it stays", async () => {
+    const bench = openBench()
+    const page = document("doc-1")
+    append(bench, [page])
+    const object = { accountId: ACCOUNT, source: page.source, objectId: page.objectId }
+    const subjectId = ensureEntity(bench.db, { ...object, type: "document", label: "Launch plan" }, at(0))
+    insertClaim(bench.db, said({ key: { subjectId, predicate: "status" }, object, kind: "category", value: "open", at: at(0) }))
+
+    append(bench, [removal("absent", issue(page.objectId, {}, { source: page.source }), at(5))])
+
+    expect(queued(bench.db)).toEqual([])
     expect(await reader(bench).read(object)).toEqual({ done: 1, failed: 0 })
     bringFactsUpToDate(bench, subjectId)
     expect(count(bench.db, "claim")).toBe(1)

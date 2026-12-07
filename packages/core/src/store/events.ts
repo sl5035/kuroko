@@ -33,7 +33,7 @@ export interface NewEvent extends ObjectRef {
   payloadJson: string | null
 }
 
-/** The newest version of an object. After a removal it keeps what placed the object, so the unit it was in can be found. */
+/** The newest version of an object. After a removal it keeps the object's kind and what placed it, so the unit it was in can be found. */
 export interface ObjectHead extends ObjectRef {
   kind: string
   latestSeq: number

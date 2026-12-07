@@ -585,6 +585,21 @@ describe("deriving what was removed", () => {
     expect(search(bench.db, "signing")).toEqual([])
   })
 
+  test("a deleted issue takes its comments out of sight with it also where the deletion names a kind that has no comments", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), comment("c1", { parentId: "issue-1" })])
+    await deriveQueued(bench)
+    const before = search(bench.db, "signing").length
+
+    append(bench, [removal("tombstone", message("issue-1", {}, { source: "linear" }), at(30))])
+    await deriveQueued(bench)
+
+    expect(before).toBe(2)
+    // A removal says nothing of what its object is: the issue's head does, and an issue's live comments go out of sight with it.
+    expect(storedChunks(bench.db)).toEqual([])
+    expect(search(bench.db, "signing")).toEqual([])
+  })
+
   test("an absent object loses its chunks and keeps its content, and a later version brings the chunks back", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1")])

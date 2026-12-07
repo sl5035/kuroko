@@ -440,6 +440,63 @@ describe("appendBatch", () => {
     }
   )
 
+  test.each([
+    ["a deletion", "tombstone"],
+    ["an absence", "absent"]
+  ] as const)(
+    "a removal says nothing of what its object is: after %s that names another kind, the head is of the kind the newest content gave it, in whatever order they arrive",
+    (_what, op) => {
+      const first = issue("issue-1")
+      const second = issue("issue-1", {}, { occurredAt: at(5) })
+      const gone = removal(op, document("issue-1", {}, { source: "linear" }), at(7))
+      const orders = [
+        [first, second, gone],
+        [first, gone, second],
+        [second, gone, first],
+        [gone, first, second],
+        [gone, second, first]
+      ]
+
+      for (const [order, arriving] of orders.entries()) {
+        const bench = openBench()
+        for (const event of arriving) append(bench, [event])
+
+        expect(head(bench, "linear", "issue-1"), `order ${order}`).toMatchObject({ kind: "issue", op, occurredAt: at(7) })
+        // The log keeps the removal under the kind it names, which is part of what names an event.
+        expect(bench.db.all("SELECT kind FROM source_event WHERE op <> 'upsert'"), `order ${order}`).toEqual([{ kind: "document" }])
+      }
+    }
+  )
+
+  // Whether a deletion hides the comments on its object is asked of the object's kind as its head holds it, not of the kind
+  // the removal names: a removal says nothing of what its object is.
+  test.each([
+    ["a pull request", { ...removal("tombstone", issue("issue-1"), at(7)), kind: "pull_request" }],
+    ["a document", removal("tombstone", document("issue-1", {}, { source: "linear" }), at(7))]
+  ] as const)(
+    "a deletion of an issue written under %s hides both the issue's live comments, in whatever order the issue and the deletion arrive",
+    (_what, gone) => {
+      const first = issue("issue-1")
+      const second = issue("issue-1", {}, { occurredAt: at(5) })
+      const orders = [
+        [first, second, gone],
+        [first, gone, second],
+        [second, gone, first],
+        [gone, first, second],
+        [gone, second, first]
+      ]
+
+      for (const [order, arriving] of orders.entries()) {
+        const bench = openBench()
+        append(bench, [comment("comment-1", { createdAt: at(1) }), comment("comment-2", { createdAt: at(2) })])
+        for (const event of arriving) append(bench, [event])
+
+        const comments = ["comment-1", "comment-2"].map((objectId) => head(bench, "linear", objectId))
+        expect(comments, `order ${order}`).toMatchObject([{ op: "absent" }, { op: "absent" }])
+      }
+    }
+  )
+
   test("a version that turns up after the deletion is stored without its content", () => {
     const bench = openBench()
     append(bench, [message("m1", { text: "The first wording." })])
@@ -1108,6 +1165,16 @@ describe("appendBatch and the units an event leaves stale", () => {
     bench.db.exec("DELETE FROM job")
 
     append(bench, [removal("tombstone", message("m2"), at(2))])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1", `window:C-launch:${at(0)}`])
+  })
+
+  test("losing its only reply to a removal that names another kind sends a message back to its window all the same", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { parentId: "m1", createdAt: at(1) })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [removal("tombstone", document("m2", {}, { source: "slack" }), at(2))])
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1", `window:C-launch:${at(0)}`])
   })

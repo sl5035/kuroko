@@ -88,6 +88,8 @@ interface StaleUnit {
 
 /** What storing an event did beside adding it to the log. */
 interface Appended {
+  /** What kind of thing the event's object is, which a removal does not say. */
+  kind: string
   /** The keys of the units the event leaves stale. */
   staleKeys: string[]
   /** Whether content the store held was erased for it. */
@@ -229,7 +231,7 @@ function store(
     for (const subjectId of appended?.changedSubjects ?? []) changedSubjects.add(subjectId)
     const written = appended === undefined ? [] : [{ op: event.op, staleKeys: appended.staleKeys }]
     // An item's own record is read for facts again whenever the log gains a version of it, a removal too.
-    if (appended !== undefined && hasFacts(kind)) tracked.set(JSON.stringify([source, objectId]), { accountId, source, objectId })
+    if (appended !== undefined && hasFacts(appended.kind)) tracked.set(JSON.stringify([source, objectId]), { accountId, source, objectId })
     // What was made on a deleted object goes out of sight with it, in the same transaction: its own stream may never say so.
     for (const absence of appended?.deleted === true ? commentAbsences(db, { accountId, source, objectId }, event) : []) {
       const hidden = appendEvent(db, { accountId, stream }, absence, receivedAt)
@@ -347,7 +349,8 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
   const staleKeys = [...stale, ...taken]
   // Who and what the event names is stored with it, so that no reader meets an event whose people and names are still to come.
   recordNames(db, accountId, event, { newest, kept: !withoutContent, at: receivedAt })
-  if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
+  const kind = objectKind(head, event)
+  if (event.op !== "tombstone") return { kind, staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
@@ -357,10 +360,11 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
   // Last, since the erasure took the object's names with it: one that a newer version keeps live is named again from what is left.
   nameAfterDeletion(db, accountId, event, receivedAt)
   return {
+    kind,
     staleKeys,
     erased: payloads + erasedAnswers.length + taken.length + changedSubjects.length > 0,
     erasedAnswers,
-    deleted: newest && COMMENTED_KINDS.has(event.kind),
+    deleted: newest && COMMENTED_KINDS.has(kind),
     changedSubjects
   }
 }
@@ -386,11 +390,11 @@ function commentAbsences(db: Db, parent: ObjectRef, deletion: Pick<SourceEvent, 
 
 /** Takes in a version older than the head: it is kept in the log, moves no head and leaves no unit stale. */
 function keepHead(db: Db, ref: ObjectRef, head: ObjectHead, event: SourceEvent): string[] {
-  // A removal's head keeps what placed the newest version before it, also when that version arrives after the removal.
+  // A removal's head keeps the kind and the place of the newest version before it, also when that version arrives after the removal.
   if (event.payload !== null && head.op !== "upsert" && !hasLaterVersion(db, ref, event, "upsert")) {
     const placement = placementOf(event.payload)
     // A deletion's head keeps no key, whenever the version that held one arrives.
-    writeHead(db, { ...head, ...placement, key: head.op === "tombstone" ? null : placement.key })
+    writeHead(db, { ...head, kind: event.kind, ...placement, key: head.op === "tombstone" ? null : placement.key })
   }
   return []
 }
@@ -399,21 +403,21 @@ function keepHead(db: Db, ref: ObjectRef, head: ObjectHead, event: SourceEvent):
 function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number, stream: string): string[] {
   const next = headAfter(ref, head, event, seq, stream)
   // A message that gains its first reply leaves its channel's window for its own thread, and goes back when it loses the last.
-  const parents = event.kind === "message" ? [head?.parentId, next.parentId] : []
+  const parents = next.kind === "message" ? [head?.parentId, next.parentId] : []
   const watched = new Set([ref.objectId, ...parents].filter((id) => typeof id === "string"))
   const unitsBefore = unitKeysOf(db, ref, watched)
-  const labelBefore = commentLabel(db, ref, event.kind)
+  const labelBefore = commentLabel(db, ref, next.kind)
   writeHead(db, next)
   const stale = new Set([...unitsBefore, ...unitKeysOf(db, ref, watched)])
   // A comment's title names what it was made on, so a new name there leaves the comments' units stale.
-  if (commentLabel(db, ref, event.kind) !== labelBefore) for (const comment of liveComments(db, ref)) stale.add(unitKeyOf(comment))
+  if (commentLabel(db, ref, next.kind) !== labelBefore) for (const comment of liveComments(db, ref)) stale.add(unitKeyOf(comment))
   return [...stale]
 }
 
 function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number, stream: string): ObjectHead {
   const version = {
     ...ref,
-    kind: event.kind,
+    kind: objectKind(head, event),
     latestSeq: seq,
     op: event.op,
     occurredAt: event.occurredAt,
@@ -425,6 +429,11 @@ function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEv
   const { createdAt, parentId, containerId, key } = head ?? { createdAt: null, parentId: null, containerId: null, key: null }
   // The key is how people name the object: a deletion takes it, and an object that is only out of sight keeps it.
   return { ...version, createdAt, parentId, containerId, key: event.op === "tombstone" ? null : key }
+}
+
+/** What kind of thing an event's object is: a removal names any kind and says nothing of it, so what the head knew stands. */
+function objectKind(head: ObjectHead | undefined, event: SourceEvent): string {
+  return event.payload === null && head !== undefined ? head.kind : event.kind
 }
 
 /** What places an object among the others, as its content says it. */
