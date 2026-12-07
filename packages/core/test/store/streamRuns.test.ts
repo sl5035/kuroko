@@ -47,24 +47,26 @@ function failing(db: Db, ref: StreamRef, runs: number, fromMinute = 1): number[]
 }
 
 describe("readStreamRun", () => {
-  test("is neither reconciling nor failing for a stream no run has touched", () => {
+  test("is not reconciling for a stream no run has touched", () => {
     const { db } = openBench()
 
-    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: false, unavailableRuns: 0 })
+    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: false })
     expect(streams(db)).toEqual([])
   })
 
-  test("says of one stream alone that it is read again from its start, and how many runs in a row found its source unavailable", () => {
+  test("says of one stream alone that it is read again from its start, and nothing of how many runs found its source unavailable", () => {
     const { db } = openBench()
     connect(db, OTHER_ACCOUNT)
     for (const ref of [TRACKER, CHAT, ELSEWHERE]) saveCursor(db, ref, { cursor: { page: 3 }, windowEnd: at(0), at: at(0) })
     restartStream(db, TRACKER, at(1))
     failing(db, TRACKER, 2)
 
-    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: true, unavailableRuns: 2 })
-    expect([CHAT, ELSEWHERE].map((ref) => readStreamRun(db, ref))).toEqual([
-      { reconcile: false, unavailableRuns: 0 },
-      { reconcile: false, unavailableRuns: 0 }
+    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: true })
+    expect([CHAT, ELSEWHERE].map((ref) => readStreamRun(db, ref))).toEqual([{ reconcile: false }, { reconcile: false }])
+    expect(streams(db)).toMatchObject([
+      { ...ELSEWHERE, reconcile: 0, unavailableRuns: 0 },
+      { ...CHAT, reconcile: 0, unavailableRuns: 0 },
+      { ...TRACKER, reconcile: 1, unavailableRuns: 2 }
     ])
   })
 })
@@ -84,7 +86,7 @@ describe("countUnavailableRun", () => {
       [2, null, at(2)],
       [3, "unavailable", at(3)]
     ])
-    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: false, unavailableRuns: 3 })
+    expect(streams(db)).toMatchObject([{ ...TRACKER, reconcile: 0, unavailableRuns: 3 }])
   })
 
   test("makes the row of a stream no run has touched, and leaves a cursor where it is", () => {
@@ -255,7 +257,7 @@ describe("endReconcile", () => {
       { ...CHAT, ...marked },
       { ...TRACKER, ...marked, reconcile: 0, unavailableRuns: 1, updatedAt: at(3) }
     ])
-    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: false, unavailableRuns: 1 })
+    expect(readStreamRun(db, TRACKER)).toEqual({ reconcile: false })
   })
 })
 

@@ -12,7 +12,6 @@ import {
   insertManagedAccount,
   openJob,
   readAccountState,
-  readStreamRun,
   restartUnavailableWaits,
   saveAccountConfig,
   saveCheckAnswer,
@@ -284,7 +283,7 @@ describe("queueReads", () => {
     expect(meanwhile).toEqual([{ ...readDue(OWN, "issues", 0), status: "running" }])
     expect(summary).toEqual({ done: 1, failed: 0 })
     expect(asked(tracker).reads).toBe(1)
-    expect(readStreamRun(db, { accountId: OWN, stream: "issues" }).unavailableRuns).toBe(1)
+    expect(db.get("SELECT unavailable_runs AS runs FROM sync_stream WHERE account_id = ? AND stream = 'issues'", OWN)).toEqual({ runs: 1 })
     // Asked for again, the read would be due at once, find its source away a second time and wait 300,000 ms.
     expect(queued(bench)).toEqual([readDue(OWN, "issues", 5_000 + 60_000)])
   })

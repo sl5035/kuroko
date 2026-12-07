@@ -6,18 +6,12 @@ import type { Db } from "./database"
 export interface StreamRun {
   /** Whether the stream is being read again from its start: what that read stores is marked as reconciling. */
   reconcile: boolean
-  /** How many runs in a row found the stream's source unavailable. */
-  unavailableRuns: number
 }
 
-/** What a run of a stream must know as it starts; a stream no run has touched is neither reconciling nor failing. */
+/** What a run of a stream must know as it starts; a stream no run has touched is not reconciling. */
 export function readStreamRun(db: Db, { accountId, stream }: StreamRef): StreamRun {
-  const row = db.get<{ reconcile: number; unavailableRuns: number }>(
-    "SELECT reconcile, unavailable_runs AS unavailableRuns FROM sync_stream WHERE account_id = ? AND stream = ?",
-    accountId,
-    stream
-  )
-  return { reconcile: row?.reconcile === 1, unavailableRuns: row?.unavailableRuns ?? 0 }
+  const row = db.get<{ reconcile: number }>("SELECT reconcile FROM sync_stream WHERE account_id = ? AND stream = ?", accountId, stream)
+  return { reconcile: row?.reconcile === 1 }
 }
 
 /** Counts one more run in a row that found the source unavailable, and returns the count; from `shownFrom` on it is the stream's error. */

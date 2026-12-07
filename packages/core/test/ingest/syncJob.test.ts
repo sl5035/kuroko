@@ -257,9 +257,16 @@ function outcomes({ logger }: Bench): unknown[] {
   return logger.records.flatMap((record) => (record.event === "sync_run" ? [record.fields.outcome] : []))
 }
 
+/** How many runs in a row found the source of the account's issues unavailable, as the store holds it. */
+function unavailableRuns(db: Db): number | undefined {
+  const { accountId, stream } = ISSUES
+  return db.get<{ runs: number }>("SELECT unavailable_runs AS runs FROM sync_stream WHERE account_id = ? AND stream = ?", accountId, stream)
+    ?.runs
+}
+
 /** How the runs of the account's issues stand, with the error the stream shows. */
 function standing({ db }: Bench) {
-  return { ...readStreamRun(db, ISSUES), lastError: readStream(db, ISSUES)?.lastError ?? null }
+  return { ...readStreamRun(db, ISSUES), unavailableRuns: unavailableRuns(db), lastError: readStream(db, ISSUES)?.lastError ?? null }
 }
 
 /** The tracker's entry with a connector that keeps the signal it is handed to itself: its read goes on after it was called off. */
@@ -873,7 +880,7 @@ describe("the job that reads a stream", () => {
     await run(desk)
 
     expect(readStream(db, ISSUES)).toMatchObject({ cursor: 2, lastOkAt: null, lastError: null })
-    expect(readStreamRun(db, ISSUES).unavailableRuns).toBe(2)
+    expect(unavailableRuns(db)).toBe(2)
     expect(reads(desk.bench)).toEqual([waiting("issues", 60_000 + 300_000)])
   })
 
