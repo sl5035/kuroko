@@ -1,6 +1,5 @@
 import { VISIBILITIES, type EventKind, type PayloadOf, type Visibility } from "../connectors/contract"
 import { KurokoError } from "../platform/errors"
-import { BARE_COMMENT_TITLE } from "../store/vectors"
 
 const WINDOW_MINUTES = 15
 const LINES_PER_WINDOW = 8
@@ -233,7 +232,7 @@ function objectShape(
   if (member.kind !== "comment")
     return { kind: member.kind, title: `${member.payload.key} ${member.payload.title}`.trim(), titleObjectId: null, members: [member] }
   const label = parentLabel(parent)
-  if (label === null) return { kind: "comment", title: BARE_COMMENT_TITLE, titleObjectId: null, members: [member] }
+  if (label === null) return { kind: "comment", title: "Comment", titleObjectId: null, members: [member] }
   return { kind: "comment", title: `Comment on ${label}`, titleObjectId: member.payload.parentId, members: [member] }
 }
 

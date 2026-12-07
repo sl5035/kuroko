@@ -39,32 +39,12 @@ export interface VectorCounts {
   waiting: number
 }
 
-/**
- * The title of a comment's chunk that names nothing. Under any other title it names what the comment was made on, an object
- * no span of it names: the embedding queue tells by the title whether that object's words are still in the chunk.
- */
-export const BARE_COMMENT_TITLE = "Comment"
-
 const INDEX_COLUMNS = "name, model, dimensions"
 // The whole vectors lie eight to a block: a search reads back a hundred of them one at a time, and a block is read from its start.
 const FULL_VECTORS_PER_BLOCK = 8
 const TIME_DIGITS = 17
 // The accounts whose removal was asked for: nothing of theirs is sent to a model, and their chunks are on their way out.
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
-// The newest version of the object a span names, for a chunk `c`. It is looked up by its id: a join here walks all of an account's.
-const SPAN_HEAD = "FROM object_head h WHERE h.account_id = c.account_id AND h.source = c.source AND h.object_id = span.value ->> 'objectId'"
-// Whether the title of a comment's chunk `c` may name an object removed since. The head `h` of the comment says what it was made on
-// only while the chunk is cut from the comment's newest version: of a title cut from an older one, nothing says what it names.
-const NAMES_A_REMOVED_OBJECT = `c.unit_kind = 'comment' AND c.title <> '${BARE_COMMENT_TITLE}'
-  AND (h.latest_seq <> span.value ->> 'eventSeq' OR (SELECT p.op FROM object_head p
-    WHERE p.account_id = h.account_id AND p.source = h.source AND p.object_id = h.parent_id) <> 'upsert')`
-// Whether a chunk `c` holds words of an object deleted or out of sight since, until its unit is cut again: in its text or in its title.
-// Every chunk of a thread opens with the thread's first message, so a thread's chunk is asked about the thread's other chunks too.
-const HOLDS_A_REMOVED_OBJECT = `(
-  EXISTS (SELECT 1 FROM json_each(c.spans_json) span WHERE (SELECT h.op <> 'upsert' OR (${NAMES_A_REMOVED_OBJECT}) ${SPAN_HEAD}))
-  OR (c.unit_kind = 'thread' AND EXISTS (SELECT 1 FROM chunk u, json_each(u.spans_json) span
-    WHERE u.account_id = c.account_id AND u.source = c.source AND u.unit_key = c.unit_key AND u.ordinal <> c.ordinal
-      AND (SELECT h.op ${SPAN_HEAD}) <> 'upsert')))`
 const CURRENT_VECTOR = "SELECT 1 FROM chunk_embedding e WHERE e.chunk_rowid = c.rowid AND e.index_name = ?1 AND e.text_hash = c.text_hash"
 // What `timeKey` gives the time of a chunk `c`, worked out by the database: every stored time has the one fixed form.
 const CHUNK_TIME_KEY = "CAST(replace(replace(replace(replace(replace(c.ts, '-', ''), 'T', ''), ':', ''), '.', ''), 'Z', '') AS INTEGER)"
@@ -211,7 +191,6 @@ export function queueUnembedded(
     `INSERT INTO embed_queue (chunk_rowid, index_name, text_hash, next_at)
      SELECT c.rowid, ?1, c.text_hash, ?2 FROM chunk c
      WHERE c.rowid > ?3 AND c.rowid <= ?4 AND c.account_id NOT IN ${BEING_REMOVED} AND NOT EXISTS (${CURRENT_VECTOR})
-       AND NOT ${HOLDS_A_REMOVED_OBJECT}
      ON CONFLICT (chunk_rowid, index_name) DO NOTHING`,
     index.name,
     at,
@@ -222,15 +201,15 @@ export function queueUnembedded(
 }
 
 /**
- * Takes the chunks that are due for embedding, in the order they were queued, at most `limit`: none while any chunk of the index is
- * put off after a failure, which leaves the provider alone. Dropped: one of an account being removed, or holding a removed object's words.
+ * Takes the chunks that are due for embedding, in the order they were queued, at most `limit`: none while any chunk of the
+ * index is put off after a failure, which leaves the provider alone till then. One of an account being removed is dropped.
  */
 export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now: string; limit: number }): DueEmbedding[] {
   return db.transaction(() => {
     // Ordered as the queue's index is, so that taking a few of very many rows sorts nothing.
     const due = db.all<DueEmbedding & { removing: number }>(
       `SELECT q.chunk_rowid AS chunkRowid, c.text_hash AS textHash, q.attempts, c.title, c.text,
-         (c.account_id IN ${BEING_REMOVED} OR ${HOLDS_A_REMOVED_OBJECT}) AS removing
+         c.account_id IN ${BEING_REMOVED} AS removing
        FROM embed_queue q JOIN chunk c ON c.rowid = q.chunk_rowid
        WHERE q.index_name = ?1 AND NOT EXISTS (SELECT 1 FROM embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)
        ORDER BY q.next_at, q.rowid LIMIT ?3`,

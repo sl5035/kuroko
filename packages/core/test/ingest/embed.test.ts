@@ -197,29 +197,42 @@ describe("deriving with an embedding model in use", () => {
     ])
   })
 
-  // The worker takes such a chunk off the queue while its comment has a newer version: only the cut can tell that it stays after all.
-  test("queues a chunk that stays as it is and lost its place in the queue while the comment it was cut from had a newer version", async () => {
+  // A newer version is no removal: until its unit is cut again the chunk stays what a search finds, and what the worker sends.
+  test("a chunk keeps its place in the queue while the comment it was cut from has a newer version, and the cut that leaves it as it is queues nothing", async () => {
     const { bench, models, deps } = await benchWith([QUORUM, NOTE])
     const titled = "Comment on OPS-7 Zebrafinch quorum"
     // The comment again, word for word and of the same moment, under a name that sorts after: its chunk is what it was, time and all.
     append(bench, [{ ...NOTE, sourceVersion: `${NOTE.sourceVersion}-seen-again` }])
     const whileNewer = await embedBatch(deps)
-    const afterTheWorker = queued(bench.db)
 
     await derive(bench, models)
-    const afterTheCut = queued(bench.db).map((row) => row.chunkRowid)
-    await embedBatch(deps)
+    const afterTheCut = { queued: queued(bench.db), batch: await embedBatch(deps) }
 
-    // The item's own chunk is sent, and the comment's is held.
-    expect(whileNewer).toEqual({ embedded: 1, more: false, retryAt: null })
-    expect(afterTheWorker).toEqual([])
+    // Both chunks were due, and are sent in the one batch.
+    expect(whileNewer).toEqual({ embedded: 2, more: false, retryAt: null })
     expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual([titled, "OPS-7 Zebrafinch quorum"])
-    expect(afterTheCut).toEqual([rowOf(bench, titled)])
+    expect(afterTheCut).toEqual({ queued: [], batch: NOTHING_TO_DO })
     expect(models.calls.map((call) => call.texts)).toEqual([
-      [expect.stringMatching(/^OPS-7 Zebrafinch quorum\n/)],
-      [`${titled}\n${NOTE_TEXT}`]
+      [expect.stringMatching(/^OPS-7 Zebrafinch quorum\n/), `${titled}\n${NOTE_TEXT}`]
     ])
     expect(embeddings(bench.db)).toHaveLength(2)
+  })
+
+  // A cut queues what it wrote. A chunk that has no vector for another reason is the job's that queues every such chunk.
+  test("a cut that writes no chunk queues none and makes no index, though a chunk of its unit has no vector yet", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    append(bench, [PLAN])
+    // Cut with no embedding model in use: the chunk waits for no vector.
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+
+    expect(deriveUnit({ ...bench, models }, PLAN_UNIT)).toEqual({ written: 0, deleted: 0, unchanged: 1 })
+
+    expect(queued(bench.db)).toEqual([])
+    expect(findVectorIndex(bench.db, WORD_MODEL)).toBeUndefined()
+    // The job that queues every chunk without a vector is what finds it.
+    expect(await queueAllUnembedded({ ...bench, models })).toBe(1)
+    expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Launch plan")])
   })
 
   test("asked to rewrite every chunk, queues none that has the vector of its text", async () => {

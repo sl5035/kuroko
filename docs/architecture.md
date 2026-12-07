@@ -139,7 +139,7 @@ The fast path is a fixed plan with no tools.
 |---|---|---|
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
 | The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
-| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does, but of no chunk that holds, in its text or its title, words of an object its source has deleted or put out of sight since; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
+| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does: no chunk of an object its source has deleted or put out of sight exists to be sent by a request begun after that is stored; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
 | Your browser | The address of a source | When you click a citation |
 
 Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. A source is reached only at the hosts its connector declares, and only while an account of it holds a credential; a paused account is asked nothing unless somebody asks. No connector to a real source exists yet. Nothing else leaves, and there is no update check.
