@@ -346,6 +346,8 @@ describe("what is said of the lines", () => {
       expect(under("cited", [settled("not_confirmed", reason)])).toBe(FOUND_AGAINST)
       expect(under("cited", [NOT_STATED, settled("not_confirmed", reason), CONFIRMED, NOT_STATED])).toBe(FOUND_AGAINST)
       expect(under("checking", [settled("not_confirmed", reason)])).toBeNull()
+      // A line that went for it says so in its own row: it is not said of a line beside it that was only not stated.
+      expect(under("cited", [CONFIRMED, { ...WITHDRAWN, reason }, NOT_STATED])).toBe(NOT_CONFIRMED)
     }
     // Nothing is left of a line that went for it to be read with a source.
     expect(under("not_recorded", [WITHDRAWN])).toBeNull()
