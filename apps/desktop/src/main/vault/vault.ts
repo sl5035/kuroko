@@ -101,8 +101,8 @@ export class Vault {
   }
 
   /**
-   * Removes the key saved under a name, if one is. Throws VaultError when the file cannot be written, and under a
-   * source's name also when it cannot be read.
+   * Removes the key saved under a name, if one is. Throws VaultError when the file cannot be written, and under a source's name also when
+   * it cannot be read. Under a source's name its message is for no user: it speaks of a key, or of a save.
    */
   remove(name: VaultName): void {
     const { [name]: _removed, ...kept } = this.kept(name)
