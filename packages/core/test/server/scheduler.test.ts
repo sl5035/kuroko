@@ -406,6 +406,28 @@ describe("a scheduler that is told of meetings", () => {
     expect([...ranBy, ran.length]).toEqual([1, 1, 1, 2])
   })
 
+  test("rests as long after a job that left the queue empty: one queued 100 ms on, with a wake, is taken at 200 ms", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => true })
+
+    await started(scheduler)
+    const ranBy = [[...ran]]
+    bench.clock.advance(100)
+    ask(bench, "cellar")
+    scheduler.wake()
+    await eventLoopTurn()
+    ranBy.push([...ran])
+    bench.clock.advance(99)
+    await eventLoopTurn()
+    ranBy.push([...ran])
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    // At the start, at 100 ms with the second job and its wake, at 199 ms and at 200 ms.
+    expect([...ranBy, ran]).toEqual([["attic"], ["attic"], ["attic"], ["attic", "cellar"]])
+  })
+
   test("a stop ends the rest of a meeting at once", async () => {
     const { bench, clock } = benchCountingTimers()
     ask(bench, "attic")
