@@ -48,7 +48,7 @@ What can stand in the way:
 
 ## What leaves your Mac because of it
 
-- **To GitHub:** your token, and read-only requests that name the repositories you chose by their ids, the times read from, and the ids of items read again.
+- **To GitHub:** your token, and read-only requests that name the repositories you chose by their ids, the times read from, and the ids of the items whose history is read or that are read again. Each request says that it comes from Kuroko (its `user-agent` is `kuroko`) and names the version of GitHub's API. A check of your token also asks who the token acts as and which repositories it reads, and tries whether it may read issues and pull requests on one repository: the first you chose, or the first GitHub lists while you have chosen none.
 - **To your model providers:** an item read from GitHub is cut into chunks like any other source's. Its title and text go to the embedding provider, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 - **What the copy holds** is other people's names and words. GitHub's policies let personal information taken from it be used only for what its owner allowed: the copy stays on this Mac, and goes when you remove the account.
 
