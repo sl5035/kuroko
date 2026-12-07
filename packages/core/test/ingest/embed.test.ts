@@ -19,11 +19,28 @@ import {
   WordModels,
   wordVector
 } from "../index/support"
-import { ACCOUNT, append, at, document, MINUTE, removal, SECOND, START, storedChunks, TurnCountingClock, type Bench } from "./support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  document,
+  message,
+  MINUTE,
+  removal,
+  SECOND,
+  START,
+  storedChunks,
+  TurnCountingClock,
+  type Bench
+} from "./support"
 
 const PLAN = document("doc-plan", { title: "Launch plan", text: "We launch in two steps." })
 const KEYS = document("doc-keys", { title: "Signing keys", text: "The keys are rotated every quarter." })
 const PLAN_UNIT = { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:doc-plan" }
+// A thread of two messages, whose one chunk is titled after its channel and its first message.
+const KICKOFF = message("m-kickoff", { text: "The rollout starts on Monday.", createdAt: at(1) }, { occurredAt: at(1) })
+const REPLY = message("m-reply", { text: "Monday works.", createdAt: at(2), parentId: "m-kickoff" }, { occurredAt: at(20) })
+const THREAD = "#launch: The rollout starts on Monday."
 const THREE_SECTIONS = "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n\n# Risks\n\nNone yet.\n"
 const NOTHING_TO_DO = { embedded: 0, more: false, retryAt: null }
 
@@ -175,6 +192,27 @@ describe("deriving with an embedding model in use", () => {
     ])
   })
 
+  // The worker takes such a chunk off the queue while the message is away: only the cut can tell that it stays after all.
+  test("queues a chunk that stays as it is and lost its place in the queue while an object it was cut from was out of sight", async () => {
+    const { bench, models, deps } = await benchWith([KICKOFF, REPLY])
+    append(bench, [removal("absent", KICKOFF, at(5))])
+    const whileAway = await embedBatch(deps)
+    const afterTheWorker = queued(bench.db)
+
+    // The first message is shown again, word for word, in a version older than the reply: the thread's chunk is what it was.
+    append(bench, [{ ...KICKOFF, occurredAt: at(6), sourceVersion: at(6) }])
+    await derive(bench, models)
+    const afterTheCut = queued(bench.db).map((row) => row.chunkRowid)
+    await embedBatch(deps)
+
+    expect(whileAway).toEqual(NOTHING_TO_DO)
+    expect(afterTheWorker).toEqual([])
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual([THREAD])
+    expect(afterTheCut).toEqual([rowOf(bench, THREAD)])
+    expect(models.calls.map((call) => call.texts.length)).toEqual([1])
+    expect(embeddings(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, THREAD)])
+  })
+
   test("asked to rewrite every chunk, queues none that has the vector of its text", async () => {
     const { bench, models, deps } = await benchWith([PLAN, KEYS])
     await embedBatch(deps)
@@ -276,6 +314,36 @@ describe("embedBatch", () => {
     expect(models.calls.map((call) => call.texts.length)).toEqual([64, 6])
     expect(models.calls[0]?.texts[0]).toBe("note-0\nnote-0 is one of many")
     expect(countVectors(bench.db, index)).toEqual({ embedded: 70, waiting: 0 })
+  })
+
+  // The chunk holds the item's words until its unit is cut again, which is a job of its own: they leave the Mac no more.
+  test.each(["tombstone", "absent"] as const)(
+    "sends nothing of an item whose newest version is %s, though its chunk is still to be cut away",
+    async (op) => {
+      const { bench, models, deps } = await benchWith([PLAN, KEYS])
+      append(bench, [removal(op, KEYS, at(5))])
+
+      const result = await embedBatch(deps)
+
+      expect(result).toEqual({ embedded: 1, more: false, retryAt: null })
+      expect(models.calls.map((call) => call.texts)).toEqual([["Launch plan\nWe launch in two steps."]])
+      expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Signing keys", "Launch plan"])
+      expect(queued(bench.db)).toEqual([])
+      bench.logger.assertNoContent(["Signing keys", "rotated"])
+    }
+  )
+
+  test("sends nothing of a thread while one of its messages is deleted, and what is left of it once it is cut again", async () => {
+    const { bench, models, deps } = await benchWith([KICKOFF, REPLY])
+    append(bench, [removal("tombstone", REPLY, at(30))])
+
+    const before = await embedBatch(deps)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect([before, after]).toEqual([NOTHING_TO_DO, { embedded: 1, more: false, retryAt: null }])
+    expect(models.calls.map((call) => call.texts)).toEqual([[expect.not.stringContaining("Monday works.")]])
+    expect(models.calls[0]?.texts[0]).toContain("The rollout starts on Monday.")
   })
 
   test("does nothing, and asks the provider nothing, when no embedding model is in use or the vector extension is missing", async () => {
@@ -556,6 +624,18 @@ describe("queueAllUnembedded", () => {
     expect(clock.turns - turnsBefore).toBe(3)
     expect(countVectors(bench.db, index)).toEqual({ embedded: 0, waiting: 4_001 })
     expect(queued(bench.db).at(-1)).toMatchObject({ chunkRowid: rowidOf(bench.db, "note-4000"), nextAt: at(1) })
+  })
+
+  test("queues none that was cut from an item deleted since, whose unit is still to be cut again", async () => {
+    const bench = openVectorBench()
+    append(bench, [PLAN, KEYS])
+    // Cut with no embedding model in use: neither chunk waits for a vector yet.
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+    append(bench, [removal("tombstone", KEYS, at(5))])
+
+    expect(await queueAllUnembedded({ ...bench, models: new WordModels() })).toBe(1)
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Signing keys", "Launch plan"])
+    expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Launch plan")])
   })
 
   test("queues none that has its vector or waits already, and nothing without a model or without the extension", async () => {

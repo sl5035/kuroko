@@ -6,6 +6,7 @@ import { CONNECTORS } from "../../src/connectors/registry"
 import { enqueueDerivation } from "../../src/ingest/derive"
 import { isoTime } from "../../src/ingest/encoding"
 import type { RateProfile } from "../../src/platform/http"
+import { memorySecrets } from "../../src/platform/secrets"
 import { finishAnswer, insertAnswer, listStreams, openDatabase, type Db } from "../../src/store/index"
 import { FakeClock, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { afterMs, at, comment, HOUR, issue, removal, START } from "../ingest/support"
@@ -796,6 +797,58 @@ describe("a core that reads its accounts in the background", () => {
     expect(before).toEqual([{ id: "answer-of-a", text: "Theo Brandt rotates the keys [E1]" }])
     expect(told).toEqual([{ answerIds: ["answer-of-a"], stored: erased }])
     expect(answers()).toEqual(erased)
+  })
+
+  // The embedding provider is sent the title and text of chunks, and the cut that takes a deleted item's chunk away is a job
+  // behind the one that sends: an item whose deletion is stored has nothing left to send.
+  test("an item whose deletion is read while its chunk waits for its vector is not sent to the embedding provider", async () => {
+    const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("seed")])
+    const clock = clockAtStart()
+    const testCore = await ownTestCore({
+      devMethods: true,
+      clock,
+      secrets: memorySecrets({ "openai.apiKey": "made-up-openai-key-0123456789" }),
+      connectors: { ...CONNECTORS, fixture: tracker.entry }
+    })
+    const { client, providers } = testCore
+    await client.subscribe(["sources.changed"])
+    const db = ownConnection(testCore)
+    const accountId = await checkedAccount(testCore)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const embeddedAtFirst = (await client.call("health", {})).vectors
+    const sent = (): string[] =>
+      providers.openai.embedRequests
+        .flatMap((request) => (request.purpose === "document" ? request.texts : []))
+        .filter((text) => /zebrafinch/i.test(text))
+    const cut = (): unknown[] => db.all("SELECT 1 FROM chunk WHERE text LIKE '%zebrafinch%'")
+    const deleted = (): boolean => db.get("SELECT 1 FROM source_event WHERE object_id = 'a' AND op = 'tombstone'") !== undefined
+
+    // A run of five batches, 10 ms apart, the first of them the item: the run that follows it at once brings the item's deletion.
+    tracker
+      .stream("issues")
+      .yields([doomed], ...batchesOf(4).flatMap((batch) => [{ pauseMs: 10 }, batch]))
+      .yields([removal("tombstone", doomed, at(30))])
+    clock.advance(60_000)
+    for (let batch = 2; batch <= 5; batch++) {
+      await until(testCore, () => storedObjects(db).length === batch)
+      await settled(testCore, 2)
+      clock.advance(10)
+    }
+    await until(testCore, deleted)
+    const whenDeleted = { sent: sent(), cut: cut().length }
+    await caughtUp(testCore, db)
+
+    expect(embeddedAtFirst).toEqual({ embedded: 1, waiting: 0 })
+    // When the deletion was stored the item had been cut, and nothing of it had been sent yet.
+    expect(whenDeleted).toEqual({ sent: [], cut: 1 })
+    expect(cut()).toEqual([])
+    expect(sent()).toEqual([])
+    // What was read beside it is sent as ever: the seed, and the four other items of the run.
+    expect(providers.openai.embedRequests.flatMap((request) => (request.purpose === "document" ? request.texts : []))).toHaveLength(5)
+    expect((await client.call("health", {})).vectors).toEqual({ embedded: 5, waiting: 0 })
   })
 
   test("the list says how a stream that was read stands", async () => {

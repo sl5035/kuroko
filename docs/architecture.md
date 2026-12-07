@@ -69,7 +69,7 @@ One SQLite file holds everything Kuroko knows. The engine is the SQLite built in
 - **A connector turns a source's API into events and a cursor,** and never touches the store. One exists today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`.
 - **Ingest stores a batch's events, its cursor and each object's newest version in one transaction.** An event's identity is a hash of its account, source, kind, object and version, so storing it twice changes nothing.
 - **The log is append-only.** The database itself refuses any change to a stored event except erasing its content.
-- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it. The versions and the answers lose their content as the deletion is stored. The chunks, with their index entries and vectors, go when the queue comes to cut the object's unit again, and until then a search still finds the object's text.
+- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it. The versions and the answers lose their content as the deletion is stored. The chunks, with their index entries and vectors, go when the queue comes to cut the object's unit again. Until then a search still finds the object's text, and the embedding provider is sent it no more.
 - **Chunks, indexes and vectors are derived,** by a job queue in the database, and can be rebuilt from the log and the newest versions (`index.rebuild`). A chunk remembers the objects and versions it was cut from, so a citation can point at one message.
 
 ### Search
@@ -139,7 +139,7 @@ The fast path is a fixed plan with no tools.
 |---|---|---|
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
 | The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
-| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
+| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does, but of no chunk cut from an object its source has deleted or put out of sight since; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
 | Your browser | The address of a source | When you click a citation |
 
 Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. A source is reached only at the hosts its connector declares, and only while an account of it holds a credential; a paused account is asked nothing unless somebody asks. No connector to a real source exists yet. Nothing else leaves, and there is no update check.

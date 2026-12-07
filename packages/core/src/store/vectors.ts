@@ -45,6 +45,10 @@ const FULL_VECTORS_PER_BLOCK = 8
 const TIME_DIGITS = 17
 // The accounts whose removal was asked for: nothing of theirs is sent to a model, and their chunks are on their way out.
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
+// Finds a row where a chunk `c` was cut from an object that was deleted or went out of sight since: it holds that object's words
+// until its unit is cut again, and they are sent to no model. Each head is looked up by its id: a join here walks all of an account's.
+const CUT_FROM_A_REMOVED_OBJECT = `SELECT 1 FROM json_each(c.spans_json) span WHERE (SELECT h.op FROM object_head h
+  WHERE h.account_id = c.account_id AND h.source = c.source AND h.object_id = span.value ->> 'objectId') <> 'upsert'`
 const CURRENT_VECTOR = "SELECT 1 FROM chunk_embedding e WHERE e.chunk_rowid = c.rowid AND e.index_name = ?1 AND e.text_hash = c.text_hash"
 // What `timeKey` gives the time of a chunk `c`, worked out by the database: every stored time has the one fixed form.
 const CHUNK_TIME_KEY = "CAST(replace(replace(replace(replace(replace(c.ts, '-', ''), 'T', ''), ':', ''), '.', ''), 'Z', '') AS INTEGER)"
@@ -191,6 +195,7 @@ export function queueUnembedded(
     `INSERT INTO embed_queue (chunk_rowid, index_name, text_hash, next_at)
      SELECT c.rowid, ?1, c.text_hash, ?2 FROM chunk c
      WHERE c.rowid > ?3 AND c.rowid <= ?4 AND c.account_id NOT IN ${BEING_REMOVED} AND NOT EXISTS (${CURRENT_VECTOR})
+       AND NOT EXISTS (${CUT_FROM_A_REMOVED_OBJECT})
      ON CONFLICT (chunk_rowid, index_name) DO NOTHING`,
     index.name,
     at,
@@ -201,15 +206,15 @@ export function queueUnembedded(
 }
 
 /**
- * Takes the chunks that are due for embedding, in the order they were queued, at most `limit`: none while any chunk of the
- * index is put off after a failure, which leaves the provider alone till then. One of an account being removed is dropped.
+ * Takes the chunks that are due for embedding, in the order they were queued, at most `limit`: none while any chunk of the index is
+ * put off after a failure, which leaves the provider alone. Dropped: one of an account being removed, or cut from an object removed since.
  */
 export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now: string; limit: number }): DueEmbedding[] {
   return db.transaction(() => {
     // Ordered as the queue's index is, so that taking a few of very many rows sorts nothing.
     const due = db.all<DueEmbedding & { removing: number }>(
       `SELECT q.chunk_rowid AS chunkRowid, c.text_hash AS textHash, q.attempts, c.title, c.text,
-         c.account_id IN ${BEING_REMOVED} AS removing
+         (c.account_id IN ${BEING_REMOVED} OR EXISTS (${CUT_FROM_A_REMOVED_OBJECT})) AS removing
        FROM embed_queue q JOIN chunk c ON c.rowid = q.chunk_rowid
        WHERE q.index_name = ?1 AND NOT EXISTS (SELECT 1 FROM embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)
        ORDER BY q.next_at, q.rowid LIMIT ?3`,

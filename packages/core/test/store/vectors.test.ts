@@ -24,7 +24,9 @@ import {
   timeKey,
   vectorBytes,
   writeChunk,
+  writeHead,
   writeVectors,
+  type ChunkRow,
   type Db,
   type VectorIndex
 } from "../../src/store"
@@ -42,7 +44,7 @@ import {
   wordVector
 } from "../index/support"
 import { ACCOUNT, at, connect, OTHER_ACCOUNT, type Bench } from "../ingest/support"
-import { closing } from "./support"
+import { closing, planOf } from "./support"
 
 const OTHER_MODEL = { model: "word-hash-2", dimensions: 64 }
 const START_KEY = "20261010090000000"
@@ -72,6 +74,29 @@ function queueAll(db: Db, index: VectorIndex, chunks: ReturnType<typeof chunkOf>
     writeChunk(db, chunk)
     queueUnit(db, index, chunk, at(minute))
   })
+}
+
+/** The chunk as cut from the newest version of each of these objects of its account and source. */
+function cutFrom(chunk: ChunkRow, objectIds: string[]): ChunkRow {
+  return { ...chunk, spans: objectIds.map((objectId, position) => ({ objectId, eventSeq: 1, start: position, end: position + 1 })) }
+}
+
+/** Stores what the newest version of an object is: of the account and the source of the chunks `chunkOf` makes, unless told otherwise. */
+function head(db: Db, objectId: string, op: "upsert" | "tombstone" | "absent", of: { accountId?: string; source?: string } = {}): void {
+  const placed = { createdAt: at(0), parentId: null, containerId: null, key: null, stream: null }
+  const version = { kind: "document", latestSeq: 1, op, occurredAt: at(5), sourceVersion: at(5) }
+  writeHead(db, { accountId: ACCOUNT, source: "gdrive", objectId, ...version, ...placed, ...of })
+}
+
+// How the engine finds the newest version of one object a chunk was cut from, and the indexes that only narrow to its account.
+const HEAD_BY_ID = "SEARCH h USING INDEX sqlite_autoindex_object_head_1 (account_id=? AND source=? AND object_id=?)"
+const HEADS_WALKED = /SCAN h|object_head_(container|parent|key)/
+// Three chunks as cut from objects, the second of them from two.
+const CUT = [cutFrom(KEYS, ["doc-keys"]), cutFrom(LUNCH, ["doc-lunch", "doc-menu"]), cutFrom(ROLLOUT, ["doc-rollout"])]
+
+/** Stores a live newest version for each object those three chunks were cut from. */
+function allLive(db: Db): void {
+  for (const objectId of ["doc-keys", "doc-lunch", "doc-menu", "doc-rollout"]) head(db, objectId, "upsert")
 }
 
 /** Takes an index away, at most so many rows to a part, and returns how many parts that took. */
@@ -300,6 +325,34 @@ describe("queueUnembedded", () => {
     expect(queued(db)).toEqual(before)
   })
 
+  test.each(["tombstone", "absent"] as const)("queues none that was cut from an object whose newest version is now %s", (op) => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    for (const chunk of CUT) writeChunk(db, chunk)
+    allLive(db)
+    head(db, "doc-menu", op)
+    // An object of the same id under another account, or under another source, is another object.
+    head(db, "doc-keys", op, { accountId: OTHER_ACCOUNT })
+    head(db, "doc-rollout", op, { source: "linear" })
+
+    expect(queueUnembedded(db, index, { afterRowid: 0, limit: 10 }, at(5))).toEqual({ queued: 2, lastRowid: rowidOf(db, "rollout") })
+    expect(queued(db).map((row) => row.chunkRowid)).toEqual([rowidOf(db, "keys"), rowidOf(db, "rollout")])
+  })
+
+  // The store is never analyzed: left to join, the engine walks every newest version of the account once for each chunk.
+  test("finds the newest version of each object a chunk was cut from by its id, and walks no other", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    for (const chunk of CUT) writeChunk(db, chunk)
+    allLive(db)
+
+    const plan = planOf(db, (noting) => queueUnembedded(noting, index, { afterRowid: 0, limit: 10 }, at(5)))
+
+    expect(plan).toContain(HEAD_BY_ID)
+    expect(plan).not.toMatch(HEADS_WALKED)
+  })
+
   test("queues a chunk again whose vector is of a text it no longer has", () => {
     const bench = openVectorBench()
     const index = wordIndex(bench.db)
@@ -365,6 +418,39 @@ describe("dueEmbeddings", () => {
 
     expect(dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)).toEqual(["keys", "rollout"])
     expect(queued(db).map((row) => row.chunkRowid)).toEqual([rowidOf(db, "keys"), rowidOf(db, "rollout")])
+  })
+
+  // Such a chunk still holds the object's words until its unit is cut again: they are sent to no model meanwhile.
+  test.each(["tombstone", "absent"] as const)(
+    "takes a chunk off the queue instead of giving it once the newest version of an object it was cut from is %s",
+    (op) => {
+      const { db } = openVectorBench()
+      const index = wordIndex(db)
+      connect(db, OTHER_ACCOUNT)
+      queueAll(db, index, CUT)
+      allLive(db)
+      const before = dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)
+      head(db, "doc-menu", op)
+      // An object of the same id under another account, or under another source, is another object.
+      head(db, "doc-keys", op, { accountId: OTHER_ACCOUNT })
+      head(db, "doc-rollout", op, { source: "linear" })
+
+      expect(before).toEqual(["keys", "lunch", "rollout"])
+      expect(dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)).toEqual(["keys", "rollout"])
+      expect(queued(db).map((row) => row.chunkRowid)).toEqual([rowidOf(db, "keys"), rowidOf(db, "rollout")])
+    }
+  )
+
+  test("finds the newest version of each object a chunk was cut from by its id, and walks no other", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    queueAll(db, index, CUT)
+    allLive(db)
+
+    const plan = planOf(db, (noting) => dueEmbeddings(noting, index, { now: at(10), limit: 64 }))
+
+    expect(plan).toContain(HEAD_BY_ID)
+    expect(plan).not.toMatch(HEADS_WALKED)
   })
 
   test("gives the hash of the text a chunk has now, whatever its row in the queue still names", () => {
