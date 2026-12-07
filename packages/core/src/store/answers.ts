@@ -48,7 +48,7 @@ export interface AnswerEnd {
   text: string | null
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
-  /** Every object the excerpts its model was sent were cut from: the lines can hold their words, and go when one of them is deleted. */
+  /** Every object the excerpts its model was sent hold words of, in a title too: the lines can hold them, and go when one is deleted. */
   objects: readonly ObjectRef[]
 }
 
@@ -159,7 +159,7 @@ function deletedSinceAsked(db: Db, answerId: string, { accountId, source, object
 }
 
 /**
- * Erases what every answer said whose model was sent an excerpt cut from this object, and returns the ids of those answers. The
+ * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, and returns their ids. The
  * answers stay, as the log's row of a deleted object does: that a question was asked and how it ended, and nothing of what was said.
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
