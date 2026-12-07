@@ -13,6 +13,7 @@ import { allowSource } from "../connectors/registry"
 import { appendBatch, appendReading } from "../ingest/append"
 import { failureCode, isoTime } from "../ingest/encoding"
 import { syncStream } from "../ingest/sync"
+import { KurokoError } from "../platform/errors"
 import { createAllowList } from "../platform/http"
 import { type Random, seededRandom } from "../platform/random"
 import { insertAccount, openStore, readHead, readStream, type Db, type EventOp } from "../store/index"
@@ -517,6 +518,12 @@ export function checkSame(actual: unknown[], expected: unknown[], what: string, 
   )
 }
 
+/**
+ * Thrown by a check of the shared suite that does not hold: its message is the suite's own, of counts, identifiers and times.
+ * The one text of a recorded source it quotes is a planted one, which is made up.
+ */
+export class SuiteCheckError extends KurokoError {}
+
 export function check(holds: boolean, problem: string): asserts holds {
-  if (!holds) throw new Error(problem)
+  if (!holds) throw new SuiteCheckError(problem)
 }
