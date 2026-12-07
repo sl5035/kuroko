@@ -44,7 +44,8 @@ export function recordNames(db: Db, accountId: string, event: SourceEvent, { new
  */
 export function nameAfterDeletion(db: Db, accountId: string, deletion: SourceEvent, at: string): void {
   const { source, objectId } = deletion
-  if (deletion.kind === "person") forgetPerson(db, { accountId, source, ref: objectId })
+  // By the object's id, as the log erases: a deletion that says another kind empties a person's versions all the same.
+  forgetPerson(db, { accountId, source, ref: objectId })
   // The deletion has erased the content of every version before it, so whatever is left is newer: nothing, as a rule.
   const versions = keptVersions(db, { accountId, source, objectId })
   versions.forEach(({ payloadJson, ...version }, index) => {

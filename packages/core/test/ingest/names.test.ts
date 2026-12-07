@@ -420,6 +420,26 @@ describe("a person deleted at the source", () => {
     expect(truncations(bench.db)).toBe(1)
   })
 
+  test("loses their names also when the deletion says another kind: the log holds one object under an id, and empties her version", () => {
+    const bench = openBench()
+    append(bench, [person("u-maya")])
+    const named = identityOf(bench.db, MAYA)
+
+    const stored = append(bench, [removal("tombstone", message(MAYA, {}, { source: "linear" }), at(5))])
+
+    expect(stored).toMatchObject({ inserted: 1, failures: 0 })
+    expect(bench.db.all("SELECT kind, op, payload_json IS NULL AS emptied FROM source_event ORDER BY seq")).toEqual([
+      { kind: "person", op: "upsert", emptied: 1 },
+      { kind: "message", op: "tombstone", emptied: 1 }
+    ])
+    // What her version said is nowhere else either: the names go with the content that gave them.
+    expect(identityOf(bench.db, MAYA)).toEqual({ ...named, displayName: null, handle: null, emailNorm: null })
+    expect(named).toMatchObject({ displayName: "Maya Okafor", handle: "maya", emailNorm: "maya@example.test" })
+    expect(people(bench.db)).toEqual([{ id: named?.principalId, name: null }])
+    expect(names(bench.db)).toEqual([])
+    expect(resolveName(bench.db, "Maya Okafor")).toEqual([])
+  })
+
   test("keeps what a version newer than the deletion says when the deletion lands behind it, and loses what only an older version said", () => {
     const bench = openBench()
     append(bench, [person("U01", {}, { source: "slack" })])
