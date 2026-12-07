@@ -57,9 +57,13 @@ export type IdentityNames = Pick<Identity, "handle" | "displayName" | "emailNorm
 
 type IdentityRow = Omit<Identity, "pinned"> & { pinned: number }
 
-const IDENTITY_COLUMNS = `id, account_id AS accountId, source, external_id AS externalId, handle, display_name AS displayName,
-  email_norm AS emailNorm, kind, principal_id AS principalId, link_method AS linkMethod, pinned, first_seen_at AS firstSeenAt,
-  last_seen_at AS lastSeenAt`
+// What the identity `i` holds, with what its source called it only while its account `s` is in use.
+const IDENTITY_COLUMNS = `i.id, i.account_id AS accountId, i.source, i.external_id AS externalId,
+  CASE WHEN s.status <> 'disconnected' THEN i.handle END AS handle,
+  CASE WHEN s.status <> 'disconnected' THEN i.display_name END AS displayName,
+  CASE WHEN s.status <> 'disconnected' THEN i.email_norm END AS emailNorm,
+  i.kind, i.principal_id AS principalId, i.link_method AS linkMethod, i.pinned, i.first_seen_at AS firstSeenAt,
+  i.last_seen_at AS lastSeenAt`
 // The people whose identity, in an account that is in use, a condition on `i` picks out: an identity never finds itself.
 const PEOPLE_WHERE = `SELECT DISTINCT i.principal_id AS id FROM identity i JOIN source_account s ON s.id = i.account_id
   WHERE s.status <> 'disconnected' AND i.id <> ?1 AND`
@@ -69,9 +73,12 @@ const NAME_OF_P = `SELECT i.display_name FROM identity i JOIN source_account s O
   WHERE i.principal_id = p.id AND i.display_name IS NOT NULL AND s.status <> 'disconnected'
   ORDER BY coalesce(i.display_name = i.handle, 0), i.first_seen_at, i.id LIMIT 1`
 
-/** The identity as its row holds it, also when its account is on its way out: a person's name is read through `readPrincipal`. */
+/** An identity, with no handle, name or address while its account is on its way out: a person's name is read through `readPrincipal`. */
 export function readIdentity(db: Db, id: string): Identity | undefined {
-  const row = db.get<IdentityRow>(`SELECT ${IDENTITY_COLUMNS} FROM identity WHERE id = ?`, id)
+  const row = db.get<IdentityRow>(
+    `SELECT ${IDENTITY_COLUMNS} FROM identity i JOIN source_account s ON s.id = i.account_id WHERE i.id = ?`,
+    id
+  )
   return row === undefined ? undefined : { ...row, pinned: row.pinned === 1 }
 }
 

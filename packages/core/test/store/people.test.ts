@@ -116,17 +116,24 @@ describe("an identity in the store", () => {
     expect(readPrincipal(db, "p-maya")?.isSelf).toBe(true)
   })
 
-  test("is read as its row holds it, also while its account is on its way out", () => {
+  test("is read without its handle, its name and its address while its account is on its way out, and with them once the account is in use again", () => {
     const db = timelineDatabase()
     seen(db, "maya")
-    describeIdentity(db, "i-maya", { handle: "maya", displayName: "Maya Okafor", emailNorm: ADDRESS, kind: "person" })
+    const texts = { handle: "maya", displayName: "Maya Okafor", emailNorm: ADDRESS }
+    describeIdentity(db, "i-maya", { ...texts, kind: "person" })
     const maya = read(db, "maya")
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
-    // A reader takes her name from her person, which gives none of it now.
-    expect(read(db, "maya")).toEqual(maya)
+    expect(maya).toMatchObject(texts)
+    // The row is read, with its person and its times: what her source called her goes unread, as her person's name does.
+    expect(read(db, "maya")).toEqual({ ...maya, handle: null, displayName: null, emailNorm: null })
     expect(readPrincipal(db, "p-maya")?.displayName).toBeNull()
+    // Only a removal that was asked for hides the three, and nothing of them was erased.
+    for (const status of ["paused", "error", "connected"] as const) {
+      setAccountStatus(db, ACCOUNT, status)
+      expect(read(db, "maya"), status).toEqual(maya)
+    }
   })
 
   test("is refused a second time, and so is a second identity under the same id of the same account and source", () => {

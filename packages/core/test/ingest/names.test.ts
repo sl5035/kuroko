@@ -41,8 +41,9 @@ const JONAS = personRef("linear", "u-jonas")
 const MAYA_CHAT = personRef("slack", "U01")
 // The tables that keep people, names and things, as the engine's steps name them.
 const NAMING_TABLES = /identity|principal|alias|entity/
-// The one step that asks whether an identity is there.
-const IDENTITY_READ = "SEARCH identity USING INDEX sqlite_autoindex_identity_1 (id=?)"
+// The steps of the one statement that asks whether an identity is there: the identity by its key, and its account by its key.
+const IDENTITY_READ =
+  "SEARCH i USING INDEX sqlite_autoindex_identity_1 (id=?) | SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)"
 
 type Change = PayloadOf<"issue">["changes"][number]
 
@@ -92,7 +93,7 @@ function names(db: Db): string[] {
   return db.all<{ alias: string }>("SELECT alias FROM alias ORDER BY rowid").map((row) => row.alias)
 }
 
-/** The identity an id names, as its row holds it: of the tracker in the bench's account unless told otherwise. */
+/** The identity an id names, as the store reads it: of the tracker in the bench's account unless told otherwise. */
 function identityOf(db: Db, ref: string, source = "linear", accountId = ACCOUNT): Identity | undefined {
   return readIdentity(db, identityIdOf(accountId, source, ref))
 }
