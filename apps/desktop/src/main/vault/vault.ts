@@ -4,24 +4,20 @@ import { t } from "../../shared/i18n"
 import { errorLabel, type Logger } from "../services/logger"
 import type { KeychainBox } from "./secretBox"
 
-/** What the file holds: each key that was saved, sealed, under its name. */
-type SealedKeys = Partial<Record<SecretName, string>>
+/** What the file holds: each entry sealed, under its name. One whose name this build cannot read is kept as it was written. */
+type SealedKeys = Record<string, string>
 
 const SCOPE = "vault"
-/** What the log says of a file that is JSON and no vault: one with a name the protocol lacks, or a value that is no text. */
+/** What the log says of a file that is JSON and no vault: one that is no object, or that holds a value that is no text. */
 const NOT_A_VAULT = "not_a_vault"
 
-/** The sealed keys a file's JSON holds, or null when it holds anything else. */
+/** The sealed entries a file's JSON holds, under whatever names, or null when it holds anything else. */
 function sealedKeys(parsed: unknown): SealedKeys | null {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null
   const entries: Array<[string, unknown]> = Object.entries(parsed)
-  const sealed: SealedKeys = {}
-  for (const [name, value] of entries) {
-    const known = SECRET_NAMES.find((secretName) => secretName === name)
-    if (known === undefined || typeof value !== "string" || value === "") return null
-    sealed[known] = value
-  }
-  return sealed
+  const sealed = entries.filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "")
+  // Made in one step, not member by member: a member named __proto__ assigned to an object is lost.
+  return sealed.length === entries.length ? Object.fromEntries(sealed) : null
 }
 
 /** A key could not be saved or removed. The message is for the user: what happened, and what to do next. */

@@ -521,11 +521,86 @@ describe("a key the Keychain asks to have sealed again", () => {
   })
 })
 
+// A later build may seal under a name this one lacks, or under a slot this one's sources do not have.
+describe("an entry under a name the vault cannot read", () => {
+  const LATER_SLOT = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.newSlot"
+
+  /** A file's text as the vault writes it, for these entries in this order. */
+  function textOf(entries: Array<[string, string]>): string {
+    // Made in one step: written as an object literal, the member named __proto__ would be missing from the text.
+    return `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`
+  }
+
+  /**
+   * A vault on a file the test wrote: `OPENAI_KEY` as the Keychain seals it (`sealedKey`), among three entries under names
+   * this build cannot read, each of which looks like a seal. `entries` is what the file holds, in the file's order.
+   */
+  async function amongSuchEntries(storage: KeychainStorage = standInStorage()) {
+    const on = vaultOn(storage)
+    const sealedKey = await keychainBox(storage).encrypt(OPENAI_KEY)
+    const entries: Array<[string, string]> = [
+      ["other.apiKey", "enc:b3RoZXI="],
+      ["openai.apiKey", sealedKey],
+      [LATER_SLOT, "enc:bGF0ZXI="],
+      ["__proto__", "enc:cHJvdG8="]
+    ]
+    fs.writeFileSync(on.file, textOf(entries))
+    // A test whose file lacked that member would pass against a vault that loses it.
+    expect(fs.readFileSync(on.file, "utf8")).toContain('"__proto__"')
+    return { ...on, entries, sealedKey }
+  }
+
+  it("does not make the file unreadable: the keys beside it open and are named, and nothing is reported", async () => {
+    const { vault, warn } = await amongSuchEntries()
+
+    expect(await vault.names()).toEqual(["openai.apiKey"])
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("is kept as it was written through a save, a removal and a seal made again, in the file's order", async () => {
+    const keychain = changingKeychain()
+    const { vault, file, entries } = await amongSuchEntries(keychain)
+    const [other, , later, proto] = entries
+    const sealed = await keychainBox(keychain).encrypt(DEEPGRAM_KEY)
+
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    expect(fs.readFileSync(file, "utf8")).toBe(textOf([...entries, ["deepgram.apiKey", sealed]]))
+
+    vault.remove("openai.apiKey")
+    expect(fs.readFileSync(file, "utf8")).toBe(textOf([other, later, proto, ["deepgram.apiKey", sealed]]))
+
+    keychain.changeOwnKey()
+    const sealedAgain = await keychainBox(keychain).encrypt(DEEPGRAM_KEY)
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(sealedAgain).not.toBe(sealed)
+    expect(fs.readFileSync(file, "utf8")).toBe(textOf([other, later, proto, ["deepgram.apiKey", sealedAgain]]))
+  })
+
+  it("is never opened", async () => {
+    const opened: string[] = []
+    const open = standInStorage().decryptStringAsync
+    const storage = standInStorage({
+      decryptStringAsync(sealed) {
+        opened.push(`enc:${sealed.toString("base64")}`)
+        return open(sealed)
+      }
+    })
+    const { vault, sealedKey } = await amongSuchEntries(storage)
+
+    await vault.names()
+    for (const name of SECRET_NAMES) await vault.open(name)
+
+    // One opening for the names and one for the key by its name, both of the one key: the Keychain was handed nothing else.
+    expect(opened).toEqual([sealedKey, sealedKey])
+  })
+})
+
 describe("a vault file that cannot be read", () => {
   const UNREADABLE: Array<[string, string, string]> = [
     ["is not JSON", `{"openai.apiKey": "enc:${OPENAI_KEY}`, "SyntaxError"],
-    ["holds a name the protocol lacks", JSON.stringify({ "openai.apiKey": "enc:YQ==", "other.apiKey": "enc:YQ==" }), "not_a_vault"],
     ["holds something that is no sealed key", JSON.stringify({ "openai.apiKey": 7 }), "not_a_vault"],
+    ["holds an empty text", JSON.stringify({ "openai.apiKey": "" }), "not_a_vault"],
     ["holds a list", JSON.stringify(["enc:YQ=="]), "not_a_vault"]
   ]
 
