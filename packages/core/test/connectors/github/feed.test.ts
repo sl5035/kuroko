@@ -836,7 +836,7 @@ describe("the reading of a GitHub list from its cursor", () => {
       get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_500))),
       get(timeline(1), json(200, [], left(2_499)))
     ])
-    // A page of comments costs nothing more, so its rows are read; the page after it is not asked for.
+    // A page of comments costs the repository's request at most, so its rows are read; the page after it is not asked for.
     const beforeAPage = feedOn([
       get(COMMENTS_LIST, json(200, [comment, commentToo], { ...nextPage(`${COMMENTS_LIST}&page=2`), ...left(2_499) })),
       get(REPOSITORY_PATH, json(200, REPOSITORY, left(2_498)))
@@ -1100,6 +1100,51 @@ describe("the reading of a GitHub list from its cursor", () => {
       { events: [], cursor: { v: 1, from: at("09:02:00"), seen: [9002], etag: null, caughtUp: true }, failures: [], resumeAt: HELD_UNTIL }
     ])
     expect(askedOf(behindABot.platform)).toEqual([COMMENTS_LIST, REPOSITORY_PATH, numbered])
+  })
+
+  test("on a first read of a comment list, asks for no further page behind a bot's comment once the list's own reply leaves 2,499 of 5,000", async () => {
+    const numbered = `${COMMENTS_LIST}&page=2`
+    // The page its link names is there to be asked for, and is not.
+    const { platform, read } = feedOn([
+      get(COMMENTS_LIST, json(200, [commentRow(9001, at("09:01:00"), { user: TIDY_BOT })], { ...nextPage(numbered), ...left(2_499) })),
+      get(numbered, json(200, [], left(2_498)))
+    ])
+
+    // A bot's comment asks nothing and stores nothing: the read has yielded no batch when it looks at the budget.
+    expect(await read(COMMENTS)).toStrictEqual([
+      { events: [], cursor: { v: 1, from: at("09:01:00"), seen: [9001], etag: null, caughtUp: false }, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(platform)).toEqual([COMMENTS_LIST])
+  })
+
+  test("on a first read of a comment list, does not ask the list again behind a bot's comment once the list's own reply leaves 2,499 of 5,000", async () => {
+    const byBot = commentRow(9001, at("09:01:00"), { user: TIDY_BOT })
+    // The list's only page: the list is there to be asked again from where the read ended, and is not.
+    const { platform, read } = feedOn([
+      get(COMMENTS_LIST, json(200, [byBot], left(2_499))),
+      get(`${COMMENTS_LIST}&since=${at("09:01:00")}`, json(200, [byBot], left(2_498)))
+    ])
+
+    // The pass reached the list's end with no batch yielded, and the cursor says so.
+    expect(await read(COMMENTS)).toStrictEqual([
+      { events: [], cursor: { v: 1, from: at("09:01:00"), seen: [9001], etag: null, caughtUp: true }, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(platform)).toEqual([COMMENTS_LIST])
+  })
+
+  test("on a first read of a comment list, asks for no further page behind a row that names neither id nor time once the list's own reply leaves 2,499 of 5,000", async () => {
+    const numbered = `${COMMENTS_LIST}&page=2`
+    const { platform, read } = feedOn([
+      get(COMMENTS_LIST, json(200, [{ body: PLANTED }], { ...nextPage(numbered), ...left(2_499) })),
+      get(numbered, json(200, [], left(2_498)))
+    ])
+
+    // The row is one failure and no progress: the cursor names no time yet when the read looks at the budget.
+    expect(await read(COMMENTS)).toStrictEqual([
+      { events: [], cursor: START, failures: [{ source: "github", kind: "unknown", objectId: "unknown", reason: "schema_drift" }] },
+      { events: [], cursor: START, failures: [], resumeAt: HELD_UNTIL }
+    ])
+    expect(askedOf(platform)).toEqual([COMMENTS_LIST])
   })
 
   test("looks at the budget only after a reply of its own: a read's first request is made whatever the read before it was left", async () => {
