@@ -9,7 +9,7 @@ type SettingsHandlers = Pick<ServiceHandlers, "settings.get" | "settings.update"
 export interface SettingsDependencies {
   db: Db
   logger: Logger
-  /** Told once a setting has changed: the models the core uses are settings, so they may then be others than before. */
+  /** Told once a setting has changed: the models the core uses are settings, and so is the address a source is reached at. */
   modelsMayHaveChanged(): void
 }
 

@@ -53,7 +53,7 @@ export interface HandlerDependencies extends DevDependencies {
   answers: AnswerEngine
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
-  /** Told once a key or a setting has changed, either of which can change the models the core uses. */
+  /** Told once a key or a setting has changed: either can change the models the core uses, and a setting also where a source is reached. */
   modelsMayHaveChanged(): void
   /** Calls off whatever reads the account now. */
   stopReads(accountId: string): void
