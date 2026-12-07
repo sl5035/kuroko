@@ -516,6 +516,26 @@ describe("an answer written from a comment, whose excerpt is titled after the it
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
   })
 
+  // A line's plain words are held to no excerpt: these are the comment's and its title's, and the line cites the other excerpt.
+  test("names the item and goes with it also where the comment's is the second excerpt its model was sent, and no line cites it", async () => {
+    const bench = await commented()
+    append(bench, [issue("issue-8", { key: "OPS-8", title: "Order the badge printer", text: "The printer is on order." })])
+    await deriveQueued(bench)
+    const { engine, runner, told } = engineOver(bench, ["OPS-8 Order the badge printer", NOTE_TITLE])
+    const line = "The printer is on order, and the staging keys of the zebrafinch quorum are done [E1]"
+    runner.reply(said(`${line}\n`), ended())
+    const id = engine.ask({ question: "Is the printer ordered?", trigger: "typed" })
+    await told.end(id)
+    const stored = { answer: readAnswer(bench.db, id), named: namedObjects(bench) }
+
+    const deleted = append(bench, [removal("tombstone", QUORUM, AFTER_THE_ANSWER)])
+
+    expect(stored.answer).toMatchObject({ state: "cited", text: line, citations: [{ n: 1, objectId: "issue-8" }] })
+    expect(stored.named).toEqual(["comment-1", "issue-7", "issue-8"])
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+  })
+
   test("keeps what it said when the item only changes", async () => {
     const bench = await commented()
     const id = await answered(bench)

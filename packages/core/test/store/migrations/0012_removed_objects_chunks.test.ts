@@ -216,6 +216,18 @@ function itemOutOfSight(db: Db): void {
   cutQueued(db, "cut-of-item-out-of-sight", unit, "pending")
 }
 
+/**
+ * A stretch of a channel in one chunk of two messages, the second of which went out of sight. It keeps its content in the
+ * log, so no version the chunk was cut from has lost any: the chunk goes for the object its second span names alone.
+ */
+function stretchWithMessageOutOfSight(db: Db): void {
+  const unit = { source: "slack", unitKey: `window:C-desk:${TIME}`, unitKind: "window", title: "#desk, 2026-10-10 09:00" }
+  const beside = live(db, message("m80"), { text: "The desks are booked." })
+  const hidden = outOfSight(db, message("m81"), { text: "The door code is on the board." })
+  cut(db, { ...unit, id: "stretch-with-message-out-of-sight" }, ["m80", beside], ["m81", hidden])
+  cutQueued(db, "cut-of-stretch-with-message-out-of-sight", unit, "pending")
+}
+
 /** A comment that is live, cut while the item it was made on was: that item is deleted since, and the comment's own cut waits. */
 function commentOnDeletedItem(db: Db): void {
   const unit = { source: "linear", unitKey: "object:c1", unitKind: "comment", title: "Comment on ENG-144 Move the standup" }
@@ -262,6 +274,21 @@ function commentCutFromErasedVersion(db: Db): void {
 }
 
 /**
+ * A stretch of a channel in one chunk of three messages, each live. The second was deleted and written anew since the cut: of
+ * the versions the chunk was cut from, that one has lost its content, and it is neither the first of them nor the last.
+ */
+function stretchCutFromErasedVersion(db: Db): void {
+  const unit = { source: "slack", unitKey: `window:C-ops:${TIME}`, unitKind: "window", title: "#ops, 2026-10-10 09:00" }
+  const before = live(db, message("m70"), { text: "The pager is quiet." })
+  const erased = logged(db, message("m71"), "upsert", null)
+  logged(db, message("m71"), "tombstone", null)
+  newest(db, message("m71"), "upsert", logged(db, message("m71"), "upsert", { text: "Written again." }))
+  const after = live(db, message("m72"), { text: "The rota is out." })
+  cut(db, { ...unit, id: "stretch-cut-from-erased-version" }, ["m70", before], ["m71", erased], ["m72", after])
+  cutQueued(db, "cut-of-stretch-cut-from-erased-version", unit, "pending")
+}
+
+/**
  * Two items that each have a deletion behind their newest version, which erased the version before it. The chunk of the first
  * was cut from that older version, and the cut its newest version asked for still waits; the chunk of the second was cut from the newest.
  */
@@ -302,8 +329,10 @@ function removedElsewhere(db: Db): void {
 const EVERY_SCENE = [
   deletedItem,
   itemOutOfSight,
+  stretchWithMessageOutOfSight,
   commentOnDeletedItem,
   threadOfDeletedMessage,
+  stretchCutFromErasedVersion,
   stretchWithDeletedMessage,
   commentCutFromErasedVersion,
   deletionsBehindNewerVersions,
@@ -483,6 +512,19 @@ describe("the migration that rids a database of the chunks a removal had left to
     expect(job(db, "cut-2-given-up")).toEqual({ ...before[1], status: "pending", attempts: 0, last_error: null })
   })
 
+  test("has the cuts given up for two units both wait again, each with no failure counted", () => {
+    const db = leftBy((left) => {
+      cutQueued(left, "cut-1-given-up", ROTATE_THE_KEYS, "failed")
+      cutQueued(left, "cut-2-given-up", FIX_THE_LOGIN, "failed")
+    })
+    const before = [job(db, "cut-1-given-up"), job(db, "cut-2-given-up")]
+
+    migrateTo(db, BEFORE + 1)
+
+    expect(job(db, "cut-1-given-up")).toEqual({ ...before[0], status: "pending", attempts: 0, last_error: null })
+    expect(job(db, "cut-2-given-up")).toEqual({ ...before[1], status: "pending", attempts: 0, last_error: null })
+  })
+
   test("takes away the chunk of an item that is out of sight, which keeps its content in the log", () => {
     const db = leftBy(itemOutOfSight)
     const before = { chunks: chunkIds(db), names: names(db) }
@@ -495,6 +537,21 @@ describe("the migration that rids a database of the chunks a removal had left to
     expect(db.all("SELECT payload_json FROM source_event WHERE object_id = 'issue-2' AND op = 'upsert'")).toEqual([
       { payload_json: '{"title":"Order the new badges"}' }
     ])
+  })
+
+  test("takes away a chunk of two messages when the second went out of sight, though no version it was cut from has lost its content", () => {
+    const db = leftBy(stretchWithMessageOutOfSight)
+    const before = { chunks: chunkIds(db), names: names(db) }
+
+    migrateTo(db, BEFORE + 1)
+
+    expect(before).toEqual({
+      chunks: ["chunk-1", "stretch-with-message-out-of-sight"],
+      names: named("stretch-with-message-out-of-sight", "slack", "m80", "m81")
+    })
+    expect(chunkIds(db)).toEqual(["chunk-1"])
+    expect(names(db)).toEqual([])
+    expect(db.all("SELECT object_id FROM source_event WHERE op = 'upsert' AND payload_json IS NULL")).toEqual([])
   })
 
   test("takes away a comment's chunk titled after a deleted item, and every chunk of a thread whose first message is deleted", () => {
@@ -549,6 +606,22 @@ describe("the migration that rids a database of the chunks a removal had left to
     })
     expect(chunkIds(db)).toEqual(["chunk-1"])
     expect(names(db)).toEqual([])
+  })
+
+  test("takes away a chunk of several messages when one of the versions it was cut from, and not the first, has lost its content, though each message is live", () => {
+    const db = leftBy(stretchCutFromErasedVersion)
+    const before = { chunks: chunkIds(db), names: names(db), removed: db.all("SELECT object_id FROM object_head WHERE op <> 'upsert'") }
+
+    migrateTo(db, BEFORE + 1)
+
+    expect(before).toEqual({
+      chunks: ["chunk-1", "stretch-cut-from-erased-version"],
+      names: named("stretch-cut-from-erased-version", "slack", "m70", "m71", "m72"),
+      removed: []
+    })
+    expect(chunkIds(db)).toEqual(["chunk-1"])
+    expect(names(db)).toEqual([])
+    expect(job(db, "cut-of-stretch-cut-from-erased-version")).toMatchObject({ status: "pending", attempts: 0 })
   })
 
   test("takes away a chunk cut from a version that a deletion behind a newer version erased, and leaves a chunk cut from the newest version", () => {

@@ -1390,6 +1390,21 @@ describe("a removal and the chunks that name its object", () => {
     expect(search(bench.db, "written")).toEqual(before)
   })
 
+  // Behind a newer version a deletion leaves no unit stale by itself: each is cut again only because a chunk of it went.
+  test("a deletion stored behind a newer version has every unit it took a chunk from cut again: the item's, and that of a comment on it", async () => {
+    const newer = issue("issue-1", { key: "OPS-7", title: "Zebrafinch quorum" }, { occurredAt: at(9) })
+    const bench = await cut([newer, NOTE])
+    const before = titles(bench)
+
+    append(bench, [removal("tombstone", newer, at(5))])
+    const stored = { titles: titles(bench), queued: queuedUnits(bench.db) }
+    await deriveQueued(bench)
+
+    expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect(stored).toEqual({ titles: [], queued: [due("object:comment-1"), due("object:issue-1")] })
+    expect(titles(bench)).toEqual(before)
+  })
+
   // What changed is not removed: its chunk says the older words until its unit is cut again, and a search finds them.
   test("an item that changed, and a comment on an item that was renamed, keep their chunks until they are cut again", async () => {
     const bench = await cut([QUORUM, NOTE])

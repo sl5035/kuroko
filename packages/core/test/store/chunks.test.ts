@@ -418,6 +418,8 @@ describe("deleteChunksNaming", () => {
     const index = wordIndex(db)
     const item = embedded(db, index, chunkOf("keys are rotated every quarter", { spans: [spanOf("doc-keys")] }))
     const stays = embedded(db, index, chunkOf("lunch is pizza on friday", { spans: [spanOf("doc-lunch")] }))
+    // Titled after the item, and with a vector as the item's own chunk has one: two chunks go, each with its vector.
+    const titled = embedded(db, index, chunkOf("vault is booked for friday", { titleObjectId: "doc-keys" }))
     const waiting = [chunkOf("staging keys are done", { titleObjectId: "doc-keys" }), chunkOf("rollout starts on monday")]
     for (const chunk of waiting) {
       writeChunk(db, chunk)
@@ -434,7 +436,12 @@ describe("deleteChunksNaming", () => {
 
     deleteChunksNaming(db, { accountId: ACCOUNT, source: "gdrive", objectId: "doc-keys" })
 
-    expect(before).toEqual({ vectors: [item, stays], whole: [item, stays], noted: [item, stays], queued: [note, rollout] })
+    expect(before).toEqual({
+      vectors: [item, stays, titled],
+      whole: [item, stays, titled],
+      noted: [item, stays, titled],
+      queued: [note, rollout]
+    })
     expect(held()).toEqual({ vectors: [stays], whole: [stays], noted: [stays], queued: [rollout] })
     expect(ids(db)).toEqual(["lunch", "rollout"])
   })

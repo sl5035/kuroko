@@ -115,9 +115,10 @@ function cutDatabase(): Db {
   const issue = { source: "linear", unitKey: "object:issue-1", unitKind: "issue", title: "ENG-142 Rotate the signing keys" }
   const stretch = { source: "slack", unitKey: `window:C-launch:${TIME}`, unitKind: "window", title: "#launch, 2026-10-10 09:00" }
   const meeting = { source: "meeting", unitKey: "meeting:meeting-1:0", unitKind: "meeting", title: "Launch review, 2026-10-10" }
-  // A reply dated before the first message sorts before it, and here it fills the first chunk: the second opens with the first message.
-  cut(db, { ...thread, id: "thread/0", ordinal: 0 }, ["m09", 21])
-  cut(db, { ...thread, id: "thread/1", ordinal: 1 }, ["m10", 22], ["m11", 23])
+  // Two replies dated before the first message sort before it: one fills the first chunk, the other opens the second. The
+  // first message, m10, is in the second chunk alone, and neither opens nor closes it.
+  cut(db, { ...thread, id: "thread/0", ordinal: 0 }, ["m08", 20])
+  cut(db, { ...thread, id: "thread/1", ordinal: 1 }, ["m09", 21], ["m10", 22], ["m11", 23])
   // The first message of this thread, m20, was gone when it was cut: its oldest reply stood in.
   cut(db, { ...replies, id: "replies/0", ordinal: 0 }, ["m21", 24], ["m22", 25])
   cut(db, { ...replies, id: "replies/1", ordinal: 1 }, ["m22", 25])
@@ -241,8 +242,8 @@ describe("the migration that has each chunk name the objects it holds words of",
     migrateTo(db, BEFORE + 1)
 
     expect(names(db)).toEqual([
-      ...named("thread/0", "slack", "m09", "m10"),
-      ...named("thread/1", "slack", "m10", "m11"),
+      ...named("thread/0", "slack", "m08", "m10"),
+      ...named("thread/1", "slack", "m09", "m10", "m11"),
       ...named("replies/0", "slack", "m21", "m22"),
       ...named("replies/1", "slack", "m21", "m22"),
       ...named("comment-on-item", "linear", "c1", "issue-1"),
