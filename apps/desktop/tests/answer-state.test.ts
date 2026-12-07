@@ -321,12 +321,10 @@ describe("what the check of a line came to", () => {
     expect(told).toEqual(held)
   })
 
-  it("is taken no more once the answer has ended or has gone: what comes after was overtaken", () => {
+  it("is taken no more once the answer has ended: what comes after was overtaken", () => {
     const ended = after(...both, check("a1", 1, SUPPORTED), check("a1", 2, NOT_STATED), done("a1"))
-    const gone = after(...both, { type: "gone", answerId: "a1" })
 
     expect(answersReducer(ended, check("a1", 1, CONTRADICTED))).toEqual(ended)
-    expect(answersReducer(gone, check("a1", 1, SUPPORTED))).toEqual(gone)
   })
 
   // The core tells what became of every check before it tells the end. A window that missed one shows no line as
@@ -748,8 +746,11 @@ describe("what the core says a cited piece of text is", () => {
 })
 
 describe("a core whose process has gone", () => {
+  /** The line of the answer that had ended before its core went, as its check left it. */
+  const CONFIRMED: AnswerLine = { ...HEADLINE, state: "confirmed", reason: "supported", confirmed: true }
   const midAnswer: AnswerAction[] = [
     asked("a1"),
+    line("a1", CONFIRMED),
     done("a1"),
     asked("a2"),
     state("a2", "retrieving"),
@@ -764,7 +765,8 @@ describe("a core whose process has gone", () => {
     (gone) => {
       const held = shown(...midAnswer, coreIs(gone))
 
-      expect(held[0]).toMatchObject({ state: "cited", error: null })
+      // Only a line of what was being worked out loses its check: the one of the answer that had ended stays confirmed.
+      expect(held[0]).toMatchObject({ state: "cited", error: null, lines: [CONFIRMED] })
       expect(held[1]).toMatchObject({ state: "failed", error: "interrupted", lines: [unchecked(HEADLINE)], stored: false })
     }
   )
