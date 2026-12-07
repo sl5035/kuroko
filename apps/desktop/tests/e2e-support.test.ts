@@ -373,6 +373,37 @@ describe("the scripted model provider", () => {
     }
   }
 
+  const OWNER_LINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
+  const NOT_STATED = '{"support":[],"against":[],"verdict":"NOT_STATED"}'
+  /** The same excerpts as a line check brings them: each under its label line, cut into a segment for each line of its text. */
+  const SEGMENTED = EXCERPTS.map(([label, text]) => [label, ...text.split("\n").filter((line) => line !== "")])
+
+  /**
+   * A line check as the core's adapter for OpenAI sends one: the instructions, the segmented excerpts as what is kept in
+   * the provider's cache, then the question, the line and what it cites, and the name of the reply that is asked for.
+   */
+  function checking(line: string, cites: number[], segmented: string[][] = SEGMENTED): Record<string, unknown> {
+    const evidence = segmented
+      .map(([label, ...segments], index) =>
+        [`[E${index + 1}] ${label}`, ...segments.map((text, place) => `[E${index + 1}.${place + 1}] ${text}`)].join("\n")
+      )
+      .join("\n\n")
+    const cached = { type: "input_text", text: `What follows is quoted material.\n<evidence>\n${evidence}\n</evidence>` }
+    return {
+      model: "gpt-made-up-small",
+      input: [
+        { role: "developer", content: "Say whether the numbered segments say the line." },
+        { role: "user", content: [{ ...cached, prompt_cache_breakpoint: { mode: "explicit" } }] },
+        { role: "user", content: `Question: ${OWNER}\nLine: ${line}\nCites: ${cites.map((n) => `E${n}`).join(", ")}` }
+      ],
+      reasoning: { effort: "none" },
+      max_output_tokens: 1_024,
+      text: { format: { type: "json_schema", name: "line_check", schema: { type: "object" }, strict: true } },
+      store: false,
+      stream: true
+    }
+  }
+
   function post(url: string, body: unknown, authorization: string | null = `Bearer ${KEY}`): Promise<Response> {
     const headers = { "content-type": "application/json", ...(authorization === null ? {} : { authorization }) }
     return fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
@@ -474,6 +505,78 @@ describe("the scripted model provider", () => {
       "NOT_RECORDED",
       "NOT_RECORDED"
     ])
+  })
+
+  it("tells a line check from a question by the reply that is asked for, and says that the excerpt the line cites supports it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const otherReply = { format: { type: "json_schema", name: "made_up_reply", schema: { type: "object" }, strict: true } }
+
+    const verdict = await replyOf(await post(`${models.url}/responses`, checking(OWNER_LINE, [2])))
+    const answer = await replyOf(await post(`${models.url}/responses`, { ...asking(OWNER, EXCERPTS), text: otherReply }))
+
+    // The verdict points at the segments of the cited excerpt that hold a name or the day of the line, and at no other.
+    expect(verdict).toBe('{"support":["E2.1","E2.3"],"against":[],"verdict":"SUPPORTED"}')
+    expect(answer).toBe(`${OWNER_LINE} [E2]`)
+    expect(models.requests()).toMatchObject([{ kind: "check" }, { kind: "text", question: OWNER }])
+    expect(models.requests()[0]).toEqual({
+      kind: "check",
+      model: "gpt-made-up-small",
+      message: `Question: ${OWNER}\nLine: ${OWNER_LINE}\nCites: E2`,
+      question: OWNER,
+      line: OWNER_LINE,
+      cites: [2],
+      segments: [
+        { id: "E1.1", text: "Maya Okafor (2026-10-01 10:10): The design doc is coming." },
+        { id: "E2.1", text: "Status: In Review · Assignee: Theo Brandt" },
+        { id: "E2.2", text: "History:" },
+        { id: "E2.3", text: "2026-10-10: assignee Maya Okafor → Theo Brandt" },
+        { id: "E3.1", text: "Theo Brandt (2026-10-12 09:40): Picking up the backfill." }
+      ],
+      reply: verdict
+    })
+  })
+
+  it("says that a line is not stated when it wrote no such line, and when the excerpts the line cites do not hold all of it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    // Eleven excerpts that hold nothing of the line, and the issue as the twelfth: its number begins as the first one's does.
+    const twelve = [...Array.from({ length: 11 }, () => ["source: slack", "Nothing of it."]), SEGMENTED[1]]
+
+    expect(await said(checking("Maya Okafor owns the billing migration", [2]))).toBe(NOT_STATED)
+    // The first excerpt holds one name, and the third the other: neither holds the day the owner changed.
+    expect(await said(checking(OWNER_LINE, [1, 3]))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, []))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, [2], []))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, [1], twelve))).toBe(NOT_STATED)
+    expect(await said(checking(OWNER_LINE, [12], twelve))).toBe('{"support":["E12.1","E12.3"],"against":[],"verdict":"SUPPORTED"}')
+    expect(models.requests().map(({ kind }) => kind)).toEqual(["check", "check", "check", "check", "check", "check"])
+  })
+
+  it("answers a line check at once while a test holds the replies, and counts it as no question that has come", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const held = models.holdReplies()
+    let arrived = false
+    void held.arrived.then(() => (arrived = true))
+
+    expect(await replyOf(await post(`${models.url}/responses`, checking(OWNER_LINE, [2])))).toContain("SUPPORTED")
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(arrived).toBe(false)
+    const reply = post(`${models.url}/responses`, asking(OWNER, EXCERPTS))
+    await held.arrived
+    expect(models.requests().map(({ kind }) => kind)).toEqual(["check", "text"])
+    held.release()
+
+    expect(await replyOf(await reply)).toContain("[E2]")
+  })
+
+  it("refuses a line check that comes without its key, and serves nothing of it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const refusal = await post(`${models.url}/responses`, checking(OWNER_LINE, [2]), null)
+
+    expect(refusal.status).toBe(401)
+    expect(models.requests()).toEqual([])
+    expect(models.refused()).toBe(1)
   })
 
   it("refuses a request that comes without its key, and serves nothing of it", async () => {
