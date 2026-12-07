@@ -11,7 +11,7 @@ import { insertClaim, type FactKey } from "../../src/store/claims"
 import { openDatabase, type Db, type SqlValue } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
-import { currentFacts, factHistory, factsAsOf, type Fact } from "../../src/store/facts"
+import { factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
 import { MemoryLogger } from "../../src/testing/index"
 import { said, type Said } from "../ledger/support"
 import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
@@ -30,7 +30,7 @@ const TRACES = ["Wombat", "wombat", "wom"]
 // The index's own check of itself against the table of names: it throws when the two disagree.
 const CHECK_INDEX = "INSERT INTO alias_tri(alias_tri, rank) VALUES ('integrity-check', 1)"
 /** What is read of an issue whose account is on its way out: no entity, and of its owner nothing. */
-const UNREAD = { entity: undefined, owner: fourTimes() }
+const UNREAD = { entity: undefined, owner: threeTimes() }
 
 /** A bench whose first account is the one to remove, with the ids of the entities the tests read. */
 interface Filled extends Bench {
@@ -141,22 +141,21 @@ function jobs({ db }: Bench): string[] {
   return db.all<{ kind: string }>("SELECT kind FROM job ORDER BY kind").map((job) => job.kind)
 }
 
-/** What the four reads give of a key when each gives the same: nothing, when no value is named. */
-function fourTimes(...values: string[]): string[][] {
-  return [values, values, values, values]
+/** What the three reads give of a key when each gives the same: nothing, when no value is named. */
+function threeTimes(...values: string[]): string[][] {
+  return [values, values, values]
 }
 
 /**
- * The values each read gives of one key: its history, what held today, the same as it was believed today, and the subject's
- * open stretches of that key.
+ * The values each read gives of one key: the subject's every stretch of that key, what held today, and the same as it was
+ * believed today.
  */
 function everyRead(db: Db, key: FactKey): string[][] {
   const values = (facts: readonly Fact[]): string[] => facts.map((fact) => fact.valueKey)
   return [
-    values(factHistory(db, key)),
+    values(subjectFacts(db, key.subjectId).filter((fact) => fact.predicate === key.predicate)),
     values(factsAsOf(db, key, { at: TODAY })),
-    values(factsAsOf(db, key, { at: TODAY, believedAt: TODAY })),
-    values(currentFacts(db, key.subjectId).filter((fact) => fact.predicate === key.predicate))
+    values(factsAsOf(db, key, { at: TODAY, believedAt: TODAY }))
   ]
 }
 
@@ -183,12 +182,12 @@ describe("the removal of an account, and the timeline", () => {
     disconnectAccount(bench, ACCOUNT)
 
     expect(before).toEqual({
-      own: [1, 2, 3].map((n) => ({ entity: `ENG-${n}`, owner: fourTimes("wren") })),
+      own: [1, 2, 3].map((n) => ({ entity: `ENG-${n}`, owner: threeTimes("wren") })),
       // The account's messages proposed its own person for the other account's issue, and decided the topic last.
-      otherIssue: [["wren", "theo"], ["theo"], ["theo"], ["theo", "wren"]],
-      topic: [["wombat", "3"], ["wombat"], ["wombat"], ["wombat"]]
+      otherIssue: [["wren", "theo"], ["theo"], ["theo"]],
+      topic: [["wombat", "3"], ["wombat"], ["wombat"]]
     })
-    expect(read(bench)).toEqual({ own: [UNREAD, UNREAD, UNREAD], otherIssue: fourTimes(), topic: fourTimes() })
+    expect(read(bench)).toEqual({ own: [UNREAD, UNREAD, UNREAD], otherIssue: threeTimes(), topic: threeTimes() })
     // Nothing went yet: the rows are all there, and only not read.
     expect([count(bench, "fact"), count(bench, "claim"), count(bench, "entity")]).toEqual([7, 7, 5])
     expect(jobs(bench)).toEqual([DISCONNECT_JOB])
@@ -270,8 +269,8 @@ describe("the removal of an account, and the timeline", () => {
 
     expect(seen.map((reads) => reads.own)).toEqual(seen.map(() => [UNREAD, UNREAD, UNREAD]))
     // The two runs that take entities leave the other account's keys waiting; the run that erases the two messages folds them again.
-    const waiting = { otherIssue: fourTimes(), topic: fourTimes() }
-    const folded = { otherIssue: fourTimes("theo"), topic: fourTimes("3") }
+    const waiting = { otherIssue: threeTimes(), topic: threeTimes() }
+    const folded = { otherIssue: threeTimes("theo"), topic: threeTimes("3") }
     expect(seen.map(({ otherIssue, topic }) => ({ otherIssue, topic }))).toEqual([waiting, waiting, folded, folded, folded])
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
   })

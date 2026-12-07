@@ -6,7 +6,7 @@ import { insertClaim, type FactKey } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
-import { currentFacts, factEvidence, factHistory, factsAsOf, type Fact } from "../../src/store/facts"
+import { factEvidence, factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
 import { insert } from "./migrations/support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
@@ -21,8 +21,8 @@ const STATUS: FactKey = { subjectId: ISSUE, predicate: "status" }
 /** A moment after everything the tests say happened, on either clock. */
 const TODAY = "2026-12-06T00:00:00.000Z"
 // What each read gives of the issue's owner and of the topic's decision while every account is in use.
-const OWNER_READS = [["owner:ines", "owner:maya"], ["owner:maya"], ["owner:maya"], ["owner:maya", "owner:ines"]]
-const DECISION_READS = [["decision:3", "decision:5"], ["decision:3"], ["decision:3"], ["decision:3"]]
+const OWNER_READS = [["owner:ines", "owner:maya"], ["owner:maya"], ["owner:maya"]]
+const DECISION_READS = [["decision:3", "decision:5"], ["decision:3"], ["decision:3"]]
 
 /** A message of the chat: an object of its own, which a model reads claims from. */
 function message(id: string): ObjectRef {
@@ -66,22 +66,18 @@ function shown(facts: readonly Fact[]): string[] {
   return facts.map((fact) => `${fact.predicate}:${fact.valueKey}`)
 }
 
-/**
- * What each read gives of one key: its history, what held today, the same as it was believed today, and the subject's open
- * stretches of that key.
- */
+/** What each read gives of one key: the subject's every stretch of that key, what held today, and the same as it was believed today. */
 function everyRead(db: Db, key: FactKey): string[][] {
   return [
-    shown(factHistory(db, key)),
+    shown(subjectFacts(db, key.subjectId).filter((fact) => fact.predicate === key.predicate)),
     shown(factsAsOf(db, key, { at: TODAY })),
-    shown(factsAsOf(db, key, { at: TODAY, believedAt: TODAY })),
-    shown(currentFacts(db, key.subjectId).filter((fact) => fact.predicate === key.predicate))
+    shown(factsAsOf(db, key, { at: TODAY, believedAt: TODAY }))
   ]
 }
 
-/** What the four reads give of a key when each gives the same: nothing, when no value is named. */
-function fourTimes(...values: string[]): string[][] {
-  return [values, values, values, values]
+/** What the three reads give of a key when each gives the same: nothing, when no value is named. */
+function threeTimes(...values: string[]): string[][] {
+  return [values, values, values]
 }
 
 /** How many rows the connection has changed so far, in any table and by any means. */
@@ -94,7 +90,7 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     const db = twoAccounts()
 
     expect(everyRead(db, OWNER)).toEqual(OWNER_READS)
-    expect(everyRead(db, STATUS)).toEqual(fourTimes("status:state-2"))
+    expect(everyRead(db, STATUS)).toEqual(threeTimes("status:state-2"))
     expect(everyRead(db, DECISION)).toEqual(DECISION_READS)
     expect(factEvidence(db, episodeIdOf(OWNER, "maya", CREATED))).toMatchObject([{ role: "basis", ...ISSUE_OBJECT }])
     expect(readEntity(db, ISSUE)?.label).toBe("ENG-101")
@@ -105,11 +101,25 @@ describe("the reads of the timeline, while an account is on its way out", () => 
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
-    expect(everyRead(db, OWNER)).toEqual(fourTimes())
-    expect(everyRead(db, STATUS)).toEqual(fourTimes())
-    expect(currentFacts(db, ISSUE)).toEqual([])
+    expect(everyRead(db, OWNER)).toEqual(threeTimes())
+    expect(everyRead(db, STATUS)).toEqual(threeTimes())
+    expect(subjectFacts(db, ISSUE)).toEqual([])
     expect(factEvidence(db, episodeIdOf(OWNER, "maya", CREATED))).toEqual([])
     expect(readEntity(db, ISSUE)).toBeUndefined()
+  })
+
+  test("the read of a subject's every stretch leaves out what the others do: a subject of such an account, and a key such an account spoke of", () => {
+    const db = twoAccounts()
+    expect(shown(subjectFacts(db, ISSUE))).toEqual(["owner:ines", "owner:maya", "status:state-2"])
+    expect(shown(subjectFacts(db, TOPIC))).toEqual(["decision:3", "decision:5"])
+
+    // The chat spoke of the issue's owner and of the topic's decision, and not of the issue's state.
+    setAccountStatus(db, CHAT, "disconnected")
+    expect(shown(subjectFacts(db, ISSUE))).toEqual(["status:state-2"])
+    expect(shown(subjectFacts(db, TOPIC))).toEqual([])
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    expect(subjectFacts(db, ISSUE)).toEqual([])
   })
 
   test("nothing is read of such a subject where another account alone spoke of the key either", () => {
@@ -122,8 +132,8 @@ describe("the reads of the timeline, while an account is on its way out", () => 
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
-    expect(before).toEqual(fourTimes("due_date:2026-11-14"))
-    expect(everyRead(db, dueDate)).toEqual(fourTimes())
+    expect(before).toEqual(threeTimes("due_date:2026-11-14"))
+    expect(everyRead(db, dueDate)).toEqual(threeTimes())
     expect(factEvidence(db, episodeIdOf(dueDate, "2026-11-14", CREATED))).toEqual([])
   })
 
@@ -136,7 +146,7 @@ describe("the reads of the timeline, while an account is on its way out", () => 
       setAccountStatus(db, CHAT, status)
 
       expect(everyRead(db, OWNER)).toEqual(OWNER_READS)
-      expect(everyRead(db, STATUS)).toEqual(fourTimes("status:state-2"))
+      expect(everyRead(db, STATUS)).toEqual(threeTimes("status:state-2"))
       expect(everyRead(db, DECISION)).toEqual(DECISION_READS)
       expect(factEvidence(db, episodeIdOf(OWNER, "maya", CREATED))).toMatchObject([{ role: "basis", ...ISSUE_OBJECT }])
       expect(readEntity(db, ISSUE)?.label).toBe("ENG-101")
@@ -149,8 +159,8 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     setAccountStatus(db, CHAT, "disconnected")
 
     // Maya is the tracker's word, and the chat's message only proposed another owner: the whole key waits to be folded again.
-    expect(everyRead(db, OWNER)).toEqual(fourTimes())
-    expect(everyRead(db, DECISION)).toEqual(fourTimes())
+    expect(everyRead(db, OWNER)).toEqual(threeTimes())
+    expect(everyRead(db, DECISION)).toEqual(threeTimes())
     expect(factEvidence(db, episodeIdOf(OWNER, "maya", CREATED))).toEqual([])
     expect(factEvidence(db, episodeIdOf(DECISION, "3", CHANGED))).toEqual([])
   })
@@ -160,8 +170,8 @@ describe("the reads of the timeline, while an account is on its way out", () => 
 
     setAccountStatus(db, CHAT, "disconnected")
 
-    expect(everyRead(db, STATUS)).toEqual(fourTimes("status:state-2"))
-    expect(shown(currentFacts(db, ISSUE))).toEqual(["status:state-2"])
+    expect(everyRead(db, STATUS)).toEqual(threeTimes("status:state-2"))
+    expect(shown(subjectFacts(db, ISSUE))).toEqual(["status:state-2"])
     expect(factEvidence(db, episodeIdOf(STATUS, "state-2", CREATED))).toMatchObject([{ role: "basis", ...ISSUE_OBJECT }])
     expect(readEntity(db, ISSUE)?.label).toBe("ENG-101")
     // The tracker's comment speaks of the topic too.
@@ -178,9 +188,8 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
     expect(readEntity(db, TOPIC)?.label).toBe("What is the cap?")
-    expect(shown(factHistory(db, topicOwner))).toEqual(["owner:sam"])
-    expect(shown(currentFacts(db, TOPIC))).toEqual(["owner:sam"])
-    expect(everyRead(db, DECISION)).toEqual(fourTimes())
+    expect(shown(subjectFacts(db, TOPIC))).toEqual(["owner:sam"])
+    expect(everyRead(db, DECISION)).toEqual(threeTimes())
   })
 
   test("a topic that accounts on their way out alone speak of is read no more, nor folded, and one that nothing speaks of yet is read", () => {
@@ -198,7 +207,7 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     expect(before).toEqual(["Who reviews the wombat?", "What nobody spoke of", "What is the cap?"])
     // The chat alone spoke of the first. The tracker's comment speaks of the last, whose one key answers nothing all the same.
     expect(labels()).toEqual([undefined, "What nobody spoke of", "What is the cap?"])
-    expect(everyRead(db, lone)).toEqual(fourTimes())
+    expect(everyRead(db, lone)).toEqual(threeTimes())
     const written = changes(db)
     expect(recomputeKey(db, lone, "2026-10-20T08:01:00.000Z")).toEqual({ retracted: 0, inserted: 0, kept: 0 })
     expect(changes(db) - written).toBe(0)
@@ -226,7 +235,7 @@ describe("the reads of the timeline, while an account is on its way out", () => 
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
-    expect(everyRead(db, owner)).toEqual(fourTimes("owner:sam"))
+    expect(everyRead(db, owner)).toEqual(threeTimes("owner:sam"))
     expect(readEntity(db, owner.subjectId)?.label).toBe("ENG-101")
   })
 
@@ -267,12 +276,12 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     setAccountStatus(db, side, "disconnected")
 
     expect(before).toEqual([
-      { entity: "ENG-101", facts: fourTimes("due_date:2026-11-14"), evidence: 1 },
-      { entity: "OPS-1", facts: fourTimes("due_date:2026-11-21"), evidence: 1 },
-      { entity: "Who reviews?", facts: fourTimes("decision:theo"), evidence: 1 },
-      { entity: "Who deploys?", facts: fourTimes("decision:wren"), evidence: 1 }
+      { entity: "ENG-101", facts: threeTimes("due_date:2026-11-14"), evidence: 1 },
+      { entity: "OPS-1", facts: threeTimes("due_date:2026-11-21"), evidence: 1 },
+      { entity: "Who reviews?", facts: threeTimes("decision:theo"), evidence: 1 },
+      { entity: "Who deploys?", facts: threeTimes("decision:wren"), evidence: 1 }
     ])
-    expect(read()).toEqual(spoken.map(() => ({ entity: undefined, facts: fourTimes(), evidence: 0 })))
+    expect(read()).toEqual(spoken.map(() => ({ entity: undefined, facts: threeTimes(), evidence: 0 })))
   })
 
   test("the fold writes no version for a subject whose account is on its way out, and folds a topic's key as before", () => {

@@ -6,7 +6,7 @@ import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
-import { currentFacts, factEvidence, factHistory, factsAsOf, type Fact } from "../../src/store/facts"
+import { factEvidence, factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
 import { planOf } from "./support"
 import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
@@ -19,6 +19,8 @@ const STATUS: FactKey = { subjectId: ISSUE, predicate: "status" }
 const MESSAGE: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "message:C01/1" }
 /** A pull request on github: there an owner is one of several at once. */
 const PULL_REQUEST: ObjectRef = { accountId: "acct-code", source: "github", objectId: "pull_request:tallybrook/ledger-service#214" }
+/** What the plan of a statement holds when every row it found is sorted, and not only those that tie on what an index orders. */
+const SORT_OF_EVERY_ROW = "USE TEMP B-TREE FOR ORDER BY"
 
 /** What a message says: written text, one tier below a tracker's own word. Each message is an object of its own. */
 function written(value: string, at: string, message = MESSAGE.objectId): Said {
@@ -48,6 +50,19 @@ function neighbours(db: Db): FactKey {
   insertClaim(db, said({ value: "state-2", at: CREATED, key: STATUS, kind: "category", text: "In Review", category: "started" }))
   recomputeKey(db, STATUS, FIRST)
   return otherOwner
+}
+
+/** Stores the pull request's account and the pull request, and returns the key of its owners. */
+function pullRequestOwners(db: Db): FactKey {
+  insertAccount(db, {
+    id: PULL_REQUEST.accountId,
+    source: "github",
+    label: "A made-up organisation",
+    config: {},
+    status: "connected",
+    createdAt: CREATED
+  })
+  return { subjectId: ensureEntity(db, { ...PULL_REQUEST, type: "pull_request", label: "#214" }, CREATED), predicate: "owner" }
 }
 
 /** The values of the facts a read gave, in the order it gave them. */
@@ -162,18 +177,7 @@ describe("factsAsOf", () => {
 
   test("gives every value of a key that holds several, in the order of their values", () => {
     const db = timelineDatabase()
-    insertAccount(db, {
-      id: PULL_REQUEST.accountId,
-      source: "github",
-      label: "A made-up organisation",
-      config: {},
-      status: "connected",
-      createdAt: CREATED
-    })
-    const assignees: FactKey = {
-      subjectId: ensureEntity(db, { ...PULL_REQUEST, type: "pull_request", label: "#214" }, CREATED),
-      predicate: "owner"
-    }
+    const assignees = pullRequestOwners(db)
     // What the pull request's own record says, folded as each change comes in.
     const record = (op: Said["op"], value: string, at: string, ordinal: number): void => {
       insertClaim(db, said({ value, at, op, ordinal, key: assignees, object: PULL_REQUEST }))
@@ -183,16 +187,14 @@ describe("factsAsOf", () => {
     record("add", "theo", CREATED, 0)
     record("add", "maya", CREATED, 1)
     expect(heldAt(db, assignees, "2026-10-05T00:00:00.000Z")).toEqual(["maya", "theo"])
-    expect(values(currentFacts(db, assignees.subjectId))).toEqual(["maya", "theo"])
     record("remove", "theo", CHANGED, 2)
 
     expect(heldAt(db, assignees, "2026-10-05T00:00:00.000Z")).toEqual(["maya", "theo"])
     expect(heldAt(db, assignees, CHANGED)).toEqual(["maya"])
-    expect(currentFacts(db, assignees.subjectId)).toMatchObject([{ valueKey: "maya", single: false }])
+    expect(factsAsOf(db, assignees, { at: CHANGED })).toMatchObject([{ valueKey: "maya", single: false }])
     // Theo is assigned again ten days later: of two values the one that began later comes first, whatever their values.
     record("add", "theo", "2026-10-20T08:00:00.000Z", 3)
     expect(heldAt(db, assignees, "2026-10-21T00:00:00.000Z")).toEqual(["theo", "maya"])
-    expect(values(currentFacts(db, assignees.subjectId))).toEqual(["theo", "maya"])
   })
 
   test("after a key's rows were written again, nothing was believed before that: the second clock is this installation's own", () => {
@@ -211,127 +213,106 @@ describe("factsAsOf", () => {
   })
 })
 
-describe("currentFacts", () => {
-  test("gives every open stretch of a subject, by predicate, the asserted before the proposed", () => {
+describe("subjectFacts", () => {
+  test("gives every believed stretch of a subject, by predicate and within one newest first, each with how its beginning is known", () => {
     const db = timelineDatabase()
-    changeOwner(db)
-    // After Theo's change a message names Ines, and a day later somebody in a meeting names Sam: speech ends nothing written.
-    const line: ObjectRef = { accountId: "meetings", source: "meeting", objectId: "transcript_segment:meeting-1/4" }
-    insertAccount(db, { id: "meetings", source: "meeting", label: "Meetings", config: {}, status: "connected", createdAt: CREATED })
-    insertClaim(db, said(written("ines", "2026-11-02T08:00:00.000Z")))
-    insertClaim(db, said({ value: "sam", at: "2026-11-03T08:00:00.000Z", tier: 3, object: line }))
-    recomputeKey(db, OWNER, "2026-11-04T00:00:00.000Z")
-    insertClaim(db, said({ value: "state-2", at: CREATED, key: STATUS, kind: "category", text: "In Review", category: "started" }))
-    recomputeKey(db, STATUS, RECORDED)
+    const decision: FactKey = { subjectId: ISSUE, predicate: "decision" }
+    // The issue was Maya's when it was made, which no change tells of, and Theo's since a change. Two messages name others:
+    // Jonas in Maya's time, against the tracker, and Ines after Theo, with the day she takes it over.
+    insertClaim(db, { ...said({ value: "maya", at: CREATED, text: "Maya Okafor" }), effectiveBasis: "created" })
+    insertClaim(db, said({ value: "theo", at: CHANGED, text: "Theo Brandt" }))
+    insertClaim(db, said(written("jonas", "2026-10-05T08:00:00.000Z", "message:C01/1")))
+    insertClaim(db, { ...said(written("ines", "2026-11-02T08:00:00.000Z", "message:C01/2")), effectiveBasis: "stated" })
+    // Its state is what a version showed, with no change to tell since when, and a third message decided something.
+    const state = said({ value: "state-2", at: CHANGED, key: STATUS, kind: "category", text: "In Review", category: "started" })
+    insertClaim(db, { ...state, effectiveBasis: "observed" })
+    insertClaim(db, said({ ...written("3", CREATED, "message:C01/3"), kind: "text", text: "Retry three times", key: decision }))
+    for (const key of [OWNER, STATUS, decision]) recomputeKey(db, key, RECORDED)
 
-    const open = currentFacts(db, ISSUE)
+    const stretches = subjectFacts(db, ISSUE)
 
-    expect(open.map((fact) => `${fact.predicate}:${fact.valueKey}:${fact.status}:${fact.tier}`)).toEqual([
-      "owner:theo:asserted:1",
-      "owner:ines:proposed:2",
-      "owner:sam:proposed:3",
-      "status:state-2:asserted:1"
+    expect(stretches.map(({ predicate, valueKey, status, basis }) => `${predicate} ${valueKey} ${status} ${basis}`)).toEqual([
+      "decision 3 asserted said",
+      "owner ines proposed stated",
+      "owner theo asserted recorded",
+      "owner jonas disputed said",
+      "owner maya asserted created",
+      "status state-2 asserted observed"
     ])
-    expect(open[3]).toEqual({
+    // Each is the whole row of the version that is believed, and how its beginning is known beside it.
+    expect(stretches[4]).toEqual({
       subjectId: ISSUE,
-      predicate: "status",
-      episodeId: episodeIdOf(STATUS, "state-2", CREATED),
+      predicate: "owner",
+      episodeId: episodeIdOf(OWNER, "maya", CREATED),
       single: true,
-      valueKind: "category",
-      valueKey: "state-2",
-      valueText: "In Review",
-      valueCategory: "started",
+      valueKind: "identity",
+      valueKey: "maya",
+      valueText: "Maya Okafor",
+      valueCategory: null,
       validFrom: CREATED,
-      validTo: null,
-      closedBy: null,
+      validTo: CHANGED,
+      closedBy: episodeIdOf(OWNER, "theo", CHANGED),
       status: "asserted",
       tier: 1,
       recordedAt: RECORDED,
       retractedAt: null,
-      retractReason: null
+      retractReason: null,
+      basis: "created"
     })
+    expect(stretches[5]).toMatchObject({ valueText: "In Review", valueCategory: "started", validTo: null, closedBy: null })
   })
 
-  test("leaves out the facts of another subject", () => {
+  test("takes how a stretch's beginning is known from the claim it began with, also where another claim it rests on comes first", () => {
     const db = timelineDatabase()
+    // The ids are given by hand, so that each stretch's own claim is the last of those it rests on in the order of their ids.
+    insertClaim(db, { ...said({ value: "maya", at: CREATED }), id: "claim-3", effectiveBasis: "created" })
+    insertClaim(db, { ...said({ value: "theo", at: CHANGED }), id: "claim-2" })
+    // A message agrees with the tracker two days after the change.
+    insertClaim(db, { ...said(written("theo", "2026-10-12T08:00:00.000Z")), id: "claim-1" })
+    recomputeKey(db, OWNER, RECORDED)
+    const restsOn = (value: string): string[] =>
+      db
+        .all<{ link: string }>(
+          `SELECT claim_id || ' ' || role AS link FROM fact_claim JOIN fact ON fact.id = fact_id
+           WHERE value_key = ? AND retracted_at IS NULL ORDER BY claim_id`,
+          value
+        )
+        .map((row) => row.link)
+
+    expect(restsOn("maya")).toEqual(["claim-2 closes", "claim-3 basis"])
+    expect(restsOn("theo")).toEqual(["claim-1 corroborates", "claim-2 basis"])
+    expect(subjectFacts(db, ISSUE).map(({ valueKey, basis }) => `${valueKey} ${basis}`)).toEqual(["theo recorded", "maya created"])
+  })
+
+  test("leaves out the versions that were retracted, and the facts of another subject", () => {
+    const db = timelineDatabase()
+    const shown = (subjectId: string): string[] => subjectFacts(db, subjectId).map((fact) => `${fact.predicate}:${fact.valueKey}`)
+    expect(shown(ISSUE)).toEqual([])
     changeOwner(db)
     const otherOwner = neighbours(db)
-    const open = (subjectId: string): string[] => currentFacts(db, subjectId).map((fact) => `${fact.predicate}:${fact.valueKey}`)
 
-    expect(open(ISSUE)).toEqual(["owner:theo", "status:state-2"])
-    expect(open(otherOwner.subjectId)).toEqual(["owner:sam"])
-  })
-
-  test("gives nothing for a subject with no fact, and nothing once its facts are retracted", () => {
-    const db = timelineDatabase()
-
-    expect(currentFacts(db, ISSUE)).toEqual([])
-    expect(currentFacts(db, "entity-nowhere")).toEqual([])
-    changeOwner(db)
-    expect(values(currentFacts(db, ISSUE))).toEqual(["theo"])
+    // Maya's stretch has two versions: the open one was retracted when Theo's change closed it.
+    expect(
+      db.all("SELECT value_key AS value, retract_reason AS why FROM fact WHERE predicate = 'owner' AND subject_id = ? ORDER BY id", ISSUE)
+    ).toEqual([
+      { value: "maya", why: "closed" },
+      { value: "theo", why: null },
+      { value: "maya", why: null }
+    ])
+    expect(subjectFacts(db, ISSUE).map((fact) => [fact.predicate, fact.valueKey, fact.validTo])).toEqual([
+      ["owner", "theo", null],
+      ["owner", "maya", CHANGED],
+      ["status", "state-2", null]
+    ])
+    expect(shown(otherOwner.subjectId)).toEqual(["owner:sam"])
+    expect(shown("entity-nowhere")).toEqual([])
     // The issue can no longer be seen: its claims go, and what was believed of it is retracted. Theo's stretch never ended.
     replaceObjectClaims(db, ISSUE_OBJECT, [], "2026-10-11T00:00:00.000Z")
-    expect(currentFacts(db, ISSUE)).toEqual([])
-  })
-})
-
-describe("factHistory", () => {
-  test("gives the believed stretches of a key newest first: the current value, then what it replaced", () => {
-    const db = timelineDatabase()
-    changeOwner(db)
-
-    const history = factHistory(db, OWNER)
-
-    expect(values(history)).toEqual(["theo", "maya"])
-    expect(history[0]?.episodeId).toBe(episodeIdOf(OWNER, "theo", CHANGED))
-    expect(history[1]?.closedBy).toBe(history[0]?.episodeId)
-    // Each is the row that the read as of a moment gives, whole.
-    expect(history).toEqual([...factsAsOf(db, OWNER, { at: CHANGED }), ...factsAsOf(db, OWNER, { at: CREATED })])
-    expect(factHistory(db, STATUS)).toEqual([])
+    expect(shown(ISSUE)).toEqual([])
+    expect(shown(otherOwner.subjectId)).toEqual(["owner:sam"])
   })
 
-  test("leaves out the stretches of another subject and of another predicate", () => {
-    const db = timelineDatabase()
-    changeOwner(db)
-    const otherOwner = neighbours(db)
-
-    expect(values(factHistory(db, OWNER))).toEqual(["theo", "maya"])
-    expect(values(factHistory(db, otherOwner))).toEqual(["sam"])
-    expect(values(factHistory(db, STATUS))).toEqual(["state-2"])
-  })
-
-  test("gives a proposal that is newer than the current value before it, and counts it toward the limit", () => {
-    const db = timelineDatabase()
-    insertClaim(db, said({ value: "sam", at: "2026-10-20T08:00:00.000Z" }))
-    insertClaim(db, said({ value: "theo", at: "2026-10-25T08:00:00.000Z" }))
-    // Two messages: one names Jonas while the tracker says Sam, and one names Ines a week after Theo took over.
-    insertClaim(db, said(written("jonas", "2026-10-22T08:00:00.000Z", "message:C01/1")))
-    insertClaim(db, said(written("ines", "2026-11-02T08:00:00.000Z", "message:C01/2")))
-    recomputeKey(db, OWNER, "2026-11-03T00:00:00.000Z")
-    const shown = (limit?: number): string[] => factHistory(db, OWNER, limit).map((fact) => `${fact.valueKey}:${fact.status}`)
-
-    expect(shown(2)).toEqual(["ines:proposed", "theo:asserted"])
-    expect(shown()).toEqual(["ines:proposed", "theo:asserted", "jonas:disputed", "sam:asserted"])
-    // The current value is the asserted stretch that is open, and what it replaced is the stretch that names it as its closer.
-    const history = factHistory(db, OWNER)
-    const current = history.find((fact) => fact.status === "asserted" && fact.validTo === null)
-    expect(current?.valueKey).toBe("theo")
-    expect(values(history.filter((fact) => fact.closedBy === current?.episodeId))).toEqual(["sam"])
-  })
-
-  test("gives at most as many as asked for, and all of them when no number is given", () => {
-    const db = timelineDatabase()
-    // Nine owners, one a day from the first of October.
-    for (let day = 1; day <= 9; day += 1) insertClaim(db, said({ value: `person-${day}`, at: `2026-10-0${day}T00:00:00.000Z` }))
-    recomputeKey(db, OWNER, RECORDED)
-
-    expect(values(factHistory(db, OWNER, 4))).toEqual(["person-9", "person-8", "person-7", "person-6"])
-    expect(factHistory(db, OWNER, 9)).toHaveLength(9)
-    expect(factHistory(db, OWNER, 10)).toHaveLength(9)
-    expect(factHistory(db, OWNER)).toHaveLength(9)
-  })
-
-  test("of the stretches that start at one instant gives the asserted one first, then the others by their values", () => {
+  test("of the stretches of one key that start at one instant gives the asserted one first, then the others by their values", () => {
     const db = timelineDatabase()
     insertClaim(db, said({ value: "theo", at: CHANGED }))
     // Two messages of that instant name two others. Sam's is folded before Ines's is there, so his row is written first.
@@ -339,25 +320,46 @@ describe("factHistory", () => {
       insertClaim(db, said(written(value, CHANGED, `message:C01/${value}`)))
       recomputeKey(db, OWNER, RECORDED)
     }
-    const shown = (limit?: number): string[] => factHistory(db, OWNER, limit).map((fact) => `${fact.valueKey}:${fact.status}`)
 
-    expect(shown()).toEqual(["theo:asserted", "ines:proposed", "sam:proposed"])
-    expect(shown(2)).toEqual(["theo:asserted", "ines:proposed"])
+    expect(subjectFacts(db, ISSUE).map((fact) => `${fact.valueKey}:${fact.status}`)).toEqual([
+      "theo:asserted",
+      "ines:proposed",
+      "sam:proposed"
+    ])
   })
 
-  test("leaves out the versions that were retracted", () => {
+  test("gives every stretch of a key that holds several values, and says of each that the key holds several", () => {
     const db = timelineDatabase()
-    changeOwner(db)
+    const assignees = pullRequestOwners(db)
+    // Theo and Maya have the pull request from the start. Theo leaves at the change, and is assigned again ten days later.
+    const record: [op: Said["op"], value: string, at: string][] = [
+      ["add", "theo", CREATED],
+      ["add", "maya", CREATED],
+      ["remove", "theo", CHANGED],
+      ["add", "theo", "2026-10-20T08:00:00.000Z"]
+    ]
+    for (const [ordinal, [op, value, at]] of record.entries()) {
+      insertClaim(db, said({ value, at, op, ordinal, key: assignees, object: PULL_REQUEST }))
+    }
+    recomputeKey(db, assignees, RECORDED)
 
-    expect(db.all("SELECT value_key AS value, retract_reason AS why FROM fact ORDER BY id")).toEqual([
-      { value: "maya", why: "closed" },
-      { value: "theo", why: null },
-      { value: "maya", why: null }
+    expect(subjectFacts(db, assignees.subjectId).map(({ valueKey, validTo, single }) => ({ valueKey, validTo, single }))).toEqual([
+      { valueKey: "theo", validTo: null, single: false },
+      { valueKey: "maya", validTo: null, single: false },
+      { valueKey: "theo", validTo: CHANGED, single: false }
     ])
-    expect(factHistory(db, OWNER).map((fact) => [fact.valueKey, fact.validTo])).toEqual([
-      ["theo", null],
-      ["maya", CHANGED]
-    ])
+  })
+
+  test("finds them through the index of the key, and asks for each one's basis through its own links", () => {
+    const db = timelineDatabase()
+
+    const steps = planOf(db, (noting) => subjectFacts(noting, ISSUE))
+
+    expect(steps).toMatch(/^SEARCH fact USING INDEX fact_key \(subject_id=\?\)/)
+    // The index gives a subject's stretches by predicate and then newest first: only those of one key and one instant are sorted.
+    expect(steps).not.toContain(SORT_OF_EVERY_ROW)
+    expect(steps).toContain("SEARCH link USING PRIMARY KEY (fact_id=?)")
+    expect(steps).toContain("SEARCH claim USING INDEX sqlite_autoindex_claim_1 (id=?)")
   })
 })
 
@@ -417,34 +419,26 @@ describe("factEvidence", () => {
 })
 
 describe("the reads of the timeline", () => {
-  // What the plan of a statement holds when every row it found is sorted, and not only those that tie on what an index orders.
-  const SORT_OF_EVERY_ROW = "USE TEMP B-TREE FOR ORDER BY"
   // The list of accounts is the one table every read reads whole, to learn which are on their way out: a handful of rows.
   const butAccounts = (steps: string): string => steps.replaceAll("SCAN source_account", "")
 
   test("find a key's stretches through the index of the key, and sort no more than those that start at one instant", () => {
     const db = timelineDatabase()
 
-    const history = planOf(db, (noting) => factHistory(noting, OWNER, 4))
     const asOfNow = planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED }))
     const asOfThen = planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED, believedAt: RECORDED }))
 
-    expect(history).toContain("USING INDEX fact_key (subject_id=? AND predicate=?)")
-    expect(history).not.toContain(SORT_OF_EVERY_ROW)
     for (const steps of [asOfNow, asOfThen]) {
       expect(steps).toContain("USING INDEX fact_key (subject_id=? AND predicate=? AND valid_from<?)")
       expect(steps).not.toContain(SORT_OF_EVERY_ROW)
     }
   })
 
-  test("find a subject's open stretches through the same index, and the evidence of a stretch without reading a table whole but the list of accounts", () => {
+  test("find the evidence of a stretch without reading a table whole but the list of accounts", () => {
     const db = timelineDatabase()
 
-    const current = planOf(db, (noting) => currentFacts(noting, ISSUE))
     const evidence = planOf(db, (noting) => factEvidence(noting, episodeIdOf(OWNER, "maya", CREATED)))
 
-    expect(current).toContain("USING INDEX fact_key (subject_id=?)")
-    expect(current).not.toContain(SORT_OF_EVERY_ROW)
     expect(evidence).toMatch(/^SEARCH fact USING INDEX fact_one_version \(episode_id=\?\)/)
     expect(butAccounts(evidence)).not.toContain("SCAN")
   })
@@ -453,13 +447,12 @@ describe("the reads of the timeline", () => {
     const db = timelineDatabase()
 
     const ofOneKey = [
-      planOf(db, (noting) => factHistory(noting, OWNER, 4)),
       planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED })),
       planOf(db, (noting) => factsAsOf(noting, OWNER, { at: CHANGED, believedAt: RECORDED }))
     ]
-    // A subject's open stretches are of several keys, and a stretch's key is known only by its row: these two ask row by row.
+    // A subject's stretches are of several keys, and a stretch's key is known only by its row: these two ask row by row.
     const ofEachRowsKey = [
-      planOf(db, (noting) => currentFacts(noting, ISSUE)),
+      planOf(db, (noting) => subjectFacts(noting, ISSUE)),
       planOf(db, (noting) => factEvidence(noting, episodeIdOf(OWNER, "maya", CREATED)))
     ]
     const entity = planOf(db, (noting) => readEntity(noting, ISSUE))

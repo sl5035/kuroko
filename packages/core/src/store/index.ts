@@ -162,12 +162,12 @@ export {
 } from "./events"
 export { deleteAccountExtractionRuns } from "./extractionRuns"
 export {
-  currentFacts,
   deleteKeyFacts,
   factEvidence,
-  factHistory,
   factsAsOf,
+  subjectFacts,
   writeKey,
+  type DatedFact,
   type EvidenceRole,
   type Fact,
   type FactEvidence,
