@@ -57,6 +57,15 @@ export interface NewestVersion {
   visibility: Visibility
 }
 
+/** A version of an object whose content the log holds, with what its event said beside the content. */
+export interface KeptVersion extends VersionRef {
+  kind: string
+  via: string
+  actorRef: string | null
+  visibility: Visibility
+  payloadJson: string
+}
+
 /** Where a live object sits among the others: everything that decides which unit it belongs to. */
 export interface Placement {
   kind: string
@@ -204,6 +213,20 @@ export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string>
     JSON.stringify([...new Set(seqs)])
   )
   return new Map(rows.map(({ seq, occurredAt }) => [seq, occurredAt]))
+}
+
+/** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
+export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
+  return db.all<KeptVersion>(
+    `SELECT kind, source_version AS sourceVersion, via, occurred_at AS occurredAt, actor_ref AS actorRef, visibility,
+       payload_json AS payloadJson
+     FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND payload_json IS NOT NULL
+     ORDER BY occurred_at, source_version`,
+    accountId,
+    source,
+    objectId
+  )
 }
 
 export function readHead(db: Db, { accountId, source, objectId }: ObjectRef): ObjectHead | undefined {

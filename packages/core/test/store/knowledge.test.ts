@@ -4,7 +4,9 @@ import { z } from "zod"
 import { insertAccount } from "../../src/store/accounts"
 import { openDatabase, type Db } from "../../src/store/database"
 import {
+  erasePayloadsBefore,
   insertEvent,
+  keptVersions,
   liveComments,
   liveCommentVersions,
   liveMessagesCreated,
@@ -23,7 +25,7 @@ import { migrate, schemaVersion } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
 import { readSetting, writeSetting } from "../../src/store/settings"
 import { MemoryLogger } from "../../src/testing/index"
-import { closing, tempDir } from "./support"
+import { closing, planOf, tempDir } from "./support"
 
 const SETTINGS_ONLY = MIGRATIONS.slice(0, 1)
 const WITH_KNOWLEDGE = MIGRATIONS.slice(0, 2)
@@ -114,6 +116,9 @@ describe("the live set", () => {
     visibility?: Visibility
     source?: string
     accountId?: string
+    sourceVersion?: string
+    receivedAt?: string
+    actorRef?: string
   }
 
   // The store's functions are today's, and write what later migrations added: they run on today's schema.
@@ -136,15 +141,15 @@ describe("the live set", () => {
     const { objectId, kind, op = "upsert", createdAt = minute(0), parentId = null, containerId = null, payload = {} } = stored
     const events = (db.get<{ stored: number }>("SELECT count(*) AS stored FROM source_event")?.stored ?? 0) + 1
     const ref = { accountId: stored.accountId ?? ACCOUNT, source: stored.source ?? SOURCE, objectId }
-    const version = { kind, op, occurredAt: createdAt, sourceVersion: `v${events}` }
+    const version = { kind, op, occurredAt: createdAt, sourceVersion: stored.sourceVersion ?? `v${events}` }
     const payloadJson = op === "upsert" ? JSON.stringify(payload) : null
     const event = {
       ...ref,
       ...version,
       eventId: `event-${events}`,
       via: "poll",
-      receivedAt: createdAt,
-      actorRef: null,
+      receivedAt: stored.receivedAt ?? createdAt,
+      actorRef: stored.actorRef ?? null,
       contentHash: "none"
     }
     const latestSeq = insertEvent(db, { ...event, visibility: stored.visibility ?? "public", payloadJson })
@@ -242,6 +247,42 @@ describe("the live set", () => {
     expect(newestVersion(db, { ...ref, objectId: "m2" })).toBeUndefined()
     expect(newestVersion(db, { ...ref, accountId: "acct-other" })).toBeUndefined()
     expect(newestVersion(db, { ...ref, source: "linear" })).toBeUndefined()
+  })
+
+  test("keptVersions gives the versions of an object whose content the log holds, oldest first and by name within a moment, each with what its event said", () => {
+    const db = knowledgeDatabase()
+    const ref = { accountId: ACCOUNT, source: SOURCE, objectId: "issue-1" }
+    const issue = { objectId: "issue-1", kind: "issue" }
+    const actor = "slack:user:U01"
+    // The first is received long after it happened, from somebody, and only some may see it.
+    put(db, { ...issue, createdAt: minute(9), payload: { key: "OPS-7" }, receivedAt: minute(30), actorRef: actor, visibility: "private" })
+    put(db, { ...issue, createdAt: minute(1), payload: { key: "ENG-1" } })
+    // The two of one moment arrive in the opposite order of their names.
+    put(db, { ...issue, createdAt: minute(5), sourceVersion: "edit-b", payload: { key: "ENG-3" } })
+    put(db, { ...issue, createdAt: minute(5), sourceVersion: "edit-a", payload: { key: "ENG-2" } })
+    put(db, { ...issue, op: "absent", createdAt: minute(7) })
+    put(db, { objectId: "issue-2", kind: "issue", payload: { key: "ENG-9" } })
+    const told = (): string[] => keptVersions(db, ref).map(({ sourceVersion, payloadJson }) => `${sourceVersion} ${payloadJson}`)
+    const said = { kind: "issue", via: "poll" }
+
+    expect(told()).toEqual(['v2 {"key":"ENG-1"}', 'edit-a {"key":"ENG-2"}', 'edit-b {"key":"ENG-3"}', 'v1 {"key":"OPS-7"}'])
+    expect(erasePayloadsBefore(db, ref, { occurredAt: minute(5), sourceVersion: "edit-b" })).toBe(2)
+    expect(keptVersions(db, ref)).toEqual([
+      { ...said, sourceVersion: "edit-b", occurredAt: minute(5), actorRef: null, visibility: "public", payloadJson: '{"key":"ENG-3"}' },
+      { ...said, sourceVersion: "v1", occurredAt: minute(9), actorRef: actor, visibility: "private", payloadJson: '{"key":"OPS-7"}' }
+    ])
+    expect(keptVersions(db, { ...ref, objectId: "issue-3" })).toEqual([])
+    expect(keptVersions(db, { ...ref, accountId: "acct-other" })).toEqual([])
+    expect(keptVersions(db, { ...ref, source: "linear" })).toEqual([])
+  })
+
+  test("keptVersions finds an object's versions through the index of an object's versions, which gives them in their order: it sorts nothing", () => {
+    const db = knowledgeDatabase()
+
+    const steps = planOf(db, (noting) => keptVersions(noting, { accountId: ACCOUNT, source: SOURCE, objectId: "issue-1" }))
+
+    expect(steps).toContain("SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)")
+    expect(steps).not.toContain("TEMP B-TREE")
   })
 
   test("a message has replies while a live message names it as its parent", () => {
