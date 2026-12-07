@@ -325,6 +325,17 @@ describe("outcomeOfFailure", () => {
     expect(limitedBy(null)).toMatchObject({ resource: null })
   })
 
+  // Where a reply did not fit is logged, and an error says it by its thrower's word alone.
+  test("a reply that did not fit keeps a path of plain keys, positions and marks, and none other", () => {
+    const blockedAt = (path: string): RunOutcome | undefined => outcomeOfFailure(new SchemaDriftError(path), NOW)
+
+    expect(blockedAt("(root)")).toEqual({ kind: "blocked", code: "schema_drift", path: "(root)" })
+    expect(blockedAt("data.?.nodes.0")).toEqual({ kind: "blocked", code: "schema_drift", path: "data.?.nodes.0" })
+    expect(blockedAt("data.issues.nodes.0.title: Zebrafinch quorum")).toEqual({ kind: "blocked", code: "schema_drift", path: null })
+    expect(blockedAt("the launch codes")).toMatchObject({ path: null })
+    expect(blockedAt("")).toMatchObject({ path: null })
+  })
+
   test.each(OTHERS)("is no outcome for %s", (_what, thrown) => {
     expect(outcomeOfFailure(thrown, NOW)).toBeUndefined()
   })
@@ -1037,6 +1048,22 @@ describe("the job that reads a stream", () => {
     expect(reads(desk.bench)).toEqual([])
     // Where a reply did not fit is said in the schema's own keys and positions, and in the log alone: the stream shows the code.
     expect(logger.records).toStrictEqual([runRecord("blocked", { batches: 1, inserted: 1, ...where })])
+  })
+
+  test("a reply said not to fit at what is no path is the stream's error all the same, and the run's record tells no path", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    const drift = new SchemaDriftError("data.issues.nodes.0.title: Zebrafinch quorum meets in the vault")
+    tracker.stream("issues").yields({ fail: drift, times: Infinity })
+    const desk = reading(tracker)
+    const { db, logger } = desk.bench
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(readStream(db, ISSUES)).toMatchObject({ lastOkAt: null, lastError: "schema_drift" })
+    expect(reads(desk.bench)).toEqual([])
+    expect(logger.records).toStrictEqual([runRecord("blocked")])
+    logger.assertNoContent(["Zebrafinch", "vault"])
   })
 
   test("a cursor the source no longer takes is cleared, and the stream is read from its start at once, marked reconcile", async () => {

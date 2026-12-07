@@ -10,6 +10,7 @@ import {
   StreamGoneError,
   UnavailableError
 } from "../connectors/errors"
+import { keptPath } from "../connectors/transport"
 import { KurokoError } from "../platform/errors"
 import { keptResource, keptRetryAt } from "../platform/http"
 import type { Random } from "../platform/random"
@@ -109,7 +110,7 @@ export function outcomeOfFailure(err: unknown, now: number): RunOutcome | undefi
   if (err instanceof UnavailableError) return { kind: "unavailable" }
   if (err instanceof SecretNotHeldError) return { kind: "secret_not_held" }
   if (err instanceof AuthFailedError) return { kind: "auth_failed" }
-  if (err instanceof SchemaDriftError) return { kind: "blocked", code: err.code, path: err.path }
+  if (err instanceof SchemaDriftError) return { kind: "blocked", code: err.code, path: keptPath(err.path) }
   if (err instanceof ForbiddenError || err instanceof StreamGoneError) return { kind: "blocked", code: err.code, path: null }
   // Only whoever knows where the run began can say whether a cursor that expired is left for the next check.
   if (err instanceof CursorExpiredError) return { kind: "cursor_expired" }
@@ -185,7 +186,7 @@ export function syncHandlers(seams: SyncJobSeams): JobHandlers {
         if (delayMs !== undefined) enqueue(seams, { ...syncRequest(accountId, ref.stream), delayMs })
       })
       const durationMs = Math.round(clock.monotonic() - startedAt)
-      // The path is made of the schema's own keys and positions. A stream's name is not logged: it may be a channel's.
+      // A path is kept only in the form of a schema's keys and positions. A stream's name is not logged: it may be a channel's.
       const path = outcome.kind === "blocked" && outcome.path !== null ? { path: outcome.path } : {}
       logger.info("ingest", "sync_run", {
         accountId,
