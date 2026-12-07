@@ -1,0 +1,75 @@
+import type {
+  GithubIssue,
+  GithubIssueComment,
+  GithubRepository,
+  GithubReviewComment,
+  GithubUser
+} from "../../../src/connectors/github/schemas"
+
+// Two people and a repository of a made-up owner, and one row of each list: all that is read of each, and no other member.
+
+export const MAYA: GithubUser = { id: 4101, login: "mokafor", type: "User", html_url: "https://github.example/mokafor" }
+export const THEO: GithubUser = { id: 4102, login: "tbrandt", type: "User", html_url: "https://github.example/tbrandt" }
+
+export const REPOSITORY: GithubRepository = { id: 7001, full_name: "tallybrook/ledger-service", private: true }
+
+/** An open issue with something in every member an issue has. */
+export const ISSUE: GithubIssue = {
+  id: 81001,
+  number: 1,
+  html_url: "https://github.example/tallybrook/ledger-service/issues/1",
+  title: "Ledger writes fail when an invoice has no lines",
+  body: "An invoice with no lines makes the ledger write fail with a null total.",
+  state: "open",
+  state_reason: null,
+  user: MAYA,
+  assignees: [THEO],
+  labels: [{ name: "bug" }],
+  milestone: { title: "October release" },
+  type: { name: "Bug" },
+  created_at: "2026-10-10T09:00:00Z",
+  updated_at: "2026-10-10T09:01:30Z"
+}
+
+/** A pull request that was merged, as the issues list shows one. */
+export const PULL_REQUEST: GithubIssue = {
+  id: 81003,
+  number: 3,
+  html_url: "https://github.example/tallybrook/ledger-service/pull/3",
+  title: "Add the ledger write path",
+  body: "Invoice and payment writes now go to the ledger service as well as the legacy tables.",
+  state: "closed",
+  state_reason: null,
+  user: THEO,
+  assignees: [],
+  labels: [],
+  milestone: null,
+  draft: false,
+  pull_request: { merged_at: "2026-10-10T09:10:00Z" },
+  created_at: "2026-10-10T09:06:00Z",
+  updated_at: "2026-10-10T09:10:00Z"
+}
+
+/** A comment on the issue. */
+export const ISSUE_COMMENT: GithubIssueComment = {
+  id: 9001,
+  html_url: "https://github.example/tallybrook/ledger-service/issues/1#issuecomment-9001",
+  user: THEO,
+  body: "I can reproduce it: the total is null when the lines are empty.",
+  created_at: "2026-10-10T09:01:30Z",
+  updated_at: "2026-10-10T09:01:30Z",
+  issue_url: "https://api.github.com/repos/tallybrook/ledger-service/issues/1"
+}
+
+/** A comment on a line of the pull request's diff. */
+export const REVIEW_COMMENT: GithubReviewComment = {
+  id: 9101,
+  html_url: "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+  user: MAYA,
+  body: "This insert should take the invoice id as its idempotency key.",
+  created_at: "2026-10-10T09:08:00Z",
+  updated_at: "2026-10-10T09:08:00Z",
+  pull_request_url: "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+  path: "src/ledger/write.ts",
+  line: 42
+}
