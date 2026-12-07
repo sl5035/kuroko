@@ -220,11 +220,11 @@ export function describeSeed({ accountId, streams, events, chunks, heldBack }: S
   return lines([`seeded ${printable(accountId)}: ${holds}`, ...later])
 }
 
-/** What to tell of the items a load read that are not events. */
+/** What to tell of the items a load left out: those whose line is no event, and those whose event the log refused. */
 export function describeRejected(rejected: number): string {
   return rejected === 1
-    ? "1 item is not an event and was left out: correct its line and seed again"
-    : `${rejected} items are not events and were left out: correct their lines and seed again`
+    ? "1 item was left out, as no event or as one the log refused: correct its line and seed again"
+    : `${rejected} items were left out, as no events or as ones the log refused: correct their lines and seed again`
 }
 
 /** Each account whose chunks were cut again, with how many units that was and how many chunks they came to. */

@@ -853,8 +853,8 @@ describe("kuroko seed", () => {
   })
 
   test.each([
-    [1, "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"],
-    [28, "kuroko: 28 items are not events and were left out: correct their lines and seed again\n"]
+    [1, "kuroko: 1 item was left out, as no event or as one the log refused: correct its line and seed again\n"],
+    [28, "kuroko: 28 items were left out, as no events or as ones the log refused: correct their lines and seed again\n"]
   ])("exits with 1 when the load left %s out, having printed what was loaded all the same", async (rejected, complaint) => {
     const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, events: 0, chunks: 0, rejected } })
     const host = ownHost()
@@ -880,7 +880,9 @@ describe("kuroko seed", () => {
     expect(failed).toBe(1)
     expect(first.stdout()).toBe("seeded fixture-typo: 1 stream, 0 events, 0 chunks\n")
     // The stream's 28 lines tell of 26 messages: one of them was edited, and one deleted.
-    expect(first.stderr()).toBe("kuroko: 26 items are not events and were left out: correct their lines and seed again\n")
+    expect(first.stderr()).toBe(
+      "kuroko: 26 items were left out, as no events or as ones the log refused: correct their lines and seed again\n"
+    )
     expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(0)
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
@@ -897,7 +899,7 @@ describe("kuroko seed", () => {
     expect(await runCommand(["seed", folder, ...homeFlag(home)], first, platform())).toBe(1)
     expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(1)
 
-    const complaint = "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"
+    const complaint = "kuroko: 1 item was left out, as no event or as one the log refused: correct its line and seed again\n"
     expect([first.stderr(), second.stderr()]).toEqual([complaint, complaint])
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
