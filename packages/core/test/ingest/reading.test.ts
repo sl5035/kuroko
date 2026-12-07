@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { GoneItem, ItemFailure, Reading, SourceEvent } from "../../src/connectors/contract"
 import { AccountBeingRemovedError, appendBatch, appendReading, eventIdOf, type AppendResult } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { entityIdOf } from "../../src/ledger/ids"
 import { KurokoError } from "../../src/platform/errors"
 import {
   finishAnswer,
@@ -44,6 +45,11 @@ import {
 const TRACKER = "linear"
 const WRITTEN_TABLES = ["source_event", "object_head", "job", "sync_stream", "sync_failure"] as const
 const STORED_NOTHING: AppendResult = { inserted: 0, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] }
+
+/** The id under which the timeline holds one of the tracker's issues: a deletion that erases the issue names it as changed. */
+function thing(objectId = "issue-1"): string {
+  return entityIdOf({ accountId: ACCOUNT, source: TRACKER, objectId })
+}
 
 /** Appends a reading to the bench's account. What `part` leaves out is empty, and the reading is timed at the start. */
 function read(
@@ -259,7 +265,13 @@ describe("appendReading", () => {
 
     expect(written(bench)).toEqual(before)
     bench.db.exec("DROP TRIGGER refuse_object")
-    expect(read(bench, part)).toEqual({ inserted: 4, duplicates: 0, failures: 1, erasedAnswers: [], changedSubjects: [] })
+    expect(read(bench, part)).toEqual({
+      inserted: 4,
+      duplicates: 0,
+      failures: 1,
+      erasedAnswers: [],
+      changedSubjects: [thing("issue-1"), thing("issue-2")].sort()
+    })
   })
 })
 
@@ -280,7 +292,7 @@ describe("appendReading and the objects a reading says are gone", () => {
       duplicates: 0,
       failures: 0,
       erasedAnswers: [],
-      changedSubjects: []
+      changedSubjects: [thing()]
     })
 
     const name = `${at(2)}+deleted@${at(7)}`
@@ -399,8 +411,21 @@ describe("appendReading and the objects a reading says are gone", () => {
       const atTheMoment = read(bench, { gone: [gone(how, "issue-1")], at: at(5) })
       const before = read(bench, { gone: [gone(how, "issue-2")], at: earlier })
 
-      expect(atTheMoment).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
-      expect(before).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+      expect(atTheMoment).toEqual({
+        inserted: 1,
+        duplicates: 0,
+        failures: 0,
+        erasedAnswers: [],
+        changedSubjects: how === "deleted" ? [thing()] : []
+      })
+      // The deletion that came too early erased what the timeline held of its issue too, which is then named again.
+      expect(before).toEqual({
+        inserted: 1,
+        duplicates: 0,
+        failures: 0,
+        erasedAnswers: [],
+        changedSubjects: how === "deleted" ? [thing("issue-2")] : []
+      })
       expect(head(bench, "issue-1")).toMatchObject({ latestSeq: 3, op, occurredAt: at(5), sourceVersion: `${at(5)}+${word}@${at(5)}` })
       expect(head(bench, "issue-2")).toMatchObject({ latestSeq: 2, op: "upsert", occurredAt: at(5), sourceVersion: at(5) })
       expect([isLive(bench, "issue-1"), isLive(bench, "issue-2")]).toEqual([false, true])
@@ -434,7 +459,7 @@ describe("appendReading and the objects a reading says are gone", () => {
       duplicates: 0,
       failures: 0,
       erasedAnswers: [],
-      changedSubjects: []
+      changedSubjects: [thing()]
     })
 
     const absence = `${at(0)}+gone@${at(3)}`
@@ -529,7 +554,7 @@ describe("appendReading and the objects a reading says are gone", () => {
       duplicates: 0,
       failures: 0,
       erasedAnswers: [],
-      changedSubjects: []
+      changedSubjects: [thing()]
     })
 
     const name = `${at(0)}+deleted@${at(7)}`
@@ -642,7 +667,7 @@ describe("appendReading and the objects a reading says are gone", () => {
     const first = read(bench, part)
     const second = read(bench, part)
 
-    expect(first).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+    expect(first).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [thing()] })
     expect(second).toEqual(STORED_NOTHING)
     expect(storedEvents(bench.db)).toHaveLength(4)
   })
@@ -655,7 +680,7 @@ describe("appendReading and the objects a reading says are gone", () => {
     const first = read(bench, part)
     const second = read(bench, part)
 
-    expect(first).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+    expect(first).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [thing()] })
     expect(second).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [], changedSubjects: [] })
     expect(log(bench)).toEqual([
       ["upsert", at(5), true],
@@ -673,7 +698,7 @@ describe("appendReading and the objects a reading says are gone", () => {
     const ofTheTracker = read(bench, { gone: [gone("deleted")], at: at(7) })
 
     expect(ofTheAccountsOwnSource).toEqual(STORED_NOTHING)
-    expect(ofTheTracker).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+    expect(ofTheTracker).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [thing()] })
     expect(
       bench.db.all("SELECT account_id AS accountId, source, op, payload_json IS NULL AS erased FROM source_event ORDER BY seq")
     ).toEqual([
@@ -713,7 +738,7 @@ describe("appendReading and the objects a reading says are gone", () => {
 
     const stored = read(bench, { gone: [gone("deleted", "issue-1"), gone("hidden", "issue-2")], at: at(7) })
 
-    expect(stored).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: ["answer-1"], changedSubjects: [] })
+    expect(stored).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: ["answer-1"], changedSubjects: [thing()] })
     expect(["answer-1", "answer-2"].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, "Theo Brandt rotates the keys [E1]"])
   })
 })
@@ -958,7 +983,13 @@ describe("appendReading and an object that went out of sight", () => {
     append(deletedFirst, [deletion])
     expect(read(deletedFirst, shown)).toEqual({ inserted: 0, duplicates: 1, failures: 0, erasedAnswers: [], changedSubjects: [] })
     read(shownFirst, shown)
-    expect(append(shownFirst, [deletion])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+    expect(append(shownFirst, [deletion])).toEqual({
+      inserted: 1,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: [],
+      changedSubjects: [thing()]
+    })
 
     const absence = `${at(0)}+gone@${at(3)}`
     expect(head(deletedFirst, "issue-1")).toMatchObject({ latestSeq: 3, op: "tombstone", occurredAt: justBefore })
@@ -1017,7 +1048,7 @@ describe("appendReading and an object that went out of sight", () => {
       duplicates: 0,
       failures: 0,
       erasedAnswers: [],
-      changedSubjects: []
+      changedSubjects: how === "deleted" ? [thing()] : []
     })
 
     const back = `${at(0)}+back@${at(9)}`
@@ -1038,12 +1069,13 @@ describe("the comments of a deleted object", () => {
     const bench = openBench()
     append(bench, [issue("issue-1"), NOTE])
 
+    const subject = entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-1" })
     expect(read(bench, { gone: [gone("deleted")], at: at(7) })).toEqual({
       inserted: 1,
       duplicates: 0,
       failures: 0,
       erasedAnswers: [],
-      changedSubjects: []
+      changedSubjects: [subject]
     })
 
     const name = `${at(0)}+deleted@${at(7)}`

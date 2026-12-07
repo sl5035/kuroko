@@ -12,6 +12,7 @@ import {
   type AppendResult
 } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { entityIdOf } from "../../src/ledger/ids"
 import { type Random, seededRandom } from "../../src/platform/random"
 import { readHead, readPlacement, readStream } from "../../src/store"
 import {
@@ -1577,7 +1578,9 @@ describe("the comments of a deleted object", () => {
     const straightAfter = unitKeys(bench)
     await deriveQueued(bench)
 
-    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+    // The item's own entity, which its names made, goes with it.
+    const subject = entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-1" })
+    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [subject] })
     const name = `${at(1)}+gone@${at(5)}`
     expect(head(bench, "linear", "comment-1")).toMatchObject({ op: "absent", occurredAt: at(5), sourceVersion: name, stream: STREAM })
     expect(versionsOf(bench, "comment-1")).toEqual([

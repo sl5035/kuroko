@@ -537,8 +537,9 @@ describe("the steps of a removal", () => {
     const tooEarly = await removing(bench)
     bench.clock.advance(30 * SECOND)
 
-    expect(failed).toEqual({ done: 1, failed: 1 })
-    // The chunks went in the step before; the heads, and everything a later step takes, are all there.
+    expect(failed).toEqual({ done: 2, failed: 1 })
+    // What the timeline held of the issue went first and the chunks in the step after; the heads, and everything a later
+    // step takes, are all there.
     expect(left).toMatchObject({
       held: [4, 3, 0, 1, 1],
       status: "disconnected",
@@ -578,7 +579,8 @@ describe("resumeRemovals", () => {
     resumeRemovals(bench)
     const asked = requests(bench)
 
-    expect(tried).toEqual({ done: 0, failed: 5 })
+    // The first run took what the timeline held of the account's issue; every run after it met the refusal.
+    expect(tried).toEqual({ done: 1, failed: 5 })
     expect(givenUp).toMatchObject([{ key: ACCOUNT, status: "failed", attempts: 5 }])
     expect(leftAlone).toEqual({ done: 0, failed: 0 })
     expect(asked).toMatchObject([
@@ -594,6 +596,8 @@ describe("resumeRemovals", () => {
     const bench = await twoAccounts()
     refuseDeletes(bench, "chunk")
     disconnectAccount(bench, ACCOUNT)
+    // Its first run takes what the timeline held of the account's issue: the chunks, which are refused, are the step after.
+    await runDue(bench, disconnectHandlers(bench), { limit: 1 })
     bench.clock.advance(SECOND)
     disconnectAccount(bench, OTHER_ACCOUNT)
     // The older of the two requests is run, and fails.

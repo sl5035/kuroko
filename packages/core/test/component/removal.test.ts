@@ -230,7 +230,8 @@ describe("a core started on a data folder in which the removal of an account was
     const own = ownConnection(testCore)
     const { left } = await whileItWorks(testCore, own, ACCOUNT)
 
-    expect(tried).toEqual({ done: 0, failed: 5 })
+    // The first run took what the timeline held of the account's issue; every run after it met the refusal.
+    expect(tried).toEqual({ done: 1, failed: 5 })
     expect(givenUp).toEqual({ held: [2, 2, 2, 1, 0], requests: [{ kind: "disconnect", key: ACCOUNT, status: "failed", attempts: 5 }] })
     expect(left.at(-1)).toEqual([0, 0, 0, 0, 0])
     expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: OTHER_ACCOUNT, events: 2, chunks: 2 }] })

@@ -33,6 +33,7 @@ import {
 } from "../store/events"
 import { enqueueDerivation } from "./derive"
 import { isoTime, sha256 } from "./encoding"
+import { nameAfterDeletion, recordNames } from "./names"
 import { truncateLogSoon } from "./truncate"
 import { hasUnit, parentLabel, unitKeyOf } from "./units"
 
@@ -339,6 +340,8 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
   const removes = event.op === "tombstone" || (event.op === "absent" && newest)
   const taken = removes ? deleteChunksNaming(db, ref) : []
   const staleKeys = [...stale, ...taken]
+  // Who and what the event names is stored with it, so that no reader meets an event whose people and names are still to come.
+  recordNames(db, accountId, event, { newest, kept: !withoutContent, at: receivedAt })
   if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
@@ -346,6 +349,8 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
   const erasedAnswers = eraseAnswersFrom(db, ref)
   // What the timeline holds of the object goes here too, and not when a job next runs: a fact is read without a search.
   const changedSubjects = eraseTimelineOf(db, ref, receivedAt)
+  // Last, since the erasure took the object's names with it: one that a newer version keeps live is named again from what is left.
+  nameAfterDeletion(db, accountId, event, receivedAt)
   return {
     staleKeys,
     erased: payloads + erasedAnswers.length + taken.length + changedSubjects.length > 0,

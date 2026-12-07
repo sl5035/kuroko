@@ -163,7 +163,8 @@ export function personRef(source: string, id: string): string {
   return `${source}:user:${id}`
 }
 
-function isPersonRef(source: string, ref: string): boolean {
+/** Whether a text is the id of a person of a source, in the form `personRef` writes. */
+export function isPersonRef(source: string, ref: string): boolean {
   const prefix = personRef(source, "")
   return ref.startsWith(prefix) && ref.length > prefix.length
 }

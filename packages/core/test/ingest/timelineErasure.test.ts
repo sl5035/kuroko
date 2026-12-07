@@ -119,7 +119,8 @@ describe("a deletion and the timeline", () => {
 
     const deleted = append(bench, [removal("tombstone", issue("issue-1"), at(5))])
 
-    expect(before).toEqual([1, 1, 1])
+    // Two names: the one written by hand, and the key, which the issue's own event gives it once it is stored.
+    expect(before).toEqual([1, 2, 1])
     expect(deleted.changedSubjects).toEqual([bench.issueId])
     expect(leftOfTheIssue(bench)).toEqual([0, 0, 0])
     expect(count(bench, "fact WHERE subject_id = ?", bench.issueId)).toBe(0)
@@ -311,7 +312,8 @@ describe("appendReading and the timeline", () => {
     const stored = readGone(bench, "deleted", at(7))
 
     expect(hidden.changedSubjects).toEqual([])
-    expect(between).toEqual([1, 1, 1, 1])
+    // Two names: the one written by hand, and the key, which the issue's own event gives it once it is stored.
+    expect(between).toEqual([1, 1, 1, 2])
     expect(stored.changedSubjects).toEqual([bench.issueId])
     expect(kept()).toEqual([0, 0, 0, 0])
   })
@@ -325,7 +327,8 @@ describe("appendReading and the timeline", () => {
     expect(() => readGone(bench, "deleted", at(7))).toThrow("refused by the test")
 
     expect(count(bench, "source_event WHERE op = 'tombstone'")).toBe(0)
-    expect(leftOfTheIssue(bench)).toEqual([1, 1, 1])
+    // Both names are there still: the one written by hand, and the key the issue's own event gave it.
+    expect(leftOfTheIssue(bench)).toEqual([1, 2, 1])
     bench.db.exec("DROP TRIGGER refuse_claim")
     const again = readGone(bench, "deleted", at(7))
     expect(again).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [bench.issueId] })
