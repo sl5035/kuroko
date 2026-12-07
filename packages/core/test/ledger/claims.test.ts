@@ -348,12 +348,6 @@ describe("the claims of an item that holds one owner", () => {
     ])
   })
 
-  test("say nothing of the owners of an item whose source lets it have several at once", () => {
-    const { claims } = claimsOfItem(record([version(1, day(1), { changes: [owner(MAYA, THEO, day(1))] })], PULL))
-
-    expect(claims).toEqual([])
-  })
-
   test("say nothing of an owner where the version does not speak of one", () => {
     expect(claimsOfItem(record([version(1, day(3), { fields: { reviewer: "Maya Okafor" } })])).claims).toEqual([])
   })
@@ -814,6 +808,218 @@ describe("a value code cannot compare, in what a version says", () => {
       expect([...new Set(claims.map((claim) => claim.predicate))]).toEqual(["owner", "status", "due_date"].filter((each) => each !== left))
     }
   )
+})
+
+describe("the claims of an item that holds several owners", () => {
+  const MOKAFOR = "github:user:4101"
+  const TBRANDT = "github:user:4102"
+  const maya = identityIdOf(PULL.accountId, PULL.source, MOKAFOR)
+  const theo = identityIdOf(PULL.accountId, PULL.source, TBRANDT)
+  const login = (ref: string): string => (ref === MOKAFOR ? "mokafor" : "tbrandt")
+  // The code host writes one change for each person who joins or leaves: the other side is nobody.
+  const assigned = (ref: string, at: string): RecordedChange => {
+    return { field: "assignee", from: null, to: login(ref), at, actorRef: MOKAFOR, fromRef: null, toRef: ref }
+  }
+  const unassigned = (ref: string, at: string): RecordedChange => {
+    return { field: "assignee", from: login(ref), to: null, at, actorRef: MOKAFOR, fromRef: ref, toRef: null }
+  }
+
+  test("add each person who joins and remove each who leaves, so that two stand at once", () => {
+    const changes = [assigned(MOKAFOR, day(1)), assigned(TBRANDT, day(2)), unassigned(MOKAFOR, day(5))]
+    const newest = version(6, day(5), { fields: { assignee: "tbrandt" }, refs: { assignee: [TBRANDT] }, changes })
+    const subjectId = entityIdOf(PULL)
+
+    const { claims, disagreements } = claimsOfItem(record([newest], PULL))
+
+    expect(told(claims)).toEqual([
+      "owner add mokafor 10-02T09:00:00 recorded #1",
+      "owner remove mokafor 10-06T09:00:00 recorded #3",
+      "owner add tbrandt 10-03T09:00:00 recorded #2"
+    ])
+    expect(claims.map((claim) => [claim.valueKind, claim.valueKey])).toEqual([
+      ["identity", maya],
+      ["identity", maya],
+      ["identity", theo]
+    ])
+    // Who left is named by the claim that takes them away, as the claim that added them names them.
+    expect(claims[1]).toEqual({
+      id: claimIdOf({ ...PULL, subjectId, predicate: "owner", op: "remove", valueKey: maya, effectiveFrom: day(5), ordinal: 3 }),
+      subjectId,
+      predicate: "owner",
+      op: "remove",
+      ordinal: 3,
+      eventSeq: 6,
+      valueKind: "identity",
+      valueKey: maya,
+      valueText: "mokafor",
+      valueCategory: null,
+      effectiveFrom: day(5),
+      effectiveBasis: "recorded",
+      assertedAt: day(5),
+      actorIdentityId: maya,
+      tier: 1,
+      method: "code",
+      quote: null,
+      derivationId: "derivation-1"
+    })
+    expect(disagreements).toBe(0)
+  })
+
+  test("add, since the item was made, whoever leaves without ever having joined, and whoever is there with no change from the version that shows them", () => {
+    const newest = version(1, day(5), {
+      fields: { assignee: "tbrandt" },
+      refs: { assignee: [TBRANDT] },
+      changes: [unassigned(MOKAFOR, day(5))]
+    })
+
+    expect(told(claimsOfItem(record([newest], PULL)).claims)).toEqual([
+      "owner add mokafor 10-01T09:00:00 created #0",
+      "owner remove mokafor 10-06T09:00:00 recorded #1",
+      "owner add tbrandt 10-06T09:00:00 observed #2"
+    ])
+  })
+
+  test("tell a person's line nothing by a change that names somebody else: who leaves after another joined was still there since the item was made", () => {
+    const changes = [assigned(TBRANDT, day(1)), unassigned(MOKAFOR, day(5))]
+    const newest = version(1, day(5), { fields: { assignee: "tbrandt" }, refs: { assignee: [TBRANDT] }, changes })
+
+    const { claims, disagreements } = claimsOfItem(record([newest], PULL))
+
+    expect(told(claims)).toEqual([
+      "owner add tbrandt 10-02T09:00:00 recorded #1",
+      "owner add mokafor 10-01T09:00:00 created #0",
+      "owner remove mokafor 10-06T09:00:00 recorded #2"
+    ])
+    expect(disagreements).toBe(0)
+  })
+
+  test("take a person away once: a second leaving with no joining between is counted, and claims nothing", () => {
+    const changes = [unassigned(MOKAFOR, day(2)), unassigned(MOKAFOR, day(3))]
+
+    const { claims, disagreements } = claimsOfItem(record([version(1, day(3), { changes })], PULL))
+
+    expect(told(claims)).toEqual(["owner add mokafor 10-01T09:00:00 created #0", "owner remove mokafor 10-03T09:00:00 recorded #1"])
+    expect(disagreements).toBe(1)
+  })
+
+  test("count for the item what every person's line counts: another who joins later takes nothing from it", () => {
+    const changes = [unassigned(MOKAFOR, day(2)), unassigned(MOKAFOR, day(3)), assigned(TBRANDT, day(4))]
+
+    expect(claimsOfItem(record([version(1, day(4), { changes })], PULL)).disagreements).toBe(1)
+  })
+
+  test("number an assignment before the removal of its own second, and hold three changes of one second as three", () => {
+    const at = day(2)
+    const twice = [assigned(TBRANDT, at), unassigned(TBRANDT, at)]
+
+    const once = claimsOfItem(record([version(1, at, { changes: twice })], PULL)).claims
+    const again = claimsOfItem(record([version(1, at, { changes: [...twice, assigned(TBRANDT, at)] })], PULL)).claims
+
+    expect(told(once)).toEqual(["owner add tbrandt 10-03T09:00:00 recorded #1", "owner remove tbrandt 10-03T09:00:00 recorded #2"])
+    expect(told(again)).toEqual([
+      "owner add tbrandt 10-03T09:00:00 recorded #1",
+      "owner remove tbrandt 10-03T09:00:00 recorded #2",
+      "owner add tbrandt 10-03T09:00:00 recorded #3"
+    ])
+    expect(new Set(again.map((claim) => claim.id)).size).toBe(3)
+  })
+
+  test("take a reassignment written as one change as one person leaving and one joining", () => {
+    const moved: RecordedChange = { ...assigned(TBRANDT, day(3)), from: "mokafor", fromRef: MOKAFOR }
+
+    expect(told(claimsOfItem(record([version(1, day(3), { changes: [moved] })], PULL)).claims)).toEqual([
+      "owner add mokafor 10-01T09:00:00 created #0",
+      "owner remove mokafor 10-04T09:00:00 recorded #1",
+      "owner add tbrandt 10-04T09:00:00 recorded #1"
+    ])
+  })
+
+  test("say at a version's own time who joined or left without a change: the names are told apart by their place among the ids", () => {
+    const versions = [
+      version(1, day(0), { fields: { assignee: "mokafor" }, refs: { assignee: [MOKAFOR] } }),
+      version(2, day(4), { fields: { assignee: "mokafor, tbrandt" }, refs: { assignee: [MOKAFOR, TBRANDT] } }),
+      version(3, day(7), { fields: { assignee: "tbrandt" }, refs: { assignee: [TBRANDT] } })
+    ]
+
+    expect(told(claimsOfItem(record(versions, PULL)).claims)).toEqual([
+      "owner add mokafor 10-01T09:00:00 observed #1",
+      "owner remove mokafor 10-08T09:00:00 observed #3",
+      "owner add tbrandt 10-05T09:00:00 observed #2"
+    ])
+  })
+
+  test("add each of the people one version shows under the version's one number, each by the name at their place", () => {
+    const newest = version(1, day(2), { fields: { assignee: "mokafor, tbrandt" }, refs: { assignee: [MOKAFOR, TBRANDT] } })
+
+    const { claims } = claimsOfItem(record([newest], PULL))
+
+    expect(told(claims)).toEqual(["owner add mokafor 10-03T09:00:00 observed #1", "owner add tbrandt 10-03T09:00:00 observed #1"])
+    expect(claims.map((claim) => claim.valueKey)).toEqual([maya, theo])
+  })
+
+  test("name whoever comes back as the version that shows them again names them, and whoever leaves as they stood", () => {
+    const versions = [
+      version(1, day(0), { fields: { assignee: "mokafor" }, refs: { assignee: [MOKAFOR] } }),
+      version(2, day(3), { fields: { assignee: null }, refs: { assignee: [] } }),
+      version(3, day(6), { fields: { assignee: "maya-okafor" }, refs: { assignee: [MOKAFOR] } })
+    ]
+
+    expect(told(claimsOfItem(record(versions, PULL)).claims)).toEqual([
+      "owner add mokafor 10-01T09:00:00 observed #1",
+      "owner remove mokafor 10-04T09:00:00 observed #2",
+      "owner add maya-okafor 10-07T09:00:00 observed #3"
+    ])
+  })
+
+  test("take a change that names one person on both sides for nothing said of them", () => {
+    const stays: RecordedChange = { ...assigned(MOKAFOR, day(2)), from: "mokafor", fromRef: MOKAFOR }
+    const newest = version(1, day(3), { fields: { assignee: "mokafor" }, refs: { assignee: [MOKAFOR] }, changes: [stays] })
+
+    expect(told(claimsOfItem(record([newest], PULL)).claims)).toEqual(["owner add mokafor 10-04T09:00:00 observed #2"])
+  })
+
+  test("add a person again at a change that says they joined though a version showed them already, and count the change", () => {
+    const shown = { fields: { assignee: "mokafor" }, refs: { assignee: [MOKAFOR] } }
+    const versions = [version(1, day(1), shown), version(2, day(2), { ...shown, changes: [assigned(MOKAFOR, day(2))] })]
+
+    const { claims, disagreements } = claimsOfItem(record(versions, PULL))
+
+    expect(told(claims)).toEqual(["owner add mokafor 10-02T09:00:00 observed #1", "owner add mokafor 10-03T09:00:00 recorded #2"])
+    expect(disagreements).toBe(1)
+  })
+
+  test("give a single person the whole of the names' text, also where it holds a comma", () => {
+    const newest = version(1, day(1), { fields: { assignee: "Okafor, Maya" }, refs: { assignee: [MOKAFOR] } })
+
+    expect(told(claimsOfItem(record([newest], PULL)).claims)).toEqual(["owner add Okafor, Maya 10-02T09:00:00 observed #1"])
+  })
+
+  test("make no claim for an item nobody is assigned to", () => {
+    expect(claimsOfItem(record([version(1, day(2), { fields: { assignee: null }, refs: { assignee: [] } })], PULL)).claims).toEqual([])
+  })
+
+  test("say nothing of any owner where one of them has an id that is no person's", () => {
+    const versions = [
+      version(1, day(1), { fields: { status: "open", assignee: "mokafor" }, refs: { assignee: [MOKAFOR] } }),
+      version(2, day(3), { fields: { status: "open", assignee: "mokafor, helper" }, refs: { assignee: [MOKAFOR, null] } })
+    ]
+
+    expect(told(claimsOfItem(record(versions, PULL)).claims)).toEqual(["status set open 10-02T09:00:00 observed #1"])
+  })
+
+  test.each([
+    ["fewer", "mokafor"],
+    ["more", "mokafor, tbrandt, swhitlock"]
+  ])("leave the names empty where they are not as many as the ids: %s", (_what, assignee) => {
+    const newest = version(1, day(2), { fields: { assignee }, refs: { assignee: [MOKAFOR, TBRANDT] } })
+
+    const { claims } = claimsOfItem(record([newest], PULL))
+
+    expect(claims.map((claim) => [claim.valueKey, claim.valueText])).toEqual([
+      [maya, ""],
+      [theo, ""]
+    ])
+  })
 })
 
 describe("the rules an item is read under", () => {

@@ -113,6 +113,8 @@ interface Property {
 const UNREADABLE = "unreadable"
 const NOTHING: Value = { kind: "none", key: "", text: "", category: null }
 const DAY = /^\d{4}-\d{2}-\d{2}$/
+// What stands between the names of several owners in the one field that names them.
+const NAMES_BETWEEN = ", "
 
 /**
  * The claims an item's own record makes about who owns it, what state it is in and when it is due, read from every version
@@ -127,16 +129,24 @@ export function claimsOfItem(item: ItemRecord): ItemClaims {
   const claims: ObjectClaim[] = []
   let disagreements = 0
   for (const property of propertiesOf(item)) {
+    const { predicate } = property
     // A value code cannot compare would make the line wrong from there on: the item then says nothing of the property.
     const spoken = spokenOf(entries, property)
     if (spoken === UNREADABLE) continue
-    // A line holds one value at a time, so where a source lets a property hold several at once nothing is said of it.
-    if (!holdsOneValue(property.predicate, item.source)) continue
-    const told = toldOfOne(spoken)
-    if (told === UNREADABLE) continue
-    const line = lineOf(told, createdAt, holdsChanges)
-    disagreements += line.disagreements
-    for (const step of line.steps) claims.push(claimOf(item, property.predicate, "set", step))
+    if (holdsOneValue(predicate, item.source)) {
+      const told = toldOfOne(spoken)
+      if (told === UNREADABLE) continue
+      const line = lineOf(told, createdAt, holdsChanges)
+      disagreements += line.disagreements
+      for (const step of line.steps) claims.push(claimOf(item, predicate, "set", step))
+      continue
+    }
+    for (const told of toldOfEach(spoken)) {
+      // Whether a source writes a change for an owner the item was made with is not known: one no change names is only seen.
+      const line = lineOf(told, createdAt, false)
+      disagreements += line.disagreements
+      claims.push(...addsAndRemoves(item, predicate, line.steps))
+    }
   }
   return { claims, disagreements }
 }
@@ -207,6 +217,34 @@ function toldOfOne(spoken: readonly Spoken[]): Told[] | typeof UNREADABLE {
 }
 
 /**
+ * What the record tells of a property that holds several values at once: for each value it ever names, a line of its own
+ * that says when the value stood and when it did not.
+ */
+function toldOfEach(spoken: readonly Spoken[]): Told[][] {
+  const lines = new Map<string, Told[]>()
+  for (const said of spoken) {
+    for (const value of "holds" in said ? said.holds : [said.from, said.to]) {
+      if (value.kind !== NOTHING.kind) lines.set(value.key, [])
+    }
+  }
+  for (const said of spoken) {
+    for (const [key, told] of lines) {
+      if ("holds" in said) {
+        const { holds, ...place } = said
+        told.push({ ...place, to: holds.find((held) => held.key === key) ?? NOTHING })
+      } else {
+        const { from, to, ...place } = said
+        const leaves = from.key === key
+        const joins = to.key === key
+        // A change that names the value on neither side, or on both, tells its line nothing.
+        if (leaves !== joins) told.push({ ...place, from: leaves ? from : NOTHING, to: joins ? to : NOTHING })
+      }
+    }
+  }
+  return [...lines.values()]
+}
+
+/**
  * The values one line takes, in order: what held when the item was made, then each change, and what a version says wherever
  * the line gives nothing or another value. With no change, the line began when the item was made only where `sinceMade`.
  */
@@ -266,6 +304,23 @@ function claimOf(
   }
 }
 
+/** The claims of the line of one of several values: the value is added at each step that has it, and taken away where it stood. */
+function addsAndRemoves(item: ItemRecord, predicate: Predicate, steps: readonly Step[]): ObjectClaim[] {
+  const claims: ObjectClaim[] = []
+  let stands: Value | undefined
+  for (const step of steps) {
+    if (step.value.kind !== NOTHING.kind) {
+      claims.push(claimOf(item, predicate, "add", step))
+      stands = step.value
+    } else if (stands !== undefined) {
+      // Only a value that stands can be taken away: that it was not there before it first came needs no saying.
+      claims.push(claimOf(item, predicate, "remove", { ...step, value: stands }))
+      stands = undefined
+    }
+  }
+  return claims
+}
+
 // By the key alone, as the fold compares: a state is one value under one key, whatever category a change gives it.
 // A line that has taken no value yet gives `undefined`, which no value is the same as.
 function same(a: Value | undefined, b: Value): boolean {
@@ -293,11 +348,13 @@ function propertiesOf({ accountId, source }: ObjectRef): Property[] {
     if (ids === undefined && names === undefined) return undefined
     // With no id, a name is somebody code cannot compare: only a version that names nobody says that nobody owns the item.
     if (ids === undefined || ids.length === 0) return (names ?? null) === null ? [] : UNREADABLE
-    const name = typeof names === "string" ? names : ""
+    const split = typeof names !== "string" ? [] : ids.length === 1 ? [names] : names.split(NAMES_BETWEEN)
+    // Names that are not as many as the ids say nothing of which name is whose.
+    const each = split.length === ids.length ? split : []
     const people: Value[] = []
-    for (const id of ids) {
+    for (const [index, id] of ids.entries()) {
       if (id === null) return UNREADABLE
-      people.push(person(id, name))
+      people.push(person(id, each[index] ?? ""))
     }
     return people
   }
