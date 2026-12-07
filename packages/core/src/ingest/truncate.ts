@@ -2,9 +2,6 @@ import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
 import { truncateLog, type Db } from "../store/database"
-import { hasOwedJob } from "../store/jobs"
-import { DERIVE_JOB } from "./derive"
-import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
 
 /** The kind of the job that empties the database's write-ahead log, which holds what was erased until it is emptied. */
@@ -32,13 +29,10 @@ export function truncateLogSoon(seams: { db: Db; clock: Clock; random: Random })
 }
 
 /** What a job runner needs to empty the log. A run that another connection kept from it fails, and so is tried again later. */
-export function truncationHandlers(seams: { db: Db; clock: Clock; random: Random }): JobHandlers {
-  const { db, clock } = seams
+export function truncationHandlers({ db }: { db: Db }): JobHandlers {
   return {
     [TRUNCATE_LOG_JOB]: () => {
       if (!truncateLog(db)) throw new LogInUseError("the write-ahead log was not emptied: another connection is using the database")
-      // A derivation still owed takes a deleted text out of its chunks only when it runs: the log is emptied again after it.
-      if (hasOwedJob(db, DERIVE_JOB, isoTime(clock.now()))) truncateLogSoon(seams)
     }
   }
 }

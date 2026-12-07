@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import { describe, expect, test } from "vitest"
 import { derivationHandlers } from "../../src/ingest/derive"
-import { drain } from "../../src/ingest/jobs"
+import { drain, runDue } from "../../src/ingest/jobs"
 import {
   LogInUseError,
   TRUNCATE_LOG_JOB,
@@ -320,7 +320,8 @@ describe("the job that empties the log", () => {
 describe("the job that empties the log, and a derivation that is still owed", () => {
   const handlers = (bench: Bench) => ({ ...derivationHandlers(bench), ...truncationHandlers(bench) })
 
-  test("is asked for again when a derivation was due as it ran: what that derivation takes out of a chunk is emptied out after it", async () => {
+  // A deletion takes its chunks as it is stored, and a derivation erases nothing: none that is owed has the log emptied again.
+  test("is not asked for again when a derivation was due as it ran: it runs once after an erasure", async () => {
     const bench = openBench()
     erase(bench, "m1")
     await deriveQueued(bench)
@@ -331,25 +332,22 @@ describe("the job that empties the log, and a derivation that is still owed", ()
     append(bench, [removal("tombstone", document("doc-1"), at(1))])
     const queued = bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY run_at")
 
-    const ran = await drain(bench, handlers(bench))
-    const asked = requests(bench)
-    bench.clock.advance(1_999)
-    const early = await drain(bench, handlers(bench))
-    bench.clock.advance(1)
+    const first = await runDue(bench, handlers(bench), { limit: 1 })
+    const left = bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY run_at")
+    const rest = await drain(bench, handlers(bench))
 
-    // The older job runs first: the log is emptied before the derivation has taken the document out of its chunk.
+    // The older job runs first: the log is emptied while the derivation of the document's unit is still due.
     expect(queued).toEqual([
       { kind: TRUNCATE_LOG_JOB, runAt: at(0, 2) },
       { kind: "derive", runAt: at(0, 3) }
     ])
-    expect(ran).toEqual({ done: 2, failed: 0 })
-    expect(asked).toEqual([waitingUntil(at(0, 5))])
-    expect(early).toEqual({ done: 0, failed: 0 })
-    expect(await drain(bench, handlers(bench))).toEqual({ done: 1, failed: 0 })
+    expect(first).toEqual({ done: 1, failed: 0 })
+    expect(left).toEqual([{ kind: "derive", runAt: at(0, 3) }])
+    expect(rest).toEqual({ done: 1, failed: 0 })
     expect(bench.db.all("SELECT kind FROM job")).toEqual([])
   })
 
-  test("is asked for again while a derivation that failed waits for another try, and is done with once that try has run", async () => {
+  test("is not asked for again while a derivation that failed waits for another try, nor once that try has run", async () => {
     const bench = openBench()
     append(bench, [document("doc-1")])
     await deriveQueued(bench)
@@ -370,10 +368,13 @@ describe("the job that empties the log, and a derivation that is still owed", ()
 
     // The derivation of the deleted document's unit has nothing to do, and the other's fails.
     expect(failed).toEqual({ done: 1, failed: 1 })
-    // Until then the log is emptied every two seconds, a derivation being owed.
-    expect(runs.slice(0, 15)).toEqual(Array.from({ length: 15 }, (_, n) => ({ second: 2 * n + 2, done: 1, failed: 0, chunks: 0 })))
-    // At thirty-two seconds the derivation runs first, being due since the second before, and the last emptying follows it.
-    expect(runs.slice(15)).toEqual([{ second: 32, done: 2, failed: 0, chunks: 1 }])
+    // The log is emptied at two seconds, and at no other time for as long as the derivation waits.
+    expect(runs.slice(0, 15)).toEqual([
+      { second: 2, done: 1, failed: 0, chunks: 0 },
+      ...Array.from({ length: 14 }, (_, n) => ({ second: 2 * n + 4, done: 0, failed: 0, chunks: 0 }))
+    ])
+    // At thirty-two seconds the derivation runs, being due since the second before, and no emptying follows it.
+    expect(runs.slice(15)).toEqual([{ second: 32, done: 1, failed: 0, chunks: 1 }])
     expect(bench.db.all("SELECT kind FROM job")).toEqual([])
   })
 

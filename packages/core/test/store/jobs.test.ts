@@ -7,7 +7,6 @@ import {
   dueJobs,
   dueJobsOfKinds,
   finishJob,
-  hasOwedJob,
   leaseJob,
   nextRunAt,
   openJob,
@@ -98,55 +97,6 @@ describe("nextRunAt", () => {
     expect(before).toBeUndefined()
     expect(nextRunAt(bench.db, [])).toBeUndefined()
     expect(nextRunAt(bench.db, ["polish"])).toBeUndefined()
-  })
-})
-
-describe("hasOwedJob", () => {
-  test("says that a job is owed a run from the moment its time has come, and not a millisecond before", () => {
-    const bench = openBench()
-    ask(bench, "attic", MINUTE)
-
-    expect(hasOwedJob(bench.db, "tidy", new Date(Date.parse(at(1)) - 1).toISOString())).toBe(false)
-    expect(hasOwedJob(bench.db, "tidy", at(1))).toBe(true)
-  })
-
-  test("says that a job that failed is owed its next try, however far off that is, also while its runner holds it", () => {
-    const bench = openBench()
-    const failed = ask(bench, "attic")
-    recordJobFailure(bench.db, failed, { attempts: 1, error: "TypeError", runAt: at(60), at: at(0) })
-    const whileItWaits = hasOwedJob(bench.db, "tidy", at(0))
-    leaseJob(bench.db, failed, { until: at(65), at: at(60) })
-
-    expect(whileItWaits).toBe(true)
-    expect(hasOwedJob(bench.db, "tidy", at(0))).toBe(true)
-  })
-
-  test("says that none is owed for a job that failed for good, for one of another kind, and when no job is queued", () => {
-    const bench = openBench()
-    const before = hasOwedJob(bench.db, "tidy", at(0))
-    recordJobFailure(bench.db, ask(bench, "shed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
-    ask(bench, "cellar", 0, "polish")
-
-    expect(before).toBe(false)
-    expect(hasOwedJob(bench.db, "tidy", at(5))).toBe(false)
-    expect(hasOwedJob(bench.db, "polish", at(5))).toBe(true)
-  })
-
-  test("says no for a job that ran well and waits out the delay it asked for itself with", () => {
-    const bench = openBench()
-    const id = ask(bench, "attic")
-    recordJobFailure(bench.db, id, { attempts: 1, error: "TypeError", runAt: at(1), at: at(0) })
-    const afterItFailed = hasOwedJob(bench.db, "tidy", at(0))
-    leaseJob(bench.db, id, { until: at(6), at: at(1) })
-    bench.clock.advance(MINUTE)
-    // The run asks for its own job again an hour on, and ends well.
-    ask(bench, "attic", HOUR)
-
-    finishJob(bench.db, id, at(1))
-
-    expect(afterItFailed).toBe(true)
-    expect([at(1), afterMs(61 * MINUTE - 1)].map((now) => hasOwedJob(bench.db, "tidy", now))).toEqual([false, false])
-    expect(hasOwedJob(bench.db, "tidy", at(61))).toBe(true)
   })
 })
 

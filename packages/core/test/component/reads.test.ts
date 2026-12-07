@@ -1351,7 +1351,7 @@ describe("a core that reads its accounts while a meeting is held", () => {
   })
 
   // By its time alone the emptying would stand behind the sixty cuts, which are older: at 200 ms a job, 12,300 ms after the erasure.
-  test("while a meeting is live the log file is emptied 2,000 ms after an erasure and the rest that is then under way, before sixty cuts that are due", async () => {
+  test("while a meeting is live the log file is emptied 2,000 ms after an erasure and the rest that is then under way, before sixty cuts that are due, and no second time while they run", async () => {
     const tracker = trackerOf("issues")
     tracker.stream("issues").yields([issue("a")])
     const clock = clockAtStart()
@@ -1386,12 +1386,24 @@ describe("a core that reads its accounts while a meeting is held", () => {
     const nearly = standing()
     clock.advance(1)
     await settled(testCore)
+    const taken = standing()
+    // The cuts that are left, one for each rest of 200 ms, and how often the job is found queued again on the way.
+    let queuedAgain = 0
+    for (let rests = 0; standing().cuts > 0; rests++) {
+      if (rests === 100) throw new Error("the cuts the test waits for were not all taken")
+      clock.advance(200)
+      await settled(testCore)
+      if (standing().emptying !== undefined) queuedAgain += 1
+    }
+    const done = { ...standing(), queuedAgain, at: isoTime(clock.now()) }
 
     expect(session.state).toBe("live")
     const notYet = { emptying: { runAt: sinceStart(60_000 + 2_000), attempts: 0 }, cuts: 51 }
     expect([whenStored, atItsTime, nearly]).toEqual([{ ...notYet, cuts: 60 }, notYet, notYet])
-    // Taken at 2,100 ms, and no cut with it. A cut is still owed, so the job asked for itself again, 2,000 ms on.
-    expect(standing()).toEqual({ emptying: { runAt: sinceStart(60_000 + 2_100 + 2_000), attempts: 0 }, cuts: 51 })
+    // Taken at 2,100 ms, and no cut with it: no row of it is left, though fifty-one cuts are still owed.
+    expect(taken).toEqual({ emptying: undefined, cuts: 51 })
+    // It ran once: the cuts go on after its one rest, the last of the sixty 12,300 ms after the erasure, and none asks for it again.
+    expect(done).toEqual({ emptying: undefined, cuts: 0, queuedAgain: 0, at: sinceStart(60_000 + 12_300) })
   })
 
   test("while a meeting is paused the second of two reads follows at once", async () => {

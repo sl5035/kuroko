@@ -121,7 +121,6 @@ export {
   dueJobs,
   dueJobsOfKinds,
   finishJob,
-  hasOwedJob,
   insertJob,
   leaseJob,
   nextRunAt,

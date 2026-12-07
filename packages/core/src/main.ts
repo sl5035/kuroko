@@ -356,7 +356,7 @@ async function serve(parts: Parts): Promise<Core> {
         random,
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
-      ...truncationHandlers({ db, clock, random }),
+      ...truncationHandlers({ db }),
       ...onSchedule(
         { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
         checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
