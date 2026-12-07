@@ -63,13 +63,15 @@ export interface HandlerDependencies extends DevDependencies {
   secretSet(accountId: string): void
   /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
   credentialsMayHaveChanged(): void
+  /** Told that the Mac woke from sleep: what is read in the background is read again at once. */
+  resumed(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */
   stop(): void
 }
 
 const CAPABILITIES: readonly string[] = []
 
-/** A handler for every method a caller supplies: those that report on the core itself and stop it, and each family's own. */
+/** A handler for every method a caller supplies: those that report on the core, stop it or tell it of a wake, and each family's own. */
 export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
   const { coreVersion, pid, schemaVersion, vectorSearch, db, clock, logger, loopDelay, secrets, catalog, models, startedAt, stop } =
     dependencies
@@ -120,6 +122,10 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     },
     shutdown(_params, { afterResponse }) {
       afterResponse(stop)
+      return {}
+    },
+    "system.resumed"() {
+      dependencies.resumed()
       return {}
     },
     ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),

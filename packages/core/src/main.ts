@@ -8,6 +8,7 @@ import type { Candidates } from "./ingest/accounts"
 import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { isoTime } from "./ingest/encoding"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
 import { createAccountStops, syncHandlers } from "./ingest/syncJob"
@@ -43,6 +44,7 @@ import {
   openStore,
   readSettings,
   removeOrphanVectors,
+  restartUnavailableWaits,
   schemaVersion,
   unfinishedMeetings,
   type Db
@@ -410,6 +412,12 @@ async function serve(parts: Parts): Promise<Core> {
       sourceHosts.mayHaveChanged()
       queueReads({ db, clock, random }, accountId)
       queueDailyCheck({ db, clock, random }, accountId)
+    },
+    resumed() {
+      // A source that was away before the sleep is tried as after its first failure: the network the Mac wakes to is another.
+      restartUnavailableWaits(db, isoTime(clock.now()))
+      queueReads({ db, clock, random })
+      scheduler.wake()
     },
     modelsMayHaveChanged() {
       // Where a source is reached is a setting too.

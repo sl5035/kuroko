@@ -242,6 +242,8 @@ export const METHODS = {
     dev: false
   },
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
+  "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Both answer with every topic the connection is subscribed to once the change is made.
   "events.subscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
   "events.unsubscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },

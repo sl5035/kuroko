@@ -138,6 +138,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   hello: () => ({ protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }),
   health: () => HEALTH,
   shutdown: () => ({}),
+  "system.resumed": () => ({}),
   "secrets.set": () => ({}),
   "secrets.status": () => ({ secrets: [] }),
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),

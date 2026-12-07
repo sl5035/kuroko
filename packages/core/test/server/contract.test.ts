@@ -32,6 +32,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   hello: () => ({ client: "zebra-client", protocolVersion: PROTOCOL_VERSION }),
   health: () => ({}),
   shutdown: () => ({}),
+  "system.resumed": () => ({}),
   "events.subscribe": () => ({ topics: ["core.status"] }),
   "events.unsubscribe": () => ({ topics: ["core.status"] }),
   "secrets.set": () => ({ name: "openai.apiKey", value: "made-up-quoll-key" }),
