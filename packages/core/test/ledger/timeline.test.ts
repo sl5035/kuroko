@@ -173,6 +173,18 @@ describe("a subject's timeline", () => {
     expect(owner?.history.map((fact) => fact.text)).toEqual(["Theodore Brandt", "Maya Okafor"])
   })
 
+  test("names whoever owned it before as the accounts in use name the person now: as what the current value replaced, and in the history", () => {
+    const db = timelineDatabase()
+    tracked(db)
+    // Her own event renames Maya after she handed the issue over: the claim of her stretch keeps the word it was read with.
+    recordPerson(db, person(MAYA_REF, "Maya Okafor-Reyes", { at: MOVED }))
+
+    const owner = ownerOf(db)
+
+    expect(owner?.replaced).toMatchObject({ valueKey: MAYA, text: "Maya Okafor-Reyes" })
+    expect(owner?.history.map((fact) => fact.text)).toEqual(["Theo Brandt", "Maya Okafor-Reyes"])
+  })
+
   test("names an owner by the name of the person they are, which another account gave where it knew them first, until that account is on its way out", () => {
     const db = timelineDatabase()
     insertAccount(db, { id: CHAT, source: "slack", label: "A made-up chat", config: {}, status: "connected", createdAt: CREATED })
