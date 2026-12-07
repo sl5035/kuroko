@@ -367,6 +367,24 @@ describe("the reading of a GitHub list from its cursor", () => {
     ])
   })
 
+  test("keeps no ETag of a first page that holds less than a page and has a page behind it", async () => {
+    const second = at("09:00:00")
+    const rows = [1000, 1001, 1002].map((id) => reviewCommentRow(id, second))
+    const fromCursor = `${REVIEW_COMMENTS_LIST}&since=${second}`
+    const { read } = feedOn([
+      get(REVIEW_COMMENTS_LIST, json(200, rows.slice(0, 2), nextPage(`${REVIEW_COMMENTS_LIST}&page=2`))),
+      REPOSITORY_REPLY,
+      get(`${REVIEW_COMMENTS_LIST}&page=2`, json(200, rows.slice(2))),
+      get(fromCursor, json(200, rows.slice(0, 2), { ...nextPage(`${fromCursor}&page=2`), etag: 'W/"first-page"' })),
+      get(`${fromCursor}&page=2`, json(200, rows.slice(2), { etag: 'W/"last-page"' }))
+    ])
+
+    const batches = await read(REVIEW_COMMENTS)
+
+    // Nothing says that GitHub fills every page that has one behind it: short or full, a first page is not the whole list.
+    expect(batches.at(-1)?.cursor).toEqual({ v: 1, from: second, seen: [1000, 1001, 1002], etag: null, caughtUp: true })
+  })
+
   test("reads a row a later page gained, at the poll after", async () => {
     const second = at("09:00:00")
     const rows = Array.from({ length: 101 }, (_, index) => reviewCommentRow(1000 + index, second))
@@ -395,6 +413,61 @@ describe("the reading of a GitHub list from its cursor", () => {
       // From the new row on the list is one page: the ETag of that reply is one an unchanged list answers 304 to.
       { events: [], cursor: { v: 1, from: at("09:30:00"), seen: [2000], etag: 'W/"whole"', caughtUp: true }, failures: [] }
     ])
+  })
+
+  test("keeps the ETag of a whole list one row short of a page, and none of one that fills its page", async () => {
+    const second = at("09:00:00")
+    const rows = Array.from({ length: 100 }, (_, index) => reviewCommentRow(1000 + index, second))
+    const small = "/repositories/7001/pulls/comments?sort=updated&direction=asc&per_page=3"
+    /** The cursor a first read ends on where the list holds `held` and no more: asked from its start, then from where that got to. */
+    const settledOn = async (list: string, held: typeof rows, rest?: Partial<FeedSeams>): Promise<Cursor | undefined> => {
+      const closing = get(`${list}&since=${second}`, json(200, held, { etag: 'W/"whole"' }))
+      const { read } = feedOn([get(list, json(200, held, { etag: 'W/"start"' })), REPOSITORY_REPLY, closing], rest)
+      return (await read(REVIEW_COMMENTS)).at(-1)?.cursor
+    }
+
+    const cursors = [
+      await settledOn(REVIEW_COMMENTS_LIST, rows.slice(0, 99)),
+      await settledOn(REVIEW_COMMENTS_LIST, rows),
+      await settledOn(small, rows.slice(0, 2), { pageSize: 3 }),
+      await settledOn(small, rows.slice(0, 3), { pageSize: 3 })
+    ]
+
+    // A row written after a full page opens a second one and leaves the first its rows: the ETag of those would hold for good.
+    expect(cursors).toEqual(
+      [
+        { held: 99, etag: 'W/"whole"' },
+        { held: 100, etag: null },
+        { held: 2, etag: 'W/"whole"' },
+        { held: 3, etag: null }
+      ].map(({ held, etag }) => ({ v: 1, from: second, seen: rows.slice(0, held).map(({ id }) => id), etag, caughtUp: true }))
+    )
+  })
+
+  test("reads a row written after a list that filled its page, at the poll after, having sent no ETag", async () => {
+    const second = at("09:00:00")
+    const rows = Array.from({ length: 100 }, (_, index) => reviewCommentRow(1000 + index, second))
+    const gained = reviewCommentRow(2000, at("09:30:00"))
+    const fromCursor = `${REVIEW_COMMENTS_LIST}&since=${second}`
+    const closing = `${REVIEW_COMMENTS_LIST}&since=${at("09:30:00")}`
+    const { platform, read } = feedOn([
+      get(REVIEW_COMMENTS_LIST, json(200, rows, { etag: 'W/"full-page"' })),
+      REPOSITORY_REPLY,
+      get(fromCursor, json(200, rows, { etag: 'W/"full-page"' })),
+      // The new row lies on a second page: the first holds the rows it held, and only its link is new.
+      get(fromCursor, json(200, rows, { ...nextPage(`${fromCursor}&page=2`), etag: 'W/"full-page"' })),
+      get(`${fromCursor}&page=2`, json(200, [gained])),
+      get(closing, json(200, [gained], { etag: 'W/"whole"' }))
+    ])
+
+    const settled = (await read(REVIEW_COMMENTS)).at(-1)?.cursor
+    const batches = await read(REVIEW_COMMENTS, settled)
+
+    // Sent the full page's ETag, a server that makes an ETag of a reply's rows would answer that nothing changed, at every poll.
+    expect(platform.http.requests.map(({ headers }) => headers["if-none-match"])).toEqual(platform.http.requests.map(() => undefined))
+    expect(askedOf(platform).slice(3)).toEqual([fromCursor, `${fromCursor}&page=2`, closing])
+    expect(batches.map(ids)).toEqual([["review_comment:2000"], []])
+    expect(batches.at(-1)?.cursor).toEqual({ v: 1, from: at("09:30:00"), seen: [2000], etag: 'W/"whole"', caughtUp: true })
   })
 
   test("reads a row changed exactly 5,000 ms before the window's end, and not one changed 4,999 ms before it", async () => {

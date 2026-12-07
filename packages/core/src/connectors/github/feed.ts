@@ -6,7 +6,7 @@ import type { Client } from "./client"
 import { eventTime } from "./names"
 import { labelsOf, type RowReader } from "./rows"
 import { GITHUB_TIME, rowsSchema } from "./schemas"
-import { listPath, STREAM_GONE, type Place } from "./streams"
+import { listPath, PAGE_SIZE, STREAM_GONE, type Place } from "./streams"
 
 /** The newest stretch of a list that is never read, in milliseconds: two changes of one second would share a version's name. */
 export const NEWEST_UNREAD_MS = 5_000
@@ -20,7 +20,10 @@ const feedCursorSchema = z.strictObject({
   from: z.string().regex(GITHUB_TIME).nullable(),
   /** The ids of the rows read that carry exactly that time: `since` takes that second in, so they come again. */
   seen: z.array(z.int().positive()),
-  /** The ETag of a reply that was the whole list from `from` and brought nothing new: sent back, an unchanged list answers 304. */
+  /**
+   * The ETag of a reply that was the whole list from `from`, short of a page, and brought nothing new: sent back, an unchanged
+   * list answers 304.
+   */
   etag: z.string().min(1).nullable(),
   /** Whether a read has reached its window or its list's end once: what is read before that is a backfill. */
   caughtUp: z.boolean()
@@ -46,7 +49,7 @@ function moved(earlier: FeedCursor, later: FeedCursor): boolean {
  * from where it got to until a reply brings nothing new. Sent that reply's ETag, an unchanged list answers 304, which is not counted.
  */
 export async function* syncFeed(
-  { client, rows, since, pageSize }: FeedSeams,
+  { client, rows, since, pageSize = PAGE_SIZE }: FeedSeams,
   place: Place,
   cursor: Cursor | null,
   window: SyncWindow,
@@ -86,11 +89,13 @@ export async function* syncFeed(
     // A page's link is read before its rows: one that cannot be read ends the read with nothing asked for the page.
     let next = client.next(page)
     const whole = next === null
+    let held = readBody(page, rowsSchema)
+    const full = held.length >= pageSize
     requests += 1
     for (;;) {
       const inPage = state
       const seconds = new Set<string>()
-      for (const row of readBody(page, rowsSchema)) {
+      for (const row of held) {
         const { id, updated_at: changedAt } = labelsOf(row)
         if (changedAt !== undefined && eventTime(changedAt) > until) {
           // The newest stretch is left to the next read, which starts from where this one got to.
@@ -128,12 +133,13 @@ export async function* syncFeed(
       }
       page = await client.get(next, signal, { meanings: STREAM_GONE })
       next = client.next(page)
+      held = readBody(page, rowsSchema)
       requests += 1
     }
     if (!moved(before, state)) {
-      // The list's end with nothing new. An ETag is kept only of a reply that was the whole list: the first page of a
-      // longer one stays as it is when a later page gains a row.
-      state = { ...state, etag: whole ? first.headers.get("etag") || null : null, caughtUp: true }
+      // The list's end with nothing new. An ETag is kept only of a reply that a later row must change: the whole list, short of
+      // a page. The first page of a longer list keeps its rows when a later page gains one, and a full page when a second opens.
+      state = { ...state, etag: whole && !full ? first.headers.get("etag") || null : null, caughtUp: true }
       if (untold()) yield batch()
       return
     }
