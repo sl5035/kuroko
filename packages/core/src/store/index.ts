@@ -214,7 +214,31 @@ export {
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
 export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
-export { accountIdentities, deleteIdentity, deletePrincipal, forgetUnsharedName, hasIdentity, type IdentityRef } from "./people"
+export {
+  accountIdentities,
+  deleteIdentity,
+  deletePrincipal,
+  describeIdentity,
+  eraseIdentityNames,
+  hasIdentity,
+  insertIdentity,
+  joinPerson,
+  markSeen,
+  peopleWithEmail,
+  peopleWithExternalId,
+  peopleWithHandle,
+  readIdentity,
+  readPrincipal,
+  renamePrincipal,
+  standsAlone,
+  type Identity,
+  type IdentityKind,
+  type IdentityNames,
+  type IdentityRef,
+  type LinkMethod,
+  type NewIdentity,
+  type Principal
+} from "./people"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 export {
   clearUnavailableRuns,

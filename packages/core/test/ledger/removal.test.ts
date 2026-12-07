@@ -242,7 +242,7 @@ describe("removeTimelineStep", () => {
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
   })
 
-  test("a person another account still knows stays, with the names of the identity that stays and the user's, and keeps a name only an identity left carries", () => {
+  test("a person another account still knows stays, with the names of the identity that stays and the user's, and is named again from the identities that are left", () => {
     const db = withTopic()
     // Three people both accounts know. Theo goes by the name the tracker has for him, Maya by the chat's, and Sam by none.
     person(db, "theo", "Theo Brandt")
@@ -263,9 +263,9 @@ describe("removeTimelineStep", () => {
     expect(removeTimelineStep(db, CHAT, AFTER)).toEqual({ taken: true, subjectIds: [] })
     expect(removeTimelineStep(db, CHAT, AFTER)).toEqual(NOTHING)
 
-    // Maya's name was the chat's word alone: it is emptied, and the tracker's name for her is not put in its place.
+    // Maya's name was the chat's word alone: she is called what the tracker, the one account that still knows her, calls her.
     expect(db.all("SELECT id, display_name AS name FROM principal ORDER BY id")).toEqual([
-      { id: "maya", name: null },
+      { id: "maya", name: "Maya Okafor" },
       { id: "sam", name: null },
       { id: "theo", name: "Theo Brandt" }
     ])

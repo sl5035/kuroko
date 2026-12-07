@@ -3,7 +3,7 @@ import { accountClaimObjects } from "../store/claims"
 import type { Db } from "../store/database"
 import { accountEntityIds } from "../store/entities"
 import { deleteAccountExtractionRuns } from "../store/extractionRuns"
-import { accountIdentities, deleteIdentity, deletePrincipal, forgetUnsharedName, hasIdentity, type IdentityRef } from "../store/people"
+import { accountIdentities, deleteIdentity, deletePrincipal, hasIdentity, renamePrincipal, type IdentityRef } from "../store/people"
 import { eraseEntity, eraseTimelineOf } from "./erasure"
 
 /**
@@ -44,8 +44,8 @@ export function removeTimelineStep(db: Db, accountId: string, at: string): Timel
 function removeIdentity(db: Db, { id, principalId }: IdentityRef): void {
   deleteAliases(db, "identity", id)
   deleteIdentity(db, id)
-  // A person who is still known keeps a name only if an identity that is left carries it: the name is a copy, and says not whose.
-  if (hasIdentity(db, principalId)) return forgetUnsharedName(db, principalId)
+  // A person who is still known is named again from the identities that are left: the name was a copy, and said not whose.
+  if (hasIdentity(db, principalId)) return renamePrincipal(db, principalId)
   // The names the user gave them have no reference to the person, so they go first.
   deleteAliases(db, "principal", principalId)
   deletePrincipal(db, principalId)

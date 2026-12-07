@@ -1,9 +1,171 @@
+import { hasAliases } from "./aliases"
 import type { Db } from "./database"
 
 /** A person as one account of one source knows them, and the person that is. */
 export interface IdentityRef {
   id: string
   principalId: string
+}
+
+export type IdentityKind = "person" | "bot" | "unknown"
+
+export type LinkMethod = "alone" | "source_id" | "email" | "noreply" | "user"
+
+/** A person as one account of one source knows them. */
+export interface Identity {
+  id: string
+  accountId: string
+  source: string
+  /** The source's own id for the person, in the form every event names them by. */
+  externalId: string
+  handle: string | null
+  displayName: string | null
+  /** The address other identities may be joined by: lower case, and null unless the source vouches for one that names a person. */
+  emailNorm: string | null
+  kind: IdentityKind
+  principalId: string
+  /** How the identity came to its person; `alone` when the person was made for it. */
+  linkMethod: LinkMethod
+  pinned: boolean
+  /** The earliest and the latest moment of an event that names the identity, by the source's clock. */
+  firstSeenAt: string
+  lastSeenAt: string
+}
+
+/** One person. */
+export interface Principal {
+  id: string
+  /** What an account in use calls the person, worked out at each read; null while no source has named any of their identities. */
+  displayName: string | null
+  isSelf: boolean
+  createdAt: string
+}
+
+/** An identity nothing is known of but that an event names it. */
+export interface NewIdentity {
+  id: string
+  accountId: string
+  source: string
+  externalId: string
+  /** The id of the person that is made for it. */
+  principalId: string
+  at: string
+}
+
+/** What a person's own event says of an identity. */
+export type IdentityNames = Pick<Identity, "handle" | "displayName" | "emailNorm" | "kind">
+
+type IdentityRow = Omit<Identity, "pinned"> & { pinned: number }
+
+const IDENTITY_COLUMNS = `id, account_id AS accountId, source, external_id AS externalId, handle, display_name AS displayName,
+  email_norm AS emailNorm, kind, principal_id AS principalId, link_method AS linkMethod, pinned, first_seen_at AS firstSeenAt,
+  last_seen_at AS lastSeenAt`
+// The people whose identity, in an account that is in use, a condition on `i` picks out: an identity never finds itself.
+const PEOPLE_WHERE = `SELECT DISTINCT i.principal_id AS id FROM identity i JOIN source_account s ON s.id = i.account_id
+  WHERE s.status <> 'disconnected' AND i.id <> ?1 AND`
+// What the person `p` is called: the name of the identity seen first, one whose name is more than its handle before one whose
+// name is its handle, and never the name of an identity whose account is on its way out.
+const NAME_OF_P = `SELECT i.display_name FROM identity i JOIN source_account s ON s.id = i.account_id
+  WHERE i.principal_id = p.id AND i.display_name IS NOT NULL AND s.status <> 'disconnected'
+  ORDER BY coalesce(i.display_name = i.handle, 0), i.first_seen_at, i.id LIMIT 1`
+
+/** The identity as its row holds it, also when its account is on its way out: a person's name is read through `readPrincipal`. */
+export function readIdentity(db: Db, id: string): Identity | undefined {
+  const row = db.get<IdentityRow>(`SELECT ${IDENTITY_COLUMNS} FROM identity WHERE id = ?`, id)
+  return row === undefined ? undefined : { ...row, pinned: row.pinned === 1 }
+}
+
+/** A person, named as the accounts in use name them: the copy of the name in the table can be behind an account's removal. */
+export function readPrincipal(db: Db, id: string): Principal | undefined {
+  const row = db.get<Omit<Principal, "isSelf"> & { isSelf: number }>(
+    `SELECT p.id, (${NAME_OF_P}) AS displayName, p.is_self AS isSelf, p.created_at AS createdAt FROM principal p WHERE p.id = ?`,
+    id
+  )
+  return row === undefined ? undefined : { ...row, isSelf: row.isSelf === 1 }
+}
+
+/** Stores an identity that stands alone, with the person made for it: neither has a name yet. */
+export function insertIdentity(db: Db, { id, accountId, source, externalId, principalId, at }: NewIdentity): void {
+  db.run("INSERT INTO principal (id, created_at) VALUES (?, ?)", principalId, at)
+  db.run(
+    `INSERT INTO identity (id, account_id, source, external_id, kind, principal_id, link_method, first_seen_at, last_seen_at)
+     VALUES (?, ?, ?, ?, 'unknown', ?, 'alone', ?, ?)`,
+    id,
+    accountId,
+    source,
+    externalId,
+    principalId,
+    at,
+    at
+  )
+}
+
+/** Widens the stretch of time an identity was seen in, so that it holds `at`. */
+export function markSeen(db: Db, id: string, at: string): void {
+  db.run(
+    `UPDATE identity SET first_seen_at = min(first_seen_at, ?2), last_seen_at = max(last_seen_at, ?2)
+     WHERE id = ?1 AND (first_seen_at > ?2 OR last_seen_at < ?2)`,
+    id,
+    at
+  )
+}
+
+/** Stores what a person's own event says of an identity, in place of what the one before it said. */
+export function describeIdentity(db: Db, id: string, { handle, displayName, emailNorm, kind }: IdentityNames): void {
+  db.run(
+    "UPDATE identity SET handle = ?, display_name = ?, email_norm = ?, kind = ? WHERE id = ?",
+    handle,
+    displayName,
+    emailNorm,
+    kind,
+    id
+  )
+}
+
+/**
+ * Whether automatic linking may move an identity: its person was made for it, nobody pinned it, nobody else joined that person,
+ * and the user has said nothing of that person, neither a name nor that it is them.
+ */
+export function standsAlone(db: Db, { id, principalId, linkMethod, pinned }: Identity): boolean {
+  if (linkMethod !== "alone" || pinned || hasAliases(db, "principal", principalId)) return false
+  const held = db.get(
+    `SELECT 1 AS found WHERE EXISTS (SELECT 1 FROM identity WHERE principal_id = ?1 AND id <> ?2)
+       OR EXISTS (SELECT 1 FROM principal WHERE id = ?1 AND is_self = 1)`,
+    principalId,
+    id
+  )
+  return held === undefined
+}
+
+/** The people who have another identity with this address, in an account that is in use. */
+export function peopleWithEmail(db: Db, identityId: string, emailNorm: string): string[] {
+  return people(db, "i.email_norm = ?2", identityId, emailNorm)
+}
+
+/** The people who have another identity of a source under this id of the source's own, in an account that is in use. */
+export function peopleWithExternalId(db: Db, identityId: string, source: string, externalId: string): string[] {
+  return people(db, "i.source = ?2 AND i.external_id = ?3", identityId, source, externalId)
+}
+
+/** The people who have another identity of a source under this handle, whatever its case, in an account that is in use. */
+export function peopleWithHandle(db: Db, identityId: string, source: string, handle: string): string[] {
+  return people(db, "i.source = ?2 AND lower(i.handle) = lower(?3)", identityId, source, handle)
+}
+
+/** Moves an identity that stands alone to another person, and deletes the person that was made for it, who has nobody left. */
+export function joinPerson(db: Db, identity: Identity, principalId: string, method: Exclude<LinkMethod, "alone">): void {
+  db.run("UPDATE identity SET principal_id = ?, link_method = ? WHERE id = ?", principalId, method, identity.id)
+  deletePrincipal(db, identity.principalId)
+}
+
+/** Stores a person's name again, as their identities in the accounts in use give it: none when none of those has a name. */
+export function renamePrincipal(db: Db, principalId: string): void {
+  db.run(`UPDATE principal AS p SET display_name = (${NAME_OF_P}) WHERE p.id = ?`, principalId)
+}
+
+/** Erases what a source said of an identity: its names here and its address. The row stays, as the record that the id was seen. */
+export function eraseIdentityNames(db: Db, id: string): void {
+  db.run("UPDATE identity SET handle = NULL, display_name = NULL, email_norm = NULL WHERE id = ?", id)
 }
 
 /** Some of the identities an account holds, at most `limit`, in no order: for a removal, which takes them a few at a time. */
@@ -26,11 +188,6 @@ export function deletePrincipal(db: Db, id: string): void {
   db.run("DELETE FROM principal WHERE id = ?", id)
 }
 
-/** Empties a person's name unless one of the identities the person still has carries it: the name is a copy, and says not whose. */
-export function forgetUnsharedName(db: Db, principalId: string): void {
-  db.run(
-    `UPDATE principal SET display_name = NULL WHERE id = ?1 AND display_name IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM identity WHERE principal_id = ?1 AND display_name = principal.display_name)`,
-    principalId
-  )
+function people(db: Db, condition: string, ...params: string[]): string[] {
+  return db.all<{ id: string }>(`${PEOPLE_WHERE} ${condition} ORDER BY 1`, ...params).map((row) => row.id)
 }

@@ -7,7 +7,7 @@ import { accountEntityIds, deleteEntity, deleteUnspokenTopic, objectEntityId, re
 import type { ObjectRef } from "../../src/store/events"
 import { deleteAccountExtractionRuns } from "../../src/store/extractionRuns"
 import { deleteKeyFacts } from "../../src/store/facts"
-import { accountIdentities, deleteIdentity, deletePrincipal, forgetUnsharedName, hasIdentity } from "../../src/store/people"
+import { accountIdentities, deleteIdentity, deletePrincipal, hasIdentity } from "../../src/store/people"
 import { ISSUE_OBJECT, OWNER, said } from "../ledger/support"
 import { insert } from "./migrations/support"
 import { planOf } from "./support"
@@ -70,11 +70,6 @@ function identity(db: Db, id: string, accountId: string, principalId: string, di
 
 function count(db: Db, table: "claim" | "fact" | "fact_claim" | "extraction_run"): number {
   return db.get<{ total: number }>(`SELECT count(*) AS total FROM ${table}`)?.total ?? -1
-}
-
-/** How many rows the connection has changed so far, in any table and by any means. */
-function changes(db: Db): number {
-  return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
 }
 
 describe("the names", () => {
@@ -297,39 +292,6 @@ describe("the people", () => {
     expect(db.all("SELECT id, principal_id AS principalId FROM identity")).toEqual([{ id: "maya-work", principalId: "maya" }])
     expect(db.all("SELECT id FROM principal")).toEqual([{ id: "maya" }])
   })
-
-  test("a person's name is emptied unless an identity the person still has carries it, letter for letter", () => {
-    const db = withSideAndTopic()
-    // Five people who go by one name, but for the fourth, who goes by none.
-    const people: [id: string, displayName: string | null][] = [
-      ["kept", "Theo Brandt"],
-      ["other-case", "Theo Brandt"],
-      ["unnamed-identity", "Theo Brandt"],
-      ["unnamed", null],
-      ["nobody", "Theo Brandt"]
-    ]
-    for (const [id, displayName] of people) person(db, id, displayName)
-    // One of the first person's two identities carries the name. So does the fourth's, which keeps it for nobody else.
-    identity(db, "kept-1", ACCOUNT, "kept", "theo-b")
-    identity(db, "kept-2", SIDE, "kept", "Theo Brandt")
-    identity(db, "other-case-1", ACCOUNT, "other-case", "theo brandt")
-    identity(db, "unnamed-identity-1", ACCOUNT, "unnamed-identity", null)
-    identity(db, "unnamed-1", ACCOUNT, "unnamed", "Theo Brandt")
-    const written = changes(db)
-
-    forgetUnsharedName(db, "unnamed")
-    // A person with no name has none to empty, and is not written.
-    expect(changes(db) - written).toBe(0)
-    for (const [id] of people) forgetUnsharedName(db, id)
-
-    expect(db.all("SELECT id, display_name AS name FROM principal ORDER BY id")).toEqual([
-      { id: "kept", name: "Theo Brandt" },
-      { id: "nobody", name: null },
-      { id: "other-case", name: null },
-      { id: "unnamed", name: null },
-      { id: "unnamed-identity", name: null }
-    ])
-  })
 })
 
 describe("the notes that an extraction ran", () => {
@@ -365,7 +327,8 @@ describe("the notes that an extraction ran", () => {
 })
 
 describe("the statements of an erasure and of a removal", () => {
-  // Each statement is its function's own, explained as the function runs it.
+  // Each statement is its function's own, explained as the function runs it. The one that names a person again after a
+  // removal puts that person's identities in order, and is held with the tests of a person's name.
   const STATEMENTS: [what: string, work: (db: Db) => unknown, index: string][] = [
     ["the names of a target", (db) => deleteAliases(db, "entity", ISSUE), "sqlite_autoindex_alias_1 (target_kind=? AND target_id=?)"],
     ["the names read from an object", (db) => deleteAliasesReadFrom(db, ISSUE_OBJECT), "alias_claim (claim_id=?)"],
@@ -389,7 +352,6 @@ describe("the statements of an erasure and of a removal", () => {
     ["whether a person is known", (db) => hasIdentity(db, "principal-theo"), "identity_principal (principal_id=?)"],
     ["an identity's own row", (db) => deleteIdentity(db, "identity-theo"), "sqlite_autoindex_identity_1 (id=?)"],
     ["a person's own row", (db) => deletePrincipal(db, "principal-theo"), "sqlite_autoindex_principal_1 (id=?)"],
-    ["a person's name that no identity carries", (db) => forgetUnsharedName(db, "principal-theo"), "identity_principal (principal_id=?)"],
     ["an account's extraction runs", (db) => deleteAccountExtractionRuns(db, ACCOUNT, 100), "extraction_run_unit (account_id=?)"]
   ]
 
