@@ -340,6 +340,24 @@ describe("the facts job", () => {
     expect(deriveFacts(bench, ITEM)).toEqual([])
   })
 
+  test("takes back what an earlier reading claimed when a later one gives no claim, and tells of it: nothing is believed of the item any more", async () => {
+    const bench = openBench()
+    const { told, read } = reader(bench)
+    // An issue whose versions speak of its owner alone.
+    const fields = { assignee: "Maya Okafor" }
+    append(bench, [issue(ITEM.objectId, { fields, refs: { assignee: [MAYA] } })])
+    await read()
+    expect(held(bench.db, "owner")).toBe("Maya Okafor[09:00,open)")
+
+    // The newer version names the owner by an id that is no person's: the record says nothing of its owner now.
+    append(bench, [issue(ITEM.objectId, { fields, refs: { assignee: ["u-maya"] } }, { occurredAt: at(5) })])
+    await read()
+
+    expect(held(bench.db, "owner")).toBe("")
+    expect(count(bench.db, "claim")).toBe(0)
+    expect(told).toEqual([[SUBJECT], [SUBJECT]])
+  })
+
   test("names every claim of an item by the rules and the versions it was read from, and reads the item again only when one of those changes", async () => {
     const bench = openBench()
     const { told, read } = reader(bench)
@@ -495,6 +513,19 @@ describe("the facts job", () => {
     ).toEqual([{ key: "s-todo", text: "Todo", category: "todo", basis: "observed" }])
   })
 
+  test("dates what a version shows by when the version happened, whatever its source names the version", async () => {
+    const bench = openBench()
+    // Named as a source that counts an item's revisions names a version: a text that sorts, and no time.
+    append(bench, [{ ...version(5), sourceVersion: "rev-7" }])
+
+    await reader(bench).read()
+
+    expect(bench.db.all("SELECT predicate, effective_from AS since, effective_basis AS basis FROM claim ORDER BY predicate")).toEqual([
+      { predicate: "owner", since: at(5), basis: "observed" },
+      { predicate: "status", since: at(5), basis: "observed" }
+    ])
+  })
+
   test("reads a pull request with two owners: both stand at once, and one who was assigned and unassigned within a second never does", async () => {
     const bench = openBench()
     // One change for each person who joins or leaves, as the code host's connector writes them.
@@ -515,6 +546,19 @@ describe("the facts job", () => {
       { owner: "bo", since: at(3), until: null, single: 0 }
     ])
     expect(held(bench.db, "status", PULL)).toBe("open[09:00,open)")
+  })
+
+  test("names each owner a version lists by the name at their place among its ids, in the order the version lists them", async () => {
+    const bench = openBench()
+    // Listed in another order than their ids sort in, and named by no change: only the version says who is who.
+    append(bench, [pullRequest("bo, ana", [BO, ANA])])
+
+    await reader(bench).read(PULL)
+
+    expect(bench.db.all("SELECT value_key AS key, value_text AS text FROM claim WHERE predicate = 'owner' ORDER BY value_text")).toEqual([
+      { key: identityIdOf(ACCOUNT, "github", ANA), text: "ana" },
+      { key: identityIdOf(ACCOUNT, "github", BO), text: "bo" }
+    ])
   })
 
   test("says nothing of the owners of an item one of whose listed ids is no person's: the people beside it are not taken for its only owners", async () => {
