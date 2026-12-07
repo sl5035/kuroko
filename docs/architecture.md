@@ -108,6 +108,7 @@ The fast path is a fixed plan with no tools.
 - **Every finished line is stored before it is shown,** and audio is never stored.
 - **A kept meeting's lines enter the event log,** all but those the echo filter marked as the other side's voice coming back, so it can be searched like any other source. A meeting that is not kept is erased when it ends.
 - **Each stream is counted for its cost:** how long it was open and how much audio it was sent, with nothing of what was said. Usage shows it beside the model calls. The count outlives a meeting that is erased, and then names none.
+- **While a meeting is live, background work rests 200 ms after each job,** so the whole queue moves at five jobs a second at most. What a source's read brought in, and the meeting's own lines, reach the search later, and catch up when the meeting ends or pauses. An answer in the meeting waits for neither.
 
 ## The shell
 
@@ -141,7 +142,7 @@ The fast path is a fixed plan with no tools.
 | The embedding provider | The title and text of each chunk, and again when they change or the embedding model does; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
 | Your browser | The address of a source | When you click a citation |
 
-Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. Nothing else leaves, and there is no update check.
+Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. A source is reached only at the hosts its connector declares, and only while an account of it holds a credential; a paused account is asked nothing unless somebody asks. No connector to a real source exists yet. Nothing else leaves, and there is no update check.
 
 ## Testing
 
