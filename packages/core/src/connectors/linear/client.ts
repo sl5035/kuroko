@@ -21,6 +21,9 @@ export const LINEAR_RATE_PROFILE: RateProfile = {
 }
 
 const SCOPE = "linear"
+const HOUR_MS = 3_600_000
+// Linear's two budgets, by the names the rate profile gives them. A reply tells the size of each in a header of that name.
+const BUDGETS = ["requests", "complexity"] as const
 // What `extensions.type` holds when Linear says that it failed itself: the same query may be answered when it is asked again.
 const OWN_FAILURES: ReadonlySet<string> = new Set(["internal error", "network error", "lock timeout", "bootstrap error"])
 
@@ -54,10 +57,16 @@ export interface LinearClient {
   lastReply(): Reply | null
   /** How many requests the client has sent. */
   sent(): number
+  /** When a query of `points` may be sent with half of each budget left, in the form every time has; null when it may be sent now. */
+  resumeAt(points: number): string | null
 }
 
 export function createLinearClient({ http, clock, logger, apiKey, baseUrl }: LinearClientOptions): LinearClient {
   const url = `${(baseUrl ?? `https://${LINEAR_HOSTS[0]}`).replace(/\/+$/, "")}/graphql`
+  // The seam keeps what is left of a budget by the host that said it: a stand-in's when the requests go to one.
+  const host = new URL(url).host
+  // The size of each budget as the replies to this client said it: Linear gives a workspace on a larger plan more.
+  const limits = new Map<(typeof BUDGETS)[number], number>()
   let sent = 0
   let last: Reply | null = null
   return {
@@ -72,13 +81,30 @@ export function createLinearClient({ http, clock, logger, apiKey, baseUrl }: Lin
         signal
       )
       last = reply
+      for (const budget of BUDGETS) {
+        const limit = wholeNumber(reply.headers.get(`x-ratelimit-${budget}-limit`))
+        // A reply that tells no size, or a size of nought, leaves what was known: nothing is a half of nought.
+        if (limit !== null && limit > 0) limits.set(budget, limit)
+      }
       // What Linear counted for the query stands beside what the connector counted for it, to be compared by hand.
       const complexity = wholeNumber(reply.headers.get("x-complexity"))
       logger.debug(SCOPE, "request", { query: query.name, status: reply.status, points: query.points, complexity })
       return dataOf(reply, schema)
     },
     lastReply: () => last,
-    sent: () => sent
+    sent: () => sent,
+    resumeAt(points) {
+      const needs = { requests: 1, complexity: points }
+      const waits = BUDGETS.map((budget) => {
+        const limit = limits.get(budget)
+        const { remaining } = http.rateLimit(host, budget)
+        // What the seam knows is left has no age: before a reply told this client a size, it may be what an earlier read left.
+        if (limit === undefined || remaining === null) return 0
+        return waitMs(limit / 2 - (remaining - needs[budget]), limit)
+      })
+      const wait = Math.max(...waits)
+      return wait > 0 ? new Date(clock.now() + wait).toISOString() : null
+    }
   }
 }
 
@@ -106,6 +132,14 @@ function errorOf({ code, type }: { code: string; type: string }): ConnectorError
   if (OWN_FAILURES.has(type)) return new UnavailableError()
   // A query that Linear's schema refuses ends here: the connector's query no longer fits, which is never an empty page.
   return new SchemaDriftError("errors.0.extensions.code")
+}
+
+/**
+ * How long a budget takes to gain `short`, in milliseconds: it refills evenly, all of `limit` in an hour. The product comes
+ * first: divided first, a wait of a whole number of milliseconds can come out a hair above itself and be rounded up.
+ */
+function waitMs(short: number, limit: number): number {
+  return Math.ceil((short * HOUR_MS) / limit)
 }
 
 /** The whole number a header holds; null for no header, and for one that holds anything else or more digits than a number keeps exactly. */

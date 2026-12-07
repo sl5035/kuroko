@@ -30,6 +30,10 @@ const NEVER = new AbortController().signal
 const PLANTED = "larkspur-ferry sails at nine"
 /** What Linear gives a key in an hour: requests, and complexity points. */
 const WHOLE = { requests: 2_500, complexity: 3_000_000 }
+/** A reply that left nothing of either budget. */
+const SPENT = { requests: 0, complexity: 0 }
+/** What a page of issues costs, in points. */
+const PAGE_POINTS = 3_042
 
 /** What `Viewer` answers for a key of a made-up workspace that shows one team. */
 const VIEWER = {
@@ -100,18 +104,30 @@ function failing(extensions: Record<string, unknown>, data?: unknown): unknown {
 }
 
 /**
- * The six headers a reply tells Linear's two budgets by: the size of each, what is left of it (all of it, unless `left` says
- * less) and its reset, an hour after the reply as Linear's always is. The two resets differ, so that neither is read for the other.
+ * The headers a reply tells Linear's two budgets by: what is left of each (all of it, unless `left` says less), its reset an
+ * hour after the reply, and its size in the reply's own words: what Linear gives a key unless `sizes` says another, none for null.
  */
-function budgets(left: Partial<typeof WHOLE> = {}): Record<string, string> {
+function budgets(left: Partial<typeof WHOLE> = {}, sizes: Partial<Record<keyof typeof WHOLE, string>> | null = {}): Record<string, string> {
   return {
-    "x-ratelimit-requests-limit": String(WHOLE.requests),
+    ...(sizes === null
+      ? {}
+      : {
+          "x-ratelimit-requests-limit": sizes.requests ?? String(WHOLE.requests),
+          "x-ratelimit-complexity-limit": sizes.complexity ?? String(WHOLE.complexity)
+        }),
     "x-ratelimit-requests-remaining": String(left.requests ?? WHOLE.requests),
     "x-ratelimit-requests-reset": String(NOW + HOUR_MS),
-    "x-ratelimit-complexity-limit": String(WHOLE.complexity),
     "x-ratelimit-complexity-remaining": String(left.complexity ?? WHOLE.complexity),
+    // A millisecond after the requests' reset, so that neither is read for the other.
     "x-ratelimit-complexity-reset": String(NOW + HOUR_MS + 1)
   }
+}
+
+/** A client that has had one reply, which told of Linear's budgets by `headers`. */
+async function toldBy(headers: Record<string, string>): Promise<LinearClient> {
+  const client = clientOf(platformOn([json(200, { data: VIEWER }, headers)]))
+  await viewer(client)
+  return client
 }
 
 describe("asking Linear", () => {
@@ -474,5 +490,137 @@ describe("asking Linear", () => {
     expect(await unanswered).toBeInstanceOf(UnavailableError)
     expect(client.sent()).toBe(3)
     expect(client.lastReply()).toBe(second)
+  })
+})
+
+describe("the half of each budget that stays", () => {
+  test("sends while half of the requests stay", async () => {
+    const enough = await toldBy(budgets({ requests: 1_251 }))
+    const short = await toldBy(budgets({ requests: 1_250 }))
+
+    expect(enough.resumeAt(PAGE_POINTS)).toBeNull()
+    expect(short.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:01.440Z")
+  })
+
+  test("sends while half of the points stay after the query's own", async () => {
+    const enough = await toldBy(budgets({ complexity: 1_503_042 }))
+    const short = await toldBy(budgets({ complexity: 1_503_041 }))
+
+    expect(enough.resumeAt(PAGE_POINTS)).toBeNull()
+    expect(short.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:00.002Z")
+    expect(short.resumeAt(PAGE_POINTS - 1)).toBeNull()
+  })
+
+  // Of a page of issues the points need 1,803,651 ms and the requests 1,801,440. Of a query of 7 points, the points need 1,800,009.
+  test("waits for the budget that needs longer", async () => {
+    const client = await toldBy(budgets(SPENT))
+
+    expect(client.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.651Z")
+    expect(client.resumeAt(7)).toBe("2026-12-06T12:30:01.440Z")
+  })
+
+  // One point short of half of 6,000,000 is back in 0.6 ms, which is a wait of one millisecond.
+  test("takes the limit Linear says, not one it assumes", async () => {
+    const enough = await toldBy(budgets({ requests: 2_501 }, { requests: "5000" }))
+    const short = await toldBy(budgets({ requests: 2_500 }, { requests: "5000" }))
+    const enoughPoints = await toldBy(budgets({ complexity: 3_003_042 }, { complexity: "6000000" }))
+    const shortOfPoints = await toldBy(budgets({ complexity: 3_003_041 }, { complexity: "6000000" }))
+
+    expect(enough.resumeAt(PAGE_POINTS)).toBeNull()
+    expect(short.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:00.720Z")
+    expect(enoughPoints.resumeAt(PAGE_POINTS)).toBeNull()
+    expect(shortOfPoints.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:00.001Z")
+  })
+
+  // The seam's word on what is left has no age. A read that ended on what an earlier read left could never learn better.
+  test("asks for no wait of a budget it was told nothing of", async () => {
+    const platform = platformOn([json(200, { data: VIEWER }, budgets(SPENT))])
+    const earlier = clientOf(platform)
+    await viewer(earlier)
+    const notYetAnswered = clientOf(platform)
+    const toldNoSize = await toldBy(budgets(SPENT, null))
+    const toldAWord = await toldBy(budgets(SPENT, { requests: "many", complexity: "many" }))
+    const toldNoRemainder = await toldBy({ "x-ratelimit-requests-limit": "2500", "x-ratelimit-complexity-limit": "3000000" })
+    const toldOfRequests = await toldBy(budgets(SPENT, { complexity: "many" }))
+    const toldOfPoints = await toldBy(budgets(SPENT, { requests: "many" }))
+
+    expect(earlier.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.651Z")
+    expect([notYetAnswered, toldNoSize, toldAWord, toldNoRemainder].map((client) => client.resumeAt(PAGE_POINTS))).toEqual([
+      null,
+      null,
+      null,
+      null
+    ])
+    expect(toldOfRequests.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:01.440Z")
+    expect(toldOfPoints.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.651Z")
+  })
+
+  // Half of nought is nothing to keep, and a number of 400 digits is none that a wait can be worked out from. Of a budget
+  // of one request an hour, spending the one that is left would leave half a request too little: that is back in half an hour.
+  test("takes a size of one, and none of nought or of more digits than a number holds", async () => {
+    const one = await toldBy(budgets({ requests: 1 }, { requests: "1" }))
+    const nought = await toldBy(budgets(SPENT, { requests: "0", complexity: "0" }))
+    const endless = await toldBy(budgets(SPENT, { requests: "9".repeat(400), complexity: "9".repeat(400) }))
+
+    expect(one.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:00.000Z")
+    expect([nought.resumeAt(PAGE_POINTS), endless.resumeAt(PAGE_POINTS)]).toEqual([null, null])
+  })
+
+  // The four replies that tell no size each leave one request fewer than the one before, so that each wait says which size it
+  // was worked out from: 5,000. Of the 2,500 that the last reply says, 1,251 left are enough; of 5,000 they would be 1,250 short.
+  test("keeps the size it was told until a reply tells another", async () => {
+    const told: Array<[left: number, size: string | null]> = [
+      [5_000, "5000"],
+      [2_500, null],
+      [2_499, "many"],
+      [2_498, "0"],
+      [2_497, "9".repeat(400)],
+      [1_251, "2500"]
+    ]
+    const replies = told.map(([requests, size]) => budgets({ requests }, size === null ? null : { requests: size }))
+    const client = clientOf(platformOn(replies.map((headers) => json(200, { data: VIEWER }, headers))))
+
+    const waits: Array<string | null> = []
+    for (let asked = 0; asked < told.length; asked++) {
+      await viewer(client)
+      waits.push(client.resumeAt(PAGE_POINTS))
+    }
+
+    expect(waits).toEqual([
+      null,
+      "2026-12-06T12:00:00.720Z",
+      "2026-12-06T12:00:01.440Z",
+      "2026-12-06T12:00:02.160Z",
+      "2026-12-06T12:00:02.880Z",
+      null
+    ])
+  })
+
+  // 724 requests short of half of 2,500. Divided before it is multiplied, 724 / 2,500 of an hour comes out a hair above 1,042,560 ms.
+  test("adds no millisecond to a wait that is a whole number of them", async () => {
+    const client = await toldBy(budgets({ requests: 527 }))
+
+    expect(client.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:17:22.560Z")
+  })
+
+  test("counts the wait from the moment it is asked", async () => {
+    const platform = platformOn([json(200, { data: VIEWER }, budgets({ requests: 1_250 }))])
+    const client = clientOf(platform)
+    await viewer(client)
+
+    platform.clock.advance(10_000)
+
+    expect(client.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:11.440Z")
+  })
+
+  test("asks about the host it sent to", async () => {
+    const platform = platformOn([json(200, { data: VIEWER }, budgets({ requests: 1_250 }))], STAND_IN)
+    const client = clientOf(platform, { baseUrl: STAND_IN })
+
+    await viewer(client)
+
+    expect(client.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:01.440Z")
+    expect(platform.http.rateLimit("localhost:4010", "requests").remaining).toBe(1_250)
+    expect(platform.http.rateLimit("api.linear.app", "requests").remaining).toBeNull()
   })
 })
