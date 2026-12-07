@@ -3,7 +3,8 @@ import type { Cursor, GoneItem, IdPage, ItemFailure, ItemRef, Reading, SourceEve
 import { RateLimitedError } from "../errors"
 import { readBody, serverDate } from "../transport"
 import type { Client } from "./client"
-import { commentId, isBot, itemId, SOURCE } from "./names"
+import { NEWEST_UNREAD_MS } from "./feed"
+import { commentId, eventTime, isBot, itemId, SOURCE } from "./names"
 import { labelsOf, type RowReader } from "./rows"
 import { userSchema } from "./schemas"
 import { commentRef, GONE, itemPath, listPath, STREAM_GONE, type Place } from "./streams"
@@ -67,7 +68,8 @@ export async function fetchItems(
       failures.push(failureOf(item, ITEM_UNREAD))
       continue
     }
-    at = Math.max(at, Date.parse(serverDate(reply)))
+    const sent = Date.parse(serverDate(reply))
+    at = Math.max(at, sent)
     if (how !== undefined) {
       gone.push({ ...item, how })
       continue
@@ -76,6 +78,12 @@ export async function fetchItems(
     if (nameOf(place, row) !== item.objectId) {
       // A reply that is of another item says nothing of the one asked for, and stored it would pass for an answer.
       failures.push(failureOf(item, SCHEMA_DRIFT))
+      continue
+    }
+    const changedAt = labelsOf(row).updated_at
+    if (changedAt !== undefined && eventTime(changedAt) > new Date(sent - NEWEST_UNREAD_MS).toISOString()) {
+      // As in a list, the newest stretch is left to a later read: a further change of that second would share this version's name.
+      failures.push(failureOf(item, ITEM_UNREAD))
       continue
     }
     const read = await rows.read(place, row, "poll", signal)
@@ -88,10 +96,8 @@ export async function fetchItems(
       if (held === undefined || event.occurredAt >= held.occurredAt) newest.set(event.objectId, event)
     }
   }
-  const events = [...newest.values()]
-  // The later of GitHub's own time and the newest version it showed: its clock has whole seconds.
-  const latest = Math.max(at, ...events.map((event) => Date.parse(event.occurredAt)))
-  return { events, gone, failures, at: new Date(latest).toISOString() }
+  // GitHub's own time: every version read here is at least the unread stretch older than the reply that showed it.
+  return { events: [...newest.values()], gone, failures, at: new Date(at).toISOString() }
 }
 
 /**

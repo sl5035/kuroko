@@ -424,7 +424,7 @@ describe("the asking of GitHub for items by id", () => {
     expect(platform.http.requests).toEqual([])
   })
 
-  test("takes its time from the newest date among the replies to the items' own requests, and from an event that is later still", async () => {
+  test("takes its time from the newest date among the replies to the items' own requests", async () => {
     const three = [9001, 9002, 9003].map((id) => commentRef("comments", id))
     const dated = askOn([
       get(commentAt(9001), json(200, commentRow(9001, "2026-10-10T09:01:30Z"), sentAt("10:00:07"))),
@@ -435,19 +435,86 @@ describe("the asking of GitHub for items by id", () => {
       get(issueAt(1), json(200, ISSUE, sentAt("10:00:00"))),
       get(timeline(1), json(200, [], sentAt("10:45:00")))
     ])
-    // GitHub's clock has whole seconds, and an item can be changed in the second its reply was sent in, or just after.
-    const newer = commentRow(9004, "2026-10-10T10:00:30Z")
-    const ahead = askOn([get(commentAt(9004), json(200, newer, sentAt("10:00:00"))), REPOSITORY_REPLY])
 
     const comments = await dated.fetch(COMMENTS, three)
     const issue = await dated.fetch(ISSUES, [item(1)])
-    const reading = await ahead.fetch(COMMENTS, [commentRef("comments", 9004)])
 
     // A reply that says an item is gone is one to an item's own request too.
     expect([comments.at, issue.at]).toEqual(["2026-10-10T10:00:09.000Z", "2026-10-10T10:00:00.000Z"])
-    // A reading is no earlier than anything it shows.
-    expect(reading.at).toBe("2026-10-10T10:00:30.000Z")
-    expect(reading.events.map((event) => event.occurredAt)).toEqual(["2026-10-10T10:00:30.000Z", "2026-10-10T10:00:30.000Z"])
+  })
+
+  test("reads an item that last changed 5 seconds before its own reply, and leaves one that changed a second later to a later read", async () => {
+    // GitHub's times have whole seconds: of a reply sent at ten, 09:59:55 is the newest second that is read.
+    const [settled, fresh] = ["2026-10-10T09:59:55Z", "2026-10-10T09:59:56Z"]
+    const read = askOn([
+      get(issueAt(1), found(issueRow(1, "2026-10-10T09:00:00Z", { updated_at: settled }))),
+      REPOSITORY_REPLY,
+      get(timeline(1), json(200, [])),
+      get(commentAt(9001), found(commentRow(9001, settled))),
+      get(reviewCommentAt(9101), found(reviewCommentRow(9101, settled)))
+    ])
+    // Neither the repository nor a timeline has a reply here: a request for either would end the read.
+    const unread = askOn([
+      get(issueAt(1), found(issueRow(1, "2026-10-10T09:00:00Z", { updated_at: fresh, body: PLANTED }))),
+      get(commentAt(9001), found(commentRow(9001, fresh, { body: PLANTED }))),
+      get(reviewCommentAt(9101), found(reviewCommentRow(9101, fresh, { body: PLANTED }))),
+      // Changed in the second its reply was sent in, and after it: a second change of that second would be named as the first.
+      get(commentAt(9002), found(commentRow(9002, "2026-10-10T10:00:00Z", { body: PLANTED }))),
+      get(commentAt(9003), found(commentRow(9003, "2026-10-10T10:00:30Z", { body: PLANTED })))
+    ])
+    const comments = [9001, 9002, 9003].map((id) => commentRef("comments", id))
+    const onDiff = [commentRef("review_comments", 9101)]
+    // A reading that holds nothing but a failure an item, timed by the replies sent at ten.
+    const unreadOf = (items: ItemRef[]): Reading => ({
+      events: [],
+      gone: [],
+      failures: items.map(({ kind, objectId }) => ({ source: "github", kind, objectId, reason: "item_unread" })),
+      at: "2026-10-10T10:00:00.000Z"
+    })
+
+    const stored = [
+      await read.fetch(ISSUES, [item(1)]),
+      await read.fetch(COMMENTS, comments.slice(0, 1)),
+      await read.fetch(REVIEW_COMMENTS, onDiff)
+    ]
+    const setAside = [
+      await unread.fetch(ISSUES, [item(1)]),
+      await unread.fetch(COMMENTS, comments),
+      await unread.fetch(REVIEW_COMMENTS, onDiff)
+    ]
+
+    expect(stored.map(told)).toEqual([
+      ["person github:user:4101 @2026-10-10T09:59:55.000Z", "issue 7001#1"],
+      ["person github:user:4102 @2026-10-10T09:59:55.000Z", "comment comment:9001"],
+      ["person github:user:4101 @2026-10-10T09:59:55.000Z", "comment review_comment:9101"]
+    ])
+    expect(stored.map(({ failures }) => failures)).toEqual([[], [], []])
+    // Each is asked for again later, as an item whose request nobody could read: by then its second is over.
+    expect(setAside).toStrictEqual([unreadOf([item(1)]), unreadOf(comments), unreadOf(onDiff)])
+    expect(askedOf(unread.platform)).toEqual([issueAt(1), commentAt(9001), commentAt(9002), commentAt(9003), reviewCommentAt(9101)])
+    unread.platform.logger.assertNoContent([PLANTED])
+  })
+
+  test("judges how new an item is by its own reply alone, and only once that reply is of the item", async () => {
+    const fresh = "2026-10-10T09:59:56Z"
+    // The first reply of the call was sent half a minute after the second: the newest time of a call ages no item of it.
+    const two = askOn([
+      get(commentAt(9004), json(404, { message: "Not Found" }, sentAt("10:00:30"))),
+      get(commentAt(9005), found(commentRow(9005, fresh)))
+    ])
+    const another = askOn([get(issueAt(12), found(issueRow(13, fresh)))])
+
+    const reading = await two.fetch(COMMENTS, [commentRef("comments", 9004), commentRef("comments", 9005)])
+    const misnamed = await another.fetch(ISSUES, [item(12)])
+
+    expect(reading).toStrictEqual({
+      events: [],
+      gone: [{ objectId: "comment:9004", kind: "comment", how: "hidden" }],
+      failures: [{ source: "github", kind: "comment", objectId: "comment:9005", reason: "item_unread" }],
+      at: "2026-10-10T10:00:30.000Z"
+    })
+    // A reply of another item says nothing of the one asked for, however new that other is.
+    expect(misnamed.failures).toEqual([{ source: "github", kind: "issue", objectId: "7001#12", reason: "schema_drift" }])
   })
 
   test("ends as schema_drift at headers.date for an item's reply with no date, and asks no date of a timeline's or the repository's", async () => {
