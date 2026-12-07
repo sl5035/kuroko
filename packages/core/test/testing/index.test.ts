@@ -41,7 +41,9 @@ describe("the testing entry", () => {
         "recordedSourcePath",
         "EXAMPLE_ENTRY",
         "EXAMPLE_HOSTS",
-        "createExampleConnector"
+        "createExampleConnector",
+        "LINEAR_WORKSPACE",
+        "answerLinear"
       ])
     )
   })

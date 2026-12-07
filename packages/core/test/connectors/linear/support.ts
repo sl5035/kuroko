@@ -1,6 +1,20 @@
 import fs from "node:fs"
 import path from "node:path"
-import { buildSchema, getNamedType, isNonNullType, isObjectType, Kind, parse, type GraphQLObjectType, type SelectionSetNode } from "graphql"
+import {
+  buildSchema,
+  getNamedType,
+  isEnumType,
+  isListType,
+  isNonNullType,
+  isObjectType,
+  isScalarType,
+  Kind,
+  parse,
+  type FieldNode,
+  type GraphQLObjectType,
+  type GraphQLOutputType,
+  type SelectionSetNode
+} from "graphql"
 import { z } from "zod"
 import { QUERIES } from "../../../src/connectors/linear/queries"
 
@@ -11,6 +25,16 @@ export const SCHEMA = buildSchema(fs.readFileSync(path.resolve(import.meta.dirna
 
 // What Linear's schema lets be null and the connector takes no null for: a comment on no issue has no parent to name.
 const NEVER_NULL: ReadonlySet<string> = new Set(["Comment.issue", "Comment.issueId"])
+// What a value of each scalar is in a reply's JSON. A time names its zone, and a day is one that exists.
+const SCALARS: ReadonlyMap<string, z.ZodType> = new Map<string, z.ZodType>([
+  ["ID", z.string()],
+  ["String", z.string()],
+  ["Int", z.int()],
+  ["Float", z.number()],
+  ["Boolean", z.boolean()],
+  ["DateTime", z.iso.datetime({ offset: true })],
+  ["TimelessDate", z.iso.date()]
+])
 
 /** The names at one level of a reply, each with the names under it; null under a name that has none. */
 export interface Names {
@@ -76,4 +100,59 @@ export function partings(schema: z.core.$ZodType, asked: Names | null, at: strin
   const [read, wanted] = [marked.map(([name]) => name).sort(), Object.keys(asked ?? {}).sort()]
   if (read.join(" ") !== wanted.join(" ")) return [`${at} reads { ${read.join(" ")} } and is asked { ${wanted.join(" ")} }`]
   return marked.flatMap(([name, member]) => partings(member, asked?.[name] ?? null, `${at}.${name}`))
+}
+
+/**
+ * Each place where a reply's `data` is untrue to Linear's schema for the query that asked for it: a field asked for and not
+ * there, a null where the schema says `!`, a value that is not of its field's kind, and a member that was not asked for.
+ */
+export function replyMisfits(queryText: string, data: unknown): string[] {
+  const document = parse(queryText)
+  const fragments = new Map(
+    document.definitions.flatMap((one) => (one.kind === Kind.FRAGMENT_DEFINITION ? [[one.name.value, one.selectionSet] as const] : []))
+  )
+  const fieldsOf = (asked: SelectionSetNode): FieldNode[] =>
+    asked.selections.flatMap((selection) => {
+      if (selection.kind === Kind.FIELD) return [selection]
+      const fragment = selection.kind === Kind.FRAGMENT_SPREAD ? fragments.get(selection.name.value) : undefined
+      if (fragment === undefined) throw new Error(`the walk cannot follow the ${selection.kind} of the query`)
+      return fieldsOf(fragment)
+    })
+  // A reply holds a field under the name its query gives it, where the query gives it another.
+  const nameOf = (field: FieldNode): string => field.alias?.value ?? field.name.value
+  const inObject = (parent: GraphQLObjectType, value: unknown, asked: SelectionSetNode, place: string): string[] => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return [`${place} is no object`]
+    const members = new Map<string, unknown>(Object.entries(value))
+    const fields = fieldsOf(asked)
+    const untrue = fields.flatMap((field) => {
+      const name = nameOf(field)
+      const type = parent.getFields()[field.name.value]?.type
+      if (type === undefined) throw new Error(`${parent.name}.${field.name.value} is no field of Linear's schema`)
+      if (!members.has(name)) return [`${place}.${name} is asked for and not there`]
+      return ofType(type, members.get(name), field.selectionSet, `${place}.${name}`)
+    })
+    const strays = [...members.keys()].filter((name) => !fields.some((field) => nameOf(field) === name))
+    return [...untrue, ...strays.map((name) => `${place}.${name} was not asked for`)]
+  }
+  const ofType = (type: GraphQLOutputType, value: unknown, asked: SelectionSetNode | undefined, place: string): string[] => {
+    if (isNonNullType(type)) {
+      return value === null ? [`${place} is null, and the schema says ${String(type)}`] : ofType(type.ofType, value, asked, place)
+    }
+    if (value === null) return []
+    if (isListType(type)) {
+      if (!Array.isArray(value)) return [`${place} is no list`]
+      return value.flatMap((item: unknown, index) => ofType(type.ofType, item, asked, `${place}.${index}`))
+    }
+    if (isObjectType(type) && asked !== undefined) return inObject(type, value, asked, place)
+    const misfit = [`${place} is ${JSON.stringify(value)}, which is no ${String(type)}`]
+    if (isEnumType(type)) return typeof value === "string" && type.getValue(value) !== undefined ? [] : misfit
+    // An interface, a union, and a scalar of a kind the walk does not know: none of the connector's queries asks for one.
+    const scalar = isScalarType(type) ? SCALARS.get(type.name) : undefined
+    if (scalar === undefined) throw new Error(`${place} is of the type ${String(type)}, which the walk cannot hold a value to`)
+    return scalar.safeParse(value).success ? [] : misfit
+  }
+  const operation = document.definitions.find((one) => one.kind === Kind.OPERATION_DEFINITION)
+  const root = SCHEMA.getQueryType()
+  if (operation === undefined || !isObjectType(root)) throw new Error("the text holds no operation, or the schema no query type")
+  return inObject(root, data, operation.selectionSet, "data")
 }
