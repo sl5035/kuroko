@@ -1,0 +1,2012 @@
+{
+  "source": "github",
+  "origin": {
+    "how": "written",
+    "from": [
+      "https://docs.github.com/en/rest/issues/issues",
+      "https://docs.github.com/en/rest/issues/comments",
+      "https://docs.github.com/en/rest/issues/timeline",
+      "https://docs.github.com/en/rest/pulls/comments",
+      "https://docs.github.com/en/rest/repos/repos",
+      "https://docs.github.com/en/rest/users/users",
+      "https://docs.github.com/en/rest/using-the-rest-api/issue-event-types",
+      "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api",
+      "https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api",
+      "what unauthenticated reads of public repositories showed on 2026-12-06: the by-id addresses, the link header, an inclusive since"
+    ],
+    "read": "2026-12-06"
+  },
+  "config": {
+    "containers": [
+      "7001"
+    ],
+    "since": null,
+    "options": {}
+  },
+  "at": "2026-10-10T10:00:00.000Z",
+  "during": "2026-10-10T09:04:00.000Z",
+  "exchanges": [
+    {
+      "note": "Who the token acts as, and when it stops working.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "github-authentication-token-expiration": "2027-10-10 10:00:00 UTC"
+        },
+        "json": {
+          "login": "mokafor",
+          "id": 4101,
+          "html_url": "https://github.example/mokafor",
+          "type": "User",
+          "name": "Maya Okafor",
+          "email": null
+        }
+      }
+    },
+    {
+      "note": "What the token can read: the check offers each as a container. The name of the one the account did not choose holds a planted text.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?per_page=100&sort=full_name"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 7002,
+            "name": "billing-web-okapi-harbor",
+            "full_name": "tallybrook/billing-web-okapi-harbor",
+            "private": false,
+            "html_url": "https://github.example/tallybrook/billing-web-okapi-harbor",
+            "visibility": "public",
+            "archived": false
+          },
+          {
+            "id": 7001,
+            "name": "ledger-service",
+            "full_name": "tallybrook/ledger-service",
+            "private": true,
+            "html_url": "https://github.example/tallybrook/ledger-service",
+            "visibility": "private",
+            "archived": false
+          }
+        ]
+      }
+    },
+    {
+      "note": "The check's probe of the permission to read issues.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues?state=all&per_page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 81006,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/6",
+            "number": 6,
+            "title": "Document the ledger write flag",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:15:00Z",
+            "updated_at": "2026-10-10T09:16:00Z",
+            "author_association": "MEMBER",
+            "body": "The flag has no entry in the runbook.",
+            "state_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "note": "The check's probe of the permission to read pull requests.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/pulls/comments?per_page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9101,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+            "pull_request_review_id": 9201,
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "body": "This insert should take the invoice id as its idempotency key.",
+            "path": "src/ledger/write.ts",
+            "line": 42,
+            "original_line": 42,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:08:00Z",
+            "updated_at": "2026-10-10T09:08:00Z",
+            "author_association": "MEMBER"
+          }
+        ]
+      }
+    },
+    {
+      "note": "The repository by its id: its name as it is now, and whether it is private.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 7001,
+          "name": "ledger-service",
+          "full_name": "tallybrook/ledger-service",
+          "private": true,
+          "html_url": "https://github.example/tallybrook/ledger-service",
+          "visibility": "private",
+          "archived": false
+        }
+      }
+    },
+    {
+      "note": "The issues list from its start, oldest change first: its first page. The first item holds a planted text in its title and near the end of its text.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "link": "<https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK5&page=2>; rel=\"next\"",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4987",
+          "x-ratelimit-used": "13",
+          "x-ratelimit-resource": "core",
+          "x-ratelimit-reset": "1791626460"
+        },
+        "json": [
+          {
+            "id": 81001,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/1",
+            "number": 1,
+            "title": "Ledger writes fail on okapi-harbor when an invoice has no lines",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [
+              {
+                "id": 501,
+                "name": "bug",
+                "color": "d73a4a"
+              }
+            ],
+            "state": "open",
+            "assignees": [
+              {
+                "login": "tbrandt",
+                "id": 4102,
+                "html_url": "https://github.example/tbrandt",
+                "type": "User"
+              }
+            ],
+            "milestone": null,
+            "created_at": "2026-10-10T09:00:00Z",
+            "updated_at": "2026-10-10T09:01:30Z",
+            "author_association": "MEMBER",
+            "body": "An invoice with no lines makes the ledger write fail with a null total. Seen on the okapi-harbor tenant.",
+            "state_reason": null
+          },
+          {
+            "id": 81002,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/2",
+            "number": 2,
+            "title": "Bump the ledger client to 2.4.1",
+            "user": {
+              "login": "tidy-bot[bot]",
+              "id": 4900,
+              "html_url": "https://github.example/apps/tidy-bot",
+              "type": "Bot"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:02:00Z",
+            "updated_at": "2026-10-10T09:02:30Z",
+            "author_association": "MEMBER",
+            "body": "Bumps the ledger client from 2.4.0 to 2.4.1.",
+            "state_reason": null,
+            "pull_request": {
+              "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/2",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/2",
+              "merged_at": null
+            },
+            "draft": false
+          }
+        ]
+      }
+    },
+    {
+      "note": "Its second page, by the whole address the first page's link gave.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK5&page=2"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 81003,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+            "number": 3,
+            "title": "Add the ledger write path",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "closed",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:06:00Z",
+            "updated_at": "2026-10-10T09:10:00Z",
+            "author_association": "MEMBER",
+            "body": "Invoice and payment writes now go to the ledger service as well as the legacy tables.",
+            "state_reason": null,
+            "pull_request": {
+              "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+              "merged_at": "2026-10-10T09:10:00Z"
+            },
+            "draft": false
+          },
+          {
+            "id": 81004,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/4",
+            "number": 4,
+            "title": "Export invoices as CSV",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "closed",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:11:00Z",
+            "updated_at": "2026-10-10T09:12:00Z",
+            "author_association": "MEMBER",
+            "body": "Finance asked for a CSV export of the invoice list.",
+            "state_reason": "not_planned"
+          },
+          {
+            "id": 81005,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/5",
+            "number": 5,
+            "title": "Rotate the ledger signing key",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:14:00Z",
+            "updated_at": "2026-10-10T09:14:00Z",
+            "author_association": "MEMBER",
+            "body": "The signing key is a year old.",
+            "state_reason": null
+          },
+          {
+            "id": 81006,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/6",
+            "number": 6,
+            "title": "Document the ledger write flag",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:15:00Z",
+            "updated_at": "2026-10-10T09:16:00Z",
+            "author_association": "MEMBER",
+            "body": "The flag has no entry in the runbook.",
+            "state_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "note": "From the second item's time, which `since` takes in: where a read that stopped after its first batch goes on.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&since=2026-10-10T09:02:30Z"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 81002,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/2",
+            "number": 2,
+            "title": "Bump the ledger client to 2.4.1",
+            "user": {
+              "login": "tidy-bot[bot]",
+              "id": 4900,
+              "html_url": "https://github.example/apps/tidy-bot",
+              "type": "Bot"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:02:00Z",
+            "updated_at": "2026-10-10T09:02:30Z",
+            "author_association": "MEMBER",
+            "body": "Bumps the ledger client from 2.4.0 to 2.4.1.",
+            "state_reason": null,
+            "pull_request": {
+              "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/2",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/2",
+              "merged_at": null
+            },
+            "draft": false
+          },
+          {
+            "id": 81003,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+            "number": 3,
+            "title": "Add the ledger write path",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "closed",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:06:00Z",
+            "updated_at": "2026-10-10T09:10:00Z",
+            "author_association": "MEMBER",
+            "body": "Invoice and payment writes now go to the ledger service as well as the legacy tables.",
+            "state_reason": null,
+            "pull_request": {
+              "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+              "merged_at": "2026-10-10T09:10:00Z"
+            },
+            "draft": false
+          },
+          {
+            "id": 81004,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/4",
+            "number": 4,
+            "title": "Export invoices as CSV",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "closed",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:11:00Z",
+            "updated_at": "2026-10-10T09:12:00Z",
+            "author_association": "MEMBER",
+            "body": "Finance asked for a CSV export of the invoice list.",
+            "state_reason": "not_planned"
+          },
+          {
+            "id": 81005,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/5",
+            "number": 5,
+            "title": "Rotate the ledger signing key",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:14:00Z",
+            "updated_at": "2026-10-10T09:14:00Z",
+            "author_association": "MEMBER",
+            "body": "The signing key is a year old.",
+            "state_reason": null
+          },
+          {
+            "id": 81006,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/6",
+            "number": 6,
+            "title": "Document the ledger write flag",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:15:00Z",
+            "updated_at": "2026-10-10T09:16:00Z",
+            "author_association": "MEMBER",
+            "body": "The flag has no entry in the runbook.",
+            "state_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "note": "From the newest item's time: nothing new, and the ETag the next poll sends back.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&since=2026-10-10T09:16:00Z"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "etag": "W/\"issues-as-of-0916\""
+        },
+        "json": [
+          {
+            "id": 81006,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/6",
+            "number": 6,
+            "title": "Document the ledger write flag",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "open",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:15:00Z",
+            "updated_at": "2026-10-10T09:16:00Z",
+            "author_association": "MEMBER",
+            "body": "The flag has no entry in the runbook.",
+            "state_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "note": "Issue 1: labelled, assigned, an event the reference does not list, and a comment, which the comments list brings.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/1/timeline?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 60030,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "labeled",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:00:30Z",
+            "label": {
+              "name": "bug",
+              "color": "d73a4a"
+            }
+          },
+          {
+            "id": 60100,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "assigned",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:01:00Z",
+            "assignee": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            }
+          },
+          {
+            "id": 60100,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "added_to_project_v2",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:01:00Z"
+          },
+          {
+            "id": 9001,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/1#issuecomment-9001",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/1",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:01:30Z",
+            "updated_at": "2026-10-10T09:01:30Z",
+            "author_association": "MEMBER",
+            "body": "Okapi-harbor is where I can reproduce it: the total is null when the lines are empty.",
+            "event": "commented",
+            "actor": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "note": "Pull request 3: made ready, a reviewer asked, a comment, an approval with a body, then merged and closed in one second.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/3/timeline?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 60700,
+            "actor": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "event": "ready_for_review",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:07:00Z"
+          },
+          {
+            "id": 60700,
+            "actor": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "event": "review_requested",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:07:00Z",
+            "review_requester": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "requested_reviewer": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            }
+          },
+          {
+            "id": 9004,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/3#issuecomment-9004",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/3",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:08:30Z",
+            "updated_at": "2026-10-10T09:08:40Z",
+            "author_association": "MEMBER",
+            "body": "The backfill runs after this merges, not before.",
+            "event": "commented",
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            }
+          },
+          {
+            "id": 9201,
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "body": "Good to merge once the ledger write shares the transaction with the legacy write.",
+            "state": "approved",
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3#pullrequestreview-9201",
+            "submitted_at": "2026-10-10T09:09:00Z",
+            "event": "reviewed"
+          },
+          {
+            "id": 61000,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "merged",
+            "commit_id": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+            "created_at": "2026-10-10T09:10:00Z"
+          },
+          {
+            "id": 61000,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "closed",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:10:00Z",
+            "state_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "note": "Issue 4: a comment, a label event in a shape that cannot be read, which is passed over, and the close as not planned.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/4/timeline?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9003,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/4#issuecomment-9003",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/4",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:11:30Z",
+            "updated_at": "2026-10-10T09:11:30Z",
+            "author_association": "MEMBER",
+            "body": "Parked: finance uses the saffron-anvil report instead.",
+            "event": "commented",
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            }
+          },
+          {
+            "id": 61140,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "labeled",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:11:40Z",
+            "label": {
+              "name": {
+                "planted": "quince-lantern"
+              }
+            }
+          },
+          {
+            "id": 61200,
+            "actor": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "event": "closed",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:12:00Z",
+            "state_reason": "not_planned"
+          }
+        ]
+      }
+    },
+    {
+      "note": "Issue 5: nothing happened to it.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/5/timeline?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "note": "Issue 6: renamed.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/6/timeline?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 61600,
+            "actor": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "event": "renamed",
+            "commit_id": null,
+            "created_at": "2026-10-10T09:16:00Z",
+            "rename": {
+              "from": "Document the flag",
+              "to": "Document the ledger write flag"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "note": "The comments on issues and pull requests, oldest change first. The first begins with a planted text, the second is a bot's, and the last holds a planted text in its middle.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/comments?sort=updated&direction=asc&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9001,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/1#issuecomment-9001",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/1",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:01:30Z",
+            "updated_at": "2026-10-10T09:01:30Z",
+            "author_association": "MEMBER",
+            "body": "Okapi-harbor is where I can reproduce it: the total is null when the lines are empty."
+          },
+          {
+            "id": 9002,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/2#issuecomment-9002",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/2",
+            "user": {
+              "login": "tidy-bot[bot]",
+              "id": 4900,
+              "html_url": "https://github.example/apps/tidy-bot",
+              "type": "Bot"
+            },
+            "created_at": "2026-10-10T09:02:30Z",
+            "updated_at": "2026-10-10T09:02:30Z",
+            "author_association": "MEMBER",
+            "body": "This pull request was opened by a bot. Merge it when the checks pass."
+          },
+          {
+            "id": 9004,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/3#issuecomment-9004",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/3",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:08:30Z",
+            "updated_at": "2026-10-10T09:08:40Z",
+            "author_association": "MEMBER",
+            "body": "The backfill runs after this merges, not before."
+          },
+          {
+            "id": 9003,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/4#issuecomment-9003",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/4",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:11:30Z",
+            "updated_at": "2026-10-10T09:11:30Z",
+            "author_association": "MEMBER",
+            "body": "Parked: finance uses the saffron-anvil report instead."
+          }
+        ]
+      }
+    },
+    {
+      "note": "From the bot's comment, which a read inside the recording got to.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/comments?sort=updated&direction=asc&per_page=100&since=2026-10-10T09:02:30Z"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9002,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/2#issuecomment-9002",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/2",
+            "user": {
+              "login": "tidy-bot[bot]",
+              "id": 4900,
+              "html_url": "https://github.example/apps/tidy-bot",
+              "type": "Bot"
+            },
+            "created_at": "2026-10-10T09:02:30Z",
+            "updated_at": "2026-10-10T09:02:30Z",
+            "author_association": "MEMBER",
+            "body": "This pull request was opened by a bot. Merge it when the checks pass."
+          },
+          {
+            "id": 9004,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/3#issuecomment-9004",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/3",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:08:30Z",
+            "updated_at": "2026-10-10T09:08:40Z",
+            "author_association": "MEMBER",
+            "body": "The backfill runs after this merges, not before."
+          },
+          {
+            "id": 9003,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/4#issuecomment-9003",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/4",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:11:30Z",
+            "updated_at": "2026-10-10T09:11:30Z",
+            "author_association": "MEMBER",
+            "body": "Parked: finance uses the saffron-anvil report instead."
+          }
+        ]
+      }
+    },
+    {
+      "note": "From the newest comment's time: nothing new, and the ETag the next poll sends back.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/issues/comments?sort=updated&direction=asc&per_page=100&since=2026-10-10T09:11:30Z"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "etag": "W/\"comments-as-of-0911\""
+        },
+        "json": [
+          {
+            "id": 9003,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/4#issuecomment-9003",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/4",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:11:30Z",
+            "updated_at": "2026-10-10T09:11:30Z",
+            "author_association": "MEMBER",
+            "body": "Parked: finance uses the saffron-anvil report instead."
+          }
+        ]
+      }
+    },
+    {
+      "note": "The comments on lines of a diff. The first is a bot's.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/pulls/comments?sort=updated&direction=asc&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9102,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/2#discussion_r9102",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/2",
+            "pull_request_review_id": 9202,
+            "user": {
+              "login": "review-helper",
+              "id": 4901,
+              "html_url": "https://github.example/apps/review-helper",
+              "type": "Bot"
+            },
+            "body": "Pin this version in the lock file too.",
+            "path": "package.json",
+            "line": 7,
+            "original_line": 7,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:02:40Z",
+            "updated_at": "2026-10-10T09:02:40Z",
+            "author_association": "MEMBER"
+          },
+          {
+            "id": 9101,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+            "pull_request_review_id": 9201,
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "body": "This insert should take the invoice id as its idempotency key.",
+            "path": "src/ledger/write.ts",
+            "line": 42,
+            "original_line": 42,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:08:00Z",
+            "updated_at": "2026-10-10T09:08:00Z",
+            "author_association": "MEMBER"
+          }
+        ]
+      }
+    },
+    {
+      "note": "From the bot's comment, which a read inside the recording got to.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/pulls/comments?sort=updated&direction=asc&per_page=100&since=2026-10-10T09:02:40Z"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9102,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/2#discussion_r9102",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/2",
+            "pull_request_review_id": 9202,
+            "user": {
+              "login": "review-helper",
+              "id": 4901,
+              "html_url": "https://github.example/apps/review-helper",
+              "type": "Bot"
+            },
+            "body": "Pin this version in the lock file too.",
+            "path": "package.json",
+            "line": 7,
+            "original_line": 7,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:02:40Z",
+            "updated_at": "2026-10-10T09:02:40Z",
+            "author_association": "MEMBER"
+          },
+          {
+            "id": 9101,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+            "pull_request_review_id": 9201,
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "body": "This insert should take the invoice id as its idempotency key.",
+            "path": "src/ledger/write.ts",
+            "line": 42,
+            "original_line": 42,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:08:00Z",
+            "updated_at": "2026-10-10T09:08:00Z",
+            "author_association": "MEMBER"
+          }
+        ]
+      }
+    },
+    {
+      "note": "From the newest comment's time: nothing new, and the ETag the next poll sends back.",
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repositories/7001/pulls/comments?sort=updated&direction=asc&per_page=100&since=2026-10-10T09:08:00Z"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "etag": "W/\"review-comments-as-of-0908\""
+        },
+        "json": [
+          {
+            "id": 9101,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+            "pull_request_review_id": 9201,
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "body": "This insert should take the invoice id as its idempotency key.",
+            "path": "src/ledger/write.ts",
+            "line": 42,
+            "original_line": 42,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:08:00Z",
+            "updated_at": "2026-10-10T09:08:00Z",
+            "author_association": "MEMBER"
+          }
+        ]
+      }
+    }
+  ],
+  "holds": [
+    {
+      "source": "github",
+      "objectId": "7001#1",
+      "sourceVersion": "2026-10-10T09:01:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:01:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4102",
+      "sourceVersion": "2026-10-10T09:01:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "7001#2",
+      "sourceVersion": "2026-10-10T09:02:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4900",
+      "sourceVersion": "2026-10-10T09:02:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "7001#3",
+      "sourceVersion": "2026-10-10T09:10:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:10:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4102",
+      "sourceVersion": "2026-10-10T09:10:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "7001#4",
+      "sourceVersion": "2026-10-10T09:12:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:12:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4102",
+      "sourceVersion": "2026-10-10T09:12:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "7001#5",
+      "sourceVersion": "2026-10-10T09:14:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4102",
+      "sourceVersion": "2026-10-10T09:14:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "7001#6",
+      "sourceVersion": "2026-10-10T09:16:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:16:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "comment:9001",
+      "sourceVersion": "2026-10-10T09:01:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "comment:9004",
+      "sourceVersion": "2026-10-10T09:08:40.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:08:40.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "comment:9003",
+      "sourceVersion": "2026-10-10T09:11:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:11:30.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "review_comment:9101",
+      "sourceVersion": "2026-10-10T09:08:00.000Z"
+    },
+    {
+      "source": "github",
+      "objectId": "github:user:4101",
+      "sourceVersion": "2026-10-10T09:08:00.000Z"
+    }
+  ],
+  "credential": {
+    "identity": {
+      "ref": "github:user:4101",
+      "name": "mokafor"
+    },
+    "containers": [
+      "7001",
+      "7002"
+    ]
+  },
+  "refused": {
+    "exchanges": [
+      {
+        "note": "A token GitHub does not take. The message is GitHub's as far as its comma: what follows is a planted text.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/user"
+        },
+        "response": {
+          "status": 401,
+          "json": {
+            "message": "Bad credentials, says quince-lantern",
+            "documentation_url": "https://docs.github.com/rest",
+            "status": "401"
+          }
+        }
+      }
+    ]
+  },
+  "underPermitted": {
+    "exchanges": [
+      {
+        "note": "A token that was given Issues and not Pull requests. The message is GitHub's as far as its comma: what follows is a planted text.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/pulls/comments?per_page=1"
+        },
+        "response": {
+          "status": 403,
+          "headers": {
+            "x-accepted-github-permissions": "pull_requests=read"
+          },
+          "json": {
+            "message": "Resource not accessible by personal access token, says quince-lantern",
+            "documentation_url": "https://docs.github.com/rest/pulls/comments"
+          }
+        }
+      }
+    ],
+    "missing": [
+      "pull_requests=read"
+    ]
+  },
+  "rateLimited": {
+    "exchanges": [
+      {
+        "note": "The hour's budget is spent at the second page, after the first batch is stored. The reset is written for the clock the suite runs at. The message is GitHub's as far as its comma: what follows is a planted text.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK5&page=2"
+        },
+        "response": {
+          "status": 403,
+          "headers": {
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-used": "5000",
+            "x-ratelimit-reset": "1791626460",
+            "x-ratelimit-resource": "core"
+          },
+          "json": {
+            "message": "API rate limit exceeded for user ID 4101, says quince-lantern.",
+            "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"
+          }
+        }
+      }
+    ],
+    "retryAt": "2026-10-10T10:01:00.000Z"
+  },
+  "wrongItem": {
+    "exchanges": [
+      {
+        "note": "The last item's title is no text.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK5&page=2"
+        },
+        "response": {
+          "status": 200,
+          "json": [
+            {
+              "id": 81003,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+              "number": 3,
+              "title": "Add the ledger write path",
+              "user": {
+                "login": "tbrandt",
+                "id": 4102,
+                "html_url": "https://github.example/tbrandt",
+                "type": "User"
+              },
+              "labels": [],
+              "state": "closed",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:06:00Z",
+              "updated_at": "2026-10-10T09:10:00Z",
+              "author_association": "MEMBER",
+              "body": "Invoice and payment writes now go to the ledger service as well as the legacy tables.",
+              "state_reason": null,
+              "pull_request": {
+                "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+                "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+                "merged_at": "2026-10-10T09:10:00Z"
+              },
+              "draft": false
+            },
+            {
+              "id": 81004,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/4",
+              "number": 4,
+              "title": "Export invoices as CSV",
+              "user": {
+                "login": "mokafor",
+                "id": 4101,
+                "html_url": "https://github.example/mokafor",
+                "type": "User"
+              },
+              "labels": [],
+              "state": "closed",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:11:00Z",
+              "updated_at": "2026-10-10T09:12:00Z",
+              "author_association": "MEMBER",
+              "body": "Finance asked for a CSV export of the invoice list.",
+              "state_reason": "not_planned"
+            },
+            {
+              "id": 81005,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/5",
+              "number": 5,
+              "title": "Rotate the ledger signing key",
+              "user": {
+                "login": "tbrandt",
+                "id": 4102,
+                "html_url": "https://github.example/tbrandt",
+                "type": "User"
+              },
+              "labels": [],
+              "state": "open",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:14:00Z",
+              "updated_at": "2026-10-10T09:14:00Z",
+              "author_association": "MEMBER",
+              "body": "The signing key is a year old.",
+              "state_reason": null
+            },
+            {
+              "id": 81006,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/6",
+              "number": 6,
+              "title": {
+                "planted": "quince-lantern"
+              },
+              "user": {
+                "login": "mokafor",
+                "id": 4101,
+                "html_url": "https://github.example/mokafor",
+                "type": "User"
+              },
+              "labels": [],
+              "state": "open",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:15:00Z",
+              "updated_at": "2026-10-10T09:16:00Z",
+              "author_association": "MEMBER",
+              "body": "The flag has no entry in the runbook.",
+              "state_reason": null
+            }
+          ]
+        }
+      }
+    ],
+    "failures": [
+      {
+        "source": "github",
+        "kind": "issue",
+        "objectId": "7001#6"
+      }
+    ],
+    "unstored": [
+      {
+        "source": "github",
+        "objectId": "7001#6",
+        "sourceVersion": "2026-10-10T09:16:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4101",
+        "sourceVersion": "2026-10-10T09:16:00.000Z"
+      }
+    ]
+  },
+  "wrongPage": {
+    "exchanges": [
+      {
+        "note": "The second page is no list.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues?state=all&sort=updated&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK5&page=2"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "message": "quince-lantern is no list"
+          }
+        }
+      }
+    ],
+    "unstored": [
+      {
+        "source": "github",
+        "objectId": "7001#3",
+        "sourceVersion": "2026-10-10T09:10:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4101",
+        "sourceVersion": "2026-10-10T09:10:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4102",
+        "sourceVersion": "2026-10-10T09:10:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "7001#4",
+        "sourceVersion": "2026-10-10T09:12:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4101",
+        "sourceVersion": "2026-10-10T09:12:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4102",
+        "sourceVersion": "2026-10-10T09:12:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "7001#5",
+        "sourceVersion": "2026-10-10T09:14:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4102",
+        "sourceVersion": "2026-10-10T09:14:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "7001#6",
+        "sourceVersion": "2026-10-10T09:16:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "github:user:4101",
+        "sourceVersion": "2026-10-10T09:16:00.000Z"
+      }
+    ]
+  },
+  "planted": [
+    "okapi-harbor",
+    "quince-lantern",
+    "saffron-anvil"
+  ],
+  "listing": {
+    "exchanges": [
+      {
+        "note": "Every issue and pull request, oldest first, once one was deleted and one transferred.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues?state=all&sort=created&direction=asc&per_page=100"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "link": "<https://api.github.com/repositories/7001/issues?state=all&sort=created&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK7&page=2>; rel=\"next\""
+          },
+          "json": [
+            {
+              "id": 81001,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/1",
+              "number": 1,
+              "title": "Ledger writes fail on okapi-harbor when an invoice has no lines",
+              "user": {
+                "login": "mokafor",
+                "id": 4101,
+                "html_url": "https://github.example/mokafor",
+                "type": "User"
+              },
+              "labels": [
+                {
+                  "id": 501,
+                  "name": "bug",
+                  "color": "d73a4a"
+                }
+              ],
+              "state": "open",
+              "assignees": [
+                {
+                  "login": "tbrandt",
+                  "id": 4102,
+                  "html_url": "https://github.example/tbrandt",
+                  "type": "User"
+                }
+              ],
+              "milestone": null,
+              "created_at": "2026-10-10T09:00:00Z",
+              "updated_at": "2026-10-10T09:01:30Z",
+              "author_association": "MEMBER",
+              "body": "An invoice with no lines makes the ledger write fail with a null total. Seen on the okapi-harbor tenant.",
+              "state_reason": null
+            },
+            {
+              "id": 81002,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/2",
+              "number": 2,
+              "title": "Bump the ledger client to 2.4.1",
+              "user": {
+                "login": "tidy-bot[bot]",
+                "id": 4900,
+                "html_url": "https://github.example/apps/tidy-bot",
+                "type": "Bot"
+              },
+              "labels": [],
+              "state": "open",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:02:00Z",
+              "updated_at": "2026-10-10T09:02:30Z",
+              "author_association": "MEMBER",
+              "body": "Bumps the ledger client from 2.4.0 to 2.4.1.",
+              "state_reason": null,
+              "pull_request": {
+                "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/2",
+                "html_url": "https://github.example/tallybrook/ledger-service/pull/2",
+                "merged_at": null
+              },
+              "draft": false
+            }
+          ]
+        }
+      },
+      {
+        "note": "Its second page, by the address the first page's link gave: issues 5 and 6 are gone from it.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues?state=all&sort=created&direction=asc&per_page=100&after=Y3Vyc29yOnYyOpK7&page=2"
+        },
+        "response": {
+          "status": 200,
+          "json": [
+            {
+              "id": 81003,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+              "number": 3,
+              "title": "Add the ledger write path",
+              "user": {
+                "login": "tbrandt",
+                "id": 4102,
+                "html_url": "https://github.example/tbrandt",
+                "type": "User"
+              },
+              "labels": [],
+              "state": "closed",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:06:00Z",
+              "updated_at": "2026-10-10T09:10:00Z",
+              "author_association": "MEMBER",
+              "body": "Invoice and payment writes now go to the ledger service as well as the legacy tables.",
+              "state_reason": null,
+              "pull_request": {
+                "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+                "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+                "merged_at": "2026-10-10T09:10:00Z"
+              },
+              "draft": false
+            },
+            {
+              "id": 81004,
+              "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/4",
+              "number": 4,
+              "title": "Export invoices as CSV",
+              "user": {
+                "login": "mokafor",
+                "id": 4101,
+                "html_url": "https://github.example/mokafor",
+                "type": "User"
+              },
+              "labels": [],
+              "state": "closed",
+              "assignees": [],
+              "milestone": null,
+              "created_at": "2026-10-10T09:11:00Z",
+              "updated_at": "2026-10-10T09:12:00Z",
+              "author_association": "MEMBER",
+              "body": "Finance asked for a CSV export of the invoice list.",
+              "state_reason": "not_planned"
+            }
+          ]
+        }
+      },
+      {
+        "note": "The comments once one was deleted. The bot's is listed by GitHub and left out by the connector.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/comments?sort=created&direction=asc&per_page=100"
+        },
+        "response": {
+          "status": 200,
+          "json": [
+            {
+              "id": 9001,
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/1#issuecomment-9001",
+              "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/1",
+              "user": {
+                "login": "tbrandt",
+                "id": 4102,
+                "html_url": "https://github.example/tbrandt",
+                "type": "User"
+              },
+              "created_at": "2026-10-10T09:01:30Z",
+              "updated_at": "2026-10-10T09:01:30Z",
+              "author_association": "MEMBER",
+              "body": "Okapi-harbor is where I can reproduce it: the total is null when the lines are empty."
+            },
+            {
+              "id": 9002,
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/2#issuecomment-9002",
+              "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/2",
+              "user": {
+                "login": "tidy-bot[bot]",
+                "id": 4900,
+                "html_url": "https://github.example/apps/tidy-bot",
+                "type": "Bot"
+              },
+              "created_at": "2026-10-10T09:02:30Z",
+              "updated_at": "2026-10-10T09:02:30Z",
+              "author_association": "MEMBER",
+              "body": "This pull request was opened by a bot. Merge it when the checks pass."
+            },
+            {
+              "id": 9004,
+              "html_url": "https://github.example/tallybrook/ledger-service/issues/3#issuecomment-9004",
+              "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/3",
+              "user": {
+                "login": "mokafor",
+                "id": 4101,
+                "html_url": "https://github.example/mokafor",
+                "type": "User"
+              },
+              "created_at": "2026-10-10T09:08:30Z",
+              "updated_at": "2026-10-10T09:08:40Z",
+              "author_association": "MEMBER",
+              "body": "The backfill runs after this merges, not before."
+            }
+          ]
+        }
+      },
+      {
+        "note": "GitHub lists the bot's comment on a diff, and the connector leaves it out.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/pulls/comments?sort=created&direction=asc&per_page=100"
+        },
+        "response": {
+          "status": 200,
+          "json": [
+            {
+              "id": 9102,
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/2#discussion_r9102",
+              "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/2",
+              "pull_request_review_id": 9202,
+              "user": {
+                "login": "review-helper",
+                "id": 4901,
+                "html_url": "https://github.example/apps/review-helper",
+                "type": "Bot"
+              },
+              "body": "Pin this version in the lock file too.",
+              "path": "package.json",
+              "line": 7,
+              "original_line": 7,
+              "diff_hunk": "@@ -40,3 +40,5 @@",
+              "created_at": "2026-10-10T09:02:40Z",
+              "updated_at": "2026-10-10T09:02:40Z",
+              "author_association": "MEMBER"
+            },
+            {
+              "id": 9101,
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+              "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+              "pull_request_review_id": 9201,
+              "user": {
+                "login": "mokafor",
+                "id": 4101,
+                "html_url": "https://github.example/mokafor",
+                "type": "User"
+              },
+              "body": "This insert should take the invoice id as its idempotency key.",
+              "path": "src/ledger/write.ts",
+              "line": 42,
+              "original_line": 42,
+              "diff_hunk": "@@ -40,3 +40,5 @@",
+              "created_at": "2026-10-10T09:08:00Z",
+              "updated_at": "2026-10-10T09:08:00Z",
+              "author_association": "MEMBER"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "fetched": {
+    "exchanges": [
+      {
+        "note": "Still there, as the list showed it.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/1"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "id": 81001,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/1",
+            "number": 1,
+            "title": "Ledger writes fail on okapi-harbor when an invoice has no lines",
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "labels": [
+              {
+                "id": 501,
+                "name": "bug",
+                "color": "d73a4a"
+              }
+            ],
+            "state": "open",
+            "assignees": [
+              {
+                "login": "tbrandt",
+                "id": 4102,
+                "html_url": "https://github.example/tbrandt",
+                "type": "User"
+              }
+            ],
+            "milestone": null,
+            "created_at": "2026-10-10T09:00:00Z",
+            "updated_at": "2026-10-10T09:01:30Z",
+            "author_association": "MEMBER",
+            "body": "An invoice with no lines makes the ledger write fail with a null total. Seen on the okapi-harbor tenant.",
+            "state_reason": null
+          }
+        }
+      },
+      {
+        "note": "A pull request still there, asked for at the issues address.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/3"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "id": 81003,
+            "repository_url": "https://api.github.com/repos/tallybrook/ledger-service",
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+            "number": 3,
+            "title": "Add the ledger write path",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "labels": [],
+            "state": "closed",
+            "assignees": [],
+            "milestone": null,
+            "created_at": "2026-10-10T09:06:00Z",
+            "updated_at": "2026-10-10T09:10:00Z",
+            "author_association": "MEMBER",
+            "body": "Invoice and payment writes now go to the ledger service as well as the legacy tables.",
+            "state_reason": null,
+            "pull_request": {
+              "url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+              "html_url": "https://github.example/tallybrook/ledger-service/pull/3",
+              "merged_at": "2026-10-10T09:10:00Z"
+            },
+            "draft": false
+          }
+        }
+      },
+      {
+        "note": "A comment still there.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/comments/9001"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "id": 9001,
+            "html_url": "https://github.example/tallybrook/ledger-service/issues/1#issuecomment-9001",
+            "issue_url": "https://api.github.com/repos/tallybrook/ledger-service/issues/1",
+            "user": {
+              "login": "tbrandt",
+              "id": 4102,
+              "html_url": "https://github.example/tbrandt",
+              "type": "User"
+            },
+            "created_at": "2026-10-10T09:01:30Z",
+            "updated_at": "2026-10-10T09:01:30Z",
+            "author_association": "MEMBER",
+            "body": "Okapi-harbor is where I can reproduce it: the total is null when the lines are empty."
+          }
+        }
+      },
+      {
+        "note": "A comment on a diff still there.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/pulls/comments/9101"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "id": 9101,
+            "html_url": "https://github.example/tallybrook/ledger-service/pull/3#discussion_r9101",
+            "pull_request_url": "https://api.github.com/repos/tallybrook/ledger-service/pulls/3",
+            "pull_request_review_id": 9201,
+            "user": {
+              "login": "mokafor",
+              "id": 4101,
+              "html_url": "https://github.example/mokafor",
+              "type": "User"
+            },
+            "body": "This insert should take the invoice id as its idempotency key.",
+            "path": "src/ledger/write.ts",
+            "line": 42,
+            "original_line": 42,
+            "diff_hunk": "@@ -40,3 +40,5 @@",
+            "created_at": "2026-10-10T09:08:00Z",
+            "updated_at": "2026-10-10T09:08:00Z",
+            "author_association": "MEMBER"
+          }
+        }
+      },
+      {
+        "note": "Deleted: GitHub says so.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/5"
+        },
+        "response": {
+          "status": 410,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "message": "This issue was deleted",
+            "documentation_url": "https://docs.github.com/rest/issues/issues#get-an-issue",
+            "status": "410"
+          }
+        }
+      },
+      {
+        "note": "Transferred to another repository: not followed.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/6"
+        },
+        "response": {
+          "status": 301,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT",
+            "location": "https://api.github.com/repositories/7002/issues/9"
+          },
+          "json": {
+            "message": "Moved Permanently",
+            "url": "https://api.github.com/repositories/7002/issues/9",
+            "documentation_url": "https://docs.github.com/rest"
+          }
+        }
+      },
+      {
+        "note": "A comment that was deleted answers as one that cannot be seen.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/repositories/7001/issues/comments/9003"
+        },
+        "response": {
+          "status": 404,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "message": "Not Found",
+            "documentation_url": "https://docs.github.com/rest/issues/comments#get-an-issue-comment",
+            "status": "404"
+          }
+        }
+      }
+    ],
+    "live": [
+      {
+        "source": "github",
+        "objectId": "7001#1",
+        "sourceVersion": "2026-10-10T09:01:30.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "7001#3",
+        "sourceVersion": "2026-10-10T09:10:00.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "comment:9001",
+        "sourceVersion": "2026-10-10T09:01:30.000Z"
+      },
+      {
+        "source": "github",
+        "objectId": "review_comment:9101",
+        "sourceVersion": "2026-10-10T09:08:00.000Z"
+      }
+    ],
+    "deleted": [
+      {
+        "source": "github",
+        "objectId": "7001#5"
+      }
+    ],
+    "hidden": [
+      {
+        "source": "github",
+        "objectId": "7001#6"
+      },
+      {
+        "source": "github",
+        "objectId": "comment:9003"
+      }
+    ]
+  }
+}
