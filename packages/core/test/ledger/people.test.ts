@@ -212,6 +212,18 @@ describe("a person's own event", () => {
     expect(names(db, MAYA)).toEqual(["name:Maya", "handle:mo"])
   })
 
+  test.each(["maya.okafor", "maya_okafor", "Maya-Okafor"])(
+    "keeps the whole name and the given name of somebody whose handle is their name written %s: a name of several words is no login",
+    (handle) => {
+      const db = timelineDatabase()
+
+      recordPerson(db, version(MAYA, { handle }))
+
+      expect(names(db, MAYA)).toEqual(["name:Maya Okafor", "given:Maya"])
+      for (const name of ["Maya", "Maya Okafor", handle]) expect(resolveName(db, name), name).toEqual(onlyPerson(ownPerson(MAYA)))
+    }
+  )
+
   test("takes the first word of a name for the given name, whatever white space a source wrote before it and between its words", () => {
     const db = timelineDatabase()
 

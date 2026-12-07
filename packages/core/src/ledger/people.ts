@@ -94,9 +94,9 @@ export function forgetPerson(db: Db, { accountId, source, ref }: PersonRef): voi
 
 /** The names a version of a person gives: the whole name, its first word when there are more, and the handle. */
 function namesOf({ displayName, handle, bot }: PersonVersion): [AliasKind, string][] {
-  // A login that a source also gives as the name is a handle and nothing more.
-  if (handle !== null && foldName(displayName) === foldName(handle)) return [["handle", handle]]
   const [given, ...rest] = displayName.trim().split(/\s+/)
+  // A login that a source also gives as the name is a handle and nothing more; a name of several words is no login.
+  if (handle !== null && rest.length === 0 && foldName(displayName) === foldName(handle)) return [["handle", handle]]
   const names: [AliasKind, string][] = [["name", displayName]]
   // The first word of a bot's name is a product's, and would count as the given name of whoever shares it.
   if (!bot && given !== undefined && rest.length > 0) names.push(["given", given])
