@@ -16,6 +16,7 @@ import {
   releaseJobs
 } from "../../src/store/index"
 import { afterMs, at, HOUR, MINUTE, openBench, type Bench } from "../ingest/support"
+import { planOf } from "./support"
 
 /** Asks for a job of the made-up kind "tidy" unless another kind is named, and returns its id. */
 function ask(bench: Bench, key: string, delayMs = 0, kind = "tidy"): string {
@@ -335,20 +336,12 @@ describe("openStreamRunTimes", () => {
     expect(openStreamRunTimes(bench.db, "check", "A1")).toEqual(new Map())
   })
 
-  // The plan is of a search of the test's own, in the words of the function's: it holds the index and what the index serves.
   test("is answered from the index of open jobs", () => {
     const bench = openBench()
 
-    const plan = bench.db.all<{ detail: string }>(
-      "EXPLAIN QUERY PLAN SELECT key, run_at FROM job WHERE kind = ? AND status IN ('pending', 'running') AND key >= ? AND key < ?",
-      "sync",
-      "A1:",
-      "A1;"
-    )
+    const plan = planOf(bench.db, (noting) => openStreamRunTimes(noting, "sync", "A1"))
 
-    expect(plan.map((step) => step.detail)).toEqual([
-      expect.stringMatching(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\? AND key>\? AND key<\?\)/)
-    ])
+    expect(plan).toMatch(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\? AND key>\? AND key<\?\)$/)
   })
 })
 
@@ -411,26 +404,13 @@ describe("dueJobsOfKinds", () => {
     expect(dueJobsOfKinds(bench.db, { kinds: [], now: at(0), ignoreDelays: true, limit: 10 })).toEqual([])
   })
 
-  // The plan is of a search of the test's own, in the words of the function's: it holds the index and what the index serves.
   test("is answered from the index of open jobs, and reads no due job of another kind", () => {
     const bench = openBench()
 
-    const plan = bench.db.all<{ detail: string }>(
-      `EXPLAIN QUERY PLAN SELECT id FROM job INDEXED BY job_one_open_per_key
-       WHERE kind IN (?, ?) AND status IN ('pending', 'running')
-         AND run_at <= ? AND (locked_until IS NULL OR locked_until <= ?)
-       ORDER BY run_at LIMIT ?`,
-      ...KINDS,
-      at(0),
-      at(0),
-      1
-    )
+    const plan = planOf(bench.db, (noting) => dueJobsOfKinds(noting, { kinds: KINDS, now: at(0), ignoreDelays: false, limit: 1 }))
 
     // By kind alone: the index of due jobs, which holds every kind's in the order of their time, is not walked.
-    expect(plan.map((step) => step.detail)).toEqual([
-      expect.stringMatching(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\?\)/),
-      "USE TEMP B-TREE FOR ORDER BY"
-    ])
+    expect(plan).toMatch(/^SEARCH job USING INDEX job_one_open_per_key \(kind=\?\) \| USE TEMP B-TREE FOR ORDER BY$/)
   })
 
   // Only a statement that names an index is refused where that index is gone: one left to choose would read by time.
