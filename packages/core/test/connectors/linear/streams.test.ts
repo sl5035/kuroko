@@ -40,7 +40,6 @@ const ISSUE = {
   state: { id: "5b0e4d1c-0000-4000-8000-000000000204", name: "In Review", type: "started" },
   assignee: null,
   creator: null,
-  project: null,
   history: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }
 }
 const COMMENT = {

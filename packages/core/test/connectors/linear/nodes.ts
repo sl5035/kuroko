@@ -51,7 +51,6 @@ export function issue(rest: Partial<IssueNode> = {}): IssueNode {
     state: TODO,
     assignee: null,
     creator: null,
-    project: null,
     history: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     ...rest
   }

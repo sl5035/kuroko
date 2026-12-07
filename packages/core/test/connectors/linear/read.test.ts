@@ -341,12 +341,12 @@ describe("a stream read in time slices", () => {
   })
 
   test("asks the points' budget with the next page's own cost", async () => {
-    // A page of comments costs 322 points and a page of issues 3,042. Half of 3,000,000 points stay with exactly that many more.
+    // A page of comments costs 322 points and a page of issues 2,982. Half of 3,000,000 points stay with exactly that many more.
     const cases: Array<[stream: string, field: Field, left: number]> = [
       ["comments:t1", "comments", 1_500_321],
       ["comments:t1", "comments", 1_500_322],
-      ["issues:t1", "issues", 1_503_041],
-      ["issues:t1", "issues", 1_503_042]
+      ["issues:t1", "issues", 1_502_981],
+      ["issues:t1", "issues", 1_502_982]
     ]
 
     const waits: unknown[] = []

@@ -43,7 +43,7 @@ const COSTS: Readonly<Record<string, readonly [number, number]>> = {
   CommentChanged: [6, 7],
   ProjectChanged: [6, 7],
   UserChanged: [4, 4],
-  Issues: [3_042, 3_042],
+  Issues: [2_982, 2_982],
   Comments: [322, 322],
   Projects: [887, 1_382],
   Users: [92, 92],
@@ -53,7 +53,7 @@ const COSTS: Readonly<Record<string, readonly [number, number]>> = {
   IssueIds: [302, 302],
   CommentIds: [1_377, 1_377],
   ProjectIds: [302, 302],
-  IssuesByIds: [3_044, 3_045],
+  IssuesByIds: [2_984, 2_985],
   CommentsByIds: [324, 325],
   ProjectsByIds: [889, 1_385],
   UsersByIds: [92, 92]
@@ -194,6 +194,19 @@ function listsOf({ name, text }: LinearQuery): AskedList[] {
   return lists
 }
 
+/** The fields a query asks of Linear's type `Issue`, wherever an issue stands in it, those of its fragments among them. */
+function askedOfIssue({ text }: LinearQuery): string[] {
+  const types = new TypeInfo(SCHEMA)
+  const asked: string[] = []
+  const visitor = visitWithTypeInfo(types, {
+    Field(field) {
+      if (types.getParentType()?.name === "Issue") asked.push(field.name.value)
+    }
+  })
+  visit(parse(text), visitor)
+  return asked
+}
+
 /** Every field a query asks with arguments, those of its fragments among them, each as the text writes it. */
 function argumentsOf({ text }: LinearQuery): string[] {
   const written: string[] = []
@@ -261,10 +274,10 @@ describe("QUERIES", () => {
     expect(points).toBeLessThanOrEqual(QUERY_CEILING)
   })
 
-  test("holds the ceiling at 5,000 points, with the dearest query at 3,045", () => {
+  test("holds the ceiling at 5,000 points, with the dearest query at 2,985", () => {
     expect(QUERY_CEILING).toBe(5_000)
     const dearest = Object.values(QUERIES).reduce((one, other) => (other.points > one.points ? other : one))
-    expect([dearest.name, dearest.points]).toEqual(["IssuesByIds", 3_045])
+    expect([dearest.name, dearest.points]).toEqual(["IssuesByIds", 2_985])
   })
 
   test("asks for 50 issues by 25 entries of history, and writes every size from its constant", () => {
@@ -291,6 +304,27 @@ describe("QUERIES", () => {
   test("asks every list it reads in one request whether it goes on", () => {
     const lists = Object.values(QUERIES).flatMap(listsOf)
     expect(lists.filter((list) => !list.paged).map((list) => list.name)).toEqual(["IssueHistory.issues"])
+  })
+
+  // A project's deletion erases the project's own object alone: a copy of its name in an issue would outlast it.
+  test("asks no issue for its project", () => {
+    const asked = Object.values(QUERIES).map((query) => [query.name, askedOfIssue(query)] as const)
+    const ofProjects = asked.flatMap(([name, fields]) =>
+      fields.filter((field) => /project/i.test(field)).map((field) => `${name}.${field}`)
+    )
+
+    // The walk meets an issue wherever a query asks one for a field: in a list of issues, and under a comment.
+    expect(asked.flatMap(([name, fields]) => (fields.length > 0 ? [name] : []))).toEqual([
+      "IssueChanged",
+      "Issues",
+      "Comments",
+      "IssueHistory",
+      "IssueIds",
+      "CommentIds",
+      "IssuesByIds",
+      "CommentsByIds"
+    ])
+    expect(ofProjects).toEqual([])
   })
 
   test("asks each list by the page, the order and the filter that are set down for it by hand, and no other field by anything", () => {

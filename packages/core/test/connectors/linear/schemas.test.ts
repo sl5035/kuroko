@@ -64,7 +64,6 @@ const ISSUE = {
   state: IN_REVIEW,
   assignee: BRAM,
   creator: ADA,
-  project: { id: "5b0e4d1c-0000-4000-8000-000000000301", name: "Checkout rewrite" },
   history: HISTORY
 }
 const COMMENT = {
@@ -305,7 +304,7 @@ describe("the reading of Linear's replies", () => {
     }
     const bare: [z.ZodType, unknown][] = [
       [historyEntrySchema, unchanged],
-      [issueSchema, { ...ISSUE, description: null, dueDate: null, trashed: null, assignee: null, creator: null, project: null }],
+      [issueSchema, { ...ISSUE, description: null, dueDate: null, trashed: null, assignee: null, creator: null }],
       [commentSchema, { ...COMMENT, quotedText: null, user: null, externalUser: null, botActor: null, issue: { trashed: null } }],
       [projectSchema, { ...PROJECT, content: null, trashed: null, targetDate: null, lead: null, creator: null }],
       [issueIdSchema, { id: ISSUE.id, trashed: null }],

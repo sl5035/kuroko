@@ -64,7 +64,6 @@ export const issueSchema = z.object({
   state: stateSchema,
   assignee: namedSchema.nullable(),
   creator: namedSchema.nullable(),
-  project: namedSchema.nullable(),
   /** The first page of the issue's history. */
   history: historySchema
 })

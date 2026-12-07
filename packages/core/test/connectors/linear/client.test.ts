@@ -13,7 +13,7 @@ const PLANTED = "larkspur-ferry sails at nine"
 /** A reply that left nothing of either budget. */
 const SPENT = { requests: 0, complexity: 0 }
 /** What a page of issues costs, in points. */
-const PAGE_POINTS = 3_042
+const PAGE_POINTS = 2_982
 
 /** What `Viewer` answers for a key of a made-up workspace that shows one team. */
 const VIEWER = {
@@ -383,12 +383,12 @@ describe("asking Linear", () => {
 
     const line = { level: "debug", scope: "linear", event: "request" }
     expect(platform.logger.records).toEqual([
-      { ...line, fields: { query: "Issues", status: 200, points: 3042, complexity: 2998 } },
-      { ...line, fields: { query: "Issues", status: 200, points: 3042, complexity: null } },
-      { ...line, fields: { query: "Issues", status: 200, points: 3042, complexity: null } },
-      { ...line, fields: { query: "Issues", status: 200, points: 3042, complexity: null } },
-      { ...line, fields: { query: "Issues", status: 200, points: 3042, complexity: 999_999_999_999_999 } },
-      { ...line, fields: { query: "Issues", status: 200, points: 3042, complexity: null } },
+      { ...line, fields: { query: "Issues", status: 200, points: 2982, complexity: 2998 } },
+      { ...line, fields: { query: "Issues", status: 200, points: 2982, complexity: null } },
+      { ...line, fields: { query: "Issues", status: 200, points: 2982, complexity: null } },
+      { ...line, fields: { query: "Issues", status: 200, points: 2982, complexity: null } },
+      { ...line, fields: { query: "Issues", status: 200, points: 2982, complexity: 999_999_999_999_999 } },
+      { ...line, fields: { query: "Issues", status: 200, points: 2982, complexity: null } },
       { ...line, fields: { query: "Viewer", status: 401, points: 578, complexity: 1 } }
     ])
   })
@@ -430,19 +430,19 @@ describe("the half of each budget that stays", () => {
   })
 
   test("sends while half of the points stay after the query's own", async () => {
-    const enough = await toldBy(budgets({ complexity: 1_503_042 }))
-    const short = await toldBy(budgets({ complexity: 1_503_041 }))
+    const enough = await toldBy(budgets({ complexity: 1_502_982 }))
+    const short = await toldBy(budgets({ complexity: 1_502_981 }))
 
     expect(enough.resumeAt(PAGE_POINTS)).toBeNull()
     expect(short.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:00.002Z")
     expect(short.resumeAt(PAGE_POINTS - 1)).toBeNull()
   })
 
-  // Of a page of issues the points need 1,803,651 ms and the requests 1,801,440. Of a query of 7 points, the points need 1,800,009.
+  // Of a page of issues the points need 1,803,579 ms and the requests 1,801,440. Of a query of 7 points, the points need 1,800,009.
   test("waits for the budget that needs longer", async () => {
     const client = await toldBy(budgets(SPENT))
 
-    expect(client.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.651Z")
+    expect(client.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.579Z")
     expect(client.resumeAt(7)).toBe("2026-12-06T12:30:01.440Z")
   })
 
@@ -450,8 +450,8 @@ describe("the half of each budget that stays", () => {
   test("takes the limit Linear says, not one it assumes", async () => {
     const enough = await toldBy(budgets({ requests: 2_501 }, { requests: "5000" }))
     const short = await toldBy(budgets({ requests: 2_500 }, { requests: "5000" }))
-    const enoughPoints = await toldBy(budgets({ complexity: 3_003_042 }, { complexity: "6000000" }))
-    const shortOfPoints = await toldBy(budgets({ complexity: 3_003_041 }, { complexity: "6000000" }))
+    const enoughPoints = await toldBy(budgets({ complexity: 3_002_982 }, { complexity: "6000000" }))
+    const shortOfPoints = await toldBy(budgets({ complexity: 3_002_981 }, { complexity: "6000000" }))
 
     expect(enough.resumeAt(PAGE_POINTS)).toBeNull()
     expect(short.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:00:00.720Z")
@@ -471,7 +471,7 @@ describe("the half of each budget that stays", () => {
     const toldOfRequests = await toldBy(budgets(SPENT, { complexity: "many" }))
     const toldOfPoints = await toldBy(budgets(SPENT, { requests: "many" }))
 
-    expect(earlier.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.651Z")
+    expect(earlier.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.579Z")
     expect([notYetAnswered, toldNoSize, toldAWord, toldNoRemainder].map((client) => client.resumeAt(PAGE_POINTS))).toEqual([
       null,
       null,
@@ -479,7 +479,7 @@ describe("the half of each budget that stays", () => {
       null
     ])
     expect(toldOfRequests.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:01.440Z")
-    expect(toldOfPoints.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.651Z")
+    expect(toldOfPoints.resumeAt(PAGE_POINTS)).toBe("2026-12-06T12:30:03.579Z")
   })
 
   // Half of nought is nothing to keep, and a number of 400 digits is none that a wait can be worked out from. Of a budget

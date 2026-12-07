@@ -29,7 +29,6 @@ const ISSUE = `fragment IssueFields on Issue {
   state { id name type }
   assignee { id name }
   creator { id name }
-  project { id name }
   history(first: ${HISTORY_SIZE}, includeArchived: true, orderBy: createdAt) {
       ${HISTORY_FIELDS}
   }
@@ -105,7 +104,7 @@ export const QUERIES = {
   },
   Issues: {
     name: "Issues",
-    points: 3_042,
+    points: 2_982,
     text: `query Issues($team: ID!, ${SLICE_VARS}) {
   issues(first: $first, after: $after, includeArchived: true, orderBy: updatedAt, filter: { ${IN_TEAM}, ${SLICE} }) { nodes { ...IssueFields } ${PAGE_INFO} }
 }
@@ -186,7 +185,7 @@ ${USER}`
   },
   IssuesByIds: {
     name: "IssuesByIds",
-    points: 3_045,
+    points: 2_985,
     text: `query IssuesByIds($team: ID!, $ids: [ID!]!, $first: Int!) {
   ${TEAM}
   issues(first: $first, includeArchived: true, filter: { id: { in: $ids }, ${IN_TEAM} }) { nodes { ...IssueFields } ${MORE} }

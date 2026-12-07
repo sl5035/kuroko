@@ -78,7 +78,6 @@ const ENG_3 = {
   state: IN_REVIEW,
   assignee: BRAM,
   creator: null,
-  project: null,
   history: {
     nodes: [
       {
@@ -384,7 +383,6 @@ describe("the mapping of an issue", () => {
       dueDate: "2026-11-06",
       priority: 2,
       priorityLabel: "High",
-      project: { id: "5b0e4d1c-0000-4000-8000-000000000301", name: "Checkout rewrite" },
       previousIdentifiers: ["OPS-14", "WEB-3"]
     })
     const fieldsOf = (node: IssueNode): [string, unknown][] => Object.entries(payloadOf(issueEvent(node, [], CONTEXT)).fields)
@@ -399,11 +397,21 @@ describe("the mapping of an issue", () => {
       ["assignee", "Bram Osei"],
       ["dueDate", "2026-11-06"],
       ["priority", "High"],
-      ["project", "Checkout rewrite"],
       ["previousKeys", "OPS-14 WEB-3"]
     ])
     // What an issue's priority is called is Linear's own word for it, also where the five labels of a history have none.
     expect(fieldsOf(issue({ priority: 5, priorityLabel: "Critical" })).at(-1)).toEqual(["priority", "Critical"])
+  })
+
+  // A project's deletion erases the project's own object alone: a copy of its name in an issue would outlast it.
+  test("writes nothing of the project an issue is in, also where Linear sends one", () => {
+    const sent = { ...ENG_3, project: { id: "5b0e4d1c-0000-4000-8000-000000000301", name: "Checkout rewrite" } }
+    const node = issueSchema.parse(sent)
+    const event = issueEvent(node, node.history.nodes, CONTEXT)
+
+    expect(payloadOf(event).fields).not.toHaveProperty("project")
+    // The event is the worked one to the last member: nothing else of it carries the project either.
+    expect(event).toStrictEqual(WORKED_EVENTS.issue)
   })
 
   test("lists nobody for an issue assigned to no one", () => {

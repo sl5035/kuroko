@@ -117,8 +117,6 @@ const DONE: State = { id: id("205"), name: "Done", type: "completed" }
 const PROJECT_IN_PROGRESS: State = { id: id("211"), name: "In Progress", type: "started" }
 const PROJECT_PLANNED: State = { id: id("212"), name: "Planned", type: "planned" }
 
-const CHECKOUT_REWRITE = { id: id("301"), name: "Checkout rewrite" }
-
 /**
  * An issue of the first team as Linear describes one: made by Ada and never changed, with nothing set that may be unset,
  * unless `rest` says otherwise.
@@ -145,7 +143,6 @@ function issue(
     state: TODO,
     assignee: null,
     creator: named(ADA),
-    project: null,
     ...rest
   }
 }
@@ -220,8 +217,7 @@ export const LINEAR_WORKSPACE: LinearWorkspace = {
         priorityLabel: "High",
         updatedAt: at(6, "12:00"),
         state: IN_PROGRESS,
-        assignee: named(BRAM),
-        project: CHECKOUT_REWRITE
+        assignee: named(BRAM)
       }),
       history: [
         entry(2, at(6, "12:00"), ADA, { fromAssigneeId: ADA.id, toAssigneeId: BRAM.id, fromStateId: TODO.id, toStateId: IN_PROGRESS.id }),
@@ -306,7 +302,8 @@ export const LINEAR_WORKSPACE: LinearWorkspace = {
     {
       teams: [ENG.id],
       node: {
-        ...CHECKOUT_REWRITE,
+        id: id("301"),
+        name: "Checkout rewrite",
         description: "One payment step in place of three.",
         content: "The card form, the retry and the receipt move to one page.",
         url: "https://linear.example/larkfield/project/checkout-rewrite",

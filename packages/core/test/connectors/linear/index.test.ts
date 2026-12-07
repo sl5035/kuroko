@@ -1164,12 +1164,12 @@ describe("a read by id through the Linear connector", () => {
   test("keeps half of each budget between two requests by id, and ends as rate_limited at the time the half is back", async () => {
     const nodes = Array.from({ length: 51 }, (_, at) => numbered(at + 1))
     const items = nodes.map((_, at) => issueRef(at + 1))
-    // A request for issues by id costs 3,045 points: half of 3,000,000 stay with exactly that many more.
+    // A request for issues by id costs 2,985 points: half of 3,000,000 stay with exactly that many more.
     const cases: Array<Partial<typeof SPENT>> = [
       { requests: 1_251 },
       { requests: 1_250 },
-      { complexity: 1_503_045 },
-      { complexity: 1_503_044 }
+      { complexity: 1_502_985 },
+      { complexity: 1_502_984 }
     ]
 
     const outcomes: unknown[] = []

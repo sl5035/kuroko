@@ -82,7 +82,6 @@ export function issueEvent(node: IssueNode, entries: readonly HistoryEntry[], { 
       assignee: node.assignee?.name ?? null,
       dueDate: node.dueDate,
       ...(node.priority === 0 ? {} : { priority: node.priorityLabel }),
-      ...(node.project === null ? {} : { project: node.project.name }),
       ...(node.previousIdentifiers.length === 0 ? {} : { previousKeys: node.previousIdentifiers.join(" ") })
     },
     changes: history.flatMap((entry) => changesOf(entry, names)),

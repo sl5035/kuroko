@@ -156,7 +156,7 @@ describe("the made-up Linear workspace", () => {
     }
   })
 
-  test("names no person, state, team, issue or project it does not hold, and each by the name it holds", () => {
+  test("names no person, state, team or issue it does not hold, and each by the name it holds", () => {
     const { viewer, teams, users, states, projectStatuses, issues, comments, projects } = LINEAR_WORKSPACE
     const nameOf = new Map(users.map(({ id, name }) => [id, name]))
     const stateOf = new Map(states.map((state) => [state.id, state]))
@@ -186,7 +186,6 @@ describe("the made-up Linear workspace", () => {
     expect(projects.map(({ node }) => node.status)).toEqual(projects.map(({ node }) => statusOf.get(node.status.id)))
     expect(teamsNamed.filter((id) => !teams.some((team) => team.id === id))).toEqual([])
     expect(comments.filter(({ node }) => !issues.some((issue) => issue.node.id === node.issueId))).toEqual([])
-    expect(nonNull(issues.map(({ node }) => node.project))).toEqual([{ id: projects[0]?.node.id, name: projects[0]?.node.name }])
     // Every history here names somebody and some state: a history of none would have left two of the lists above empty.
     expect([peopleOfChanges.length, statesOfChanges.length].map((count) => count > 0)).toEqual([true, true])
   })
