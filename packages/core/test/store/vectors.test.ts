@@ -300,6 +300,19 @@ describe("queueUnembedded", () => {
     expect(queued(db)).toEqual(before)
   })
 
+  test("queues no chunk of either of two accounts that are being removed", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    writeChunk(db, KEYS)
+    writeChunk(db, chunkOf("lunch is pizza on friday", { accountId: OTHER_ACCOUNT }))
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    setAccountStatus(db, OTHER_ACCOUNT, "disconnected")
+
+    expect(queueUnembedded(db, index, { afterRowid: 0, limit: 10 }, at(5))).toEqual({ queued: 0, lastRowid: rowidOf(db, "lunch") })
+    expect(queued(db)).toEqual([])
+  })
+
   test("queues a chunk again whose vector is of a text it no longer has", () => {
     const bench = openVectorBench()
     const index = wordIndex(bench.db)
@@ -365,6 +378,22 @@ describe("dueEmbeddings", () => {
 
     expect(dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)).toEqual(["keys", "rollout"])
     expect(queued(db).map((row) => row.chunkRowid)).toEqual([rowidOf(db, "keys"), rowidOf(db, "rollout")])
+  })
+
+  test("takes the chunks of two accounts that are being removed off the queue, and gives none of either", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    queueAll(db, index, [KEYS, chunkOf("lunch is pizza on friday", { accountId: OTHER_ACCOUNT })])
+    const before = queued(db)
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    setAccountStatus(db, OTHER_ACCOUNT, "disconnected")
+
+    const due = dueEmbeddings(db, index, { now: at(10), limit: 64 })
+
+    expect(before).toHaveLength(2)
+    expect(due).toEqual([])
+    expect(queued(db)).toEqual([])
   })
 
   test("gives the hash of the text a chunk has now, whatever its row in the queue still names", () => {
@@ -480,6 +509,27 @@ describe("writeVectors", () => {
       { chunkRowid: rowidOf(db, "keys"), textHash: edited.textHash, nextAt: at(11) },
       { chunkRowid: rowidOf(db, "retro"), textHash: leaving.textHash, nextAt: at(3) }
     ])
+  })
+
+  test("gives no vector to a chunk of either of two accounts that are being removed", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    connect(db, OTHER_ACCOUNT)
+    queueAll(db, index, [KEYS, chunkOf("retro notes from the launch", { accountId: OTHER_ACCOUNT })])
+    const taken = dueEmbeddings(db, index, { now: at(10), limit: 64 })
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    setAccountStatus(db, OTHER_ACCOUNT, "disconnected")
+
+    const written = writeVectors(
+      db,
+      index,
+      taken.map(({ chunkRowid, textHash, text }) => ({ chunkRowid, textHash, vector: wordVector(text) })),
+      at(12)
+    )
+
+    expect(taken).toHaveLength(2)
+    expect(written).toBe(0)
+    expect(storedVectors(db, index)).toEqual([])
   })
 
   test("stores a batch whole or not at all: a vector of the wrong size leaves nothing of the ones before it", () => {
