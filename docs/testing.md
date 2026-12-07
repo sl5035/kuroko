@@ -112,7 +112,7 @@ Four tests of what the toolbar, the Transcript tab and the Meetings section show
 
 Six tests on the scripted model provider. `shell.openExternal` is replaced, so no browser starts.
 
-- A key typed into Keys has the core embed the sample workspace and answer who owns the billing migration as `Cited`, with the tracker issue behind its chip, whose address Open hands the system. The answer's one line is put to the provider once to be checked. A question that no source mentions ends as not recorded, with no text request and no check sent.
+- A key typed into Keys has the core embed the sample workspace and answer who owns the billing migration as `Cited`, with the tracker issue behind its chip, whose address Open hands the system. The answer's one line is put to the provider once to be checked, and the panel then shows it as Confirmed, with why as that word's title. A question that no source mentions ends as not recorded, with no text request and no check sent.
 - A core killed under an answer is said in the panel, and the core started in its place answers with the key the vault hands it again: its answer brings the second check, since the one that went with the killed core had shown no line. Once the key is removed the answer fails and leads to Keys, and no file of the data folder holds the key.
 - An answer loses its lines when a meeting, an issue or a document its model was sent is deleted, and leaves the panel when the meeting it was asked in is erased. No window is made when the issue is deleted or the meeting erased.
 - An answer is judged and stopped with its buttons, and a panel that is made again shows the verdict the core kept and opens a cited source.

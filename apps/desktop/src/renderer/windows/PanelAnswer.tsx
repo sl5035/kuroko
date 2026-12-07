@@ -2,17 +2,19 @@ import { memo, useState } from "react"
 import { Check, CircleDashed, Minus, Split, Square, ThumbsDown, ThumbsUp, TriangleAlert, type LucideIcon } from "lucide-react"
 import { t } from "@shared/i18n"
 import { api, log } from "@/lib/api"
-import type { AnswerSource, AnswerVerdict, AnswerView } from "@/lib/answerState"
+import type { AnswerLine, AnswerSource, AnswerVerdict, AnswerView } from "@/lib/answerState"
 import {
   askerInWords,
+  checkInWords,
+  checkReasonInWords,
   endInWords,
   needsKey,
+  notConfirmedInWords,
   screenOnlyInWords,
   searchInWords,
   sourceOrigin,
   sourceTitle,
-  standingInWords,
-  unconfirmedInWords
+  standingInWords
 } from "@/lib/answerText"
 import { plainError } from "@/lib/errors"
 import { cn } from "@/lib/utils"
@@ -34,6 +36,16 @@ const ENDS: Record<Outcome, { mark: LucideIcon; look: string; judged: boolean }>
   cancelled: { mark: Square, look: "text-fg-3", judged: false }
 }
 
+/**
+ * How the check of a line that stands is drawn behind it: its word in a chip, not confirmed plainly unlike confirmed.
+ * A look for each such state the protocol has, which the compiler asks for.
+ */
+const CHECKS: Record<Exclude<AnswerLine["state"], "withdrawn">, string> = {
+  checking: "text-fg-3",
+  confirmed: "text-emerald-300",
+  not_confirmed: "text-amber-200"
+}
+
 /** A button for each thing the core keeps of what the user made of an answer. */
 const VERDICTS: Record<AnswerVerdict, { mark: LucideIcon; label: string }> = {
   right: { mark: ThumbsUp, label: t("This answer is right") },
@@ -41,6 +53,8 @@ const VERDICTS: Record<AnswerVerdict, { mark: LucideIcon; label: string }> = {
 }
 
 const CHIP = "mx-0.5 inline-flex h-4 min-w-4 select-none items-center justify-center rounded px-1 align-middle text-meta font-medium"
+// One width for the three words, a little over the widest's ("Not confirmed"), so that a check that settles moves no text.
+const CHECK_CHIP = "min-w-[7.75em] bg-white/[0.06]"
 
 /** Opens the settings window on Keys, which is where a key is added. */
 function openKeys(): void {
@@ -67,7 +81,7 @@ interface PanelAnswerProps {
 export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource, onDescribeSource, ...controls }: PanelAnswerProps) {
   const { answerId, question, lines, sources } = answer
   const [open, setOpen] = useState<number | null>(null)
-  const unconfirmed = unconfirmedInWords(lines)
+  const notConfirmed = notConfirmedInWords(answer)
   const search = searchInWords(answer)
   const toggle = (source: AnswerSource) => {
     setOpen(open === source.n ? null : source.n)
@@ -93,6 +107,11 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
               {t("Screen only")}
             </span>
           )}
+          {line.state !== "withdrawn" && (
+            <span title={checkReasonInWords(line)} className={cn(CHIP, CHECK_CHIP, CHECKS[line.state])}>
+              {checkInWords(line.state)}
+            </span>
+          )}
         </p>
       ))}
       {sources.length > 0 && (
@@ -108,7 +127,7 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
           ))}
         </ul>
       )}
-      {unconfirmed && <p className="mt-2 text-meta text-fg-4">{unconfirmed}</p>}
+      {notConfirmed && <p className="mt-2 text-meta text-fg-4">{notConfirmed}</p>}
       <Standing answer={answer} {...controls} />
       {search && <p className="mt-1 text-meta text-fg-4">{search}</p>}
     </article>

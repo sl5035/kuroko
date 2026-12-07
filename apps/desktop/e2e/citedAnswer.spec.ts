@@ -44,6 +44,8 @@ const TRACKER = "linear.jsonl"
 const DESIGN = "document:billing-migration-design"
 const DESIGN_TITLE = "Billing migration design"
 const DOCUMENTS = "docs.jsonl"
+/** What the panel says behind a line whose check confirmed it, as the title of that word. */
+const CONFIRMED_WHY = "A second model found that this line's sources say it. That is its opinion, and no proof."
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -117,6 +119,12 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 0)).toHaveText("Cited")
   await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
   await expect(answers.first()).not.toContainText("[E1]")
+  // The line was shown first and then put to the provider's small model, which found that the issue says it: the panel
+  // says so behind the line, and has no line to say of that it is not confirmed.
+  const confirmed = answers.first().getByText("Confirmed", { exact: true })
+  await expect(confirmed).toBeVisible()
+  await expect(confirmed).toHaveAttribute("title", CONFIRMED_WHY)
+  await expect(answers.first()).not.toContainText("Not confirmed")
   // The search that led to it went by meaning as well, which the panel would say if it had not.
   await expect(answers.first()).not.toContainText("Keyword search only")
   // The chip behind the line is the issue, under the title its source gives it, and opens where it is from.
