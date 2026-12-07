@@ -9,16 +9,16 @@ type SettingsHandlers = Pick<ServiceHandlers, "settings.get" | "settings.update"
 export interface SettingsDependencies {
   db: Db
   logger: Logger
-  /** Told once a setting has changed: the models the core uses are settings, and so is the address a source is reached at. */
-  modelsMayHaveChanged(): void
+  /** Told once a setting has changed: the models the core uses are settings, so they may then be others than before. */
+  configurationMayHaveChanged(): void
 }
 
 /** The methods that read and change the product settings, which the core keeps in its database. */
-export function settingsHandlers({ db, logger, modelsMayHaveChanged }: SettingsDependencies): SettingsHandlers {
+export function settingsHandlers({ db, logger, configurationMayHaveChanged }: SettingsDependencies): SettingsHandlers {
   function change(changes: SettingChanges, { afterResponse, publish }: CallContext): MethodResult<"settings.set"> {
     const keys = writeSettings(db, changes, logger)
     if (keys.length > 0) {
-      modelsMayHaveChanged()
+      configurationMayHaveChanged()
       // Said once whoever asked has the answer, and only of a change that changed something.
       afterResponse(() => publish("settings.changed", { keys }))
     }

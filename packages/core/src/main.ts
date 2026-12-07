@@ -421,7 +421,7 @@ async function serve(parts: Parts): Promise<Core> {
       queueReads({ db, clock, random })
       scheduler.wake()
     },
-    modelsMayHaveChanged() {
+    configurationMayHaveChanged() {
       // Where a source is reached is a setting too.
       sourceHosts.mayHaveChanged()
       providers.mayHaveChanged()

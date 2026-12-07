@@ -53,7 +53,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     candidates: new Map(),
     startedAt: bench.clock.monotonic(),
     wake: () => {},
-    modelsMayHaveChanged: () => {},
+    configurationMayHaveChanged: () => {},
     secretSet: () => {},
     credentialsMayHaveChanged: () => {},
     stopReads: () => {},
