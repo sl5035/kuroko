@@ -44,6 +44,18 @@ An admin sees the workspace's keys in the same place as that switch, and can rev
 - When an issue moves in from a team you did not choose, its earlier comments are not read until they change.
 - Kuroko reads Linear by this Mac's clock. A clock that runs more than a minute fast makes it miss changes: leave the clock set automatically.
 
+## What a deletion in Linear does here
+
+Kuroko erases what Linear says is deleted, and Linear says so only of what is in its trash. What goes in any other way is at most hidden: taken out of search and answers, with its text still in Kuroko's database.
+
+- **An issue or a project you move to Linear's trash is erased here:** every version of its text, with what search holds of it and the lines of any answer written from it. A row stays that says it existed, with nothing of what it said. That takes a few minutes where Linear shows the trashed item among what changed, and up to a day otherwise. An item you restore from the trash is read again once Linear shows it as changed.
+- **A comment you delete in Linear is not erased here.** Linear has no trash for a comment and does not say that one was deleted. Where it stops returning the comment, Kuroko hides it within a day, and its text stays in the database until you remove the account. Whether Linear stops returning a deleted comment has not been seen.
+- **The comments on an issue in the trash are hidden, not erased,** and stay so once Linear has removed the issue for good.
+- **What Linear stops showing is hidden, not erased:** an issue moved to a team you did not choose, and an issue Linear removed for good while Kuroko was not reading. Kuroko cannot tell either from an item the key may no longer see.
+- **The name of a project you delete stays in its issues.** An issue's text names its project, and deleting the project erases the project alone: the name stays in search until Linear shows the issue changed without it, and in the database for as long as the issue is kept.
+- **The people of the workspace are never removed** while the account stays: someone who leaves is kept as last read, with their name and address.
+- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+
 ---
 
 Written from Linear's own pages as read on 2026-12-06: <https://linear.app/docs/api-and-webhooks> (where a key is made, its permissions and teams, the admins' switch), <https://linear.app/developers/graphql> (the address, and how a key is sent) and <https://linear.app/developers/rate-limiting> (what a key is allowed in an hour).
