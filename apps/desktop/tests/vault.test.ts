@@ -8,6 +8,17 @@ import { ownTempHome } from "./ownTestCore"
 
 const OPENAI_KEY = "sk-made-up-openai-key-for-the-vault"
 const DEEPGRAM_KEY = "made-up-deepgram-key-for-the-vault"
+const SOURCE_SECRET = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.token"
+const SOURCE_TOKEN = "made-up-token-of-a-source-for-the-vault"
+/** A name of the form a source's secret has, under a slot no source of this build has. */
+const LATER_SLOT = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.newSlot"
+/** Files that are there and are no vault: how each is none, its text, and what the log says of it. */
+const UNREADABLE: Array<[string, string, string]> = [
+  ["is not JSON", `{"openai.apiKey": "enc:${OPENAI_KEY}`, "SyntaxError"],
+  ["holds something that is no sealed key", JSON.stringify({ "openai.apiKey": 7 }), "not_a_vault"],
+  ["holds an empty text", JSON.stringify({ "openai.apiKey": "" }), "not_a_vault"],
+  ["holds a list", JSON.stringify(["enc:YQ=="]), "not_a_vault"]
+]
 
 /** Stands in for Electron's safeStorage: what it seals holds no stretch of the key, and only it opens that again. */
 function standInStorage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
@@ -83,6 +94,20 @@ function namesIn(file: string): string[] {
 /** The sealed text the file holds under a name, as it is written in it. */
 function sealedIn(file: string, name: string): string | undefined {
   return (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string | undefined>)[name]
+}
+
+/** A file's text as the vault writes it, for these entries in this order. */
+function textOf(entries: Array<[string, string]>): string {
+  // Made in one step: written as an object literal, the member named __proto__ would be missing from the text.
+  return `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`
+}
+
+/** What a change rejects with, or undefined when it is made. */
+function failureOf(change: Promise<void>): Promise<unknown> {
+  return change.then(
+    () => undefined,
+    (err: unknown) => err
+  )
 }
 
 describe("the vault", () => {
@@ -523,14 +548,6 @@ describe("a key the Keychain asks to have sealed again", () => {
 
 // A later build may seal under a name this one lacks, or under a slot this one's sources do not have.
 describe("an entry under a name the vault cannot read", () => {
-  const LATER_SLOT = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.newSlot"
-
-  /** A file's text as the vault writes it, for these entries in this order. */
-  function textOf(entries: Array<[string, string]>): string {
-    // Made in one step: written as an object literal, the member named __proto__ would be missing from the text.
-    return `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`
-  }
-
   /**
    * A vault on a file the test wrote: `OPENAI_KEY` as the Keychain seals it (`sealedKey`), among three entries under names
    * this build cannot read, each of which looks like a seal. `entries` is what the file holds, in the file's order.
@@ -597,13 +614,6 @@ describe("an entry under a name the vault cannot read", () => {
 })
 
 describe("a vault file that cannot be read", () => {
-  const UNREADABLE: Array<[string, string, string]> = [
-    ["is not JSON", `{"openai.apiKey": "enc:${OPENAI_KEY}`, "SyntaxError"],
-    ["holds something that is no sealed key", JSON.stringify({ "openai.apiKey": 7 }), "not_a_vault"],
-    ["holds an empty text", JSON.stringify({ "openai.apiKey": "" }), "not_a_vault"],
-    ["holds a list", JSON.stringify(["enc:YQ=="]), "not_a_vault"]
-  ]
-
   it.each(UNREADABLE)("holds no key when it %s, and is reported without a word of what it holds", async (_how, text, error) => {
     const { vault, file, warn } = vaultOn()
     fs.writeFileSync(file, text)
@@ -660,5 +670,161 @@ describe("a vault file that cannot be written", () => {
     expect(() => vault.remove("openai.apiKey")).toThrow(/^The key was not removed: .*data folder \(ENOENT\)\. .* remove it again\.$/)
 
     expect(told).toEqual([])
+  })
+})
+
+// The shell seals one for each slot of an account's source, under a name made of the account's id and the slot.
+describe("a secret of a source's account", () => {
+  it("is sealed under its name and opens again, and the file holds no stretch of it", async () => {
+    const { vault, file, warn } = vaultOn()
+
+    await vault.set(SOURCE_SECRET, SOURCE_TOKEN)
+
+    expect(await vault.open(SOURCE_SECRET)).toBe(SOURCE_TOKEN)
+    expect(namesIn(file)).toEqual([SOURCE_SECRET])
+    const text = fs.readFileSync(file, "utf8")
+    // Any eight characters in a row of the secret would do to find it by.
+    const stretches = Array.from({ length: SOURCE_TOKEN.length - 7 }, (_unused, start) => SOURCE_TOKEN.slice(start, start + 8))
+    expect(stretches.filter((stretch) => text.includes(stretch))).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("is not among the names of the keys, which stay in the protocol's order", async () => {
+    const { vault } = vaultOn()
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    await vault.set(SOURCE_SECRET, SOURCE_TOKEN)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+
+    expect(await vault.names()).toEqual(["openai.apiKey", "deepgram.apiKey"])
+  })
+
+  it("is told to the listeners like a key, when it is sealed and when it is removed", async () => {
+    const { vault, file, told } = vaultOn()
+    const heldWhenTold: string[][] = []
+    vault.onChange(() => heldWhenTold.push(namesIn(file)))
+
+    await vault.set(SOURCE_SECRET, SOURCE_TOKEN)
+    vault.remove(SOURCE_SECRET)
+
+    expect(told).toEqual([
+      { name: SOURCE_SECRET, value: SOURCE_TOKEN },
+      { name: SOURCE_SECRET, value: null }
+    ])
+    expect(heldWhenTold).toEqual([[SOURCE_SECRET], []])
+  })
+
+  // The changes of a name are made in the order they were asked for, under a source's name as under a key's.
+  it("is not saved once its name was removed while the Keychain sealed it", async () => {
+    const keychain = changingKeychain()
+    const { vault, file, told } = vaultOn(keychain)
+    const sealing = keychain.holdSealOf(SOURCE_TOKEN)
+    const saving = vault.set(SOURCE_SECRET, SOURCE_TOKEN)
+    await sealing
+
+    vault.remove(SOURCE_SECRET)
+    keychain.release()
+    await expect(saving).resolves.toBeUndefined()
+
+    expect(namesIn(file)).toEqual([])
+    expect(await vault.open(SOURCE_SECRET)).toBeNull()
+    expect(told).toEqual([{ name: SOURCE_SECRET, value: null }])
+  })
+
+  it("is not saved when the Keychain cannot seal it, in words that speak of a credential", async () => {
+    const broken = { encryptStringAsync: () => Promise.reject(new Error("made-up failure of the Keychain")) }
+    const { vault, file, warn, told } = vaultOn(standInStorage(broken))
+
+    const failure = await failureOf(vault.set(SOURCE_SECRET, SOURCE_TOKEN))
+
+    expect(failure).toBeInstanceOf(VaultError)
+    expect((failure as VaultError).message).toMatch(/^The credential was not saved: .*Keychain.*then try again\.$/)
+    // The words go by the name: on the same vault, a key is still spoken of as a key.
+    await expect(vault.set("openai.apiKey", OPENAI_KEY)).rejects.toThrow(/^The key was not saved: .*Keychain.* save the key again\.$/)
+    expect(fs.existsSync(file)).toBe(false)
+    expect(told).toEqual([])
+    expect(warn.mock.calls).toEqual([
+      ["vault", "key not sealed", { name: SOURCE_SECRET, error: "Error" }],
+      ["vault", "key not sealed", { name: "openai.apiKey", error: "Error" }]
+    ])
+    expect(JSON.stringify([(failure as VaultError).message, warn.mock.calls])).not.toContain(SOURCE_TOKEN)
+  })
+
+  it("is not saved when the file cannot be written, in words that speak of a credential", async () => {
+    const { vault, told } = vaultOn(standInStorage(), path.join(ownTempHome().home, "no-such-folder", "vault.json"))
+
+    const failure = await failureOf(vault.set(SOURCE_SECRET, SOURCE_TOKEN))
+
+    expect(failure).toBeInstanceOf(VaultError)
+    expect((failure as VaultError).message).toMatch(/^The credential was not saved: .*data folder \(ENOENT\)\. .*then try again\.$/)
+    // What the file system threw lies under it, for whoever logs the failure by its code.
+    expect((failure as VaultError).cause).toMatchObject({ code: "ENOENT" })
+    await expect(vault.set("openai.apiKey", OPENAI_KEY)).rejects.toThrow(
+      /^The key was not saved: .*data folder \(ENOENT\)\. .* save it again\.$/
+    )
+    expect(told).toEqual([])
+  })
+
+  // What such a file holds may be whole, as one a later build wrote: a key's save replaces it, and the shell's own never does.
+  it.each(UNREADABLE)("is not saved when the file %s, which is left as it was written, and nobody is told", async (_how, text, error) => {
+    const { vault, file, warn, told } = vaultOn()
+    fs.writeFileSync(file, text)
+
+    const failure = await failureOf(vault.set(SOURCE_SECRET, SOURCE_TOKEN))
+
+    expect(failure).toBeInstanceOf(VaultError)
+    expect((failure as VaultError).message).toMatch(/^The credential was not saved: Kuroko cannot read vault\.json .*then try again\.$/)
+    // No call failed: the vault itself refused, so nothing lies under the refusal.
+    expect((failure as VaultError).cause).toBeUndefined()
+    expect(fs.readFileSync(file, "utf8")).toBe(text)
+    expect(told).toEqual([])
+    expect(warn.mock.calls).toEqual([["vault", "file not read", { error }]])
+  })
+
+  it("is not removed from a file that cannot be read, which is left as it was written", () => {
+    const { vault, file, told } = vaultOn()
+    fs.writeFileSync(file, "not a vault")
+
+    expect(() => vault.remove(SOURCE_SECRET)).toThrow(VaultError)
+
+    expect(fs.readFileSync(file, "utf8")).toBe("not a vault")
+    expect(told).toEqual([])
+  })
+})
+
+// What the shell holds the core's accounts against: an entry counts whether or not it opens, and whatever its name.
+describe("the names a vault's file holds", () => {
+  it("are every name in the file's order, a key's, a source's and one this build cannot read", () => {
+    // A Keychain that opens nothing: the names are the file's own, whatever would open.
+    const { vault, file, warn } = vaultOn(standInStorage({ isAsyncEncryptionAvailable: () => Promise.resolve(false) }))
+    const names = ["deepgram.apiKey", LATER_SLOT, SOURCE_SECRET, "__proto__", "openai.apiKey"]
+    fs.writeFileSync(file, textOf(names.map((name): [string, string] => [name, "enc:YQ=="])))
+    expect(fs.readFileSync(file, "utf8")).toContain('"__proto__"')
+
+    expect(vault.held()).toEqual(names)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("are none where there is no file", () => {
+    const { vault, file, warn } = vaultOn()
+
+    expect(vault.held()).toEqual([])
+    expect(fs.existsSync(file)).toBe(false)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it.each(UNREADABLE)("are not known when the file %s", (_how, text, error) => {
+    const { vault, file, warn } = vaultOn()
+    fs.writeFileSync(file, text)
+
+    expect(vault.held()).toBeNull()
+    expect(warn.mock.calls).toEqual([["vault", "file not read", { error }]])
+  })
+
+  it("are not known when a folder lies in the file's place", () => {
+    const { vault, file, warn } = vaultOn()
+    fs.mkdirSync(file)
+
+    expect(vault.held()).toBeNull()
+    expect(warn.mock.calls).toEqual([["vault", "file not read", { error: "EISDIR" }]])
   })
 })

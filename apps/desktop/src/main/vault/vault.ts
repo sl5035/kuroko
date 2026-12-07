@@ -1,8 +1,11 @@
 import fs from "node:fs"
-import { SECRET_NAMES, type SecretName } from "@kuroko/protocol"
+import { parseSourceSecretName, SECRET_NAMES, type SecretName, type SourceSecretName } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
 import { errorLabel, type Logger } from "../services/logger"
 import type { KeychainBox } from "./secretBox"
+
+/** A name the vault seals under: a provider's key, or a secret of an account of a source. */
+export type VaultName = SecretName | SourceSecretName
 
 /** What the file holds: each entry sealed, under its name. One whose name this build cannot read is kept as it was written. */
 type SealedKeys = Record<string, string>
@@ -20,6 +23,11 @@ function sealedKeys(parsed: unknown): SealedKeys | null {
   return sealed.length === entries.length ? Object.fromEntries(sealed) : null
 }
 
+/** Whether a name is a secret of a source's account's, and no provider's key's. */
+export function isSourceSecret(name: string): name is SourceSecretName {
+  return parseSourceSecretName(name) !== undefined
+}
+
 /** A key could not be saved or removed. The message is for the user: what happened, and what to do next. */
 export class VaultError extends Error {
   override name = "VaultError"
@@ -33,7 +41,7 @@ export interface VaultDeps {
 
 /** A key that was saved under a name, or removed from it: `value` is the key, or null once none is saved. */
 export interface VaultChange {
-  name: SecretName
+  name: VaultName
   value: string | null
 }
 
@@ -46,7 +54,7 @@ export class Vault {
   // A save takes a turn of the Keychain and a removal none, so each change is numbered as it is asked for. `made` is
   // the number of the newest one the file holds under a name: a save that was asked for before it writes nothing.
   private asked = 0
-  private readonly made = new Map<SecretName, number>()
+  private readonly made = new Map<VaultName, number>()
 
   constructor(
     private readonly file: string,
@@ -54,7 +62,7 @@ export class Vault {
   ) {}
 
   /** Seals a key and saves it under a name. Rejects with VaultError, with nothing written, when it cannot be sealed or saved. */
-  async set(name: SecretName, value: string): Promise<void> {
+  async set(name: VaultName, value: string): Promise<void> {
     this.asked += 1
     const turn = this.asked
     let sealed: string
@@ -63,9 +71,13 @@ export class Vault {
     } catch (err) {
       this.deps.logger.warn(SCOPE, "key not sealed", { name, error: errorLabel(err) })
       throw new VaultError(
-        t(
-          "The key was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then save the key again."
-        ),
+        isSourceSecret(name)
+          ? t(
+              "The credential was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then try again."
+            )
+          : t(
+              "The key was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then save the key again."
+            ),
         { cause: err }
       )
     }
@@ -73,18 +85,27 @@ export class Vault {
     // for this one it went well: the key was saved first and then replaced or removed, in the order that was asked.
     if ((this.made.get(name) ?? 0) > turn) return
     // The file is read only once the key is sealed, and written in the same turn: of two saves at once neither is lost.
-    this.write({ ...this.read(), [name]: sealed }, (code) =>
-      t("The key was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then save it again.", {
-        code
-      })
+    this.write({ ...this.kept(name), [name]: sealed }, (code) =>
+      isSourceSecret(name)
+        ? t(
+            "The credential was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then try again.",
+            { code }
+          )
+        : t(
+            "The key was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then save it again.",
+            { code }
+          )
     )
     this.made.set(name, turn)
     this.changed({ name, value })
   }
 
-  /** Removes the key saved under a name, if one is. Throws VaultError when the file cannot be written. */
-  remove(name: SecretName): void {
-    const { [name]: _removed, ...kept } = this.read()
+  /**
+   * Removes the key saved under a name, if one is. Throws VaultError when the file cannot be written, and under a
+   * source's name also when it cannot be read.
+   */
+  remove(name: VaultName): void {
+    const { [name]: _removed, ...kept } = this.kept(name)
     this.write(kept, (code) =>
       t(
         "The key was not removed: Kuroko could not write to its data folder ({code}). Check that you can write there, then remove it again.",
@@ -106,8 +127,17 @@ export class Vault {
   }
 
   /** The key saved under a name, or null when none is, and when it cannot be opened: that is reported, by its name alone. */
-  open(name: SecretName): Promise<string | null> {
+  open(name: VaultName): Promise<string | null> {
     return this.opened(name, this.read()[name])
+  }
+
+  /**
+   * Every name the file holds an entry under, opened or not, and whether or not this build can read the name. Null
+   * when the file cannot be read: nothing is known then of what it holds.
+   */
+  held(): string[] | null {
+    const sealed = this.load()
+    return sealed === null ? null : Object.keys(sealed)
   }
 
   /** Hears of each key that was saved or removed, once the file holds the change, with the key that was saved. */
@@ -119,7 +149,7 @@ export class Vault {
     for (const listener of this.listeners) listener(change)
   }
 
-  private async opened(name: SecretName, sealed: string | undefined): Promise<string | null> {
+  private async opened(name: VaultName, sealed: string | undefined): Promise<string | null> {
     if (sealed === undefined) return null
     try {
       const { plain, reseal } = await this.deps.box.decrypt(sealed)
@@ -136,7 +166,7 @@ export class Vault {
    * Seals a key again, which the Keychain asks for once its own key has changed, and puts the new seal in the file unless
    * the file no longer holds the one that was opened. It never rejects: the old seal still opens, so a failure is only reported.
    */
-  private async sealAgain(name: SecretName, sealed: string, plain: string): Promise<void> {
+  private async sealAgain(name: VaultName, sealed: string, plain: string): Promise<void> {
     try {
       const again = await this.deps.box.encrypt(plain)
       // Read only now, and written in the same turn: a key that was replaced or removed meanwhile stays as the user left it.
@@ -149,15 +179,36 @@ export class Vault {
 
   /** What the file holds. No file is a vault with no key in it; one that cannot be read is reported and holds none either. */
   private read(): SealedKeys {
+    return this.load() ?? {}
+  }
+
+  /**
+   * What a change under a name is made to: what the file holds. A file that cannot be read is replaced by a key's change,
+   * and left as it is by a change of a source's secret, which throws VaultError: what it holds may be whole.
+   */
+  private kept(name: VaultName): SealedKeys {
+    const held = this.load()
+    if (held !== null) return held
+    if (!isSourceSecret(name)) return {}
+    throw new VaultError(
+      t(
+        "The credential was not saved: Kuroko cannot read vault.json in its data folder, and left that file as it is. Make it readable, or move it away to start again with nothing saved, then try again."
+      )
+    )
+  }
+
+  /** What the file holds, or null for one that cannot be read, which is reported. No file is a vault with nothing in it. */
+  private load(): SealedKeys | null {
     let sealed: SealedKeys | null
     try {
       sealed = sealedKeys(JSON.parse(fs.readFileSync(this.file, "utf8")))
     } catch (err) {
-      if (errorLabel(err) !== "ENOENT") this.deps.logger.warn(SCOPE, "file not read", { error: errorLabel(err) })
-      return {}
+      if (errorLabel(err) === "ENOENT") return {}
+      this.deps.logger.warn(SCOPE, "file not read", { error: errorLabel(err) })
+      return null
     }
     if (sealed === null) this.deps.logger.warn(SCOPE, "file not read", { error: NOT_A_VAULT })
-    return sealed ?? {}
+    return sealed
   }
 
   /** Replaces the file. Throws VaultError when it cannot, with the words `failed` has for the code of what went wrong. */

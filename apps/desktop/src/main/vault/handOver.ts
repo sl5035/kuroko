@@ -1,7 +1,7 @@
 import type { Client, SecretName } from "@kuroko/protocol"
 import { errorLabel, type Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
-import type { Vault } from "./vault"
+import { isSourceSecret, type Vault } from "./vault"
 
 export interface KeyHandOverDeps {
   vault: Pick<Vault, "names" | "open" | "onChange">
@@ -75,6 +75,8 @@ export function handOverKeys({ vault, core, logger }: KeyHandOverDeps): KeyHandO
   coreChanged()
   core.onChange(coreChanged)
   vault.onChange(({ name, value }) => {
+    // A secret of a source's account is handed to no core yet.
+    if (isSourceSecret(name)) return
     changes.set(name, (changes.get(name) ?? 0) + 1)
     if (value === null) gone.add(name)
     else gone.delete(name)

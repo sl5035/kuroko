@@ -26,6 +26,7 @@ import type { MeetingNotice } from "../src/shared/meeting"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
+const SOURCE_SECRET = "source.01JABCDEFGHJKMNPQRSTVWXYZ0.token"
 
 /** Stands in for Electron's safeStorage: what it seals holds no stretch of the key. `available` is the test's to turn off. */
 function standInKeychain() {
@@ -387,6 +388,7 @@ describe("a key a window sends", () => {
   // The protocol's own schemas of a key's name and of a key: the core would refuse the same.
   const NOT_A_KEY: Array<[string, unknown]> = [
     ["under a name the protocol lacks", { name: "other.apiKey", value: MADE_UP_KEY }],
+    ["under the name of a source's secret", { name: SOURCE_SECRET, value: MADE_UP_KEY }],
     ["under no name", { value: MADE_UP_KEY }],
     ["empty", { name: "openai.apiKey", value: "" }],
     ["blank", { name: "openai.apiKey", value: "   " }],
@@ -418,6 +420,7 @@ describe("a key a window sends", () => {
 
   const NOT_A_NAME: Array<[string, unknown]> = [
     ["a name the protocol lacks", { name: "other.apiKey" }],
+    ["the name of a source's secret", { name: SOURCE_SECRET }],
     ["a name with something more", { name: "openai.apiKey", value: null }],
     ["a name as text alone", "openai.apiKey"],
     ["nothing", undefined]
@@ -431,6 +434,17 @@ describe("a key a window sends", () => {
 
     expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^Kuroko can't tell which key to remove\./) })
     expect(await vault.names()).toEqual(["openai.apiKey"])
+  })
+
+  // Only the shell's own code seals and drops a source's secret: the channel holds a name to the names of the keys.
+  it("leaves a source's secret in the vault when a window asks to remove it by name", async () => {
+    const { invoke, vault } = bridge()
+    await vault.set(SOURCE_SECRET, "made-up-token-of-a-source")
+
+    const reply = await invoke("vault:remove", { name: SOURCE_SECRET })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^Kuroko can't tell which key to remove\./) })
+    expect(vault.held()).toEqual([SOURCE_SECRET])
   })
 
   it("is not saved when the Keychain cannot seal it, and the window is answered with the vault's own words for that", async () => {
