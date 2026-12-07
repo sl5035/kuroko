@@ -25,7 +25,7 @@ An admin sees the workspace's keys in the same place as that switch, and can rev
 
 - **The people of the workspace,** and **of each team you chose** its issues with their history (who an issue was assigned to, its state, its due date and its priority), the comments on them, and its projects.
 - **How often:** each of these every 2 minutes, and less often for an account of more than 6 teams. Once a day it also lists what each team holds, to learn what is gone.
-- **At what pace:** at most half of what Linear allows you in an hour, which on the day below was 2,500 requests and 3,000,000 points for all your keys together. Where a request would leave less than half, Kuroko waits.
+- **At what pace:** Linear allows you so much in an hour, which on the day below was 2,500 requests and 3,000,000 points for all your keys together, and gives it back evenly as the hour passes. Kuroko keeps half of each in reserve where it can: where the next page of a long read or of a listing would leave less than half, it waits until the half is back. That does not hold what it uses in an hour to half, since it may spend whatever Linear gives back above the half. Three things are asked for whatever is left: the regular look for changes, which by itself takes at most a quarter of the requests, the first page of what changed, and an item read again by its id.
 - **From which host:** `api.linear.app`, and no other.
 - **What it never does:** write to Linear, follow a link, or fetch an attachment.
 
