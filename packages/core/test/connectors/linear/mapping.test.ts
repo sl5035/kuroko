@@ -22,6 +22,7 @@ import {
   type IssueNode,
   type ProjectNode
 } from "../../../src/connectors/linear/schemas"
+import { append, deriveQueued, openBench, search, storedEvents, type Bench } from "../../ingest/support"
 import {
   ADA,
   APP,
@@ -168,6 +169,12 @@ function textOf(event: SourceEvent): string | undefined {
   return event.payload !== null && "text" in event.payload ? event.payload.text : undefined
 }
 
+/** What a store still holds of a title: the objects with a stored version that holds it, and how many chunks search finds by it. */
+function heldOf({ db }: Bench, title: string): { events: string[]; chunks: number } {
+  const versions = storedEvents(db).filter(({ payload }) => JSON.stringify(payload).includes(title))
+  return { events: versions.map(({ objectId }) => objectId), chunks: search(db, title).length }
+}
+
 describe("the mapping of an issue", () => {
   test("makes of the worked issue the event worked out by hand", () => {
     const node = issueSchema.parse(ENG_3)
@@ -190,7 +197,7 @@ describe("the mapping of an issue", () => {
       source: "linear",
       objectId: "issue:5b0e4d1c-0000-4000-8000-000000000406",
       kind: "issue",
-      sourceVersion: "2026-10-10T09:30:00.000Z",
+      sourceVersion: "2026-10-10T09:30:00.000Z+trashed",
       via: "backfill",
       occurredAt: "2026-10-10T09:30:00.000Z",
       actorRef: null,
@@ -575,7 +582,7 @@ describe("the mapping of a comment, a project and a person", () => {
       source: "linear",
       objectId: "project:5b0e4d1c-0000-4000-8000-000000000302",
       kind: "document",
-      sourceVersion: "2026-10-09T15:00:00.000Z",
+      sourceVersion: "2026-10-09T15:00:00.000Z+trashed",
       via: "poll",
       occurredAt: "2026-10-09T15:00:00.000Z",
       actorRef: null,
@@ -674,5 +681,29 @@ describe("the mapping of a comment, a project and a person", () => {
     ]
 
     expect(events.map((event) => sourceEventSchema.parse(event))).toStrictEqual(events)
+  })
+})
+
+describe("the deletion of a trashed issue, stored after the issue it deletes", () => {
+  const TITLE = "Quayside ledger"
+  const STORED = issue({ title: TITLE })
+
+  // Nobody has seen whether Linear's trash moves an item's `updatedAt`: the deletion has to erase either way.
+  test.each([
+    ["though the trash left the issue's time as it was", STORED.updatedAt],
+    ["where the trash moved the issue's time by a millisecond", "2026-10-10T09:30:00.001Z"]
+  ])("is stored as an event of its own and erases the issue from the log and from search, %s", async (_name, updatedAt) => {
+    const bench = openBench()
+    append(bench, [issueEvent(STORED, [], CONTEXT)])
+    await deriveQueued(bench)
+    const before = heldOf(bench, TITLE)
+
+    const stored = append(bench, [issueEvent({ ...STORED, trashed: true, updatedAt }, [], CONTEXT)])
+    await deriveQueued(bench)
+
+    expect(before).toEqual({ events: [issueObjectId(STORED.id)], chunks: 1 })
+    // An event's identity holds no `op`: under the name of the version it deletes, the deletion would count as that version.
+    expect(stored).toMatchObject({ inserted: 1, duplicates: 0 })
+    expect(heldOf(bench, TITLE)).toEqual({ events: [], chunks: 0 })
   })
 })

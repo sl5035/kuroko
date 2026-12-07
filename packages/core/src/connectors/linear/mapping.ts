@@ -173,9 +173,12 @@ function versionOf(kind: EventKind, objectId: string, node: { updatedAt: string 
   return { source: SOURCE, objectId, kind, sourceVersion: node.updatedAt, via, occurredAt: node.updatedAt }
 }
 
-/** A deletion under the version its item's time names. It has no content, and no actor: nothing read says whose act it was. */
+/**
+ * A deletion at its item's time, named apart from the version it deletes: an event's identity holds no `op`, and under that
+ * version's name the log would take it for the version where trashing left the item's time as it was. It names no actor.
+ */
 function deletionOf(version: Version, visibility: Visibility): SourceEvent {
-  return { ...version, actorRef: null, visibility, op: "tombstone", payload: null }
+  return { ...version, sourceVersion: `${version.sourceVersion}+trashed`, actorRef: null, visibility, op: "tombstone", payload: null }
 }
 
 /** The id a person has in every event, for Linear's own id of them; null for nobody. */

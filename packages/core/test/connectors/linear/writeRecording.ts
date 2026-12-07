@@ -74,7 +74,8 @@ const HOLDS = [
   version("issue:", "402", 6, "12:00"),
   version("issue:", "403", 8, "09:00"),
   version("issue:", "404", 9, "14:00"),
-  version("issue:", "405", 9, "16:00"),
+  // ENG-5 is in the trash: its one version is its deletion, which is named apart from the version it deletes.
+  { ...version("issue:", "405", 9, "16:00"), sourceVersion: "2026-10-09T16:00:00.000Z+trashed" },
   version("issue:", "406", 10, "09:30"),
   version("issue:", "407", 9, "17:00"),
   version("issue:", "408", 10, "09:20"),
