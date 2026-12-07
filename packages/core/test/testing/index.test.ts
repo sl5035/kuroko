@@ -47,4 +47,20 @@ describe("the testing entry", () => {
       ])
     )
   })
+
+  test("exports the recorder's commands, the scan and the shape", () => {
+    expect(Object.keys(testing)).toEqual(
+      expect.arrayContaining([
+        "RECORDER_COMMANDS",
+        "RECORDER_USAGE",
+        "runRecorder",
+        "secretVariable",
+        "scanRecordings",
+        "scanText",
+        "readShape",
+        "shapeOf",
+        "shapeProblems"
+      ])
+    )
+  })
 })
