@@ -4,7 +4,13 @@ import { z } from "zod"
 
 /** A time as GitHub writes it, in whole seconds. */
 export const GITHUB_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
-const timeSchema = z.string().regex(GITHUB_TIME)
+
+// The runtime takes a day its month lacks for a day of the next month: a time is a moment only if it reads back as it was written.
+function isMoment(time: string): boolean {
+  const at = Date.parse(time)
+  return !Number.isNaN(at) && new Date(at).toISOString() === `${time.slice(0, 19)}.000Z`
+}
+const timeSchema = z.string().regex(GITHUB_TIME).refine(isMoment)
 
 /** Someone as an issue, a comment or a timeline event shows them. `type` is where GitHub marks a bot: it is then "Bot". */
 export const userSchema = z.object({

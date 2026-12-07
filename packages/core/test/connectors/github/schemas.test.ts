@@ -230,6 +230,42 @@ describe("the reading of GitHub's replies", () => {
     expect(["2026-10-10T09:00:00Z", "2026-10-10T09:00:00.000Z"].map((time) => GITHUB_TIME.test(time))).toEqual([true, false])
   })
 
+  test("takes no time of GitHub's form that no clock shows, wherever it reads a time", () => {
+    // A row's own two times, a merge's, an event's and a review's, then what a row and a timeline's entry say of themselves.
+    const taken = (time: string): boolean[] => [
+      issueSchema.safeParse({ ...ISSUE, created_at: time }).success,
+      issueSchema.safeParse({ ...ISSUE, updated_at: time }).success,
+      issueSchema.safeParse({ ...PULL_REQUEST, pull_request: { merged_at: time } }).success,
+      issueCommentSchema.safeParse({ ...ISSUE_COMMENT, created_at: time }).success,
+      issueCommentSchema.safeParse({ ...ISSUE_COMMENT, updated_at: time }).success,
+      reviewCommentSchema.safeParse({ ...REVIEW_COMMENT, updated_at: time }).success,
+      timelineEventSchema.safeParse({ event: "reopened", created_at: time, actor: THEO }).success,
+      timelineEventSchema.safeParse({ event: "reviewed", user: MAYA, state: "approved", submitted_at: time }).success,
+      rowLabelsSchema.parse({ updated_at: time }).updated_at === time,
+      timelineActSchema.parse({ created_at: time }).created_at === time,
+      timelineActSchema.parse({ submitted_at: time }).submitted_at === time
+    ]
+    const everywhere = [true, true, true, true, true, true, true, true, true, true, true]
+    const nowhere = everywhere.map(() => false)
+    // Second 60, minute 60, hour 24, month 13, month nought, day nought, day 32, and a day its month lacks, in a leap year or not.
+    const never = [
+      "2026-10-10T09:00:60Z",
+      "2026-10-10T09:60:00Z",
+      "2026-10-10T24:00:00Z",
+      "2026-13-10T09:00:00Z",
+      "2026-00-10T09:00:00Z",
+      "2026-10-00T09:00:00Z",
+      "2026-10-32T09:00:00Z",
+      "2028-02-30T09:00:00Z",
+      "2026-02-29T09:00:00Z"
+    ]
+    // The last second of an hour, of a day and of a year, the last day of a month, and the 29th of February in a year that has one.
+    const shown = ["2026-10-10T09:59:59Z", "2026-10-10T23:59:59Z", "2026-12-31T23:59:59Z", "2026-10-31T09:00:00Z", "2028-02-29T09:00:00Z"]
+
+    expect(shown.map(taken)).toEqual(shown.map(() => everywhere))
+    expect(never.map(taken)).toEqual(never.map(() => nowhere))
+  })
+
   test("refuses an id of 0 and takes 1", () => {
     const ids: [z.ZodType, object, string][] = [
       [userSchema, MAYA, "id"],

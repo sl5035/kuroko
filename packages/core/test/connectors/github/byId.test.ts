@@ -329,6 +329,24 @@ describe("the asking of GitHub for items by id", () => {
     expect(askedOf(platform)).toEqual([issueAt(12), commentAt(9001), reviewCommentAt(9101), reviewCommentAt(9001)])
   })
 
+  test("sets aside an item whose time is of GitHub's form and no moment, and answers for the rest", async () => {
+    // Second 60, as a leap second is written: no reading can be timed by it.
+    const never = commentRow(9001, "2026-10-10T09:00:60Z")
+    const sound = commentRow(9002, "2026-10-10T09:05:00Z")
+    const { platform, fetch } = askOn([get(commentAt(9001), found(never)), get(commentAt(9002), found(sound)), REPOSITORY_REPLY])
+
+    const reading = await fetch(COMMENTS, [commentRef("comments", 9001), commentRef("comments", 9002)])
+
+    expect(reading).toStrictEqual({
+      events: issueCommentEvents(REPOSITORY, sound, "poll"),
+      gone: [],
+      failures: [{ source: "github", kind: "comment", objectId: "comment:9001", reason: "schema_drift" }],
+      at: "2026-10-10T10:00:00.000Z"
+    })
+    // Nothing is asked for the row that does not fit: the repository is asked for at the comment after it.
+    expect(askedOf(platform)).toEqual([commentAt(9001), commentAt(9002), REPOSITORY_PATH])
+  })
+
   test("sets aside an item whose own request answers a status nobody reads, and answers for the rest", async () => {
     const four = [9001, 9002, 9003, 9004].map((id) => commentRef("comments", id))
     const { platform, fetch } = askOn([

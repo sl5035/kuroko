@@ -1180,6 +1180,35 @@ describe("the reading of a GitHub list from its cursor", () => {
     named.platform.logger.assertNoContent([PLANTED])
   })
 
+  test("reads no time from a row whose time no clock shows: the row is one failure, and the rows after it are read", async () => {
+    // Both have the form of GitHub's times. As texts, the first lies inside the window and the second past its end.
+    const never = [commentRow(9001, at("09:00:60")), commentRow(9002, at("09:61:00"))]
+    const sound = commentRow(9003, at("09:05:00"))
+    const closing = `${COMMENTS_LIST}&since=${at("09:05:00")}`
+    const { platform, read } = feedOn([
+      get(COMMENTS_LIST, json(200, [...never, sound])),
+      REPOSITORY_REPLY,
+      get(closing, json(200, [sound], { etag: 'W/"closing"' }))
+    ])
+
+    const batches = await read(COMMENTS)
+
+    // Neither row moves the cursor or ends the read, and neither is stored under a time that is none.
+    expect(batches).toStrictEqual([
+      {
+        events: issueCommentEvents(REPOSITORY, sound, "backfill"),
+        cursor: { v: 1, from: at("09:05:00"), seen: [9003], etag: null, caughtUp: false },
+        failures: [
+          { source: "github", kind: "comment", objectId: "comment:9001", reason: "schema_drift" },
+          { source: "github", kind: "comment", objectId: "comment:9002", reason: "schema_drift" }
+        ]
+      },
+      { events: [], cursor: { v: 1, from: at("09:05:00"), seen: [9003], etag: 'W/"closing"', caughtUp: true }, failures: [] }
+    ])
+    // No request names such a time.
+    expect(askedOf(platform)).toEqual([COMMENTS_LIST, REPOSITORY_PATH, closing])
+  })
+
   test("moves its cursor past a comment a bot wrote, which it stores nothing of", async () => {
     const fromBot = `${COMMENTS_LIST}&since=${at("09:02:00")}`
     const [byBot, byQuietBot] = [
