@@ -244,6 +244,16 @@ describe("a person's own event", () => {
     expect(names(db, MAYA)).toEqual(["name:Maya Helper", "handle:deploy"])
     expect(resolveName(db, "Maya")).toEqual(onlyPerson(ownPerson(MAYA_CHAT)))
   })
+
+  test("of a bot whose handle is its name of several words written with a sign gives that name, and neither a handle nor a given name", () => {
+    const db = timelineDatabase()
+
+    recordPerson(db, version(MAYA, { displayName: "Linear Sync", handle: "linear-sync", bot: true }))
+
+    expect(names(db, MAYA)).toEqual(["name:Linear Sync"])
+    for (const name of ["Linear Sync", "linear-sync"]) expect(resolveName(db, name), name).toEqual(onlyPerson(ownPerson(MAYA)))
+    expect(resolveName(db, "Linear")).toEqual([])
+  })
 })
 
 describe("a later version of a person's event", () => {
