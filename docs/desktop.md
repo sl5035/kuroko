@@ -175,6 +175,7 @@ In a live meeting:
 - The shell's log is written by `src/main/services/logger.ts`. Anything shaped like a key or a token is cut short before a line is written (`redact`).
 - **Content stays out of the log.** Of an error the shell logs its code or its name and never its message, which could quote anything (`errorLabel`). Of a call it refused, the bridge logs the code, and the method only when it is a name from the protocol's table.
 - A window's console warnings and errors, and what it sends on `app:log`, go to the same file.
+- **Where a secret is typed, a window logs words alone.** A window's line is written with whatever it brings, and `redact` cuts short only what is shaped like a model's key or follows `Bearer` or `Token`. So a file of the interface in which a secret is typed or sent logs a level, a scope and a message that are each written out, and `tests/no-secret-logged.test.ts` fails when it logs anything else, on `app:log` or on its console.
 
 ## Packaging and signing
 
