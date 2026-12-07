@@ -386,6 +386,39 @@ describe("the objects an answer was cut from", () => {
     }
   )
 
+  // A deletion takes the chunk cut from a newer version too, and the cut it asks for writes that chunk again as it was: a line
+  // of the reply is held back while the chunk is gone, and passes once it is stored as the model was sent it.
+  test.each([
+    ["shows no further line while the chunk is gone", false, 1],
+    ["shows its next line once the chunk is cut again as it was", true, 2]
+  ])(
+    "keep the answer from storing what it said when a deletion of one is stored behind its newest version after a line of it was shown: it %s",
+    async (_what, cutAgain, lines) => {
+      const bench = await seededBench()
+      const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+      const afterTheHeadline = pause()
+      runner.reply(said(`${HEADLINE}\n`, 400), afterTheHeadline.step, said(`${BULLET}\n`), ended())
+      const chunksOfIt = (): number => bench.db.all("SELECT 1 FROM chunk WHERE title = ?", KICKOFF_TITLE).length
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await afterTheHeadline.reached
+      // The message's one version is of 09:00 that day: this deletion lies a minute behind it, and erases no version.
+      append(bench, [removal("tombstone", KICKOFF_MESSAGE, at(-1))])
+      const atOnce = chunksOfIt()
+      if (cutAgain) await deriveQueued(bench)
+      const asTheReplyGoesOn = chunksOfIt()
+      afterTheHeadline.resume()
+      const end = await told.end(id)
+
+      expect({ atOnce, asTheReplyGoesOn }).toEqual({ atOnce: 0, asTheReplyGoesOn: cutAgain ? 1 : 0 })
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(told.kinds(id).filter((kind) => kind === "line")).toHaveLength(lines)
+      expect(newestVersion(bench.db, KICKOFF)).toMatchObject({ op: "upsert" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+      expect(objectsOf(bench)).toEqual([])
+    }
+  )
+
   test("keep an answer from storing what it said when the log received a deletion of one in the millisecond the answer was asked, and not when it received it 1 ms before", async () => {
     const bench = await seededBench()
     // Written anew and cut again before either question: neither answer is sent a word of the deleted version.
