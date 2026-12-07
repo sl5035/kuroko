@@ -152,6 +152,8 @@ export interface InvokeMap {
    * `secrets` holds one for each slot of the source. The window then asks the core to check it (`sources.check`).
    */
   "sources:connect": (request: { source: SourceName; label?: string; secrets: SourceSecrets }) => SourceConnectReply
+  /** Hands over a credential in place of an account's own. It is answered once the core uses it or has refused it. */
+  "sources:replace-credential": (request: { accountId: string; secrets: SourceSecrets }) => SourceCredentialReply
   /** Removes an account, everything read through it, and its credential. */
   "sources:remove": (request: { accountId: string }) => SourceRemoveReply
 }
@@ -216,6 +218,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "vault:set",
   "vault:remove",
   "sources:connect",
+  "sources:replace-credential",
   "sources:remove"
 ]
 

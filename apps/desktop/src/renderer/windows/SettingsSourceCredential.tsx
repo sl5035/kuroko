@@ -1,10 +1,10 @@
 import { useId, useState, type ReactNode } from "react"
 import type { SourceName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { SourceConnectReply } from "@shared/ipc"
+import type { SourceConnectReply, SourceCredentialReply } from "@shared/ipc"
 import { api, log } from "@/lib/api"
 import { core } from "@/lib/core"
-import { afterReply, connectFailureInWords, connectingInWords, sourceKind, typedLabel, typedSecrets } from "@/lib/sources"
+import { afterReply, connectFailureInWords, connectingInWords, sourceKind, typedLabel, typedSecrets, type Source } from "@/lib/sources"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { FIELD_LOOK } from "@/components/ui/fields"
@@ -156,6 +156,70 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
           {problem}
         </p>
       )}
+    </form>
+  )
+}
+
+interface ReplaceCredentialProps {
+  source: Source
+  /** Told what the shell answered, and nothing as a request is sent: the row says what became of the last one. */
+  onAnswered: (reply: SourceCredentialReply | null) => void
+  /** Called once the shell took the credential, for the core to be asked again. */
+  onReplaced: () => void
+}
+
+/**
+ * Hands over a credential in place of an account's own. It goes to the shell with the request and never comes back, and
+ * the shell answers only once the core uses it or has refused it: the row's other controls are not kept waiting for that.
+ */
+export function ReplaceCredential({ source, onAnswered, onReplaced }: ReplaceCredentialProps) {
+  const id = useId()
+  const [typed, setTyped] = useState<Typed>({})
+  const [busy, setBusy] = useState(false)
+  const { accountId } = source
+  const slots = source.secrets.map(({ slot }) => slot)
+  const secrets = typedSecrets(slots, typed)
+
+  const replace = async (): Promise<void> => {
+    if (secrets === null) return
+    setBusy(true)
+    onAnswered(null)
+    const reply = await api.invoke("sources:replace-credential", { accountId, secrets }).catch((): SourceCredentialReply => {
+      // The shell logs why it refused a request. Nothing of this one is logged from here, where the credential was typed.
+      log("error", "settings", "source request not carried")
+      return { ok: false, error: { code: "internal" } }
+    })
+    setBusy(false)
+    onAnswered(reply)
+    // Held against the account as it was drawn when the request was sent: whether a check had named anybody for it then.
+    const { emptied, check } = afterReply(reply, source)
+    if (emptied) setTyped({})
+    // Asked and not waited for: the row says how the check went.
+    if (check) void core.call("sources.check", { accountId })
+    if (reply.ok) onReplaced()
+  }
+
+  return (
+    <form
+      aria-labelledby={`${id}-heading`}
+      className="space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void replace()
+      }}
+    >
+      <h3 id={`${id}-heading`} className="text-ui font-medium text-fg-3">
+        {t("Replace the credential of {label}", { label: source.label })}
+      </h3>
+      <SecretFields source={source.source} slots={slots} typed={typed} onTyped={setTyped}>
+        <Button type="submit" variant="secondary" size="md" disabled={busy || secrets === null}>
+          {t("Replace")}
+        </Button>
+      </SecretFields>
+      {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
+      <p aria-live="polite" className="max-w-prose text-ui text-fg-3 empty:!mt-0">
+        {busy && t("Kuroko is checking the new credential with the source. This can take a few minutes while it is reading.")}
+      </p>
     </form>
   )
 }

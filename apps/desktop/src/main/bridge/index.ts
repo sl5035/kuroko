@@ -173,10 +173,11 @@ export function registerIpc(deps: IpcDeps): void {
   handle("vault:set", (_e, input) => keys.set(input))
   handle("vault:remove", (_e, input) => keys.remove(input))
 
-  // Sources. An account's credential goes with the account, so a window asks the shell to connect one and to remove one: no
-  // channel answers with a credential. What an account is set to read, and whether it is read, a window asks of the core.
+  // Sources. An account's credential goes with the account, so a window asks the shell to connect one, to replace its credential
+  // and to remove it: no channel answers with a credential. What an account reads, and whether it is read, a window asks the core.
   const accounts = sourceRequests(sources)
   handle("sources:connect", (_e, input) => accounts.connect(input))
+  handle("sources:replace-credential", (_e, input) => accounts.replaceCredential(input))
   handle("sources:remove", (_e, input) => accounts.remove(input))
 
   // Push events from services to every window.

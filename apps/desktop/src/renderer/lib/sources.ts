@@ -1,6 +1,6 @@
 import type { MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { CoreFailure, SourceConnectReply, SourceSecrets } from "@shared/ipc"
+import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { failureInWords } from "./unread"
@@ -214,7 +214,7 @@ export function candidateInWords({ candidate }: Pick<Source, "candidate">): stri
 }
 
 /** What a row can ask of its account. */
-export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose" | "remove"
+export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose" | "replace" | "remove"
 
 /** What a row draws for an account the core runs, beside its words. */
 export interface AccountControls {
@@ -230,11 +230,14 @@ export function accountControls({
   configured,
   status,
   checking,
-  check
-}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check">): AccountControls | null {
+  check,
+  candidate
+}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check" | "candidate">): AccountControls | null {
   if (!managed) return null
   // The core takes a choice of what to read only while the source's last answer passed, whatever a later check came to.
   const passed = check?.answer?.problem === null
+  // The core takes one offered credential at a time, and refuses the next until it has settled the one before.
+  const offered = candidate?.state === "checking"
   const paused = status === "paused"
   // A credential offered in the account's place never turns the check off: one whose check failed for good is listed as
   // being checked until a check is asked for again.
@@ -244,6 +247,7 @@ export function accountControls({
     ["readAgain", configured && !paused, false],
     ["resume", configured && paused, false],
     ["choose", configured && passed, false],
+    ["replace", true, offered],
     ["remove", true, false]
   ]
   return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })), choosing: passed && !configured }
@@ -375,9 +379,12 @@ export interface AfterReply {
   check: boolean
 }
 
-/** What follows the shell's answer to a connection: the credential of an account that was made is checked at once. */
-export function afterReply(reply: SourceConnectReply): AfterReply {
-  return { emptied: reply.ok, check: reply.ok }
+/**
+ * What follows the shell's answer to a connection, or to a replacement for the account the form was drawn for. The core
+ * checks an offer itself, so a check is asked after a replacement only for an account no check had named anybody for.
+ */
+export function afterReply(reply: SourceConnectReply | SourceCredentialReply, replaced?: Pick<Source, "identity">): AfterReply {
+  return { emptied: reply.ok, check: reply.ok && (replaced === undefined || replaced.identity === null) }
 }
 
 /** What a row says when the core refused something asked of an account. */
@@ -390,6 +397,24 @@ export function accountFailureInWords(error: CoreFailure): string {
 /** Why a source was not connected, in words. */
 export function connectFailureInWords(reply: Extract<SourceConnectReply, { ok: false }>): string {
   return "message" in reply ? reply.message : accountFailureInWords(reply.error)
+}
+
+/** What became of a credential handed over in place of an account's own, in words, and whether that is something wrong. */
+export function credentialReplyInWords(reply: SourceCredentialReply): CredentialWords {
+  if (reply.ok && reply.saved) {
+    return reply.inUse
+      ? { words: t("The new credential is in use and saved."), wrong: false }
+      : {
+          words: t(
+            "The new credential is saved. Kuroko's core was started again while it was being saved and may still use the old one: quit Kuroko and open it again."
+          ),
+          wrong: true
+        }
+  }
+  // The vault's own words follow, which say that it was not saved and what to do about it.
+  if (reply.ok) return { words: t("The new credential is in use until Kuroko next starts. {why}", { why: reply.message }), wrong: true }
+  if ("refused" in reply) return { words: refusalInWords(reply.refused), wrong: true }
+  return { words: "message" in reply ? reply.message : accountFailureInWords(reply.error), wrong: true }
 }
 
 /** What removing an account takes away, which is asked before it is done. */

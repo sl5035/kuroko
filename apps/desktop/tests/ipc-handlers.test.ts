@@ -28,6 +28,7 @@ import {
   type MeetingReply,
   type ScreenAskReply,
   type SourceConnectReply,
+  type SourceCredentialReply,
   type SourceRemoveReply,
   type SourceSecrets
 } from "../src/shared/ipc"
@@ -107,6 +108,8 @@ function bridge() {
   const sources = {
     connected: { ok: true, accountId: ACCOUNT } as SourceConnectReply,
     connect: vi.fn(async (_request: { source: string; label?: string; secrets: SourceSecrets }) => sources.connected),
+    replaced: { ok: true, saved: true, inUse: true } as SourceCredentialReply,
+    replaceCredential: vi.fn(async (_request: { accountId: string; secrets: SourceSecrets }) => sources.replaced),
     removed: { ok: true } as SourceRemoveReply,
     remove: vi.fn(async (_request: { accountId: string }) => sources.removed)
   }
@@ -544,13 +547,14 @@ function textsSent(input: unknown): string[] {
   return typeof input === "object" && input !== null ? Object.values(input).flatMap(textsSent) : []
 }
 
+const SECRETS = { token: MADE_UP_TOKEN }
+/** What a window is told of a credential the shell cannot take as one, whichever request it came with. */
+const NOT_A_CREDENTIAL =
+  "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line."
+
 // The shell has a part in a connection: it seals the credential the account is made with. What a window sends is held
 // to the protocol's schemas of a source, a label and a secret, and a credential travels this one way.
 describe("a source a window asks to connect", () => {
-  const SECRETS = { token: MADE_UP_TOKEN }
-  const NOT_A_CREDENTIAL =
-    "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line."
-
   it("reaches the shell's accounts with the source, the label and the secrets, and is answered what they answer", async () => {
     const { sources, invoke } = bridge()
     const request = { source: "fixture", label: "Made-up tracker", secrets: SECRETS }
@@ -649,6 +653,100 @@ describe("a source a window asks to connect", () => {
     )
 
     expect(sources.connect).not.toHaveBeenCalled()
+  })
+})
+
+// The shell has a part in a replacement: it seals the new credential once the core uses it, and never before. What a window
+// sends is held to the protocol's schema of an offer, and a credential travels this one way.
+describe("a credential a window sends in place of an account's own", () => {
+  const NOT_SAVED = "The credential was not saved: a made-up reason. Try again."
+
+  it("reaches the shell's accounts with the id and the secrets, and is answered what they answer", async () => {
+    const { sources, invoke } = bridge()
+    const request = { accountId: ACCOUNT, secrets: SECRETS }
+    const answers: SourceCredentialReply[] = [
+      { ok: true, saved: true, inUse: true },
+      // A core that started while the credential was being sealed may hold the old one.
+      { ok: true, saved: true, inUse: false },
+      // The vault's words for a credential it could not seal are written for a user, and go through as they are.
+      { ok: true, saved: false, message: NOT_SAVED },
+      { ok: false, refused: "other_identity" },
+      { ok: false, message: NOT_SAVED },
+      // The core's own words for a refusal are a developer's: a window gets the code, and the key of words to show.
+      { ok: false, error: { code: "conflict", messageKey: "sources.madeUp" } }
+    ]
+
+    for (const answer of answers) {
+      sources.replaced = structuredClone(answer)
+      expect(await invoke("sources:replace-credential", request)).toStrictEqual(answer)
+    }
+
+    expect(sources.replaceCredential.mock.calls).toStrictEqual(answers.map(() => [request]))
+  })
+
+  const NOT_A_REPLACEMENT: Array<[string, unknown]> = [
+    ["sent with no id", { secrets: SECRETS }],
+    ["sent with an empty id", { accountId: "", secrets: SECRETS }],
+    ["sent with an id of 101 characters", { accountId: "A".repeat(101), secrets: SECRETS }],
+    ["sent with an id that is no text", { accountId: 7, secrets: SECRETS }],
+    ["sent with no secrets", { accountId: ACCOUNT }],
+    ["sent with secrets that hold none", { accountId: ACCOUNT, secrets: {} }],
+    ["sent with a secret under a slot no source has", { accountId: ACCOUNT, secrets: { password: MADE_UP_TOKEN } }],
+    ["sent with an empty secret", { accountId: ACCOUNT, secrets: { token: "" } }],
+    ["sent with a blank secret", { accountId: ACCOUNT, secrets: { token: "   " } }],
+    ["sent with a secret on two lines", { accountId: ACCOUNT, secrets: { token: "made-up\ntoken" } }],
+    ["sent with a secret of 501 characters", { accountId: ACCOUNT, secrets: { token: "k".repeat(501) } }],
+    ["sent with a secret that is no text", { accountId: ACCOUNT, secrets: { token: 7 } }],
+    ["sent with something more", { accountId: ACCOUNT, secrets: SECRETS, source: "fixture" }],
+    ["sent as text alone", MADE_UP_TOKEN],
+    ["not sent at all", undefined]
+  ]
+
+  it.each(NOT_A_REPLACEMENT)(
+    "is refused in words for the user when it is %s, and the shell's accounts are asked nothing",
+    async (_how, input) => {
+      const { sources, invoke } = bridge()
+
+      const reply = await invoke("sources:replace-credential", input)
+
+      expect(reply).toStrictEqual({ ok: false, message: NOT_A_CREDENTIAL })
+      // No refusal repeats what was sent: a credential that went the wrong way would otherwise come back in one.
+      const said = JSON.stringify(reply)
+      expect(textsSent(input).filter((text) => text !== "" && said.includes(text))).toEqual([])
+      expect(sources.replaceCredential).not.toHaveBeenCalled()
+    }
+  )
+
+  it("is taken at 100 characters of id and 500 of secret", async () => {
+    const { sources, invoke } = bridge()
+    const request = { accountId: "A".repeat(100), secrets: { token: "k".repeat(500) } }
+
+    expect(await invoke("sources:replace-credential", request)).toStrictEqual({ ok: true, saved: true, inUse: true })
+
+    expect(sources.replaceCredential).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  // What the shell's accounts answer is a value. What they throw is no answer to a window, and goes the way of every channel's.
+  it("has a failure of the shell's accounts thrown on with its message, as every channel has", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources, invoke } = bridge()
+    sources.replaceCredential.mockRejectedValueOnce(new TypeError("a made-up failure of the shell's accounts"))
+
+    await expect(invoke("sources:replace-credential", { accountId: ACCOUNT, secrets: SECRETS })).rejects.toThrow(
+      "a made-up failure of the shell's accounts"
+    )
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("sources:replace-credential")?.(stranger, { accountId: ACCOUNT, secrets: SECRETS })).rejects.toThrow(
+      "Untrusted IPC sender"
+    )
+
+    expect(sources.replaceCredential).not.toHaveBeenCalled()
   })
 })
 

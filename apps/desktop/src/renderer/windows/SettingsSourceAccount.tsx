@@ -1,5 +1,6 @@
 import { useId, useState } from "react"
 import { t } from "@shared/i18n"
+import type { SourceCredentialReply } from "@shared/ipc"
 import { api } from "@/lib/api"
 import { core } from "@/lib/core"
 import { useAccountAction, type AccountAction } from "@/lib/sourceActions"
@@ -9,6 +10,7 @@ import {
   accountStateInWords,
   candidateInWords,
   credentialInWords,
+  credentialReplyInWords,
   failuresInWords,
   holdingsInWords,
   lastReadInWords,
@@ -23,6 +25,7 @@ import {
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
+import { ReplaceCredential } from "./SettingsSourceCredential"
 import { ChooseWhatToRead } from "./SettingsSourceSetup"
 
 // A line for each control a row can have, which the compiler asks for.
@@ -32,11 +35,12 @@ const CONTROL_NAMES: Record<AccountControl, string> = {
   resume: t("Resume"),
   readAgain: t("Read again"),
   choose: t("Choose what to read…"),
+  replace: t("Replace the credential…"),
   remove: t("Remove…")
 }
 
 /** What a button of the row opens under the buttons, one at a time. */
-type Opened = "choose" | "remove"
+type Opened = "choose" | "replace" | "remove"
 
 interface SourceAccountProps {
   source: Source
@@ -48,8 +52,18 @@ interface SourceAccountProps {
 /** An account the core runs: how it stands, who its credential acts as, what its check found, what was read, and its controls. */
 export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const heading = useId()
-  const action = useAccountAction(onChanged)
+  const requests = useAccountAction(onChanged)
   const [open, setOpen] = useState<Opened | null>(null)
+  // What the shell answered to the credential last handed over in place of the account's own: whether one was saved no listing says.
+  const [replaced, setReplaced] = useState<SourceCredentialReply | null>(null)
+  // That answer is said until the row's next request, which is heard of here as it begins.
+  const action: AccountAction = {
+    ...requests,
+    run: (request, done) => {
+      setReplaced(null)
+      return requests.run(request, done)
+    }
+  }
   const { accountId } = source
   const controls = accountControls(source)
   const buttons = controls?.buttons ?? []
@@ -57,6 +71,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const choosing = controls?.choosing === true || (open === "choose" && buttons.some(({ control }) => control === "choose"))
   const credential = credentialInWords(source, now)
   const candidate = candidateInWords(source)
+  const replacement = replaced && credentialReplyInWords(replaced)
   const failures = failuresInWords(source.failures)
   const ask = (method: "sources.check" | "sources.pause" | "sources.resume" | "sources.syncNow", done?: string): void =>
     void action.run(() => core.call(method, { accountId }), done)
@@ -68,10 +83,15 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
     resume: () => ask("sources.resume"),
     readAgain: () => ask("sources.syncNow", t("Asked to read again.")),
     choose: () => toggle("choose"),
+    replace: () => toggle("replace"),
     remove: () => toggle("remove")
   }
   // Whether what a button opens is open, for the buttons that open something.
-  const expanded: Partial<Record<AccountControl, boolean>> = { choose: open === "choose", remove: open === "remove" }
+  const expanded: Partial<Record<AccountControl, boolean>> = {
+    choose: open === "choose",
+    replace: open === "replace",
+    remove: open === "remove"
+  }
   return (
     <section aria-labelledby={heading} className="space-y-2">
       <div className="flex items-baseline gap-2">
@@ -101,8 +121,17 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
         ))}
       </div>
       {choosing && <ChooseWhatToRead source={source} action={action} now={now} />}
+      {open === "replace" && <ReplaceCredential source={source} onAnswered={setReplaced} onReplaced={onChanged} />}
       {open === "remove" && <RemoveAccount source={source} action={action} onKept={() => setOpen(null)} />}
-      {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
+      {/* Both always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
+      <p aria-live="polite" className="selectable max-w-prose text-body text-fg-2 empty:!mt-0">
+        {replacement && !replacement.wrong && replacement.words}
+      </p>
+      {replacement?.wrong && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {replacement.words}
+        </p>
+      )}
       <p aria-live="polite" className="text-body text-fg-2 empty:!mt-0">
         {action.done}
       </p>

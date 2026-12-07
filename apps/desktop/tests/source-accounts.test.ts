@@ -16,6 +16,7 @@ import { sourceAccounts } from "../src/main/sources/accounts"
 import { handOverKeys } from "../src/main/vault/handOver"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault, VaultError } from "../src/main/vault/vault"
+import { accountControls, afterReply, typedSecrets } from "../src/renderer/lib/sources"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 import { manualTimers } from "./manualTimers"
 import { ownTempHome, ownTestCore } from "./ownTestCore"
@@ -2234,5 +2235,51 @@ describe("a credential that replaces an account's own", () => {
     ])
     holdsNoCredential(replies, logged, file)
     expect(JSON.stringify([replies, logged])).not.toContain(LABEL)
+  })
+
+  // What a form sends goes through the bridge's own check of it to the shell's accounts, and the window then does what the
+  // answer has it do: it asks for a check of a credential no source was shown yet, and for none of one the core checked.
+  it("is replaced as a window asks it over the bridge, set again or offered, and is shown to the source once either way", async () => {
+    const { client, clock, tracker, shown, accounts, vault, file, logged, connection, accountId, name } = await connectedAccount()
+    const requests = sourceRequests(accounts)
+    /** What a form sends for an account as its row was drawn, with a token as a paste brings it. */
+    const sent = (drawn: Account, token: string) => ({
+      accountId,
+      secrets: typedSecrets(
+        drawn.secrets.map(({ slot }) => slot),
+        { token: `  ${token} \n` }
+      )
+    })
+    const replaceable = (drawn: Account): unknown => accountControls(drawn)?.buttons.find(({ control }) => control === "replace")
+
+    // Nobody is named yet: the core has the credential set again, and the window asks for the check on the same connection.
+    const [unnamed] = await accountsOf(client)
+    const setAgain = await requests.replaceCredential(sent(unnamed, NEW_TOKEN))
+    expect(setAgain).toStrictEqual(TAKEN)
+    expect(afterReply(setAgain, unnamed)).toEqual({ emptied: true, check: true })
+    await connection.client.call("sources.check", { accountId })
+    const [named] = await listed(client, ([account]) => !account.checking && account.identity !== null)
+    expect(shown).toEqual([NEW_TOKEN])
+
+    // Somebody is named: the core checks the offer itself. While it does, the row has the replacement off, and a second is refused.
+    tracker.checking({ pauseMs: 1_000 })
+    const offering = requests.replaceCredential(sent(named, TOKEN))
+    const [checked] = await listed(client, ([account]) => account.candidate?.state === "checking")
+    expect(replaceable(named)).toEqual({ control: "replace", off: false })
+    expect(replaceable(checked)).toEqual({ control: "replace", off: true })
+    expect(await requests.replaceCredential(sent(checked, STRANGERS_TOKEN))).toStrictEqual(CONFLICT)
+    await client.call("health", {})
+    clock.advance(1_000)
+    const offered = await offering
+    expect(offered).toStrictEqual(TAKEN)
+    expect(afterReply(offered, named)).toEqual({ emptied: true, check: false })
+    await connection.quiet()
+    const [settled] = await accountsOf(client)
+    expect(replaceable(settled)).toEqual({ control: "replace", off: false })
+
+    // Each credential was shown to the source once, and the one refused by the shell never.
+    expect(shown).toEqual([NEW_TOKEN, TOKEN])
+    expect(await vault.open(name)).toBe(TOKEN)
+    holdsNoCredential([setAgain, offered], logged, file)
   })
 })
