@@ -34,6 +34,7 @@ import {
   describeAnswerLine,
   describeCheck,
   describeConnected,
+  describeFacts,
   describeMeeting,
   describeMeetings,
   describeNotDerived,
@@ -67,6 +68,7 @@ export type Command =
   | { name: "seed"; home: string; folder: string }
   | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
   | { name: "ask"; home: string; json: boolean; question?: string; meetingId?: string }
+  | { name: "facts"; home: string; json: boolean; key: string }
   | { name: "rebuild"; home: string }
   | { name: "replay"; home: string; file: string; fast: boolean; keep: boolean }
   | { name: "meetings"; home: string; json: boolean; action?: { verb: "show" | "delete"; meetingId: string } }
@@ -117,6 +119,9 @@ const USAGE = `usage: kuroko <command> [options]
   ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
       answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
+  facts <key> [--home <dir>] [--json]
+      print what the fact timeline holds of an issue or a pull request, named by its key such as ENG-101: who owns it,
+      what state it is in and when it is due, each value with the days it held
   usage [--home <dir>] [--json]
       print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
@@ -162,7 +167,10 @@ const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const
 const TEXT = { type: "string" } as const
 const SWITCH = { type: "boolean" } as const
 const MOST_HITS = 50
+// As long a key as facts.get takes.
+const MOST_KEY_CHARACTERS = 200
 const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
+const FACTS_WHAT = "facts needs the key of an issue or a pull request, such as ENG-101"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
@@ -259,6 +267,12 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
       // Blanks alone are no question, and the core would refuse them: said here, where the message can say what to type.
       if (question === undefined ? flags.meeting === undefined : !saysSomething(question)) throw new UsageError(ASK_WHAT)
       return { name, home: homeOf(flags.home), json: flags.json ?? false, question, meetingId: flags.meeting }
+    }
+    case "facts": {
+      const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT, json: SWITCH }, FACTS_WHAT)
+      // Blanks alone name nothing, and the core refuses a longer key with less to say: said here, with what to type.
+      if (!saysSomething(argument) || argument.length > MOST_KEY_CHARACTERS) throw new UsageError(FACTS_WHAT)
+      return { name, home: homeOf(flags.home), json: flags.json ?? false, key: argument }
     }
     case "settings": {
       const { flags, positionals } = parseFlagsAndArguments(rest, { home: TEXT, json: SWITCH })
@@ -407,6 +421,10 @@ async function answer(command: Question, client: Client, means: Means): Promise<
     }
     case "ask":
       return ask(command, client, means.stdout)
+    case "facts": {
+      const held = await client.call("facts.get", { key: command.key })
+      return { text: command.json ? json(held) : describeFacts(command.key, held) }
+    }
     case "usage": {
       const used = await client.call("usage.summary", {})
       return { text: command.json ? json(used) : describeUsage(used) }
