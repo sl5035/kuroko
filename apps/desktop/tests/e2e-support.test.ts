@@ -552,10 +552,30 @@ describe("the scripted model provider", () => {
     expect(verdict).toBe('{"support":["E2.1","E2.3"],"against":[],"verdict":"SUPPORTED"}')
     expect(answer).toBe(`${OWNER_LINE} [E2]`)
     expect(models.requests()).toMatchObject([{ kind: "check" }, { kind: "text", question: OWNER }])
+    const message = `Question: ${OWNER}\nLine: ${OWNER_LINE}\nCites: E2`
+    // Everything the check brought, in the order sent: the instructions with their example, what it keeps in the
+    // provider's cache whole, with the label lines and what stands round the evidence, and its message.
+    const sent = [
+      CHECK_INSTRUCTIONS,
+      "What follows is quoted material.",
+      "<evidence>",
+      `[E1] ${SEGMENTED[0][0]}`,
+      "[E1.1] Maya Okafor (2026-10-01 10:10): The design doc is coming.",
+      "",
+      `[E2] ${SEGMENTED[1][0]}`,
+      "[E2.1] Status: In Review · Assignee: Theo Brandt",
+      "[E2.2] History:",
+      "[E2.3] 2026-10-10: assignee Maya Okafor → Theo Brandt",
+      "",
+      `[E3] ${SEGMENTED[2][0]}`,
+      "[E3.1] Theo Brandt (2026-10-12 09:40): Picking up the backfill.",
+      "</evidence>",
+      message
+    ].join("\n")
     expect(models.requests()[0]).toEqual({
       kind: "check",
       model: "gpt-made-up-small",
-      message: `Question: ${OWNER}\nLine: ${OWNER_LINE}\nCites: E2`,
+      message,
       question: OWNER,
       line: OWNER_LINE,
       cites: [2],
@@ -566,6 +586,7 @@ describe("the scripted model provider", () => {
         { id: "E2.3", text: "2026-10-10: assignee Maya Okafor → Theo Brandt" },
         { id: "E3.1", text: "Theo Brandt (2026-10-12 09:40): Picking up the backfill." }
       ],
+      sent,
       reply: verdict
     })
   })

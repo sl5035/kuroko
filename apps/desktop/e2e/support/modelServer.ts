@@ -23,6 +23,7 @@ interface SentSegment {
 type ServedRequest =
   | { kind: "text"; model: string; question: string; excerpts: SentExcerpt[]; said: string[]; reply: string }
   // A line of an answer put to the provider: its one message whole, what that names, and every segment sent with it.
+  // `sent` is the text of everything the request brought, item by item: there a test looks for what no check may carry.
   | {
       kind: "check"
       model: string
@@ -31,6 +32,7 @@ type ServedRequest =
       line: string
       cites: number[]
       segments: SentSegment[]
+      sent: string
       reply: string
     }
   | { kind: "embeddings"; model: string; dimensions: number; texts: string[] }
@@ -221,17 +223,32 @@ function vectorOf(text: string, dimensions: number): number[] {
   return vector.map((weight) => weight / length)
 }
 
+/** A text request as this provider reads one: its message, what it keeps in the provider's cache, and whether it is a line check. */
+interface TextRequest {
+  model: string
+  message: string
+  cached: string
+  /** The text of every input item in the order sent: the instructions, each part of what is cached, and the message. */
+  sent: string
+  check: boolean
+}
+
 /** What a text request asks for, or undefined for a body that is not one as OpenAI's client sends it for a streamed reply. */
-function textRequest(body: unknown): { model: string; message: string; cached: string; check: boolean } | undefined {
+function textRequest(body: unknown): TextRequest | undefined {
   if (!isRecord(body) || typeof body.model !== "string" || body.stream !== true || !Array.isArray(body.input)) return undefined
   // The one message comes last, after the instructions and what is kept in the provider's cache.
   const last: unknown = body.input.at(-1)
   if (!isRecord(last) || typeof last.content !== "string") return undefined
   // What is kept in the provider's cache comes as a list of parts: a line check has its segments there.
+  const textOf = (part: unknown): string => (isRecord(part) && typeof part.text === "string" ? part.text : "")
   const parts = body.input.flatMap((item: unknown) => (isRecord(item) && Array.isArray(item.content) ? item.content : []))
-  const cached = parts.map((part: unknown) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("\n")
+  const cached = parts.map(textOf).join("\n")
+  const sent = body.input.flatMap((item: unknown) => {
+    if (!isRecord(item)) return []
+    return typeof item.content === "string" ? [item.content] : Array.isArray(item.content) ? item.content.map(textOf) : []
+  })
   const format = isRecord(body.text) && isRecord(body.text.format) ? body.text.format.name : undefined
-  return { model: body.model, message: last.content, cached, check: format === CHECK_REPLY }
+  return { model: body.model, message: last.content, cached, sent: sent.join("\n"), check: format === CHECK_REPLY }
 }
 
 /** What an embeddings request asks for, or undefined for a body that is not one. */
@@ -302,12 +319,12 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
   }
 
   /** Answers a line check at once, also while a test holds the replies: only an answer is kept in the making. */
-  function check({ model, message, cached }: { model: string; message: string; cached: string }, response: ServerResponse): void {
+  function check({ model, message, cached, sent }: TextRequest, response: ServerResponse): void {
     const { question, line, cites, segments } = checkOf(message, cached)
     // The dot keeps excerpt 1 from taking the segments of excerpt 12.
     const cited = segments.filter(({ id }) => cites.some((n) => id.startsWith(`E${n}.`)))
     const text = findsAgainst ? verdictAgainst(cited) : verdictOn(line, cited)
-    served.push({ kind: "check", model, message, question, line, cites, segments, reply: text })
+    served.push({ kind: "check", model, message, question, line, cites, segments, sent, reply: text })
     response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
   }
 
