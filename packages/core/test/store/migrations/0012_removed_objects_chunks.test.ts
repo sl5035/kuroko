@@ -307,6 +307,66 @@ function deletionsBehindNewerVersions(db: Db): void {
   cut(db, { ...caterer, id: "cut-from-newest-version" }, ["issue-6", kept])
 }
 
+/**
+ * An object deleted and written anew: the version before the deletion lost its content, and the one after it is live. Returns
+ * the place of each in the log.
+ */
+function writtenAnew(db: Db, of: SourceObject, said: Content): { erased: number; anew: number } {
+  const erased = logged(db, of, "upsert", null)
+  logged(db, of, "tombstone", null)
+  const anew = logged(db, of, "upsert", said)
+  newest(db, of, "upsert", anew)
+  return { erased, anew }
+}
+
+/**
+ * A thread of two chunks whose first message was deleted and written anew since the thread was cut: the second chunk holds a
+ * reply's words alone, under a title taken from the version that lost its content. The cut the newer version asked for waits.
+ */
+function threadOfMessageWrittenAnew(db: Db): void {
+  const unit = { source: "slack", unitKey: "thread:m30", unitKind: "thread", title: "#launch: Who holds the vault key?" }
+  const opening = writtenAnew(db, message("m30"), { text: "Who waters the plants?" }).erased
+  const reply = live(db, message("m31"), { text: "Maya does." })
+  const later = live(db, message("m32"), { text: "Since Monday." })
+  cut(db, { ...unit, id: "anew/0", ordinal: 0 }, ["m30", opening], ["m31", reply])
+  cut(db, { ...unit, id: "anew/1", ordinal: 1 }, ["m32", later])
+  cutQueued(db, "cut-of-thread-written-anew", unit, "pending")
+}
+
+/** The same of a thread whose first message was never read: its oldest reply stood in for it in the title, and was written anew. */
+function threadOfStandInWrittenAnew(db: Db): void {
+  const unit = { source: "slack", unitKey: "thread:m40", unitKind: "thread", title: "#launch: The vault key is under the mat." }
+  const standIn = writtenAnew(db, message("m41"), { text: "Ask Maya for it." }).erased
+  const later = live(db, message("m42"), { text: "Will do." })
+  cut(db, { ...unit, id: "stand-in/0", ordinal: 0 }, ["m41", standIn])
+  cut(db, { ...unit, id: "stand-in/1", ordinal: 1 }, ["m42", later])
+  cutQueued(db, "cut-of-thread-of-stand-in", unit, "pending")
+}
+
+/** A thread whose first message was deleted and written anew before the thread was cut: its title is the newest version's. */
+function threadCutFromNewestVersion(db: Db): void {
+  const unit = { source: "slack", unitKey: "thread:m50", unitKind: "thread", title: "#launch: Who waters the plants?" }
+  const opening = writtenAnew(db, message("m50"), { text: "Who waters the plants?" }).anew
+  const reply = live(db, message("m51"), { text: "Theo does." })
+  const later = live(db, message("m52"), { text: "On Fridays." })
+  cut(db, { ...unit, id: "newest/0", ordinal: 0 }, ["m50", opening], ["m51", reply])
+  cut(db, { ...unit, id: "newest/1", ordinal: 1 }, ["m52", later])
+}
+
+/**
+ * A thread of two chunks with a reply in the first that was written anew since the thread was cut: the second is titled after
+ * the first message, which is live.
+ */
+function threadWithReplyWrittenAnew(db: Db): void {
+  const unit = { source: "slack", unitKey: "thread:m60", unitKind: "thread", title: "#launch: Where is the demo?" }
+  const opening = live(db, message("m60"), { text: "Where is the demo?" })
+  const reply = writtenAnew(db, message("m61"), { text: "In the big room." }).erased
+  const later = live(db, message("m62"), { text: "At three." })
+  cut(db, { ...unit, id: "reply-anew/0", ordinal: 0 }, ["m60", opening], ["m61", reply])
+  cut(db, { ...unit, id: "reply-anew/1", ordinal: 1 }, ["m62", later])
+  cutQueued(db, "cut-of-thread-with-reply-anew", unit, "pending")
+}
+
 /** What is live: an item, a comment made on it under a title that names it, and a stretch of a meeting of two lines. */
 function whatIsLive(db: Db): void {
   const item = live(db, issue("issue-7"), { title: "Fix the login page" })
@@ -337,6 +397,10 @@ const EVERY_SCENE = [
   stretchWithDeletedMessage,
   commentCutFromErasedVersion,
   deletionsBehindNewerVersions,
+  threadOfMessageWrittenAnew,
+  threadOfStandInWrittenAnew,
+  threadCutFromNewestVersion,
+  threadWithReplyWrittenAnew,
   whatIsLive,
   removedElsewhere
 ]
@@ -635,6 +699,35 @@ describe("the migration that rids a database of the chunks a removal had left to
     expect(chunkIds(db)).toEqual(["chunk-1", "cut-from-newest-version"])
     expect(names(db)).toEqual(named("cut-from-newest-version", "linear", "issue-6"))
     expect(rowsOf(db, ["job"])).toEqual(before.jobs)
+  })
+
+  test("takes away every chunk of a thread whose title was taken from a version that has lost its content, the first message's or that of the reply that stood in for it, and leaves a chunk whose title is a live version's", () => {
+    const db = leftBy(threadOfMessageWrittenAnew, threadOfStandInWrittenAnew, threadCutFromNewestVersion, threadWithReplyWrittenAnew)
+    const before = { chunks: chunkIds(db), names: names(db) }
+    const kept = [...named("newest/0", "slack", "m50", "m51"), ...named("newest/1", "slack", "m50", "m52")]
+    // The chunk that held the words of the reply's erased version goes: the one beside it holds another reply's, under the first message's.
+    const besideErased = named("reply-anew/1", "slack", "m60", "m62")
+
+    migrateTo(db, BEFORE + 1)
+
+    expect(before).toEqual({
+      chunks: ["chunk-1", "anew/0", "anew/1", "stand-in/0", "stand-in/1", "newest/0", "newest/1", "reply-anew/0", "reply-anew/1"],
+      names: [
+        ...named("anew/0", "slack", "m30", "m31"),
+        // The words of this chunk are the second reply's alone: its title says how the thread opened before the deletion.
+        ...named("anew/1", "slack", "m30", "m32"),
+        ...named("stand-in/0", "slack", "m41"),
+        ...named("stand-in/1", "slack", "m41", "m42"),
+        ...kept,
+        ...named("reply-anew/0", "slack", "m60", "m61"),
+        ...besideErased
+      ]
+    })
+    expect(chunkIds(db)).toEqual(["chunk-1", "newest/0", "newest/1", "reply-anew/1"])
+    expect(names(db)).toEqual([...kept, ...besideErased])
+    expect(indexed(db)).toEqual(["chunk-1", "newest/0", "newest/1", "reply-anew/1"])
+    expect(job(db, "cut-of-thread-written-anew")).toMatchObject({ status: "pending", attempts: 0 })
+    expect(job(db, "cut-of-thread-of-stand-in")).toMatchObject({ status: "pending", attempts: 0 })
   })
 
   test("takes away the note of a vector and the place in the embedding queue of each chunk that went, and leaves those of the others", () => {

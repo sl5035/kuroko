@@ -8,6 +8,14 @@ DELETE FROM chunk WHERE rowid IN (
   UNION
   SELECT c.rowid FROM chunk c, json_each(c.spans_json) AS span JOIN source_event e ON e.seq = span.value ->> 'eventSeq'
   WHERE e.payload_json IS NULL
+  UNION
+  -- A later chunk of a thread holds such a version's words in its title alone: the span of its unit that names the title's
+  -- object says which version that was.
+  SELECT c.rowid FROM chunk c WHERE c.unit_kind = 'thread' AND EXISTS (
+    SELECT 1 FROM chunk u, json_each(u.spans_json) AS span JOIN source_event e ON e.seq = span.value ->> 'eventSeq'
+    WHERE u.account_id = c.account_id AND u.source = c.source AND u.unit_key = c.unit_key
+      AND span.value ->> 'objectId' = c.title_object_id AND e.payload_json IS NULL
+  )
 );
 
 -- Foreign keys are off in a migration: what refers to such a chunk goes by hand. Its vectors go as the core starts.
