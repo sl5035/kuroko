@@ -1270,8 +1270,8 @@ export const FOURTH_PHRASES: readonly PhraseGroup[] = [
 ]
 
 /**
- * Written before the rules they test first ran on them: a weekday's name beside a bare number or before its week, the word "weekday", and
- * days of a month said on a month's first day and last night, whose year and day chrono read from the calendar of the process's own zone.
+ * Written before the rules they test first ran on them: a weekday's name against a bare number or before its week, the word "weekday", a
+ * month's end before a number, and days of a month said on its first day and last night, read by chrono in the process's own zone.
  */
 export const FIFTH_PHRASES: readonly PhraseGroup[] = [
   {
@@ -1541,6 +1541,91 @@ export const FIFTH_PHRASES: readonly PhraseGroup[] = [
     cases: [
       ["Thursday this week", "2026-11-05"],
       ["Friday last week", "2026-10-30"]
+    ]
+  },
+  {
+    label: "fifth list, a month's end and a number, Wednesday 2026-11-04 10:00 New York",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["until end of Nov 26", "*"],
+      ["end of Nov 26", "*"],
+      ["end of November 26", "*"],
+      ["end of Nov26", "*"],
+      ["end of Nov.26", "*"],
+      ["end of Nov 26 at 5pm", "*"],
+      ["5pm end of Nov 26", "*"],
+      ["end of Nov 26 at 1030 am", "*"],
+      ["end of Nov 26 at noon", "*"],
+      ["by end of Nov 30", "2026-11-30"],
+      ["by the end of Nov 30", "2026-11-30"],
+      ["end of Nov. 30", "2026-11-30"],
+      ["end of Nov-30", "2026-11-30"],
+      ["end of Nov, 30", "2026-11-30"],
+      ["end of Dec 31", "2026-12-31"],
+      ["end of Jan 31", "2027-01-31"],
+      ["end of Feb 28", "2027-02-28"],
+      ["end of Mar 31", "2027-03-31"],
+      ["the end of March 31", "2027-03-31"],
+      ["end of Nov 26 next year", "2027-11-26"],
+      ["end of February", "2027-02-28"],
+      ["end of Feb 2027", "2027-02-28"],
+      ["end of November 2026", "2026-11-30"],
+      ["end of Nov 2026 at 5pm", "2026-11-30"],
+      ["end of 11/2026", "2026-11-30"],
+      ["end of 2/2027", "2027-02-28"],
+      ["end of the month at 5pm", "2026-11-30"],
+      ["end of February at 5pm", "2027-02-28"],
+      ["Nov 30", "2026-11-30"],
+      ["Nov 26", "2026-11-26"]
+    ]
+  },
+  {
+    label: "fifth list, a month's end and a number, Wednesday 2026-11-04 10:00 New York, asked of the past",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["end of Jun 15", "2026-06-15"],
+      ["end of Feb 15", "2026-02-15"],
+      ["end of Oct 15", "2026-10-15"],
+      ["end of Jan 20", "2026-01-20"],
+      ["end of Jun 15 at 3pm", "2026-06-15"],
+      ["end of Oct 26", "*"],
+      ["end of Sept 26", "*"],
+      ["end of February", "2026-02-28"],
+      ["end of Feb 2026", "2026-02-28"],
+      ["end of October", "2026-10-31"],
+      ["end of October at 5pm", "2026-10-31"],
+      ["Jun 15", "2026-06-15"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday against a number, Wednesday 2026-11-04 10:00 New York",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Fri.13", "2026-11-13"],
+      ["Friday.13", "2026-11-13"],
+      ["Mon.16", "2026-11-16"],
+      ["Fri:13", "*"],
+      ["13.Fri", "*"],
+      ["Fri.09", "*"],
+      ["Fri.13:00", "2026-11-06"],
+      ["Fri.1pm", "2026-11-06"],
+      ["Fri.10 am", "2026-11-06"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday against a number, Wednesday 2026-11-04 10:00 New York, asked of the past",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["Mon.19", "2026-10-19"],
+      ["Mon.10:30", "2026-11-02"]
     ]
   }
 ]

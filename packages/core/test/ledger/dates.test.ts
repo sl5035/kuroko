@@ -443,12 +443,18 @@ describe("resolveDatePhrase, through chrono", () => {
         ["13 Friday", UNCLEAR],
         ["Thu 19", UNCLEAR],
         ["Fri 09", UNCLEAR],
+        // chrono reads a weekday against a point or a colon as well.
+        ["Fri.13", UNCLEAR],
+        ["Fri:13", UNCLEAR],
+        ["13.Fri", UNCLEAR],
         // Times, and a day of a month written whole.
         ["Fri at 13", day("2026-11-06")],
         ["at 13 Friday", day("2026-11-06")],
         ["Friday from 10", day("2026-11-06")],
         ["Fri 13:00", day("2026-11-06")],
         ["Friday 13.00", day("2026-11-06")],
+        ["Fri.13:00", day("2026-11-06")],
+        ["Fri.1pm", day("2026-11-06")],
         ["Friday 10 am", day("2026-11-06")],
         ["10 p.m. Friday", day("2026-11-06")],
         ["Friday 10 o'clock", day("2026-11-06")],
@@ -460,7 +466,31 @@ describe("resolveDatePhrase, through chrono", () => {
       back(WEDNESDAY, [
         ["Mon 19", UNCLEAR],
         ["19 Mon", UNCLEAR],
+        ["Mon.19", UNCLEAR],
         ["Monday at 10", day("2026-11-02")]
+      ])
+    ],
+    monthEnds: [
+      ahead(WEDNESDAY, [
+        // Behind "end of", chrono reads a number after a month's name as its year: 2026's end of November or the 26th, 2030's or the 30th.
+        ["end of Nov 26", UNCLEAR],
+        ["by end of Nov 30", UNCLEAR],
+        ["end of Nov, 30", UNCLEAR],
+        ["end of Nov.26", UNCLEAR],
+        ["end of Nov26", UNCLEAR],
+        ["end of Nov 26 at 1030 am", UNCLEAR],
+        ["end of Nov 26 next year", UNCLEAR],
+        // A year of four digits, and the time of a month's end.
+        ["end of Feb 2027", day("2027-02-28")],
+        ["end of 11/2026", day("2026-11-30")],
+        ["end of Nov 2026 at 5pm", day("2026-11-30")],
+        ["end of February at 5pm", day("2027-02-28")],
+        ["end of the month at 5pm", day("2026-11-30")]
+      ]),
+      back(WEDNESDAY, [
+        ["end of Jun 15", UNCLEAR],
+        ["the last day of Jun 15", UNCLEAR],
+        ["end of October at 5pm", day("2026-10-31")]
       ])
     ],
     weekdayWord: [
@@ -670,6 +700,10 @@ describe("resolveDatePhrase, through chrono", () => {
     expectReadings(READINGS.bareNumbers)
   })
 
+  test("reads a bare number after a month's end as no day, since chrono reads a year where a day of the month may be meant", () => {
+    expectReadings(READINGS.monthEnds)
+  })
+
   test("leaves the word weekday unread, which chrono reads as the working day next to today", () => {
     expectReadings(READINGS.weekdayWord)
   })
@@ -755,13 +789,13 @@ describe("resolveDatePhrase on five lists", () => {
 
   // A resolver that gives no day passes the five tests above: exact counts hold it to the days it reads, and a change that reads
   // more updates them on purpose.
-  test("gives the day wanted for 51, 113, 204, 132 and 67 phrases, no day where none is meant for 10, 73, 71, 36 and 24, and no day for each of the 2, 30, 26, 39 and 3 that have two readings", () => {
+  test("gives the day wanted for 51, 113, 204, 132 and 86 phrases, no day where none is meant for 10, 73, 71, 36 and 24, and no day for each of the 2, 30, 26, 39 and 17 that have two readings", () => {
     expect(LISTS.map(([, groups]) => countsOf(groups))).toEqual([
       { dayWanted: 51, noDayMeant: 10, noDayForTwoReadings: 2 },
       { dayWanted: 113, noDayMeant: 73, noDayForTwoReadings: 30 },
       { dayWanted: 204, noDayMeant: 71, noDayForTwoReadings: 26 },
       { dayWanted: 132, noDayMeant: 36, noDayForTwoReadings: 39 },
-      { dayWanted: 67, noDayMeant: 24, noDayForTwoReadings: 3 }
+      { dayWanted: 86, noDayMeant: 24, noDayForTwoReadings: 17 }
     ])
   })
 

@@ -50,8 +50,9 @@ const UNITS = "seconds?|minutes?|hours?|days?|weeks?|fortnights?|months?|quarter
 const SPAN = new RegExp(`^(?:(?:${POINTERS}|${COUNT}) )*(?:${UNITS})(?: (?:ago|from now|from today|later|or so|or two))?$`)
 // A date in digits as chrono reads one: month and day split by a slash, or by dots or dashes before a year.
 const DIGITS = /(?<![\d/.-])(\d{1,2})(?:\/(\d{1,2})(?:\/\d{2}(?:\d{2})?)?|[.-](\d{1,2})[.-]\d{2}(?:\d{2})?)(?![\d/.-])/
-// A number of one or two digits with no mark of a time: no "at" or "from" before it, no minutes, am, pm, o'clock or part of the day after.
-const BARE_NUMBER = /(?<!\b(?:at|from) |[:.])\b\d{1,2}\b(?![:.]| ?(?:[ap]\.?m\b|o\W*clock|in the (?:morning|afternoon)|at night))/
+// A number of one or two digits with no mark of a time or a date in digits: no "at", "from", or digit and colon or point before it, and
+// no colon, point or slash before a digit, am, pm, o'clock or part of the day after it. chrono reads "Fri.13" and "Nov26" too.
+const BARE_NUMBER = /(?<!\d|\d[:.]|\b(?:at|from) )\d{1,2}\b(?![:./]\d| ?(?:[ap]\.?m\b|o\W*clock|in the (?:morning|afternoon)|at night))/
 // A month's end, whose day chrono gives for the year it implies: February's is the 28th or the 29th.
 const MONTH_END = /\b(?:end|last day) of\b/
 const MONTHS: readonly string[] = [
@@ -127,6 +128,8 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
   // By the words, since chrono drops its parser's tag when it merges a weekday in: "Tuesday 1/12" is 12 January or 1 December.
   const digits = DIGITS.exec(lower)
   if (digits !== null && !monthFirst(Number(digits[1]), Number(digits[2] ?? digits[3]))) return { kind: "no-day", why: "unclear" }
+  // By the words: behind "end of", chrono reads a bare number after a month's name as its year, though "end of Nov 26" may be the 26th.
+  if (MONTH_END.test(lower) && BARE_NUMBER.test(lower)) return { kind: "no-day", why: "unclear" }
   let day = calendarDay(start.get("year") ?? 0, start.get("month") ?? 0, start.get("day") ?? 0)
   if (start.isCertain("weekday") && !start.isCertain("day")) {
     // By the words: chrono reads a bare number beside a weekday as an hour, though "Fri 13" is as often Friday the 13th.
