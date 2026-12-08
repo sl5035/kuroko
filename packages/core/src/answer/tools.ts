@@ -84,8 +84,8 @@ export interface FollowUpTool {
 const READ_ACTOR = "answer"
 const STALE = "a chunk a tool would show is gone, or has changed at its source since it was cut"
 
-/** A day that exists, as YYYY-MM-DD: 30 February has the form of one, so a day must also read back as it was written. */
-export const DAY = z
+// A day that exists, as YYYY-MM-DD: 30 February has the form of one, so a day must also read back as it was written.
+const DAY = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine(
