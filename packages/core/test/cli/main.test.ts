@@ -1035,7 +1035,7 @@ describe("what is printed after an answer's lines", () => {
 
   test.each([
     ["needs_deep_search", "the question needs a deeper search, which was not started this time"],
-    ["deep_unavailable", "a deeper search was due, and only an OpenAI model can run one so far"],
+    ["deep_unavailable", "a deeper search was due, and only an OpenAI model for deep answers, with an OpenAI key, can run one so far"],
     ["limit_reached", "the deeper search reached its limit of time, input or rounds before it had an answer"]
   ] as const)(
     "says why nothing is recorded of an answer whose deeper search was not started, could not run or was cut (%s)",

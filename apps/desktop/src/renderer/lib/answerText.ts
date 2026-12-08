@@ -59,7 +59,9 @@ function reasonInWords(reason: NonNullable<AnswerView["reason"]>): string {
     case "unsupported":
       return t("The model's answer did not hold up against its sources, so none of it is shown.")
     case "deep_unavailable":
-      return t("The question needs a deeper search, which Kuroko can run only with an OpenAI key so far.")
+      return t(
+        "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far."
+      )
     case "limit_reached":
       return t("The deeper search reached its limit before it found an answer.")
   }

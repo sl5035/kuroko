@@ -94,7 +94,8 @@ const WHY_NOT_RECORDED: Record<Reason, string> = {
   needs_deep_search:
     "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen.",
   unsupported: "The model's answer did not hold up against its sources, so none of it is shown.",
-  deep_unavailable: "The question needs a deeper search, which Kuroko can run only with an OpenAI key so far.",
+  deep_unavailable:
+    "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far.",
   limit_reached: "The deeper search reached its limit before it found an answer."
 }
 const WHAT_FAILED: Record<AnswerError, string> = {

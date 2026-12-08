@@ -352,7 +352,7 @@
  "The new credential is saved. Kuroko's core was started again while it was being saved and may still use the old one: quit Kuroko and open it again.",
  "The new credential may not read what Kuroko needs, so Kuroko kept the old one.",
  "The next meeting is used live and then erased. Nothing of it can be searched later.",
- "The question needs a deeper search, which Kuroko can run only with an OpenAI key so far.",
+ "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far.",
  "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen.",
  "The saved credential now acts as someone else than this account does. Replace it.",
  "The source did not accept the new credential, so Kuroko kept the old one.",

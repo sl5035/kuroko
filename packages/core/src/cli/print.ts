@@ -31,7 +31,7 @@ const NOT_RECORDED: Readonly<Record<NonNullable<AnswerEnd["reason"]>, string>> =
   model_said_so: "the sources that were found do not answer the question",
   needs_deep_search: "the question needs a deeper search, which was not started this time",
   unsupported: "no line of the reply was supported by the sources it cited",
-  deep_unavailable: "a deeper search was due, and only an OpenAI model can run one so far",
+  deep_unavailable: "a deeper search was due, and only an OpenAI model for deep answers, with an OpenAI key, can run one so far",
   limit_reached: "the deeper search reached its limit of time, input or rounds before it had an answer"
 }
 const FAILED: Readonly<Record<NonNullable<AnswerEnd["error"]>, string>> = {

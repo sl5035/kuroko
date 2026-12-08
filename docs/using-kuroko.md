@@ -58,7 +58,7 @@ With a mark and words, never a score:
 
 - **Cited,** or **Partial** when the reply's first line did not pass its checks and a line under it did, or when it rests on your screen alone.
 - **Sources disagree:** nothing says which of them holds.
-- **Not recorded,** with the reason: nothing was found, the sources changed while Kuroko was answering, the model's answer did not hold up against its sources, a deeper search was not started (one at a time, 20 a day, none about your screen), a deeper search needs an OpenAI key, the deeper search reached its limit, or the model said that it is not recorded.
+- **Not recorded,** with the reason: nothing was found, the sources changed while Kuroko was answering, the model's answer did not hold up against its sources, a deeper search was not started (one at a time, 20 a day, none about your screen), a deeper search needs an OpenAI model for Deep answers and an OpenAI key, the deeper search reached its limit, or the model said that it is not recorded.
 - **Failed,** with what happened and what to do, as when a key is missing or the provider limits requests. Ask again puts the question once more.
 - **Interrupted:** the core stopped in the middle of the answer. Ask again.
 - **Stopped:** the answer was stopped before it ended.
@@ -124,7 +124,7 @@ A section says when it cannot show what the core holds, and fills in by itself o
 | Anthropic alone | `claude-sonnet-5-5`, low effort | `claude-haiku-5-5` | None: Anthropic has no embedding model |
 
 - **With both keys set,** OpenAI serves every role you have not given to Anthropic.
-- **A deeper search** is asked of `gpt-6.2-sol` at medium effort by default, and no other model stands in for it. Where Deep answers is an Anthropic model, as with an Anthropic key alone, none runs, and the answer says that a deeper search needs an OpenAI key.
+- **A deeper search** is asked of `gpt-6.2-sol` at medium effort by default, and no other model stands in for it. Where Deep answers is an Anthropic model, as with an Anthropic key alone, or an OpenAI model with no OpenAI key, none runs, and the answer says that a deeper search needs an OpenAI model for Deep answers and an OpenAI key.
 - **A role you give to a provider** fails without that provider's key. The panel then says that no model is set up to answer, and `pnpm kuroko ask` names the keys that are not set. The one exception is Classifying: with no key for it no line a model wrote is checked, each reads Not confirmed, and nothing says that a key is missing. A line Kuroko wrote from an issue's record needs no key, and reads From the record.
 - **After three tries in a row that failed or took too long,** answers go to the same provider's small model for the next minute, and are checked as any other. An answer you gave to that small model yourself has no second one: its calls fail at once for that minute, and nothing is sent. The check of a line has no second model either: after three late checks in a row no line is checked for a minute.
 - **Vectors follow the chunks.** With an embedding model and its key, every chunk is embedded in the background, and until it has its vector it is found by keyword. A change of the embedding model or of the vectors' length embeds every chunk anew.
