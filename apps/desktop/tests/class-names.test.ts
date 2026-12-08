@@ -29,7 +29,9 @@ describe("a type size among merged class names", () => {
     ["text-meta", "text-[13px]"],
     ["text-ui", "text-base"],
     ["text-xs", "text-ui"],
-    ["text-[13px]", "text-body"]
+    ["text-[13px]", "text-body"],
+    ["text-ui", "text-meta"],
+    ["text-sm", "text-content"]
   ])("gives way to a size that follows it, the theme's or one of Tailwind's own (%s, then %s)", (earlier, later) => {
     expect(cn(earlier, later)).toBe(later)
   })
