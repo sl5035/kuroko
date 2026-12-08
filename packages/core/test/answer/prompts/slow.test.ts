@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { failedCheck, type CheckName } from "../../../src/answer/checks"
 import type { EvidencePack } from "../../../src/answer/evidence"
+import { RECORD_FIELDS } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../../src/answer/prompts/fast"
 import {
@@ -14,7 +15,10 @@ import {
   SEARCH_TOOL,
   searchSummary,
   SLOW_PROMPT,
-  slowMessage
+  slowMessage,
+  TIMELINE_TOOL,
+  type TimelineSaid,
+  timelineSummary
 } from "../../../src/answer/prompts/slow"
 import type { LlmTool } from "../../../src/models/types"
 import { holds, workspaceAnswers } from "./support"
@@ -34,6 +38,15 @@ const READS_SAID = [
   { around: 4, order: [4, 9], full: true },
   { around: 4, order: [], full: true }
 ] as const
+// What a look-up in an item's record can say after its excerpt or in its place, each of its sentences at least once.
+const TIMELINES_SAID: readonly TimelineSaid[] = [
+  { shown: "new", n: 9, on: null, changed: [] },
+  { shown: "again", n: 9, on: "2025-03-14", changed: ["owner", "status", "due_date"] },
+  { shown: "none", why: "no_record" },
+  { shown: "none", why: "nothing", on: null },
+  { shown: "none", why: "nothing", on: "2025-03-14" },
+  { shown: "none", why: "not_come", on: "2025-03-14" }
+]
 // A question of no workspace's, as a run hands it to the note after a round.
 const QUESTION = "Who moved the audit log to cold storage, and why?"
 const NO_EVIDENCE: EvidencePack = { excerpts: [], text: "" }
@@ -47,7 +60,8 @@ const STRICT_KEYWORDS: ReadonlySet<string> = new Set([
   "required",
   "additionalProperties",
   "items",
-  "anyOf"
+  "anyOf",
+  "enum"
 ])
 
 /** Every text of the deeper search's prompt as one, its tools' and its results' words included, with made-up values where a run puts its own. */
@@ -109,6 +123,12 @@ describe("the deeper search's prompt", () => {
 
     expect(answers.length).toBeGreaterThan(20)
     expect(answers.filter((answer) => holds(text, answer))).toEqual([])
+  })
+
+  test("holds nothing a made-up workspace answers with in the words of a look-up in an item's record, nor in what it is told", () => {
+    const text = [JSON.stringify(TIMELINE_TOOL), ...TIMELINES_SAID.map(timelineSummary)].join("\n---\n")
+
+    expect(workspaceAnswers().filter((answer) => holds(text, answer))).toEqual([])
   })
 
   test("asks for the shape the reply reader reads, with no word that asks for a deeper search and nothing of a screen", () => {
@@ -192,6 +212,32 @@ describe("the tools a deeper search offers", () => {
     expect(READ_TOOL.inputSchema).toMatchObject({ properties: { excerpt: { type: "integer" } }, required: ["excerpt"] })
     expect(READ_TOOL.description).toMatch(/ It returns the excerpt whole and its neighbours, numbered\.$/)
   })
+
+  test("close the schema of a look-up in an item's record and require each of its properties, in keywords both strict modes take", () => {
+    const schemas = schemasIn(TIMELINE_TOOL.inputSchema)
+
+    expect(schemas[0]).toMatchObject({ type: "object", required: ["about", "fact", "on"] })
+    expect(keywordsNotTaken(TIMELINE_TOOL.inputSchema)).toEqual([])
+    for (const schema of schemas.filter(({ type }) => type === "object")) {
+      expect(schema.additionalProperties).toBe(false)
+      expect(schema.required).toEqual(Object.keys(SCHEMA.parse(schema.properties)))
+    }
+  })
+
+  test("let a look-up in an item's record take its key, one of the fields a record gives or null for all, and a day or null", () => {
+    expect(TIMELINE_TOOL.name).toBe("timeline")
+    expect(TIMELINE_TOOL.inputSchema).toMatchObject({
+      properties: {
+        about: { type: "string" },
+        fact: { anyOf: [{ type: "string", enum: [...RECORD_FIELDS] }, { type: "null" }] },
+        // A day the user names is a day of the Mac's calendar.
+        on: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          description: expect.stringMatching(/^A day as YYYY-MM-DD, in the user's time zone: /)
+        }
+      }
+    })
+  })
 })
 
 describe("what a deeper search's model reads as the result of a call", () => {
@@ -211,6 +257,12 @@ describe("what a deeper search's model reads as the result of a call", () => {
     // The instructions are left out: their citation forms, [E1][E12], read to that check as a Markdown reference, as the
     // fast prompt's [E1][E3] do.
     expect(linkIn(SLOW_PROMPT.instructions)).toBe("link")
+  })
+
+  test("holds no link in the words of a look-up in an item's record, nor in what it is told after its excerpt or in its place", () => {
+    const texts = [...descriptionsOf(TIMELINE_TOOL), ...TIMELINES_SAID.map(timelineSummary)]
+
+    expect(texts.filter((text) => linkIn(text) !== undefined)).toEqual([])
   })
 
   test("says in its own words that a call was not run, and why: OpenAI marks no call as failed, so the text alone tells it", () => {
@@ -302,6 +354,61 @@ describe("readSummary", () => {
   test("says that none is shown when none around the one read found room", () => {
     expect(readSummary({ around: 4, order: [], full: true })).toBe(
       "The excerpts around E4, in their order: none. There is no room for more excerpts in this answer."
+    )
+  })
+})
+
+describe("timelineSummary", () => {
+  test("says that a new excerpt holds the record, or names by its number the excerpt that came again", () => {
+    expect(timelineSummary({ shown: "new", n: 9, on: null, changed: [] })).toBe("1 new excerpt.")
+    expect(timelineSummary({ shown: "again", n: 9, on: null, changed: [] })).toBe("E9 came again.")
+  })
+
+  test("says after it the day the record was looked up for, a day in the user's time zone", () => {
+    expect(timelineSummary({ shown: "new", n: 9, on: "2025-03-14", changed: [] })).toBe(
+      "1 new excerpt. It holds what held at some time on 2025-03-14, a day in the user's time zone."
+    )
+    expect(timelineSummary({ shown: "again", n: 9, on: "2025-03-14", changed: [] })).toBe(
+      "E9 came again. It holds what held at some time on 2025-03-14, a day in the user's time zone."
+    )
+  })
+
+  test("names after the day a field that changed during it, under the name a record gives the field", () => {
+    expect(timelineSummary({ shown: "new", n: 9, on: "2025-03-14", changed: ["owner"] })).toBe(
+      "1 new excerpt. It holds what held at some time on 2025-03-14, a day in the user's time zone. The owner changed during that day: each value it had then is listed, oldest first."
+    )
+    expect(timelineSummary({ shown: "again", n: 9, on: "2025-03-14", changed: ["status"] })).toBe(
+      "E9 came again. It holds what held at some time on 2025-03-14, a day in the user's time zone. The status changed during that day: each value it had then is listed, oldest first."
+    )
+    expect(timelineSummary({ shown: "new", n: 9, on: "2025-03-14", changed: ["due_date"] })).toBe(
+      "1 new excerpt. It holds what held at some time on 2025-03-14, a day in the user's time zone. The due date changed during that day: each value it had then is listed, oldest first."
+    )
+  })
+
+  test("says a sentence for each of two fields that changed during the day, the owner's first", () => {
+    expect(timelineSummary({ shown: "new", n: 9, on: "2025-03-14", changed: ["owner", "due_date"] })).toBe(
+      "1 new excerpt. It holds what held at some time on 2025-03-14, a day in the user's time zone. The owner changed during that day: each value it had then is listed, oldest first. The due date changed during that day: each value it had then is listed, oldest first."
+    )
+  })
+
+  test("never says that a field changed during a day when no day was asked", () => {
+    expect(timelineSummary({ shown: "new", n: 9, on: null, changed: ["owner"] })).toBe("1 new excerpt.")
+  })
+
+  test("says in place of an excerpt that no issue or pull request under the key has a record", () => {
+    expect(timelineSummary({ shown: "none", why: "no_record" })).toBe(
+      "Nothing recorded: no issue or pull request under that key has a record to show."
+    )
+  })
+
+  test("says in place of an excerpt that the record says nothing of what was asked, naming the day where one was asked", () => {
+    expect(timelineSummary({ shown: "none", why: "nothing", on: null })).toBe("Its record says nothing of that.")
+    expect(timelineSummary({ shown: "none", why: "nothing", on: "2025-03-14" })).toBe("Its record says nothing of that on 2025-03-14.")
+  })
+
+  test("says in place of an excerpt that a day still to come in the user's time zone has nothing recorded", () => {
+    expect(timelineSummary({ shown: "none", why: "not_come", on: "2025-03-14" })).toBe(
+      "2025-03-14 has not come yet in the user's time zone: nothing is recorded of it."
     )
   })
 })

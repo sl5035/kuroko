@@ -1,4 +1,5 @@
 import type { LlmTool } from "../../models/types"
+import type { AskedPredicate } from "../factQuestion"
 
 /**
  * What a deeper search tells its model, under a version name stored with every answer that followed up. A change to any text
@@ -115,6 +116,33 @@ export const READ_TOOL: LlmTool = {
   }
 }
 
+/** The look-up a deeper search's model may ask for: the tracker's own record of one item by its key, or what of it held on a day. */
+export const TIMELINE_TOOL: LlmTool = {
+  name: "timeline",
+  description: [
+    "Look up the tracker's own record of one issue or pull request by its key: who owned it, its status and its due date, each value with the days it began and ended where the tracker recorded them.",
+    "Give a day to get only the values that held at some time on that day.",
+    "It returns the record as a numbered excerpt, or says that nothing is recorded."
+  ].join(" "),
+  inputSchema: {
+    type: "object",
+    properties: {
+      about: { type: "string", description: "The key of the issue or the pull request, as an excerpt or the question writes it." },
+      fact: {
+        anyOf: [{ type: "string", enum: ["owner", "status", "due_date"] }, { type: "null" }],
+        description: "One of its fields. Null for all three."
+      },
+      on: {
+        anyOf: [{ type: "string" }, { type: "null" }],
+        description:
+          "A day as YYYY-MM-DD, in the user's time zone: only what held at some time on that day. Null for every value it has held."
+      }
+    },
+    required: ["about", "fact", "on"],
+    additionalProperties: false
+  }
+}
+
 /** What a call that was not run is answered, by why. */
 export const NOT_RUN: Readonly<Record<"unknown_tool" | "bad_input" | "too_many" | "repeated" | "unknown_excerpt" | "full", string>> = {
   unknown_tool: "Not run: no tool has that name.",
@@ -144,6 +172,33 @@ export function searchSummary(said: { fresh: number; again: readonly number[]; b
 export function readSummary({ around, order, full }: { around: number; order: readonly number[]; full: boolean }): string {
   const shown = order.length === 0 ? "none" : order.map((n) => `E${n}`).join(", ")
   return [`The excerpts around E${around}, in their order: ${shown}.`, ...(full ? [NO_ROOM] : [])].join(" ")
+}
+
+/** What a timeline call came to, for the sentences after its excerpt or in its place. */
+export type TimelineSaid =
+  | { shown: "new" | "again"; n: number; on: string | null; changed: readonly AskedPredicate[] }
+  | { shown: "none"; why: "no_record" }
+  | { shown: "none"; why: "nothing"; on: string | null }
+  | { shown: "none"; why: "not_come"; on: string }
+
+// Each field under the name a record gives it.
+const FIELD_NAMES: Readonly<Record<AskedPredicate, string>> = { owner: "owner", status: "status", due_date: "due date" }
+
+/** What a timeline call is answered after its excerpt, or in its place. */
+export function timelineSummary(said: TimelineSaid): string {
+  if (said.shown === "none") {
+    if (said.why === "no_record") return "Nothing recorded: no issue or pull request under that key has a record to show."
+    if (said.why === "not_come") return `${said.on} has not come yet in the user's time zone: nothing is recorded of it.`
+    return said.on === null ? "Its record says nothing of that." : `Its record says nothing of that on ${said.on}.`
+  }
+  const { shown, n, on, changed } = said
+  const opening = shown === "new" ? "1 new excerpt." : `E${n} came again.`
+  if (on === null) return opening
+  return [
+    opening,
+    `It holds what held at some time on ${on}, a day in the user's time zone.`,
+    ...changed.map((field) => `The ${FIELD_NAMES[field]} changed during that day: each value it had then is listed, oldest first.`)
+  ].join(" ")
 }
 
 /** What a search whose every leg failed is answered. */
