@@ -131,6 +131,34 @@ describe("the watch for questions", () => {
     expect(bench.watched).toEqual(["stored:1:system:false", "turnEnded:system:95"])
   })
 
+  test("is told a stream's turn end first: before the session reads the key terms again, and before it replaces the stream near its limit", () => {
+    const bench = started({}, { maxStreamMs: 20 * MINUTE })
+    const reads: number[] = []
+    bench.keyterms = () => {
+      reads.push(bench.clock.monotonic())
+      return []
+    }
+    hear(bench, "system", 0, 100)
+    const whenTold: { reads: number; streams: number }[] = []
+    bench.questions = {
+      stored: () => {},
+      turnEnded: () => void whenTold.push({ reads: reads.length, streams: bench.provider.streams.length }),
+      stop: () => {}
+    }
+
+    // A minute after the stream opened, its key terms are read again at a turn's end; at its limit less 5 minutes, it is replaced.
+    bench.clock.advance(MINUTE)
+    bench.provider.stream(0).turnEnd(80)
+    bench.clock.advance(14 * MINUTE)
+    bench.provider.stream(0).turnEnd(90)
+
+    expect(whenTold).toEqual([
+      { reads: 1, streams: 1 },
+      { reads: 2, streams: 1 }
+    ])
+    expect([reads, bench.provider.streams.length]).toEqual([[0, MINUTE, 15 * MINUTE], 2])
+  })
+
   test("is told a client's turn end after the time of the meeting it continues", () => {
     const bench = started({ source: "transcript" })
     say(bench, { type: "final", channel: "system", text: "The rollout starts on Monday.", startMs: 3_000, endMs: 4_400 })
