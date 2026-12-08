@@ -4,7 +4,7 @@ import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { deriveUnit } from "../../src/ingest/derive"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { isoTime } from "../../src/ingest/encoding"
-import { factDerivationHandlers } from "../../src/ingest/facts"
+import { factDerivationHandlers, FACTS_JOB } from "../../src/ingest/facts"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
 import { REBUILD_PAGE_SIZE, rebuildChunks, rebuildTimeline, type TimelineRebuild } from "../../src/ingest/rebuild"
 import { syncStream } from "../../src/ingest/sync"
@@ -636,6 +636,32 @@ describe("rebuildTimeline", () => {
     expect(await rebuildTimeline(bench)).toEqual(nothingDiffered(6, KEYS_OF_SIX))
   })
 
+  test("retracts as gone a believed version that no claim gives any more, and counts, logs and tells of it as of a key written again", async () => {
+    const bench = await sixIssues()
+    const due: FactKey = { subjectId: subjectOf(6), predicate: "due_date" }
+    const chatMessage: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "message-1" }
+    insertClaim(bench.db, said({ value: "2026-11-14", kind: "date", at: at(3), tier: 2, key: due, object: chatMessage }))
+    recomputeKey(bench.db, due, isoTime(bench.clock.now()))
+    bench.clock.advance(10 * MINUTE)
+    // The message's claim taken away by hand: the version it opened is believed still, and only folding its key again can find that.
+    bench.db.run("DELETE FROM claim WHERE object_id = ?", chatMessage.objectId)
+    const logger = new MemoryLogger()
+    const told: string[][] = []
+
+    const rebuilt = await rebuildTimeline({ ...bench, logger, onFactsChanged: (subjectIds) => void told.push(subjectIds) })
+
+    expect(rebuilt).toEqual({ ...nothingDiffered(6, KEYS_OF_SIX + 1), keysRewritten: 1, versionsRetracted: 1 })
+    expect(warnings(logger)).toEqual([
+      { event: "timeline_key_differs", fields: { predicate: "due_date", retracted: 1, inserted: 0, relinked: 0 } }
+    ])
+    expect(told).toEqual([[subjectOf(6)]])
+    expect(bench.db.all("SELECT retracted_at AS at, retract_reason AS reason FROM fact WHERE predicate = 'due_date'")).toEqual([
+      { at: isoTime(bench.clock.now()), reason: "gone" }
+    ])
+    logger.assertNoContent(["2026-11-14", chatMessage.objectId, ...WORDS_OF_SIX])
+    expect(await rebuildTimeline(bench)).toEqual(nothingDiffered(6, KEYS_OF_SIX + 1))
+  })
+
   test("folds the claims a model read with the rest and finds them as they were folded: they are no item's, and are never read again", async () => {
     const bench = await sixIssues()
     const messageOf = (objectId: string): ObjectRef => ({ accountId: ACCOUNT, source: "slack", objectId })
@@ -724,39 +750,45 @@ describe("rebuildTimeline", () => {
     expect(await rebuildTimeline(bench)).toEqual(nothingDiffered(6, KEYS_OF_SIX))
   })
 
-  test("reads more items and keys than a page holds a page at a time, each once, giving the event loop a turn after each and after each page", async () => {
-    const bench = openBench()
-    const tickets = REBUILD_PAGE_SIZE * 2 + 30
-    const name = (number: number): string => String(number).padStart(4, "0")
-    append(
-      bench,
-      Array.from({ length: tickets }, (_, n) => issue(`issue-${name(n)}`, { key: `ENG-${n}`, title: `Ticket ${n}` }))
-    )
-    await readQueuedFacts(bench)
-    const clock = new (class extends TurnCountingClock {
-      turnsAtFirstRead: number | undefined
-      // A rebuild reads the time first to date the first key it folds: an item found as the log gives it asks for none.
-      override now(): number {
-        this.turnsAtFirstRead ??= this.turns
-        return super.now()
-      }
-    })(bench.clock.now())
+  test.each([
+    ["200 of each, in one page", 200, 1],
+    ["201 of each, in two pages", 201, 2]
+  ])(
+    "reads items and keys a page of 200 at a time, each once, giving the event loop a turn after each and after each page: %s",
+    async (_label, tickets, pages) => {
+      const bench = openBench()
+      const name = (number: number): string => String(number).padStart(4, "0")
+      append(
+        bench,
+        Array.from({ length: tickets }, (_, n) => issue(`issue-${name(n)}`, { key: `ENG-${n}`, title: `Ticket ${n}` }))
+      )
+      await readQueuedFacts(bench)
+      const clock = new (class extends TurnCountingClock {
+        turnsAtFirstRead: number | undefined
+        // A rebuild reads the time first to date the first key it folds: an item found as the log gives it asks for none.
+        override now(): number {
+          this.turnsAtFirstRead ??= this.turns
+          return super.now()
+        }
+      })(bench.clock.now())
 
-    const rebuilt = await rebuildTimeline({ ...bench, clock })
+      const rebuilt = await rebuildTimeline({ ...bench, clock })
 
-    // One key each, its state: none of them names its owner by a person's id.
-    const keys = tickets
-    expect(rebuilt).toEqual(nothingDiffered(tickets, keys))
-    // One turn for each item, and one for each of their three pages; then one for each key, and one for each page of them.
-    expect(clock.turnsAtFirstRead).toBe(tickets + 3)
-    expect(clock.turns - (tickets + 3)).toBe(keys + Math.ceil(keys / REBUILD_PAGE_SIZE))
-  })
+      // One key each, its state: none of them names its owner by a person's id.
+      expect(rebuilt).toEqual(nothingDiffered(tickets, tickets))
+      // One turn for each item, and one for each page of them; then as many for the keys.
+      expect(clock.turnsAtFirstRead).toBe(tickets + pages)
+      expect(clock.turns).toBe(2 * (tickets + pages))
+    }
+  )
 
-  test("leaves an account on its way out to its removal: none of its items or keys is read, counted or written", async () => {
+  test("leaves an account on its way out to its removal: none of its items or keys is read, counted or written, not even as owed", async () => {
     const bench = await sixIssues()
     connect(bench.db, OTHER_ACCOUNT)
     append(bench, [ticket(1, 0), ticket(2, 0)], { accountId: OTHER_ACCOUNT })
     await readQueuedFacts(bench)
+    // A newer version whose reading still waits when the removal is asked for: the account's leaving keeps it out of every count, owed too.
+    append(bench, [ticket(1, 1)], { accountId: OTHER_ACCOUNT })
     // What a rebuild would put right were it to read them: claims named as by older rules, and believed versions gone.
     bench.db.run("UPDATE claim SET derivation_id = 'read-under-older-rules' WHERE account_id = ?", OTHER_ACCOUNT)
     bench.db.run(
@@ -764,6 +796,7 @@ describe("rebuildTimeline", () => {
       OTHER_ACCOUNT
     )
     disconnectAccount(bench, OTHER_ACCOUNT)
+    expect(bench.db.all("SELECT status FROM job WHERE kind = ?", FACTS_JOB)).toEqual([{ status: "pending" }])
     const before = timelineRows(bench)
 
     const rebuilt = await rebuildTimeline(bench)
