@@ -1,7 +1,7 @@
 import { useId, useState } from "react"
 import { t } from "@shared/i18n"
 import { useCoreSettings, useCoreStatus, type CoreSettings } from "@/lib/core"
-import { termsAsText, termsProblemInWords, termsTyped } from "@/lib/keyterms"
+import { switchChanges, termsAsText, termsProblemInWords, termsTyped } from "@/lib/keyterms"
 import { failureInWords, unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -42,7 +42,7 @@ interface KeytermsFormProps {
   update: CoreSettings["update"]
 }
 
-/** The switch, which is saved as it is flipped, and the two lists, which are saved with Save in one call. */
+/** The switch, which is saved as it is flipped, and the two lists, which are saved with Save or with the switch as it goes on. */
 function KeytermsForm({ stored, update }: KeytermsFormProps) {
   const [own, setOwn] = useState<string | null>(null)
   const [blocked, setBlocked] = useState<string | null>(null)
@@ -66,12 +66,21 @@ function KeytermsForm({ stored, update }: KeytermsFormProps) {
     if (failure) setProblem(failureInWords(failure))
     return failure === null
   }
-  const save = async (): Promise<void> => {
-    if (!changed || unfit !== null || busy) return
-    if (!(await send({ "stt.ownTerms": ownTerms, "stt.blockedTerms": blockedTerms }))) return
+  // For changes that hold both lists as they are typed: once the core has them, the fields show what it holds again.
+  const sendTyped = async (changes: Parameters<CoreSettings["update"]>[0]): Promise<void> => {
+    if (!(await send(changes))) return
     // What was typed while the core was asked is still to be saved.
     setOwn((current) => (current === own ? null : current))
     setBlocked((current) => (current === blocked ? null : current))
+  }
+  const save = async (): Promise<void> => {
+    if (!changed || unfit !== null || busy) return
+    await sendTyped({ "stt.ownTerms": ownTerms, "stt.blockedTerms": blockedTerms })
+  }
+  const flip = async (value: boolean): Promise<void> => {
+    const changes = switchChanges(value, changed ? { own: ownTerms, blocked: blockedTerms } : null)
+    if ("stt.ownTerms" in changes) await sendTyped(changes)
+    else await send(changes)
   }
 
   return (
@@ -83,7 +92,13 @@ function KeytermsForm({ stored, update }: KeytermsFormProps) {
       }}
     >
       <div className="flex items-center gap-3">
-        <Toggle checked={on} onChange={(value) => void send({ "stt.keyterms": value })} disabled={busy} label={t("Send key terms")} />
+        {/* Not to be switched on over a list that cannot be saved: the terms typed into Never send would not go with it. */}
+        <Toggle
+          checked={on}
+          onChange={(value) => void flip(value)}
+          disabled={busy || (!on && unfit !== null)}
+          label={t("Send key terms")}
+        />
         <span className="text-body text-fg">{t("Send key terms")}</span>
         <span role="status" className="min-w-0 flex-1 text-ui text-fg-3">
           {on

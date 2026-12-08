@@ -1,10 +1,11 @@
-import { SETTINGS } from "@kuroko/protocol"
+import { SETTINGS, WINDOW_SETTING_CHANGES_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   LONGEST_TERM,
   MOST_TERMS,
   MOST_WORDS,
   SHORTEST_TERM,
+  switchChanges,
   termsAsText,
   termsProblemInWords,
   termsTyped
@@ -74,5 +75,22 @@ describe("the terms typed into a field", () => {
 
   it("keep a term typed on two lines twice, as the list is saved", () => {
     expect(termsTyped("Tallybrook\nTallybrook")).toEqual(["Tallybrook", "Tallybrook"])
+  })
+})
+
+describe("what flipping the switch sends", () => {
+  const unsaved = { own: ["Tallybrook"], blocked: ["Project Quoll"] }
+
+  it("is the two lists with the switch when it goes on over lists that were typed and not saved, in one call", () => {
+    const changes = switchChanges(true, unsaved)
+
+    expect(changes).toEqual({ "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"], "stt.blockedTerms": ["Project Quoll"] })
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse(changes).success).toBe(true)
+  })
+
+  it("is the switch alone when nothing waits to be saved, and whenever it goes off", () => {
+    expect(switchChanges(true, null)).toEqual({ "stt.keyterms": true })
+    expect(switchChanges(false, null)).toEqual({ "stt.keyterms": false })
+    expect(switchChanges(false, unsaved)).toEqual({ "stt.keyterms": false })
   })
 })

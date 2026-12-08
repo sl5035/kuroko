@@ -1,3 +1,4 @@
+import type { MethodParams } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import { counted } from "./diagnostics"
 
@@ -34,4 +35,19 @@ export function termsProblemInWords(terms: readonly string[]): string | null {
   const wordy = terms.find((term) => term.split(" ").length > MOST_WORDS)
   if (wordy !== undefined) return t("“{term}” is too many words to save: a term has at most six.", { term: wordy })
   return null
+}
+
+/** The two lists as their fields hold them. */
+export interface TypedTerms {
+  own: string[]
+  blocked: string[]
+}
+
+/**
+ * What flipping the switch sends the core. Switched on while a list is typed and not saved, it takes both lists along in the
+ * one call: a name just typed into Never send is then not sent meanwhile.
+ */
+export function switchChanges(on: boolean, unsaved: TypedTerms | null): MethodParams<"settings.update">["changes"] {
+  if (!on || unsaved === null) return { "stt.keyterms": on }
+  return { "stt.keyterms": true, "stt.ownTerms": unsaved.own, "stt.blockedTerms": unsaved.blocked }
 }
