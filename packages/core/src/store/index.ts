@@ -179,6 +179,26 @@ export {
   type SttUsageRow
 } from "./sttUsage"
 export {
+  beginComparing,
+  beginListing,
+  beginSweep,
+  confirmSweep,
+  endSweep,
+  endSweepReading,
+  giveUpSweep,
+  planSweep,
+  putOffSweep,
+  readSweep,
+  setSweepDue,
+  type HeldSweep,
+  type Sweep,
+  type SweepFailure,
+  type SweepFinding,
+  type SweepItem,
+  type SweepPhase,
+  type SweepShown
+} from "./sweeps"
+export {
   correctVectorTimes,
   countVectors,
   dueEmbeddings,
