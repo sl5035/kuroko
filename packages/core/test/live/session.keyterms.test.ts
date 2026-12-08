@@ -412,7 +412,7 @@ describe("a channel whose provider refuses the streams that hold key terms", () 
     expect(logged(bench, "keyterms_dropped")).toEqual([])
   })
 
-  test("does not count a stream that could not be opened: its provider was never sent the terms", () => {
+  test("does not count a stream that could not be opened, nor log it as given the terms: its provider was never sent them", () => {
     const bench = session({}, { name: "assemblyai" })
     answering(bench, NAMES)
     bench.provider.refuseWith(new KurokoError("made-up failure to open a stream"))
@@ -424,6 +424,7 @@ describe("a channel whose provider refuses the streams that hold key terms", () 
     expect(logged(bench, "stream_not_opened")).toHaveLength(2)
     expect(held(bench)).toEqual([NAMES])
     expect(logged(bench, "keyterms_dropped")).toEqual([])
+    expect(given(bench)).toEqual([{ meetingId: bench.meetingId, channel: "system", terms: 2 }])
   })
 
   test("counts a stream that is refused after its terms were replaced, and the one opened with the new terms after it", () => {
