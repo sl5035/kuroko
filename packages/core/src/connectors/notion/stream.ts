@@ -164,9 +164,8 @@ export async function readNext(call: StreamCall): Promise<void> {
 }
 
 /**
- * Reads a page a reply showed into the batch, and keeps it with its last edit and the page it lies in, null for the chosen
- * page. Each page it shows that the stream has neither read nor yet to read joins `todo`, as shown in it, and each database
- * that lies in it is followed from its first row.
+ * Reads a page a reply showed into the batch and keeps it with its last edit and the page it lies in, null for the chosen page;
+ * the pages it shows join `todo`, as shown in it, and each database that lies in it is followed from its first row.
  */
 export async function takePage(call: StreamCall, page: NotionPage, above: string | null): Promise<void> {
   const { cursor } = call
@@ -232,9 +231,8 @@ export function cutBatch(call: StreamCall, last: boolean): Batch {
 }
 
 /**
- * The first read of a stream, down from the chosen page: each page in the order found and the rows of each database that
- * lies in one, until `todo` holds none this call may read and every database's query has ended. Its last batch marks the
- * stream read through the moment the read began, and asks for no pause.
+ * The first read of a stream: each page down from the chosen one in the order found, and the rows of each database lying in one,
+ * until none is left that this call may read; its last batch asks for no pause and marks the stream read through when the read began.
  */
 export async function* firstRead(
   seams: StreamSeams,

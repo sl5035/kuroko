@@ -56,9 +56,8 @@ import {
   wordOf
 } from "./support"
 
-// The handbook is the chosen page, at the top of the workspace. Under it lie the release process, with the release checklist
-// in it, the incident notes, the roadmap's database and, in a toggle, the on-call rota and the pager rules; the planning page
-// is another page at the top.
+// The handbook is the chosen page, at the top. In it lie the release process, holding the release checklist, the incident notes,
+// the roadmap's database and a toggle holding the on-call rota and the pager rules; the planning page is another top page.
 
 const CHECKLIST = "4e7fc074b9b5f17175e505fdbae525c6"
 /** The hotfix steps, which lay in a page Notion no longer answers for. */

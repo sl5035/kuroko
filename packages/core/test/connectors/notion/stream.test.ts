@@ -66,9 +66,8 @@ import {
   wordOf
 } from "./support"
 
-// The handbook is the chosen page, at the top of the workspace. Under it lie the release process, with the release checklist
-// in it, the incident notes, the roadmap's database and, in a toggle, the on-call rota; the planning page is another page at
-// the top.
+// The handbook is the chosen page, at the top. In it lie the release process, holding the release checklist, the incident notes,
+// the roadmap's database and a toggle holding the on-call rota; the planning page is another page at the top.
 
 const INCIDENTS = "63833ecf57e34a528640ba52c78a6c8d"
 const CHECKLIST = "2bc27e3c45ec44419ce4fea73433dbbe"
