@@ -1,7 +1,7 @@
 import { sourceSecretName } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { ZodError } from "zod"
-import { sourceEventSchema, type Reading, type SourceEvent } from "../../src/connectors/contract"
+import { sourceEventSchema, type ItemRef, type Reading, type SourceEvent } from "../../src/connectors/contract"
 import {
   AuthFailedError,
   CursorExpiredError,
@@ -15,7 +15,7 @@ import {
 import type { ConnectorEntry } from "../../src/connectors/registry"
 import { refetchRequest, sweepRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { enqueue, runDue, type JobHandlers } from "../../src/ingest/jobs"
+import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { failedAskFields, queueRefetches, refetchHandlers, settleFailedAsk, startStreamJob } from "../../src/ingest/refetch"
 import { createAccountStops, outcomeOfFailure, type AccountStops, type RunOutcome, type SyncJobSeams } from "../../src/ingest/syncJob"
 import {
@@ -50,6 +50,7 @@ import {
   type StreamRef
 } from "../../src/store"
 import { ScriptedSource } from "../../src/testing/index"
+import { eventLoopTurn } from "../server/support"
 import {
   afterMs,
   append,
@@ -65,6 +66,7 @@ import {
   storedEvents,
   TRACKER_ACCOUNT,
   TRACKER_TOKEN,
+  TurnHoldingClock,
   type Bench,
   type TrackerBench
 } from "./support"
@@ -82,6 +84,8 @@ const SOURCE = "linear"
 const DAY = 86_400_000
 // The most runs a test lets the re-read make one after another before it takes the job to be asking without end.
 const MOST_RUNS = 20
+// Where a reply a test has the tracker's read by id reject did not fit.
+const UNFIT_AT = "data.issue.id"
 
 /** What a test of a job about one stream works at: a bench whose account reads a tracker's issues, and the jobs' seams over it. */
 interface Desk {
@@ -277,19 +281,72 @@ function unhearing(tracker: ScriptedSource): ConnectorEntry<"fixture"> {
   }
 }
 
+/** What a wrapped read by id is rejected with for the items a call asks for; undefined where the tracker's answer stands. */
+type Rejection = (items: readonly ItemRef[]) => Error | undefined
+
+/**
+ * The tracker's entry with a read by id that, once the tracker has answered, is rejected with what `rejection` names for the
+ * call's items, after waiting `waitMs` on the connector's clock: a reply that does not fit, which no script can say.
+ */
+function rejecting(tracker: ScriptedSource, rejection: Rejection, waitMs = 0): ConnectorEntry<"fixture"> {
+  const { entry } = tracker
+  return {
+    ...entry,
+    build(options) {
+      const connector = entry.build(options)
+      const readById = connector.fetch?.bind(connector)
+      if (readById === undefined) throw new Error("a scripted source reads by id")
+      return {
+        ...connector,
+        fetch: async (stream, items, signal) => {
+          const reading = await readById(stream, items, signal)
+          const rejected = rejection(items)
+          if (rejected === undefined) return reading
+          // A fake clock's wait of no time at all lasts until the test moves the clock.
+          if (waitMs > 0) await options.clock.sleep(waitMs, signal)
+          throw rejected
+        }
+      }
+    }
+  }
+}
+
+/** Rejects every call that asks for one of the named items, as a reply that does not fit at `UNFIT_AT`. */
+function unfitWith(...objectIds: string[]): Rejection {
+  return (items) => (items.some(({ objectId }) => objectIds.includes(objectId)) ? new SchemaDriftError(UNFIT_AT) : undefined)
+}
+
+/** Rejects every call that asks for more than one item, as a reply that does not fit at `UNFIT_AT`. */
+const unfitTogether: Rejection = (items) => (items.length > 1 ? new SchemaDriftError(UNFIT_AT) : undefined)
+
+/** The re-read's handlers on a desk's seams, with the tracker's entry in its place where a test wraps it. */
+function rereadHandlers(seams: SyncJobSeams, entry?: ConnectorEntry<"fixture">): JobHandlers {
+  return refetchHandlers(entry === undefined ? seams : { ...seams, connectors: { ...seams.connectors, fixture: entry } })
+}
+
 /**
  * Runs the re-reads that are due, one job at a time, until none is, with the tracker's entry in its place where a test wraps
  * it; a re-read that keeps asking for itself fails the test.
  */
 async function rereadDue({ bench, seams }: Desk, entry?: ConnectorEntry<"fixture">): Promise<void> {
-  const handlers: JobHandlers = refetchHandlers(
-    entry === undefined ? seams : { ...seams, connectors: { ...seams.connectors, fixture: entry } }
-  )
+  const handlers = rereadHandlers(seams, entry)
   for (let ran = 0; ran < MOST_RUNS; ran++) {
     const summary = await runDue(bench, handlers, { limit: 1 })
     if (summary.done + summary.failed === 0) return
   }
   throw new Error(`a re-read was still due after ${MOST_RUNS} runs`)
+}
+
+/**
+ * Starts the re-read that is due on a clock that holds each turn the run gives the event loop until the test lets it go. The
+ * clock is the run's own, at the bench's time: a cut the test makes before the run takes its turns on the bench's clock.
+ */
+function rereadHolding(
+  { bench, seams }: Desk,
+  entry?: ConnectorEntry<"fixture">
+): { clock: TurnHoldingClock; running: Promise<RunSummary> } {
+  const clock = new TurnHoldingClock(bench.clock.now())
+  return { clock, running: runDue(bench, rereadHandlers({ ...seams, clock }, entry), { limit: 1 }) }
 }
 
 /** The records of the re-read's runs, in order. */
@@ -1163,6 +1220,255 @@ describe("an item set aside to be read again", () => {
 
     expect(logger.records).toStrictEqual([runRecord(1, { outcome: "read", inserted: 1, failures: 0, missed: 0 })])
     logger.assertNoContent(["launch-codes", "zebrafinch"])
+  })
+})
+
+describe("a read by id that is rejected for a reply that does not fit", () => {
+  test("asks for each of several items alone: the others are read and that one is counted", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db, logger } = desk.bench
+    const ids = ["i-1", "i-2", "i-3", "i-4", "i-5", "i-6"]
+    for (const id of ids) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, rejecting(tracker, unfitWith("i-3")))
+
+    expect(fetched(tracker)).toEqual([ids, ...ids.map((id) => [id])])
+    expect(ids.map((id) => headOf(db, id)?.op)).toEqual(["upsert", "upsert", undefined, "upsert", "upsert", "upsert"])
+    expect(failing(db)).toEqual([failed("i-3", "schema_drift", 2, after(3_600_000))])
+    expect(rereads(db)).toEqual([waiting("issues", 3_600_000)])
+    // The run's one record, and no failure of the job: what could be read was.
+    expect(logger.records).toStrictEqual([
+      runRecord(6, { outcome: "read", inserted: 5, failures: 1, missed: 0, rejected: 1, path: UNFIT_AT })
+    ])
+  })
+
+  test("counts one item that was asked for alone, with one call", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker
+      .stream("issues")
+      .fetches({ fail: new SchemaDriftError("data.issues.nodes.0.id") })
+      .answers("b", issue("b"))
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(failing(db)).toEqual([failed("b", "schema_drift", 2, after(3_600_000))])
+    expect(runRecords(desk.bench)).toStrictEqual([
+      runRecord(1, { outcome: "read", inserted: 0, failures: 1, missed: 0, rejected: 1, path: "data.issues.nodes.0.id" })
+    ])
+  })
+
+  // A path is kept only in the form of a schema's keys and positions: what a reply said never reaches the record.
+  test("records the path where the reply of the last item counted did not fit, and none where that was no path", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db, logger } = desk.bench
+    for (const id of ["a", "b"]) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+    // Each is rejected alone too: `a` at a path, and `b`, asked for last, at what holds a value.
+    const neitherFits = rejecting(tracker, (items) =>
+      items.length === 1 && items.some(({ objectId }) => objectId === "b")
+        ? new SchemaDriftError("data.issue.title: Zebrafinch quorum")
+        : new SchemaDriftError(UNFIT_AT)
+    )
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, neitherFits)
+
+    expect(failing(db)).toEqual([failed("a", "schema_drift", 2, after(3_600_000)), failed("b", "schema_drift", 2, after(3_600_000))])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(2, { outcome: "read", inserted: 0, failures: 2, missed: 0, rejected: 2 })])
+    logger.assertNoContent(["Zebrafinch"])
+  })
+
+  test("of 60 items of which one can never be read, 59 are stored at once", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    const ids = Array.from({ length: 60 }, (_, index) => `issue-${String(index).padStart(2, "0")}`)
+    for (const id of ids) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+    const first = ids.slice(0, 50)
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, rejecting(tracker, unfitWith("issue-07")))
+
+    expect(fetched(tracker)).toEqual([first, ...first.map((id) => [id]), ids.slice(50)])
+    expect(ids.filter((id) => headOf(db, id)?.op === "upsert")).toEqual(ids.filter((id) => id !== "issue-07"))
+    expect(failing(db)).toEqual([failed("issue-07", "schema_drift", 2, after(3_600_000))])
+  })
+
+  test("the deletions a sweep found arrive though an item set aside beside them can never be read", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const missing = ["missing-1", "missing-2", "missing-3"]
+    tracker.stream("issues").answers("b", issue("b"))
+    for (const id of missing) tracker.stream("issues").answers(id, "deleted")
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(
+      desk.bench,
+      "issues",
+      missing.map((id) => issue(id))
+    )
+    sweepTo(db, ISSUES, "reading")
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, rejecting(tracker, unfitWith("b")))
+
+    expect(fetched(tracker)).toEqual([["b", ...missing], ["b"], ...missing.map((id) => [id])])
+    expect(missing.map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "tombstone", "tombstone"])
+    expect(failing(db)).toEqual([failed("b", "schema_drift", 2, after(3_600_000))])
+    expect(gathered(db)).toEqual([])
+    expect(readSweep(db, ISSUES)?.phase).toBe("idle")
+    expect(runRecords(desk.bench)).toStrictEqual([
+      runRecord(4, { outcome: "read", inserted: 3, failures: 1, missed: 0, rejected: 1, path: UNFIT_AT })
+    ])
+  })
+
+  test("counts each item asked for alone that the source still shows as one the listing missed", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const missing = ["missing-1", "missing-2"]
+    for (const id of missing) tracker.stream("issues").answers(id, issue(id, {}, { occurredAt: at(30) }))
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(
+      desk.bench,
+      "issues",
+      missing.map((id) => issue(id))
+    )
+    sweepTo(db, ISSUES, "reading")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, rejecting(tracker, unfitTogether))
+
+    expect(fetched(tracker)).toEqual([missing, ...missing.map((id) => [id])])
+    expect(missing.map((id) => vias(db, id))).toEqual([
+      ["poll", "reconcile"],
+      ["poll", "reconcile"]
+    ])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(2, { outcome: "read", inserted: 2, failures: 0, missed: 2 })])
+  })
+
+  test.each([
+    [19_999, ["a", "b", "c"]],
+    [20_000, ["a"]]
+  ])("items asked for alone %i ms into a run", async (ms, alone) => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db, clock } = desk.bench
+    const ids = ["a", "b", "c"]
+    for (const id of ids) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+    queueRefetches(desk.bench, OWN, ["issues"])
+
+    // One run alone: the call of the three is rejected once it has taken so long, and one item asked for alone is not.
+    const running = runDue(desk.bench, rereadHandlers(desk.seams, rejecting(tracker, unfitTogether, ms)), { limit: 1 })
+    await clock.turn()
+    clock.advance(ms)
+    await running
+
+    expect(fetched(tracker)).toEqual([ids, ...alone.map((id) => [id])])
+    expect(ids.filter((id) => headOf(db, id)?.op === "upsert")).toEqual(alone)
+    expect(failing(db)).toEqual(ids.filter((id) => !alone.includes(id)).map((id) => failed(id, "item_unread", 1, after(0))))
+    expect(rereads(db)).toEqual([waiting("issues", ms)])
+    expect(runRecords(desk.bench)).toStrictEqual([
+      runRecord(3, { outcome: "read", inserted: alone.length, failures: 0, missed: 0, durationMs: ms })
+    ])
+  })
+
+  test("a limit met while items are asked for alone ends the run as limited, and what was read stays", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    for (const id of ["a", "b", "c"]) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+    // The call of the three does not fit, and the second call of one item meets the account's limit.
+    const limited = rejecting(tracker, (items) =>
+      items.length === 1 && items.some(({ objectId }) => objectId === "b")
+        ? new RateLimitedError(Date.parse(after(90_000)))
+        : unfitTogether(items)
+    )
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, limited)
+
+    expect(fetched(tracker)).toEqual([["a", "b", "c"], ["a"], ["b"]])
+    expect(headOf(db, "a")).toMatchObject({ op: "upsert" })
+    expect(failing(db)).toEqual([failed("b", "item_unread", 1, after(0)), failed("c", "item_unread", 1, after(0))])
+    expect(limitedUntil(db, OWN, after(0))).toBe(after(90_000))
+    expect(rereads(db)).toEqual([waiting("issues", 90_000)])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(3, { outcome: "limited" })])
+  })
+
+  test("gives the event loop its turn before it asks for each item alone", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    const ids = ["a", "b", "c"]
+    for (const id of ids) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+    queueRefetches(desk.bench, OWN, ["issues"])
+    const seen: unknown[] = []
+
+    const { clock, running } = rereadHolding(desk, rejecting(tracker, unfitTogether))
+    for (let turn = 0; turn < ids.length; turn++) {
+      await eventLoopTurn()
+      // What had been asked for and stored when the run gave the event loop its turn.
+      seen.push({ turns: clock.waiting, asked: fetched(tracker).length, stored: storedEvents(db).length })
+      clock.release()
+    }
+    await running
+
+    expect(seen).toEqual([
+      { turns: 1, asked: 1, stored: 0 },
+      { turns: 1, asked: 2, stored: 1 },
+      { turns: 1, asked: 3, stored: 2 }
+    ])
+    expect(fetched(tracker)).toEqual([ids, ["a"], ["b"], ["c"]])
+    expect(storedEvents(db)).toHaveLength(3)
+  })
+
+  test("a stop in the turn before an item is asked for alone ends the run as stopped, and what was read stays", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    for (const id of ["a", "b", "c"]) {
+      setAside(db, id)
+      tracker.stream("issues").answers(id, issue(id))
+    }
+    queueRefetches(desk.bench, OWN, ["issues"])
+
+    const { clock, running } = rereadHolding(desk, rejecting(tracker, unfitTogether))
+    await eventLoopTurn()
+    clock.release()
+    await eventLoopTurn()
+    desk.stops.stop(OWN)
+    clock.release()
+    await running
+
+    expect(headOf(db, "a")).toMatchObject({ op: "upsert" })
+    expect(failing(db)).toEqual([failed("b", "item_unread", 1, after(0)), failed("c", "item_unread", 1, after(0))])
+    expect(rereads(db)).toEqual([])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(3, { outcome: "stopped" })])
   })
 })
 

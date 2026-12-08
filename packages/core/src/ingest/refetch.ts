@@ -21,7 +21,7 @@ import { appendReading, itemKey, type AppendResult } from "./append"
 import { OTHER_IDENTITY, storeCheckAnswer } from "./check"
 import { failureCode, isoTime } from "./encoding"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
-import { isRead, outcomeOfFailure, type RunOutcome, type SyncJobSeams } from "./syncJob"
+import { isRead, outcomeOfFailure, RUN_LIMIT_MS, type RunOutcome, type SyncJobSeams } from "./syncJob"
 
 /** The most items one run asks a source for by id. */
 export const REFETCH_ITEMS = 50
@@ -42,8 +42,13 @@ export interface StreamJobStart {
 }
 
 /** How one ask of a source for items by id ended: stored, called off, or not answered. */
-type Asked =
-  { end: "read"; appended: AppendResult; missed: number } | { end: "stopped" } | { end: "failed"; err: unknown; outcome: RunOutcome }
+type Asked = { end: "read" } | { end: "stopped" } | { end: "failed"; err: unknown; outcome: RunOutcome }
+
+/** How many items a run counted as failing because the reply to their own call did not fit, and where the last of them did not. */
+interface Rejected {
+  items: number
+  path: string | null
+}
 
 /** What a read by id answered, as it is stored. */
 interface Answer {
@@ -166,6 +171,17 @@ async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobSt
   const swept = new Set(handed.map((item) => item.objectId))
   // An object the listing did not name that the source still shows: the listing missed it.
   const unlisted = new Set(handed.flatMap((item) => (item.found === "missing" ? [item.objectId] : [])))
+  const stored = { inserted: 0, failures: 0, missed: 0 }
+  const rejected: Rejected = { items: 0, path: null }
+
+  /** Stores what the source answered about some of the items, and adds it to what the run stored. */
+  const keep = (reading: Reading, of: ItemRef[]): void => {
+    const appended = storeAnswer(seams, ref, source, answerOf(db, ref, source, reading, of, swept))
+    if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+    stored.inserted += appended.inserted
+    stored.failures += appended.failures
+    stored.missed += reading.events.filter((event) => unlisted.has(event.objectId)).length
+  }
 
   /** Asks the source about some of the items, and stores what it answers. */
   const ask = async (of: ItemRef[]): Promise<Asked> => {
@@ -177,13 +193,16 @@ async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobSt
       if (signal.aborted) return { end: "stopped" }
       const outcome = outcomeOfFailure(err, clock.now())
       if (outcome === undefined) throw err
-      return { end: "failed", err, outcome }
+      if (of.length > 1 || !isUnfit(outcome)) return { end: "failed", err, outcome }
+      // The reply to a call of one item that does not fit is that item's own: it is counted as failing, and nothing else is.
+      rejected.items += 1
+      rejected.path = outcome.path
+      reading = unreadable(source, of)
     }
     // An answer that came after the read was called off is not stored: the account may be on its way out.
     if (signal.aborted) return { end: "stopped" }
-    const appended = storeAnswer(seams, ref, source, answerOf(db, ref, source, reading, of, swept))
-    if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
-    return { end: "read", appended, missed: reading.events.filter((event) => unlisted.has(event.objectId)).length }
+    keep(reading, of)
+    return { end: "read" }
   }
 
   const record = (fields: Record<string, number | string>): void => {
@@ -191,17 +210,43 @@ async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobSt
     // Counts, a code and a path: never the stream's name, an object's id or anything a reply held.
     logger.info("ingest", "refetch_run", { accountId: ref.accountId, source: account.source, items: items.length, ...fields, durationMs })
   }
-  const asked = await ask(items)
+  let asked = await ask(items)
+  if (asked.end === "failed" && isUnfit(asked.outcome)) {
+    // The reply may be one item's own: each is asked for alone, so that an item that cannot be read keeps none of the others back.
+    for (const item of items) {
+      await clock.turn()
+      asked = await ask([item])
+      // Looked at after each call, so that a run settles one item at least.
+      if (asked.end !== "read" || clock.monotonic() - startedAt >= RUN_LIMIT_MS) break
+    }
+  }
   if (asked.end === "stopped") return record({ outcome: "stopped" })
   if (asked.end === "failed") {
     const delayMs = settleFailedAsk(seams, ref.accountId, asked.outcome)
     if (delayMs !== undefined) again(delayMs)
     return record(failedAskFields(asked.err, asked.outcome))
   }
-  const { inserted, failures } = asked.appended
-  record({ outcome: "read", inserted, failures, missed: asked.missed })
+  record({ outcome: "read", ...stored, ...rejectedFields(rejected) })
   // The next run asks for what is still due, or ends the sweep's hand-over and waits.
   again(0)
+}
+
+/** Whether a read by id was rejected for a reply that did not fit, which may be the fault of one item alone. */
+function isUnfit(outcome: RunOutcome): outcome is Extract<RunOutcome, { kind: "blocked" }> {
+  return outcome.kind === "blocked" && outcome.code === "schema_drift"
+}
+
+/** What a call of one item whose reply did not fit comes to: a reading of nothing but that item's failure. */
+function unreadable(source: string, items: readonly ItemRef[]): Reading {
+  const failures = items.map(({ kind, objectId }) => ({ source, kind, objectId, reason: UNREADABLE_REPLY }))
+  // Timed as a connector times a reading that holds nothing to time.
+  return { at: isoTime(0), events: [], gone: [], failures }
+}
+
+/** What a run's record says of the items whose own call's reply did not fit: nothing where there were none. */
+function rejectedFields({ items, path }: Rejected): Record<string, number | string> {
+  if (items === 0) return {}
+  return path === null ? { rejected: items } : { rejected: items, path }
 }
 
 /** The items of a stream to ask for now: those set aside whose time has come, then what the stream's sweep handed on. */
