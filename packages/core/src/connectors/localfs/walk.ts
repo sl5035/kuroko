@@ -63,9 +63,7 @@ interface Walking {
  * not be read or is no folder stops it with the source's own error, and a walk past its limits with FolderTooLargeError.
  */
 export async function walkFolder(files: Files, scope: WalkScope, limits: Readonly<WalkLimits> = WALK_LIMITS): Promise<FolderWalk> {
-  const root = await aboutTheFolder(() => files.entry("."))
-  if (root === null) throw new UnavailableError()
-  if (root.kind !== "directory") throw new StreamGoneError()
+  const root = await folderItself(files)
   const names = await aboutTheFolder(() => files.entries("."))
   const walking: Walking = {
     files,
@@ -85,6 +83,17 @@ export async function walkFolder(files: Files, scope: WalkScope, limits: Readonl
     await walkThrough(walking, counted(walking, names), "", 0)
   }
   return walking.found
+}
+
+/**
+ * What lstat says of the folder itself, or the source's own error: UnavailableError where nothing is there, ForbiddenError where
+ * it may not be looked at, and StreamGoneError where it is no folder.
+ */
+export async function folderItself(files: Files): Promise<FileEntry> {
+  const root = await aboutTheFolder(() => files.entry("."))
+  if (root === null) throw new UnavailableError()
+  if (root.kind !== "directory") throw new StreamGoneError()
+  return root
 }
 
 /** What a call about the folder itself answers; a failure becomes the source's own error, since Node's names the folder's path. */
