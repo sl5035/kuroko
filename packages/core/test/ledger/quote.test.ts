@@ -84,6 +84,19 @@ describe("locateQuote", () => {
     expect(locateQuote("the planning doc, then the plan", "the plan")).toEqual({ found: "once", start: 23, end: 31 })
   })
 
+  test("finds no quote that begins or ends inside one character of the text, such as the 1 of a half", () => {
+    expect(locateQuote("costs \u00BD a day", "costs 1")).toEqual(NONE)
+    expect(locateQuote("ship \u00BD the features by Friday", "2 the features by Friday")).toEqual(NONE)
+    expect(locateQuote("cut it to \u2153 of the team", "cut it to 1")).toEqual(NONE)
+    expect(locateQuote("\u2474 Maya owns ENG-101", "1) Maya owns ENG-101")).toEqual(NONE)
+    // One character for four letters of a script written without spaces.
+    expect(locateQuote("the \u337F is new", "\u4F1A\u793E is new")).toEqual(NONE)
+    // A quote that holds the whole character, as the text writes it or written out.
+    expect(locateQuote("costs \u00BD a day", "costs \u00BD a day")).toEqual({ found: "once", start: 0, end: 13 })
+    expect(locateQuote("costs \u00BD a day", "costs 1\u20442 a day")).toEqual({ found: "once", start: 0, end: 13 })
+    expect(locateQuote("the \u337F is new", "\u682A\u5F0F\u4F1A\u793E is new")).toEqual({ found: "once", start: 4, end: 12 })
+  })
+
   test("finds a quote that ends at a hyphen, an apostrophe or a stop", () => {
     expect(locateQuote("Maya\u2019s plan", "Maya")).toEqual({ found: "once", start: 0, end: 4 })
     expect(locateQuote("re-billing run", "billing run")).toEqual({ found: "once", start: 3, end: 14 })

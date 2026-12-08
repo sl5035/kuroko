@@ -29,7 +29,7 @@ export function locateQuote(text: string, quote: string): QuoteSpan {
   if (wanted.length === 0) return { found: "none" }
   const found: number[] = []
   for (let at = source.folded.indexOf(wanted); at !== -1 && found.length < 2; at = source.folded.indexOf(wanted, at + 1)) {
-    if (edge(source.folded, at) && edge(source.folded, at + wanted.length)) found.push(at)
+    if (edge(source, at) && edge(source, at + wanted.length)) found.push(at)
   }
   const [at] = found
   if (at === undefined) return { found: "none" }
@@ -69,8 +69,10 @@ function marks(text: string): string {
   return FOLDS.reduce((out, [from, to]) => out.replace(from, to), text)
 }
 
-/** Whether a match may begin or end at an index of the folded text: not inside a word, nor inside a number such as 3.5 or 1,500. */
-function edge(text: string, at: number): boolean {
+/** Whether a match may begin or end at an index of the folded text: not inside a character of the text, a word, or a number such as 3.5. */
+function edge({ folded: text, origin }: { folded: string; origin: number[] }, at: number): boolean {
+  // NFKC writes some characters as several units, a half as 1, a fraction slash and 2: no quote begins or ends inside one.
+  if (at > 0 && at < text.length && origin[at] === origin[at - 1]) return false
   const before = [...text.slice(Math.max(0, at - 2), at)].pop()
   const after = at < text.length ? String.fromCodePoint(text.codePointAt(at) ?? 0) : undefined
   if (before === undefined || after === undefined) return true
