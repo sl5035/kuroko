@@ -10,6 +10,7 @@ import { assertTemporaryHome, FakeClock, tempHome, type TempHome } from "../../s
 
 const PACKAGE_ROOT = path.resolve(import.meta.dirname, "../..")
 const HDIUTIL = "/usr/bin/hdiutil"
+const DF = "/bin/df"
 const UPGRADE_REQUEST = [
   "GET / HTTP/1.1",
   "Host: localhost",
@@ -67,6 +68,14 @@ export function exfatDisk(): string {
   execFileSync(HDIUTIL, ["create", "-quiet", "-size", "4m", "-fs", "ExFAT", "-volname", "KUROKOTEST", image])
   execFileSync(HDIUTIL, ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", disk, image])
   return disk
+}
+
+/** The bytes the disk that holds a folder has free for this user, as `df` reports them, in whole kibibytes. */
+export function availableBytes(folder: string): number {
+  // The portable form's second line: the disk's name, its kibibytes in all, used and available, then the share used.
+  const available = /\s\d+\s+\d+\s+(\d+)\s+\d+%\s/.exec(execFileSync(DF, ["-Pk", folder], { encoding: "utf8" }))?.[1]
+  if (available === undefined) throw new Error(`df -Pk ${folder} printed no kibibytes available`)
+  return Number(available) * 1024
 }
 
 /**

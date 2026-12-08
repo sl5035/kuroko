@@ -20,6 +20,7 @@ import {
 import { MemoryLogger, type FakeClock } from "../../src/testing/index"
 import { chunkOf, embedded, openVectorBench, storedVectors, wordIndex, wordVector } from "../index/support"
 import { ACCOUNT, append, at, deriveQueued, issue, openBench, removal, type Bench } from "../ingest/support"
+import { availableBytes } from "../platform/support"
 import { insert, rowsOf, tableNames } from "./migrations/support"
 import { closing, tempDir } from "./support"
 
@@ -314,10 +315,17 @@ describe("hasRoomToRewrite", () => {
 })
 
 describe("freeBytesAt", () => {
-  test("is a whole number of bytes above 0 for a folder that is there", () => {
-    const free = freeBytesAt(tempDir())
+  test("is the bytes the disk that holds the folder has free for this user, as the system reports them", () => {
+    const folder = tempDir()
+    // Other processes write and delete files on the disk between the reads, and the report counts whole kibibytes.
+    const writtenMeanwhile = 2 ** 30
+
+    const before = availableBytes(folder)
+    const free = freeBytesAt(folder)
+    const after = availableBytes(folder)
 
     expect(Number.isSafeInteger(free)).toBe(true)
-    expect(free).toBeGreaterThan(0)
+    expect(free).toBeGreaterThanOrEqual(Math.min(before, after) - writtenMeanwhile)
+    expect(free).toBeLessThanOrEqual(Math.max(before, after) + writtenMeanwhile)
   })
 })
