@@ -17,6 +17,7 @@ import { SQL as SWEEPS } from "./0015_sweeps"
 import { SQL as FACT_TIMELINE } from "./0016_fact_timeline"
 import { SQL as ANSWER_LINES } from "./0017_answer_lines"
 import { SQL as ANSWER_TRAIL } from "./0018_answer_trail"
+import { SQL as QUESTION_CANDIDATES } from "./0019_question_candidates"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -37,5 +38,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 15, name: "sweeps", sql: SWEEPS },
   { version: 16, name: "fact_timeline", sql: FACT_TIMELINE },
   { version: 17, name: "answer_lines", sql: ANSWER_LINES },
-  { version: 18, name: "answer_trail", sql: ANSWER_TRAIL }
+  { version: 18, name: "answer_trail", sql: ANSWER_TRAIL },
+  { version: 19, name: "question_candidates", sql: QUESTION_CANDIDATES }
 ]
