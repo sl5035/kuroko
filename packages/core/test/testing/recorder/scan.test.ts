@@ -57,10 +57,36 @@ describe("scanText", () => {
     ])
   })
 
+  // Two letters end a great many real addresses, a country's code or a name such as io; no address ends in one.
+  test("finds an address whose last label has two letters, and none whose last label has one", () => {
+    expect(scanText("write to maya@startup.io or theo@mail.example.de")).toEqual([
+      "holds 2 email addresses that are not made up (of mail.example.de, startup.io)"
+    ])
+    expect(scanText("write to maya@startup.i")).toEqual([])
+  })
+
+  test("finds an address whose domain holds a hyphen or a digit", () => {
+    expect(scanText("write to maya@my-company.com or theo@mail2.example.org")).toEqual([
+      "holds 2 email addresses that are not made up (of mail2.example.org, my-company.com)"
+    ])
+  })
+
+  test("finds an address whose part before the @ ends in a digit or a capital letter", () => {
+    expect(scanText("write to maya2@mail.example.org or ROBIN@apple.example.org")).toEqual([
+      "holds 2 email addresses that are not made up (of apple.example.org, mail.example.org)"
+    ])
+  })
+
   test("takes an address under another reserved name, or at a name that only ends like the made-up one, for one that is not made up", () => {
     expect(scanText("maya@tallybrook.example")).toEqual(["holds 1 email addresses that are not made up (of tallybrook.example)"])
     expect(scanText("nobody@mail.invalid")).toEqual(["holds 1 email addresses that are not made up (of mail.invalid)"])
     expect(scanText("robin@notexample.test")).toEqual(["holds 1 email addresses that are not made up (of notexample.test)"])
+  })
+
+  test("takes an address at a name that only begins like the made-up one for one that is not made up", () => {
+    expect(scanText("write to maya@example.test.mail.org")).toEqual([
+      "holds 1 email addresses that are not made up (of example.test.mail.org)"
+    ])
   })
 
   test("does not take a real address before a full stop and the word Test for a made-up one", () => {
@@ -103,6 +129,13 @@ describe("scanText", () => {
   ])("finds a link that carries %s", (keyed) => {
     expect(scanText(`https://files.example.test/a.png${keyed}abc`)).toEqual([KEYED])
   })
+
+  test.each(["?hub.verify_token=", "&oauth2_access_token=", "?oauth_consumer_key="])(
+    "finds a link that carries %s: a name may hold a full stop, a digit or another _ before its ending",
+    (keyed) => {
+      expect(scanText(`https://files.example.test/a.png${keyed}abc`)).toEqual([KEYED])
+    }
+  )
 
   test("leaves a page's number, a version, a cursor and a word that only ends in key alone", () => {
     const queries = ["?page=2&per_page=100", "?monkey=1", "?v=4", "?pageToken=abc", "?syncToken=abc", "?per_page=100&after=abc"]
