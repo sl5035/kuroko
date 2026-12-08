@@ -1,5 +1,6 @@
 import { DEVELOPMENT_SOURCE_NAMES, isSourceName, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
 import { GOOGLE_SOURCE } from "../connectors/google/index"
+import { LOCALFS_SOURCE, readsAnotherWay } from "../connectors/localfs/index"
 import { accountConfigSchema } from "../connectors/registry"
 import {
   candidateSecretName,
@@ -104,6 +105,8 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 const PAUSED = "the account is paused: resume it first"
 const CALENDAR_ONLY =
   "a Google account reads its calendar while the brief or the cue is on: it has nothing to choose, pause, read again or replace"
+const READ_ANOTHER_WAY =
+  "the account reads its folder the other way, whole or in parts, and each way holds every file under ids of its own: remove the account and add the folder again"
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
@@ -246,6 +249,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         // The streams were asked for meanwhile: the account is read again, since it may have been removed, paused or set up anew.
         const now = own(accountId)
         const before = accountConfigSchema.parse(now.account.config)
+        if (now.account.source === LOCALFS_SOURCE) {
+          // A stream left out keeps what it read, so the other way's copy of each file would stay, out of reach of its deletion.
+          const read = [...now.state.streams, ...listStreams(db, accountId).map(({ stream }) => stream)]
+          if (readsAnotherWay(read, streams)) throw new RpcError("conflict", READ_ANOTHER_WAY)
+        }
         // A source that reads no further back than the old time let it would read nothing more, and its cursors may hold what
         // its deletions are found by: they stay.
         const historyMs = isSourceName(account.source) ? dependencies.connectors[account.source].historyMs : undefined

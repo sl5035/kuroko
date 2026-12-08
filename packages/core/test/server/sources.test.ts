@@ -164,6 +164,14 @@ const OFFERED: CheckAnswer = {
 }
 /** What a source says of a credential it refuses: it names nobody and offers nothing. */
 const REFUSAL: CheckAnswer = { problem: "auth_failed", missing: [], containers: [], expiresAt: null }
+/** What a check of a folder says: it may be read, and nobody is acted as. Its containers are the folder whole, or its parts. */
+const FOLDER_CHECKED: CheckAnswer = { problem: null, missing: [], containers: [], expiresAt: null }
+const FOLDER_WHOLE: CheckAnswer["containers"] = [{ id: ".", name: "notes", visibility: "private" }]
+const FOLDER_PARTS: CheckAnswer["containers"] = [
+  { id: "top", name: "notes", visibility: "private" },
+  { id: "dir-7", name: "notes/minutes", visibility: "private" },
+  { id: "dir-9", name: "notes/plans", visibility: "private" }
+]
 const JANUARY = "2026-01-01T00:00:00.000Z"
 const JUNE = "2026-06-01T00:00:00.000Z"
 
@@ -174,6 +182,8 @@ const NOT_CHECKED = "the account's credential has not passed a check: check it f
 const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
 const RESTS = "the account is paused: resume it first"
 const NO_SWEEP_WAITS = "no sweep of that stream and time waits to be confirmed: list the sources again"
+const READ_ANOTHER_WAY =
+  "the account reads its folder the other way, whole or in parts, and each way holds every file under ids of its own: remove the account and add the folder again"
 // An event that says an account changed, as it travels to a connection that asked to hear of it.
 const CHANGED_SCHEMA = z.strictObject({
   jsonrpc: z.literal(JSON_RPC_VERSION),
@@ -1507,6 +1517,55 @@ describe("sources.configure", () => {
     expect(setUp).toEqual(successOf(4, {}))
     expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: ["."] })
     expect(await told()).toEqual([[accountId]])
+  })
+
+  test("refuses to read in parts a folder that was read whole, also once it was set to read nothing, and stores and queues nothing", async () => {
+    const { bench, peer, check, told, wakes, wiring } = await serving()
+    const accountId = connected(await peer.request(1, "sources.connect", { source: "localfs", options: { path: notesFolder() } }))
+    await peer.request(2, "sources.check", { accountId })
+    await check()
+    const configure = (id: number, containers: string[]): Promise<unknown> =>
+      peer.request(id, "sources.configure", { accountId, containers, since: null })
+    const whole = await configure(3, ["."])
+    // A run read the folder whole. Then it grew past the walk's limits, and a check offered its parts.
+    markStreamOk(bench.db, { accountId, stream: "." }, { windowEnd: at(4), at: at(5) })
+    saveCheckAnswer(bench.db, accountId, { at: at(6), identity: null, answer: { ...FOLDER_CHECKED, containers: FOLDER_PARTS } })
+    await told()
+    wakes()
+    wiring()
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]
+
+    const parts = await configure(7, ["top", "dir-7"])
+    const after = [rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]
+    const done = [wiring(), wakes(), await told()]
+    const nothing = await configure(8, [])
+    const partsAfterNothing = await configure(9, ["dir-7"])
+
+    expect([whole, nothing]).toEqual([successOf(3, {}), successOf(8, {})])
+    // Its parts would read every file again under other ids, and what the whole folder's stream read would stay for good.
+    expect(parts).toEqual(errorOf(7, "conflict", READ_ANOTHER_WAY))
+    expect(after).toEqual(before)
+    expect(done).toEqual([[], 0, []])
+    // Set to read nothing, the account still holds what the whole folder's stream read.
+    expect(partsAfterNothing).toEqual(errorOf(9, "conflict", READ_ANOTHER_WAY))
+    expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: [] })
+  })
+
+  test("refuses to read whole a folder that was set to read in parts, and takes other parts of it", async () => {
+    const { bench, peer } = await serving()
+    const accountId = connected(await peer.request(1, "sources.connect", { source: "localfs", options: { path: notesFolder() } }))
+    const configure = (id: number, containers: string[]): Promise<unknown> =>
+      peer.request(id, "sources.configure", { accountId, containers, since: null })
+    // The first check found the folder past the walk's limits, and the next one found it small enough to read whole.
+    saveCheckAnswer(bench.db, accountId, { at: at(1), identity: null, answer: { ...FOLDER_CHECKED, containers: FOLDER_PARTS } })
+    const chosen = [await configure(2, ["dir-7"]), await configure(3, ["top", "dir-7", "dir-9"]), await configure(4, ["dir-9"])]
+    saveCheckAnswer(bench.db, accountId, { at: at(2), identity: null, answer: { ...FOLDER_CHECKED, containers: FOLDER_WHOLE } })
+
+    const whole = await configure(5, ["."])
+
+    expect(chosen).toEqual([successOf(2, {}), successOf(3, {}), successOf(4, {})])
+    expect(whole).toEqual(errorOf(5, "conflict", READ_ANOTHER_WAY))
+    expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: ["dir-9"] })
   })
 
   test("refuses an id the last check did not offer, by its place and not its text", async () => {

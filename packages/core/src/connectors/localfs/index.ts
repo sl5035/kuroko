@@ -127,6 +127,16 @@ async function containersOf(files: Files): Promise<Container[]> {
   ]
 }
 
+/**
+ * Whether streams chosen read the folder the other way than streams the account read or is set to read: whole where those
+ * read its parts, or in parts where those read it whole. Each way mints ids of its own, so every file would be held twice.
+ */
+export function readsAnotherWay(read: readonly string[], chosen: readonly string[]): boolean {
+  const readWhole = read.includes(WHOLE_FOLDER)
+  const readInParts = read.some((stream) => stream !== WHOLE_FOLDER)
+  return chosen.some((stream) => (stream === WHOLE_FOLDER ? readInParts : readWhole))
+}
+
 /** What a stream reads of the folder, by its name; null for a name no check offers. */
 function scopeOf(stream: string): WalkScope | null {
   if (stream === WHOLE_FOLDER) return { whole: true }

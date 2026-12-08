@@ -48,6 +48,7 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 ## A large folder
 
 - **Past 50,000 files to read, or 200,000 names met in its folders, a folder is not read whole.** Its check offers its own files, those directly in it, and each folder directly inside it, as parts that you choose and that are read each on its own. A folder that is read whole and then grows past that stops with "The folder holds more than 50,000 files to read": remove it and add it again, which reads every file again under its parts.
+- **A folder stays read whole, or in parts, as it was first set up.** Kuroko refuses to set a folder read whole to read its parts, and one read in parts to read it whole: each way reads every file under ids of its own, and what the other way read would stay, out of reach of a deletion in the folder. Remove it and add it again.
 - A part is found by its folder's identity on the disk, so renaming that folder keeps it, and its files keep their answers.
 - **A file moved from one part to another** is removed from the one and read as a new file in the other: an answer that cited it loses those lines.
 - A part whose folder is deleted, or renamed to a name that starts with a dot, goes as its files would. A part that holds more than 50,000 files to read by itself is not read.
