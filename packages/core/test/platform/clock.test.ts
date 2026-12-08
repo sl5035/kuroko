@@ -243,10 +243,13 @@ describe("dayBounds", () => {
     }
   )
 
-  test("refuses the last two days of the year 9999 with a RangeError: the day after each begins in the year 10000", () => {
-    expect(() => dayBounds("9999-12-30", "UTC")).toThrow(RangeError)
-    expect(() => dayBounds("9999-12-31", "UTC")).toThrow(RangeError)
-  })
+  test.each(["UTC", "Pacific/Kiritimati", "America/New_York", "Pacific/Pago_Pago"])(
+    "in %s, refuses the last two days of the year 9999 with a RangeError, as every zone does: in UTC and east of it their end is read on a clock in the year 10000",
+    (zone) => {
+      expect(() => dayBounds("9999-12-30", zone)).toThrow(RangeError)
+      expect(() => dayBounds("9999-12-31", zone)).toThrow(RangeError)
+    }
+  )
 
   test.each(["2026-02-30", "2026-13-01", "12/01/2026", "2026-12-01T00:00:00.000Z"])(
     "refuses %s, which is no calendar day, with a RangeError that does not name it",

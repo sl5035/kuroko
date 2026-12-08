@@ -82,6 +82,9 @@ export function calendarZone(resolved: string | undefined): string {
 const DAY_MS = 86_400_000
 // Intl writes the year before the year 1 as the year 1 (1 BC): no day before the year 1 can be told from one after it.
 const YEAR_ONE = Date.parse("0001-01-01T00:00:00.000Z")
+// Every zone reads the same days: from 9999-12-30 on, a day's end is read on a clock in the year 10000 in UTC and east of it,
+// and Date.parse cannot read that year.
+const LAST_MIDNIGHT = Date.parse("9999-12-29T00:00:00.000Z")
 
 /** The calendar day an instant falls on in a time zone, as YYYY-MM-DD. An unknown zone throws a RangeError. */
 export function localDay(epochMs: number, timeZone: string): string {
@@ -96,8 +99,8 @@ export function dayBounds(day: string, timeZone: string): { from: number; to: nu
   const format = formatOf(timeZone)
   const midnight = Date.parse(`${day}T00:00:00.000Z`)
   // Date.parse takes 2026-02-30 as 2 March, so a day must also read back as it was written.
-  if (!(midnight >= YEAR_ONE) || new Date(midnight).toISOString().slice(0, 10) !== day) {
-    throw new RangeError("not a calendar day from the year 1 on")
+  if (!(midnight >= YEAR_ONE && midnight <= LAST_MIDNIGHT) || new Date(midnight).toISOString().slice(0, 10) !== day) {
+    throw new RangeError("not a calendar day from 0001-01-01 to 9999-12-29")
   }
   return { from: dayStart(midnight, format), to: dayStart(midnight + DAY_MS, format) }
 }
