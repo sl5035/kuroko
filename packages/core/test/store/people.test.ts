@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
-import { addAlias, hasAliases } from "../../src/store/aliases"
+import { addAlias, hasAliases, type AliasKind } from "../../src/store/aliases"
 import type { Db } from "../../src/store/database"
 import {
   deleteIdentity,
@@ -11,16 +11,20 @@ import {
   insertIdentity,
   joinPerson,
   markSeen,
+  peopleToCompare,
   peopleWithAddress,
+  peopleWithAnyName,
   peopleWithEmail,
   peopleWithExternalId,
   peopleWithHandle,
+  peopleWithName,
   pinIdentity,
   readIdentity,
   readPrincipal,
   renamePrincipal,
   settlePerson,
   standsAlone,
+  type ComparedIdentity,
   type Identity,
   type IdentityNames
 } from "../../src/store/people"
@@ -88,6 +92,30 @@ function nameOf(db: Db, principalId: string): { read: string | null | undefined;
 /** How many rows the connection has changed so far, in any table and by any means. */
 function changes(db: Db): number {
   return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
+}
+
+/** Describes an identity stored under a short name as a person's own event does: a person, going by the names given. */
+function goesBy(db: Db, name: string, ...names: [AliasKind, string][]): void {
+  describeIdentity(db, `i-${name}`, said({}))
+  for (const [kind, alias] of names) addAlias(db, { targetKind: "identity", targetId: `i-${name}`, alias, kind })
+}
+
+/** A row the suggestions compare, of an identity stored under a short name, going by a folded name of a kind or by none. */
+function compared(db: Db, name: string, goesByName: string | null = null, kind: ComparedIdentity["kind"] = null): ComparedIdentity {
+  const { id, principalId, accountId, source, lastSeenAt } = read(db, name)
+  return { principalId, identityId: id, accountId, source, lastSeenAt, name: goesByName, kind }
+}
+
+/** Rows in an order of the test's own: the store gives them in none. */
+function sorted(rows: ComparedIdentity[]): ComparedIdentity[] {
+  return rows.toSorted((a, b) =>
+    JSON.stringify([a.identityId, a.name, a.kind]).localeCompare(JSON.stringify([b.identityId, b.name, b.kind]))
+  )
+}
+
+/** What a plan reads whole: each table, index or list of rows it scans, by its name in the statement. */
+function scans(steps: string): string[] {
+  return steps.match(/\bSCAN \S+/g) ?? []
 }
 
 describe("an identity in the store", () => {
@@ -413,6 +441,161 @@ describe("a person's identities in the accounts in use", () => {
     expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
     expect(steps).not.toContain("SCAN")
     expect(steps).not.toContain("AUTOMATIC")
+  })
+})
+
+describe("the people the suggestions compare", () => {
+  test("are a row for each full name, given name and handle an identity goes by, old ones too, and one without for one with none", () => {
+    const db = twoAccounts()
+    // Maya as the tracker knows her, by the name she had and the one she has now, and as the code host knows her, by her login.
+    seen(db, "maya")
+    goesBy(db, "maya", ["name", "Maya Okafor-Reyes"], ["given", "Maya"], ["handle", "mo"], ["name", "Maya Okafor"])
+    joinPerson(db, seen(db, "login", CHANGED, CODE), "p-maya", "noreply")
+    goesBy(db, "login", ["handle", "MOkafor"])
+    // Hers too: an identity no event of its own described, and a bot's, which goes by a name.
+    joinPerson(db, seen(db, "told"), "p-maya", "email")
+    joinPerson(db, seen(db, "bot"), "p-maya", "email")
+    describeIdentity(db, "i-bot", said({ kind: "bot" }))
+    addAlias(db, { targetKind: "identity", targetId: "i-bot", alias: "Release Bot", kind: "name" })
+    // Somebody whose own event gave no name, and a name of a kind no person's event gives, which is not compared.
+    seen(db, "theo")
+    goesBy(db, "theo", ["title", "Head of Platform"])
+
+    expect(sorted(peopleToCompare(db, 10))).toEqual(
+      sorted([
+        compared(db, "maya", "maya okafor reyes", "name"),
+        compared(db, "maya", "maya okafor", "name"),
+        compared(db, "maya", "maya", "given"),
+        compared(db, "maya", "mo", "handle"),
+        compared(db, "login", "mokafor", "handle"),
+        compared(db, "told"),
+        compared(db, "bot"),
+        compared(db, "theo")
+      ])
+    )
+  })
+
+  test("are as many as asked for, seen most recently by what a person's own event described, and by id of two seen at one moment", () => {
+    const db = twoAccounts()
+    // Two seen at one moment, the higher id stored first.
+    for (const name of ["theo", "sam"]) {
+      seen(db, name)
+      goesBy(db, name)
+    }
+    // Maya, seen before them by the tracker and after them by the code host, and latest by an identity nothing described.
+    seen(db, "maya", EARLIER)
+    goesBy(db, "maya")
+    joinPerson(db, seen(db, "login", CHANGED, CODE), "p-maya", "noreply")
+    goesBy(db, "login")
+    joinPerson(db, seen(db, "told", LATER), "p-maya", "email")
+    // An identity nothing described is nobody's to compare.
+    seen(db, "nobody", LATER)
+    const people = (limit: number): string[] => [...new Set(peopleToCompare(db, limit).map((row) => row.principalId))].toSorted()
+
+    expect([1, 2, 3, 4].map(people)).toEqual([
+      ["p-maya"],
+      ["p-maya", "p-sam"],
+      ["p-maya", "p-sam", "p-theo"],
+      ["p-maya", "p-sam", "p-theo"]
+    ])
+    expect(
+      peopleToCompare(db, 1)
+        .map((row) => row.identityId)
+        .toSorted()
+    ).toEqual(["i-login", "i-maya", "i-told"])
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect([1, 2, 3].map(people)).toEqual([["p-sam"], ["p-sam", "p-theo"], ["p-maya", "p-sam", "p-theo"]])
+    expect(peopleToCompare(db, 3).map((row) => row.identityId)).not.toContain("i-login")
+  })
+
+  test("leave out a person whom only an account on its way out knows", () => {
+    const db = twoAccounts()
+    seen(db, "theo", LATER, CODE)
+    goesBy(db, "theo", ["name", "Theo Brandt"])
+    seen(db, "maya")
+    goesBy(db, "maya", ["name", "Maya Okafor"])
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(peopleToCompare(db, 1)).toEqual([compared(db, "maya", "maya okafor", "name")])
+  })
+
+  test("are read through the index on the person, each account by its id and each name by its target, and no name is read whole", () => {
+    const steps = planOf(twoAccounts(), (noting) => peopleToCompare(noting, 200))
+
+    expect(steps).toContain("SCAN i USING INDEX identity_principal")
+    expect(steps).toContain("SEARCH i USING INDEX identity_principal (principal_id=?)")
+    expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+    expect(steps).toContain("SEARCH a USING INDEX sqlite_autoindex_alias_1 (target_kind=? AND target_id=?)")
+    // Every identity, to find who was seen most recently, and those people; `alias` holds every issue key.
+    expect(scans(steps)).toEqual(["SCAN i", "SCAN r"])
+    expect(steps).not.toContain("AUTOMATIC")
+  })
+})
+
+/**
+ * Maya of the tracker, two identities of hers going by her name, one seen before everyone; somebody of the code host going by it
+ * too; a login that folds to it; a namesake by her first name; and a bot of her name.
+ */
+function namesakes(): Db {
+  const db = twoAccounts()
+  seen(db, "maya", CHANGED)
+  goesBy(db, "maya", ["name", "Maya Okafor"], ["given", "Maya"], ["handle", "mokafor"])
+  joinPerson(db, seen(db, "old", EARLIER), "p-maya", "email")
+  goesBy(db, "old", ["name", "maya okafor"])
+  seen(db, "code", LATER, CODE)
+  goesBy(db, "code", ["name", "Maya Okafor"])
+  seen(db, "login", CREATED, CODE)
+  goesBy(db, "login", ["handle", "maya.okafor"])
+  seen(db, "okafur")
+  goesBy(db, "okafur", ["name", "Maya Okafur"], ["given", "Maya"])
+  seen(db, "bot")
+  describeIdentity(db, "i-bot", said({ kind: "bot" }))
+  addAlias(db, { targetKind: "identity", targetId: "i-bot", alias: "Maya Okafor", kind: "name" })
+  return db
+}
+
+describe("the people who go by a name", () => {
+  test("as a full name are those with an identity of a person going by it, in any account, each once; not a given name or handle", () => {
+    const db = namesakes()
+
+    expect(peopleWithName(db, "maya okafor")).toEqual(["p-code", "p-maya"])
+    expect(peopleWithName(db, "maya okafur")).toEqual(["p-okafur"])
+    expect(peopleWithName(db, "maya")).toEqual([])
+    expect(peopleWithName(db, "mokafor")).toEqual([])
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(peopleWithName(db, "maya okafor")).toEqual(["p-maya"])
+  })
+
+  test("as any name are those with an identity of a person that goes by it as a full name, a given name or a handle, each once", () => {
+    const db = namesakes()
+
+    expect(peopleWithAnyName(db, "maya okafor")).toEqual(["p-code", "p-login", "p-maya"])
+    expect(peopleWithAnyName(db, "maya")).toEqual(["p-maya", "p-okafur"])
+    expect(peopleWithAnyName(db, "mokafor")).toEqual(["p-maya"])
+    expect(peopleWithAnyName(db, "okafor")).toEqual([])
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(peopleWithAnyName(db, "maya okafor")).toEqual(["p-maya"])
+  })
+
+  test("are found through the index of folded names, each identity and its account by its key, and no table is read whole", () => {
+    const db = twoAccounts()
+    const byName = planOf(db, (noting) => peopleWithName(noting, "maya okafor"))
+    const byAnyName = planOf(db, (noting) => peopleWithAnyName(noting, "maya"))
+
+    for (const steps of [byName, byAnyName]) {
+      expect(steps).toContain("SEARCH a USING INDEX alias_norm (alias_norm=?)")
+      expect(steps).toContain("SEARCH i USING INDEX sqlite_autoindex_identity_1 (id=?)")
+      expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+      expect(scans(steps)).toEqual([])
+      expect(steps).not.toContain("AUTOMATIC")
+    }
   })
 })
 

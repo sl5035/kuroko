@@ -55,6 +55,20 @@ export interface NewIdentity {
 /** What a person's own event says of an identity. */
 export type IdentityNames = Pick<Identity, "handle" | "displayName" | "emailNorm" | "kind">
 
+/** One identity of a person the suggestions compare, with one name it goes by, or none. */
+export interface ComparedIdentity {
+  principalId: string
+  identityId: string
+  accountId: string
+  source: string
+  /** The latest moment an event named the identity, by its source's clock. */
+  lastSeenAt: string
+  /** A name the identity goes by, folded as `foldName` folds it; null for one with none, and for anything but a person. */
+  name: string | null
+  /** Whether the name is a whole name, its first word or a handle; null with no name. */
+  kind: "name" | "given" | "handle" | null
+}
+
 type IdentityRow = Omit<Identity, "pinned"> & { pinned: number }
 
 // What the identity `i` holds, with what its source called it only while its account `s` is in use.
@@ -72,6 +86,22 @@ const PEOPLE_WHERE = `SELECT DISTINCT i.principal_id AS id FROM identity i JOIN 
 const NAME_OF_P = `SELECT i.display_name FROM identity i JOIN source_account s ON s.id = i.account_id
   WHERE i.principal_id = p.id AND i.display_name IS NOT NULL AND s.status <> 'disconnected'
   ORDER BY coalesce(i.display_name = i.handle, 0), i.first_seen_at, i.id LIMIT 1`
+// The people seen most recently by an identity a person's own event described, and every name each identity of theirs goes by,
+// found by its target: `alias` holds every issue key, and is never read whole.
+const TO_COMPARE = `WITH recent AS (
+    SELECT i.principal_id AS id FROM identity i JOIN source_account s ON s.id = i.account_id
+    WHERE s.status <> 'disconnected' AND i.kind = 'person'
+    GROUP BY i.principal_id ORDER BY max(i.last_seen_at) DESC, i.principal_id LIMIT ?1)
+  SELECT i.principal_id AS principalId, i.id AS identityId, i.account_id AS accountId, i.source,
+    i.last_seen_at AS lastSeenAt, a.alias_norm AS name, a.kind
+  FROM recent r JOIN identity i ON i.principal_id = r.id JOIN source_account s ON s.id = i.account_id
+  LEFT JOIN alias a ON a.target_kind = 'identity' AND a.target_id = i.id AND a.kind IN ('name', 'given', 'handle') AND i.kind = 'person'
+  WHERE s.status <> 'disconnected'`
+// The people with an identity of a person that goes by a folded name, in an account that is in use, found through the index of
+// folded names as `resolveName` finds them; the condition written after it on `a.kind` says which kinds of name count.
+const PEOPLE_NAMED = `SELECT DISTINCT i.principal_id AS id
+  FROM alias a INDEXED BY alias_norm JOIN identity i ON i.id = a.target_id JOIN source_account s ON s.id = i.account_id
+  WHERE a.alias_norm = ? AND a.target_kind = 'identity' AND i.kind = 'person' AND s.status <> 'disconnected' AND`
 
 /** An identity, with no handle, name or address while its account is on its way out: a person's name is read through `readPrincipal`. */
 export function readIdentity(db: Db, id: string): Identity | undefined {
@@ -184,6 +214,24 @@ export function peopleWithHandle(db: Db, identityId: string, source: string, han
   return people(db, "i.source = ?2 AND lower(i.handle) = lower(?3)", identityId, source, handle)
 }
 
+/** The people who have an identity of a person that goes by this full name, folded as `foldName` folds it, in an account in use. */
+export function peopleWithName(db: Db, name: string): string[] {
+  return peopleNamed(db, name, "a.kind = 'name'")
+}
+
+/** The people who have an identity of a person that goes by this folded name as a full name, given name or handle, in an account in use. */
+export function peopleWithAnyName(db: Db, name: string): string[] {
+  return peopleNamed(db, name, "a.kind IN ('name', 'given', 'handle')")
+}
+
+/**
+ * Every identity in an account in use of the `limit` people seen most recently whom a person's own event described as one: a row
+ * for each full name, given name and handle an identity goes by, old ones too, and one with no name for an identity that has none.
+ */
+export function peopleToCompare(db: Db, limit: number): ComparedIdentity[] {
+  return db.all<ComparedIdentity>(TO_COMPARE, limit)
+}
+
 /** Moves an identity that stands alone to another person, and deletes the person that was made for it, who has nobody left. */
 export function joinPerson(db: Db, identity: Identity, principalId: string, method: Exclude<LinkMethod, "alone">): void {
   db.run("UPDATE identity SET principal_id = ?, link_method = ? WHERE id = ?", principalId, method, identity.id)
@@ -236,4 +284,8 @@ export function settlePerson(db: Db, principalId: string): void {
 
 function people(db: Db, condition: string, ...params: string[]): string[] {
   return db.all<{ id: string }>(`${PEOPLE_WHERE} ${condition} ORDER BY 1`, ...params).map((row) => row.id)
+}
+
+function peopleNamed(db: Db, name: string, kinds: string): string[] {
+  return db.all<{ id: string }>(`${PEOPLE_NAMED} ${kinds} ORDER BY 1`, name).map((row) => row.id)
 }
