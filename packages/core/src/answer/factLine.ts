@@ -28,8 +28,7 @@ const OWN_RECORD: ReadonlySet<EffectiveBasis> = new Set(["recorded", "created", 
  * the source recorded. Undefined where it holds no one value now, while a weaker source proposes another, or for a value with no words.
  */
 export function factLine(label: string, predicate: AskedPredicate, facts: readonly DatedFact[]): FactLine | undefined {
-  // What holds now is not settled while a weaker source proposes a newer value, and the record alone cannot say so.
-  if (facts.some((fact) => fact.status !== "asserted" && fact.validTo === null)) return undefined
+  if (unsettled(facts)) return undefined
   const { current, replaced } = nowAndBefore(facts)
   const [now] = current
   // Nobody, or several at once: neither is one value to say.
@@ -46,6 +45,14 @@ export function factLine(label: string, predicate: AskedPredicate, facts: readon
   if (before === undefined) return undefined
   const aside = [`since ${now.validFrom.slice(0, 10)}`, ...(before.was === undefined ? [] : [`was ${before.was}`])]
   return { text: asLine(`${said} (${aside.join("; ")})`), values: before.value === undefined ? values : [...values, before.value] }
+}
+
+/**
+ * What holds now is not settled while a weaker source proposes a newer value, and the record alone cannot say so. Neither a composed
+ * line nor the record's lines say such a field: a plain question left unanswered for it is searched, and sent the record.
+ */
+function unsettled(facts: readonly DatedFact[]): boolean {
+  return facts.some((fact) => fact.status !== "asserted" && fact.validTo === null)
 }
 
 /** A stretch's value in the item's words: null for none, and undefined where it rests on no record of the item or has no words. */
@@ -98,7 +105,7 @@ export function recordLines(facts: readonly DatedFact[]): RecordLine[] {
 }
 
 function fieldLines(predicate: AskedPredicate, facts: readonly DatedFact[]): RecordLine[] {
-  if (facts.some((fact) => fact.status !== "asserted" && fact.validTo === null)) return []
+  if (unsettled(facts)) return []
   // Of several values at once no stretch names what ended it, so the day it ended is not known: only those that hold are said.
   const said = facts.filter((fact) => fact.status === "asserted" && (fact.single || fact.validTo === null))
   const lines = said.toReversed().map((fact) => recordLine(predicate, fact, facts))
