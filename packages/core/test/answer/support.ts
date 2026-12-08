@@ -1,6 +1,7 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
+import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
@@ -123,6 +124,21 @@ export async function trackedBench(): Promise<Bench> {
 export function upToDateOn(bench: Bench): BringUpToDate {
   return (subjectId) => bringFactsUpToDate(bench, subjectId)
 }
+
+/** What the ticket's record says once Maya Okafor has handed it to Theo Brandt and it is in review, each line with its day. */
+export const TRACKED_RECORD: readonly DatedLine[] = [
+  { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+  { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true },
+  { text: "status: In Progress, from when it was made until 2026-12-03", at: "2026-11-20", ownTime: true },
+  { text: "status: In Review, from 2026-12-03, holds today", at: "2026-12-03", ownTime: true },
+  { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+]
+
+/** A message that names the ticket by its key. Its channel is not the kick-off's, posted the same minute: no window holds both. */
+export const MENTION_MESSAGE = message("m-mention", {
+  text: "Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142."
+})
+export const MENTION_TITLE = "#launch, 2026-10-10 09:00"
 
 /** The id of the stored chunk with this title. */
 export function chunkTitled(db: Db, title: string): string {

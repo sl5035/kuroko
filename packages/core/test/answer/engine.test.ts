@@ -292,8 +292,14 @@ describe("ask", () => {
       citations: citations(bench).stored,
       verdict: null
     })
+    // The issue's title names its key, so its record is packed last, cited and read as the issue's chunk.
     expect(reads(bench)).toEqual(
-      ALL_TITLES.map((title) => ({ at: ASKED_AT, actor: "answer", purposeRef: id, chunkId: chunkTitled(bench.db, title) }))
+      [...ALL_TITLES, OWNER_TITLE].map((title) => ({
+        at: ASKED_AT,
+        actor: "answer",
+        purposeRef: id,
+        chunkId: chunkTitled(bench.db, title)
+      }))
     )
   })
 
@@ -329,7 +335,7 @@ describe("ask", () => {
           trigger: "auto",
           outcome: "cited",
           reason: null,
-          factsMs: null,
+          factsMs: 0,
           retrievalMs: 35,
           firstTextMs: 480,
           firstLineMs: 515,
@@ -340,7 +346,7 @@ describe("ask", () => {
           vector: "timed_out",
           hits: 3,
           stale: 0,
-          excerpts: 3,
+          excerpts: 4,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -1939,6 +1945,10 @@ describe("the check of what a line claims", () => {
     "[E3] source: gdrive · title: Billing migration design · date: 2026-10-10 · visibility: public",
     "[E3.1] Dual-write runs for two weeks before the cutover.",
     "[E3.2] The cap on webhook retries is 3.",
+    "",
+    "[E4] source: linear · record of the issue: ENG-101 Migrate billing to the new ledger service · visibility: public",
+    "[E4.1] status: In Review, from when it was made, holds today",
+    "[E4.2] due date: 2026-11-21, from when it was made, holds today",
     "</evidence>"
   ]
 
@@ -3521,7 +3531,8 @@ describe("a line that rests on search by meaning alone, in a store whose setting
 
     expect(end).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
     expect(runner.callsTo("answer.fast")).toHaveLength(1)
-    expect(logged(logger)).toMatchObject({ hits: 3, excerpts: 3 })
+    // Every hit, and after them the record of the issue the first names by its key.
+    expect(logged(logger)).toMatchObject({ hits: 3, excerpts: 4 })
   })
 
   test("is told at once, as any line is, while the setting is off, as it ships: its check is still under way then", async () => {

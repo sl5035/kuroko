@@ -74,7 +74,10 @@ export interface FastPathProgress {
   droppedHeld: number
   /** Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against. */
   droppedWithdrawn: number
-  /** What reading the record for the question took, its facts brought up to date first; null for a question that is not asked of it. */
+  /**
+   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a
+   * key. Null where no key was looked up, neither the question's nor one a packed excerpt names.
+   */
   factsMs: number | null
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
@@ -142,8 +145,8 @@ export function newProgress(): FastPathProgress {
 }
 
 /**
- * Answers a question by a fixed plan with no tools: a plain question about one issue from its record alone, any other by search, stopping
- * when a hit changed since it was cut or none can be asked about unless an image came, then one call of the model. Throws what they throw.
+ * Answers a question by a fixed plan with no tools: a plain question about one issue from its record, any other by search and the records
+ * of items its hits name, stopping when one changed or none can be asked about unless an image came, then one call. Throws what they throw.
  */
 export async function runFastPath(
   seams: FastPathSeams,
@@ -174,11 +177,13 @@ export async function runFastPath(
   const found = withdraw ? retrieval.hits.length > 0 : grounded(retrieval.hits, retrieval.legs)
   // A hit that has changed since it was cut is not answered around: what is left may be the older word on the very same thing.
   const chunks = found && progress.stale === 0 ? current : []
-  // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
-  const nothing: AbstainReason | undefined = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
+  const { pack: packed, behind } = packWithRecords(seams, chunks, progress)
+  // Why the sources give nothing to answer from: what was found, or an item it names, has changed since, or nothing was found.
+  const nothing: AbstainReason | undefined = chunks.length > 0 && !behind ? undefined : found ? "source_stale" : "nothing_found"
   // An image is something to answer from too, and only the model can read it: the question that brings one is still asked.
   if (nothing !== undefined && request.image === undefined) return { state: "not_recorded", reason: nothing }
-  const pack = buildEvidencePack(chunks)
+  // What names an item whose text is behind can be the older word on it, as a hit that changed can be: only the image is sent.
+  const pack = behind ? buildEvidencePack([]) : packed
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -261,6 +266,30 @@ export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "b
   }
 }
 
+/** Packs the chunks with the record of each item they name, each brought up to date first: `behind` once an item's text is behind. */
+function packWithRecords(
+  seams: FastPathSeams,
+  chunks: readonly ChunkRow[],
+  progress: FastPathProgress
+): { pack: EvidencePack; behind: boolean } {
+  let named = false
+  let behind = false
+  const packedAt = seams.clock.monotonic()
+  try {
+    const pack = buildEvidencePack(chunks, (key) => {
+      named = true
+      // The answer ends at the first item that is behind: what any other key names is not read.
+      if (behind) return undefined
+      const record = packedRecord(seams, key)
+      behind = record === "behind"
+      return record === "behind" ? undefined : record
+    })
+    return { pack, behind }
+  } finally {
+    if (named) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
+  }
+}
+
 /**
  * Whether the search found a chunk the question can be held to. Search by meaning brings its nearest chunks however far
  * they lie, so what it alone found counts only while no search by word ended well: only that can say no word was found.
@@ -270,10 +299,13 @@ function grounded(hits: readonly RetrievedChunk[], legs: Retrieval["legs"]): boo
   return hits.length > 0 && legs.keyword !== "ok"
 }
 
-/** The numbers of the excerpts whose chunk no leg but the search by meaning found. */
+/** The numbers of the excerpts whose chunk no leg but the search by meaning found, and of the records only those name. */
 function byMeaningAlone({ hits }: Retrieval, pack: EvidencePack): Set<number> {
   const chunkIds = new Set(hits.filter((hit) => hit.legs.every((leg) => leg === "vector")).map((hit) => hit.chunkId))
-  return new Set(pack.excerpts.filter(({ chunk }) => chunkIds.has(chunk.id)).map(({ n }) => n))
+  const alone = new Set(pack.excerpts.filter(({ chunk, record }) => record === undefined && chunkIds.has(chunk.id)).map(({ n }) => n))
+  // A record carries its item's chunk whatever found that chunk: it was found as the excerpts that name its item were.
+  const records = pack.excerpts.filter(({ namedBy }) => namedBy !== undefined && namedBy.every((n) => alone.has(n)))
+  return new Set([...alone, ...records.map(({ n }) => n)])
 }
 
 /** Whether a search that found nothing can be taken at its word: a leg ended well, or none had anything to search with. */

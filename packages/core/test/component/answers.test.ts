@@ -469,7 +469,7 @@ describe("a core that holds a key and has loaded the small workspace", () => {
   })
 
   // What the search brings and what no check can see are held here as they are: the test fails on the day either changes.
-  test("asked who owns the billing migration in the workspace's own words, is sent the kick-off's claim and nothing that says who owns it now, and shows a reply that repeats that claim as cited: no check knows that a claim was replaced", async () => {
+  test("asked who owns the billing migration in the workspace's own words, is sent the kick-off's claim, and last the ticket's record, since the kick-off names its key: a reply that repeats the kick-off's claim still passes the checks in code", async () => {
     const core = await answeringCore()
     const db = ownConnection(core)
     core.llm.reply(() => [
@@ -480,8 +480,10 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     const answer = await ask(core, OWNER_QUESTION)
 
     const kickOff = excerptsCutFrom(db, OWNER_EVIDENCE.previousEvidence)
+    const labels = (firstRequest(core).messages[0]?.text ?? "").split("\n").filter((line) => /^\[E\d+\] /.test(line))
     expect(kickOff).toHaveLength(1)
-    expect(excerptsCutFrom(db, OWNER_EVIDENCE.evidence)).toEqual([])
+    expect(excerptsCutFrom(db, OWNER_EVIDENCE.evidence)).toEqual([8])
+    expect(labels[7]).toBe(`[E8] source: linear · record of the issue: ${TICKET_TITLE} · visibility: public`)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
       { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, ...CHECKING, confirmed: false }
