@@ -10,7 +10,7 @@ import { REBUILD_PAGE_SIZE, rebuildChunks, rebuildTimeline, type TimelineRebuild
 import { syncStream } from "../../src/ingest/sync"
 import { hasUnit, unitKeyOf } from "../../src/ingest/units"
 import { searchKeyword } from "../../src/index/keyword"
-import { recomputeKey } from "../../src/ledger/facts"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { seededRandom } from "../../src/platform/random"
 import { insertClaim, readPlacement, writeChunk, type ChunkRow, type FactKey, type ObjectRef, type UnitRef } from "../../src/store"
@@ -31,6 +31,7 @@ import {
   openBench,
   OTHER_ACCOUNT,
   person,
+  removal,
   rows,
   search,
   TurnCountingClock,
@@ -534,6 +535,17 @@ describe("rebuildTimeline", () => {
     return logger.records.filter((record) => record.level === "warn").map(({ event, fields }) => ({ event, fields }))
   }
 
+  /** What the store holds of issue `n`: its entity, the claims read from it or said of it, the versions of its facts, and its names. */
+  function heldOf({ db }: Bench, n: number): Record<string, unknown[]> {
+    const subject = subjectOf(n)
+    return {
+      entity: db.all("SELECT id FROM entity WHERE id = ?", subject),
+      claims: db.all("SELECT id FROM claim WHERE subject_id = ? OR object_id = ?", subject, itemOf(n).objectId),
+      facts: db.all("SELECT id FROM fact WHERE subject_id = ?", subject),
+      names: db.all("SELECT alias FROM alias WHERE target_kind = 'entity' AND target_id = ?", subject)
+    }
+  }
+
   test("finds a store whose facts were read as its log grew as the log gives it, and writes nothing: every row stays, ids and times too", async () => {
     const bench = await grownWorkspace()
     const before = timelineRows(bench)
@@ -803,5 +815,81 @@ describe("rebuildTimeline", () => {
 
     expect(rebuilt).toEqual(nothingDiffered(6, KEYS_OF_SIX))
     expect(timelineRows(bench)).toEqual(before)
+  })
+
+  test("reads an issue its source deleted like a live one and finds it as its deletion left it: no row comes back or changes", async () => {
+    const bench = await sixIssues()
+    bench.clock.advance(2 * MINUTE)
+    append(bench, [removal("tombstone", ticket(3, 1), at(3))])
+    await readQueuedFacts(bench)
+    expect(heldOf(bench, 3)).toEqual({ entity: [], claims: [], facts: [], names: [] })
+    const everyRow = (): unknown[] => [
+      timelineRows(bench),
+      ...["entity", "alias", "identity", "principal"].map((table) => bench.db.all(`SELECT * FROM ${table} ORDER BY rowid`))
+    ]
+    const before = everyRow()
+
+    const rebuilt = await rebuildTimeline(bench)
+
+    // Each of the six is read, live or not; the deleted one's two keys went with it.
+    expect(rebuilt).toEqual(nothingDiffered(6, KEYS_OF_SIX - 2))
+    expect(everyRow()).toEqual(before)
+  })
+
+  test("leaves an issue deleted while it runs to the reading its deletion queued, counted apart: then nothing of it is left", async () => {
+    const bench = await sixIssues()
+    bench.clock.advance(2 * MINUTE)
+    const clock = new TurnHoldingClock(bench.clock.now())
+    const logger = new MemoryLogger()
+    const state = { over: false }
+
+    const rebuilding = rebuildTimeline({ ...bench, clock, logger }).finally(() => (state.over = true))
+    let turnsLetGo = 0
+    while (!state.over) {
+      await eventLoopTurn()
+      if (clock.waiting === 0) continue
+      // The first issue is read and the rebuild gives way: the fourth is deleted at its source before its own turn comes.
+      if (turnsLetGo === 0) append(bench, [removal("tombstone", ticket(4, 1), at(3))])
+      turnsLetGo += 1
+      clock.release()
+    }
+
+    expect(await rebuilding).toEqual({ ...nothingDiffered(5, KEYS_OF_SIX - 2), itemsOwed: 1 })
+    expect(await readQueuedFacts(bench)).toEqual({ done: 1, failed: 0 })
+    expect(heldOf(bench, 4)).toEqual({ entity: [], claims: [], facts: [], names: [] })
+    logger.assertNoContent(WORDS_OF_SIX)
+    expect(await rebuildTimeline(bench)).toEqual(nothingDiffered(6, KEYS_OF_SIX - 2))
+  })
+
+  test("retracts as gone a value a defect had left believed of an issue its source deleted, which stays as retracted history", async () => {
+    const bench = await sixIssues()
+    bench.clock.advance(2 * MINUTE)
+    append(bench, [removal("tombstone", ticket(3, 1), at(3))])
+    await readQueuedFacts(bench)
+    // A defect: the deleted issue's entity outlasts its erasure, with an owner claim of the issue's own and the version folded from it.
+    const owner: FactKey = {
+      subjectId: ensureEntity(bench.db, { ...itemOf(3), type: "issue", label: "ENG-203" }, at(0)),
+      predicate: "owner"
+    }
+    insertClaim(bench.db, said({ value: "sam", text: "Sam Whitlock", at: at(2), key: owner, object: itemOf(3) }))
+    recomputeKey(bench.db, owner, isoTime(bench.clock.now()))
+    bench.clock.advance(10 * MINUTE)
+    const logger = new MemoryLogger()
+
+    const rebuilt = await rebuildTimeline({ ...bench, logger })
+
+    // Read anew, the deleted issue gives no claim, so the one left goes and its value is believed no more. The retracted
+    // version keeps the owner key in the timeline, so it is folded with the ten keys of the other five.
+    expect(rebuilt).toEqual({ ...nothingDiffered(6, KEYS_OF_SIX - 1), itemsReplaced: 1, keysChangedByItems: 1 })
+    expect(warnings(logger)).toEqual([{ event: "timeline_claims_differ", fields: { accountId: ACCOUNT, stored: 1, read: 0 } }])
+    expect(
+      bench.db.all(
+        "SELECT value_text AS value, retracted_at AS at, retract_reason AS reason FROM fact WHERE subject_id = ?",
+        owner.subjectId
+      )
+    ).toEqual([{ value: "Sam Whitlock", at: isoTime(bench.clock.now()), reason: "gone" }])
+    expect(heldOf(bench, 3).claims).toEqual([])
+    logger.assertNoContent(WORDS_OF_SIX)
+    expect(await rebuildTimeline(bench)).toEqual(nothingDiffered(6, KEYS_OF_SIX - 1))
   })
 })
