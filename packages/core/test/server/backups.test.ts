@@ -20,7 +20,8 @@ import {
 import { MemoryTimeMachine, type LogRecord } from "../../src/testing/index"
 import { chunkOf } from "../index/support"
 import { ACCOUNT, openBench, START, type Bench } from "../ingest/support"
-import { CountingClock, filesHolding } from "../platform/support"
+import { CountingClock, fileMode, filesHolding } from "../platform/support"
+import { tempDir } from "../store/support"
 
 // Every time below is in milliseconds from T, the clock's reading.
 const T = Date.parse("2026-12-08T09:00:00.000Z")
@@ -115,12 +116,17 @@ interface BackingUp extends Bench {
 const CHUNKS = ["rota-1", "rota-2", "rota-3"]
 
 /**
- * The backups of the bench's store, told that nothing live is under way unless `idle` says otherwise. They are stopped when
- * the test finishes, before the store is closed.
+ * The backups of the bench's store, told that nothing live is under way unless `idle` says otherwise, and that no second folder
+ * is named unless `secondFolder` names one. They are stopped when the test finishes, before the store is closed.
  */
-function backingUp(bench: Bench, idle: () => boolean = () => true, timeMachine = new MemoryTimeMachine()): BackingUp {
+function backingUp(
+  bench: Bench,
+  idle: () => boolean = () => true,
+  timeMachine = new MemoryTimeMachine(),
+  secondFolder: () => string | null = () => null
+): BackingUp {
   const paths = homePaths(path.dirname(path.dirname(bench.db.file)))
-  const backups = createBackups({ ...bench, paths, timeMachine, idle })
+  const backups = createBackups({ ...bench, paths, timeMachine, secondFolder, idle })
   onTestFinished(() => backups.stop())
   return { ...bench, paths, timeMachine, backups }
 }
@@ -619,5 +625,363 @@ describe("createBackups", () => {
 
     expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
     expect(events(bench)).toEqual(["look_failed", "backup_taken"])
+  })
+})
+
+// The folder of Kuroko's own inside the one named, which alone holds the copies there.
+const OWN_FOLDER = "Kuroko backups"
+
+/** A folder of the test's own to name as the second one, beside the data folder, made unless told otherwise; its name holds #. */
+function namedFolder(made = true): string {
+  const named = path.join(tempDir(), "second #2")
+  if (made) fs.mkdirSync(named)
+  return named
+}
+
+/** What Kuroko's folder inside the one named holds, by name. */
+function ownFolder(named: string): string[] {
+  return fs.readdirSync(path.join(named, OWN_FOLDER)).sort()
+}
+
+/** Whether a copy into Kuroko's folder is under way: its unfinished file lies there only then. */
+function copyingInto(named: string): boolean {
+  const own = path.join(named, OWN_FOLDER)
+  return fs.existsSync(own) && fs.readdirSync(own).some((name) => name.endsWith(".partial"))
+}
+
+describe("createBackups with a second folder", () => {
+  test("copies each backup into a folder of Kuroko's own inside the one named, for the owner only, and prunes it as the data folder", async () => {
+    const named = namedFolder()
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    startOverdue(bench)
+    expect(bench.backups.standing().secondFolder).toBe("behind")
+
+    await after(bench, 60_000)
+    const first = backupAt(bench.clock.now())
+    expect(fs.readdirSync(named)).toEqual([OWN_FOLDER])
+    expect(ownFolder(named)).toEqual([first])
+    expect([path.join(named, OWN_FOLDER), path.join(named, OWN_FOLDER, first)].map(fileMode)).toEqual(["700", "600"])
+    expect(fs.readFileSync(path.join(named, OWN_FOLDER, first))).toEqual(fs.readFileSync(path.join(bench.paths.backupsDir, first)))
+    expect(bench.backups.standing().secondFolder).toBe("current")
+    const taken = [first]
+    for (let day = 1; day <= 3; day += 1) {
+      await after(bench, 86_400_000)
+      taken.push(backupAt(bench.clock.now()))
+      expect(ownFolder(named)).toEqual(taken.slice(-3))
+    }
+
+    expect(backupsFolder(bench)).toEqual(taken.slice(-3))
+    expect(events(bench)).toEqual(["backup_taken", "backup_taken", "backup_taken", "backup_taken"])
+    expect(bench.backups.standing().secondFolder).toBe("current")
+    bench.logger.assertNoContent([named, path.basename(named), OWN_FOLDER])
+  })
+
+  test("after an erasure, leaves the fresh backup alone in both folders, and every file of the user's where it was", async () => {
+    const named = namedFolder()
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    const first = await erasedTwoHoursAfterABackup(bench)
+    fs.writeFileSync(path.join(named, "notes.txt"), "the user's own")
+    fs.writeFileSync(path.join(named, OWN_FOLDER, "read me.txt"), "the user's own")
+    expect(filesHolding(named, phraseOf("rota-1"))).toEqual([path.join(OWN_FOLDER, first)])
+
+    await after(bench, 300_000)
+
+    const fresh = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([fresh])
+    expect(fs.readdirSync(named).sort()).toEqual([OWN_FOLDER, "notes.txt"])
+    expect(ownFolder(named)).toEqual([fresh, "read me.txt"])
+    expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
+    expect(filesHolding(named, phraseOf("rota-2"))).toEqual([path.join(OWN_FOLDER, fresh)])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+  })
+
+  test("makes nothing while the folder named is not there and says so once, then copies the newest there at the next quiet look once it is back", async () => {
+    const named = namedFolder(false)
+    const live = { idle: true }
+    const bench = backingUp(
+      openBench(),
+      () => live.idle,
+      undefined,
+      () => named
+    )
+    startOverdue(bench)
+
+    await after(bench, 60_000)
+    const taken = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([taken])
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    await after(bench, 300_000)
+    expect(fs.readdirSync(path.dirname(named))).toEqual([])
+    expect(fieldsOf(bench, "second_folder_unreachable")).toEqual([{ reason: "missing" }])
+    fs.mkdirSync(named)
+    expect(bench.backups.standing().secondFolder).toBe("behind")
+    live.idle = false
+    await after(bench, 300_000)
+    expect(fs.readdirSync(named)).toEqual([])
+    expect(bench.timeMachine.calls).toHaveLength(1)
+    live.idle = true
+    await after(bench, 299_999)
+    expect(fs.readdirSync(named)).toEqual([])
+    await after(bench, 1)
+    expect(ownFolder(named)).toEqual([taken])
+    expect(bench.backups.standing().secondFolder).toBe("current")
+    expect(bench.timeMachine.calls).toEqual([[bench.paths.dbDir, bench.paths.backupsDir], [path.join(named, OWN_FOLDER)]])
+    // A disk taken away and brought back: each time it goes is said again, whether or not a copy was made between.
+    const away = `${named} away`
+    fs.renameSync(named, away)
+    await after(bench, 300_000)
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    fs.renameSync(away, named)
+    await after(bench, 300_000)
+    expect(bench.backups.standing().secondFolder).toBe("current")
+    fs.renameSync(named, away)
+    await after(bench, 300_000)
+
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    expect(fieldsOf(bench, "second_folder_unreachable")).toEqual([{ reason: "missing" }, { reason: "missing" }, { reason: "missing" }])
+    expect(events(bench)).toEqual(["backup_taken", "second_folder_unreachable", "second_folder_unreachable", "second_folder_unreachable"])
+    expect(bench.timeMachine.calls).toHaveLength(2)
+  })
+
+  test("copies nothing there while an erasure is owed, and the fresh backup once it is taken", async () => {
+    const named = namedFolder(false)
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    writeChunks(bench)
+    startOverdue(bench)
+    await after(bench, 60_000)
+    await after(bench, 7_200_000)
+    // An erasure a minute after a look: the next look, four minutes later, finds it owed and not yet due.
+    bench.clock.advance(60_000)
+    erase(bench, "rota-1")
+    fs.mkdirSync(named)
+
+    await after(bench, 240_000)
+    expect(fs.readdirSync(named)).toEqual([])
+    expect(bench.backups.standing()).toMatchObject({ owed: true, secondFolder: "behind" })
+    await after(bench, 59_999)
+    expect(fs.readdirSync(named)).toEqual([])
+    await after(bench, 1)
+
+    const fresh = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([fresh])
+    expect(ownFolder(named)).toEqual([fresh])
+    expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+  })
+
+  test("after a run an erasure during the copy left owed, copies nothing there, and prunes there what the data folder pruned", async () => {
+    const named = namedFolder()
+    let armed = false
+    let erasedDuringCopy = false
+    const bench: BackingUp = backingUp(
+      openBench(),
+      () => {
+        if (armed && !erasedDuringCopy && copying(bench)) {
+          erase(bench, "rota-2")
+          erasedDuringCopy = true
+        }
+        return true
+      },
+      undefined,
+      () => named
+    )
+    const first = await erasedTwoHoursAfterABackup(bench)
+    expect(ownFolder(named)).toEqual([first])
+    armed = true
+
+    await after(bench, 300_000)
+    expect(erasedDuringCopy).toBe(true)
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(ownFolder(named)).toEqual([])
+    expect(bench.backups.standing()).toMatchObject({ owed: true, secondFolder: "behind" })
+    await after(bench, 3_599_999)
+    expect(ownFolder(named)).toEqual([])
+    await after(bench, 1)
+
+    expect(ownFolder(named)).toEqual([backupAt(bench.clock.now())])
+    expect(filesHolding(named, phraseOf("rota-2"))).toEqual([])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+  })
+
+  test.each([
+    ["the data folder itself", (home: string) => home],
+    [
+      "a folder in it reached by a link from outside it",
+      (home: string) => {
+        const inside = path.join(home, "inside #3")
+        fs.mkdirSync(inside)
+        const link = path.join(tempDir(), "link #3")
+        fs.symlinkSync(inside, link)
+        return link
+      }
+    ]
+  ])("counts %s as out of reach, and writes nothing in it", async (_label, nameIn) => {
+    const opened = openBench()
+    const home = path.dirname(path.dirname(opened.db.file))
+    const named = nameIn(home)
+    const before = fs.readdirSync(named).sort()
+    const bench = backingUp(opened, undefined, undefined, () => named)
+    startOverdue(bench)
+
+    await after(bench, 60_000)
+
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(fs.readdirSync(named).sort()).toEqual(before)
+    expect(fs.readdirSync(home, { recursive: true }).filter((name) => name.includes(OWN_FOLDER))).toEqual([])
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    expect(fieldsOf(bench, "second_folder_unreachable")).toEqual([{ reason: "inside_data_folder" }])
+    expect(bench.timeMachine.calls).toEqual([[bench.paths.dbDir, bench.paths.backupsDir]])
+  })
+
+  test("copies into a folder beside the data folder whose name begins with the data folder's own", async () => {
+    const opened = openBench()
+    const named = `${path.dirname(path.dirname(opened.db.file))} second`
+    fs.mkdirSync(named)
+    onTestFinished(() => fs.rmSync(named, { recursive: true, force: true }))
+    const bench = backingUp(opened, undefined, undefined, () => named)
+    startOverdue(bench)
+
+    await after(bench, 60_000)
+
+    expect(ownFolder(named)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing().secondFolder).toBe("current")
+  })
+
+  test.each([
+    ["a file", "not_a_folder", (named: string) => fs.writeFileSync(named, "the user's own")],
+    ["a folder its user cannot write in", "not_writable", (named: string) => fs.mkdirSync(named, { mode: 0o500 })]
+  ])("counts %s as out of reach, and writes nothing in it", async (_label, reason, make) => {
+    const named = namedFolder(false)
+    make(named)
+    const held = (): unknown => (fs.statSync(named).isDirectory() ? fs.readdirSync(named) : fs.readFileSync(named, "utf8"))
+    const before = held()
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    startOverdue(bench)
+
+    await after(bench, 60_000)
+
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(fs.readdirSync(path.dirname(named))).toEqual([path.basename(named)])
+    expect(held()).toEqual(before)
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    expect(fieldsOf(bench, "second_folder_unreachable")).toEqual([{ reason }])
+  })
+
+  test("keeps Kuroko's folder out of Time Machine before each copy into it, never the folder named, and copies when that fails", async () => {
+    const named = namedFolder()
+    const timeMachine = new MemoryTimeMachine()
+    // For each copy into Kuroko's folder, by its unfinished name, how many calls Time Machine had when it was first seen.
+    const callsAtCopy = new Map<string, number>()
+    const bench = backingUp(
+      openBench(),
+      () => {
+        for (const name of copyingInto(named) ? ownFolder(named) : []) {
+          if (name.endsWith(".partial") && !callsAtCopy.has(name)) callsAtCopy.set(name, timeMachine.calls.length)
+        }
+        return true
+      },
+      timeMachine,
+      () => named
+    )
+    startOverdue(bench)
+    await after(bench, 60_000)
+    timeMachine.failWith(new TimeMachineError("tmutil addexclusion exited with 1"))
+
+    await after(bench, 86_400_000)
+    await after(bench, 86_400_000)
+
+    const own = path.join(named, OWN_FOLDER)
+    expect(timeMachine.calls).toEqual([[bench.paths.dbDir, bench.paths.backupsDir], [own], [own], [own]])
+    expect([...callsAtCopy.values()]).toEqual([2, 3, 4])
+    expect(ownFolder(named)).toEqual(backupsFolder(bench))
+    expect(ownFolder(named)).toHaveLength(3)
+    expect(fieldsOf(bench, "time_machine_not_excluded")).toEqual([
+      { folders: 1, error: "TimeMachineError", message: "tmutil addexclusion exited with 1" }
+    ])
+    expect(bench.backups.standing().secondFolder).toBe("current")
+  })
+
+  test("after an erasure, a copy into Kuroko's folder that fails takes the older backup there all the same, adds nothing, is said once, and stands unreachable until one passes", async () => {
+    const named = namedFolder()
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    const first = await erasedTwoHoursAfterABackup(bench)
+    // A folder standing under the unfinished copy's name there, which follows from the clock, keeps the copy from being written.
+    const unfinished = `${backupAt(bench.clock.now() + 300_000)}.partial`
+    fs.mkdirSync(path.join(named, OWN_FOLDER, unfinished))
+    expect(ownFolder(named)).toEqual([first, unfinished])
+
+    await after(bench, 300_000)
+    const fresh = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([fresh])
+    expect(ownFolder(named)).toEqual([unfinished])
+    expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
+    expect(fieldsOf(bench, "second_folder_unreachable")).toEqual([{ reason: "not_writable", error: "Error", code: "EEXIST" }])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false, secondFolder: "unreachable" })
+    await after(bench, 300_000)
+    expect(ownFolder(named)).toEqual([unfinished])
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    fs.rmdirSync(path.join(named, OWN_FOLDER, unfinished))
+    await after(bench, 300_000)
+
+    expect(ownFolder(named)).toEqual([fresh])
+    expect(bench.backups.standing().secondFolder).toBe("current")
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken", "second_folder_unreachable"])
+  })
+
+  test.each([
+    ["as Time Machine was asked, before anything is written there", (named: string, calls: number) => calls === 3 && !copyingInto(named)],
+    ["once the copy is written there, before its check", (named: string) => copyingInto(named)]
+  ])(
+    "after an erasure, gives up the copy into Kuroko's folder when live work began %s, having taken the older backup there, and copies five minutes later",
+    async (_when, begins) => {
+      const named = namedFolder()
+      const timeMachine = new MemoryTimeMachine()
+      let armed = false
+      let interrupted = false
+      const bench = backingUp(
+        openBench(),
+        () => {
+          if (!armed || interrupted || !begins(named, timeMachine.calls.length)) return true
+          interrupted = true
+          return false
+        },
+        timeMachine,
+        () => named
+      )
+      const first = await erasedTwoHoursAfterABackup(bench)
+      expect(ownFolder(named)).toEqual([first])
+      armed = true
+
+      await after(bench, 300_000)
+      const fresh = backupAt(bench.clock.now())
+      expect(interrupted).toBe(true)
+      expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken", "backup_abandoned"])
+      expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "second_folder" }])
+      expect(backupsFolder(bench)).toEqual([fresh])
+      expect(ownFolder(named)).toEqual([])
+      expect(bench.backups.standing().secondFolder).toBe("behind")
+      await after(bench, 299_999)
+      expect(ownFolder(named)).toEqual([])
+      await after(bench, 1)
+
+      expect(ownFolder(named)).toEqual([fresh])
+      expect(bench.backups.standing().secondFolder).toBe("current")
+    }
+  )
+
+  test("prunes nothing in a folder that is no longer named", async () => {
+    const named = namedFolder()
+    const setting: { named: string | null } = { named }
+    const bench = backingUp(openBench(), undefined, undefined, () => setting.named)
+    const first = await erasedTwoHoursAfterABackup(bench)
+    expect(ownFolder(named)).toEqual([first])
+    setting.named = null
+    expect(bench.backups.standing().secondFolder).toBe("none")
+
+    await after(bench, 300_000)
+
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(ownFolder(named)).toEqual([first])
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken"])
   })
 })

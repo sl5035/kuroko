@@ -34,6 +34,7 @@ function withRole(role: TextRole, provider: ProviderName): Settings {
     "sources.endpoints": {},
     "meeting.suggestions": "off",
     "cost.dailyCapUsd": 5,
+    "backups.secondFolder": null,
     ...settingsAsNew()
   }
   settings["models.roles"][role] = { provider, model: `made-up-${provider}-numbat`, effort: "high" }
@@ -52,6 +53,7 @@ function withEmbedding(provider: ProviderName): Settings {
     "sources.endpoints": {},
     "meeting.suggestions": "off",
     "cost.dailyCapUsd": 5,
+    "backups.secondFolder": null,
     ...settingsAsNew(),
     "models.embedding": { provider, model: `made-up-${provider}-embedding`, dimensions: 256 }
   }

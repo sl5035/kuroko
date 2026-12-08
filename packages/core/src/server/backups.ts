@@ -13,6 +13,7 @@ import {
   CopyCheckFailedError,
   keepOnly,
   newestBackup,
+  placeCopy,
   pruneBackups,
   takeBackup
 } from "../store/backup"
@@ -51,10 +52,12 @@ export interface BackupStanding {
 
 export interface BackupsOptions {
   db: Db
-  paths: Pick<HomePaths, "dbDir" | "dbFile" | "backupsDir">
+  paths: Pick<HomePaths, "home" | "dbDir" | "dbFile" | "backupsDir">
   clock: Clock
   logger: Logger
   timeMachine: TimeMachine
+  /** The folder the settings name for a second copy of each backup, or null. */
+  secondFolder(): string | null
   /** Whether nothing the user waits on is under way: no meeting in session and no answer being worked out. */
   idle(): boolean
 }
@@ -70,7 +73,11 @@ export interface Backups {
   standing(): BackupStanding
 }
 
+/** Why Kuroko's folder cannot be kept in the folder named. */
+type OutOfReach = "missing" | "not_a_folder" | "inside_data_folder" | "not_writable"
+
 const SCOPE = "backups"
+const FOLDER_MODE = 0o700
 
 /** When the next backup is due, in milliseconds since the epoch: a day after the newest, or sooner after an erasure. */
 export function backupDueAt(state: BackupState, newestAt: string | undefined, now: number): number {
@@ -83,7 +90,7 @@ export function backupDueAt(state: BackupState, newestAt: string | undefined, no
 }
 
 /** Builds the backups of a core: daily, and within the hour after an erasure, with the database file rewritten first. */
-export function createBackups({ db, paths, clock, logger, timeMachine, idle }: BackupsOptions): Backups {
+export function createBackups({ db, paths, clock, logger, timeMachine, secondFolder, idle }: BackupsOptions): Backups {
   // Aborted by the stop: it cuts a rest short, and the next turn between two pieces of a look gives the look up.
   const stopping = new AbortController()
   let finished = Promise.resolve()
@@ -93,6 +100,12 @@ export function createBackups({ db, paths, clock, logger, timeMachine, idle }: B
   let failedUntil = Number.NEGATIVE_INFINITY
   // Said once for each rewrite: a reader that holds the log can hold it through many looks.
   let notEmptiedSaid = false
+  // The folder named when a copy into Kuroko's folder there failed: it stands out of reach until a copy into it passes.
+  let failedInto: string | undefined
+  // Why the second folder was last found out of reach, so that each change is said once; undefined once it is reached.
+  let outOfReachSaid: OutOfReach | undefined
+  // Said once: a Time Machine that refused Kuroko's folder once refuses it again.
+  let secondNotExcludedSaid = false
 
   /** Gives the loop its turn, and says whether the look goes on: not once live work began or the backups are stopping. */
   const between = async (): Promise<boolean> => {
@@ -133,10 +146,14 @@ export function createBackups({ db, paths, clock, logger, timeMachine, idle }: B
     const now = clock.now()
     if (failedUntil > now) return Math.min(failedUntil - now, LOOK_EVERY_MS)
     const state = stateOf()
-    const wait = untilDue(state, now)
-    if (wait > 0) return wait
-    if (!idle()) return LOOK_EVERY_MS
     const owed = state.owedSince !== null
+    const wait = untilDue(state, now)
+    if (wait > 0) {
+      // A quiet look brings the second folder into step, which a disk plugged in again since the last backup needs.
+      if (idle() && !owed && !(await intoSecondFolder())) return LOOK_EVERY_MS
+      return wait
+    }
+    if (!idle()) return LOOK_EVERY_MS
     const rewriting = owed && state.rewrittenThrough !== state.erasures
     // The rewrite covers the erasures counted before it began: one made between two steps of its merge edits merged pages in place.
     // A look given up or failed rests the usual time, never until the due time, which has passed.
@@ -151,6 +168,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, idle }: B
     if (owed) settleOwed(db)
     const pruned = prune(backup, owed)
     logger.info(SCOPE, "backup_taken", { ms, bytes: fs.statSync(backup).size, rewrote: rewriting, pruned })
+    if (!(await intoSecondFolder())) return LOOK_EVERY_MS
     return untilDue(stateOf(), clock.now())
   }
 
@@ -223,11 +241,82 @@ export function createBackups({ db, paths, clock, logger, timeMachine, idle }: B
 
   /** Deletes the backups the new one replaces, and says how many went. */
   function prune(backup: string, owed: boolean): number {
-    const before = backupsIn(paths.backupsDir)
+    const before = backupNamesIn(paths.backupsDir).size
     // Every older one was taken before the rewrite that followed the erasure, and may hold what it erased.
     if (owed) keepOnly(paths.backupsDir, new Set([path.basename(backup)]), logger)
     else pruneBackups({ dir: paths.backupsDir, keep: BACKUPS_KEPT, newest: backup, logger })
-    return before - backupsIn(paths.backupsDir)
+    return before - backupNamesIn(paths.backupsDir).size
+  }
+
+  /**
+   * Brings Kuroko's folder inside the second folder into step with the backups folder: what was pruned here goes there too, then
+   * the newest backup is copied there unless an erasure is owed. False when that copy was given up, which is logged.
+   */
+  async function intoSecondFolder(): Promise<boolean> {
+    const named = secondFolder()
+    if (named === null) {
+      outOfReachSaid = undefined
+      return true
+    }
+    const outOfReach = outOfReachOf(named, paths.home)
+    if (outOfReach !== undefined) {
+      sayOutOfReach(outOfReach, {})
+      return true
+    }
+    // In reach again, unless a copy into it failed since: whatever puts it out of reach next is said.
+    if (named !== failedInto) outOfReachSaid = undefined
+    const folder = path.join(named, SECOND_FOLDER_NAME)
+    // Pruned before the copy, so that a copy given up or failed leaves there no backup the data folder has pruned.
+    if (fs.existsSync(folder)) keepOnly(folder, backupNamesIn(paths.backupsDir), logger)
+    const newest = newestBackup(paths.backupsDir)
+    // A backup taken while an erasure is owed can hold what it erased.
+    if (newest === undefined || stateOf().owedSince !== null) return true
+    if (fs.existsSync(path.join(folder, path.basename(newest.file)))) return true
+    try {
+      // Made before Time Machine is asked: tmutil refuses a folder that is not there.
+      if (!fs.existsSync(folder)) fs.mkdirSync(folder, { mode: FOLDER_MODE })
+      await keepOutOfTimeMachine(folder)
+      // tmutil can take seconds, during which live work may have begun.
+      if (!(await between())) throw new CopyAbandonedError("the copy into the second folder was given up before it began")
+      await placeCopy(newest.file, folder, { logger, between })
+    } catch (err) {
+      if (err instanceof CopyAbandonedError) {
+        giveUp("second_folder")
+        return false
+      }
+      failedInto = named
+      sayOutOfReach("not_writable", errorFields(err))
+      return true
+    }
+    failedInto = undefined
+    outOfReachSaid = undefined
+    return true
+  }
+
+  /** Keeps Kuroko's folder in the second folder out of Time Machine; a refusal is logged once, and the copy goes on. */
+  async function keepOutOfTimeMachine(folder: string): Promise<void> {
+    try {
+      await timeMachine.exclude([folder])
+    } catch (err) {
+      if (!secondNotExcludedSaid) logger.warn(SCOPE, "time_machine_not_excluded", { folders: 1, ...errorFields(err) })
+      secondNotExcludedSaid = true
+    }
+  }
+
+  /** Logs why the second folder is out of reach, once for each change of the reason. */
+  function sayOutOfReach(outOfReach: OutOfReach, fields: LogFields): void {
+    if (outOfReach !== outOfReachSaid) logger.warn(SCOPE, "second_folder_unreachable", { reason: outOfReach, ...fields })
+    outOfReachSaid = outOfReach
+  }
+
+  /** How the second folder stands, worked out now: by its rules, and a copy into it that failed counts until one passes. */
+  function secondFolderStanding(): BackupStanding["secondFolder"] {
+    const named = secondFolder()
+    if (named === null) return "none"
+    if (named === failedInto || outOfReachOf(named, paths.home) !== undefined) return "unreachable"
+    const newest = newestBackup(paths.backupsDir)
+    const held = newest !== undefined && fs.existsSync(path.join(named, SECOND_FOLDER_NAME, path.basename(newest.file)))
+    return held ? "current" : "behind"
   }
 
   /** Counts the rewrite or the copy as failed: the older backups stay, and the next try comes RETRY_AFTER_FAILURE_MS later. */
@@ -238,7 +327,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, idle }: B
   }
 
   /** Logs that the look gave its run up: live work began, the backups are stopping, or the merge used every step a rewrite gives it. */
-  function giveUp(stage: "merge" | "copy" | "check"): void {
+  function giveUp(stage: "merge" | "copy" | "check" | "second_folder"): void {
     logger.info(SCOPE, "backup_abandoned", { stage })
   }
 
@@ -272,15 +361,43 @@ export function createBackups({ db, paths, clock, logger, timeMachine, idle }: B
         newestAt: newestBackup(paths.backupsDir)?.takenAt ?? null,
         owed: (readBackupState(db)?.owedSince ?? null) !== null,
         failed,
-        secondFolder: "none"
+        secondFolder: secondFolderStanding()
       }
     }
   }
 }
 
-/** How many backups a folder holds, by the names a backup has. */
-function backupsIn(dir: string): number {
-  return fs.readdirSync(dir).filter((name) => backupTakenAt(name) !== undefined).length
+/** The names of the backups a folder holds, by the names a backup has. */
+function backupNamesIn(dir: string): Set<string> {
+  return new Set(fs.readdirSync(dir).filter((name) => backupTakenAt(name) !== undefined))
+}
+
+/** Why Kuroko's folder cannot be kept in the folder named, by the rules alone; undefined when it can. */
+function outOfReachOf(named: string, home: string): OutOfReach | undefined {
+  let real: string
+  try {
+    if (!fs.statSync(named).isDirectory()) return "not_a_folder"
+    real = fs.realpathSync.native(named)
+  } catch {
+    // Nothing the name leads to: gone, on a disk that is not mounted, or behind a folder this user cannot open.
+    return "missing"
+  }
+  // Compared by real paths, through links and in the letter case the disk keeps: a copy inside the data folder is no second copy.
+  const data = fs.realpathSync.native(home)
+  if (real === data || real.startsWith(`${data}${path.sep}`)) return "inside_data_folder"
+  const folder = path.join(named, SECOND_FOLDER_NAME)
+  return isWritableFolder(fs.existsSync(folder) ? folder : named) ? undefined : "not_writable"
+}
+
+/** Whether a folder is there, and this user can list it, enter it and write in it. */
+function isWritableFolder(folder: string): boolean {
+  try {
+    fs.accessSync(folder, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK)
+    return fs.statSync(folder).isDirectory()
+  } catch {
+    // The access check says no by throwing.
+    return false
+  }
 }
 
 /** A file's size in bytes, 0 for one that is not there. */

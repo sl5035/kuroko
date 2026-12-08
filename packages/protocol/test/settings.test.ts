@@ -36,7 +36,8 @@ describe("the settings table", () => {
       "models.endpoints",
       "sources.endpoints",
       "meeting.suggestions",
-      "cost.dailyCapUsd"
+      "cost.dailyCapUsd",
+      "backups.secondFolder"
     ])
   })
 
@@ -574,6 +575,41 @@ describe("the cap on what Kuroko spends by itself in any 24 hours", () => {
   })
 })
 
+describe("the second folder for the backups", () => {
+  const { schema } = SETTINGS["backups.secondFolder"]
+
+  it("starts with none named, and takes a folder named by its whole path, of 2 to 1,000 characters", () => {
+    const folders = ["/a", "/Volumes/Made-up Disk #2/Kuroko 100% ?", `/Volumes/${"d".repeat(991)}`]
+
+    expect(SETTINGS["backups.secondFolder"].default).toBeNull()
+    expect(schema.parse(null)).toBeNull()
+    expect(folders.map((folder) => schema.parse(folder))).toEqual(folders)
+    expect(folders.map((folder) => folder.length)).toEqual([2, 38, 1_000])
+  })
+
+  // It decides where a copy of everything the core keeps is written, so that is not a window's to change.
+  it("is kept from every window", () => {
+    const change = { "backups.secondFolder": "/Volumes/Made-up Disk" }
+
+    expect(SETTINGS["backups.secondFolder"].window).toBe(false)
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse(change).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.parse(change)).toStrictEqual(change)
+  })
+
+  it.each([
+    ["a folder of 1,001 characters", `/Volumes/${"d".repeat(992)}`],
+    ["a folder named from wherever the core runs", "Volumes/Made-up Disk"],
+    ["a folder under the home folder written with a tilde", "~/Kuroko"],
+    ["an empty name", ""],
+    ["the top of the disk, a name of 1 character", "/"],
+    ["a name with a NUL in it", "/Volumes/Made-up\0Disk"],
+    ["a list of folders", ["/Volumes/Made-up Disk"]],
+    ["nothing", undefined]
+  ])("refuses %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+})
+
 describe("the schema of every setting with its value", () => {
   it("takes the defaults, which are every setting", () => {
     expect(SETTINGS_SCHEMA.parse(DEFAULTS)).toStrictEqual(DEFAULTS)
@@ -649,6 +685,7 @@ it("gives the settings, the changes to them and their keys their types", () => {
     "sources.endpoints": Partial<Record<SourceName, string>>
     "meeting.suggestions": "off" | "chips"
     "cost.dailyCapUsd": number
+    "backups.secondFolder": string | null
   }
 
   expectTypeOf<SettingKey>().toEqualTypeOf<keyof Expected>()
