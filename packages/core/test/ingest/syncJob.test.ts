@@ -172,6 +172,8 @@ interface Desk {
   erased: string[][]
   /** The ids of the subjects the job told of as having changed facts, batch by batch. */
   factsChanged: string[][]
+  /** What the job told of answers and of facts, in the order it told it: which of the two, and the ids. */
+  told: [about: "answers" | "facts", ids: string[]][]
   /** The ids of the accounts the job told of, in order. */
   changed: string[]
 }
@@ -188,21 +190,24 @@ function deskOver(bench: TrackerBench): Desk {
   const stops = createAccountStops()
   const erased: string[][] = []
   const factsChanged: string[][] = []
+  const told: Desk["told"] = []
   const changed: string[] = []
   const seams: SyncJobSeams = {
     ...bench.seams,
     stops,
     onAnswersErased(answerIds) {
       erased.push(answerIds)
+      told.push(["answers", answerIds])
     },
     onFactsChanged(subjectIds) {
       factsChanged.push(subjectIds)
+      told.push(["facts", subjectIds])
     },
     onChanged(accountId) {
       changed.push(accountId)
     }
   }
-  return { bench, tracker: bench.tracker, stops, seams, erased, factsChanged, changed }
+  return { bench, tracker: bench.tracker, stops, seams, erased, factsChanged, told, changed }
 }
 
 /** A bench whose account reads the named streams of the tracker, each queued as setting an account up queues it, and the job over it. */
@@ -1429,7 +1434,7 @@ describe("the job that reads a stream", () => {
     ["asks for a pause", [{ events: [removal("tombstone", issue("a"), at(1))], resumeAt: after(150_000) }, [issue("b")]], 0, "paced"],
     ["is the fifth of its run", [...batchesOf(4), [removal("tombstone", issue("a"), at(1))], [issue("b")]], 0, "more"],
     ["is stored 20,000 ms into its run", [{ pauseMs: 20_000 }, [removal("tombstone", issue("a"), at(1))], [issue("b")]], 20_000, "more"]
-  ])("tells of the answers erased and the facts changed by a batch that %s", async (_what, steps, waitMs, ended) => {
+  ])("tells of the answers erased and then of the facts changed by a batch that %s", async (_what, steps, waitMs, ended) => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")])
     const desk = reading(tracker)
@@ -1464,9 +1469,11 @@ describe("the job that reads a stream", () => {
     // The run read nothing after that batch.
     expect(outcomes(desk.bench)).toEqual(["current", ended])
     expect(storedEvents(db).map((event) => event.objectId)).not.toContain("b")
-    expect(desk.erased).toEqual([["answer-1"]])
     expect(readAnswer(db, "answer-1")?.text).toBeNull()
-    expect(desk.factsChanged).toEqual([[entityIdOf({ accountId: OWN, source: "linear", objectId: "a" })]])
+    expect(desk.told).toEqual([
+      ["answers", ["answer-1"]],
+      ["facts", [entityIdOf({ accountId: OWN, source: "linear", objectId: "a" })]]
+    ])
   })
 
   test("a run tells whose facts a deletion changed after the batch that stored it, and nothing for a batch that changed none", async () => {
