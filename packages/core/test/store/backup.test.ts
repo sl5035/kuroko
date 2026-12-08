@@ -1,17 +1,91 @@
 import fs from "node:fs"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { describe, expect, test } from "vitest"
-import { backupDatabase, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies } from "../../src/store/backup"
+import {
+  backupDatabase,
+  backupTakenAt,
+  checkCopy,
+  CopyAbandonedError,
+  copyBeforeMigrating,
+  immutableUrl,
+  keepOnly,
+  newestBackup,
+  placeCopy,
+  pruneBackups,
+  settleCopy,
+  settleUnusedCopies,
+  takeBackup
+} from "../../src/store/backup"
 import { openDatabase, type Db } from "../../src/store/database"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { closing, fileMode, tempDir } from "./support"
 
 const NOON = Date.UTC(2026, 11, 4, 12)
 const HOUR = 3_600_000
 const INSERT = "INSERT INTO note (body) VALUES (?)"
+const PROBE = "INSERT INTO probe (kind, body) VALUES (?, ?)"
+const ORDINARY_TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' AND rootpage > 0 ORDER BY name"
 
 function open(file: string): Db {
   return closing(openDatabase({ file, vecExtensionPath: null, logger: new MemoryLogger() }))
+}
+
+/** Gives the loop its turn and says to go on until its call numbered `stopAt` (the first is 1); `asked` counts its calls. */
+function turnsUntil(clock: FakeClock, stopAt?: number): { between: () => Promise<boolean>; asked: () => number } {
+  let asked = 0
+  return {
+    between: async () => {
+      await clock.turn()
+      asked += 1
+      return asked !== stopAt
+    },
+    asked: () => asked
+  }
+}
+
+/** The rows a statement reads from a copy opened as its check opens it: read-only, and with nothing written beside it. */
+function readCopy(file: string, sql: string): Record<string, unknown>[] {
+  const copy = new DatabaseSync(immutableUrl(file), { readOnly: true })
+  try {
+    return copy.prepare(sql).all()
+  } finally {
+    copy.close()
+  }
+}
+
+/** A database of tables `a` and `b`, and a full-text index `f` whose content is `a`'s, as the store's own indexes keep theirs. */
+function openWithIndex(dir: string): Db {
+  const db = open(path.join(dir, "kuroko.db"))
+  db.exec("CREATE TABLE a (x TEXT); CREATE TABLE b (y TEXT); CREATE VIRTUAL TABLE f USING fts5(x, content='a', content_rowid='rowid')")
+  db.run("INSERT INTO a (x) VALUES (?)", "alpha bravo")
+  db.run("INSERT INTO f (rowid, x) VALUES (1, ?)", "alpha bravo")
+  return db
+}
+
+/**
+ * A closed database file whose root page of `name` holds zeros, `backup()` copying such a page as it is: of the index `a_v` on
+ * the table `a`, or of the table `b`. Page N begins at byte (N − 1) × the page size.
+ */
+function zeroedAtRootOf(name: "a_v" | "b"): string {
+  const file = path.join(tempDir(), "kuroko.db")
+  const db = open(file)
+  db.exec("CREATE TABLE a (v TEXT) STRICT; CREATE INDEX a_v ON a (v); CREATE TABLE b (v TEXT) STRICT")
+  db.transaction(() => {
+    for (let row = 0; row < 2_000; row += 1) db.run("INSERT INTO a (v) VALUES (?)", `value ${row} ${"x".repeat(40)}`)
+  })
+  const root = db.get<{ rootpage: number }>("SELECT rootpage FROM sqlite_schema WHERE name = ?", name)?.rootpage
+  const pageSize = db.get<{ page_size: number }>("PRAGMA page_size")?.page_size
+  db.close()
+  if (root === undefined || pageSize === undefined) throw new Error(`the database has no ${name}`)
+  const handle = fs.openSync(file, "r+")
+  try {
+    fs.writeSync(handle, Buffer.alloc(pageSize), 0, pageSize, (root - 1) * pageSize)
+  } finally {
+    fs.closeSync(handle)
+  }
+  return file
 }
 
 function openWithNotes(dir: string): Db {
@@ -334,6 +408,347 @@ describe("pruneBackups", () => {
     expect(() => pruneBackups({ dir: backups, keep: 2, newest, logger })).not.toThrow()
 
     expect(fs.readdirSync(backups).sort()).toEqual([copyName(0), copyName(2), copyName(3)])
+    expect(logger.records).toEqual([
+      {
+        level: "warn",
+        scope: "store",
+        event: "backup_file_not_removed",
+        fields: { file: copyName(0), error: "SystemError", code: "ERR_FS_EISDIR" }
+      }
+    ])
+  })
+})
+
+describe("takeBackup", () => {
+  test("takes a whole copy while the main connection commits and rolls back, and the copy holds no rolled-back row", async () => {
+    const dir = tempDir()
+    const db = open(path.join(dir, "kuroko.db"))
+    db.exec("CREATE TABLE probe (kind TEXT NOT NULL, body TEXT NOT NULL) STRICT")
+    db.transaction(() => {
+      for (let row = 0; row < 20_000; row += 1) db.run(PROBE, "filled", "x".repeat(500))
+    })
+    const clock = new FakeClock(NOON)
+    // Each in a write transaction of its own on the main connection, as the core's own work writes while a copy is taken.
+    const writePair = (): void => {
+      db.exec("BEGIN IMMEDIATE")
+      db.run(PROBE, "rolledback", "x".repeat(500))
+      db.exec("ROLLBACK")
+      db.exec("BEGIN IMMEDIATE")
+      db.run(PROBE, "committed", "x".repeat(500))
+      db.exec("COMMIT")
+    }
+    let settled = false
+    const markSettled = (): void => {
+      settled = true
+    }
+
+    const copying = takeBackup(db.file, {
+      dir: path.join(dir, "backups"),
+      clock,
+      logger: new MemoryLogger(),
+      between: turnsUntil(clock).between
+    })
+    void copying.then(markSettled, markSettled)
+    let pairs = 0
+    do {
+      writePair()
+      pairs += 1
+      await clock.turn()
+    } while (!settled)
+    const copy = await copying
+
+    expect(readCopy(copy, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
+    expect(readCopy(copy, "SELECT count(*) AS count FROM probe WHERE kind = 'rolledback'")).toEqual([{ count: 0 }])
+    expect(pairs).toBeGreaterThan(1)
+  })
+
+  test("takes its copy while the main connection holds a write transaction open, and holds none of it", async () => {
+    const dir = tempDir()
+    const db = openWithNotes(dir)
+    const clock = new FakeClock(NOON)
+    db.exec("BEGIN IMMEDIATE")
+    db.run(INSERT, "written in a transaction still open")
+
+    const copy = await takeBackup(db.file, {
+      dir: path.join(dir, "backups"),
+      clock,
+      logger: new MemoryLogger(),
+      between: turnsUntil(clock).between
+    })
+    db.exec("COMMIT")
+
+    expect(readCopy(copy, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
+    expect(bodies(db)).toEqual(["first", "second", "written in a transaction still open"])
+  })
+
+  test("gives the copy mode 600 and the folder 700, and leaves nothing else in the folder", async () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "nested", "backups")
+    const db = openWithNotes(dir)
+    const clock = new FakeClock(NOON)
+
+    const copy = await takeBackup(db.file, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+
+    expect([path.join(dir, "nested"), backups, copy].map(fileMode)).toEqual(["700", "700", "600"])
+    expect(fs.readdirSync(backups)).toEqual([copyName(0)])
+  })
+
+  test("names the copy after the clock in UTC", async () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    const clock = new FakeClock(Date.UTC(2026, 11, 4, 9, 5, 7, 42))
+
+    const copy = await takeBackup(db.file, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+
+    expect(copy).toBe(path.join(backups, "kuroko-2026-12-04T09-05-07-042Z.db"))
+    expect(readCopy(copy, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
+  })
+
+  test.each([
+    ["before the check", 1],
+    ["at its third table", 4]
+  ])("gives a copy up when `between` says so %s, and leaves nothing", async (_when, stopAt) => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithIndex(dir)
+    const clock = new FakeClock(NOON)
+    const turns = turnsUntil(clock, stopAt)
+
+    await expect(takeBackup(db.file, { dir: backups, clock, logger: new MemoryLogger(), between: turns.between })).rejects.toThrow(
+      CopyAbandonedError
+    )
+
+    expect(turns.asked()).toBe(stopAt)
+    expect(fs.readdirSync(backups)).toEqual([])
+  })
+
+  test("deletes a copy that fails its check, and says how many tables failed", async () => {
+    const source = zeroedAtRootOf("a_v")
+    const backups = path.join(tempDir(), "backups")
+    const other = path.join(tempDir(), "Kuroko backups")
+    const clock = new FakeClock(NOON)
+    // The check of the table answers its index's unreadable page with a line, where a table's own root page makes it throw.
+    expect(readCopy(source, 'PRAGMA quick_check("a")')).not.toEqual([{ quick_check: "ok" }])
+
+    await expect(
+      takeBackup(source, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+    ).rejects.toMatchObject({ name: "CopyCheckFailedError", tables: 1 })
+    await expect(placeCopy(source, other, { logger: new MemoryLogger(), between: turnsUntil(clock).between })).rejects.toMatchObject({
+      name: "CopyCheckFailedError",
+      tables: 1
+    })
+
+    expect(fs.readdirSync(backups)).toEqual([])
+    expect(fs.readdirSync(other)).toEqual([])
+    expect((await checkCopy(source, turnsUntil(clock).between)).map((problem) => problem.table)).toEqual(["a"])
+  })
+
+  test("counts a table whose check throws as failed", async () => {
+    const source = zeroedAtRootOf("b")
+    const backups = path.join(tempDir(), "backups")
+    const clock = new FakeClock(NOON)
+    expect(() => readCopy(source, 'PRAGMA quick_check("b")')).toThrow("database disk image is malformed")
+
+    await expect(
+      takeBackup(source, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+    ).rejects.toMatchObject({ name: "CopyCheckFailedError", tables: 1 })
+
+    expect(fs.readdirSync(backups)).toEqual([])
+    expect(await checkCopy(source, turnsUntil(clock).between)).toEqual([{ table: "b", lines: 1 }])
+  })
+
+  test("checks each ordinary table, the full-text index's own tables among them, and not the virtual tables themselves", async () => {
+    const dir = tempDir()
+    const db = openWithIndex(dir)
+    const clock = new FakeClock(NOON)
+    const turns = turnsUntil(clock)
+
+    await takeBackup(db.file, { dir: path.join(dir, "backups"), clock, logger: new MemoryLogger(), between: turns.between })
+
+    // Once before the check, and before each of a, b, f_config, f_data, f_docsize and f_idx: an index whose content is another
+    // table's keeps no f_content.
+    expect(turns.asked()).toBe(1 + 6)
+  })
+
+  test("checks a copy of the store as migrated, vectors and full-text indexes included, without the vector extension", async () => {
+    const { db, clock } = openVectorBench()
+    const index = wordIndex(db)
+    embedded(db, index, chunkOf("alpha bravo charlie"))
+    const tables = db.all<{ name: string }>(ORDINARY_TABLES).map((table) => table.name)
+    const turns = turnsUntil(clock)
+
+    await takeBackup(db.file, { dir: path.join(tempDir(), "backups"), clock, logger: new MemoryLogger(), between: turns.between })
+
+    expect(tables).toEqual(expect.arrayContaining(["alias_tri_data", "chunk_fts_data"]))
+    expect(tables.some((name) => name.startsWith(`${index.name}_`))).toBe(true)
+    expect(turns.asked()).toBe(1 + tables.length)
+  })
+
+  test("takes and checks a copy in a folder whose name holds #, % and ?, and places one in such a folder", async () => {
+    const dir = path.join(tempDir(), "data #1 at 100% ?")
+    fs.mkdirSync(dir)
+    const db = openWithNotes(dir)
+    const other = path.join(path.dirname(dir), "second #2 at 50% ?")
+    const clock = new FakeClock(NOON)
+
+    const copy = await takeBackup(db.file, {
+      dir: path.join(dir, "backups"),
+      clock,
+      logger: new MemoryLogger(),
+      between: turnsUntil(clock).between
+    })
+    const placed = await placeCopy(copy, other, { logger: new MemoryLogger(), between: turnsUntil(clock).between })
+
+    expect([copy, placed]).toEqual([path.join(dir, "backups", copyName(0)), path.join(other, copyName(0))])
+    for (const file of [copy, placed]) {
+      expect(readCopy(file, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
+    }
+  })
+
+  test("clears what an interrupted copy left: a partial and its journal, and nothing else", async () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    fs.mkdirSync(backups)
+    const unfinished = `${copyName(-2)}.partial`
+    for (const name of [unfinished, `${unfinished}-journal`, "notes.partial", "kuroko-copied-by-hand.db"]) {
+      fs.writeFileSync(path.join(backups, name), "left behind")
+    }
+    const clock = new FakeClock(NOON)
+
+    await takeBackup(db.file, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+
+    expect(fs.readdirSync(backups).sort()).toEqual([copyName(0), "kuroko-copied-by-hand.db", "notes.partial"])
+  })
+})
+
+describe("placeCopy", () => {
+  /** A backup of a database that holds two notes, taken at noon into the backups folder of a folder of its own. */
+  function noonBackup(): { dir: string; backup: string; clock: FakeClock } {
+    const dir = tempDir()
+    const clock = new FakeClock(NOON)
+    const backup = backupDatabase(openWithNotes(dir), { dir: path.join(dir, "backups"), clock, logger: new MemoryLogger() })
+    return { dir, backup, clock }
+  }
+
+  test("puts a backup in another folder under its name, for the owner only, as a copy that passes its check", async () => {
+    const { dir, backup, clock } = noonBackup()
+    const other = path.join(dir, "Kuroko backups")
+
+    const placed = await placeCopy(backup, other, { logger: new MemoryLogger(), between: turnsUntil(clock).between })
+
+    expect(placed).toBe(path.join(other, copyName(0)))
+    expect(fs.readdirSync(other)).toEqual([copyName(0)])
+    expect([other, placed].map(fileMode)).toEqual(["700", "600"])
+    expect(await checkCopy(placed, turnsUntil(clock).between)).toEqual([])
+    expect(readCopy(placed, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
+  })
+
+  test.each([
+    ["before the check", 1],
+    ["at its first table", 2]
+  ])("leaves nothing in the other folder when it is given up %s", async (_when, stopAt) => {
+    const { dir, backup, clock } = noonBackup()
+    const other = path.join(dir, "Kuroko backups")
+    const turns = turnsUntil(clock, stopAt)
+
+    await expect(placeCopy(backup, other, { logger: new MemoryLogger(), between: turns.between })).rejects.toThrow(CopyAbandonedError)
+
+    expect(turns.asked()).toBe(stopAt)
+    expect(fs.readdirSync(other)).toEqual([])
+  })
+
+  test("clears what an interrupted copy left in the other folder, and nothing else", async () => {
+    const { dir, backup, clock } = noonBackup()
+    const other = path.join(dir, "Kuroko backups")
+    fs.mkdirSync(other)
+    const unfinished = `${copyName(-2)}.partial`
+    for (const name of [unfinished, `${unfinished}-journal`, "notes.txt"]) fs.writeFileSync(path.join(other, name), "left behind")
+
+    await placeCopy(backup, other, { logger: new MemoryLogger(), between: turnsUntil(clock).between })
+
+    expect(fs.readdirSync(other).sort()).toEqual([copyName(0), "notes.txt"])
+  })
+
+  test("makes no folder but its own: inside a folder that is not there it writes nothing", async () => {
+    const { dir, backup, clock } = noonBackup()
+    const unmounted = path.join(dir, "a disk that is not mounted")
+
+    await expect(
+      placeCopy(backup, path.join(unmounted, "Kuroko backups"), { logger: new MemoryLogger(), between: turnsUntil(clock).between })
+    ).rejects.toMatchObject({ code: "ENOENT" })
+
+    expect(fs.existsSync(unmounted)).toBe(false)
+  })
+})
+
+describe("newestBackup", () => {
+  test("is undefined for a folder that is not there, and for one that holds no backup", () => {
+    const dir = tempDir()
+    fs.writeFileSync(path.join(dir, `${copyName(0)}.partial`), "cut short")
+
+    expect(newestBackup(path.join(dir, "backups"))).toBeUndefined()
+    expect(newestBackup(dir)).toBeUndefined()
+  })
+
+  test("is the backup whose name says the latest time, past unfinished copies, copies taken before a migration and other files", () => {
+    const dir = tempDir()
+    const others = [
+      `${copyName(3)}.partial`,
+      `${copyName(3)}.unused-7`,
+      "kuroko-copied-by-hand.db",
+      "notes.txt",
+      // The form of a backup's name, with a month no clock gives.
+      "kuroko-2026-13-01T00-00-00-000Z.db"
+    ]
+    for (const name of [copyName(0), copyName(2), copyName(1), ...others]) fs.writeFileSync(path.join(dir, name), "")
+
+    expect(newestBackup(dir)).toEqual({ file: path.join(dir, copyName(2)), takenAt: "2026-12-04T14:00:00.000Z" })
+  })
+})
+
+describe("backupTakenAt", () => {
+  test("reads the time a backup's name says it was taken", () => {
+    expect(backupTakenAt("kuroko-2026-12-04T09-05-07-042Z.db")).toBe("2026-12-04T09:05:07.042Z")
+  })
+
+  test.each([
+    "kuroko-2026-12-04T09-05-07-042Z.db.partial",
+    "kuroko-2026-12-04T09-05-07-042Z.db.partial-journal",
+    "kuroko-2026-12-04T09-05-07-042Z.db.unused-7",
+    "kuroko-copied-by-hand.db",
+    "notes.txt",
+    // The form of a backup's name, with a day no clock gives.
+    "kuroko-2026-02-30T09-05-07-042Z.db"
+  ])("is undefined for %s, which is no backup's name", (name) => {
+    expect(backupTakenAt(name)).toBeUndefined()
+  })
+})
+
+describe("keepOnly", () => {
+  test("deletes the backups it is not told to keep, and no other file", () => {
+    const dir = tempDir()
+    const others = [`${copyName(4)}.partial`, `${copyName(4)}.unused-7`, "kuroko-copied-by-hand.db", "notes.txt"]
+    for (const name of [...[0, 1, 2, 3].map(copyName), ...others]) fs.writeFileSync(path.join(dir, name), "")
+    const logger = new MemoryLogger()
+
+    keepOnly(dir, new Set([copyName(1), copyName(3)]), logger)
+
+    expect(fs.readdirSync(dir).sort()).toEqual([copyName(1), copyName(3), ...others].sort())
+    expect(logger.records).toEqual([])
+  })
+
+  test("logs a backup it cannot delete by its name, leaves it, and goes on to delete the others", () => {
+    const dir = tempDir()
+    // A folder under a backup's name: removing a file there fails, as it does for a copy its owner has locked.
+    fs.mkdirSync(path.join(dir, copyName(0)))
+    for (const hours of [1, 2]) fs.writeFileSync(path.join(dir, copyName(hours)), "")
+    const logger = new MemoryLogger()
+
+    keepOnly(dir, new Set([copyName(2)]), logger)
+
+    expect(fs.readdirSync(dir).sort()).toEqual([copyName(0), copyName(2)])
     expect(logger.records).toEqual([
       {
         level: "warn",

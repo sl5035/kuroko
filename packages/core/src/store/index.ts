@@ -1,7 +1,15 @@
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
-import { clearErasedHashesInBackups, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
+import {
+  BACKUPS_KEPT,
+  clearErasedHashesInBackups,
+  copyBeforeMigrating,
+  pruneBackups,
+  settleCopy,
+  settleUnusedCopies,
+  type UnusedCopy
+} from "./backup"
 import { markErased } from "./backupState"
 import { openDatabase, truncateLog, type Db } from "./database"
 import { clearErasedHashes } from "./events"
@@ -95,7 +103,23 @@ export {
   type StoredAnswer,
   type TrailStep
 } from "./answers"
-export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
+export {
+  backupDatabase,
+  BACKUPS_KEPT,
+  backupTakenAt,
+  checkCopy,
+  CopyAbandonedError,
+  CopyCheckFailedError,
+  immutableUrl,
+  keepOnly,
+  newestBackup,
+  placeCopy,
+  pruneBackups,
+  takeBackup,
+  type BackupOptions,
+  type PruneOptions,
+  type TakeBackupOptions
+} from "./backup"
 export { markErased, markRewritten, readBackupState, settleOwed, startBackupState, type BackupState } from "./backupState"
 export {
   ASK_KINDS,
@@ -371,8 +395,6 @@ export {
   type VectorCounts,
   type VectorIndex
 } from "./vectors"
-
-const BACKUPS_KEPT = 3
 
 export interface OpenStoreOptions {
   paths: HomePaths
