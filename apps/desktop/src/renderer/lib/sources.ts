@@ -1,6 +1,6 @@
 import type { MethodParams, MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
+import type { CoreFailure, GoogleConnectReply, GoogleSignInFailure, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { failureInWords } from "./unread"
@@ -112,8 +112,7 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
   },
   google: {
     name: t("Google"),
-    // Its grant is taken by a sign-in in the browser, never pasted: the panel offers Google once it has a form that starts one.
-    offered: false,
+    offered: true,
     signsIn: true,
     containers: t("calendars"),
     secrets: { clientId: t("client ID"), clientSecret: t("client secret"), refreshToken: t("refresh token") },
@@ -527,10 +526,10 @@ export interface AfterReply {
 }
 
 /**
- * What follows the shell's answer to a connection, or to a replacement for the account the form was drawn for. The core
- * checks an offer itself, so a check is asked after a replacement only for an account no check had named anybody for.
+ * What follows the shell's answer to a connection, Google's sign-in included, or to a replacement for the account the form was
+ * drawn for. The core checks an offer itself, so a check is asked after a replacement only for an account no check had named anybody for.
  */
-export function afterReply(reply: SourceConnectReply | SourceCredentialReply, replaced?: Pick<Source, "identity">): AfterReply {
+export function afterReply(reply: GoogleConnectReply | SourceCredentialReply, replaced?: Pick<Source, "identity">): AfterReply {
   return { emptied: reply.ok, check: reply.ok && (replaced === undefined || replaced.identity === null) }
 }
 
@@ -541,8 +540,43 @@ export function accountFailureInWords(error: CoreFailure): string {
   return failureInWords(error)
 }
 
-/** Why a source was not connected, in words. */
-export function connectFailureInWords(reply: Extract<SourceConnectReply, { ok: false }>): string {
+/** Why a sign-in with Google connected nothing, in words that say what to do next. */
+export function signInFailureInWords(code: GoogleSignInFailure): string {
+  switch (code) {
+    case "cancelled":
+      return t("The sign-in with Google was cancelled, so nothing was connected. Press Connect to try again.")
+    // A client takes only the account that made it, and Google answers another one in the browser alone: nothing comes back.
+    case "timed_out":
+      return t(
+        "Google sent nothing back within five minutes, so nothing was connected. If Google said client_user_mismatch, your browser is using another Google account than the one that made the client: switch to that account, then press Connect again. Otherwise press Connect again and allow Kuroko within five minutes."
+      )
+    case "state_mismatch":
+      return t("The answer your browser brought back was not this sign-in's, so nothing was connected. Press Connect to try again.")
+    case "issuer_mismatch":
+      return t("The answer your browser brought back did not come from Google, so nothing was connected. Press Connect to try again.")
+    case "refused":
+      return t(
+        "Google refused the sign-in, so nothing was connected. Check that the client ID and secret are the ones in your client's JSON file, then press Connect again."
+      )
+    // These can end a sign-in after Allow, when Google holds a grant that Kuroko kept no token of: only the user can end it there.
+    case "no_calendar":
+      return t(
+        "The box for your calendar's events was left unticked at Google, so nothing was connected. Press Connect again and leave it ticked. If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+      )
+    case "unavailable":
+      return t(
+        "Kuroko could not finish the sign-in with Google, so nothing was connected. Try again in a moment. If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+      )
+    case "bad_response":
+      return t(
+        "Google's answer was not one Kuroko can use, so nothing was connected. Press Connect to try again. If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+      )
+  }
+}
+
+/** Why a source was not connected, in words: Google's sign-in by how it ended, the shell's own words as they are, or the core's code. */
+export function connectFailureInWords(reply: Extract<GoogleConnectReply, { ok: false }>): string {
+  if ("signIn" in reply) return signInFailureInWords(reply.signIn)
   return "message" in reply ? reply.message : accountFailureInWords(reply.error)
 }
 

@@ -39,6 +39,7 @@ import {
   offeredSources,
   removalInWords,
   runFailureInWords,
+  signInFailureInWords,
   sinceChoices,
   sourceKind,
   sourceStateInWords,
@@ -57,7 +58,7 @@ import {
   type SourceStream
 } from "../src/renderer/lib/sources"
 import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
-import type { CoreCallReply, CoreFailure, SourceCredentialReply } from "../src/shared/ipc"
+import type { CoreCallReply, CoreFailure, GoogleSignInFailure, SourceCredentialReply } from "../src/shared/ipc"
 
 type Listed = MethodResult<"sources.list">
 
@@ -204,6 +205,26 @@ const SIGNED_IN_LINES = {
   }
 } satisfies Record<string, CredentialWords>
 
+/** Where a sign-in that ended after Allow leaves Kuroko: Google keeps the grant it gave, and Kuroko no token to give it up with. */
+const STILL_LISTED = "If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+
+/** What the form that connects Google says of each way a sign-in ends with no account, each whole: the compiler asks for every one. */
+const SIGN_IN_WORDS: Record<GoogleSignInFailure, string> = {
+  cancelled: "The sign-in with Google was cancelled, so nothing was connected. Press Connect to try again.",
+  timed_out:
+    "Google sent nothing back within five minutes, so nothing was connected. If Google said client_user_mismatch, your browser is using another Google account than the one that made the client: switch to that account, then press Connect again. Otherwise press Connect again and allow Kuroko within five minutes.",
+  state_mismatch: "The answer your browser brought back was not this sign-in's, so nothing was connected. Press Connect to try again.",
+  issuer_mismatch: "The answer your browser brought back did not come from Google, so nothing was connected. Press Connect to try again.",
+  refused:
+    "Google refused the sign-in, so nothing was connected. Check that the client ID and secret are the ones in your client's JSON file, then press Connect again.",
+  no_calendar: `The box for your calendar's events was left unticked at Google, so nothing was connected. Press Connect again and leave it ticked. ${STILL_LISTED}`,
+  unavailable: `Kuroko could not finish the sign-in with Google, so nothing was connected. Try again in a moment. ${STILL_LISTED}`,
+  bad_response: `Google's answer was not one Kuroko can use, so nothing was connected. Press Connect to try again. ${STILL_LISTED}`
+}
+
+/** Every way a sign-in with Google ends with no account. */
+const SIGN_IN_FAILURES = Object.keys(SIGN_IN_WORDS) as GoogleSignInFailure[]
+
 describe("a source's state, in a word", () => {
   it("is said of every state the protocol has", () => {
     expect(ACCOUNT_SHAPE.status.options.map(sourceStateInWords)).toEqual(["Connected", "Paused", "Failing"])
@@ -261,10 +282,9 @@ describe("the Sources section", () => {
     expect(inWords(true)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
   })
 
-  // A source for development needs what no form asks for, and is connected from the command line. Google is connected through a
-  // sign-in in the browser, which no form of the panel starts yet.
-  it("offers no source for development nor Google, and every other source the protocol lists, in the protocol's order", () => {
-    expect(offeredSources()).toEqual(SOURCE_NAMES.filter((name) => !DEVELOPMENT_SOURCE_NAMES.includes(name) && name !== "google"))
+  // A source for development needs what no form asks for, and is connected from the command line.
+  it("offers no source for development, and every other source the protocol lists, in the protocol's order", () => {
+    expect(offeredSources()).toEqual(SOURCE_NAMES.filter((name) => !DEVELOPMENT_SOURCE_NAMES.includes(name)))
     expect(offeredSources().filter((name) => DEVELOPMENT_SOURCE_NAMES.includes(name))).toEqual([])
   })
 
@@ -1049,6 +1069,17 @@ describe("what a form does once the shell answered", () => {
       expect(notTaken.map((reply) => afterReply(reply, replaced))).toEqual(notTaken.map(() => ({ emptied: false, check: false })))
     }
   })
+
+  // The client stays in the form after a sign-in that made no account, to be sent again: no account is there to check.
+  it("empties the fields and asks for a check once Google's sign-in connected an account, and does neither after one that connected none", () => {
+    const accountId = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+
+    expect(afterReply({ ok: true, accountId })).toEqual({ emptied: true, check: true })
+    expect(afterReply({ ok: true, accountId, notice: "Made-up words of the shell's notice." })).toEqual({ emptied: true, check: true })
+    expect(SIGN_IN_FAILURES.map((signIn) => afterReply({ ok: false, signIn }))).toEqual(
+      SIGN_IN_FAILURES.map(() => ({ emptied: false, check: false }))
+    )
+  })
 })
 
 // The answer comes once, when the shell has it: of a credential that is in use and not saved the listing says nothing later.
@@ -1163,6 +1194,45 @@ describe("what the form that adds a source says", () => {
     expect(ERROR_CODES.map((code) => connectFailureInWords({ ok: false, error: { code } }))).toEqual(
       ERROR_CODES.map((code) => accountFailureInWords({ code }))
     )
+  })
+
+  it("says why Google's sign-in connected nothing in the words of the way it ended", () => {
+    expect(SIGN_IN_FAILURES.map((signIn) => connectFailureInWords({ ok: false, signIn }))).toEqual(
+      SIGN_IN_FAILURES.map(signInFailureInWords)
+    )
+  })
+})
+
+// Nothing Google said reaches the window: the shell names how a sign-in ended by a code, which the form has words for.
+describe("what the form that connects Google says of a sign-in that connected nothing", () => {
+  it.each(SIGN_IN_FAILURES)("says of %s what happened, that nothing was connected, and what to do next", (signIn) => {
+    expect(signInFailureInWords(signIn)).toBe(SIGN_IN_WORDS[signIn])
+  })
+
+  // With another account active in the browser, Google shows its error there and sends nothing back: the shell sees the limit alone.
+  it("names first, of a sign-in that ran out of time, another Google account in the browser, and only then a slow consent", () => {
+    const words = signInFailureInWords("timed_out")
+
+    expect(words.indexOf("another Google account")).toBeGreaterThan(-1)
+    expect(words.indexOf("another Google account")).toBeLessThan(words.indexOf("allow Kuroko within five minutes"))
+  })
+
+  // After Allow, Google holds a grant that Kuroko never stored, so only the user can end it at Google.
+  it("says where Kuroko stays listed at Google after Allow, of an ending that can come after it, and of no other", () => {
+    const listed = SIGN_IN_FAILURES.filter((signIn) => signInFailureInWords(signIn).endsWith(STILL_LISTED))
+
+    expect(listed).toEqual(["no_calendar", "unavailable", "bad_response"])
+  })
+
+  it("says to check the client's ID and secret where Google refused the sign-in", () => {
+    expect(signInFailureInWords("refused")).toContain("Check that the client ID and secret are the ones in your client's JSON file")
+  })
+
+  it("says of every ending that nothing was connected, in a sentence of its own", () => {
+    const words = SIGN_IN_FAILURES.map(signInFailureInWords)
+
+    expect(words.filter((said) => !said.includes(", so nothing was connected."))).toEqual([])
+    expect(new Set(words).size).toBe(SIGN_IN_FAILURES.length)
   })
 })
 
@@ -1624,6 +1694,14 @@ describe("every one of the panel's texts", () => {
       "Paste the {secret}",
       "Add",
       "No source is connected yet. Add one below.",
+      // So are the words of the form that connects Google, and what it says of a sign-in that connected nothing.
+      "Connect Google",
+      "Connect opens Google in your browser, where you allow Kuroko to view your calendar's events. Kuroko reads them only while the meeting brief or the cue is on.",
+      "Connect",
+      "Waiting for Google in your browser…",
+      ...SIGN_IN_FAILURES.map(signInFailureInWords),
+      // What the shell says of a client it cannot take is said by the form as it is.
+      "Kuroko can't use that as a client ID and secret. Paste them again as Google shows them: 1,024 characters at most each, on one line.",
       // What the shell says of a credential it cannot take is said by the form as it is.
       "Kuroko can't use that as a credential. Paste it again as the source shows it: 1,024 characters at most, on one line.",
       // So is what the vault says of a credential it could not save.

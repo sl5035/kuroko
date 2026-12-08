@@ -209,7 +209,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       sources,
       loginItem: login,
       microphones: { list: listMicrophones, allow: allowMicrophone },
-      shortcuts
+      shortcuts,
+      signInToGoogle
     })
     instrument({ logger, settings, windows })
     applySettings()

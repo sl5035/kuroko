@@ -25,6 +25,7 @@ import {
   EVENT_CHANNELS,
   INVOKE_CHANNELS,
   SEND_CHANNELS,
+  type GoogleConnectReply,
   type MeetingReply,
   type ScreenAskReply,
   type SourceConnectReply,
@@ -136,6 +137,11 @@ function bridge() {
   }
   /** The shell's global shortcuts, as much as the bridge uses: each hold asked for or ended, kept. */
   const shortcuts = { recording: vi.fn((_on: boolean): void => {}) }
+  /** The sign-in with Google, as much as the bridge uses: it answers as the test says, and opens nothing. */
+  const signInToGoogle = {
+    signedIn: { ok: true, accountId: ACCOUNT } as GoogleConnectReply,
+    connect: vi.fn(async (_request: { clientId: string; clientSecret: string }) => signInToGoogle.signedIn)
+  }
   const deps = {
     settings,
     windows,
@@ -152,7 +158,8 @@ function bridge() {
     sources,
     loginItem,
     microphones,
-    shortcuts
+    shortcuts,
+    signInToGoogle
   }
   registerIpc(deps as never)
   const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -871,6 +878,92 @@ describe("a source a window asks to connect", () => {
     )
 
     expect(sources.connect).not.toHaveBeenCalled()
+  })
+})
+
+/** A client of Google's as a window sends it, made up: the id and the secret of a Desktop app client. */
+const CLIENT = { clientId: "made-up-client-id.apps.googleusercontent.com", clientSecret: "made-up-client-secret" }
+/** What a window is told of a client the shell cannot sign in with, whatever was sent. */
+const NOT_A_CLIENT_IN_WORDS =
+  "Kuroko can't use that as a client ID and secret. Paste them again as Google shows them: 1,024 characters at most each, on one line."
+
+// The shell signs in to Google with the client a window names, and makes the account with the grant. What a window sends is
+// held to the protocol's schema of a secret, the client travels this one way, and no token of the grant reaches a window.
+describe("a client a window sends to connect Google with", () => {
+  it("reaches the sign-in with its id and its secret, and is answered what the sign-in answers", async () => {
+    const { signInToGoogle, invoke } = bridge()
+
+    expect(await invoke("google:connect", CLIENT)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(signInToGoogle.connect).toHaveBeenCalledExactlyOnceWith(CLIENT)
+
+    // The shell's notice, the code of a sign-in that made no account, the vault's words and the core's code each go through as they are.
+    const answers: GoogleConnectReply[] = [
+      { ok: true, accountId: ACCOUNT, notice: "Made-up words of the shell's notice." },
+      { ok: false, signIn: "timed_out" },
+      { ok: false, message: "The credential was not saved: a made-up reason. Try again." },
+      { ok: false, error: { code: "unavailable", messageKey: "sources.madeUp" } }
+    ]
+    for (const answer of answers) {
+      signInToGoogle.signedIn = answer
+      expect(await invoke("google:connect", CLIENT)).toStrictEqual(answer)
+    }
+  })
+
+  const NOT_A_CLIENT: Array<[string, unknown]> = [
+    ["sent with something more", { ...CLIENT, also: "made-up-member" }],
+    // The grant's token comes from the sign-in alone: a window that sends one is refused, and its token goes nowhere.
+    ["sent with a refresh token", { ...CLIENT, refreshToken: MADE_UP_TOKEN }],
+    ["sent with no secret", { clientId: CLIENT.clientId }],
+    ["sent with no id", { clientSecret: CLIENT.clientSecret }],
+    ["sent with an empty secret", { ...CLIENT, clientSecret: "" }],
+    ["sent with a blank id", { ...CLIENT, clientId: "   " }],
+    ["sent with a secret on two lines", { ...CLIENT, clientSecret: "made-up-client\nsecret" }],
+    ["sent with an id on two lines", { ...CLIENT, clientId: "made-up-client\nid" }],
+    ["sent with a secret of 1,025 characters", { ...CLIENT, clientSecret: "s".repeat(1_025) }],
+    ["sent with an id of 1,025 characters", { ...CLIENT, clientId: "i".repeat(1_025) }],
+    ["sent with a secret that is no text", { ...CLIENT, clientSecret: 7 }],
+    ["sent as text alone", CLIENT.clientSecret],
+    ["not sent at all", undefined]
+  ]
+
+  it.each(NOT_A_CLIENT)("is refused in words for the user when it is %s, and the sign-in is not asked", async (_how, input) => {
+    const { signInToGoogle, invoke } = bridge()
+
+    const reply = await invoke("google:connect", input)
+
+    expect(reply).toStrictEqual({ ok: false, message: NOT_A_CLIENT_IN_WORDS })
+    // No refusal repeats what was sent: a secret that went the wrong way would otherwise come back in one.
+    const said = JSON.stringify(reply)
+    expect(textsSent(input).filter((text) => text !== "" && said.includes(text))).toEqual([])
+    expect(signInToGoogle.connect).not.toHaveBeenCalled()
+  })
+
+  it("is taken with an id and a secret of 1,024 characters each", async () => {
+    const { signInToGoogle, invoke } = bridge()
+    const client = { clientId: "i".repeat(1_024), clientSecret: "s".repeat(1_024) }
+
+    expect(await invoke("google:connect", client)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+
+    expect(signInToGoogle.connect).toHaveBeenCalledExactlyOnceWith(client)
+  })
+
+  // What the sign-in answers is a value. What it throws is no answer to a window, and goes the way of every channel's.
+  it("has a failure of the sign-in thrown on with its message, as every channel has", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { signInToGoogle, invoke } = bridge()
+    signInToGoogle.connect.mockRejectedValueOnce(new TypeError("a made-up failure of the sign-in"))
+
+    await expect(invoke("google:connect", CLIENT)).rejects.toThrow("a made-up failure of the sign-in")
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { signInToGoogle } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("google:connect")?.(stranger, CLIENT)).rejects.toThrow("Untrusted IPC sender")
+
+    expect(signInToGoogle.connect).not.toHaveBeenCalled()
   })
 })
 

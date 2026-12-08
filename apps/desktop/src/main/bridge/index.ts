@@ -5,6 +5,7 @@ import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
 import type { CaptureManager } from "../capture/manager"
+import type { GoogleSignIn } from "../google/signIn"
 import type { LoginItem } from "../loginItem"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
@@ -26,6 +27,7 @@ import {
   sourceRef,
   trustedFrame
 } from "./guard"
+import { googleRequests } from "./google"
 import { sourceRequests } from "./sources"
 import { vaultRequests } from "./vault"
 
@@ -59,6 +61,8 @@ export interface IpcDeps {
   microphones: { list(): Promise<MicrophonesReply>; allow(): Promise<MicrophoneAccess> }
   /** The global shortcuts, held back while the settings window records one. */
   shortcuts: Pick<ShortcutManager, "recording">
+  /** The sign-in with Google in the system browser, which connects an account of the grant through the accounts. */
+  signInToGoogle: Pick<GoogleSignIn, "connect">
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -113,7 +117,8 @@ export function registerIpc(deps: IpcDeps): void {
     sources,
     loginItem,
     microphones,
-    shortcuts
+    shortcuts,
+    signInToGoogle
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
@@ -226,6 +231,9 @@ export function registerIpc(deps: IpcDeps): void {
   handle("sources:connect", (_e, input) => accounts.connect(input))
   handle("sources:replace-credential", (_e, input) => accounts.replaceCredential(input))
   handle("sources:remove", (_e, input) => accounts.remove(input))
+  // Google's grant is given in the system browser and taken by the shell: a window names the client, and is told how that went.
+  const google = googleRequests(signInToGoogle)
+  handle("google:connect", (_e, input) => google.connect(input))
 
   // Push events from services to every window.
   windows.on("state", (state) => windows.broadcast("windows:state", state))

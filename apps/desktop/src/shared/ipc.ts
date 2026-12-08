@@ -203,6 +203,12 @@ export interface InvokeMap {
   "sources:replace-credential": (request: { accountId: string; secrets: SourceSecrets }) => SourceCredentialReply
   /** Removes an account, everything read through it, and its credential. */
   "sources:remove": (request: { accountId: string }) => SourceRemoveReply
+
+  /**
+   * Signs in to Google in the system browser with the client the window names, and connects the account of the grant as
+   * sources:connect does, with its notice. The window sends the client's id and secret, and no token of the grant reaches it.
+   */
+  "google:connect": (request: { clientId: string; clientSecret: string }) => GoogleConnectReply
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -270,7 +276,8 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "vault:remove",
   "sources:connect",
   "sources:replace-credential",
-  "sources:remove"
+  "sources:remove",
+  "google:connect"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]
