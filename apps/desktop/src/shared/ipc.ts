@@ -284,6 +284,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "vault:set",
   "vault:remove",
   "sources:connect",
+  "sources:add-folder",
   "sources:replace-credential",
   "sources:remove",
   "google:connect"

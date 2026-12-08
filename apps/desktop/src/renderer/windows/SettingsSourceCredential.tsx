@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from "react"
 import type { SourceName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { SourceConnectReply, SourceCredentialReply } from "@shared/ipc"
+import type { SourceConnectReply, SourceCredentialReply, SourceFolderReply } from "@shared/ipc"
 import { api, log } from "@/lib/api"
 import { core } from "@/lib/core"
 import {
@@ -9,6 +9,8 @@ import {
   connectFailureInWords,
   connectingInWords,
   emptyEntry,
+  folderRequest,
+  isFolderSource,
   mayAdd,
   MOST_LABEL_CHARACTERS,
   sourceKind,
@@ -90,6 +92,8 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
   const secrets = typedSecrets(slots, entry.typed)
   // Neither the button nor Enter in a field sends before every secret is typed and, where the source asks, the box is ticked.
   const ready = mayAdd(kind, secrets, entry.agreed)
+  // A window never names a path: the shell's own dialog chooses the folder, and the form has no secret to take.
+  const folder = isFolderSource(source)
 
   const choose = (chosen: string): void => {
     const next = offered.find((one) => one === chosen)
@@ -100,19 +104,25 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
     setNotice(null)
   }
 
+  const send = (): Promise<SourceFolderReply> | null => {
+    if (folder) return api.invoke("sources:add-folder", folderRequest(name))
+    return secrets === null || !ready ? null : api.invoke("sources:connect", { source, label: typedLabel(name, source), secrets })
+  }
+
   const add = async (): Promise<void> => {
-    if (secrets === null || !ready) return
+    const sent = send()
+    if (sent === null) return
     setBusy(true)
     setProblem(null)
     setNotice(null)
-    const reply = await api
-      .invoke("sources:connect", { source, label: typedLabel(name, source), secrets })
-      .catch((): SourceConnectReply => {
-        // The shell logs why it refused a request. Nothing of this one is logged from here, where the credential was typed.
-        log("error", "settings", "source request not carried")
-        return { ok: false, error: { code: "internal" } }
-      })
+    const reply = await sent.catch((): SourceConnectReply => {
+      // The shell logs why it refused a request. Nothing of this one is logged from here, where the credential was typed.
+      log("error", "settings", "source request not carried")
+      return { ok: false, error: { code: "internal" } }
+    })
     setBusy(false)
+    // The dialog was cancelled: the core was asked nothing, and the form stays as it was.
+    if ("cancelled" in reply) return
     const { emptied, check } = afterReply(reply)
     if (emptied) {
       setEntry(emptyEntry())
@@ -162,7 +172,7 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
           value={name}
           onChange={(event) => setName(event.target.value)}
           // What the account is called when no name is typed.
-          placeholder={typedLabel("", source)}
+          placeholder={folder ? t("The folder's name") : typedLabel("", source)}
           maxLength={MOST_LABEL_CHARACTERS}
         />
       </div>
@@ -188,8 +198,8 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
         </>
       )}
       <SecretFields source={source} slots={slots} typed={entry.typed} onTyped={(typed) => setEntry((before) => ({ ...before, typed }))}>
-        <Button type="submit" variant="secondary" size="md" disabled={busy || !ready}>
-          {t("Add")}
+        <Button type="submit" variant="secondary" size="md" disabled={busy || (!folder && !ready)}>
+          {folder ? t("Choose a folder…") : t("Add")}
         </Button>
       </SecretFields>
       {problem && (

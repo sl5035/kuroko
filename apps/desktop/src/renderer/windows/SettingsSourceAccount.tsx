@@ -15,6 +15,7 @@ import {
   credentialReplyInWords,
   failuresInWords,
   holdingsInWords,
+  isFolderSource,
   lastReadInWords,
   removalInWords,
   runFailureInWords,
@@ -45,6 +46,8 @@ const CONTROL_NAMES: Record<AccountControl, string> = {
   replace: t("Replace the credential…"),
   remove: t("Remove…")
 }
+// A folder's account holds no credential: its check asks whether Kuroko may read the folder, and whether it is still there.
+const FOLDER_CONTROL_NAMES: Record<AccountControl, string> = { ...CONTROL_NAMES, check: t("Check the folder") }
 
 /** What a button of the row opens under the buttons, one at a time. */
 type Opened = "choose" | "replace" | "remove"
@@ -77,6 +80,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const { accountId } = source
   const controls = accountControls(source)
   const buttons = controls?.buttons ?? []
+  const names = isFolderSource(source.source) ? FOLDER_CONTROL_NAMES : CONTROL_NAMES
   // The form is there for an account that is still to be set up, and where its button opened it, for as long as the row has that button.
   const choosing = controls?.choosing === true || (open === "choose" && buttons.some(({ control }) => control === "choose"))
   const credential = credentialInWords(source, now)
@@ -141,7 +145,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       <div className="flex flex-wrap gap-2">
         {buttons.map(({ control, off }) => (
           <Button key={control} size="sm" aria-expanded={expanded[control]} disabled={off || action.busy} onClick={press[control]}>
-            {CONTROL_NAMES[control]}
+            {names[control]}
           </Button>
         ))}
       </div>

@@ -89,8 +89,11 @@ function bridge() {
   const frame = {}
   const panel = { mainFrame: frame }
   const settingsWindow = { mainFrame: {} }
+  /** The window whose page is the panel, as the window manager hands it over by its kind. */
+  const panelWindow = { title: "Made-up panel window" }
   const windows = Object.assign(new EventEmitter(), {
     kindOf: (contents: unknown) => (contents === panel ? "chat" : contents === settingsWindow ? "settings" : null),
+    get: (kind: string) => (kind === "chat" ? panelWindow : null),
     broadcast: vi.fn(),
     showSettings: vi.fn()
   })
@@ -186,7 +189,7 @@ function bridge() {
     return handler({ sender, senderFrame: sender.mainFrame }, ...args)
   }
   const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => invokeFrom("chat", channel, ...args)
-  return { ...deps, vaultFile, keychain, invoke, invokeFrom, frame }
+  return { ...deps, vaultFile, keychain, invoke, invokeFrom, frame, panelWindow }
 }
 
 describe("what the bridge answers", () => {
@@ -1108,6 +1111,35 @@ describe("a folder a window asks to add", () => {
     fake.chosen = [home]
 
     expect(await add(input)).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+
+    expect(fake.dialogs).toEqual([])
+    expect(sources.connect).not.toHaveBeenCalled()
+  })
+
+  // The window manager knows the sender's window by the page that sent the request: the dialog is a sheet of that window.
+  it("opens the dialog over the window whose page asked on the channel, and answers what connecting answered", async () => {
+    const { sources, invoke, panelWindow } = bridge()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-folders-"))
+    dirs.push(home)
+    fake.chosen = [home]
+
+    expect(await invoke("sources:add-folder", { label: "Made-up team notes" })).toStrictEqual({ ok: true, accountId: ACCOUNT })
+
+    expect(fake.dialogs).toStrictEqual([[panelWindow, { properties: ["openDirectory"], buttonLabel: "Add" }]])
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith({
+      source: "localfs",
+      label: "Made-up team notes",
+      secrets: {},
+      options: { path: fs.realpathSync(home) }
+    })
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { sources } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("sources:add-folder")?.(stranger, {})).rejects.toThrow("Untrusted IPC sender")
 
     expect(fake.dialogs).toEqual([])
     expect(sources.connect).not.toHaveBeenCalled()
