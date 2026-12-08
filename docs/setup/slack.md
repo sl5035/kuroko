@@ -124,7 +124,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 - An edited reply is seen at the daily read where its thread had a reply in the last 72 hours, and otherwise only once the thread changes again: Slack shows a reply's edit nowhere but in its thread.
 - A message or an edit of the 5 seconds before a read waits for the next read that reaches it. Kuroko reads Slack by this Mac's clock: leave it set automatically.
 - A channel made private is marked so at the next read of its 14 days, for those 14 days. Its older excerpts stay unmarked.
-- A public channel you leave in Slack is still read until you take it out of what Kuroko reads. A private channel you leave stops being read, with an error in its row, and what was read of it stays; so does a channel that becomes shared with another company.
+- A public channel you leave in Slack is still read until you take it out of what Kuroko reads. A private channel you leave stops being read, with an error in its row, and what was read of it stays. A channel that becomes shared with another company, or waiting to be, is still read until the next read of its 14 days, a day later at most, and then stops the same way: what anyone wrote in it until then, the other company's people included, stays until you remove the account.
 
 ## What a deletion in Slack does here
 
@@ -133,6 +133,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 - **A message your workspace's admins redact** stays here as it was read, until it is deleted in Slack and a read misses it.
 - **When much goes at once,** more than 20 messages of a channel and more than a fifth of those one read looked at, Kuroko erases none of them then. Each is counted in the channel's row among the items that could not be read, and is erased a day later if it is still missing.
 - **A message more than 14 days old is never erased here** by its deletion in Slack. Removing the account erases it.
+- **A channel deleted in Slack** erases nothing here: it stops being read, with an error in its row, and what was read of it stays until you remove the account.
 - **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
 
 ## Slack's terms, and whose reading decides
