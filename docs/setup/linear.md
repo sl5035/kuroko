@@ -38,7 +38,7 @@ For development, the command line connects an account too: `sources connect line
 
 - **To Linear:** your API key, and read-only queries that name the teams you chose, the times read from and to, and the ids of items read again.
 - **To your model providers:** an item read from Linear is cut into chunks like any other source's. Its title and text go to the embedding provider. When a question finds its excerpts, they go to the answer model, and with each line that model writes that names a source, to the model that checks the line. Where an excerpt names an issue by its key, the issue's record, who owned it, its states and its due dates with their days, goes to both with the excerpts, for three issues at the most ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
-- **To your speech-to-text provider,** only while key terms are switched on in Settings: as names to listen for in a meeting, the names of the people Linear named in the last 30 days, the titles of its open projects and the prefixes of its issues' keys, without a name that a term you said never to send stops ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
+- **To your speech-to-text provider,** only while key terms are switched on in Settings: as names to listen for in a meeting, the names of the people Linear named in the last 30 days (also in items deleted or hidden since), the titles of its open projects and the prefixes of its issues' keys, without a name that a term you said never to send stops. Names that were sent stay with the provider on its own terms, also after you remove the account ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 
 ## What is not read, or read late
 
