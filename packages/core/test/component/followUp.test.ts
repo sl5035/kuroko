@@ -5,6 +5,8 @@ import type { EventParams } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { roundNote } from "../../src/answer/prompts/slow"
 import type { SourceEvent } from "../../src/connectors/contract"
+import { CATALOG } from "../../src/models/catalog"
+import { keyNameOf } from "../../src/models/config"
 import type { LlmRequest, LlmToolCall, LlmToolRound } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { openDatabase, type Db } from "../../src/store/index"
@@ -67,15 +69,22 @@ const LONG_THREAD = [
  * models. `heard` is every answer event its connection was told of.
  */
 async function followingCore(workspace: string = SMALL_WORKSPACE) {
-  const secrets = memorySecrets({ "openai.apiKey": KEY })
-  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
+  const core = await coreHolding({ "openai.apiKey": KEY }, workspace)
+  await until(core, async () => (await core.client.call("health", {})).vectors.embedded === CHUNKS)
+  return core
+}
+
+/**
+ * A whole core that holds these keys and has loaded a workspace, with the scripted stand-ins as its models (`llm` is OpenAI's).
+ * `heard` is every answer event its connection was told of.
+ */
+async function coreHolding(keys: Record<string, string>, workspace: string = SMALL_WORKSPACE) {
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets: memorySecrets(keys) })
   const heard: Heard[] = []
   for (const name of ANSWER_EVENTS) testCore.client.on(name, (params) => void heard.push({ name, params } as Heard))
   await testCore.client.subscribe([...ANSWER_EVENTS])
   await testCore.client.call("dev.seed", { path: workspace })
-  const core = { ...testCore, llm: testCore.providers.openai, heard }
-  await until(core, async () => (await core.client.call("health", {})).vectors.embedded === CHUNKS)
-  return core
+  return { ...testCore, llm: testCore.providers.openai, heard }
 }
 
 /** Lets the core's work go on, a turn of the event loop at a time with time standing still, until `done` says so. */
@@ -595,5 +604,34 @@ describe("a deeper search on the small workspace, through a whole core", () => {
     expect(deepCalls(db, answerId)).toEqual([{ outcome: "timeout", errorCode: "first_token" }])
     expect(deepTurns(core)).toHaveLength(1)
     expect(timingOf(core, answerId)).toMatchObject({ rounds: 0, toolCalls: 0, followUpMs: 20_000 })
+  })
+
+  // Deep answers are served by a provider that takes no tools, or by one the settings name with no key for it: either way no
+  // deeper search can be asked of them.
+  test.each([
+    ["an Anthropic key alone", "anthropic", null],
+    ["an OpenAI key alone, with Deep answers set to an Anthropic model", "openai", "anthropic"],
+    ["an Anthropic key alone, with Deep answers set to an OpenAI model", "anthropic", "openai"]
+  ] as const)("is not available on %s: the answer says so, and nothing of it is started or sent", async (_on, keyed, deepOn) => {
+    const core = await coreHolding({ [keyNameOf(keyed)]: `made-up-${keyed}-key-0123456789` })
+    const db = ownConnection(core)
+    if (deepOn !== null) {
+      const deep = { provider: deepOn, ...CATALOG[deepOn].roles["answer.deep"] }
+      await core.client.call("settings.set", {
+        changes: { "models.roles": { "answer.fast": null, "answer.deep": deep, classify: null, extract: null } }
+      })
+    }
+    core.providers[keyed].reply(NEEDS_DEEP)
+
+    const answerId = await ask(core)
+    const done = await ended(core, answerId)
+
+    expect(done).toMatchObject({ outcome: "not_recorded", reason: "deep_unavailable" })
+    // The fast path's one request, and no turn that offers the deeper search's tools, to either provider.
+    expect(Object.values(core.providers).flatMap(({ requests }) => requests.map(({ tools }) => tools))).toEqual([undefined])
+    expect(core.heard.some((event) => event.name === "answer.state" && event.params.state === "following_up")).toBe(false)
+    expect(db.all("SELECT follow_up_at AS startedAt, follow_up_version AS version FROM answer WHERE id = ?", answerId)).toEqual([
+      { startedAt: null, version: null }
+    ])
   })
 })
