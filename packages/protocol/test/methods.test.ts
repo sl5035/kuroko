@@ -1627,7 +1627,11 @@ describe("the method table", () => {
     })
 
     it("accepts the steps of a deeper search in the order they ran, and none for an answer that did not follow up or whose text is erased", () => {
-      const steps = [...STORED_ANSWER.trail, { round: 2, tool: "search", say: "rollout moved", found: 0 }]
+      const steps = [
+        ...STORED_ANSWER.trail,
+        { round: 2, tool: "search", say: "rollout moved", found: 0 },
+        { round: 3, tool: "timeline", say: "ENG-142", found: 1 }
+      ]
 
       for (const trail of [[], steps]) expect(result.parse({ ...STORED_ANSWER, trail })).toStrictEqual({ ...STORED_ANSWER, trail })
     })
@@ -1677,7 +1681,7 @@ describe("the method table", () => {
       ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }],
       ["nothing of its deeper search, which has no step where there was none", { ...STORED_ANSWER, trail: undefined }],
       ["null in place of the steps of a search that did not follow up", { ...STORED_ANSWER, trail: null }],
-      ["a step of a tool no deeper search has", { ...STORED_ANSWER, trail: [{ ...STORED_ANSWER.trail[0], tool: "timeline" }] }],
+      ["a step of a tool no deeper search has", { ...STORED_ANSWER, trail: [{ ...STORED_ANSWER.trail[0], tool: "count" }] }],
       [
         "a step that carries what it showed beside how many it showed",
         { ...STORED_ANSWER, trail: [{ ...STORED_ANSWER.trail[0], excerpts: ["The rollout starts on Monday."] }] }
@@ -2531,7 +2535,7 @@ describe("the method table", () => {
         totalMs: number
       } | null
       verdict: "right" | "wrong" | null
-      trail: { round: number; tool: "search" | "read"; say: string; found: number }[]
+      trail: { round: number; tool: "search" | "read" | "timeline"; say: string; found: number }[]
     }>()
     expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()
     expectTypeOf<MethodResult<"usage.summary">["usage"][number]>().toEqualTypeOf<{

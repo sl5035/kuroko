@@ -144,13 +144,18 @@ function meaningInWords(status: SearchLegs["vector"]): string | null {
   }
 }
 
-/** A step of an answer's deeper search, as a row: the words it searched for, or the item it read around, and what that showed. */
+/**
+ * A step of an answer's deeper search, as a row: the words it searched for, the item it read around, or the key of the item whose record
+ * it looked up, and what that showed.
+ */
 export function trailStepInWords({ tool, say, found }: TrailStep): string {
   switch (tool) {
     case "search":
       return t("Searched for {words} · {found} found", { words: say, found })
     case "read":
       return t("Read around {title} · {found} shown", { title: say, found })
+    case "timeline":
+      return t("Looked up the record of {key} · {found} shown", { key: say, found })
   }
 }
 
