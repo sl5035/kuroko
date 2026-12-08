@@ -618,6 +618,25 @@ describe("a deeper search held to 80,000 input tokens", () => {
     expect(run.slow).toMatchObject({ rounds: 0, toolCalls: 0, inputTokens: MAX_RUN_INPUT_TOKENS })
   })
 
+  // The turn went out before the limit was known, and a line's check is part of the answer, not a further search.
+  test("reads a first turn that used 80,000 and answers with no call as its answer: its line is handed on and its check sent", async () => {
+    const bench = await seededBench()
+    const run = followUpOver(bench)
+    run.runner.reply(said("Maya Okafor is leading the billing migration [E1]\n"), endedUsing(counted(MAX_RUN_INPUT_TOKENS)))
+
+    expect(await run.start()).toEqual(CITED)
+
+    expect(run.told).toEqual([
+      "request answer.deep",
+      "state generating",
+      "line 1",
+      "request classify",
+      "state checking",
+      "settled 1 not_confirmed"
+    ])
+    expect(run.slow.inputTokens).toBe(MAX_RUN_INPUT_TOKENS)
+  })
+
   test("counts what every turn of the run used: a second turn that brings the run to 80,000 runs none of its calls", async () => {
     const bench = await seededBench()
     const run = followUpOver(bench)
