@@ -1842,6 +1842,28 @@ describe("the removals of a read by id", () => {
     ])
   })
 
+  test("tells of the answers and the facts a part changed once that part is stored, so a stop before the next part still tells of them", async () => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { a: 100, b: 0 })
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    deletedById(desk.bench, "a", "b")
+    answeredFrom(db, "a")
+    queueRefetches(desk.bench, OWN, ["issues"])
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    desk.stops.stop(OWN)
+    await letGo(clock, running)
+
+    // The removal of `a` takes 101 chunks, a part by itself: the stop comes in the turn after it, and the removal of `b` waits.
+    expect(["a", "b"].map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "upsert"])
+    expect(desk.told).toEqual([
+      ["answers", ["answer-1"]],
+      ["facts", [entityIdOf({ accountId: OWN, source: SOURCE, objectId: "a" })]]
+    ])
+  })
+
   test("an item a removal answers under its other kind is failing until the part that stores the removal, and then no longer", async () => {
     const tracker = new ScriptedSource({ source: SOURCE })
     tracker.stream("issues").answers("b", issue("b")).answers("y", "deleted")

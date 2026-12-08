@@ -1513,6 +1513,24 @@ describe("the job that reads a stream", () => {
     expect(desk.factsChanged).toEqual([subjects.toSorted()])
   })
 
+  test("a run tells whose facts its deletions changed batch by batch, and nothing for a batch between two of them that changed none", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a"), issue("b")])
+    const desk = reading(tracker)
+    const { clock } = desk.bench
+    await run(desk)
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    tracker.stream("issues").yields([removal("tombstone", issue("a"), at(1))], [issue("c")], [removal("tombstone", issue("b"), at(2))])
+    clock.advance(60_000)
+
+    await run(desk)
+
+    const [a, b] = ["a", "b"].map((objectId) => entityIdOf({ accountId: OWN, source: "linear", objectId }))
+    // One run read the three batches.
+    expect(outcomes(desk.bench)).toEqual(["current", "current"])
+    expect(desk.factsChanged).toEqual([[a], [b]])
+  })
+
   test("a read that is called off ends with no failure recorded and nothing queued", async () => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")], { pauseMs: 5_000 }, [issue("b")])
