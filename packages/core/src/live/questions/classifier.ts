@@ -17,9 +17,8 @@ export type ClassifierResult =
 const REPLY_SCHEMA = z.strictObject({ verdict: z.enum(CANDIDATE_VERDICTS), kind: z.enum(ASK_KINDS) })
 
 /**
- * Asks the model of the `classify` role, once and within that role's 2,500 ms, whether the heard line asks for something the
- * records could answer. A reply that came late, failed at its provider, ran into its length or cannot be read is no verdict.
- * Throws only what is neither a provider's failure nor a role that has no model to serve it.
+ * Asks the `classify` role's model once, within its 2,500 ms, whether the heard line asks for what the records could answer:
+ * a late, failed, cut or unreadable reply is no verdict, and only what is neither a provider's failure nor a role with no model throws.
  */
 export async function classify(
   runner: Pick<ModelRunner, "stream">,

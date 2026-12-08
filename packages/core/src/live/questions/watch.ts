@@ -53,9 +53,8 @@ export interface Candidate {
   /** When the session took the turn's end, on the monotonic clock. */
   readonly heardAt: number
   /**
-   * Aborts with a CandidateEndedError 8,000 ms after `heardAt`, or sooner: when the channel's next line began within 1,200 ms
-   * of a turn with no end mark, when the classifier gave any verdict but `ask` or none, when the switch was off at an `ask` or
-   * at the channel's next turn end, or when the session paused or ended. What is ready by then is its receiver's to keep.
+   * Aborts with a CandidateEndedError 8,000 ms after `heardAt`, or once the turn with no end mark went on within 1,200 ms, the reply is no
+   * `ask`, the switch is off at an ask or the next turn's end, or the session pauses or ends; what is ready is its receiver's.
    */
   readonly signal: AbortSignal
 }
@@ -71,7 +70,10 @@ export interface CandidateListener {
   asked(candidate: Candidate, kind: AskKind): void
 }
 
-/** What the session tells while it is live, and when it stops being live. None of it throws. */
+/**
+ * What the session tells while it is live, and when it stops being live. None of it throws but a read of the switch that fails,
+ * at a stored line or a turn's end, which the session logs as `questions_failed`.
+ */
 export interface QuestionWatch {
   /** A finished line was stored, of either channel, an echo or not: the other side's first after a turn's end may join that turn. */
   stored(line: MeetingLine): void

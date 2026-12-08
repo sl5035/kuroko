@@ -7,14 +7,14 @@ export const MOST_JUDGED_WORDS = 60
 
 const OPENERS = /^(?:so|and|but|okay|ok|right|well|um+|uh+|hey|also|wait|sorry|quick question|one question|question)[,\s]+/i
 const WH = /^(?:who|whom|whose|what|when|where|which|why|how)(?:'s|'re|'d|s)?\b/i
-const AUX =
+const AUXILIARY =
   /^(?:is|are|was|were|am|do|does|did|has|have|had|can|could|will|would|should|shall|may|might)(?:n't)?\s+(?:we|you|they|he|she|it|i|I|there|this|that|these|those|the|a|an|any|anyone|anybody|someone|somebody|everyone|our|your|their|my|his|her|[A-Z][a-z]+)\b/
 const EMBEDDED =
   /\b(?:do we know|does (?:anyone|anybody|someone) (?:know|remember|recall)|do you (?:know|remember|recall)|any (?:idea|update|news|word)|remind me|tell me (?:again )?(?:who|what|when|where|which|why|how|whether|if)|i(?:'m| am| was)? wondering|i wonder|i'd like to know|i would like to know|not sure (?:who|what|when|where|which|why|how|whether|if)|can (?:someone|anyone|somebody) tell me|what(?:'s| is| was) the (?:status|plan|decision|deadline|due date|eta|owner|timeline)|who(?:'s| is| was)? (?:owns?|owning|on call|leading|responsible|working on|handling|the owner))\b/i
 // A question word that opens a clause and no question: "which is why", "how we handle", "when we get there", "whoever".
 const WH_STATEMENT =
   /^(?:which is|which was|whoever|whatever|whenever|wherever|however|who knows|(?:how|when|where|what|why) (?:we|i|you|they|he|she|it|the|this|that) (?!think|feel)\w+(?:\s+\w+)* (?:is|are|was|were|will)\b)/i
-const AUX_STATEMENT = /^(?:can do|will do|did it|is what|was what|do the|do that|do this|do it)\b/i
+const AUXILIARY_STATEMENT = /^(?:can do|will do|did it|is what|was what|do the|do that|do this|do it)\b/i
 // Asks no record can answer: about the call itself, about feelings, opinions and plans to be made now.
 const SOCIAL =
   /\b(?:hear me|see my screen|see me|make sense|any questions|how(?:'s| is| are) (?:everyone|everybody|you|it going|things)|how was your|your weekend|what do you (?:think|guys think)|what are your thoughts|should we (?:take|start|move|wrap|break)|shall we|would you mind|could you (?:share|send|repeat|mute|unmute|speak)|can you (?:repeat|share|send|mute|unmute|speak|say that)|is it ok(?:ay)? if|who wants to|what time works|you know what i mean|how would you|ready to start|are you there|am i (?:audible|muted))\b/i
@@ -39,7 +39,7 @@ export function readLine(text: string): LineFeatures {
   // The opening word is matched whatever its case; a name after it is still told by its capital.
   const line = `${stripped.slice(0, 1).toLowerCase()}${stripped.slice(1)}`
   const wh = WH.test(line) && !WH_STATEMENT.test(line)
-  const yesNo = AUX.test(line) && !AUX_STATEMENT.test(line)
+  const yesNo = AUXILIARY.test(line) && !AUXILIARY_STATEMENT.test(line)
   const shape: CandidateShape = wh ? "wh" : yesNo ? "yes_no" : EMBEDDED.test(line) ? "embedded" : "none"
   return { words: line.split(/\s+/).filter((word) => word !== "").length, mark: /\?\s*$/.test(line), shape, social: SOCIAL.test(line) }
 }
