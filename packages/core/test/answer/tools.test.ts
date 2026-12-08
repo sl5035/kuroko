@@ -1138,6 +1138,19 @@ describe("a look-up in an item's record", () => {
     expect(issued(ownRound, 3).namedBy).toEqual([])
   })
 
+  test("compares the keys an excerpt names with the item's as names are compared, so that a key the call gave in small letters names it", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    // Moved to the key SEC-9 on the 3rd: the message names it ENG-142, which the call writes in small letters.
+    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3, { key: "SEC-9" }), MENTION_MESSAGE])
+    await deriveQueued(bench)
+    const registry = registryOf([stored(bench, MENTION_TITLE), ticketChunk(bench)])
+
+    const run = await lookUp("eng-142", "owner", "2026-12-01").run(contextOf(bench, registry))
+
+    expect(run).toMatchObject({ step: { tool: "timeline", say: "eng-142", found: 1 } })
+    expect(issued(registry, 3).namedBy).toEqual([1, 2])
+  })
+
   test("is not run when the answer has no room left for its view, and records nothing", async () => {
     const bench = await trackedBench()
     const registry = registryOf([stored(bench, KICKOFF_TITLE)])
