@@ -180,6 +180,14 @@ describe("the Sources section", () => {
       secrets: { token: "token" },
       credential: "Any text will do: this source reads a folder of made-up events and asks no service."
     })
+    // Slack's token is named as Slack's own page of the app names it.
+    expect(sourceKind("slack")).toEqual({
+      name: "Slack",
+      offered: true,
+      containers: "conversations",
+      secrets: { userToken: "User OAuth Token" },
+      credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."
+    })
     // The meetings Kuroko keeps are a source with no connector, and "constructor" is a name every object inherits.
     expect(sourceKind("meeting")).toBeUndefined()
     expect(sourceKind("constructor")).toBeUndefined()

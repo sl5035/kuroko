@@ -96,6 +96,13 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     containers: t("repositories"),
     secrets: { token: t("fine-grained personal access token") },
     credential: t("Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only.")
+  },
+  slack: {
+    name: t("Slack"),
+    offered: true,
+    containers: t("conversations"),
+    secrets: { userToken: t("User OAuth Token") },
+    credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.")
   }
 }
 

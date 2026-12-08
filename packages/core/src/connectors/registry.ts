@@ -11,6 +11,8 @@ import { GITHUB_HOSTS, GITHUB_RATE_PROFILE } from "./github/client"
 import { createGithubConnector, githubOptionsSchema } from "./github/index"
 import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
 import { createLinearConnector, linearOptionsSchema } from "./linear/index"
+import { SLACK_HOSTS, SLACK_RATE_PROFILE } from "./slack/client"
+import { createSlackConnector, slackOptionsSchema } from "./slack/index"
 
 /** What an account is set to read. Every source takes an empty list of containers, which is "nothing chosen yet". */
 export const accountConfigSchema = z.strictObject({
@@ -99,6 +101,25 @@ export const CONNECTORS: ConnectorRegistry = {
         token: () => secret("token"),
         repositories: config.containers,
         since: config.since,
+        pageSize,
+        baseUrl
+      })
+    }
+  },
+  slack: {
+    hosts: SLACK_HOSTS,
+    rateProfile: SLACK_RATE_PROFILE,
+    optionsSchema: slackOptionsSchema,
+    build({ http, clock, logger, secret, config, baseUrl }) {
+      const { directMessages = false, pageSize } = slackOptionsSchema.parse(config.options)
+      return createSlackConnector({
+        http,
+        clock,
+        logger,
+        userToken: () => secret("userToken"),
+        conversations: config.containers,
+        since: config.since,
+        directMessages,
         pageSize,
         baseUrl
       })
