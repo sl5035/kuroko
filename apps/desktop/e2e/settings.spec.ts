@@ -269,6 +269,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Sources",
     "Meetings",
     "Usage",
+    "Activity",
     "Diagnostics"
   ])
   await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeVisible()
