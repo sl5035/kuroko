@@ -98,7 +98,7 @@ describe("packages/core/src", () => {
     async (specifier) => {
       const refusal = finding(
         "kuroko/package-imports",
-        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk, unpdf."
+        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, chrono-node/en, openai, @anthropic-ai/sdk, unpdf."
       )
 
       expect(await lint(UNTYPED, "packages/core/src/platform/http.ts", `import "${specifier}"`)).toEqual([refusal])
@@ -994,4 +994,35 @@ describe("promises in packages/", () => {
   it("accepts a promise that is awaited or discarded with void", async () => {
     expect(await lint(TYPED, file, `${work}\nawait work()\nvoid work()`)).toEqual([])
   })
+})
+
+describe("the date library", () => {
+  const DATES = "packages/core/src/ledger/dates.ts"
+  const REFUSAL = finding(
+    "kuroko/package-imports",
+    `Only ${DATES} may import chrono-node: there it is always handed the day it counts from, so it reads no clock.`
+  )
+
+  it("may be imported as its English parser by the file that resolves dates", async () => {
+    expect(await lint(UNTYPED, DATES, 'import { parse as _parse } from "chrono-node/en"')).toEqual([])
+  })
+
+  it.each([
+    "packages/core/src/ledger/fold.ts",
+    "packages/core/src/answer/engine.ts",
+    "packages/core/src/platform/clock.ts",
+    "packages/core/src/main.ts"
+  ])("may be imported by no other file of the core: %s", async (file) => {
+    expect(await lint(UNTYPED, file, 'import { parse as _parse } from "chrono-node/en"')).toEqual([REFUSAL])
+    expect(await lint(UNTYPED, file, 'await import("chrono-node")')).toContainEqual(REFUSAL)
+  })
+
+  it.each(["chrono-node", "chrono-node/de", "chrono-node/en/parsers"])(
+    "is its English parser only: %s is refused there too",
+    async (specifier) => {
+      expect(await lint(UNTYPED, DATES, `import "${specifier}"`)).toEqual([
+        finding("kuroko/package-imports", "only its own source files, Node's built-in modules and")
+      ])
+    }
+  )
 })

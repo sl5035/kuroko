@@ -1,3 +1,4 @@
+import { parse } from "chrono-node/en"
 import { localDay } from "../platform/clock"
 
 /** Which side of the day it was said on a phrase's day may lie: a commitment's, or a question's about what was. */
@@ -31,6 +32,9 @@ const LEAD = /^(?:(?:due|by|on|before|until|till|from|since|as of|starting|no la
 const PAST = "\\bpast\\b(?! (?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)\\b)"
 const PAST_WORDS = new RegExp(`\\b(?:last|ago|yesterday|previous|earlier)\\b|${PAST}`)
 const FUTURE_WORDS = /\b(?:next|tomorrow|coming|from now|later)\b|^in \S+ (?:days?|weeks?|months?|years?)$/
+// Words that take a weekday to another week, and with "this" every word that keeps chrono's own week.
+const OTHER_WEEK = new RegExp(`\\b(?:next|last|coming|previous)\\b|${PAST}`)
+const MODIFIERS = new RegExp(`\\bthis\\b|${OTHER_WEEK.source}`)
 // chrono's exact counts: digits, "a" and "an", and its number words. "A few", "several", "a couple" and "half" name no count.
 const COUNT = "(?:\\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
 const COUNTED = new RegExp(`^in ${COUNT} (?:days?|weeks?)$|^${COUNT} (?:days?|weeks?) (?:ago|from now|from today)$`)
@@ -38,6 +42,8 @@ const COUNTED = new RegExp(`^in ${COUNT} (?:days?|weeks?)$|^${COUNT} (?:days?|we
 const POINTERS = "in|within|for|over|the|this|next|last|coming|past|previous|few|several|couple|of|half|some|many"
 const UNITS = "seconds?|minutes?|hours?|days?|weeks?|fortnights?|months?|quarters?|years?"
 const SPAN = new RegExp(`^(?:(?:${POINTERS}|${COUNT}) )*(?:${UNITS})(?: (?:ago|from now|from today|later|or so|or two))?$`)
+// A date in digits as chrono reads one: month and day split by a slash, or by dots or dashes before a year.
+const DIGITS = /(?<![\d/.-])(\d{1,2})(?:\/(\d{1,2})(?:\/\d{2}(?:\d{2})?)?|[.-](\d{1,2})[.-]\d{2}(?:\d{2})?)(?![\d/.-])/
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 const MONTH_OF = new Map<string, number>([
   ...MONTHS.flatMap((name, index): [string, number][] => [
@@ -48,9 +54,9 @@ const MONTH_OF = new Map<string, number>([
 ])
 
 /**
- * A phrase as one calendar day of the zone, counted from the day it was said, by the table of what teams say first: the day lies on
- * the side asked. Words that point to the other side, a weekend, midnight and a count of time that names no day give no day; the rest
- * is unread.
+ * A phrase as one calendar day of the zone, counted from the day it was said: the table of what teams say first, then chrono under four
+ * rules. One reading, of the whole phrase, certain of a day or a weekday; the words name a day, not a span; the day lies on the side
+ * asked; and it is chrono's own year, month and day, counted from the day itself.
  */
 export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: DatePhraseContext): DateReading {
   const collapsed = phrase
@@ -74,7 +80,45 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
   // Midnight ends one day and begins the next.
   if (/\bmidnight\b/.test(lower)) return { kind: "no-day", why: "unclear" }
   if (SPAN.test(lower) && !COUNTED.test(lower)) return { kind: "no-day", why: "span" }
-  return { kind: "unread" }
+  // chrono counts from the day itself, as midnight in a zone of offset 0, and never with forwardDate, whose refiner compares instants
+  // in the process's own zone: no offset, no time of day and no zone of the process can move the day.
+  const results = parse(words, {
+    instant: new Date(Date.parse(`${today}T00:00:00.000Z`)),
+    timezone: 0
+  })
+  // One reading, of the whole phrase but a leading "the", certain of a day or a weekday. chrono gives a range's end, or null.
+  const [result] = results
+  if (results.length !== 1 || result === undefined) return { kind: "unread" }
+  const text = result.text.toLowerCase()
+  if (text !== lower && !(lower.startsWith("the ") && result.index === 4 && text === lower.slice(4))) return { kind: "unread" }
+  const start = result.start
+  if ((!start.isCertain("day") && !start.isCertain("weekday")) || (result.end ?? null) !== null) return { kind: "no-day", why: "span" }
+  // A count of time names a day only after "in", or before "ago" or "from now", and never in hours or minutes.
+  const tags = result.tags()
+  if (tags.has("result/relativeDateAndTime") || (tags.has("result/relativeDate") && !COUNTED.test(lower)))
+    return { kind: "no-day", why: "span" }
+  // By the words, since chrono drops its parser's tag when it merges a weekday in: "Tuesday 1/12" is 12 January or 1 December.
+  const digits = DIGITS.exec(lower)
+  if (digits !== null && !monthFirst(Number(digits[1]), Number(digits[2] ?? digits[3]))) return { kind: "no-day", why: "unclear" }
+  let day = calendarDay(start.get("year") ?? 0, start.get("month") ?? 0, start.get("day") ?? 0)
+  if (start.isCertain("weekday") && !start.isCertain("day")) {
+    // A weekday said on that day, a "next" one still to come this week and a "last" one already past in it each name two days.
+    const named = start.get("weekday") || 7
+    const said = weekdayOf(today)
+    const pointer = /\b(next|last) (?:mon|tue|wed|thu|fri|sat|sun)/.exec(lower)?.[1]
+    const twoDays = named === said ? !OTHER_WEEK.test(lower) : (pointer === "next" && named > said) || (pointer === "last" && named < said)
+    if (twoDays) return { kind: "no-day", why: "unclear" }
+    // What chrono only implied moves to the side asked: a bare weekday by a week.
+    if (!MODIFIERS.test(lower)) day = addDays(day, direction === "future" && day < today ? 7 : direction === "past" && day > today ? -7 : 0)
+  } else if (start.isCertain("month") && start.isCertain("day") && !start.isCertain("year") && direction === "past" && day > today) {
+    // A day of a month still to come this year, asked of the past, is last year's. One already past is no due date, not next year's.
+    const [year = 0, month = 0, date = 0] = day.split("-").map(Number)
+    if (date > lastDayOf(year - 1, month)) return { kind: "no-day", why: "unclear" }
+    day = calendarDay(year - 1, month, date)
+  }
+  if (start.isCertain("weekday") && start.isCertain("day") && weekdayOf(day) % 7 !== start.get("weekday"))
+    return { kind: "no-day", why: "unclear" }
+  return onSide(day)
 }
 
 /**
@@ -124,6 +168,11 @@ function nthOfMonth(nth: number, today: string, direction: DateDirection): strin
   const inYear = year + Math.floor((month - 1 + shift) / 12)
   const inMonth = ((month - 1 + shift + 12) % 12) + 1
   return nth >= 1 && nth <= lastDayOf(inYear, inMonth) ? calendarDay(inYear, inMonth, nth) : "unclear"
+}
+
+/** A date in digits names one day only month first with a day above 12, or with day and month alike. */
+function monthFirst(first: number, second: number): boolean {
+  return first <= 12 && (second > 12 || second === first)
 }
 
 function calendarDay(year: number, month: number, date: number): string {

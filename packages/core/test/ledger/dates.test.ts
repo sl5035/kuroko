@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { resolveDatePhrase, type DateDirection, type DatePhraseContext, type DateReading } from "../../src/ledger/dates"
 
 /** When and where a phrase is said. */
@@ -28,6 +28,54 @@ function read(phrase: string, moment: Moment, direction: DateDirection = "future
 /** The reading of one calendar day. */
 function day(date: string): DateReading {
   return { kind: "day", day: date }
+}
+
+/** The moment of an ISO instant, in New York unless another zone is named. */
+function said(instant: string, timeZone = NEW_YORK): Moment {
+  return { at: Date.parse(instant), timeZone }
+}
+
+/** Phrases said at one moment and read looking one way, each beside the reading it must get. */
+interface Readings {
+  moment: Moment
+  direction: DateDirection
+  phrases: readonly (readonly [phrase: string, reading: DateReading])[]
+}
+
+/** Phrases read looking ahead. */
+function ahead(moment: Moment, phrases: Readings["phrases"]): Readings {
+  return { moment, direction: "future", phrases }
+}
+
+/** Phrases asked of the past. */
+function back(moment: Moment, phrases: Readings["phrases"]): Readings {
+  return { moment, direction: "past", phrases }
+}
+
+/** Expects each phrase to get its reading. */
+function expectReadings(groups: readonly Readings[]): void {
+  for (const { moment, direction, phrases } of groups) {
+    const where = `${new Date(moment.at).toISOString()} in ${moment.timeZone}, ${direction}`
+    for (const [phrase, reading] of phrases) expect(read(phrase, moment, direction), `${phrase} (${where})`).toEqual(reading)
+  }
+}
+
+/** What the resolver makes of each phrase, in order. */
+function readingsOf(groups: readonly Readings[]): DateReading[] {
+  return groups.flatMap(({ moment, direction, phrases }) => phrases.map(([phrase]) => read(phrase, moment, direction)))
+}
+
+/** A Date that throws on a read of the clock, and makes every other date as Date does. */
+class NoClock extends Date {
+  // chrono makes a date of a year, a month and a day as well as of an instant: every argument goes on.
+  constructor(...args: [number] | []) {
+    if (args.length === 0) throw new Error("read the clock")
+    super(...args)
+  }
+
+  static override now(): number {
+    throw new Error("read the clock")
+  }
 }
 
 describe("resolveDatePhrase, by the table", () => {
@@ -205,23 +253,260 @@ describe("resolveDatePhrase, by the table", () => {
   })
 
   test("leaves what it does not know unread", () => {
-    const phrases = [
-      "Friday",
-      "Nov 21",
-      "",
-      "in 2 weeks",
-      "in a week",
-      "3 days from now",
-      "Friday at half past three",
-      "tomorrow at half past nine"
-    ]
+    const phrases = ["", "Friday at half past three", "tomorrow at half past nine"]
     for (const phrase of phrases) {
       expect(read(phrase, WEDNESDAY), phrase).toEqual(UNREAD)
     }
-    expect(read("a week ago", WEDNESDAY, "past")).toEqual(UNREAD)
   })
 
   test("throws for a zone that does not exist", () => {
     expect(() => read("EOD", { at: WEDNESDAY.at, timeZone: "Mars/Olympus" })).toThrow(RangeError)
+  })
+})
+
+describe("resolveDatePhrase, through chrono", () => {
+  // Kept apart from the tests, so that the last one can read every phrase again with no clock.
+  const READINGS = {
+    plainDays: [
+      ahead(WEDNESDAY, [
+        ["by Friday", day("2026-11-06")],
+        ["next Tuesday", day("2026-11-10")],
+        ["Nov 21", day("2026-11-21")],
+        ["November 21st, 2026", day("2026-11-21")],
+        ["2026-11-21", day("2026-11-21")],
+        ["tomorrow", day("2026-11-05")],
+        ["3pm on Thursday", day("2026-11-05")],
+        ["Friday at 3:30", day("2026-11-06")],
+        // The article stands outside chrono's match.
+        ["the 9th of November", day("2026-11-09")]
+      ])
+    ],
+    readInPart: [
+      ahead(WEDNESDAY, [
+        // chrono reads only the weekday or "tomorrow" of each, or gives two results.
+        ["Friday the 13th", UNREAD],
+        ["a week from Tuesday", UNREAD],
+        ["next week Friday", UNREAD],
+        ["Friday or Monday", UNREAD],
+        ["we'll ship by Friday", UNREAD],
+        ["Friday at half past three", UNREAD],
+        ["tomorrow at half past nine", UNREAD],
+        // The same words read whole are days.
+        ["Friday", day("2026-11-06")],
+        ["Nov 21", day("2026-11-21")]
+      ])
+    ],
+    spans: [
+      ahead(WEDNESDAY, [
+        ["this week", SPAN],
+        ["October", SPAN],
+        ["noon", SPAN],
+        ["Nov 9 to Nov 10", SPAN]
+      ])
+    ],
+    counts: [
+      ahead(WEDNESDAY, [
+        ["in 2 weeks", day("2026-11-18")],
+        ["in a week", day("2026-11-11")],
+        ["in twelve days", day("2026-11-16")],
+        ["3 days from now", day("2026-11-07")],
+        ["a week from now", day("2026-11-11")],
+        // Counts the words do not know, refused by chrono's own marks: one in hours, one of days.
+        ["in 48hrs", SPAN],
+        ["in 3d", SPAN]
+      ]),
+      back(WEDNESDAY, [
+        ["two weeks ago", day("2026-10-21")],
+        ["a week ago", day("2026-10-28")]
+      ])
+    ],
+    digits: [
+      ahead(WEDNESDAY, [
+        ["11/13", day("2026-11-13")],
+        ["11/12", UNCLEAR],
+        ["12/12", day("2026-12-12")],
+        ["13/11", UNCLEAR],
+        ["24/7", UNCLEAR],
+        ["11/21/2026", day("2026-11-21")],
+        ["12/01/2026", UNCLEAR],
+        ["12.11.2026", UNCLEAR],
+        ["11.13.2026", day("2026-11-13")],
+        // 12 January and 1 December are both Tuesdays, 7 January and 1 July both Thursdays: the weekday cannot choose.
+        ["Tuesday 1/12", UNCLEAR],
+        ["Thursday 1/7", UNCLEAR],
+        ["11/13 at 3pm", day("2026-11-13")],
+        ["3pm 11/13", day("2026-11-13")],
+        // A time.
+        ["Friday at 3.10", day("2026-11-06")]
+      ])
+    ],
+    weekdaysBesideDates: [
+      ahead(WEDNESDAY, [
+        ["Tuesday, November 10", day("2026-11-10")],
+        ["Monday, November 10", UNCLEAR],
+        // A Thursday this year.
+        ["Friday, Oct 29", UNCLEAR],
+        ["Wednesday, October 7", OTHER_SIDE],
+        // chrono counts Sunday 0.
+        ["Sunday, November 8", day("2026-11-08")]
+      ]),
+      back(WEDNESDAY, [
+        // Their days of 2025 are a Sunday and a Thursday.
+        ["Monday, November 9", UNCLEAR],
+        ["Friday, Nov 13", UNCLEAR],
+        ["Wednesday, December 31", day("2025-12-31")]
+      ]),
+      ahead(NEW_YEARS_EVE, [
+        ["Monday, January 4", day("2027-01-04")],
+        ["Wednesday, Dec 30", OTHER_SIDE]
+      ])
+    ],
+    bareWeekdays: [
+      ahead(WEDNESDAY, [
+        // chrono's closest Tuesday is the day before.
+        ["Tuesday", day("2026-11-10")],
+        ["Thursday", day("2026-11-05")],
+        ["this Monday", day("2026-11-09")]
+      ]),
+      back(WEDNESDAY, [
+        ["Friday", day("2026-10-30")],
+        ["Monday", day("2026-11-02")],
+        ["this Monday", OTHER_SIDE]
+      ])
+    ],
+    twoDays: [
+      ahead(WEDNESDAY, [
+        ["Wednesday", UNCLEAR],
+        ["this Wednesday", UNCLEAR],
+        ["next Thursday", UNCLEAR],
+        ["next Friday", UNCLEAR],
+        ["next Saturday", UNCLEAR],
+        // A week starts on Monday, so this week's Sunday is still to come.
+        ["next Sunday", UNCLEAR],
+        ["next Wednesday", day("2026-11-11")],
+        // The "next" is the week's.
+        ["Friday next week", day("2026-11-13")]
+      ]),
+      back(WEDNESDAY, [
+        ["Wednesday", UNCLEAR],
+        ["last Monday", UNCLEAR],
+        ["last Tuesday", UNCLEAR],
+        ["last Friday", day("2026-10-30")],
+        ["last Wednesday", day("2026-10-28")],
+        // A "past" that points takes the weekday to another week, as "last" does.
+        ["past Wednesday", day("2026-10-28")]
+      ]),
+      ahead(MONDAY, [
+        ["as of Monday", UNCLEAR],
+        ["next Wednesday", UNCLEAR]
+      ]),
+      ahead(FRIDAY, [["next Friday", day("2026-11-13")]])
+    ],
+    daysOfMonths: [
+      ahead(WEDNESDAY, [
+        ["Oct 5", OTHER_SIDE],
+        ["Nov 3", OTHER_SIDE],
+        ["Nov 4", day("2026-11-04")],
+        // chrono's own nearest year.
+        ["Feb 10", day("2027-02-10")]
+      ]),
+      back(WEDNESDAY, [
+        ["December 1", day("2025-12-01")],
+        ["Nov 21", day("2025-11-21")],
+        ["Oct 5", day("2026-10-05")],
+        ["Nov 4", day("2026-11-04")],
+        // A year written is never moved.
+        ["December 1, 2026", OTHER_SIDE]
+      ]),
+      ahead(said("2028-03-01T14:00:00.000Z"), [["Feb 29", OTHER_SIDE]]),
+      ahead(said("2028-02-28T14:00:00.000Z"), [["Feb 29", day("2028-02-29")]]),
+      // 2027 has no 29 February.
+      back(said("2028-02-28T14:00:00.000Z"), [["Feb 29", UNCLEAR]])
+    ],
+    today: [
+      ahead(NEW_YEARS_EVE, [
+        ["Dec 31", day("2026-12-31")],
+        ["12/31", day("2026-12-31")]
+      ])
+    ],
+    nights: [
+      ahead(said("2026-03-08T04:30:00.000Z"), [
+        ["tomorrow", day("2026-03-08")],
+        ["in two days", day("2026-03-09")]
+      ]),
+      ahead(said("2026-03-06T04:30:00.000Z"), [["in a week", day("2026-03-12")]]),
+      ahead(said("2026-03-01T04:10:00.000Z"), [["in 10 days", day("2026-03-10")]]),
+      ahead(said("2026-10-31T04:30:00.000Z"), [["in two days", day("2026-11-02")]]),
+      ahead(said("2026-10-26T04:20:00.000Z"), [["in a week", day("2026-11-02")]]),
+      ahead(said("2026-11-01T05:30:00.000Z"), [["tomorrow", day("2026-11-02")]]),
+      // The hour that comes twice.
+      ahead(said("2026-11-01T06:30:00.000Z"), [["tomorrow", day("2026-11-02")]])
+    ],
+    zones: [
+      ahead(said("2026-11-05T03:30:00.000Z"), [["tomorrow", day("2026-11-05")]]),
+      ahead(said("2026-11-05T03:30:00.000Z", "UTC"), [["tomorrow", day("2026-11-06")]]),
+      ahead(said("2026-11-05T03:30:00.000Z", "Asia/Kolkata"), [["tomorrow", day("2026-11-06")]]),
+      ahead(said("2026-11-05T03:30:00.000Z", "Pacific/Chatham"), [["tomorrow", day("2026-11-06")]])
+    ]
+  } satisfies Record<string, readonly Readings[]>
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  test("reads a plain day", () => {
+    expectReadings(READINGS.plainDays)
+  })
+
+  test("leaves unread what chrono reads only in part or twice", () => {
+    expectReadings(READINGS.readInPart)
+  })
+
+  test("reads no day in a span, a month or a time alone", () => {
+    expectReadings(READINGS.spans)
+  })
+
+  test("reads a count of days or weeks as a day only after in, or before ago or from now", () => {
+    expectReadings(READINGS.counts)
+  })
+
+  test("reads digits as a day only month first and with a day above 12, whatever stands beside them", () => {
+    expectReadings(READINGS.digits)
+  })
+
+  test("refuses a weekday that contradicts its date, after any move of its year", () => {
+    expectReadings(READINGS.weekdaysBesideDates)
+  })
+
+  test("moves a bare weekday a week to the side asked", () => {
+    expectReadings(READINGS.bareWeekdays)
+  })
+
+  test("reads a weekday that names two days as no day", () => {
+    expectReadings(READINGS.twoDays)
+  })
+
+  test("moves a day of a month a year back only when asked of the past", () => {
+    expectReadings(READINGS.daysOfMonths)
+  })
+
+  test("reads a day named for today as today, at any hour", () => {
+    expectReadings(READINGS.today)
+  })
+
+  test("counts across a night the clocks change from the day it was said on", () => {
+    expectReadings(READINGS.nights)
+  })
+
+  test("reads the same instant on each zone's own calendar", () => {
+    expectReadings(READINGS.zones)
+  })
+
+  test("never reads the clock", () => {
+    const every = Object.values(READINGS).flat()
+    const readings = readingsOf(every)
+    vi.stubGlobal("Date", NoClock)
+
+    expect(readingsOf(every)).toEqual(readings)
   })
 })

@@ -23,6 +23,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "catalog:",
     "@kuroko/protocol": "workspace:*",
+    "chrono-node": "2.10.3",
     "openai": "catalog:",
     "sqlite-vec": "0.1.9",
     "unpdf": "2.2.3",
