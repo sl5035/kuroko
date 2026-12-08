@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { calendarZone, dayBounds, localDay, sleepUsing, systemClock, type Cancel } from "../../src/platform/clock"
+import { runProcess } from "./support"
 
 /** A timer the test runs by hand, which records what was asked of it. */
 function manualTimer() {
@@ -177,6 +178,16 @@ describe("systemClock", () => {
 
   test("timeZone is the zone the system's calendar is read in, as Intl resolves it", () => {
     expect(systemClock().timeZone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  })
+
+  // A test runs in its machine's zone, often UTC, where a clock that always said UTC would pass: a process started for it can be put
+  // in any zone.
+  test.each([
+    ["Pacific/Kiritimati", "Pacific/Kiritimati"],
+    // Intl resolves no zone from a name it does not know, and then reads every time in UTC.
+    ["Nowhere/Land", "UTC"]
+  ])("timeZone, in a process whose environment names %s, is %s", { timeout: 60_000 }, async (named, zone) => {
+    expect(await runProcess("test/platform/say-time-zone.ts", [], named)).toEqual({ status: 0, stdout: `${zone}\n`, stderr: "" })
   })
 })
 
