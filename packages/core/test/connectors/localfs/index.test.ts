@@ -1068,6 +1068,25 @@ describe("a scan of a folder's PDFs, and why a file could not be read", () => {
     expect(batches.map(({ events }) => events.length)).toEqual([2, 1])
   })
 
+  test("yields no batch for a rescan whose reads took 10,000 ms and failed again as they had failed", async () => {
+    const clock = new FakeClock()
+    const workers = new InlineWorkers()
+    const reports = ["a.pdf", "b.pdf"].map((name, at): MadeUpEntry => ({ path: name, bytes: pdfOf([name]), createdAt: 0, inode: at + 1 }))
+    const { connector } = madeUp(reports, { clock, workers })
+    workers.answer("pdf", { ok: false, reason: "exited" })
+    workers.answer("pdf", { ok: false, reason: "exited" })
+    const failing = await scanned(connector)
+    // Read again, as such a failure is, each thread ends once more without an answer after 5,000 ms.
+    workers.answer("pdf", { ok: false, reason: "exited" }, { clock, ms: 5_000 })
+    workers.answer("pdf", { ok: false, reason: "exited" }, { clock, ms: 5_000 })
+
+    const again = await scanned(connector, cursorAfter(failing), LATER)
+
+    expect(failuresOf(failing).map(({ reason }) => reason)).toEqual(["worker_exited", "worker_exited"])
+    expect(clock.monotonic()).toBe(BATCH_READ_MS)
+    expect(again).toEqual([])
+  })
+
   test("records a file whose read met EIO as read_error, and reads it at the next scan", async () => {
     const plan: MadeUpEntry = {
       path: "notes/plan.md",

@@ -1,5 +1,6 @@
 import { WORKER_TASKS } from "../connectors/localfs/tasks"
 import type { WorkerLimits, WorkerOutcome, Workers, WorkerTask, WorkerTasks } from "../platform/workers"
+import type { FakeClock } from "./fakeClock"
 
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
 
@@ -7,14 +8,14 @@ const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
 export class InlineWorkers implements Workers {
   /** Every run asked for, in order, but one whose signal had aborted already. */
   readonly runs: Array<{ task: string; limits: WorkerLimits }> = []
-  private readonly scripted = new Map<string, WorkerOutcome[]>()
+  private readonly scripted = new Map<string, Array<{ outcome: WorkerOutcome; took?: { clock: FakeClock; ms: number } }>>()
 
   /** The core's own tasks when none are given; with `{}`, every run that is not scripted answers `unavailable`, as in a core with no script. */
   constructor(private readonly tasks: WorkerTasks = WORKER_TASKS) {}
 
-  /** Has the next run of the task answer this outcome, without running it. */
-  answer(task: string, outcome: WorkerOutcome): void {
-    this.scripted.set(task, [...(this.scripted.get(task) ?? []), outcome])
+  /** Has the next run of the task answer this outcome, without running it; given `took`, only once that clock has moved so far. */
+  answer(task: string, outcome: WorkerOutcome, took?: { clock: FakeClock; ms: number }): void {
+    this.scripted.set(task, [...(this.scripted.get(task) ?? []), { outcome, took }])
   }
 
   async run(task: string, input: Uint8Array, limits: WorkerLimits, signal: AbortSignal): Promise<WorkerOutcome> {
@@ -23,8 +24,11 @@ export class InlineWorkers implements Workers {
     const bytes = handedOver(input)
     // An input handed over before reaches no thread, and the outcome scripted for one is left for the next run.
     if (bytes === null) return UNAVAILABLE
-    const outcome = this.scripted.get(task)?.shift()
-    if (outcome !== undefined) return outcome
+    const scripted = this.scripted.get(task)?.shift()
+    if (scripted !== undefined) {
+      scripted.took?.clock.advance(scripted.took.ms)
+      return scripted.outcome
+    }
     const own = Object.hasOwn(this.tasks, task) ? this.tasks[task] : undefined
     return own === undefined ? UNAVAILABLE : await untilAborted(signal, () => outcomeOf(own, bytes))
   }

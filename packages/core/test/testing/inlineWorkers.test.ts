@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { WorkerLimits, WorkerOutcome } from "../../src/platform/workers"
-import { InlineWorkers } from "../../src/testing/index"
+import { FakeClock, InlineWorkers } from "../../src/testing/index"
 
 const LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 256, memoryBytes: 1_073_741_824 }
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
@@ -63,6 +63,20 @@ describe("InlineWorkers", () => {
     expect(await ask(workers, "summarise")).toEqual({ ok: true, value: "scripted" })
     expect(await ask(workers, "summarise")).toEqual(UNAVAILABLE)
     expect(workers.runs.map(({ task }) => task)).toEqual(["echo", "echo", "echo", "summarise", "summarise"])
+  })
+
+  test("moves the clock it is given by the time a scripted run took, as the run answers, and moves none for a run given none", async () => {
+    const clock = new FakeClock()
+    const workers = new InlineWorkers()
+    workers.answer("pdf", { ok: false, reason: "exited" }, { clock, ms: 5_000 })
+    workers.answer("pdf", { ok: false, reason: "unavailable" })
+    const scriptedAt = clock.monotonic()
+
+    expect(await ask(workers, "pdf", new Uint8Array(8))).toEqual({ ok: false, reason: "exited" })
+    const answeredAt = clock.monotonic()
+    expect(await ask(workers, "pdf", new Uint8Array(8))).toEqual(UNAVAILABLE)
+
+    expect([scriptedAt, answeredAt, clock.monotonic()]).toEqual([0, 5_000, 5_000])
   })
 
   test("rejects with the reason of an aborted signal", async () => {
