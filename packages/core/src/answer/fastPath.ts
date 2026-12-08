@@ -299,7 +299,7 @@ function byMeaningAlone({ hits }: Retrieval, pack: EvidencePack): Set<number> {
 }
 
 /** Whether a search that found nothing can be taken at its word: a leg ended well, or none had anything to search with. */
-function looked(legs: Retrieval["legs"]): boolean {
+export function looked(legs: Retrieval["legs"]): boolean {
   const statuses = Object.values(legs)
   return statuses.includes("ok") || statuses.every((status) => status === "off")
 }
@@ -318,7 +318,7 @@ export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boo
 }
 
 /** Whether a chunk is still stored as it was read, and still says what its objects say now. */
-function unchanged(db: Db, read: ChunkRow): boolean {
+export function unchanged(db: Db, read: ChunkRow): boolean {
   const stored = readChunk(db, read.id)
   return stored !== undefined && stored.textHash === read.textHash && stored.metaHash === read.metaHash && cutFromLive(db, read)
 }

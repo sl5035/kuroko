@@ -275,20 +275,26 @@ export interface SearchOptions {
   searchMs?: number
   /** Called while a search is under way. */
   onSearch?: () => void
+  /** The chunks a search for each of these queries answers with, best first; a search for any other answers with the chunks given. */
+  byQuery?: Readonly<Record<string, readonly string[]>>
 }
 
-/** A search that finds nothing by itself: it answers with the chunks the test names, best first, and keeps what it was asked. */
+/**
+ * A search that finds nothing by itself: it answers with the chunks the test names, best first, or with those it names for the
+ * search's query, and keeps what it was asked.
+ */
 export function retrieverOf(
   bench: Bench,
   chunkIds: readonly string[],
-  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch }: SearchOptions = {}
+  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
 ): { retrieve: Retrieve; asked: RetrieveInput[] } {
   const asked: RetrieveInput[] = []
+  const answers = new Map(Object.entries(byQuery))
   const retrieve: Retrieve = (input) => {
     asked.push(input)
     bench.clock.advance(searchMs)
     onSearch?.()
-    const hits = chunkIds.map((chunkId, index) => {
+    const hits = (answers.get(input.query) ?? chunkIds).map((chunkId, index) => {
       const row = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk WHERE id = ?", chunkId)
       return { chunkId, chunkRowid: row?.rowid ?? -1, score: 1 / (index + 1), legs: foundBy[index] ?? ["keyword" as const] }
     })
