@@ -236,6 +236,23 @@ describe("a poll of a Notion stream", () => {
     ])
   })
 
+  test("reads an edit of a page it read that search shows only after through, made within the ten minutes before it", async () => {
+    // Edited at 09:50, before the last poll read the stream through at 09:55: search's index showed that edit only after it.
+    const lagged = "2026-10-10T09:50:00.000Z"
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), lagged)),
+      trashShowing(),
+      markdownOf(RELEASE, "Steps for a release, and who signs it off."),
+      ...PEOPLE
+    ])
+
+    const batches = await pollAll(seamsOn(platform))
+
+    expect(documents(batches)).toEqual([`page:${RELEASE}`])
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, known: { ...READ.known, [RELEASE]: [lagged, HANDBOOK] }, through: POLLED })
+  })
+
   test("asks search's next page while its oldest result is 600,000 ms before through, and stops after one 600,001 ms before it", async () => {
     /** How many replies of search a poll asks for, where the oldest result of the first was last edited `ms` before through. */
     const searchesWith = async (ms: number): Promise<number> => {
@@ -255,6 +272,26 @@ describe("a poll of a Notion stream", () => {
     expect(SEARCH_OVERLAP_MS).toBe(600_000)
     expect(await searchesWith(600_001)).toBe(1)
     expect(await searchesWith(600_000)).toBe(2)
+  })
+
+  test("goes back to ten minutes before through in search, each query and the trash, whenever the first read began", async () => {
+    // Polled for two hours since its first read began: the first reply of each list goes back past ten minutes before through,
+    // and each list goes on after it, were it asked.
+    const polled: StreamCursor = { ...FOLLOWING, began: "2026-10-10T07:55:00.000Z" }
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchAt(json(200, listReply([pageReply(HANDBOOK, "Engineering handbook", AT_TOP)], SECOND_PAGE))),
+      searchAt(json(200, listReply([])), { startCursor: SECOND_PAGE }),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", EDITED)], SECOND_PAGE))),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([])), { startCursor: SECOND_PAGE }),
+      searchAt(json(200, listReply([inTrash(HIRING, "Hiring plan", underPage(PLANNING), EDITED)], SECOND_PAGE)), { trash: true }),
+      searchAt(json(200, listReply([])), { trash: true, startCursor: SECOND_PAGE })
+    ])
+
+    const batches = await pollAll(seamsOn(platform), polled)
+
+    expect(batches).toStrictEqual([{ events: [], cursor: { ...polled, through: POLLED }, failures: [] }])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", `POST ${queryPath(ROADMAP_ROWS)}`, TRASH_SEARCH])
   })
 
   test("rejects a search that Notion cut short before it reached ten minutes before through, and reads one that reached past it", async () => {
@@ -802,6 +839,40 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
       `GET /v1/users/${MAYA}`,
       `GET /v1/users/${PRIYA}`
     ])
+  })
+
+  test("asks the next page of a query and of the trash while its oldest result is 600,000 ms before through, not 600,001 ms", async () => {
+    /** How many replies of the roadmap's query and of the trash a poll asks, where the first of each shows an edit `ms` before through. */
+    const repliesWith = async (ms: number): Promise<number[]> => {
+      // The stream read the dashboard's row as last edited then; the hiring plan and the budget lie outside the stream.
+      const holding: StreamCursor = { ...FOLLOWING, known: { ...FOLLOWING.known, [DASHBOARD]: [beforeThrough(ms), HANDBOOK] } }
+      const platform = platformOn([
+        HANDBOOK_PAGE,
+        searchAt(json(200, listReply([pageReply(HANDBOOK, "Engineering handbook", AT_TOP)])), { pageSize: 1 }),
+        editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(DASHBOARD, "Build the dashboard", beforeThrough(ms))], SECOND_PAGE)), {
+          pageSize: 1
+        }),
+        editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", EDITED)])), {
+          pageSize: 1,
+          startCursor: SECOND_PAGE
+        }),
+        searchAt(json(200, listReply([inTrash(HIRING, "Hiring plan", underPage(PLANNING), beforeThrough(ms))], SECOND_PAGE)), {
+          trash: true,
+          pageSize: 1
+        }),
+        searchAt(json(200, listReply([inTrash(BUDGET, "Budget", underPage(PLANNING), EDITED)])), {
+          trash: true,
+          pageSize: 1,
+          startCursor: SECOND_PAGE
+        })
+      ])
+      await pollAll({ ...seamsOn(platform), pageSize: 1 }, holding)
+      const requests = asked(platform)
+      return [`POST ${queryPath(ROADMAP_ROWS)}`, TRASH_SEARCH].map((list) => requests.filter((request) => request === list).length)
+    }
+
+    expect(await repliesWith(600_001)).toEqual([1, 1])
+    expect(await repliesWith(600_000)).toEqual([2, 2])
   })
 
   test("follows no more a database whose query answers 404, ending the poll with its batch, and asks it nothing next time", async () => {
