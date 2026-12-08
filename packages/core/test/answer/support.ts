@@ -4,9 +4,17 @@ import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
 import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
-import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import type { EmbedQueries, QueryVector, Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
 import { bringFactsUpToDate } from "../../src/ingest/facts"
-import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
+import {
+  ProviderError,
+  type LlmEvent,
+  type LlmReplay,
+  type LlmToolCall,
+  type LlmUsage,
+  type ModelRunner,
+  type RoleRequest
+} from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
 import type { DatedFact } from "../../src/store/facts"
@@ -327,9 +335,34 @@ export function ended(stop: Extract<LlmEvent, { type: "end" }>["stop"] = "comple
   return { type: "event", event: { type: "end", usage: USAGE, stop }, afterMs }
 }
 
+/** The end of a scripted reply whose provider counted what it used as `usage`, or gave no count. */
+export function endedUsing(usage: LlmUsage | null, stop: Extract<LlmEvent, { type: "end" }>["stop"] = "complete", afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "end", usage, stop }, afterMs }
+}
+
+/** A call in a scripted turn, told so many milliseconds after what came before it. */
+export function called(call: LlmToolCall, afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "tool_call", call }, afterMs }
+}
+
+/** The end of a scripted turn that asks for the calls it told: `replay` is what goes back with their results. */
+export function askedFor(replay: LlmReplay, afterMs = 0, usage: LlmUsage | null = USAGE): ReplyStep {
+  return { type: "event", event: { type: "end", usage, stop: "tool_calls", replay }, afterMs }
+}
+
 /** A failure in place of the rest of a scripted reply. */
 export function threw(error: unknown, afterMs = 0): ReplyStep {
   return { type: "throw", error, afterMs }
+}
+
+/** What makes a round's vectors in the test's stead: it keeps every request it is sent, and makes no vector for any query. */
+export function embedderOf(): { embedQueries: EmbedQueries; requests: Parameters<EmbedQueries>[] } {
+  const requests: Parameters<EmbedQueries>[] = []
+  const embedQueries: EmbedQueries = (queries, options) => {
+    requests.push([[...queries], options])
+    return Promise.resolve(queries.map((): QueryVector => "off"))
+  }
+  return { embedQueries, requests }
 }
 
 export function pause(): Pause & { step: ReplyStep } {
