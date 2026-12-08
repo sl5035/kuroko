@@ -18,6 +18,7 @@ export { HashEmbedder, hashEmbedding } from "./hashEmbedder"
 export { InlineWorkers } from "./inlineWorkers"
 export { answerLinear, type LinearMoment, type LinearStandInReply } from "./linearStandIn"
 export { LINEAR_WORKSPACE } from "./linearWorkspace"
+export { MadeUpFiles, type MadeUpEntry } from "./madeUpFiles"
 export { MemoryLogger, type LogRecord } from "./memoryLogger"
 export { MemoryTimeMachine } from "./memoryTimeMachine"
 export {

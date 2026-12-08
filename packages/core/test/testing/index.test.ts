@@ -11,6 +11,7 @@ describe("the testing entry", () => {
       expect.arrayContaining([
         "FakeClock",
         "InlineWorkers",
+        "MadeUpFiles",
         "MemoryLogger",
         "MemoryTimeMachine",
         "RecordedHttp",
