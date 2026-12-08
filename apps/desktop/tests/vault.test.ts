@@ -17,7 +17,11 @@ const UNREADABLE: Array<[string, string, string]> = [
   ["is not JSON", `{"openai.apiKey": "enc:${OPENAI_KEY}`, "SyntaxError"],
   ["holds something that is no sealed key", JSON.stringify({ "openai.apiKey": 7 }), "not_a_vault"],
   ["holds an empty text", JSON.stringify({ "openai.apiKey": "" }), "not_a_vault"],
-  ["holds a list", JSON.stringify(["enc:YQ=="]), "not_a_vault"]
+  ["holds a list", JSON.stringify(["enc:YQ=="]), "not_a_vault"],
+  ["holds a bare number", "7", "not_a_vault"],
+  ["holds a bare text", JSON.stringify("enc:YQ=="), "not_a_vault"],
+  ["holds true", "true", "not_a_vault"],
+  ["holds null", "null", "not_a_vault"]
 ]
 
 /** Stands in for Electron's safeStorage: what it seals holds no stretch of the key, and only it opens that again. */
