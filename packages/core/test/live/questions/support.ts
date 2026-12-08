@@ -1,10 +1,24 @@
 import { onTestFinished } from "vitest"
+import type { ClaimState } from "../../../src/answer/claimCheck"
+import type { AnswerEvent, AnswerLine, AnswerSink, CitedExcerpt } from "../../../src/answer/engine"
+import type { LineReason, LineState } from "../../../src/answer/fastPath"
+import type { PreparedAnswers } from "../../../src/answer/prepared"
 import type { NameLookup } from "../../../src/live/questions/names"
-import { CandidateEndedError, createQuestionWatch, type Candidate, type QuestionWatch } from "../../../src/live/questions/watch"
+import { readLine } from "../../../src/live/questions/rules"
+import {
+  CandidateEndedError,
+  createQuestionWatch,
+  type Candidate,
+  type CandidateEnd,
+  type QuestionWatch
+} from "../../../src/live/questions/watch"
 import type { LlmRequest } from "../../../src/models/types"
+import type { Clock } from "../../../src/platform/clock"
 import { seededRandom } from "../../../src/platform/random"
 import type { NameMatch } from "../../../src/store/aliases"
+import { eraseUnshownAnswers, insertAnswer, showAnswer, type AnswerOutcome } from "../../../src/store/answers"
 import { meetingCandidates, type CandidateRecord } from "../../../src/store/candidates"
+import type { Db } from "../../../src/store/database"
 import { appendMeetingLine, insertMeeting, type MeetingChannel, type MeetingLine } from "../../../src/store/meetings"
 import { MemoryLogger } from "../../../src/testing/index"
 import { openModelBench, START, type ModelBench } from "../../models/support"
@@ -213,4 +227,182 @@ export function assertNoContent(bench: WatchBench): void {
   const held = words.filter((word) => values.includes(word))
   if (held.length > 0) throw new Error(`the records hold ${held.length} words that were said`)
   for (const logger of [bench.logger, bench.models.logger]) logger.assertNoContent(words)
+}
+
+/** A candidate as the watch hands one on, with what ends its work. */
+export interface HeldCandidate {
+  candidate: Candidate
+  /** Aborts the candidate's signal as the watch ends its work, with a CandidateEndedError that says why. */
+  end(why: CandidateEnd): void
+}
+
+/** A candidate of one line, naming nothing unless `fields` say otherwise; its features are its text's. */
+export function heldCandidate(
+  fields: Pick<Candidate, "id" | "meetingId" | "text" | "heardAt"> & Partial<Omit<Candidate, "signal">>
+): HeldCandidate {
+  const controller = new AbortController()
+  const candidate: Candidate = {
+    firstSeq: 1,
+    lastSeq: 1,
+    turnEndMs: 0,
+    features: readLine(fields.text),
+    names: [],
+    joined: false,
+    ...fields,
+    signal: controller.signal
+  }
+  return { candidate, end: (why) => controller.abort(new CandidateEndedError(why)) }
+}
+
+/** An answer the stand-in prepared, and how far it has gone. */
+interface StandInAnswer {
+  meetingId: string
+  observe: AnswerSink
+  ended: boolean
+  shown: boolean
+  /** Emptied by the test, as an erasure of its source or its account empties an answer while it waits to be shown. */
+  emptied: boolean
+  erased: boolean
+}
+
+/** Prepared answers that work nothing out: the test tells each answer's events, and every call is noted with when it came. */
+export interface StandInAnswers extends PreparedAnswers {
+  /** Each call in order, as "prepare answer-1 at 300", "reveal answer-1 at 900", "cancel answer-1 at 8000" or "eraseUnshown meeting-1 at 9500". */
+  calls: string[]
+  /** The question and the meeting each answer was prepared for, by its id. */
+  prepared: Map<string, { question: string; meetingId: string }>
+  /** Thrown by `prepare` while it is set, which then prepares nothing. */
+  prepareFails: Error | null
+  /** Handed each call as it is noted, before the call does anything: a test sets it to look at what stands then. */
+  onCall: (call: string) => void
+  /** Tells the observer of an answer an event of it, as the engine would, until the answer is shown or erased. */
+  tell(event: AnswerEvent): void
+  /** Empties an answer that waits to be shown, as an erasure of its source does: it can no longer be shown. */
+  empty(answerId: string): void
+}
+
+/**
+ * Prepares each answer as a hidden row of the store, numbered in order from answer-1. As the core's do, `cancel` tells the
+ * observer of an answer that has not ended its cancelled end before it returns, and `eraseUnshown` stops those first.
+ */
+export function standInAnswers(db: Db, clock: Clock): StandInAnswers {
+  const answers = new Map<string, StandInAnswer>()
+
+  function note(call: string): void {
+    const noted = `${call} at ${clock.monotonic()}`
+    stand.calls.push(noted)
+    stand.onCall(noted)
+  }
+
+  function answerOf(answerId: string): StandInAnswer {
+    const answer = answers.get(answerId)
+    if (answer === undefined) throw new Error(`the stand-in prepared no answer ${answerId}`)
+    return answer
+  }
+
+  function cancelled(answerId: string, answer: StandInAnswer): void {
+    answer.ended = true
+    if (!answer.shown) answer.observe(endOf(answerId, "cancelled"))
+  }
+
+  const stand: StandInAnswers = {
+    calls: [],
+    prepared: new Map(),
+    prepareFails: null,
+    onCall: () => {},
+    prepare(question, meetingId, observe) {
+      if (stand.prepareFails !== null) throw stand.prepareFails
+      const answerId = `answer-${answers.size + 1}`
+      note(`prepare ${answerId}`)
+      const askedAt = new Date(clock.now()).toISOString()
+      insertAnswer(db, { id: answerId, meetingId, askedAt, trigger: "suggested", question, promptVersion: "made-up-prompt-1" })
+      answers.set(answerId, { meetingId, observe, ended: false, shown: false, emptied: false, erased: false })
+      stand.prepared.set(answerId, { question, meetingId })
+      return answerId
+    },
+    reveal(answerId) {
+      note(`reveal ${answerId}`)
+      const answer = answers.get(answerId)
+      if (answer === undefined || answer.shown || answer.emptied || answer.erased) return false
+      answer.shown = true
+      showAnswer(db, answerId, new Date(clock.now()).toISOString())
+      return true
+    },
+    cancel(answerId) {
+      note(`cancel ${answerId}`)
+      const answer = answers.get(answerId)
+      if (answer === undefined || answer.ended || answer.erased) return false
+      cancelled(answerId, answer)
+      return true
+    },
+    eraseUnshown(meetingId) {
+      note(`eraseUnshown ${meetingId}`)
+      for (const [answerId, answer] of answers) {
+        if (answer.meetingId === meetingId && !answer.shown && !answer.ended) cancelled(answerId, answer)
+      }
+      const erased = eraseUnshownAnswers(db, meetingId)
+      for (const answerId of erased) answerOf(answerId).erased = true
+      return erased.length
+    },
+    tell(event) {
+      const answer = answerOf(event.answerId)
+      if (answer.shown || answer.erased) return
+      if (event.type === "end") answer.ended = true
+      answer.observe(event)
+    },
+    empty(answerId) {
+      answerOf(answerId).emptied = true
+    }
+  }
+  return stand
+}
+
+const NO_TIMES = { retrievalMs: null, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 }
+const REASON_OF: Readonly<Record<ClaimState, LineReason>> = {
+  confirmed: "supported",
+  not_confirmed: "not_stated",
+  withdrawn: "contradicted"
+}
+
+/** What an answer cites so far: an excerpt of each object of the fixture source named, numbered from 1; null for one with no object. */
+export function citationsOf(answerId: string, ...objectIds: (string | null)[]): AnswerEvent {
+  const citations = objectIds.map((objectId, index): CitedExcerpt => {
+    const n = index + 1
+    return {
+      n,
+      chunkId: `chunk-${n}`,
+      source: "fixture",
+      objectId,
+      eventSeq: n,
+      title: `Excerpt ${n}`,
+      url: null,
+      ts: "2026-12-01T09:00:00.000Z"
+    }
+  })
+  return { type: "citations", answerId, citations }
+}
+
+/** Line n of an answer as the engine hands it on, citing the excerpts numbered `cites`: a headline first, then bullets. */
+export function lineOf(answerId: string, n: number, state: LineState, cites = [1], reason?: LineReason): AnswerEvent {
+  const line: AnswerLine = {
+    n,
+    kind: n === 1 ? "headline" : "bullet",
+    text: `What line ${n} of the answer says`,
+    cites,
+    screenOnly: false,
+    state,
+    reason: reason ?? (state === "checking" ? null : REASON_OF[state]),
+    confirmed: state === "confirmed"
+  }
+  return { type: "line", answerId, line }
+}
+
+/** What the check of line n of an answer came to. */
+export function checkOf(answerId: string, n: number, state: ClaimState, reason = REASON_OF[state]): AnswerEvent {
+  return { type: "check", answerId, n, state, reason }
+}
+
+/** The end of an answer. */
+export function endOf(answerId: string, outcome: AnswerOutcome): AnswerEvent {
+  return { type: "end", answerId, outcome, reason: null, timings: NO_TIMES, legs: null }
 }
