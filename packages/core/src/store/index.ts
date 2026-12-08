@@ -198,6 +198,7 @@ export {
   type Job,
   type JobStatus
 } from "./jobs"
+export { issuePrefixes, openProjectNames, peopleNamedSince, repositoryNames } from "./keyterms"
 export {
   appendMeetingLine,
   deleteMeeting,
