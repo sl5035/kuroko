@@ -1419,7 +1419,7 @@ describe("every one of the panel's texts", () => {
       "Add",
       "No source is connected yet. Add one below.",
       // What the shell says of a credential it cannot take is said by the form as it is.
-      "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line.",
+      "Kuroko can't use that as a credential. Paste it again as the source shows it: 1,024 characters at most, on one line.",
       // So is what the vault says of a credential it could not save.
       "The credential was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then try again.",
       "The credential was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then try again.",

@@ -629,7 +629,7 @@ describe("a key a window sends", () => {
     ["empty", { name: "openai.apiKey", value: "" }],
     ["blank", { name: "openai.apiKey", value: "   " }],
     ["on two lines", { name: "openai.apiKey", value: "sk-made-up\nkey" }],
-    ["of 501 characters", { name: "openai.apiKey", value: "k".repeat(501) }],
+    ["of 1,025 characters", { name: "openai.apiKey", value: "k".repeat(1_025) }],
     ["no text", { name: "openai.apiKey", value: null }],
     ["sent with something more", { name: "openai.apiKey", value: MADE_UP_KEY, also: "this" }],
     ["sent as text alone", MADE_UP_KEY],
@@ -646,12 +646,12 @@ describe("a key a window sends", () => {
     expect(fs.existsSync(vaultFile)).toBe(false)
   })
 
-  it("is saved at the 500 characters the protocol takes at the most", async () => {
+  it("is saved at the 1,024 characters the protocol takes at the most", async () => {
     const { invoke, vault } = bridge()
 
-    expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(500) })).toStrictEqual({ ok: true })
+    expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(1_024) })).toStrictEqual({ ok: true })
 
-    expect(await vault.open("anthropic.apiKey")).toBe("k".repeat(500))
+    expect(await vault.open("anthropic.apiKey")).toBe("k".repeat(1_024))
   })
 
   const NOT_A_NAME: Array<[string, unknown]> = [
@@ -751,7 +751,7 @@ function textsSent(input: unknown): string[] {
 const SECRETS = { token: MADE_UP_TOKEN }
 /** What a window is told of a credential the shell cannot take as one, whichever request it came with. */
 const NOT_A_CREDENTIAL =
-  "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line."
+  "Kuroko can't use that as a credential. Paste it again as the source shows it: 1,024 characters at most, on one line."
 
 // The shell has a part in a connection: it seals the credential the account is made with. What a window sends is held
 // to the protocol's schemas of a source, a label and a secret, and a credential travels this one way.
@@ -799,7 +799,7 @@ describe("a source a window asks to connect", () => {
     ["sent with an empty secret", { source: "fixture", secrets: { token: "" } }],
     ["sent with a blank secret", { source: "fixture", secrets: { token: "   " } }],
     ["sent with a secret on two lines", { source: "fixture", secrets: { token: "made-up\ntoken" } }],
-    ["sent with a secret of 501 characters", { source: "fixture", secrets: { token: "k".repeat(501) } }],
+    ["sent with a secret of 1,025 characters", { source: "fixture", secrets: { token: "k".repeat(1_025) } }],
     ["sent with a secret that is no text", { source: "fixture", secrets: { token: 7 } }],
     ["sent with a label of 101 characters", { source: "fixture", label: "L".repeat(101), secrets: SECRETS }],
     ["sent with an empty label", { source: "fixture", label: "", secrets: SECRETS }],
@@ -824,9 +824,9 @@ describe("a source a window asks to connect", () => {
     }
   )
 
-  it("is taken with a secret of 500 characters and a label of 100", async () => {
+  it("is taken with a secret of 1,024 characters and a label of 100", async () => {
     const { sources, invoke } = bridge()
-    const request = { source: "fixture", label: "L".repeat(100), secrets: { token: "k".repeat(500) } }
+    const request = { source: "fixture", label: "L".repeat(100), secrets: { token: "k".repeat(1_024) } }
 
     expect(await invoke("sources:connect", request)).toStrictEqual({ ok: true, accountId: ACCOUNT })
 
@@ -896,7 +896,7 @@ describe("a credential a window sends in place of an account's own", () => {
     ["sent with an empty secret", { accountId: ACCOUNT, secrets: { token: "" } }],
     ["sent with a blank secret", { accountId: ACCOUNT, secrets: { token: "   " } }],
     ["sent with a secret on two lines", { accountId: ACCOUNT, secrets: { token: "made-up\ntoken" } }],
-    ["sent with a secret of 501 characters", { accountId: ACCOUNT, secrets: { token: "k".repeat(501) } }],
+    ["sent with a secret of 1,025 characters", { accountId: ACCOUNT, secrets: { token: "k".repeat(1_025) } }],
     ["sent with a secret that is no text", { accountId: ACCOUNT, secrets: { token: 7 } }],
     ["sent with something more", { accountId: ACCOUNT, secrets: SECRETS, source: "fixture" }],
     ["sent as text alone", MADE_UP_TOKEN],
@@ -918,9 +918,9 @@ describe("a credential a window sends in place of an account's own", () => {
     }
   )
 
-  it("is taken at 100 characters of id and 500 of secret", async () => {
+  it("is taken at 100 characters of id and 1,024 of secret", async () => {
     const { sources, invoke } = bridge()
-    const request = { accountId: "A".repeat(100), secrets: { token: "k".repeat(500) } }
+    const request = { accountId: "A".repeat(100), secrets: { token: "k".repeat(1_024) } }
 
     expect(await invoke("sources:replace-credential", request)).toStrictEqual({ ok: true, saved: true, inUse: true })
 

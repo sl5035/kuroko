@@ -31,9 +31,9 @@ it("gives the rule for a key as the very schema secrets.set holds its key to", (
   expect(METHODS["secrets.set"].params.shape.value.unwrap()).toBe(SECRET_VALUE_SCHEMA)
 })
 
-it("takes for a key 1 to 500 characters of those a request header carries, not all of them white space", () => {
+it("takes for a key 1 to 1,024 characters of those a request header carries, not all of them white space", () => {
   expect(
-    ["k", "made up\tkey: +/=._~-", " made-up-key ", "k".repeat(500)].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)
+    ["k", "made up\tkey: +/=._~-", " made-up-key ", "k".repeat(1_024)].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)
   ).toEqual([true, true, true, true])
   expect([7, null, undefined].map((value) => SECRET_VALUE_SCHEMA.safeParse(value).success)).toEqual([false, false, false])
 })
@@ -60,7 +60,7 @@ it("takes a key that holds every visible character of ASCII, with spaces and tab
 // What is wrong with a key is said once: a later part of the rule does not find again what an earlier part has found.
 it.each([
   ["an empty key", "", ["too_small"]],
-  ["a key of 501 characters", "k".repeat(501), ["too_big"]],
+  ["a key of 1,025 characters", "k".repeat(1_025), ["too_big"]],
   ["a key that is spaces alone", "          ", ["invalid_format"]],
   ["a key that is a tab and a no-break space alone", `\t${String.fromCharCode(0xa0)}`, ["invalid_format"]],
   ["a key that is line ends alone", "\r\n", ["invalid_format"]],

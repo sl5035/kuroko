@@ -42,7 +42,7 @@ export function vaultRequests(vault: Pick<Vault, "set" | "remove">): VaultReques
       if (!key.success) {
         return {
           ok: false,
-          message: t("Kuroko can't use that as a key. Paste it again as your provider shows it: 500 characters at most, on one line.")
+          message: t("Kuroko can't use that as a key. Paste it again as your provider shows it: 1,024 characters at most, on one line.")
         }
       }
       try {

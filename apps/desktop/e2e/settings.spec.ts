@@ -293,7 +293,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   await field.fill("no key is written with an é")
   await anthropic.getByRole("button", { name: "Save" }).click()
   await expect(anthropic.getByRole("alert")).toHaveText(
-    "Kuroko can't use that as a key. Paste it again as your provider shows it: 500 characters at most, on one line."
+    "Kuroko can't use that as a key. Paste it again as your provider shows it: 1,024 characters at most, on one line."
   )
   await expect(anthropic.getByRole("status")).toHaveText("Not set")
 

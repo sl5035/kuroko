@@ -688,9 +688,9 @@ describe("the method table", () => {
       expect(params.parse({ name: named, value: null })).toStrictEqual({ name: named, value: null })
     })
 
-    it("takes a key of 1 to 500 characters that a request's header can hold, spaces and tabs among them too", () => {
+    it("takes a key of 1 to 1,024 characters that a request's header can hold, spaces and tabs among them too", () => {
       expect(params.parse({ name, value: "k" })).toStrictEqual({ name, value: "k" })
-      expect(params.parse({ name, value: "k".repeat(500) })).toStrictEqual({ name, value: "k".repeat(500) })
+      expect(params.parse({ name, value: "k".repeat(1_024) })).toStrictEqual({ name, value: "k".repeat(1_024) })
       expect(params.parse({ name, value: "made up\tkey: +/=._~-" })).toStrictEqual({ name, value: "made up\tkey: +/=._~-" })
       expect(params.parse({ name, value: " made-up-key " })).toStrictEqual({ name, value: " made-up-key " })
     })
@@ -705,8 +705,8 @@ describe("the method table", () => {
       ["a key that is spaces alone", { name, value: "          " }],
       ["a key that is a tab and spaces alone", { name, value: " \t " }],
       ["a key that is a no-break space alone", { name, value: String.fromCharCode(0xa0) }],
-      ["a key of 500 spaces", { name, value: " ".repeat(500) }],
-      ["a key of 501 characters", { name, value: "k".repeat(501) }],
+      ["a key of 1,024 spaces", { name, value: " ".repeat(1_024) }],
+      ["a key of 1,025 characters", { name, value: "k".repeat(1_025) }],
       ["a key with a line feed in it", { name, value: "made-up\nkey" }],
       ["a key that ends in a line feed", { name, value: "made-up-key\n" }],
       ["a key with a carriage return in it", { name, value: "made-up\rkey" }],
@@ -1172,10 +1172,10 @@ describe("the method table", () => {
       expect(params.parse({ accountId, slot: named, value })).toStrictEqual({ accountId, slot: named, value })
     })
 
-    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 1,024, held to what a key may be", () => {
       expect(params.parse({ accountId: "a", slot, value: "k" })).toStrictEqual({ accountId: "a", slot, value: "k" })
       expect(params.parse({ accountId: "a".repeat(100), slot, value })).toStrictEqual({ accountId: "a".repeat(100), slot, value })
-      expect(params.parse({ accountId, slot, value: "k".repeat(500) })).toStrictEqual({ accountId, slot, value: "k".repeat(500) })
+      expect(params.parse({ accountId, slot, value: "k".repeat(1_024) })).toStrictEqual({ accountId, slot, value: "k".repeat(1_024) })
     })
 
     it.each([
@@ -1192,7 +1192,7 @@ describe("the method table", () => {
       ["null in place of the value: a secret is forgotten with its account", { accountId, slot, value: null }],
       ["an empty value", { accountId, slot, value: "" }],
       ["a value that is spaces alone", { accountId, slot, value: "   " }],
-      ["a value of 501 characters", { accountId, slot, value: "k".repeat(501) }],
+      ["a value of 1,025 characters", { accountId, slot, value: "k".repeat(1_025) }],
       ["a value with a line feed in it", { accountId, slot, value: "made-up\ntoken" }],
       ["a value that is a number", { accountId, slot, value: 7 }],
       ["the secrets of several slots at once", { accountId, secrets: { token: value } }],
@@ -1367,9 +1367,9 @@ describe("the method table", () => {
       expect(params.parse({ accountId, secrets })).toStrictEqual({ accountId, secrets })
     })
 
-    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 1,024, held to what a key may be", () => {
       const shortest = { accountId: "a", secrets: { token: "k" } }
-      const longest = { accountId: "a".repeat(100), secrets: { token: "k".repeat(500) } }
+      const longest = { accountId: "a".repeat(100), secrets: { token: "k".repeat(1_024) } }
 
       expect(params.parse(shortest)).toStrictEqual(shortest)
       expect(params.parse(longest)).toStrictEqual(longest)
@@ -1394,7 +1394,7 @@ describe("the method table", () => {
       ["null in place of a value: an offer has nothing forgotten", { accountId, secrets: { token: null } }],
       ["an empty value", { accountId, secrets: { token: "" } }],
       ["a value that is spaces alone", { accountId, secrets: { token: "   " } }],
-      ["a value of 501 characters", { accountId, secrets: { token: "k".repeat(501) } }],
+      ["a value of 1,025 characters", { accountId, secrets: { token: "k".repeat(1_025) } }],
       ["a value with a line feed in it", { accountId, secrets: { token: "made-up\ntoken" } }],
       ["a value that is a number", { accountId, secrets: { token: 7 } }],
       ["the id of an offer made before", { accountId, secrets: { token: value }, offerId }]

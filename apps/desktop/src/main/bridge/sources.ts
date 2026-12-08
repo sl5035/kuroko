@@ -24,7 +24,7 @@ export interface SourceRequests {
 function unusable(): { ok: false; message: string } {
   return {
     ok: false,
-    message: t("Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line.")
+    message: t("Kuroko can't use that as a credential. Paste it again as the source shows it: 1,024 characters at most, on one line.")
   }
 }
 

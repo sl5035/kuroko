@@ -37,7 +37,7 @@ A data folder has one core.
 A key is never typed on the command line. A core the app did not start takes its keys from the environment of whatever starts it, `serve` or a command:
 
 - `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`.
-- White space around a value is dropped. A value that is then empty, or not 1 to 500 visible ASCII characters, spaces or tabs, counts as not set. So a key pasted with an invisible character, or copied from where it is shown masked, is not taken.
+- White space around a value is dropped. A value that is then empty, or not 1 to 1,024 visible ASCII characters, spaces or tabs, counts as not set. So a key pasted with an invisible character, or copied from where it is shown masked, is not taken.
 
 A source's credential is read by `sources connect` alone, and by no core. Its variable is `KUROKO_SOURCE_<SOURCE>_<SLOT>`, in capitals with an underscore before each capital letter of the slot: `KUROKO_SOURCE_FIXTURE_TOKEN` for the fixture source's `token`, `KUROKO_SOURCE_LINEAR_API_KEY` for Linear's `apiKey`, `KUROKO_SOURCE_GITHUB_TOKEN` for GitHub's `token`, `KUROKO_SOURCE_SLACK_USER_TOKEN` for Slack's `userToken`. Its value is held to the rule for a key. The command hands it to the core that serves the folder, which holds it until it stops. Nothing saves it, so a core the command started for itself is handed none: with a credential set and no core serving the folder, the command makes no account, says to run `kuroko serve --dev` first and exits with 1. The secret of a throwaway account, which a source's recording is made with, is read by the evaluation's `record` and `probe` alone, from a variable of their own (below).
 
