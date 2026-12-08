@@ -4,7 +4,6 @@ import { Worker } from "node:worker_threads"
 import zlib from "node:zlib"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { PDF_TASK } from "../../src/connectors/localfs/tasks"
-import { systemClock, type Clock } from "../../src/platform/clock"
 import {
   createWorkers,
   NetworkRefusedError,
@@ -27,15 +26,37 @@ const LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 32, memoryBytes: 1_073_74
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
 const MEBIBYTE = 2 ** 20
 
+/** A reading of the process's memory that the test sets, and what each of the seam's readings of it found. */
+interface Memory {
+  resident: number
+  /** What the seam's reading of this number, counted from 1, found, once the seam has taken it. */
+  reading(number: number): Promise<number>
+}
+
 /**
  * The real seam on the support script, with a clock that stands still until the test moves it and a reading of the process's
  * memory that the test sets; closed when the test finishes.
  */
-function seam(script: string | null = SCRIPT): { workers: Workers; clock: FakeClock; logger: MemoryLogger; memory: { resident: number } } {
+function seam(script: string | null = SCRIPT): { workers: Workers; clock: FakeClock; logger: MemoryLogger; memory: Memory } {
   const clock = new FakeClock()
   const logger = new MemoryLogger()
-  const memory = { resident: 0 }
-  const workers = createWorkers({ script, clock, logger, execArgv: EXEC_ARGV, residentMemory: () => memory.resident })
+  const found: number[] = []
+  const waiting = new Map<number, (value: number) => void>()
+  const memory: Memory = {
+    resident: 0,
+    reading: (number) =>
+      new Promise((resolve) => {
+        const taken = found[number - 1]
+        if (taken === undefined) waiting.set(number, resolve)
+        else resolve(taken)
+      })
+  }
+  const residentMemory = (): number => {
+    found.push(memory.resident)
+    waiting.get(found.length)?.(memory.resident)
+    return memory.resident
+  }
+  const workers = createWorkers({ script, clock, logger, execArgv: EXEC_ARGV, residentMemory })
   onTestFinished(() => workers.close())
   return { workers, clock, logger, memory }
 }
@@ -169,8 +190,8 @@ describe("createWorkers", () => {
     expect(await ended).toEqual({ ok: false, reason: "out_of_memory" })
     // A thread being ended can still be finishing a copy of a buffer it doubled.
     memory.resident = 3 * 1_073_741_824
-    // Another thread's answer takes real time, in which the ended thread exits and the next task begins.
-    await threadOf(seam().workers)
+    // The ended task read it as it began and at 100 ms: the third reading is the next task's start, after the ended thread exited.
+    expect(await memory.reading(3)).toBe(3 * 1_073_741_824)
     clock.advance(100)
     await clock.turn()
 
@@ -218,16 +239,15 @@ describe("createWorkers", () => {
 
   test("keeps a thread past its idle time while a task runs in it", async () => {
     const { workers, clock } = seam()
-    await threadOf(workers)
+    const first = await threadOf(workers)
     clock.advance(59_999)
-    const looping = ask(workers, "loop")
+    const during = threadOf(workers)
 
+    // Ended at its idle time, the thread would answer the task as exited, or leave the next task to another thread.
     clock.advance(1)
-    // Another thread's answer takes real time, in which a thread ended at its idle time would have told of its exit.
-    await threadOf(seam().workers)
-    clock.advance(LIMITS.timeMs - 1)
 
-    expect(await looping).toEqual({ ok: false, reason: "timeout" })
+    expect(await during).toBe(first)
+    expect(await threadOf(workers)).toBe(first)
   })
 
   test("starts a new thread for a task that asks another heap cap", async () => {
@@ -447,12 +467,23 @@ async function inflating(mebibytes: number): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-/** The real seam on the core's own tasks, reading the process's own memory; closed when the test finishes. */
-function pdfSeam(clock: Clock = new FakeClock()): { workers: Workers; logger: MemoryLogger } {
+/** The real seam on the core's own tasks, reading the process's own memory on a clock the test moves; closed when the test finishes. */
+function pdfSeam(): { workers: Workers; clock: FakeClock; logger: MemoryLogger } {
+  const clock = new FakeClock()
   const logger = new MemoryLogger()
   const workers = createWorkers({ script: PDF_SCRIPT, clock, logger, execArgv: EXEC_ARGV })
   onTestFinished(() => workers.close())
-  return { workers, logger }
+  return { workers, clock, logger }
+}
+
+/** The outcome, the clock moved on 100 ms at each turn of the event loop until it came, so that the seam reads the memory meanwhile. */
+async function readWhileDecoding(clock: FakeClock, outcome: Promise<WorkerOutcome>): Promise<WorkerOutcome> {
+  const looked = settling(outcome)
+  while (!looked.settled()) {
+    clock.advance(100)
+    await clock.turn()
+  }
+  return outcome
 }
 
 describe("the core's PDF task in a thread", () => {
@@ -520,20 +551,22 @@ describe("the core's PDF task in a thread", () => {
   })
 
   test("ends the thread of a PDF whose stream inflates past its memory bound, and runs the next task of the seam", async () => {
-    // The bound is read on the seam's clock while the thread decodes, so this seam runs on the real one.
-    const { workers, logger } = pdfSeam(systemClock())
-    const bounded: WorkerLimits = { ...limits, memoryBytes: 128 * MEBIBYTE }
+    const { workers, clock, logger } = pdfSeam()
+    // The clock moves at the pace of the test's turns, not the thread's: no time limit may end the task first.
+    const bounded: WorkerLimits = { ...limits, timeMs: Number.MAX_SAFE_INTEGER, memoryBytes: 128 * MEBIBYTE }
     const bomb = pdfOf(await inflating(256), "FlateDecode")
 
-    expect(await ask(workers, PDF_TASK, bomb, bounded)).toEqual({ ok: false, reason: "out_of_memory" })
+    expect(await readWhileDecoding(clock, ask(workers, PDF_TASK, bomb, bounded))).toEqual({ ok: false, reason: "out_of_memory" })
     expect(await ask(workers, PDF_TASK, onePage(), bounded)).toEqual({ ok: true, value: { pages: [TEXT] } })
     expect(logger.records[0]?.fields.grownBytes).toBeGreaterThanOrEqual(128 * MEBIBYTE)
   })
 
-  test("reads a PDF whose stream inflates to 64 MB within the bounds a PDF is read under", async () => {
-    const { workers } = pdfSeam(systemClock())
-    const bounds: WorkerLimits = { timeMs: 30_000, heapMb: 256, memoryBytes: 1_073_741_824 }
+  test("reads a PDF whose stream inflates to 64 MB within the heap cap and the memory bound a PDF is read under", async () => {
+    const { workers, clock } = pdfSeam()
+    // As above, no time limit: the memory is read at each turn while the thread decodes.
+    const bounds: WorkerLimits = { timeMs: Number.MAX_SAFE_INTEGER, heapMb: 256, memoryBytes: 1_073_741_824 }
+    const inflated = pdfOf(await inflating(64), "FlateDecode")
 
-    expect(await ask(workers, PDF_TASK, pdfOf(await inflating(64), "FlateDecode"), bounds)).toEqual({ ok: true, value: { pages: [TEXT] } })
+    expect(await readWhileDecoding(clock, ask(workers, PDF_TASK, inflated, bounds))).toEqual({ ok: true, value: { pages: [TEXT] } })
   })
 })
