@@ -82,7 +82,7 @@ export const SETTINGS = {
   // Names and words the speech-to-text provider is never sent, alone or as part of a longer term.
   "stt.blockedTerms": { schema: KEYTERMS_SCHEMA, default: [], window: true },
   // Whether a brief of who and what a meeting is about is made from the user's Google calendar. While this or meeting.cue is
-  // on, the calendar is read every five minutes; while both are off, Google is asked nothing and no calendar row is kept.
+  // on, the calendar is read every five minutes; while both are off, it is not read and no calendar row is kept.
   "meeting.brief": { schema: z.boolean(), default: false, window: true },
   // Whether the toolbar marks a calendar event from one minute before it to ten minutes after; it asks for the calendar as
   // meeting.brief does.

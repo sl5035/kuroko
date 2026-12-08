@@ -29,7 +29,7 @@ Kuroko asks Google for your account's address (`openid` and `email`), which name
 
 ## What Kuroko reads
 
-- **Only while the meeting brief or the cue is on.** Both are off, and the app has no control for either yet. While both are off, Kuroko asks Google nothing and keeps no row of your calendar.
+- **Only while the meeting brief or the cue is on.** Both are off, and the app has no control for either yet. While both are off, Kuroko reads none of your calendar and keeps no row of it.
 - **Your primary calendar's events from 30 minutes ago to 18 hours ahead,** every 5 minutes, and at once when Kuroko starts, when your Mac wakes and when the account is connected. A window that Google needs more than four pages of 250 events to give is not stored.
 - **Of each event:** its title, its times, its description as plain text, its organizer, the address, name and answer of each person invited, the address of its video call and its link in Google Calendar. Rooms are left out. A link in the description keeps its address as text, which nothing draws as a link.
 - **Left out, and erased here if it was read before:** a cancelled event, an all-day event, one you declined, one with nobody invited and no call, which is a block of your own time, and a recurring meeting that Google gives as its series rather than as the day's meeting.
