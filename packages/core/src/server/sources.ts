@@ -35,6 +35,7 @@ import {
 import type { Db } from "../store/database"
 import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
 import { limitedUntil, setAsideCounts } from "../store/streamRuns"
+import { sweepsShown } from "../store/sweeps"
 import type { CallContext, ServiceHandlers } from "./rpc"
 
 export interface SourcesDependencies extends ConnectorSeams {
@@ -72,7 +73,7 @@ type SourcesHandlers = Pick<
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
 // What is said of the reads of a stream that no job reads: one of an account the core does not run.
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const NOT_READ = { lastOkAt: null, lastError: null }
 // How an account the core does not run is listed, whatever it stores: its configuration has another shape, and nothing checks it.
 const UNMANAGED = {
@@ -120,10 +121,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     const { containers, since } = accountConfigSchema.parse(config)
     const read = new Map(rows.map((row) => [row.stream, row]))
     const now = clock.now()
-    // Three lookups an account, whatever the number of its streams.
+    // Four lookups an account, whatever the number of its streams.
     const limited = limitedUntil(db, id, isoTime(now))
     const nextRuns = openStreamRunTimes(db, SYNC_JOB, id)
     const setAside = setAsideCounts(db, id)
+    const sweeps = sweepsShown(db, id)
     return {
       ...named,
       managed: true,
@@ -147,7 +149,9 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
           lagMs: lastOkAt === null ? null : Math.max(0, now - Date.parse(lastOkAt)),
           nextRunAt: nextRuns.get(syncRequest(id, stream).key) ?? null,
           limitedUntil: limited,
-          setAside: setAside.get(stream) ?? 0
+          setAside: setAside.get(stream) ?? 0,
+          sweepHeld: sweeps.get(stream)?.held ?? null,
+          sweepFailed: sweeps.get(stream)?.failed ?? null
         }
       }),
       ...counts

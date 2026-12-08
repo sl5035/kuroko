@@ -20,6 +20,7 @@ import {
   storeListedPage,
   streamsToReread,
   sweepItemsToRead,
+  sweepsShown,
   type Db,
   type StreamRef,
   type Sweep,
@@ -708,5 +709,34 @@ describe("what is to be read again by id", () => {
 
     expect(streamsToReread(db, ACCOUNT)).toEqual(["both", "reading", "set-aside"])
     expect(streamsToReread(db, "acct-unknown")).toEqual([])
+  })
+})
+
+describe("what the list of sources shows of the sweeps", () => {
+  test("shows the held and the given-up sweeps of one account by their stream", () => {
+    const { db } = openTwoAccounts()
+    const of = (stream: string, accountId = ACCOUNT): StreamRef => ({ accountId, stream })
+    stage(db, of("held"), "held")
+    gathered(db, of("held"))
+    stage(db, of("given-up"), "listing")
+    giveUpSweep(db, of("given-up"), { error: "schema_drift", dueAt: at(9 + DAY), at: at(9) })
+    // As a stream whose own read was refused leaves its held sweep: it stands, and the day's sweep is given up beside it.
+    stage(db, of("blocked"), "held")
+    gathered(db, of("blocked"))
+    giveUpSweep(db, of("blocked"), { error: "forbidden", dueAt: at(10 + DAY), at: at(10) })
+    stage(db, of("idle"), "idle")
+    stage(db, of("confirmed"), "held")
+    confirmSweep(db, of("confirmed"), { heldAt: ENDED_AT, dueAt: at(9 + DAY), at: at(9) })
+    stage(db, of("held", OTHER_ACCOUNT), "held")
+
+    const held = { at: ENDED_AT, missing: GATHERED.missing, of: GATHERED.judged }
+    expect(sweepsShown(db, ACCOUNT)).toEqual(
+      new Map([
+        ["held", { held, failed: null }],
+        ["given-up", { held: null, failed: { at: at(9), error: "schema_drift" } }],
+        ["blocked", { held, failed: { at: at(10), error: "forbidden" } }]
+      ])
+    )
+    expect(sweepsShown(db, "acct-unknown")).toEqual(new Map())
   })
 })

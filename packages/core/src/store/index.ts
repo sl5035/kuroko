@@ -204,6 +204,7 @@ export {
   storeListedPage,
   streamsToReread,
   sweepItemsToRead,
+  sweepsShown,
   type HeldSweep,
   type Sweep,
   type SweepFailure,

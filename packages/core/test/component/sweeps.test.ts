@@ -1,8 +1,10 @@
+import type { Client } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { EventKind, ItemRef, SourceEvent } from "../../src/connectors/contract"
+import { StreamGoneError } from "../../src/connectors/errors"
 import { readHead, readSweep, type Db, type StreamRef } from "../../src/store/index"
 import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { comment, issue } from "../ingest/support"
+import { comment, issue, MINUTE } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import {
   caughtUp,
@@ -12,6 +14,7 @@ import {
   fetched,
   jobs,
   settled,
+  sinceStart,
   stopped,
   TOKEN,
   until,
@@ -51,6 +54,17 @@ function pausedListing(): ScriptedSource {
   return tracker
 }
 
+/** Twenty-five issues, of which the tracker's listing names the first four: a sweep misses 21 of the 25, and is held back. */
+function mostlyUnlisted(): ScriptedSource {
+  const tracker = listingTracker()
+  const events = Array.from({ length: 25 }, (_, n) => issue(`issue-${String(n + 1).padStart(2, "0")}`))
+  tracker
+    .stream("issues")
+    .yields(events)
+    .lists(page(events.slice(0, 4)))
+  return tracker
+}
+
 /** A core whose account was set to read the tracker's issues and has read them to their end: its first sweep is a day on. */
 async function issuesRead(tracker: ScriptedSource, temp?: TempHome) {
   const clock = clockAtStart()
@@ -59,6 +73,36 @@ async function issuesRead(tracker: ScriptedSource, temp?: TempHome) {
   await account.client.call("sources.configure", { accountId: account.accountId, containers: ["issues"], since: null })
   await caughtUp(account.testCore, account.db)
   return { ...account, clock, ref }
+}
+
+/**
+ * A core whose account read the tracker's issues to their end a minute after its check, so that its first sweep falls due a
+ * minute after its first daily check and is heard apart: the clock is moved through that sweep, and `told` holds the accounts
+ * each `sources.changed` named from the minute before it on.
+ */
+async function sweptApart(tracker: ScriptedSource, temp?: TempHome) {
+  const clock = clockAtStart()
+  const account = await withAccount(tracker, clock, temp)
+  const { testCore, client, db, accountId } = account
+  clock.advance(MINUTE)
+  await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+  await caughtUp(testCore, db)
+  clock.advance(DAY - MINUTE)
+  await caughtUp(testCore, db)
+  // A core answers a connection in order: by this answer, what the day's check told has been heard.
+  await client.call("health", {})
+  const told: string[][] = []
+  client.on("sources.changed", ({ accountIds }) => void told.push(accountIds))
+  clock.advance(MINUTE)
+  await caughtUp(testCore, db)
+  const ref: StreamRef = { accountId, stream: "issues" }
+  return { ...account, clock, ref, told }
+}
+
+/** The account's issues as the core lists them; what a sweep told before this call has been heard by its answer. */
+async function listedIssues(client: Client, accountId: string) {
+  const account = (await client.call("sources.list", {})).accounts.find((listed) => listed.accountId === accountId)
+  return account?.streams.find(({ stream }) => stream === "issues")
 }
 
 /** The cursors the tracker's listing was asked from, call by call. */
@@ -201,5 +245,46 @@ describe("a core that sweeps the streams it reads", () => {
     expect([count(db, "sweep"), count(db, "sweep_item"), db.all("SELECT id FROM source_account")]).toEqual([0, 0, []])
     expect(listedFrom(tracker)).toEqual([null])
     expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("a sweep that missed 21 of 25 shows in the list, tells that the list changed, and stands through a pause and a new start", async () => {
+    const tracker = mostlyUnlisted()
+    const temp = ownTempHome()
+    const first = await sweptApart(tracker, temp)
+    const { client, accountId, clock, told } = first
+
+    const held = await listedIssues(client, accountId)
+    const heard = [...told]
+    await client.call("sources.pause", { accountId })
+    const paused = await listedIssues(client, accountId)
+    await stopped(first.testCore)
+    clock.advance(1_000)
+    const second = await coreOver(tracker, clock, temp)
+
+    const sweepHeld = { at: sinceStart(DAY + MINUTE), missing: 21, of: 25 }
+    expect(held).toMatchObject({ sweepHeld, sweepFailed: null })
+    expect(heard).toEqual([[accountId]])
+    expect(paused?.sweepHeld).toEqual(sweepHeld)
+    // Listed before the second core holds a token: nothing of it is the read's or the credential's.
+    expect((await listedIssues(second.client, accountId))?.sweepHeld).toEqual(sweepHeld)
+    expect(fetched(tracker)).toEqual([])
+  })
+
+  test("a sweep whose listing fails shows the code on its stream, tells nothing, and goes once a sweep compares", async () => {
+    const tracker = listingTracker()
+    const events = threeIssues()
+    tracker.stream("issues").yields(events).lists({ fail: new StreamGoneError() }, page(events))
+    const { testCore, client, db, accountId, clock, told } = await sweptApart(tracker)
+
+    const failed = await listedIssues(client, accountId)
+    const heard = [...told]
+    clock.advance(DAY)
+    await caughtUp(testCore, db)
+
+    expect(failed).toMatchObject({ sweepHeld: null, sweepFailed: { at: sinceStart(DAY + MINUTE), error: "stream_gone" } })
+    expect(heard).toEqual([])
+    expect(sweepOutcomes(testCore)).toEqual(["failed", "compared"])
+    expect(listedFrom(tracker)).toEqual([null, null])
+    expect((await listedIssues(client, accountId))?.sweepFailed).toBeNull()
   })
 })

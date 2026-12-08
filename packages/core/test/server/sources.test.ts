@@ -13,6 +13,8 @@ import { KurokoError } from "../../src/platform/errors"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { sourcesHandlers, type SourcesDependencies } from "../../src/server/sources"
 import {
+  endSweep,
+  giveUpSweep,
   insertAccount,
   insertManagedAccount,
   leaseJob,
@@ -20,6 +22,7 @@ import {
   markStreamError,
   markStreamOk,
   openJob,
+  planSweep,
   readAccount,
   readAccountState,
   saveAccountConfig,
@@ -32,7 +35,8 @@ import {
   type AccountIdentity,
   type CheckAnswer,
   type Db,
-  type SourceAccount
+  type SourceAccount,
+  type StreamRef
 } from "../../src/store/index"
 import { createTestPlatform, ScriptedSource } from "../../src/testing/index"
 import {
@@ -81,9 +85,10 @@ const WORK = { accountId: ACCOUNT, source: "fixture", label: "A made-up workspac
 const NOTHING_HELD = { streams: [], events: 0, chunks: 0, failures: 0 }
 // What a stream says of its reading while no run has touched it, and what the list says of its reads where no job reads it.
 const NOT_READ = { lastOkAt: null, lastError: null }
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
-// And in an account the core runs, while the stream was never read to its end and nothing is queued, limited or set aside.
-const NOT_QUEUED = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+// And in an account the core runs, while the stream was never read to its end, nothing is queued, limited or set aside, and no
+// sweep is held or was given up.
+const NOT_QUEUED = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0, sweepHeld: null, sweepFailed: null }
 
 // Two ids of the form a core draws for the accounts it connects: a source's secret is named after such an id.
 const OWN = "01JE0ACCT0000000000000000A"
@@ -298,6 +303,16 @@ function streamRows({ db }: Bench): unknown[] {
      FROM sync_stream WHERE account_id = ? ORDER BY stream`,
     OWN
   )
+}
+
+/**
+ * Holds a stream's sweep back `heldAt` milliseconds after the bench's start, as the sweep job holds one whose listing named 4
+ * of the 25 items it judged: the next is due a day after it.
+ */
+function holdSweep(db: Db, ref: StreamRef, heldAt: number): void {
+  planSweep(db, ref, { dueAt: afterMs(heldAt), at: afterMs(heldAt) })
+  db.run("UPDATE sweep SET judged = 25, missing = 21 WHERE account_id = ? AND stream = ?", ref.accountId, ref.stream)
+  endSweep(db, ref, { phase: "held", dueAt: afterMs(heldAt + 86_400_000), at: afterMs(heldAt) })
 }
 
 /** Every job the queue holds, by kind and key, with whether a runner holds it and from when it may run. */
@@ -760,6 +775,37 @@ describe("sources.list", () => {
       { reason: "unreadable_item", attempts: 1, at: at(0), nextAt: at(5) }
     )
     bench.clock.advance(30_000)
+    const { listed } = await serving(bench)
+
+    expect((await listed(ACCOUNT))?.streams).toEqual([{ stream: "docs", lastOkAt: at(0), lastError: null, ...NOT_RUN }])
+  })
+
+  test("a stream lists the sweep that is held for it and the last one given up, and null otherwise", async () => {
+    const bench = openBench()
+    const of = (stream: string): StreamRef => ({ accountId: OWN, stream })
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments", "docs", "archive"])
+    holdSweep(bench.db, of("issues"), 300_000)
+    planSweep(bench.db, of("comments"), { dueAt: at(0), at: at(0) })
+    giveUpSweep(bench.db, of("comments"), { error: "stream_gone", dueAt: afterMs(360_000 + 86_400_000), at: at(6) })
+    planSweep(bench.db, of("docs"), { dueAt: at(0), at: at(0) })
+    const { listed } = await serving(bench)
+
+    expect((await listed(OWN))?.streams).toEqual([
+      { stream: "issues", ...NOT_READ, ...NOT_QUEUED, sweepHeld: { at: at(5), missing: 21, of: 25 } },
+      { stream: "comments", ...NOT_READ, ...NOT_QUEUED, sweepFailed: { at: at(6), error: "stream_gone" } },
+      // A sweep that waits for its day, and a stream no sweep was planned for yet.
+      { stream: "docs", ...NOT_READ, ...NOT_QUEUED },
+      { stream: "archive", ...NOT_READ, ...NOT_QUEUED }
+    ])
+  })
+
+  test("a stream of an account the core does not run lists both as null, whatever its sweep's row holds", async () => {
+    const bench = openBench()
+    const docs: StreamRef = { accountId: ACCOUNT, stream: "docs" }
+    markStreamOk(bench.db, docs, { windowEnd: at(0), at: at(0) })
+    holdSweep(bench.db, docs, 0)
+    giveUpSweep(bench.db, docs, { error: "stream_gone", dueAt: afterMs(60_000 + 86_400_000), at: at(1) })
     const { listed } = await serving(bench)
 
     expect((await listed(ACCOUNT))?.streams).toEqual([{ stream: "docs", lastOkAt: at(0), lastError: null, ...NOT_RUN }])

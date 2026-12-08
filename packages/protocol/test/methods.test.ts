@@ -44,7 +44,7 @@ const CHANGED: Settings = {
   "sources.endpoints": { fixture: "http://localhost:4010" }
 }
 // What a stream says of its reading while no job reads it.
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const MEETING = {
   meetingId: "made-up-meeting",
   title: "Cutover check-in",
@@ -163,7 +163,14 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
           candidate: null,
           streams: [
             { stream: "channel:launch", lastOkAt: TIME, lastError: null, ...NOT_RUN },
-            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET", ...NOT_RUN }
+            {
+              stream: "channel:random",
+              lastOkAt: null,
+              lastError: "ECONNRESET",
+              ...NOT_RUN,
+              sweepFailed: { at: LATER, error: "stream_gone" }
+            },
+            { stream: "channel:design", lastOkAt: TIME, lastError: null, ...NOT_RUN, sweepHeld: { at: LATER, missing: 21, of: 25 } }
           ],
           events: 54,
           chunks: 33,
@@ -833,6 +840,34 @@ describe("the method table", () => {
       const behind = { ...STREAM, stream: "side", lagMs: 86_400_000, setAside: 0 }
 
       expect(result.parse(account({ streams: [read, behind] }))).toStrictEqual(account({ streams: [read, behind] }))
+    })
+
+    it("a stream's held sweep takes a time and two counts, and a given-up one a time and a code, and nothing else", () => {
+      const held = { at: TIME, missing: 21, of: 25 }
+      const failed = { at: LATER, error: "stream_gone" }
+      // A stream whose sweep is held can show the last one given up beside it: the day's sweep of a stream whose read is refused.
+      const taken = [
+        { ...STREAM, sweepHeld: held },
+        { ...STREAM, stream: "side", sweepFailed: failed },
+        { ...STREAM, stream: "both", sweepHeld: held, sweepFailed: failed }
+      ]
+      const refused: [string, object][] = [
+        ["a held sweep with a member more", { ...STREAM, sweepHeld: { ...held, judged: 25 } }],
+        ["a held sweep that missed fewer than no items", { ...STREAM, sweepHeld: { ...held, missing: -1 } }],
+        ["a held sweep that judged fewer than no items", { ...STREAM, sweepHeld: { ...held, of: -1 } }],
+        ["a held sweep whose time is none", { ...STREAM, sweepHeld: { ...held, at: "yesterday" } }],
+        ["a held sweep without its time", { ...STREAM, sweepHeld: { missing: 21, of: 25 } }],
+        ["a given-up sweep with a message beside its code", { ...STREAM, sweepFailed: { ...failed, message: "The source went away." } }],
+        ["a given-up sweep whose time is none", { ...STREAM, sweepFailed: { ...failed, at: "yesterday" } }],
+        ["a given-up sweep without its code", { ...STREAM, sweepFailed: { at: LATER } }],
+        ["a stream that does not say whether a sweep is held", { ...STREAM, sweepHeld: undefined }],
+        ["a stream that does not say whether a sweep was given up", { ...STREAM, sweepFailed: undefined }]
+      ]
+
+      expect(result.parse(account({ streams: taken }))).toStrictEqual(account({ streams: taken }))
+      expect(refused.map(([label, stream]) => [label, result.safeParse(account({ streams: [stream] })).success])).toEqual(
+        refused.map(([label]) => [label, false])
+      )
     })
 
     it.each([
@@ -1901,6 +1936,8 @@ describe("the method table", () => {
         nextRunAt: string | null
         limitedUntil: string | null
         setAside: number | null
+        sweepHeld: { at: string; missing: number; of: number } | null
+        sweepFailed: { at: string; error: string } | null
       }[]
       events: number
       chunks: number

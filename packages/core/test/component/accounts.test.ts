@@ -241,8 +241,9 @@ describe("a core that is handed a secret of an account", () => {
 })
 
 describe("a core that checks an account and is told what it reads", () => {
-  // What the list says of a stream at the moment it was read to its end, beside its next poll: nothing holds it or is set aside.
-  const JUST_READ = { lagMs: 0, limitedUntil: null, setAside: 0 }
+  // What the list says of a stream at the moment it was read to its end, beside its next poll: nothing holds it or is set aside,
+  // and no sweep is held or was given up.
+  const JUST_READ = { lagMs: 0, limitedUntil: null, setAside: 0, sweepHeld: null, sweepFailed: null }
 
   /** The jobs a core's queue holds, as it stores them. */
   function queued(testCore: TestCore): unknown[] {

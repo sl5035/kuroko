@@ -35,6 +35,8 @@ import {
 const OTHER_TOKEN = "made-up-numbat-token"
 // A time before every event the shared helpers make, for an account that is set to read nothing older.
 const JUNE = "2026-06-01T00:00:00.000Z"
+// What the list says of a stream's sweep while none is held and none was given up.
+const NO_SWEEP = { sweepHeld: null, sweepFailed: null }
 
 /** A tracker that offers the given streams, for a core to be handed in the fixture's place. */
 function trackerOf(...streams: string[]): ScriptedSource {
@@ -890,7 +892,7 @@ describe("a core that reads its accounts in the background", () => {
     clock.advance(1)
     await caughtUp(testCore, db)
 
-    const atItsEnd = { stream: "issues", lastOkAt: sinceStart(0), lastError: null, lagMs: 0, limitedUntil: null, setAside: 0 }
+    const atItsEnd = { stream: "issues", lastOkAt: sinceStart(0), lastError: null, lagMs: 0, limitedUntil: null, setAside: 0, ...NO_SWEEP }
     expect(read).toEqual([{ ...atItsEnd, nextRunAt: sinceStart(60_000) }])
     // 1 ms before its poll the stream was read 59,999 ms ago. At the poll it is read again, and stands a minute further.
     expect(nearly).toEqual([{ ...atItsEnd, lagMs: 59_999, nextRunAt: sinceStart(60_000) }])
@@ -914,7 +916,7 @@ describe("a core that reads its accounts in the background", () => {
     clock.advance(1)
     await caughtUp(testCore, db)
 
-    const held = { stream: "issues", lastOkAt: null, lastError: null, lagMs: null, setAside: 0 }
+    const held = { stream: "issues", lastOkAt: null, lastError: null, lagMs: null, setAside: 0, ...NO_SWEEP }
     // Seven batches are stored and the stream's end is still to come: until the limit's time nothing is asked, and at it the read goes on.
     expect(limited).toEqual([{ ...held, nextRunAt: sinceStart(600_000), limitedUntil: sinceStart(600_000) }])
     expect(nearly).toEqual(limited)
@@ -933,7 +935,16 @@ describe("a core that reads its accounts in the background", () => {
     await caughtUp(testCore, db)
 
     expect((await listed(client, accountId))?.streams).toEqual([
-      { stream: "issues", lastOkAt: null, lastError: "forbidden", lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+      {
+        stream: "issues",
+        lastOkAt: null,
+        lastError: "forbidden",
+        lagMs: null,
+        nextRunAt: null,
+        limitedUntil: null,
+        setAside: 0,
+        ...NO_SWEEP
+      }
     ])
   })
 })
@@ -1245,7 +1256,7 @@ describe("a core that is told the Mac woke", () => {
     clock.advance(1)
     await caughtUp(testCore, db)
 
-    const unread = { stream: "issues", lastOkAt: null, lastError: "unavailable", lagMs: null, limitedUntil: null, setAside: 0 }
+    const unread = { stream: "issues", lastOkAt: null, lastError: "unavailable", lagMs: null, limitedUntil: null, setAside: 0, ...NO_SWEEP }
     expect(away).toEqual({ asked: 3, stream: { ...unread, nextRunAt: sinceStart(360_000 + 1_800_000) }, runs: 3 })
     // Tried 10,000 ms into its wait of 30 minutes, the source was away once more: that is a first failure, tried again a minute on.
     expect(woken).toEqual({ asked: 4, stream: { ...unread, nextRunAt: sinceStart(370_000 + 60_000) }, runs: 1 })
@@ -1352,7 +1363,16 @@ describe("a core that is told the Mac woke", () => {
 
     const first = ["issues", null]
     const again = ["issues", from]
-    const unread = { stream: "issues", lastOkAt: null, lastError: code, lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+    const unread = {
+      stream: "issues",
+      lastOkAt: null,
+      lastError: code,
+      lagMs: null,
+      nextRunAt: null,
+      limitedUntil: null,
+      setAside: 0,
+      ...NO_SWEEP
+    }
     expect(left).toEqual({ asked: [first], stream: unread, checks: 1 })
     // The run that ended so asked for no next one, and no check queued the stream: the wake alone had it read, from its
     // start where the cursor had expired and from its cursor otherwise.

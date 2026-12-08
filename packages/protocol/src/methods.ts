@@ -100,7 +100,13 @@ const STREAM_SCHEMA = z.strictObject({
   // Until when the stream's source is asked nothing: it refused for asking too often, or Kuroko keeps a pace of its own.
   limitedUntil: TIME_SCHEMA.nullable(),
   // How many of its items are set aside to be read again by id; null for a stream no job reads.
-  setAside: COUNT_SCHEMA.nullable()
+  setAside: COUNT_SCHEMA.nullable(),
+  // A sweep of the stream that changed nothing and waits to be confirmed: since `at`, `missing` of the `of` items Kuroko
+  // holds of the stream were not among those its source lists. Null while no sweep waits.
+  sweepHeld: z.strictObject({ at: TIME_SCHEMA, missing: COUNT_SCHEMA, of: COUNT_SCHEMA }).nullable(),
+  // The last comparison with everything the source lists that was given up: when, and a short code, never a message. Null
+  // once a later one ended compared or held, and for a stream no job reads.
+  sweepFailed: z.strictObject({ at: TIME_SCHEMA, error: z.string() }).nullable()
 })
 
 const ACCOUNT_SCHEMA = z.strictObject({

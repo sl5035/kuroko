@@ -148,7 +148,9 @@ describe("a core that has loaded the small workspace", () => {
             lagMs: null,
             nextRunAt: null,
             limitedUntil: null,
-            setAside: null
+            setAside: null,
+            sweepHeld: null,
+            sweepFailed: null
           })),
           events: 70,
           chunks: 34,

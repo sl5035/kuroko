@@ -56,7 +56,7 @@ function at(year: number, month: number, day: number, hour = 9, minute = 0): str
 }
 
 /** What a stream says of its reading while no job of the core reads it. */
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 
 /** A source that is connected and holds nothing, as the core lists one it does not run itself, unless the test says more. */
 function source(accountId: string, more: Partial<Source> = {}): Source {

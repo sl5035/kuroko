@@ -333,6 +333,24 @@ export function forgetSweepItems(db: Db, { accountId, stream }: StreamRef, objec
   }
 }
 
+/** What the list shows of the sweeps of an account, by the stream's name: only streams with a held or a given-up sweep. */
+export function sweepsShown(db: Db, accountId: string): Map<string, SweepShown> {
+  const rows = db.all<Pick<SweepRow, "phase" | "heldAt" | "missing" | "judged" | "failedAt" | "failedError"> & { stream: string }>(
+    `SELECT stream, phase, held_at AS heldAt, missing, judged, failed_at AS failedAt, failed_error AS failedError FROM sweep
+     WHERE account_id = ? AND ((phase = 'held' AND held_at IS NOT NULL) OR failed_at IS NOT NULL)`,
+    accountId
+  )
+  return new Map(
+    rows.map(({ stream, phase, heldAt, missing, judged, failedAt, failedError }) => [
+      stream,
+      {
+        held: phase === "held" && heldAt !== null ? { at: heldAt, missing, of: judged } : null,
+        failed: toFailure(failedAt, failedError)
+      }
+    ])
+  )
+}
+
 /** The streams of an account that have something to be read again by id: an item set aside with a time, or a sweep's hand-over. */
 export function streamsToReread(db: Db, accountId: string): string[] {
   return db
@@ -345,7 +363,10 @@ export function streamsToReread(db: Db, accountId: string): string[] {
 }
 
 function toSweep({ cursorJson, failedAt, failedError, ...sweep }: SweepRow): Sweep {
+  return { ...sweep, cursor: cursorJson === null ? null : JSON.parse(cursorJson), failed: toFailure(failedAt, failedError) }
+}
+
+function toFailure(failedAt: string | null, failedError: string | null): SweepFailure | null {
   // The table's check keeps the two together: a row holds both or neither.
-  const failed = failedAt === null || failedError === null ? null : { at: failedAt, error: failedError }
-  return { ...sweep, cursor: cursorJson === null ? null : JSON.parse(cursorJson), failed }
+  return failedAt === null || failedError === null ? null : { at: failedAt, error: failedError }
 }

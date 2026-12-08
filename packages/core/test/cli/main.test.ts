@@ -139,7 +139,7 @@ const UNMANAGED = {
   secrets: [],
   candidate: null
 }
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const ACCOUNT = {
   accountId: "fixture-plans",
   source: "fixture",
@@ -2282,12 +2282,16 @@ describe("what the commands print of text that came from elsewhere", () => {
   })
 
   test("sources and status print an account's id, source, label, streams and errors the same way", async () => {
+    const swept = {
+      sweepHeld: { at: "2026-03-03T09:00:00.000Z", missing: 21, of: 25 },
+      sweepFailed: { at: "2026-03-02T09:00:00.000Z", error: `stream_gone${UPPER}` }
+    }
     const account = {
       ...ACCOUNT,
       accountId: `fixture-${ESCAPE}`,
       source: `fix${UPPER}ture`,
       label: `the "${FORGED}" ${UPPER}`,
-      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}`, ...NOT_RUN }]
+      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}`, ...NOT_RUN, ...swept }]
     }
     const standIn = await answeringCore({ health: { ...HEALTHY, coreVersion: `1.0${ESCAPE}` }, "sources.list": { accounts: [account] } })
     const [sources, status] = [ownHost(), ownHost()]
@@ -2298,7 +2302,7 @@ describe("what the commands print of text that came from elsewhere", () => {
     const label = '"the \\"plan\\nstatus: FAKE LINE\\" \\u007f\\u009b31m"'
     expect(sources.stdout().split("\n")).toEqual([
       `fixture-${SHOWN}: fix\\u007f\\u009b31mture ${label}, connected, 1 event, 1 chunk, 0 failures`,
-      `  st${SHOWN}: never read through, last run failed with E\\u007f\\u009b31m`,
+      `  st${SHOWN}: never read through, last run failed with E\\u007f\\u009b31m, last sweep failed with stream_gone\\u007f\\u009b31m at 2026-03-02T09:00:00.000Z, a sweep is held: 21 of 25 items were not listed`,
       ""
     ])
     expect(controls(sources.stdout())).toEqual(["\n", "\n"])
