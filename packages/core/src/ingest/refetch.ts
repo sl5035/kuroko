@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { EVENT_KINDS, type EventKind, type ItemFailure, type ItemRef, type Reading } from "../connectors/contract"
+import { EVENT_KINDS, type EventKind, type GoneItem, type ItemFailure, type ItemRef, type Reading } from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import type { Random } from "../platform/random"
 import {
@@ -12,6 +12,7 @@ import {
   type SourceAccount,
   type StreamRef
 } from "../store/accounts"
+import { countChunksNaming } from "../store/chunks"
 import type { Db } from "../store/database"
 import { readHead } from "../store/events"
 import { dropPassedLimits, limitedUntil, saveLimit } from "../store/streamRuns"
@@ -25,6 +26,8 @@ import { isRead, outcomeOfFailure, RUN_LIMIT_MS, type RunOutcome, type SyncJobSe
 
 /** The most items one run asks a source for by id. */
 export const REFETCH_ITEMS = 50
+/** The most chunks that the removals in one part of a reading may take away; one removal that takes more is a part of its own. */
+export const REMOVAL_PART_CHUNKS = 100
 /** How long a re-read or a sweep waits after a run that found its source unavailable, in milliseconds. */
 export const UNAVAILABLE_WAIT_MS = 1_800_000
 /** The reason an item is recorded as failing with when a read by id that asked for it said nothing of it. */
@@ -50,7 +53,7 @@ interface Rejected {
   path: string | null
 }
 
-/** What a read by id answered, as it is stored. */
+/** What a read by id answered, or one part of it, as it is stored. */
 interface Answer {
   reading: Reading
   /** The items answered under the other of their two kinds: what they failed with under the kind they were asked with goes. */
@@ -174,13 +177,33 @@ async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobSt
   const stored = { inserted: 0, failures: 0, missed: 0 }
   const rejected: Rejected = { items: 0, path: null }
 
-  /** Stores what the source answered about some of the items, and adds it to what the run stored. */
-  const keep = (reading: Reading, of: ItemRef[]): void => {
-    const appended = storeAnswer(seams, ref, source, answerOf(db, ref, source, reading, of, swept))
-    if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
-    stored.inserted += appended.inserted
-    stored.failures += appended.failures
+  /** Stores what the source answered about some of the items, in parts, and adds it to what the run stored; a stop ends it. */
+  const keep = async (reading: Reading, of: ItemRef[]): Promise<Asked> => {
+    const answer = answerOf(db, ref, source, reading, of, swept)
     stored.missed += reading.events.filter((event) => unlisted.has(event.objectId)).length
+    let parts = 0
+    const store = (part: Answer): void => {
+      const appended = storePart(seams, ref, source, part)
+      if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+      stored.inserted += appended.inserted
+      stored.failures += appended.failures
+      parts += 1
+    }
+    const first = firstPart(source, answer)
+    if (first !== undefined) store(first)
+    let left = answer.reading.gone
+    while (left.length > 0) {
+      if (parts > 0) {
+        // One part, then the event loop gets its turn. A stop that came meanwhile stores no further part: what the later
+        // parts name waits as it was, to be asked for again.
+        await clock.turn()
+        if (signal.aborted) return { end: "stopped" }
+      }
+      const removals = removalsByWeight(db, ref.accountId, source, left)
+      left = left.slice(removals.length)
+      store(removalsPart(source, answer, removals))
+    }
+    return { end: "read" }
   }
 
   /** Asks the source about some of the items, and stores what it answers. */
@@ -201,8 +224,7 @@ async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobSt
     }
     // An answer that came after the read was called off is not stored: the account may be on its way out.
     if (signal.aborted) return { end: "stopped" }
-    keep(reading, of)
-    return { end: "read" }
+    return keep(reading, of)
   }
 
   const record = (fields: Record<string, number | string>): void => {
@@ -270,11 +292,7 @@ function answerOf(db: Db, ref: StreamRef, source: string, reading: Reading, aske
   const gone = reading.gone.filter(
     ({ objectId, how }) => ids.has(objectId) && !(how === "hidden" && isLiveElsewhere(db, ref, source, objectId))
   )
-  const named = new Set([
-    ...reading.events.map((event) => itemKey(event)),
-    ...gone.map(({ kind, objectId }) => itemKey({ source, kind, objectId })),
-    ...reading.failures.map((failure) => itemKey(failure))
-  ])
+  const named = namesIn(source, { ...reading, gone })
   const answers = (kind: EventKind | undefined, objectId: string): boolean =>
     kind !== undefined && named.has(itemKey({ source, kind, objectId }))
   const otherKind = asked.filter(({ kind, objectId }) => answers(OTHER_KIND[kind], objectId))
@@ -293,8 +311,65 @@ function isLiveElsewhere(db: Db, { accountId, stream }: StreamRef, source: strin
   return head !== undefined && head.op === "upsert" && head.stream !== stream
 }
 
-/** Stores a read by id's answer in one transaction, with the end of what it answered under other kinds and of the hand-over. */
-function storeAnswer(seams: SyncJobSeams, ref: StreamRef, source: string, { reading, otherKind, handedOver }: Answer): AppendResult {
+/** The keys of the items a reading names: by an event, an entry of `gone` or a failure. */
+function namesIn(source: string, { events, gone, failures }: Reading): Set<string> {
+  return new Set([
+    ...events.map((event) => itemKey(event)),
+    ...gone.map(({ kind, objectId }) => itemKey({ source, kind, objectId })),
+    ...failures.map((failure) => itemKey(failure))
+  ])
+}
+
+/**
+ * The part of an answer stored first: its events and its failures, and the end of the hand-over for what no removal names.
+ * Undefined where it would store and forget nothing.
+ */
+function firstPart(source: string, { reading, otherKind, handedOver }: Answer): Answer | undefined {
+  const removed = new Set(reading.gone.map(({ objectId }) => objectId))
+  const part = { ...reading, gone: [] }
+  const forgotten = handedOver.filter((objectId) => !removed.has(objectId))
+  if (part.events.length === 0 && part.failures.length === 0 && forgotten.length === 0) return undefined
+  return { reading: part, otherKind: namedAsOtherKind(source, part, otherKind), handedOver: forgotten }
+}
+
+/** The part of an answer that stores the removals given: a removal ends an item's failure, and its hand-over, with it. */
+function removalsPart(source: string, { reading, otherKind, handedOver }: Answer, gone: GoneItem[]): Answer {
+  const removed = new Set(gone.map(({ objectId }) => objectId))
+  const part = { at: reading.at, events: [], gone, failures: [] }
+  return {
+    reading: part,
+    otherKind: namedAsOtherKind(source, part, otherKind),
+    handedOver: handedOver.filter((objectId) => removed.has(objectId))
+  }
+}
+
+/** Those of the items that a reading names under the other of their two kinds. */
+function namedAsOtherKind(source: string, reading: Reading, items: readonly ItemRef[]): ItemRef[] {
+  const named = namesIn(source, reading)
+  return items.filter(({ kind, objectId }) => {
+    const other = OTHER_KIND[kind]
+    return other !== undefined && named.has(itemKey({ source, kind: other, objectId }))
+  })
+}
+
+/**
+ * The removals one part takes from the front of `gone`: the first whatever it weighs, and those after it while the chunks that
+ * name their objects, counted now, come to no more than REMOVAL_PART_CHUNKS. An object no chunk names weighs 1.
+ */
+function removalsByWeight(db: Db, accountId: string, source: string, gone: readonly GoneItem[]): GoneItem[] {
+  const part: GoneItem[] = []
+  let weight = 0
+  for (const entry of gone) {
+    const chunks = Math.max(1, countChunksNaming(db, { accountId, source, objectId: entry.objectId }))
+    if (part.length > 0 && weight + chunks > REMOVAL_PART_CHUNKS) break
+    part.push(entry)
+    weight += chunks
+  }
+  return part
+}
+
+/** Stores a part of a read by id's answer in one transaction, with the end of what it answers under other kinds and of the hand-over. */
+function storePart(seams: SyncJobSeams, ref: StreamRef, source: string, { reading, otherKind, handedOver }: Answer): AppendResult {
   const { db } = seams
   return db.transaction(() => {
     const appended = appendReading(seams, { ...ref, source, reading, holdAtFirstFailure: true })

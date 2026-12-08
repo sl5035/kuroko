@@ -23,6 +23,7 @@ import {
   beginListing,
   beginSweep,
   compareStep,
+  countChunksNaming,
   endSweep,
   finishAnswer,
   insertAccount,
@@ -56,6 +57,7 @@ import {
   append,
   at,
   comment,
+  deriveQueued,
   HOUR,
   issue,
   NEVER,
@@ -347,6 +349,51 @@ function rereadHolding(
 ): { clock: TurnHoldingClock; running: Promise<RunSummary> } {
   const clock = new TurnHoldingClock(bench.clock.now())
   return { clock, running: runDue(bench, rereadHandlers({ ...seams, clock }, entry), { limit: 1 }) }
+}
+
+/** Lets go of each turn a run holds from now on, until the run has ended. */
+async function letGo(clock: TurnHoldingClock, running: Promise<RunSummary>): Promise<RunSummary> {
+  const run = { over: false }
+  const ended = running.finally(() => {
+    run.over = true
+  })
+  while (!run.over) {
+    clock.release()
+    await eventLoopTurn()
+  }
+  return ended
+}
+
+/**
+ * Stores issues in the account's issues with so many comments on each, and cuts them all: what names an issue is its own
+ * chunk and one chunk for each comment, titled after it.
+ */
+async function storeCommented(bench: Bench, comments: Readonly<Record<string, number>>): Promise<void> {
+  for (const [objectId, count] of Object.entries(comments)) {
+    storeIn(bench, "issues", [
+      issue(objectId),
+      ...Array.from({ length: count }, (_, n) => comment(`${objectId}-comment-${n}`, { parentId: objectId }))
+    ])
+  }
+  await deriveQueued(bench)
+}
+
+/** How many chunks name an object of the tracker in the account. */
+function chunksNaming(db: Db, objectId: string): number {
+  return countChunksNaming(db, { accountId: OWN, source: SOURCE, objectId })
+}
+
+/** How the comments the store holds stand: how many are live, and how many out of sight. */
+function commentHeads(db: Db): unknown[] {
+  return db.all("SELECT op, count(*) AS comments FROM object_head WHERE kind = 'comment' GROUP BY op ORDER BY op")
+}
+
+/** Sets each item aside, due now, and has the tracker say by id that it was deleted. */
+function deletedById({ db, tracker }: TrackerBench, ...objectIds: string[]): void {
+  for (const objectId of objectIds) {
+    setAside(db, objectId)
+    tracker.stream("issues").answers(objectId, "deleted")
+  }
 }
 
 /** The records of the re-read's runs, in order. */
@@ -1469,6 +1516,221 @@ describe("a read by id that is rejected for a reply that does not fit", () => {
     expect(failing(db)).toEqual([failed("b", "item_unread", 1, after(0)), failed("c", "item_unread", 1, after(0))])
     expect(rereads(db)).toEqual([])
     expect(runRecords(desk.bench)).toStrictEqual([runRecord(3, { outcome: "stopped" })])
+  })
+})
+
+describe("the removals of a read by id", () => {
+  test("removals that take 100 chunks in all are one part, and one more is another", async () => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    const ids = ["a", "b", "c"]
+    await storeCommented(desk.bench, { a: 49, b: 49, c: 0 })
+    deletedById(desk.bench, ...ids)
+    answeredFrom(db, "c")
+    queueRefetches(desk.bench, OWN, ["issues"])
+    const weights = ids.map((id) => chunksNaming(db, id))
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    const held = { turns: clock.waiting, heads: ids.map((id) => headOf(db, id)?.op), erased: [...desk.erased] }
+    await letGo(clock, running)
+
+    expect(weights).toEqual([50, 50, 1])
+    expect(held).toEqual({ turns: 1, heads: ["tombstone", "tombstone", "upsert"], erased: [] })
+    expect(ids.map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "tombstone", "tombstone"])
+    // Told once the part that took the answer's words is stored.
+    expect(desk.erased).toEqual([["answer-1"]])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(3, { outcome: "read", inserted: 3, failures: 0, missed: 0 })])
+  })
+
+  test("removals that take 101 chunks in all are two parts", async () => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { a: 49, b: 50 })
+    deletedById(desk.bench, "a", "b")
+    queueRefetches(desk.bench, OWN, ["issues"])
+    const weights = ["a", "b"].map((id) => chunksNaming(db, id))
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    const held = { turns: clock.waiting, heads: ["a", "b"].map((id) => headOf(db, id)?.op) }
+    await letGo(clock, running)
+
+    expect(weights).toEqual([50, 51])
+    expect(held).toEqual({ turns: 1, heads: ["tombstone", "upsert"] })
+    expect(["a", "b"].map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "tombstone"])
+  })
+
+  test("a removal that takes more than 100 chunks by itself is a part of its own, and is stored whole", async () => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { a: 100, b: 0 })
+    deletedById(desk.bench, "a", "b")
+    queueRefetches(desk.bench, OWN, ["issues"])
+    const weights = ["a", "b"].map((id) => chunksNaming(db, id))
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    const held = {
+      turns: clock.waiting,
+      heads: ["a", "b"].map((id) => headOf(db, id)?.op),
+      comments: commentHeads(db),
+      chunks: chunksNaming(db, "a")
+    }
+    await letGo(clock, running)
+
+    expect(weights).toEqual([101, 1])
+    expect(held).toEqual({ turns: 1, heads: ["tombstone", "upsert"], comments: [{ op: "absent", comments: 100 }], chunks: 0 })
+    expect(headOf(db, "b")).toMatchObject({ op: "tombstone" })
+  })
+
+  test("what a reading says of its events and failures is stored before its removals", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", issue("b")).answers("c", { failure: "item_unread" })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { d1: 1, d2: 1 })
+    setAside(db, "b")
+    setAside(db, "c")
+    deletedById(desk.bench, "d1", "d2")
+    queueRefetches(desk.bench, OWN, ["issues"])
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    const held = { turns: clock.waiting, heads: ["b", "d1", "d2"].map((id) => headOf(db, id)?.op), failures: failing(db) }
+    await letGo(clock, running)
+
+    // An item a removal answers is failing until the part that stores the removal.
+    expect(held).toEqual({
+      turns: 1,
+      heads: ["upsert", "upsert", "upsert"],
+      failures: [
+        failed("c", "item_unread", 2, after(3_600_000)),
+        failed("d1", "item_unread", 1, after(0)),
+        failed("d2", "item_unread", 1, after(0))
+      ]
+    })
+    expect(["d1", "d2"].map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "tombstone"])
+    expect(failing(db)).toEqual([failed("c", "item_unread", 2, after(3_600_000))])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(4, { outcome: "read", inserted: 3, failures: 1, missed: 0 })])
+  })
+
+  test("a removal of an object no chunk names weighs 1, so one more after 100 chunks is another part", async () => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { a: 99 })
+    // Stored once the cut is over: no chunk names it.
+    storeIn(desk.bench, "issues", [issue("b")])
+    deletedById(desk.bench, "a", "b")
+    queueRefetches(desk.bench, OWN, ["issues"])
+    const weights = ["a", "b"].map((id) => chunksNaming(db, id))
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    const held = { turns: clock.waiting, heads: ["a", "b"].map((id) => headOf(db, id)?.op) }
+    await letGo(clock, running)
+
+    expect(weights).toEqual([100, 0])
+    expect(held).toEqual({ turns: 1, heads: ["tombstone", "upsert"] })
+    expect(headOf(db, "b")).toMatchObject({ op: "tombstone" })
+  })
+
+  test("a stop between two parts stores no further part, and what is left is asked for again", async () => {
+    const desk = openDesk()
+    const { db, tracker } = desk.bench
+    await storeCommented(desk.bench, { a: 100, b: 0, m: 0 })
+    deletedById(desk.bench, "a", "b")
+    // The stream's sweep found `m` missing, and its source has deleted it too.
+    tracker.stream("issues").answers("m", "deleted")
+    sweepTo(db, ISSUES, "reading", ["a", "b"])
+    queueRefetches(desk.bench, OWN, ["issues"])
+    const listed = [
+      { stream: "issues", objectId: "a", found: "listed" },
+      { stream: "issues", objectId: "b", found: "listed" }
+    ]
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    desk.stops.stop(OWN)
+    await letGo(clock, running)
+    const stopped = {
+      heads: ["a", "b", "m"].map((id) => headOf(db, id)?.op),
+      failures: failing(db),
+      gathered: gathered(db),
+      jobs: rereads(db)
+    }
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    // What the later part named waits as it was: the set-aside item due with its count, the handed-on one still gathered.
+    expect(stopped).toEqual({
+      heads: ["tombstone", "upsert", "upsert"],
+      failures: [failed("b", "item_unread", 1, after(0))],
+      gathered: [...listed, { stream: "issues", objectId: "m", found: "missing" }],
+      jobs: []
+    })
+    expect(["b", "m"].map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "tombstone"])
+    expect([failing(db), gathered(db), readSweep(db, ISSUES)?.phase]).toEqual([[], listed, "idle"])
+    expect(fetched(tracker)).toEqual([
+      ["a", "b", "m"],
+      ["b", "m"]
+    ])
+    expect(runRecords(desk.bench)).toStrictEqual([
+      runRecord(3, { outcome: "stopped" }),
+      runRecord(2, { outcome: "read", inserted: 2, failures: 0, missed: 0 })
+    ])
+  })
+
+  test("an item a removal answers under its other kind is failing until the part that stores the removal, and then no longer", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", issue("b")).answers("y", "deleted")
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { a: 100 })
+    deletedById(desk.bench, "a")
+    setAside(db, "b")
+    // Set aside as an issue that the store never held, and said to be deleted as a pull request.
+    setAside(db, "y")
+    const asPullRequest = answering(tracker, (reading) => ({
+      ...reading,
+      gone: reading.gone.map((entry) => (entry.objectId === "y" ? { ...entry, kind: "pull_request" as const } : entry))
+    }))
+    queueRefetches(desk.bench, OWN, ["issues"])
+
+    // The parts: the event of `b`, the removal of `a`, the removal of `y`. A stop comes in the turn after the second.
+    const { clock, running } = rereadHolding(desk, asPullRequest)
+    await eventLoopTurn()
+    clock.release()
+    await eventLoopTurn()
+    desk.stops.stop(OWN)
+    await letGo(clock, running)
+    const stopped = { heads: ["a", "b"].map((id) => headOf(db, id)?.op), failures: failing(db), jobs: rereads(db) }
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, asPullRequest)
+
+    expect(stopped).toEqual({ heads: ["tombstone", "upsert"], failures: [failed("y", "item_unread", 1, after(0))], jobs: [] })
+    expect(failing(db)).toEqual([])
+    expect(rereads(db)).toEqual([])
+    expect(fetched(tracker)).toEqual([["a", "b", "y"], ["y"]])
+  })
+
+  test("a single item's reading of the pass one at a time is stored in parts too", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("a", issue("a")).answers("c", issue("c"))
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { b: 100 })
+    setAside(db, "a")
+    deletedById(desk.bench, "b")
+    setAside(db, "c")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk, rejecting(tracker, unfitTogether))
+
+    expect(fetched(tracker)).toEqual([["a", "b", "c"], ["a"], ["b"], ["c"]])
+    expect(["a", "b", "c"].map((id) => headOf(db, id)?.op)).toEqual(["upsert", "tombstone", "upsert"])
+    expect(commentHeads(db)).toEqual([{ op: "absent", comments: 100 }])
+    expect(runRecords(desk.bench)).toStrictEqual([runRecord(3, { outcome: "read", inserted: 3, failures: 0, missed: 0 })])
   })
 })
 

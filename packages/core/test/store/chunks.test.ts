@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import {
   chunkedUnits,
+  countChunksNaming,
   deleteAccount,
   deleteAccountRows,
   deleteChunksFrom,
@@ -348,6 +349,42 @@ describe("the objects a chunk names", () => {
     expect(before).toHaveLength(6)
     expect(db.all("SELECT id FROM chunk")).toEqual([{ id: "c0ffee" }])
     expect(names(db)).toEqual(named(1, "m0", "m1", "m2"))
+  })
+})
+
+describe("countChunksNaming", () => {
+  const ISSUE = { accountId: ACCOUNT, source: "linear", objectId: "issue-1" }
+  const spanOf = (objectId: string): ChunkSpan => ({ objectId, eventSeq: 4, start: 0, end: 26 })
+
+  test("counts each chunk that names an object once, by a span or by its title", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const tracked = { ...CHUNK, source: "linear", ordinal: 0 }
+    writeChunk(db, { ...tracked, id: "the issue", unitKey: "object:issue-1", unitKind: "issue", spans: [spanOf("issue-1")] })
+    for (const id of ["c1", "c2"]) {
+      const titled = { title: "Comment on ENG-142 Rotate the signing keys", titleObjectId: "issue-1" }
+      writeChunk(db, { ...tracked, ...titled, id, unitKey: `object:${id}`, unitKind: "comment", spans: [spanOf(id)] })
+    }
+    // A thread's first message, named by a span of the chunk and by its title.
+    writeChunk(db, { ...CHUNK, titleObjectId: "m1" })
+
+    expect([
+      countChunksNaming(db, ISSUE),
+      countChunksNaming(db, { ...ISSUE, objectId: "c1" }),
+      countChunksNaming(db, { accountId: ACCOUNT, source: "slack", objectId: "m1" }),
+      countChunksNaming(db, { ...ISSUE, objectId: "issue-9" }),
+      countChunksNaming(db, { ...ISSUE, accountId: OTHER_ACCOUNT }),
+      countChunksNaming(db, { ...ISSUE, source: "github" })
+    ]).toEqual([3, 1, 1, 0, 0, 0])
+  })
+
+  test("counts by the index of the objects chunks name, and reads no chunk", () => {
+    const { db } = openBench()
+    writeChunk(db, { ...CHUNK, titleObjectId: "m0" })
+
+    const plan = planOf(db, (noting) => countChunksNaming(noting, { accountId: ACCOUNT, source: "slack", objectId: "m1" }))
+
+    expect(plan).toBe("SEARCH chunk_object USING COVERING INDEX chunk_object_object (account_id=? AND source=? AND object_id=?)")
   })
 })
 
