@@ -105,14 +105,19 @@ export interface Spent {
 }
 
 /**
- * A reply arrives as pieces of text and calls, each call told once its arguments are whole, then exactly one end event. A reply the
- * provider refuses has none: its stream throws the refusal. The end's usage is null when the provider gave no count of the reply,
- * which is not a count of nothing. Its replay is there when it stops for `tool_calls`, and only then.
+ * A reply arrives as pieces of text and calls, each call told once its arguments are whole, then exactly one end event. A refused
+ * reply has none: its stream throws the refusal. The end's usage is null when the provider gave no count, which is not a count of nothing.
  */
 export type LlmEvent =
   | { type: "text"; text: string }
   | { type: "tool_call"; call: LlmToolCall }
-  | { type: "end"; usage: LlmUsage | null; stop: "complete" | "length" | "tool_calls"; replay?: LlmReplay }
+  | {
+      type: "end"
+      usage: LlmUsage | null
+      stop: "complete" | "length" | "tool_calls"
+      /** Present when the reply stops for `tool_calls`, and only then. */
+      replay?: LlmReplay
+    }
 
 /** Whether a request asks for anything of tool calling: tools, a choice of tool, rounds of calls, or a cache mark for turns. */
 export function asksForTools({ tools, toolChoice, toolRounds, cacheTurns }: LlmRequest): boolean {
