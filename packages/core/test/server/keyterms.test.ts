@@ -1,6 +1,6 @@
 import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioChannel, type AudioFrame } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import type { Reading } from "../../src/connectors/contract"
+import { personRef, type Reading } from "../../src/connectors/contract"
 import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { appendReading } from "../../src/ingest/append"
 import { syncStream } from "../../src/ingest/sync"
@@ -9,8 +9,8 @@ import type { SttProviderName } from "../../src/live/stt/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { createKeytermSource, KEYTERM_PEOPLE_MS } from "../../src/server/keyterms"
 import { setAccountStatus, writeSetting, writeSettings } from "../../src/store/index"
-import { createTestPlatform, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
-import { ACCOUNT, NEVER, openBench, type Bench } from "../ingest/support"
+import { createTestPlatform, FakeClock, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
+import { ACCOUNT, append, issue, NEVER, openBench, person, removal, type Bench } from "../ingest/support"
 import { textsOf } from "../live/stt/support"
 import { planOf } from "../store/support"
 import { clockAfter, liveParts, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "./support"
@@ -195,6 +195,25 @@ describe("the key terms for a provider", () => {
     hide("slack", "slack:user:U01")
 
     expect(createKeytermSource(bench)("deepgram")).toEqual(FROM_SAMPLE.filter((term) => term !== "Sam Whitlock"))
+  })
+
+  test.each(["tombstone", "absent"] as const)("name a person an item named in the last 30 days also once that item is gone: %s", (op) => {
+    const bench = openBench(new FakeClock(Date.parse("2026-11-20T12:00:00.000Z")))
+    writeSettings(bench.db, { "stt.keyterms": true }, bench.logger)
+    // His own entry is older than 30 days, and the issue assigned to him is not.
+    const own = person("q1", { displayName: "Quentin Okoro", handle: "qokoro", email: null }, { occurredAt: "2026-09-01T00:00:00.000Z" })
+    const assigned = issue(
+      "issue-9",
+      { key: "OPS-9", refs: { assignee: [personRef("linear", "q1")] } },
+      { occurredAt: "2026-11-15T00:00:00.000Z" }
+    )
+    append(bench, [own, assigned])
+    const named = createKeytermSource(bench)("deepgram")
+    append(bench, [removal(op, assigned, "2026-11-16T00:00:00.000Z")])
+
+    expect(named).toEqual(["Quentin Okoro", "OPS"])
+    // The time he was last named stays, while the issue's prefix goes with the issue.
+    expect(createKeytermSource(bench)("deepgram")).toEqual(["Quentin Okoro"])
   })
 
   test("are read afresh at each call: a term stored between two calls is in the second list, and the switch turned off empties the third", async () => {
