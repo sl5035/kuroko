@@ -38,6 +38,8 @@ export interface WatchBench {
   lookUp: NameLookup
   /** Every candidate the listener was handed, in order. */
   candidates: Candidate[]
+  /** Called first at each call of the listener, with the candidate it is told of; a test sets it to look at what stands then. */
+  onTold: (candidate: Candidate) => void
   /** What the listener was told, and when a candidate's work ended and why, as "nominated 1 at 0", "asked 1 owner at 300", "ended 1 deadline at 8000". */
   told: string[]
   /** Thrown by the listener at every call while it is set. */
@@ -69,6 +71,7 @@ export function openWatchBench(): WatchBench {
       return seams.known.get(name) ?? []
     },
     candidates: [],
+    onTold: () => {},
     told: [],
     listenerFails: null,
     said: []
@@ -90,6 +93,7 @@ export function openWatchBench(): WatchBench {
     },
     listener: {
       nominated(candidate) {
+        seams.onTold(candidate)
         seams.candidates.push(candidate)
         const place = placeOf(candidate)
         note(`nominated ${place}`)
@@ -97,6 +101,7 @@ export function openWatchBench(): WatchBench {
         if (seams.listenerFails !== null) throw seams.listenerFails
       },
       asked(candidate, kind) {
+        seams.onTold(candidate)
         note(`asked ${placeOf(candidate)} ${kind}`)
         if (seams.listenerFails !== null) throw seams.listenerFails
       }

@@ -218,6 +218,24 @@ describe("the watch for questions, at a turn's end", () => {
     expect(bench.candidates.map(({ names }) => names)).toEqual([[MAYA, HERON_EXPORT]])
     expect(records(bench)).toMatchObject([{ names: 2 }])
   })
+
+  test("writes a candidate's record before it tells the listener: inserted with its names before nominated, judged before asked", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.reply([{ pauseMs: 300 }, verdict("ask", "owner")])
+    bench.known.set("maya", [MAYA])
+    const storedWhenTold: CandidateRecord[][] = []
+    bench.onTold = () => void storedWhenTold.push(records(bench))
+
+    turnOf(bench, "Did Maya finish the heron export?")
+    await wait(bench, 300)
+
+    const id = bench.candidates[0]?.id
+    expect(bench.told).toEqual(["nominated 1 at 0", "asked 1 owner at 300"])
+    expect(storedWhenTold).toMatchObject([
+      [{ id, outcome: "pending", verdict: null, names: 1 }],
+      [{ id, outcome: "judged", verdict: "ask", kind: "owner", classifyMs: 300, names: 1 }]
+    ])
+  })
 })
 
 describe("the watch for questions, and the classifier", () => {
@@ -485,6 +503,21 @@ describe("the watch for questions, letting go", () => {
     expect(meetingCandidates(bench.models.db, MEETING)).toMatchObject([{ outcome: "stopped" }])
     expect(records(bench)).toMatchObject([{ meetingId: "meeting-2", firstSeq: 1, lastSeq: 1, outcome: "judged" }])
     expect(messages(bench).at(-1)).toBe(`<heard>${CENSUS}</heard>`)
+  })
+
+  test("starts afresh for another meeting also when it first hears of it at a turn's end: the turn left open before is not judged", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.replyAlways([verdict("ask", "date")])
+
+    say(bench, "system", SIGN_OFF)
+    openMeeting(bench, "meeting-2")
+    endTurn(bench)
+    turnOf(bench, CENSUS)
+    await bench.clock.turn()
+
+    expect(heard(bench)).toEqual([CENSUS])
+    expect(meetingCandidates(bench.models.db, MEETING)).toEqual([])
+    expect(records(bench)).toMatchObject([{ meetingId: "meeting-2", firstSeq: 1, lastSeq: 1, outcome: "judged" }])
   })
 })
 

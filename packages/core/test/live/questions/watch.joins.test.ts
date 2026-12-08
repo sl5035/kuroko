@@ -115,6 +115,25 @@ describe("the watch for questions, when the other side goes on at once", () => {
     ])
   })
 
+  test("joins a turn with no end mark to a line that begins before the turn's end, as a client's own times may place it", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.reply([{ pauseMs: 2_400 }, verdict("ask", "owner")]).replyAlways([verdict("ask", "date")])
+
+    say(bench, "system", BROKEN_OFF, { startMs: 0, endMs: 1_000 })
+    endTurn(bench, "system", 2_000)
+    await until(bench, 500)
+    say(bench, "system", REST, { startMs: 1_900, endMs: 2_600 })
+    endTurn(bench, "system", 2_600)
+    await bench.clock.turn()
+
+    expect(heard(bench)).toEqual([BROKEN_OFF, WHOLE])
+    expect(bench.told).toEqual(["nominated 1 at 0", "ended 1 superseded at 500", "nominated 2 at 500", "asked 2 date at 500"])
+    expect(records(bench)).toMatchObject([
+      { firstSeq: 1, lastSeq: 1, outcome: "superseded" },
+      { firstSeq: 1, lastSeq: 2, turnEndMs: 2_600, joined: true, outcome: "judged" }
+    ])
+  })
+
   test.each([
     ["a full stop", "."],
     ["a question mark", "?"],
@@ -338,6 +357,25 @@ describe("the watch for questions, when a turn breaks off", () => {
     }
   )
 
+  test("joins a turn called unfinished, though it ends in a full stop, to a line that begins before the turn's end", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.reply([{ pauseMs: 300 }, verdict("unfinished", "other")]).replyAlways([verdict("ask", "date")])
+    const withFullStop = `${BROKEN_OFF}.`
+
+    say(bench, "system", withFullStop, { startMs: 0, endMs: 1_000 })
+    endTurn(bench, "system", 2_000)
+    await until(bench, 500)
+    say(bench, "system", REST, { startMs: 1_900, endMs: 2_600 })
+    endTurn(bench, "system", 2_600)
+    await bench.clock.turn()
+
+    expect(heard(bench)).toEqual([withFullStop, `${withFullStop} ${REST}`])
+    expect(records(bench)).toMatchObject([
+      { firstSeq: 1, lastSeq: 1, joined: false, verdict: "unfinished" },
+      { firstSeq: 1, lastSeq: 2, turnEndMs: 2_600, joined: true, outcome: "judged", verdict: "ask" }
+    ])
+  })
+
   test("carries no turn the classifier called unfinished into a turn that ended before the verdict came", async () => {
     const bench = openWatchBench()
     bench.models.openai.reply([{ pauseMs: 2_000 }, verdict("unfinished", "other")]).replyAlways([verdict("ask", "date")])
@@ -354,6 +392,34 @@ describe("the watch for questions, when a turn breaks off", () => {
     expect(records(bench)).toMatchObject([
       { firstSeq: 1, lastSeq: 1, verdict: "unfinished" },
       { firstSeq: 2, lastSeq: 2, joined: false }
+    ])
+  })
+
+  test("carries a turn called unfinished into the turn that waits on that verdict alone, never into one that waits on another", async () => {
+    const bench = openWatchBench()
+    bench.models.openai
+      .reply([{ pauseMs: 2_000 }, verdict("unfinished", "other")])
+      .reply([{ pauseMs: 2_400 }, verdict("no", "other")])
+      .replyAlways([verdict("ask", "date")])
+
+    say(bench, "system", BROKEN_OFF, { startMs: 0, endMs: 1_000 })
+    endTurn(bench, "system", 1_000)
+    await until(bench, 500)
+    // Each line begins 1,500 ms after the turn before it ends: its turn waits on the verdict on that turn.
+    say(bench, "system", SIGN_OFF, { startMs: 2_500, endMs: 3_000 })
+    endTurn(bench, "system", 3_000)
+    await until(bench, 1_000)
+    say(bench, "system", REST, { startMs: 4_500, endMs: 5_000 })
+    // The first turn is called unfinished while the third waits on the second's verdict.
+    await until(bench, 2_000)
+    endTurn(bench, "system", 5_000)
+    await until(bench, 2_900)
+
+    expect(heard(bench)).toEqual([BROKEN_OFF, SIGN_OFF, REST])
+    expect(records(bench)).toMatchObject([
+      { firstSeq: 1, lastSeq: 1, joined: false, verdict: "unfinished", classifyMs: 2_000 },
+      { firstSeq: 2, lastSeq: 2, joined: false, verdict: "no", classifyMs: 2_400 },
+      { firstSeq: 3, lastSeq: 3, joined: false, verdict: "ask" }
     ])
   })
 
