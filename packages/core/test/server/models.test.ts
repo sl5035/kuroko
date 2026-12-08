@@ -149,6 +149,18 @@ describe("models.list", () => {
     expect(providers.openai.listings).toHaveLength(2)
   })
 
+  test("is refused as not_configured once the core is told to forget the key it listed with, and asks the provider nothing more", async () => {
+    const { client, providers } = await keyedCore()
+    providers.openai.listReply(LISTED)
+    await client.call("models.list", { provider: "openai" })
+    await client.call("secrets.set", { name: "openai.apiKey", value: null })
+
+    const refusal = client.call("models.list", { provider: "openai" })
+
+    await expect(refusal).rejects.toMatchObject({ code: "not_configured", details: { missing: ["openai.apiKey"] } })
+    expect(providers.openai.listings).toHaveLength(1)
+  })
+
   test("is answered internal when the listing fails as no provider does, which is not logged as a failure of the provider's", async () => {
     const { client, providers, platform } = await keyedCore()
     providers.openai.listReply(LISTED, [{ fail: new Error("a made-up fault of the core's own") }])
