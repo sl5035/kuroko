@@ -4,7 +4,17 @@ import { useCoreCall, useCoreStatus } from "@/lib/core"
 import { counted } from "@/lib/diagnostics"
 import { useRefreshWhileVisible } from "@/lib/hooks"
 import { unreadOf } from "@/lib/unread"
-import { costInWords, durationInDigits, usageRead, usageSince, type RoleUsage, type SpeechUsage, type UsagePeriods } from "@/lib/usage"
+import {
+  budgetWords,
+  costInWords,
+  durationInDigits,
+  usageRead,
+  usageSince,
+  type BudgetWords,
+  type RoleUsage,
+  type SpeechUsage,
+  type UsagePeriods
+} from "@/lib/usage"
 import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
 import { SettingsUnread } from "./SettingsUnread"
 
@@ -31,19 +41,24 @@ const SPEECH_COLUMNS: ReadonlyArray<{ name: string; numeric: boolean }> = [
 ]
 
 /**
- * What the core's model calls used, by role, and under it what its speech-to-text streams came to, by provider: today,
- * and over the last seven days.
+ * Where the cap on what Kuroko spends by itself stands, then what the core's model calls used, by role, and under it
+ * what its speech-to-text streams came to, by provider: today, and over the last seven days.
  */
 export function SettingsUsage() {
   const since = usageSince(new Date())
   const today = useCoreCall("usage.summary", { since: since.today })
   const week = useCoreCall("usage.summary", { since: since.week })
+  const budget = useCoreCall("usage.budget", {})
   const read = usageRead(today, week)
-  const unread = unreadOf(useCoreStatus(), read)
+  const unread = unreadOf(useCoreStatus(), {
+    data: read.data === null || budget.data === null ? null : read.data,
+    error: read.error ?? budget.error
+  })
   const reload = useCallback((): void => {
     today.reload()
     week.reload()
-  }, [today.reload, week.reload])
+    budget.reload()
+  }, [today.reload, week.reload, budget.reload])
   useRefreshWhileVisible(reload, REFRESH_MS)
 
   return (
@@ -54,8 +69,21 @@ export function SettingsUsage() {
         )}
       </p>
       <SettingsUnread unread={unread} retry={reload} />
+      {budget.data && <Cap words={budgetWords(budget.data)} />}
       {read.data && <Periods periods={read.data} />}
       {read.data && <Speech speech={read.data.speech} />}
+    </div>
+  )
+}
+
+/** The cap, what counted toward it and what was spent beside it, and what it pauses: a paragraph a line. */
+function Cap({ words }: { words: BudgetWords }) {
+  return (
+    <div className="space-y-2">
+      <p className="max-w-prose text-body text-fg-2">{words.cap}</p>
+      <p className="max-w-prose text-body text-fg-2">{words.beside}</p>
+      {words.unpriced !== null && <p className="max-w-prose text-body text-fg-2">{words.unpriced}</p>}
+      <p className="max-w-prose text-body text-fg-2">{words.paused}</p>
     </div>
   )
 }
