@@ -1,4 +1,4 @@
-import { isSourceName, SOURCE_SECRET_SLOTS, type EventParams, type MethodResult } from "@kuroko/protocol"
+import { isSourceName, SOURCE_SECRET_SLOTS, type DoctorCheck, type EventParams, type MethodResult } from "@kuroko/protocol"
 
 type Health = MethodResult<"health">
 type Account = MethodResult<"sources.list">["accounts"][number]
@@ -100,6 +100,21 @@ export function describeStatus(health: Health, accounts: Account[]): string {
     backupsLine(health.backups),
     ...(accounts.length === 0 ? ["sources: none"] : ["sources:", ...accounts.flatMap(accountLines).map((line) => `  ${line}`)])
   ])
+}
+
+/** Each check of the doctor on a line of its own: its status, id and code, each column as wide as its widest value, then its fields. */
+export function describeChecks(checks: DoctorCheck[]): string {
+  const widest = (column: (check: DoctorCheck) => string): number => Math.max(...checks.map((check) => column(check).length))
+  const [statusWidth, idWidth, codeWidth] = [widest(({ status }) => status), widest(({ id }) => id), widest(({ code }) => code)]
+  return lines(
+    checks.map(({ status, id, code, fields }) => {
+      // The protocol holds an id, a code and a field's name to plain forms; a field's text can be any text.
+      const named = Object.entries(fields).map(([name, value]) => `${name}=${printable(String(value))}`)
+      const columns = [status.padEnd(statusWidth), id.padEnd(idWidth)]
+      // The code is padded only when fields follow it, so that no line ends in blanks.
+      return [...columns, ...(named.length === 0 ? [code] : [code.padEnd(codeWidth), named.join(" ")])].join("  ")
+    })
+  )
 }
 
 /** Each connected account with what it holds, and under it each of its streams with how its last runs went. */

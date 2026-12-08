@@ -35,6 +35,7 @@ import {
   describeAnswerFailure,
   describeAnswerLine,
   describeCheck,
+  describeChecks,
   describeConnected,
   describeFacts,
   describeMeeting,
@@ -65,6 +66,7 @@ export interface CliIo extends EntryHost {
 
 export type Command =
   | { name: "status" | "secrets" | "usage"; home: string; json: boolean }
+  | { name: "doctor"; home: string; json: boolean; deep: boolean }
   | { name: "sources"; home: string; json: boolean; action?: SourceAction }
   | { name: "settings"; home: string; json: boolean; changes?: SettingChanges }
   | { name: "serve"; home: string; dev: boolean }
@@ -114,6 +116,9 @@ const USAGE = `usage: kuroko <command> [options]
 
   status [--home <dir>] [--json]
       print the health of the core, its background work and its sources
+  doctor [--deep] [--home <dir>] [--json]
+      run the core's checks: the database, search by meaning, the clock, the speech-to-text key, each source's credential;
+      --deep also has SQLite check every table, which holds the core meanwhile and is not done during a meeting
   serve [--home <dir>] [--dev]
       run the core in the foreground until interrupted; --dev also serves the development methods
   seed <folder> [--home <dir>]
@@ -201,6 +206,9 @@ const NO_CORE_TO_ERASE =
   "no core serves this data folder, and an account is erased in the background, by a core that goes on running: run `kuroko serve` first"
 const NO_BACKUP = "no backup is in this data folder's backups: name one with --from <file>"
 const RESTORE_WHILE_SERVED = "a core serves this data folder: quit Kuroko, or stop `kuroko serve`, then restore"
+// Said first on a core the command started: the environment gives it no source's credential, so its source checks find none.
+const CORE_OF_ITS_OWN =
+  "No core runs on this data folder, so this command started one: it holds only the keys the environment gives, and no source's credential."
 // The flags each verb of `sources` takes: those of the listing, and beside them its own.
 const SOURCE_FLAGS = { home: TEXT, json: SWITCH } as const
 const CONNECT_FLAGS = { ...SOURCE_FLAGS, label: TEXT, options: TEXT } as const
@@ -264,6 +272,10 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
     case "usage": {
       const flags = parseFlags(rest, { home: TEXT, json: SWITCH })
       return { name, home: homeOf(flags.home), json: flags.json ?? false }
+    }
+    case "doctor": {
+      const flags = parseFlags(rest, { home: TEXT, json: SWITCH, deep: SWITCH })
+      return { name, home: homeOf(flags.home), json: flags.json ?? false, deep: flags.deep ?? false }
     }
     case "sources": {
       // Read once with every flag a verb takes, to find the verb, and then with that verb's own: another verb's flag is unknown.
@@ -446,6 +458,8 @@ async function answer(command: Question, client: Client, means: Means): Promise<
       const { accounts } = await client.call("sources.list", {})
       return { text: command.json ? json({ health, sources: accounts }) : describeStatus(health, accounts) }
     }
+    case "doctor":
+      return doctor(command, client, means.ownCore)
     case "sources":
       return sources(command, client, means)
     case "seed":
@@ -489,6 +503,19 @@ async function answer(command: Question, client: Client, means: Means): Promise<
     case "meetings":
       return meetings(command, client)
   }
+}
+
+/**
+ * Runs the core's checks and, when `deep` asks for it, then has SQLite check every table, whose check takes the place of the
+ * store's. A check that failed fails the command; one that warns, or could not tell, does not.
+ */
+async function doctor({ json: asJson, deep }: Extract<Command, { name: "doctor" }>, client: Client, ownCore: boolean): Promise<Answer> {
+  const { checks: ran } = await client.call("doctor.run", {})
+  // Asked only once the run has answered: holding the core table by table would eat into the time the run's checks have.
+  const stored = deep ? (await client.call("doctor.checkStore", {})).check : undefined
+  const checks = stored === undefined ? ran : ran.map((check) => (check.id === "store" ? stored : check))
+  const text = asJson ? json({ checks }) : `${ownCore ? `${CORE_OF_ITS_OWN}\n` : ""}${describeChecks(checks)}`
+  return checks.some(({ status }) => status === "fail") ? { text, problem: "a check failed" } : { text }
 }
 
 async function sources({ json: asJson, action }: Extract<Command, { name: "sources" }>, client: Client, means: Means): Promise<Answer> {

@@ -46,6 +46,9 @@ const USAGE = `usage: kuroko <command> [options]
 
   status [--home <dir>] [--json]
       print the health of the core, its background work and its sources
+  doctor [--deep] [--home <dir>] [--json]
+      run the core's checks: the database, search by meaning, the clock, the speech-to-text key, each source's credential;
+      --deep also has SQLite check every table, which holds the core meanwhile and is not done during a meeting
   serve [--home <dir>] [--dev]
       run the core in the foreground until interrupted; --dev also serves the development methods
   seed <folder> [--home <dir>]
@@ -287,6 +290,13 @@ describe("parseCommand", () => {
     expect(parseCommand(["status", "--json", "--home=/data/kuroko"], io)).toEqual({ name: "status", home: "/data/kuroko", json: true })
   })
 
+  test("reads doctor with the folder it names, whether JSON was asked for and whether every table is to be checked", () => {
+    const doctor = { name: "doctor", home: "/data/kuroko", json: false, deep: false }
+
+    expect(parseCommand(["doctor", "--home", "/data/kuroko"], io)).toEqual(doctor)
+    expect(parseCommand(["doctor", "--deep", "--json", "--home=/data/kuroko"], io)).toEqual({ ...doctor, json: true, deep: true })
+  })
+
   test("reads serve with the folder it names and whether the development methods were asked for", () => {
     expect(parseCommand(["serve", "--home", "relative/folder"], io)).toEqual({ name: "serve", home: "relative/folder", dev: false })
     expect(parseCommand(["serve", "--dev", "--home=/data/kuroko"], io)).toEqual({ name: "serve", home: "/data/kuroko", dev: true })
@@ -459,6 +469,7 @@ describe("parseCommand", () => {
 
     expect(parseCommand(["status"], io)).toEqual({ name: "status", home: development, json: false })
     expect(parseCommand(["serve"], io)).toEqual({ name: "serve", home: development, dev: false })
+    expect(parseCommand(["doctor", "--deep"], io)).toMatchObject({ home: development })
     expect(parseCommand(["sources"], io)).toMatchObject({ home: development })
     expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
@@ -493,6 +504,10 @@ describe("parseCommand", () => {
     [["status", "--home="], "--home needs a folder"],
     [["serve", "--home", ""], "--home needs a folder"],
     [["serve", "--dev=wombat-value"], "an option is missing its value, or was given one it does not take"],
+    [["doctor", "store"], "unexpected argument"],
+    [["doctor", "--dev"], "unknown option"],
+    [["doctor", "--deep=wombat-value"], "an option is missing its value, or was given one it does not take"],
+    [["doctor", "--home="], "--home needs a folder"],
     [["sources", "wombat-value"], SOURCES_WHAT],
     [["sources", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
@@ -812,6 +827,151 @@ describe("kuroko status", () => {
     expect(await runCommand(["status"], host)).toBe(1)
 
     expect(host.stderr()).toBe('kuroko: KurokoError: KUROKO_HOME = "relative/folder" is not an absolute path\n')
+  })
+})
+
+describe("kuroko doctor", () => {
+  // What a stand-in for a core answers doctor.run with, unless a test says otherwise: a check with nothing more to say, one
+  // with two fields, and one whose field names its source. None failed. Under them, what the command prints of them.
+  const CHECKS = [
+    { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} },
+    { id: "clock", status: "ok", code: "clock_ok", fields: { host: "api.github.com", macAheadMs: -1_200 } },
+    { id: "source.github-1", status: "unknown", code: "no_credential", fields: { source: "github" } }
+  ]
+  const PRINTED = [
+    "warn     vectors          no_embedding_model",
+    "ok       clock            clock_ok            host=api.github.com macAheadMs=-1200",
+    "unknown  source.github-1  no_credential       source=github"
+  ]
+  const STORE_OK = { id: "store", status: "ok", code: "store_ok", fields: { schemaVersion: 14, databaseBytes: 4_096_000, logBytes: 0 } }
+  const STARTED_ONE =
+    "No core runs on this data folder, so this command started one: it holds only the keys the environment gives, and no source's credential."
+
+  test("prints a line for each check, its status, id and code in columns and after them its fields, and exits with 0 when none failed", async () => {
+    const standIn = await answeringCore({ "doctor.run": { checks: CHECKS } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe([...PRINTED, ""].join("\n"))
+    expect(host.stderr()).toBe("")
+    expect(standIn.calls()).toEqual([{ method: "doctor.run", params: {} }])
+  })
+
+  test("--json prints the checks as one line of JSON, exactly as the core answered, and nothing else", async () => {
+    const standIn = await answeringCore({ "doctor.run": { checks: CHECKS } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`${JSON.stringify({ checks: CHECKS })}\n`)
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--deep then has SQLite check every table, and prints that check where the store's stood, with --json too", async () => {
+    const stored = { id: "store", status: "ok", code: "store_checked", fields: { tables: 31 } }
+    const standIn = await answeringCore({ "doctor.run": { checks: [STORE_OK, ...CHECKS] }, "doctor.checkStore": { check: stored } })
+    const [text, asJson] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["doctor", "--deep", ...homeFlag(standIn.home)], text)).toBe(0)
+    expect(await runCommand(["doctor", "--deep", "--json", ...homeFlag(standIn.home)], asJson)).toBe(0)
+
+    expect(text.stdout()).toBe(["ok       store            store_checked       tables=31", ...PRINTED, ""].join("\n"))
+    expect(JSON.parse(asJson.stdout())).toEqual({ checks: [stored, ...CHECKS] })
+    expect(standIn.calls()).toEqual([
+      { method: "doctor.run", params: {} },
+      { method: "doctor.checkStore", params: {} },
+      { method: "doctor.run", params: {} },
+      { method: "doctor.checkStore", params: {} }
+    ])
+  })
+
+  test("exits with 1 and says on stderr that a check failed once every check is printed, and with --json too", async () => {
+    const rejected = {
+      id: "key.deepgram",
+      status: "fail",
+      code: "key_rejected",
+      fields: { provider: "deepgram", customAddress: false, status: 401 }
+    }
+    const limited = { id: "source.linear-1", status: "warn", code: "rate_limited", fields: { source: "linear", until: null } }
+    const checks = [...CHECKS, rejected, limited]
+    const standIn = await answeringCore({ "doctor.run": { checks } })
+    const [text, asJson] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["doctor", ...homeFlag(standIn.home)], text)).toBe(1)
+    expect(await runCommand(["doctor", "--json", ...homeFlag(standIn.home)], asJson)).toBe(1)
+
+    expect(text.stdout()).toBe(
+      [
+        ...PRINTED,
+        "fail     key.deepgram     key_rejected        provider=deepgram customAddress=false status=401",
+        "warn     source.linear-1  rate_limited        source=linear until=null",
+        ""
+      ].join("\n")
+    )
+    expect(JSON.parse(asJson.stdout())).toEqual({ checks })
+    expect([text.stderr(), asJson.stderr()]).toEqual(["kuroko: a check failed\n", "kuroko: a check failed\n"])
+  })
+
+  test("exits with 1 when SQLite finds a table damaged, though no check before it failed", async () => {
+    const damaged = { id: "store", status: "fail", code: "store_damaged", fields: { table: "chunk" } }
+    const standIn = await answeringCore({ "doctor.run": { checks: [STORE_OK, ...CHECKS] }, "doctor.checkStore": { check: damaged } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--deep", ...homeFlag(standIn.home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe(["fail     store            store_damaged       table=chunk", ...PRINTED, ""].join("\n"))
+    expect(host.stderr()).toBe("kuroko: a check failed\n")
+  })
+
+  test("on a core of its own says first that it started one, which holds only the keys the environment gives and no source's credential", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      STARTED_ONE,
+      expect.stringMatching(
+        new RegExp(`^ok       store    store_ok            schemaVersion=${MIGRATIONS.length} databaseBytes=\\d+ logBytes=\\d+$`)
+      ),
+      "warn     vectors  no_embedding_model",
+      "unknown  clock    no_server_time",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test("--json on a core of its own prints the checks alone, as one line of JSON that fits the method's schema", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    const { checks } = METHODS["doctor.run"].result.parse(JSON.parse(host.stdout()))
+    expect(checks.map(({ status, id, code }) => `${status} ${id} ${code}`)).toEqual([
+      "ok store store_ok",
+      "warn vectors no_embedding_model",
+      "unknown clock no_server_time"
+    ])
+  })
+
+  test("on a core that already serves the folder says nothing of starting one, and --deep prints that core's check of every table", async () => {
+    const { home, client } = await ownTestCore()
+    const { check } = await client.call("doctor.checkStore", {})
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--deep", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `ok       store    store_checked       tables=${String(check.fields.tables)}`,
+      "warn     vectors  no_embedding_model",
+      "unknown  clock    no_server_time",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
   })
 })
 
@@ -2992,6 +3152,19 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(controls(host.stdout())).toEqual(["\n", "\n"])
   })
 
+  test("doctor prints the text of a check's field the same way", async () => {
+    const fields = { model: `text-${ESCAPE}${FORGED}${UPPER}`, embedded: 1, waiting: 0 }
+    const standIn = await answeringCore({ "doctor.run": { checks: [{ id: "vectors", status: "ok", code: "vectors_ok", fields }] } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      `ok  vectors  vectors_ok  model=text-${SHOWN}plan\\u000astatus: FAKE LINE\\u007f\\u009b31m embedded=1 waiting=0\n`
+    )
+    expect(controls(host.stdout())).toEqual(["\n"])
+  })
+
   test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {
     const settings = { ...SETTINGS_AS_NEW, "answer.notes": `Notes ${ESCAPE} ${FORGED} ${UPPER}` }
     const standIn = await answeringCore({ "settings.get": { settings } })
@@ -3123,6 +3296,7 @@ describe("a command line that is not understood", () => {
     [["status", "--home"], "an option is missing its value, or was given one it does not take"],
     [["status", "wombat-value"], "unexpected argument"],
     [["serve", "--json"], "unknown option"],
+    [["doctor", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
     [["sources", "wombat-value"], SOURCES_WHAT],
