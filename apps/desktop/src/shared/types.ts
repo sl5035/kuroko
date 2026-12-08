@@ -66,6 +66,9 @@ export interface SettingsPatch {
 /** What macOS says of the app's login item; `not-packaged` for a run from the source tree, which never asks it. */
 export type LoginItemState = "enabled" | "not-registered" | "requires-approval" | "not-found" | "not-packaged"
 
+/** What macOS says of the app's use of the microphone. */
+export type MicrophoneAccess = "granted" | "not-determined" | "denied" | "restricted" | "unknown"
+
 /** How a microphone connects, as far as the end of its name says. */
 export type MicrophoneTransport = "built-in" | "bluetooth" | "other"
 
@@ -79,6 +82,13 @@ export interface Microphone {
   /** Whether it is the Mac's default input now. */
   isDefault: boolean
 }
+
+/**
+ * The microphones a capture window listed, with what macOS says of access, and whether the names were hidden from it, which
+ * leaves out every microphone it could not name; or, when no list came, what macOS says alone.
+ */
+export type MicrophonesReply =
+  { ok: true; access: MicrophoneAccess; microphones: Microphone[]; namesHidden: boolean } | { ok: false; access: MicrophoneAccess }
 
 export const DEFAULT_SETTINGS: Settings = {
   audioSource: "both",

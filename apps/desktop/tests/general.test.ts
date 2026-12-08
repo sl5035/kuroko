@@ -9,6 +9,8 @@ import {
   LOGIN_SWITCH,
   loginItemInWords,
   loginSwitch,
+  microphoneChoices,
+  microphoneListInWords,
   STT_CHOICES,
   sttChoiceLabel,
   sttChoiceOf,
@@ -16,7 +18,7 @@ import {
   sttSettingOf
 } from "../src/renderer/lib/general"
 import { heldKeys } from "../src/renderer/lib/keys"
-import type { LoginItemState } from "../src/shared/types"
+import type { LoginItemState, Microphone, MicrophonesReply } from "../src/shared/types"
 
 /** Words that promise what macOS does not give: that nobody can see Kuroko, or that it was made sure of. */
 const PROMISES = /invisib|undetect|verif|nobody can|no one can|can't be seen|cannot be seen/i
@@ -193,6 +195,85 @@ describe("what is said under the choice of the speech-to-text provider", () => {
   })
 })
 
+// Microphones as a capture window lists them, and the id of one picked earlier that no list here holds.
+const BUILT_IN: Microphone = { id: "id-built-in", name: "MacBook Pro Microphone", transport: "built-in", isDefault: true }
+const QUOKKA: Microphone = { id: "id-wombat-7", name: "Quokka Desk Mic", transport: "other", isDefault: false }
+const PICKED_EARLIER = "id-picked-earlier"
+/** Default, as the row offers it: what a meeting opens when no microphone was picked. */
+const DEFAULT_CHOICE = {
+  id: "",
+  label: "Default: the Mac's input, or its built-in microphone, where the Mac has one, when the input is a Bluetooth headset's"
+}
+/** What a capture window answers when it could name every microphone. */
+function whole(...microphones: Microphone[]): MicrophonesReply {
+  return { ok: true, access: "granted", microphones, namesHidden: false }
+}
+/** The answers that do not say whether a microphone is connected: none yet, a failed one, and one whose names were hidden. */
+const NOT_WHOLE: Array<MicrophonesReply | null> = [
+  null,
+  { ok: false, access: "granted" },
+  { ok: true, access: "granted", microphones: [], namesHidden: true }
+]
+
+describe("the choice of the microphone", () => {
+  it("offers Default first, then each microphone listed, by its name", () => {
+    expect(microphoneChoices(whole(BUILT_IN, QUOKKA), "")).toEqual([
+      DEFAULT_CHOICE,
+      { id: "id-built-in", label: "MacBook Pro Microphone" },
+      { id: "id-wombat-7", label: "Quokka Desk Mic" }
+    ])
+  })
+
+  it("offers the microphone picked earlier as that, while no list is in, after a failed one and when the names were hidden", () => {
+    for (const reply of NOT_WHOLE) {
+      expect(microphoneChoices(reply, PICKED_EARLIER)).toEqual([
+        DEFAULT_CHOICE,
+        { id: PICKED_EARLIER, label: "The microphone picked earlier" }
+      ])
+    }
+  })
+
+  it("says that the microphone picked earlier is not connected now where a whole list leaves it out", () => {
+    const notConnected = { id: PICKED_EARLIER, label: "The microphone picked earlier, not connected now" }
+    expect(microphoneChoices(whole(BUILT_IN), PICKED_EARLIER)).toEqual([
+      DEFAULT_CHOICE,
+      { id: "id-built-in", label: "MacBook Pro Microphone" },
+      notConnected
+    ])
+    expect(microphoneChoices(whole(), PICKED_EARLIER)).toEqual([DEFAULT_CHOICE, notConnected])
+  })
+
+  it("offers the microphone picked earlier once, by its name, where the list holds it", () => {
+    expect(microphoneChoices(whole(BUILT_IN, QUOKKA), QUOKKA.id)).toEqual(microphoneChoices(whole(BUILT_IN, QUOKKA), ""))
+  })
+
+  it("adds nothing for Default picked", () => {
+    for (const reply of NOT_WHOLE) expect(microphoneChoices(reply, "")).toEqual([DEFAULT_CHOICE])
+    expect(microphoneChoices(whole(), "")).toEqual([DEFAULT_CHOICE])
+  })
+})
+
+describe("what is said of the list of microphones", () => {
+  it("is that they are being listed while no answer is in", () => {
+    expect(microphoneListInWords(null)).toBe("Listing the microphones…")
+  })
+
+  it("is that the list could not be read when none came", () => {
+    expect(microphoneListInWords({ ok: false, access: "denied" })).toBe("Kuroko couldn't read the list of microphones. Try again.")
+  })
+
+  it("is that only Default can be chosen when the names were hidden", () => {
+    expect(microphoneListInWords({ ok: true, access: "granted", microphones: [], namesHidden: true })).toBe(
+      "Kuroko could not read the names of this Mac's microphones, so only Default can be chosen."
+    )
+  })
+
+  it("is that no microphone is connected when a whole list holds none, and nothing when it holds one", () => {
+    expect(microphoneListInWords(whole())).toBe("No microphone is connected to this Mac.")
+    expect(microphoneListInWords(whole(BUILT_IN))).toBeNull()
+  })
+})
+
 // scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
 describe("every one of General's texts", () => {
   it("is in the list the interface keeps for translation", () => {
@@ -206,6 +287,8 @@ describe("every one of General's texts", () => {
       ...LOGIN_ITEM_STATES.map(loginItemInWords),
       sttChoiceLabel("automatic", null),
       ...sttNoteInWords("automatic", holding(), {}),
+      ...[...NOT_WHOLE, whole()].flatMap((reply) => microphoneChoices(reply, PICKED_EARLIER).map(({ label }) => label)),
+      ...[...NOT_WHOLE, whole()].flatMap((reply) => microphoneListInWords(reply) ?? []),
       // The others name a provider, so the list holds them as they are written.
       "{provider}: key saved",
       "{provider}: no key saved",
@@ -218,7 +301,10 @@ describe("every one of General's texts", () => {
       "Start at login",
       "Kuroko couldn't change that. Try again.",
       "Speech-to-text",
-      "Speech-to-text provider"
+      "Speech-to-text provider",
+      "Microphone",
+      "List again",
+      "A change during a meeting starts its capture again on the microphone chosen."
     ]
 
     for (const text of told) expect(listed).toContain(text)

@@ -1,4 +1,5 @@
 import { METHODS } from "@kuroko/protocol"
+import type { InvokeChannel } from "../../shared/ipc"
 import {
   isAudioSource,
   type DragStep,
@@ -50,6 +51,11 @@ export function rendererSettingsPatch(input: unknown, sender: WindowKind | null)
     if (!valid(value)) throw new Error(`Invalid ${key}: expected ${expected}`)
   }
   return Object.fromEntries(entries) as SettingsPatch
+}
+
+/** Throws for a request of a channel that answers the settings window alone, from any other sender. */
+export function settingsWindowOnly(sender: WindowKind | null, channel: InvokeChannel): void {
+  if (sender !== "settings") throw new Error(`${channel} answers the settings window alone`)
 }
 
 /** What a window asks a meeting to be started with, or null when it is not that. */

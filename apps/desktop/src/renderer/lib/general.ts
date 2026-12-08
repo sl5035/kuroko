@@ -1,6 +1,6 @@
 import type { SecretName, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { LoginItemState } from "@shared/types"
+import type { LoginItemState, MicrophonesReply } from "@shared/types"
 
 /** The label of the switch that asks macOS to leave Kuroko's windows out of screen captures. */
 export const CAPTURE_HIDING_SWITCH = t("Ask macOS to leave Kuroko out of screen captures")
@@ -43,6 +43,33 @@ export function loginItemInWords(state: LoginItemState): string {
  */
 export function loginSwitch(state: LoginItemState): { on: boolean; enabled: boolean } {
   return { on: state === "enabled" || state === "requires-approval", enabled: state !== "not-packaged" }
+}
+
+// What a meeting opens when no microphone was picked: the policy of the capture page's microphoneFor.
+const DEFAULT_MICROPHONE = t(
+  "Default: the Mac's input, or its built-in microphone, where the Mac has one, when the input is a Bluetooth headset's"
+)
+
+/**
+ * What the microphone row offers: Default, each microphone listed, by its name, and the one picked earlier where the list
+ * leaves it out, which is said not to be connected only where the list could name every microphone.
+ */
+export function microphoneChoices(reply: MicrophonesReply | null, saved: string): Array<{ id: string; label: string }> {
+  const listed = reply?.ok ? reply.microphones : []
+  const choices = [{ id: "", label: DEFAULT_MICROPHONE }, ...listed.map(({ id, name }) => ({ id, label: name }))]
+  if (saved === "" || listed.some(({ id }) => id === saved)) return choices
+  // No list yet, a failed one or one without names says nothing of whether the microphone is connected.
+  const whole = reply !== null && reply.ok && !reply.namesHidden
+  const label = whole ? t("The microphone picked earlier, not connected now") : t("The microphone picked earlier")
+  return [...choices, { id: saved, label }]
+}
+
+/** What to say of the list of microphones: that it is being read, that it could not be, or why it offers none; null otherwise. */
+export function microphoneListInWords(reply: MicrophonesReply | null): string | null {
+  if (reply === null) return t("Listing the microphones…")
+  if (!reply.ok) return t("Kuroko couldn't read the list of microphones. Try again.")
+  if (reply.namesHidden) return t("Kuroko could not read the names of this Mac's microphones, so only Default can be chosen.")
+  return reply.microphones.length === 0 ? t("No microphone is connected to this Mac.") : null
 }
 
 /** A speech-to-text provider, as the setting names it. */

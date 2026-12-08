@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { captureMessage } from "../src/main/capture/messages"
+import { captureMessage, microphonesMessage } from "../src/main/capture/messages"
 
 const SAMPLES = new Int16Array([1, -2, 3])
 
@@ -87,5 +87,82 @@ describe("what a capture page posted", () => {
     ["a frame whose buffer did not come along", { channel: 0, firstSample: 0, samples: null }]
   ])("is nothing when it is %s", (_what, data) => {
     expect(captureMessage(data)).toBeNull()
+  })
+})
+
+/** A microphone as a capture page lists one, with a made-up name and id. */
+const QUOKKA = { id: "id-wombat-7", name: "Quokka Desk Mic", transport: "other", isDefault: false }
+
+describe("what a capture page posted as its list of microphones", () => {
+  it("is read as a list when each microphone has an id, a name, how it connects and whether it is the default", () => {
+    const microphones = [
+      { id: "id-built-in", name: "MacBook Pro Microphone", transport: "built-in", isDefault: true },
+      { id: "id-airpods", name: "AirPods", transport: "bluetooth", isDefault: false },
+      QUOKKA
+    ]
+    expect(microphonesMessage({ microphones, namesHidden: false })).toEqual({ microphones, namesHidden: false })
+    expect(microphonesMessage({ microphones: [], namesHidden: true })).toEqual({ microphones: [], namesHidden: true })
+  })
+
+  it("is taken with 64 microphones, and not with 65", () => {
+    const many = (count: number) => Array.from({ length: count }, (_, n) => ({ ...QUOKKA, id: `id-${n}` }))
+    expect(microphonesMessage({ microphones: many(64), namesHidden: false })?.microphones).toHaveLength(64)
+    expect(microphonesMessage({ microphones: many(65), namesHidden: false })).toBeNull()
+  })
+
+  it("is taken with an id and a name of 256 characters, and not with one of 257 or none", () => {
+    const longest = "x".repeat(256)
+    const listing = (microphone: object) => microphonesMessage({ microphones: [microphone], namesHidden: false })
+    expect(listing({ ...QUOKKA, id: longest, name: longest })?.microphones).toEqual([{ ...QUOKKA, id: longest, name: longest }])
+    for (const field of ["id", "name"]) {
+      expect(listing({ ...QUOKKA, [field]: "x".repeat(257) })).toBeNull()
+      expect(listing({ ...QUOKKA, [field]: "" })).toBeNull()
+    }
+  })
+
+  it.each([
+    ["a microphone that connects in a way it does not know", { microphones: [{ ...QUOKKA, transport: "usb" }], namesHidden: false }],
+    ["a microphone that says in words whether it is the default", { microphones: [{ ...QUOKKA, isDefault: "yes" }], namesHidden: false }],
+    ["a microphone with no id", { microphones: [{ name: "Quokka Desk Mic", transport: "other", isDefault: false }], namesHidden: false }],
+    ["a microphone with no name", { microphones: [{ id: "id-wombat-7", transport: "other", isDefault: false }], namesHidden: false }],
+    [
+      "a microphone that does not say how it connects",
+      { microphones: [{ id: "id-wombat-7", name: "Quokka", isDefault: false }], namesHidden: false }
+    ],
+    [
+      "a microphone that does not say whether it is the default",
+      { microphones: [{ id: "id-wombat-7", name: "Quokka", transport: "other" }], namesHidden: false }
+    ],
+    ["a microphone whose id is a number", { microphones: [{ ...QUOKKA, id: 7 }], namesHidden: false }],
+    ["a microphone that is nothing", { microphones: [null], namesHidden: false }],
+    ["a microphone that is its name alone", { microphones: ["Quokka Desk Mic"], namesHidden: false }],
+    ["a list that does not say whether names were hidden", { microphones: [QUOKKA] }],
+    ["a list that says it in words", { microphones: [QUOKKA], namesHidden: "yes" }],
+    ["a list that says nothing of it", { microphones: [QUOKKA], namesHidden: null }],
+    ["a list that is no list", { microphones: QUOKKA, namesHidden: false }],
+    ["a list of nothing", { microphones: null, namesHidden: false }],
+    ["no list at all", { namesHidden: false }],
+    ["nothing", null],
+    ["a frame", { channel: 0, firstSample: 0, samples: SAMPLES }],
+    ["a status", { status: "stopped" }]
+  ])("is nothing when it is %s", (_what, data) => {
+    expect(microphonesMessage(data)).toBeNull()
+  })
+
+  // The names go to the settings window: nothing a page added to its list goes with them.
+  it("is read as the list alone: whatever else the page added is left behind", () => {
+    const posted = {
+      microphones: [{ ...QUOKKA, label: "Quokka Desk Mic (USB)", groupId: "group-1" }],
+      namesHidden: false,
+      devices: [QUOKKA]
+    }
+    const read = microphonesMessage(posted)
+    expect(read).toEqual({ microphones: [QUOKKA], namesHidden: false })
+    expect(read?.microphones[0]).not.toBe(posted.microphones[0])
+  })
+
+  // A meeting's capture never takes a list for a frame or a status, nor a listing a frame or a status for a list.
+  it("is no frame or status of a capture", () => {
+    expect(captureMessage({ microphones: [QUOKKA], namesHidden: false })).toBeNull()
   })
 })

@@ -23,18 +23,20 @@ import { heldKeys } from "@/lib/keys"
 import { failureInWords, unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { FIELD_LOOK, Toggle } from "@/components/ui/fields"
+import { SettingsMicrophone } from "./SettingsMicrophone"
 import { SettingsUnread } from "./SettingsUnread"
 
 /**
- * How Kuroko listens and behaves as an app on this Mac: the provider a meeting's audio goes to, whether it asks macOS to
- * leave its windows out of screen captures, and whether macOS starts it at login.
+ * How Kuroko listens and behaves as an app on this Mac: the microphone a meeting hears the user on, the provider a meeting's
+ * audio goes to, whether it asks macOS to leave its windows out of screen captures, and whether macOS starts it at login.
  */
 export function SettingsGeneral() {
   const [settings, update] = useSettings()
 
-  // The shell answers at once, and until it has there is no setting to show a switch for.
+  // The shell answers at once, and until it has there is no setting to show a switch or a choice for.
   return (
     <div className="space-y-8">
+      {settings && <SettingsMicrophone saved={settings.audioDeviceId} update={update} />}
       <SpeechToText />
       {settings && <CaptureHiding on={settings.stealth} update={update} />}
       <StartAtLogin update={update} />

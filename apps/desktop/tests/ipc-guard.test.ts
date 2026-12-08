@@ -5,6 +5,7 @@ import {
   questionAsked,
   rendererSettingsPatch,
   settingsSection,
+  settingsWindowOnly,
   sourceRef,
   trustedFrame
 } from "../src/main/bridge/guard"
@@ -50,6 +51,13 @@ describe("IPC boundaries", () => {
       expect(rendererSettingsPatch({ stealth: false, autoLaunch: true }, sender)).toEqual({})
       // Dropped before it is read, as anything else the sender may not change.
       expect(rendererSettingsPatch({ stealth: "no", autoLaunch: 1 }, sender)).toEqual({})
+    }
+  })
+  // The microphones' names are told the window only the user opens, which shows no model's output.
+  it("lets a request that answers the settings window alone come from the settings window, and from no other", () => {
+    expect(() => settingsWindowOnly("settings", "microphones:list")).not.toThrow()
+    for (const sender of ["chat", "main", null] as const) {
+      expect(() => settingsWindowOnly(sender, "microphones:list")).toThrow("microphones:list answers the settings window alone")
     }
   })
   it("rejects malformed patch containers", () => {

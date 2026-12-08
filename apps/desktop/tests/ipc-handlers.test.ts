@@ -33,7 +33,7 @@ import {
   type SourceSecrets
 } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
-import type { LoginItemState } from "../src/shared/types"
+import type { LoginItemState, MicrophonesReply } from "../src/shared/types"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
@@ -124,6 +124,11 @@ function bridge() {
     set: vi.fn((_openAtLogin: boolean): void => {}),
     state: () => loginItem.status
   }
+  /** The shell's lister of the microphones, as much as the bridge uses: each listing counted, and answered as the test says. */
+  const microphones = {
+    reply: { ok: false, access: "unknown" } as MicrophonesReply,
+    list: vi.fn(async () => microphones.reply)
+  }
   const deps = {
     settings,
     windows,
@@ -138,7 +143,8 @@ function bridge() {
     capture,
     vault,
     sources,
-    loginItem
+    loginItem,
+    microphones
   }
   registerIpc(deps as never)
   const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -459,6 +465,28 @@ describe("starting at login", () => {
     const { loginItem, invoke } = bridge()
     loginItem.status = "requires-approval"
     expect(await invoke("login:state")).toBe("requires-approval")
+  })
+})
+
+describe("the microphones by name", () => {
+  it("are told the settings window as the lister answers", async () => {
+    const { microphones, invokeFrom } = bridge()
+    microphones.reply = {
+      ok: true,
+      access: "granted",
+      microphones: [{ id: "id-wombat-7", name: "Quokka Desk Mic", transport: "other", isDefault: true }],
+      namesHidden: false
+    }
+    expect(await invokeFrom("settings", "microphones:list")).toEqual(microphones.reply)
+    expect(microphones.list).toHaveBeenCalledOnce()
+  })
+
+  // A device's name is the settings window's to show alone, which only the user opens: no other window has a use for one.
+  it("are told no other window, which is refused before anything is listed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { microphones, invoke } = bridge()
+    await expect(invoke("microphones:list")).rejects.toThrow("microphones:list answers the settings window alone")
+    expect(microphones.list).not.toHaveBeenCalled()
   })
 })
 

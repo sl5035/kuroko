@@ -1,5 +1,6 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
@@ -20,6 +21,7 @@ import {
   questionAsked,
   rendererSettingsPatch,
   settingsSection,
+  settingsWindowOnly,
   sourceRef,
   trustedFrame
 } from "./guard"
@@ -49,6 +51,8 @@ export interface IpcDeps {
   sources: SourceAccounts
   /** The app's login item: macOS is asked to change it only at a flip of the settings window's switch. */
   loginItem: LoginItem
+  /** The microphones by name, which a capture window made for each listing reads and opens none of. */
+  microphones: { list(): Promise<MicrophonesReply> }
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -101,7 +105,8 @@ export function registerIpc(deps: IpcDeps): void {
     capture,
     vault,
     sources,
-    loginItem
+    loginItem,
+    microphones
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
@@ -116,6 +121,12 @@ export function registerIpc(deps: IpcDeps): void {
     return settings.view()
   })
   handle("login:state", () => loginItem.state())
+
+  // The microphones. A device's name is told the settings window alone, which only the user opens.
+  handle("microphones:list", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "microphones:list")
+    return microphones.list()
+  })
 
   // Windows
   handle("windows:state", () => windows.state())

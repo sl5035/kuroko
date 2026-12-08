@@ -19,6 +19,7 @@ import type { MeetingNotice } from "./meeting"
 import type {
   CoreStatus,
   LoginItemState,
+  MicrophonesReply,
   SettingsPatch,
   SettingsSectionName,
   SettingsView,
@@ -95,6 +96,8 @@ export interface InvokeMap {
   "settings:update": (patch: SettingsPatch) => SettingsView
   /** What macOS says of the app's login item now. */
   "login:state": () => LoginItemState
+  /** The microphones by name, read by a capture window that is never shown. The settings window alone is answered. */
+  "microphones:list": () => MicrophonesReply
 
   "windows:state": () => WindowsState
   "windows:hide": (kind: WindowKind) => void
@@ -208,6 +211,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "settings:get",
   "settings:update",
   "login:state",
+  "microphones:list",
   "windows:state",
   "windows:hide",
   "panel:show",

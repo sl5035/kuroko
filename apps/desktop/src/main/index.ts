@@ -1,4 +1,14 @@
-import { app, BrowserWindow, dialog, powerMonitor, safeStorage, session as electronSession, shell, webContents } from "electron"
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  powerMonitor,
+  safeStorage,
+  session as electronSession,
+  shell,
+  systemPreferences,
+  webContents
+} from "electron"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
@@ -7,6 +17,7 @@ import { settingsApplier } from "./applySettings"
 import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
+import { microphoneLister } from "./capture/microphones"
 import { captureChannel, captureWindow } from "./capture/window"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { loginItem } from "./loginItem"
@@ -112,6 +123,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     sink: (frame) => meeting.hear(frame),
     logger
   })
+  // The settings window's list of the microphones: each listing makes a capture window of its own, which opens no device.
+  const listMicrophones = microphoneLister({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    access: () => systemPreferences.getMediaAccessStatus("microphone"),
+    logger
+  })
   const meeting = new MeetingController({
     core,
     capture,
@@ -170,7 +189,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       capture,
       vault,
       sources,
-      loginItem: login
+      loginItem: login,
+      microphones: { list: listMicrophones }
     })
     instrument({ logger, settings, windows })
     applySettings()
