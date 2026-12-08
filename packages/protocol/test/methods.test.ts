@@ -102,6 +102,27 @@ const CALENDAR_MEETING = {
   startsAt: TIME,
   endsAt: LATER
 }
+// Two people who may be one, as the people methods show them: Inez of the documents, and Ines of the tracker and the chat.
+const INEZ = {
+  personId: "made-up-person-inez",
+  name: "Inez Calder",
+  identities: [{ identityId: "made-up-identity-inez", source: "gdrive", name: "Inez Calder", handle: "inez" }]
+}
+const INES = {
+  personId: "made-up-person-ines",
+  name: "Ines Calder",
+  identities: [
+    { identityId: "made-up-identity-ines", source: "linear", name: "Ines Calder", handle: "ines" },
+    { identityId: "made-up-identity-ines-chat", source: "slack", name: "Ines Calder", handle: null }
+  ]
+}
+// A login the user merged into Maya Okafor, as the merges an undo can take back show it.
+const MOKAFOR = { identityId: "made-up-identity-mokafor", source: "github", name: "mokafor", handle: "mokafor" }
+const MAYA = {
+  personId: "made-up-person-maya",
+  name: "Maya Okafor",
+  identities: [{ identityId: "made-up-identity-maya", source: "linear", name: "Maya Okafor", handle: "maya" }, MOKAFOR]
+}
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -363,6 +384,12 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       facts: [{ predicate: "owner", single: true, current: [OWNS_NOW], replaced: OWNED_BEFORE, history: [OWNS_NOW, OWNED_BEFORE] }]
     }
   },
+  "people.list": {
+    params: {},
+    result: { suggestions: [{ person: INEZ, into: INES }], merges: [{ decision: 3, at: LATER, identity: MOKAFOR, into: MAYA }] }
+  },
+  "people.merge": { params: { personId: INEZ.personId, intoPersonId: INES.personId }, result: {} },
+  "people.undo": { params: { decision: 3 }, result: {} },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
@@ -540,6 +567,7 @@ const ACCOUNT = SAMPLES["sources.list"].result.accounts[0]
 const FACTS = SAMPLES["facts.get"].result
 const SAID = SAMPLES["session.transcriptEvent"].params
 const LINE = SAMPLES["meetings.get"].result.lines[0]
+const PEOPLE_METHODS = ["people.list", "people.merge", "people.undo"] as const
 const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
 const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as const
 const SUGGESTION_METHODS = ["suggestion.get", "suggestion.open", "suggestion.dismiss"] as const
@@ -589,6 +617,7 @@ describe("the method table", () => {
       "sources.remove",
       "sources.replaceCredential",
       "facts.get",
+      ...PEOPLE_METHODS,
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -610,7 +639,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, see the meetings on the calendar and choose which one the meeting in session is, and see what was sent from this Mac and what was read from the memory", () => {
+  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, join and part people, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, see the meetings on the calendar and choose which one the meeting in session is, and see what was sent from this Mac and what was read from the memory", () => {
     const forWindows = [
       "health",
       "doctor.run",
@@ -627,6 +656,7 @@ describe("the method table", () => {
       "sources.resume",
       "sources.syncNow",
       "sources.confirmSweep",
+      ...PEOPLE_METHODS,
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -1835,6 +1865,108 @@ describe("the method table", () => {
     })
   })
 
+  describe("people.list", () => {
+    const { params, result } = METHODS["people.list"]
+    const LISTED = SAMPLES["people.list"].result
+    const [SUGGESTED] = LISTED.suggestions
+    const [MERGED] = LISTED.merges
+    const [INEZ_IN_THE_DOCUMENTS] = INEZ.identities
+    /** The sample's answer with one member of the person its suggestion moves changed. */
+    const withPerson = (changed: object): object => ({ ...LISTED, suggestions: [{ ...SUGGESTED, person: { ...INEZ, ...changed } }] })
+    /** The sample's answer with one member of that person's identity changed. */
+    const withIdentity = (changed: object): object => withPerson({ identities: [{ ...INEZ_IN_THE_DOCUMENTS, ...changed }] })
+    /** The sample's answer with one member of its merge changed. */
+    const withMerge = (changed: object): object => ({ ...LISTED, merges: [{ ...MERGED, ...changed }] })
+
+    // The list is worked out whole at each call: there is nothing to ask it for.
+    it.each([
+      ["how many to list", { limit: 10 }],
+      ["a person to list for", { personId: INEZ.personId }]
+    ])("refuses any parameter: %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers that nobody may be one person and nothing can be undone with two empty lists", () => {
+      expect(result.parse({ suggestions: [], merges: [] })).toStrictEqual({ suggestions: [], merges: [] })
+    })
+
+    it("accepts a person no source has named, whose identity has neither a name nor a login", () => {
+      const answered = withPerson({ name: null, identities: [{ ...INEZ_IN_THE_DOCUMENTS, name: null, handle: null }] })
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it.each([
+      ["no merges beside the suggestions", { suggestions: LISTED.suggestions }],
+      ["no suggestions beside the merges", { merges: LISTED.merges }],
+      ["a suggestion without the person it moves", { ...LISTED, suggestions: [{ into: INES }] }],
+      ["a suggestion without the person it moves them into", { ...LISTED, suggestions: [{ person: INEZ }] }],
+      ["a person with no identity", withPerson({ identities: [] })],
+      ["a person without an id", withPerson({ personId: undefined })],
+      ["a person whose id is empty", withPerson({ personId: "" })],
+      ["a person whose id is of 101 characters", withPerson({ personId: "p".repeat(101) })],
+      ["a person who is not said to be called anything: one nobody named is called null", withPerson({ name: undefined })],
+      ["a person with an address", withPerson({ email: "inez@example.test" })],
+      ["an identity without its id", withIdentity({ identityId: undefined })],
+      ["an identity of no source", withIdentity({ source: "" })],
+      ["an identity that does not say its login: one with none says null", withIdentity({ handle: undefined })],
+      ["an identity with the address it was joined by", withIdentity({ email: "inez@example.test" })],
+      ["a merge numbered 0", withMerge({ decision: 0 })],
+      ["a merge with a negative number", withMerge({ decision: -1 })],
+      ["a merge with a fractional number", withMerge({ decision: 1.5 })],
+      ["a merge whose number is written as a string", withMerge({ decision: "3" })],
+      ["a merge made at no time", withMerge({ at: "yesterday" })],
+      ["a merge made on a day and at no moment", withMerge({ at: "2026-03-09" })],
+      ["a merge without the identity it moved", withMerge({ identity: undefined })],
+      ["a merge that names a whole person in place of the identity it moved", withMerge({ identity: INEZ })],
+      ["a merge into a person with no identity", withMerge({ into: { ...MAYA, identities: [] } })],
+      ["a merge that names the person it moved the identity from", withMerge({ from: INEZ })]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
+    })
+  })
+
+  describe("people.merge", () => {
+    const { params } = METHODS["people.merge"]
+    const MERGE = SAMPLES["people.merge"].params
+
+    it("takes the ids of two people, each of 1 to 100 characters", () => {
+      const given = { personId: "p", intoPersonId: "q".repeat(100) }
+
+      expect(params.parse(given)).toStrictEqual(given)
+    })
+
+    it.each([
+      ["a person merged into themselves", { personId: INEZ.personId, intoPersonId: INEZ.personId }],
+      ["no person to merge", { intoPersonId: INES.personId }],
+      ["no person to merge into", { personId: INEZ.personId }],
+      ["an empty id", { ...MERGE, personId: "" }],
+      ["an empty id to merge into", { ...MERGE, intoPersonId: "" }],
+      ["an id of 101 characters", { ...MERGE, personId: "p".repeat(101) }],
+      ["an id to merge into of 101 characters", { ...MERGE, intoPersonId: "q".repeat(101) }],
+      ["an id that is not a string", { ...MERGE, intoPersonId: 7 }],
+      ["an identity beside the two people: a merge moves a person whole", { ...MERGE, identityId: "made-up-identity-inez" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+  })
+
+  describe("people.undo", () => {
+    const { params } = METHODS["people.undo"]
+
+    it.each([
+      ["no number", {}],
+      ["the number 0", { decision: 0 }],
+      ["a negative number", { decision: -1 }],
+      ["a fractional number", { decision: 1.5 }],
+      ["a number written as a string", { decision: "1" }],
+      ["the identity the merge moved in place of its number", { identityId: MOKAFOR.identityId }],
+      ["the identity the merge moved beside its number", { decision: 3, identityId: MOKAFOR.identityId }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+  })
+
   describe("answer.ask", () => {
     const { params, result } = METHODS["answer.ask"]
     const question = "When does the rollout start?"
@@ -2874,6 +3006,7 @@ describe("the method table", () => {
       | "sources.remove"
       | "sources.replaceCredential"
       | "facts.get"
+      | (typeof PEOPLE_METHODS)[number]
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -3259,6 +3392,30 @@ describe("the method table", () => {
       } | null
       facts: { predicate: string; single: boolean; current: Stretch[]; replaced: Stretch | null; history: Stretch[] }[]
     }>()
+  })
+
+  it("gives the people methods their own parameter and result types", () => {
+    interface Identity {
+      identityId: string
+      source: string
+      name: string | null
+      handle: string | null
+    }
+    interface Person {
+      personId: string
+      name: string | null
+      identities: Identity[]
+    }
+
+    expectTypeOf<MethodParams<"people.list">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"people.list">>().toEqualTypeOf<{
+      suggestions: { person: Person; into: Person }[]
+      merges: { decision: number; at: string; identity: Identity; into: Person }[]
+    }>()
+    expectTypeOf<MethodParams<"people.merge">>().toEqualTypeOf<{ personId: string; intoPersonId: string }>()
+    expectTypeOf<MethodResult<"people.merge">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"people.undo">>().toEqualTypeOf<{ decision: number }>()
+    expectTypeOf<MethodResult<"people.undo">>().toEqualTypeOf<Record<string, never>>()
   })
 
   it("gives the answer and usage methods their own parameter and result types", () => {

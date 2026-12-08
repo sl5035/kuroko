@@ -198,6 +198,21 @@ const FACT_SCHEMA = z.strictObject({
   basis: z.enum(["recorded", "created", "observed", "stated", "said"])
 })
 
+const PERSON_ID_SCHEMA = z.string().min(1).max(100)
+/** A person as one source knows them: the source's name, what it calls them and their login there, either of which may be missing. */
+const IDENTITY_SCHEMA = z.strictObject({
+  identityId: z.string().min(1),
+  source: z.string().min(1),
+  name: z.string().nullable(),
+  handle: z.string().nullable()
+})
+/** A person: what the accounts in use call them, null while none has named them, and their identities there, first seen first. */
+const PERSON_SCHEMA = z.strictObject({
+  personId: PERSON_ID_SCHEMA,
+  name: z.string().nullable(),
+  identities: z.array(IDENTITY_SCHEMA).min(1)
+})
+
 const MEETING_ID_SCHEMA = z.string().min(1).max(100)
 
 const MEETING_SCHEMA = z.strictObject({
@@ -664,6 +679,32 @@ export const METHODS = {
     window: false,
     dev: false
   },
+  // Who may be one person by their names alone, each pair once, and the merges an undo can take back now, each list newest
+  // first. Nothing of an account on its way out.
+  "people.list": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      // A merge moves `person` into `into`.
+      suggestions: z.array(z.strictObject({ person: PERSON_SCHEMA, into: PERSON_SCHEMA })),
+      // Of each identity a merge of the user's moved, the newest merge no undo took back, while the identity is where it put it.
+      merges: z.array(z.strictObject({ decision: z.int().positive(), at: TIME_SCHEMA, identity: IDENTITY_SCHEMA, into: PERSON_SCHEMA }))
+    }),
+    window: true,
+    dev: false
+  },
+  // Moves every identity a person has in an account in use to another person, as the user decided, and rewrites no fact.
+  // Answers `not_found` for a person no account in use knows.
+  "people.merge": {
+    params: z
+      .strictObject({ personId: PERSON_ID_SCHEMA, intoPersonId: PERSON_ID_SCHEMA })
+      .refine(({ personId, intoPersonId }) => personId !== intoPersonId),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Puts the identity a merge moved back with the person it left, once every later merge of it is undone. Answers `not_found`
+  // for a number no row of an identity in use has, and `conflict` for any other number `people.list` does not list.
+  "people.undo": { params: z.strictObject({ decision: z.int().positive() }), result: NOTHING_SCHEMA, window: true, dev: false },
   // Asks a question, a meeting or both, or an answer to ask again, and answers at once with the answer's id; an unknown id is `not_found`.
   // A meeting alone may get the answer prepared for its line before anyone asked: what that answer told so far comes first, then the rest.
   "answer.ask": {
