@@ -54,10 +54,7 @@ export function subjectTimeline(db: Db, subjectId: string): SubjectTimeline | un
     const facts = believed.filter((fact) => fact.predicate === predicate)
     const [newest] = facts
     if (newest === undefined) return []
-    const current = facts.filter((fact) => fact.status === "asserted" && fact.validTo === null)
-    // Not the stretch before it in time, which can be a proposal or a disputed one: the one that names it as what ended it.
-    // Where several values hold at once no stretch names another, so none is found.
-    const replaced = facts.find((fact) => fact.closedBy === current[0]?.episodeId)
+    const { current, replaced } = nowAndBefore(facts)
     return [
       {
         predicate,
@@ -69,6 +66,16 @@ export function subjectTimeline(db: Db, subjectId: string): SubjectTimeline | un
     ]
   })
   return { subject, keys }
+}
+
+/**
+ * Of one property's believed stretches, newest first: what is asserted now, and the stretch the first of those took the place
+ * of. Not the stretch before it in time, which can be a proposal or a disputed one: the one that names it as what ended it.
+ */
+export function nowAndBefore(facts: readonly DatedFact[]): { current: DatedFact[]; replaced: DatedFact | undefined } {
+  const current = facts.filter((fact) => fact.status === "asserted" && fact.validTo === null)
+  // Where several values hold at once no stretch names another, so none is found.
+  return { current, replaced: facts.find((fact) => fact.closedBy === current[0]?.episodeId) }
 }
 
 function shownFact(db: Db, { status, valueKind, valueKey, valueText, valueCategory, validFrom, validTo, basis }: DatedFact): ShownFact {
