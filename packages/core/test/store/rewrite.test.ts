@@ -1,4 +1,5 @@
 import fs from "node:fs"
+import path from "node:path"
 import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { searchVectors } from "../../src/index/vectors"
@@ -16,7 +17,7 @@ import {
   mergeFullTextIndexes,
   rewriteDatabase
 } from "../../src/store/rewrite"
-import type { FakeClock } from "../../src/testing/index"
+import { MemoryLogger, type FakeClock } from "../../src/testing/index"
 import { chunkOf, embedded, openVectorBench, storedVectors, wordIndex, wordVector } from "../index/support"
 import { ACCOUNT, append, at, deriveQueued, issue, openBench, removal, type Bench } from "../ingest/support"
 import { insert, rowsOf, tableNames } from "./migrations/support"
@@ -108,6 +109,15 @@ function bareMergeStep(db: Db): number {
   const before = changes()
   db.exec(`INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('merge', -${MERGE_PAGES})`)
   return changes() - before
+}
+
+/** A database of `count` empty full-text indexes and nothing else: the merge of each is one step, which finds nothing to merge. */
+function emptyIndexes(count: number): Db {
+  const db = closing(openDatabase({ file: path.join(tempDir(), "indexes.db"), vecExtensionPath: null, logger: new MemoryLogger() }))
+  db.transaction(() => {
+    for (let n = 0; n < count; n += 1) db.exec(`CREATE VIRTUAL TABLE words_${n} USING fts5(text, content='')`)
+  })
+  return db
 }
 
 /** Gives the loop its turn and says to go on until its call numbered `stopAt` (the first is 1); `asked` counts its calls. */
@@ -217,6 +227,14 @@ describe("mergeFullTextIndexes", () => {
 
     expect(turns.asked()).toBeGreaterThan(1)
     expect([merged, stopped]).toEqual([true, false])
+  })
+
+  test("gives the merges of a run a thousand steps at most, counting the steps that find nothing to merge", async () => {
+    // One index needs that many steps only when it is far larger than a test can build; an empty one needs a step.
+    const goOn = async (): Promise<boolean> => true
+
+    expect(await mergeFullTextIndexes(emptyIndexes(1_000), goOn)).toBe(true)
+    expect(await mergeFullTextIndexes(emptyIndexes(1_001), goOn)).toBe(false)
   })
 })
 
