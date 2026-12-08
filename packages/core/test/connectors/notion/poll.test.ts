@@ -377,6 +377,51 @@ describe("a poll of a Notion stream", () => {
     expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
+  test("reads no more of a page the stream held that moved to the top of the workspace, nor of what it held under it", async () => {
+    // The release process holds its checklist and the roadmap, one of whose rows the stream read. At the top of the workspace it
+    // lies in no page of the stream; were it asked, the roadmap's query would show a row added since.
+    const holding: StreamCursor = {
+      ...READ,
+      known: { ...READ.known, [ROW]: [EDITED, RELEASE] },
+      sources: { [ROADMAP_ROWS]: { page: RELEASE, reading: null } }
+    }
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(RELEASE, "Release process", AT_TOP, CHANGED)),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(EXPORTER, "Ship the exporter", CHANGED)]))),
+      trashShowing()
+    ])
+
+    const batches = await pollAll(seamsOn(platform), holding)
+
+    expect(batches).toStrictEqual([
+      { events: [], cursor: { ...READ, known: { [HANDBOOK]: [EDITED, null] }, through: POLLED }, failures: [] }
+    ])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("keeps a page moved within the stream under the page it lies in now, which the page it left takes along no more", async () => {
+    // The checklist moved from the release process to the handbook and was edited; by the next poll, the release process moved out.
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(CHECKLIST, "Release checklist", underPage(HANDBOOK), CHANGED)),
+      trashShowing(),
+      markdownOf(CHECKLIST, "Tag the build, then announce it."),
+      ...PEOPLE
+    ])
+    const next = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(RELEASE, "Release process", underPage(PLANNING), CHANGED)),
+      trashShowing()
+    ])
+
+    const batches = await pollAll(seamsOn(platform))
+    const nextBatches = await pollAll(seamsOn(next), cursorOf(batches.at(-1)))
+
+    expect(cursorOf(batches.at(-1)).known[CHECKLIST]).toEqual([CHANGED, HANDBOOK])
+    expect(cursorOf(nextBatches.at(-1)).known).toEqual({ [HANDBOOK]: [EDITED, null], [CHECKLIST]: [CHANGED, HANDBOOK] })
+  })
+
   test("follows a database new in a page it reads, and reads that database's rows in the same poll", async () => {
     // The roadmap was made in the release process since the stream was read through.
     const platform = platformOn([
@@ -1200,6 +1245,17 @@ describe("the pages a poll's results show in a Notion stream", () => {
     ]
 
     expect(pagesOfStream(HANDBOOK, READ.known, results)).toEqual({ taken: [], dropped: [] })
+  })
+
+  test("drops a page it held that lies in no page now, with every page it held under it, and takes no new page that lies in none", () => {
+    // At the top of the workspace, or under a page, block or data source in the trash, a page lies in none.
+    const known: StreamCursor["known"] = { ...READ.known, [STEPS]: [EDITED, CHECKLIST] }
+    const results = [
+      { id: RELEASE, above: null },
+      { id: HIRING, above: null }
+    ]
+
+    expect(pagesOfStream(HANDBOOK, known, results)).toEqual({ taken: [], dropped: [CHECKLIST, RELEASE, STEPS].sort() })
   })
 
   test("does not take back a page it dropped, for a child of it listed after it or for lying in the stream again", () => {
