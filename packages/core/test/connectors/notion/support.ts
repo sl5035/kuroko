@@ -1,4 +1,5 @@
 import { ConnectorError, SchemaDriftError } from "../../../src/connectors/errors"
+import { rowsBody } from "../../../src/connectors/notion/bodies"
 import {
   createNotionClient,
   NOTION_HOSTS,
@@ -6,6 +7,8 @@ import {
   type NotionClient,
   type NotionClientOptions
 } from "../../../src/connectors/notion/client"
+import type { Scope } from "../../../src/connectors/notion/scope"
+import { PAGE_SIZE } from "../../../src/connectors/notion/stream"
 import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
 import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
@@ -146,9 +149,20 @@ export function listReply(results: readonly unknown[], next: string | null = nul
   }
 }
 
+/** A page of a result Notion cut at its cap of 10,000: every page of such a result says so, not only its last. */
+export function cappedReply(results: readonly unknown[], next: string | null = null): Record<string, unknown> {
+  return { ...listReply(results, next), request_status: { type: "incomplete", incomplete_reason: "query_result_limit_reached" } }
+}
+
 /** A page's content, as `GET /v1/pages/{id}/markdown` answers it whole. */
 export function markdownReply(id: string, markdown: string): Record<string, unknown> {
   return { object: "page_markdown", id: dashed(id), markdown, truncated: false, unknown_block_ids: [] }
+}
+
+/** An inline database as a page's Markdown shows it: its title on a line of its own, its data source's address dashed. */
+export function databaseTag(database: string, dataSource: string, title: string): string {
+  const address = `collection://${dashed(dataSource)}`
+  return `<database url="https://app.notion.com/p/${database}" data-source-url="${address}" inline="true">\n${title}\n</database>`
 }
 
 /** A data source as Notion answers for it: `databaseParent` is where its database lies. */
@@ -244,10 +258,38 @@ export function blockAt(id: string, parent: Record<string, unknown>, type?: "tog
   return get(`/v1/blocks/${id}`, json(200, blockReply(id, parent, type)))
 }
 
+/** The roadmap's data source as Notion answers for it by its id, its database lying in `databaseParent`. */
+export function roadmapIn(databaseParent: Record<string, unknown>): RecordedExchange {
+  return get(`/v1/data_sources/${ROADMAP_ROWS}`, json(200, dataSourceReply(ROADMAP_ROWS, ROADMAP, databaseParent)))
+}
+
+/** The path of a data source's query. */
+export function queryPath(dataSource: string): string {
+  return `/v1/data_sources/${dataSource}/query`
+}
+
+/**
+ * A page of a data source's rows by creation time, asked a hundred rows a page from its start unless `asked` says otherwise,
+ * and the reply played back for it: the request's body must be the one the connector builds for that page.
+ */
+export function queryAt(
+  dataSource: string,
+  response: RecordedResponse,
+  { pageSize = PAGE_SIZE, startCursor = null, from = null }: { pageSize?: number; startCursor?: string | null; from?: string | null } = {}
+): RecordedExchange {
+  const body = JSON.stringify(rowsBody({ pageSize, startCursor, from }))
+  return { request: { method: "POST", url: `${API}${queryPath(dataSource)}`, body }, response }
+}
+
 /** What Notion answers for something deleted, or closed to the token: it does not tell which. */
 export function notFound(path: string, kind: "block" | "data source" | "page", id: string): RecordedExchange {
+  return get(path, notFoundReply(kind, id))
+}
+
+/** Notion's 404, for something deleted or closed to the token. */
+export function notFoundReply(kind: "block" | "data source" | "page", id: string): RecordedResponse {
   const shared = "Make sure the relevant pages and databases are shared with your connection."
-  return get(path, json(404, errorReply(404, "object_not_found", `Could not find ${kind} with ID: ${dashed(id)}. ${shared}`)))
+  return json(404, errorReply(404, "object_not_found", `Could not find ${kind} with ID: ${dashed(id)}. ${shared}`))
 }
 
 /**
@@ -268,6 +310,11 @@ export function asked(platform: TestPlatform): string[] {
 /** A client on a platform's seams that holds the made-up token, unless `rest` says otherwise. */
 export function clientOf({ http, clock, logger }: TestPlatform, rest: Partial<NotionClientOptions> = {}): NotionClient {
   return createNotionClient({ http, clock, logger, token: () => Promise.resolve(TOKEN), ...rest })
+}
+
+/** A read's scope on a platform, holding where the blocks and data sources of `placed` lie before anything is asked. */
+export function scopeOn(platform: TestPlatform, placed: [string, string | null | "trashed"][] = []): Scope {
+  return { client: clientOf(platform), signal: NEVER, above: new Map(placed) }
 }
 
 /** What a promise rejects with, or undefined when it resolves. */

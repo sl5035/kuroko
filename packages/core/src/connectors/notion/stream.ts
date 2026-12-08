@@ -6,14 +6,16 @@ import { readBody, serverDate, type Reply } from "../transport"
 import type { NotionClient } from "./client"
 import { notionIdSchema, pageObjectId, SOURCE } from "./names"
 import { readableAt, readPage, tombstoneOf, type PageContext } from "./pages"
-import { rowsReadSchema } from "./rows"
+import { nextRows, rowsReadSchema } from "./rows"
 import { pageSchema, type NotionPage } from "./schemas"
 import { pageAbove, type Scope } from "./scope"
 
-/** A batch ends once the requests made for it reach this, looked at after each page: one page's own requests come on top. */
+/** A batch ends once the requests made for it reach this, looked at after each page and each query: one page's own requests come on top. */
 export const REQUESTS_PER_BATCH = 20
 /** The pause a batch that is not its read's last asks for, in milliseconds for each of its requests: two requests a second. */
 export const PACE_MS = 500
+/** The rows a page of a query asks for, unless the account's options name fewer. */
+export const PAGE_SIZE = 100
 
 const SCOPE_UNREAD = "scope_unread"
 const SCHEMA_DRIFT = "schema_drift"
@@ -49,6 +51,8 @@ export interface StreamSeams {
   clock: Clock
   /** A page last edited before this is read for what lies under it and stored as nothing; null stores everything. */
   since: string | null
+  /** The rows a page of a query asks for; a hundred when the account's options name no size. */
+  pageSize?: number
 }
 
 /** What a batch gathers until it is cut, and what its pause is reckoned from. */
@@ -94,13 +98,15 @@ export function startCall(
   via: SourceEvent["via"]
 ): StreamCall {
   const { client, since } = seams
+  // A row lies where its data source does: placed beforehand, a data source the stream follows is asked nothing for it.
+  const placed = Object.entries(cursor.sources).map(([id, { page }]): [string, string] => [id, page])
   return {
     seams,
     root,
     cursor: copyOf(cursor),
     window,
     via,
-    scope: { client, signal, above: new Map() },
+    scope: { client, signal, above: new Map(placed) },
     pages: { client, since, users: new Map(), signal },
     tooNew: new Set(),
     batch: emptyBatch(client)
@@ -159,7 +165,8 @@ export async function readNext(call: StreamCall): Promise<void> {
 
 /**
  * Reads a page a reply showed into the batch, and keeps it with its last edit and the page it lies in, null for the chosen
- * page. Each page it shows that the stream has neither read nor yet to read joins `todo`, as shown in it.
+ * page. Each page it shows that the stream has neither read nor yet to read joins `todo`, as shown in it, and each database
+ * that lies in it is followed from its first row.
  */
 export async function takePage(call: StreamCall, page: NotionPage, above: string | null): Promise<void> {
   const { cursor } = call
@@ -170,8 +177,39 @@ export async function takePage(call: StreamCall, page: NotionPage, above: string
   }
   if (outcome.kind === "read") call.batch.events.push(...outcome.events)
   cursor.known[page.id] = [page.last_edited_time, above]
-  for (const child of outcome.children.pages) {
-    if (!Object.hasOwn(cursor.known, child) && !cursor.todo.some(([id]) => id === child)) cursor.todo.push([child, page.id])
+  for (const child of outcome.children.pages) joinTodo(cursor, child, page.id)
+  for (const dataSource of outcome.children.dataSources) {
+    if (Object.hasOwn(cursor.sources, dataSource)) continue
+    // A database shown in a page it does not lie in is a linked view of one kept elsewhere, whose rows were not chosen.
+    if ((await pageAbove(call.scope, { type: "data_source", id: dataSource })) !== page.id) continue
+    cursor.sources[dataSource] = { page: page.id, reading: { next: null, from: null, newest: null } }
+  }
+}
+
+/** Whether a database the stream follows has rows that its first read's query is still to name. */
+export function rowsLeft(call: StreamCall): boolean {
+  return Object.values(call.cursor.sources).some(({ reading }) => reading !== null)
+}
+
+/**
+ * Asks the first database whose query has not ended for its next page of rows: each row the stream has neither read nor yet
+ * to read joins `todo`, as lying in the database's page, and a database Notion no longer finds is followed no more.
+ */
+export async function readRows(call: StreamCall): Promise<void> {
+  const { seams, cursor } = call
+  for (const [dataSource, followed] of Object.entries(cursor.sources)) {
+    if (followed.reading === null) continue
+    call.batch.firstAt ??= seams.clock.now()
+    const answer = await nextRows(call.scope, dataSource, followed.reading, seams.pageSize ?? PAGE_SIZE)
+    if (answer.kind === "gone") {
+      // Deleted, or closed to the token: what was read of its rows stays until the sweep's read by id hides it.
+      delete cursor.sources[dataSource]
+      return
+    }
+    call.batch.failures.push(...answer.failures)
+    for (const row of answer.rows) joinTodo(cursor, row.id, followed.page)
+    cursor.sources[dataSource] = { ...followed, reading: answer.read }
+    return
   }
 }
 
@@ -194,8 +232,9 @@ export function cutBatch(call: StreamCall, last: boolean): Batch {
 }
 
 /**
- * The first read of a stream, down from the chosen page: each page in the order found, until `todo` holds none this call
- * may read. Its last batch marks the stream read through the moment the read began, and asks for no pause.
+ * The first read of a stream, down from the chosen page: each page in the order found and the rows of each database that
+ * lies in one, until `todo` holds none this call may read and every database's query has ended. Its last batch marks the
+ * stream read through the moment the read began, and asks for no pause.
  */
 export async function* firstRead(
   seams: StreamSeams,
@@ -205,13 +244,25 @@ export async function* firstRead(
   signal: AbortSignal
 ): AsyncIterable<Batch> {
   const call = startCall(seams, root, cursor, window, signal, "backfill")
-  while (todoLeft(call)) {
-    await readNext(call)
-    if (todoLeft(call) && batchFull(call)) yield cutBatch(call, false)
+  while (readLeft(call)) {
+    // The rows a query named are read before it is asked for more, so that `todo` never gathers a whole database.
+    if (todoLeft(call)) await readNext(call)
+    else await readRows(call)
+    if (readLeft(call) && batchFull(call)) yield cutBatch(call, false)
   }
   call.cursor.through = call.cursor.began
   // A run that ended on a pause would never show its stream as read through.
   yield cutBatch(call, true)
+}
+
+/** Whether a call has a page it may read now, or a database whose rows are still to be named. */
+function readLeft(call: StreamCall): boolean {
+  return todoLeft(call) || rowsLeft(call)
+}
+
+/** Puts a page into `todo`, as shown in `page`, unless the stream has read it or has it to read already. */
+function joinTodo(cursor: StreamCursor, id: string, page: string): void {
+  if (!Object.hasOwn(cursor.known, id) && !cursor.todo.some(([found]) => found === id)) cursor.todo.push([id, page])
 }
 
 /** A copy of a cursor, which later changes to the cursor leave alone: a batch's cursor stays as it was when the batch was cut. */

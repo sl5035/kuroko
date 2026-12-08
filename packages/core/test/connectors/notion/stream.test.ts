@@ -1,13 +1,16 @@
 import { describe, expect, test } from "vitest"
-import type { Batch, Cursor } from "../../../src/connectors/contract"
+import { PAYLOAD_SCHEMAS, type Batch, type Cursor } from "../../../src/connectors/contract"
 import { readOf } from "../../../src/connectors/notion/client"
 import { SCOPE_DEPTH } from "../../../src/connectors/notion/scope"
+import { pageSchema } from "../../../src/connectors/notion/schemas"
 import {
   firstRead,
   PACE_MS,
   readStreamCursor,
   REQUESTS_PER_BATCH,
+  startCall,
   streamCursorSchema,
+  takePage,
   type StreamCursor,
   type StreamSeams
 } from "../../../src/connectors/notion/stream"
@@ -19,15 +22,19 @@ import {
   blockReply,
   clientOf,
   dashed,
+  databaseTag,
+  dataSourceReply,
   failureOf,
   get,
   HANDBOOK,
   json,
+  listReply,
   markdownOf,
   markdownPath,
   MAYA,
   NEVER,
   notFound,
+  notFoundReply,
   NOW,
   ON_CALL,
   pageAt,
@@ -35,10 +42,17 @@ import {
   personReply,
   platformOn,
   PRIYA,
+  queryAt,
+  queryPath,
   RELEASE,
   ROADMAP,
+  roadmapIn,
   ROADMAP_ROWS,
+  ROW,
+  ROW_PROPERTIES,
+  rowReply,
   TOGGLE,
+  TOMAS,
   turns,
   underBlock,
   underPage,
@@ -46,7 +60,8 @@ import {
 } from "./support"
 
 // The handbook is the chosen page, at the top of the workspace. Under it lie the release process, with the release checklist
-// in it, the incident notes and, in a toggle, the on-call rota; the planning page is another page at the top.
+// in it, the incident notes, the roadmap's database and, in a toggle, the on-call rota; the planning page is another page at
+// the top.
 
 const INCIDENTS = "63833ecf57e34a528640ba52c78a6c8d"
 const CHECKLIST = "2bc27e3c45ec44419ce4fea73433dbbe"
@@ -68,6 +83,18 @@ const RETIRED = "f79c94df89174589a0b051ff59213187"
 const SHELF = "266c4708301e45c899060c2885886ad9"
 /** A page of drafts in the handbook, edited while a read goes on. */
 const DRAFTS = "37785faf8cb149ca9a49da702fdbe984"
+/** A second row of the roadmap. */
+const SECOND_ROW = "0284d5f3bc79430689ade2056266248c"
+/** A board kept in the planning page, of which the handbook shows a linked view, and its data source. */
+const BOARD = "99f48cec8b9f47689c2c101f7c1cfb5a"
+const BOARD_ROWS = "d4337ee84c6240c88dbbfa3a229532bb"
+/** A second database in the handbook, of bugs, its data source and one of its rows. */
+const BUGS = "17e0a9f49083491da6a30cfeaddf2f45"
+const BUGS_ROWS = "51535fea7d6a463a860bf137349291d5"
+const BUG = "6a02a60fe4c449ae84e5893c82c8d166"
+/** A database of the handbook that is in the trash, and its data source. */
+const ARCHIVE = "ad47767677bf489ea48478fb3e37f1ff"
+const ARCHIVE_ROWS = "db5acd04276a42bca3c13b8a1e08bd7b"
 
 /** When the made-up pages were last edited: the name and the time of the version each is stored under. */
 const EDITED = "2026-10-10T09:00:00.000Z"
@@ -82,6 +109,8 @@ const PEOPLE: RecordedExchange[] = [
   get(`/v1/users/${MAYA}`, json(200, personReply(MAYA, "Maya Okafor", "maya.okafor@example.test"))),
   get(`/v1/users/${PRIYA}`, json(200, personReply(PRIYA, "Priya Raman", "priya.raman@example.test")))
 ]
+/** Where the rows of the bugs' database lie. */
+const UNDER_BUGS = { type: "data_source_id", data_source_id: dashed(BUGS_ROWS), database_id: dashed(BUGS) }
 
 /** A `<page>` tag as Notion writes it: the title on a line of its own, and the page's link ending in its id. */
 function subpage(id: string, title: string): string {
@@ -175,6 +204,64 @@ function storedAs(id: string): string[] {
   return [`notion:user:${MAYA}`, `notion:user:${PRIYA}`, `page:${id}`]
 }
 
+/** The text a read stored of a page; undefined where it stored none. */
+function textOf(batches: readonly Batch[], id: string): string | undefined {
+  const event = batches.flatMap(({ events }) => events).find(({ objectId, op }) => objectId === `page:${id}` && op === "upsert")
+  return event === undefined ? undefined : PAYLOAD_SCHEMAS.document.parse(event.payload).text
+}
+
+/** The handbook's Markdown: a line of its own text, then each of `shown` in the order given. */
+function handbookShowing(...shown: string[]): RecordedExchange {
+  return markdownOf(HANDBOOK, ["What the team keeps.", ...shown].join("\n\n"))
+}
+
+/** The made-up id of a row of the roadmap, by its place in the order the rows were made. */
+function rowId(place: number): string {
+  return `ab1e${place.toString(16).padStart(28, "0")}`
+}
+
+/** A row of the roadmap as Notion answers for it, made a minute after the row before it from 08:00, its title its only property. */
+function rowAt(place: number): Record<string, unknown> {
+  return {
+    ...rowReply(rowId(place), `Item ${place}`, {}),
+    created_time: new Date(Date.parse("2026-10-10T08:00:00.000Z") + place * 60_000).toISOString()
+  }
+}
+
+/** A cursor of the form Notion gives, for the page of a query that comes after its `page`th, counted from 0. */
+function cursorAfter(page: number): string {
+  return `9c4e2b1a-7d3f-4a6e-8b5c-${page.toString(16).padStart(12, "0")}`
+}
+
+/**
+ * Notion's answers for a read of the handbook when it holds the roadmap alone: the handbook, its Markdown and the roadmap's
+ * data source; the roadmap's query of `rows` rows a minute apart, `pageSize` a page; and each row by its id, with its Markdown.
+ */
+function roadmapOf(
+  rows: number,
+  pageSize: number
+): { handbook: RecordedExchange[]; queries: RecordedExchange[]; rows: RecordedExchange[] } {
+  const places = Array.from({ length: rows }, (_, place) => place)
+  const pages = Math.ceil(rows / pageSize)
+  const query = (page: number): RecordedExchange => {
+    const shown = places.slice(page * pageSize, (page + 1) * pageSize).map(rowAt)
+    const startCursor = page === 0 ? null : cursorAfter(page - 1)
+    return queryAt(ROADMAP_ROWS, json(200, listReply(shown, page + 1 < pages ? cursorAfter(page) : null)), { pageSize, startCursor })
+  }
+  return {
+    handbook: [
+      pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
+      handbookShowing(databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")),
+      roadmapIn(underPage(HANDBOOK))
+    ],
+    queries: Array.from({ length: pages }, (_, page) => query(page)),
+    rows: places.flatMap((place) => [
+      get(`/v1/pages/${rowId(place)}`, json(200, rowAt(place))),
+      markdownOf(rowId(place), `Item ${place}, as planned.`)
+    ])
+  }
+}
+
 describe("the first read of a Notion stream", () => {
   test("reads the chosen page, then each page under it in the order found, keeping each with the page it lies in", async () => {
     const platform = platformOn([
@@ -237,23 +324,206 @@ describe("the first read of a Notion stream", () => {
     expect(asked(platform).slice(4)).toEqual([`GET /v1/pages/${ON_CALL}`, `GET /v1/blocks/${TOGGLE}`, `GET ${markdownPath(ON_CALL)}`])
   })
 
-  test("reads a page that shows a database without following the database: no data source is asked for, and no row", async () => {
-    const database = `<database url="https://app.notion.com/p/${ROADMAP}" data-source-url="collection://${dashed(ROADMAP_ROWS)}" inline="true">`
+  test("reads the rows of a database that lies in a page once the pages are read, each a row whose text begins with its properties", async () => {
+    // A query shows each row with its title alone: its properties come with the row asked for by its id.
     const platform = platformOn([
       pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
-      markdownOf(HANDBOOK, ["What the team keeps.", `${database}\nRoadmap\n</database>`].join("\n\n")),
-      ...PEOPLE
+      handbookShowing(databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap"), subpage(RELEASE, "Release process")),
+      ...PEOPLE,
+      roadmapIn(underPage(HANDBOOK)),
+      ...written(RELEASE, "Release process", underPage(HANDBOOK)),
+      queryAt(
+        ROADMAP_ROWS,
+        json(200, listReply([rowReply(ROW, "Ship the importer", {}), rowReply(SECOND_ROW, "Retire the old tracker", {})]))
+      ),
+      get(`/v1/pages/${ROW}`, json(200, rowReply(ROW, "Ship the importer", ROW_PROPERTIES))),
+      markdownOf(ROW, "Import the old tracker's issues."),
+      get(`/v1/users/${TOMAS}`, json(200, personReply(TOMAS, "Tomás Okafor", "tomas.okafor@example.test"))),
+      get(`/v1/pages/${SECOND_ROW}`, json(200, rowReply(SECOND_ROW, "Retire the old tracker", { Status: ROW_PROPERTIES.Status }))),
+      markdownOf(SECOND_ROW, "Once the importer has run.")
+    ])
+
+    const batches = await readAll(seamsOn(platform))
+
+    expect(documents(batches)).toEqual([HANDBOOK, RELEASE, ROW, SECOND_ROW].map((id) => `page:${id}`))
+    expect(textOf(batches, ROW)).toBe(
+      [
+        "Done: no",
+        "Due date: 2026-12-16 to 2026-12-18",
+        "ID: ENG-42",
+        "Owner: Priya Raman, Tomás Okafor",
+        "Status: In progress",
+        "",
+        "Import the old tracker's issues."
+      ].join("\n")
+    )
+    expect(textOf(batches, SECOND_ROW)).toBe("Status: In progress\n\nOnce the importer has run.")
+    expect(batches[0]?.cursor).toStrictEqual({
+      v: 1,
+      known: {
+        [HANDBOOK]: [EDITED, null],
+        [RELEASE]: [EDITED, HANDBOOK],
+        [ROW]: [EDITED, HANDBOOK],
+        [SECOND_ROW]: [EDITED, HANDBOOK]
+      },
+      sources: { [ROADMAP_ROWS]: { page: HANDBOOK, reading: null } },
+      todo: [],
+      through: END,
+      began: END
+    })
+    expect(asked(platform)).toEqual([
+      `GET /v1/pages/${HANDBOOK}`,
+      `GET ${markdownPath(HANDBOOK)}`,
+      `GET /v1/users/${MAYA}`,
+      `GET /v1/users/${PRIYA}`,
+      `GET /v1/data_sources/${ROADMAP_ROWS}`,
+      `GET /v1/pages/${RELEASE}`,
+      `GET ${markdownPath(RELEASE)}`,
+      `POST ${queryPath(ROADMAP_ROWS)}`,
+      `GET /v1/pages/${ROW}`,
+      `GET ${markdownPath(ROW)}`,
+      `GET /v1/users/${TOMAS}`,
+      `GET /v1/pages/${SECOND_ROW}`,
+      `GET ${markdownPath(SECOND_ROW)}`
+    ])
+    expect(platform.http.requests.map(({ method, url }) => readOf(method, new URL(url).pathname))).toEqual([
+      ...["page", "markdown", "user", "user", "dataSource", "page", "markdown", "query"],
+      ...["page", "markdown", "user", "page", "markdown"]
+    ])
+  })
+
+  test("follows no database that a page shows where it does not lie: a linked view of one kept in another page, or one in the trash", async () => {
+    const platform = platformOn([
+      pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
+      handbookShowing(databaseTag(BOARD, BOARD_ROWS, "Planning board"), databaseTag(ARCHIVE, ARCHIVE_ROWS, "Old roadmap")),
+      ...PEOPLE,
+      get(`/v1/data_sources/${BOARD_ROWS}`, json(200, dataSourceReply(BOARD_ROWS, BOARD, underPage(PLANNING)))),
+      get(`/v1/data_sources/${ARCHIVE_ROWS}`, json(200, { ...dataSourceReply(ARCHIVE_ROWS, ARCHIVE, underPage(HANDBOOK)), in_trash: true }))
     ])
 
     const batches = await readAll(seamsOn(platform))
 
     expect(documents(batches)).toEqual([`page:${HANDBOOK}`])
+    // What the page shows of a database is kept in its text, its title.
+    expect(textOf(batches, HANDBOOK)).toBe("What the team keeps.\n\nDatabase: Planning board\n\nDatabase: Old roadmap")
     expect(cursorOf(batches.at(-1))).toEqual({ ...START, known: { [HANDBOOK]: [EDITED, null] }, todo: [], through: END, began: END })
+    expect(asked(platform).slice(4)).toEqual([`GET /v1/data_sources/${BOARD_ROWS}`, `GET /v1/data_sources/${ARCHIVE_ROWS}`])
+  })
+
+  test("drops a database whose query Notion answers 404 for, and reads on to the next database's rows and to the read's end", async () => {
+    const bug = pageReply(BUG, "Sign-in fails after an update", UNDER_BUGS)
+    const platform = platformOn([
+      pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
+      handbookShowing(databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap"), databaseTag(BUGS, BUGS_ROWS, "Bugs")),
+      ...PEOPLE,
+      roadmapIn(underPage(HANDBOOK)),
+      get(`/v1/data_sources/${BUGS_ROWS}`, json(200, dataSourceReply(BUGS_ROWS, BUGS, underPage(HANDBOOK)))),
+      queryAt(ROADMAP_ROWS, notFoundReply("data source", ROADMAP_ROWS)),
+      queryAt(BUGS_ROWS, json(200, listReply([bug]))),
+      get(`/v1/pages/${BUG}`, json(200, bug)),
+      markdownOf(BUG, "Steps that show it.")
+    ])
+
+    const batches = await readAll(seamsOn(platform))
+
+    expect(documents(batches)).toEqual([`page:${HANDBOOK}`, `page:${BUG}`])
+    expect(batches.flatMap(({ failures }) => failures)).toEqual([])
+    expect(cursorOf(batches.at(-1)).sources).toEqual({ [BUGS_ROWS]: { page: HANDBOOK, reading: null } })
+    expect(cursorOf(batches.at(-1))).toMatchObject({ todo: [], through: END })
+    expect(asked(platform).filter((request) => request.startsWith("POST"))).toEqual([
+      `POST ${queryPath(ROADMAP_ROWS)}`,
+      `POST ${queryPath(BUGS_ROWS)}`
+    ])
+  })
+
+  test("reads once a row that a page shows, and that its database's query shows again", async () => {
+    // The handbook links to the importer's row above the roadmap that holds it.
+    const platform = platformOn([
+      pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
+      handbookShowing(subpage(ROW, "Ship the importer"), databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")),
+      ...PEOPLE,
+      roadmapIn(underPage(HANDBOOK)),
+      get(`/v1/pages/${ROW}`, json(200, rowReply(ROW, "Ship the importer", {}))),
+      markdownOf(ROW, "Import the old tracker's issues."),
+      queryAt(
+        ROADMAP_ROWS,
+        json(200, listReply([rowReply(ROW, "Ship the importer", {}), rowReply(SECOND_ROW, "Retire the old tracker", {})]))
+      ),
+      get(`/v1/pages/${SECOND_ROW}`, json(200, rowReply(SECOND_ROW, "Retire the old tracker", {}))),
+      markdownOf(SECOND_ROW, "Once the importer has run.")
+    ])
+
+    const batches = await readAll(seamsOn(platform))
+
+    expect(documents(batches)).toEqual([HANDBOOK, ROW, SECOND_ROW].map((id) => `page:${id}`))
+    expect(cursorOf(batches.at(-1)).known[ROW]).toEqual([EDITED, HANDBOOK])
+    expect(asked(platform).filter((request) => request.includes(ROW))).toEqual([`GET /v1/pages/${ROW}`, `GET ${markdownPath(ROW)}`])
+  })
+
+  test("does not end while a database's query has rows to name, though none of the rows it named so far may be read yet", async () => {
+    // The roadmap lies in the release process this time. Every row was edited after the window's end, and the query's
+    // second page names no row: each row waits for a later read, as lying in the release process.
+    const editedLate = (place: number): Record<string, unknown> => ({ ...rowAt(place), last_edited_time: "2026-10-10T10:00:00.001Z" })
+    const platform = platformOn([
+      ...written(HANDBOOK, "Engineering handbook", AT_TOP, [RELEASE, "Release process"]),
+      pageAt(RELEASE, "Release process", underPage(HANDBOOK)),
+      markdownOf(RELEASE, databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")),
+      ...PEOPLE,
+      roadmapIn(underPage(RELEASE)),
+      queryAt(ROADMAP_ROWS, json(200, listReply([editedLate(0), editedLate(1)], cursorAfter(0))), { pageSize: 2 }),
+      queryAt(ROADMAP_ROWS, json(200, listReply([], cursorAfter(1))), { pageSize: 2, startCursor: cursorAfter(0) }),
+      queryAt(ROADMAP_ROWS, json(200, listReply([editedLate(2)])), { pageSize: 2, startCursor: cursorAfter(1) }),
+      ...[0, 1, 2].map((place) => get(`/v1/pages/${rowId(place)}`, json(200, editedLate(place))))
+    ])
+
+    const batches = await readAll({ ...seamsOn(platform), pageSize: 2 })
+
+    expect(documents(batches)).toEqual([`page:${HANDBOOK}`, `page:${RELEASE}`])
+    expect(asked(platform).filter((request) => request.startsWith("POST"))).toHaveLength(3)
+    expect(cursorOf(batches.at(-1))).toMatchObject({ todo: [0, 1, 2].map((place) => [rowId(place), RELEASE]), through: END })
+    expect(cursorOf(batches.at(-1)).sources).toEqual({ [ROADMAP_ROWS]: { page: RELEASE, reading: null } })
+  })
+
+  test("reads a database's rows as lying in the page that holds it, and fails a row the query shows that does not fit", async () => {
+    const { in_trash: _, ...untold } = rowAt(1)
+    const platform = platformOn([
+      ...written(HANDBOOK, "Engineering handbook", AT_TOP, [RELEASE, "Release process"]),
+      pageAt(RELEASE, "Release process", underPage(HANDBOOK)),
+      markdownOf(RELEASE, databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")),
+      ...PEOPLE,
+      roadmapIn(underPage(RELEASE)),
+      queryAt(ROADMAP_ROWS, json(200, listReply([rowAt(0), untold, rowAt(2)]))),
+      ...[0, 2].flatMap((place) => [get(`/v1/pages/${rowId(place)}`, json(200, rowAt(place))), markdownOf(rowId(place), "As planned.")])
+    ])
+
+    const batches = await readAll(seamsOn(platform))
+
+    expect(documents(batches)).toEqual([HANDBOOK, RELEASE, rowId(0), rowId(2)].map((id) => `page:${id}`))
+    expect(batches.flatMap(({ failures }) => failures)).toEqual([
+      { source: "notion", kind: "document", objectId: `page:${rowId(1)}`, reason: "schema_drift" }
+    ])
+    expect(cursorOf(batches.at(-1)).known).toEqual({
+      [HANDBOOK]: [EDITED, null],
+      [RELEASE]: [EDITED, HANDBOOK],
+      [rowId(0)]: [EDITED, RELEASE],
+      [rowId(2)]: [EDITED, RELEASE]
+    })
+  })
+
+  test("follows a database in a page last edited before the account's since, and reads its rows for what lies under them", async () => {
+    const { handbook, queries, rows } = roadmapOf(2, 100)
+    const platform = platformOn([...handbook, ...queries, ...rows])
+
+    const batches = await readAll(seamsOn(platform, SINCE))
+
+    expect(batches.flatMap(({ events }) => events)).toEqual([])
+    expect(Object.keys(cursorOf(batches.at(-1)).known)).toEqual([HANDBOOK, rowId(0), rowId(1)])
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${HANDBOOK}`,
       `GET ${markdownPath(HANDBOOK)}`,
-      `GET /v1/users/${MAYA}`,
-      `GET /v1/users/${PRIYA}`
+      `GET /v1/data_sources/${ROADMAP_ROWS}`,
+      `POST ${queryPath(ROADMAP_ROWS)}`,
+      ...[0, 1].flatMap((place) => [`GET /v1/pages/${rowId(place)}`, `GET ${markdownPath(rowId(place))}`])
     ])
   })
 
@@ -649,6 +919,67 @@ describe("the batches of a first read of a Notion stream", () => {
     expect(await pausesWith(10_000)).toEqual([undefined, undefined])
   })
 
+  test("ends a batch at a query that takes its requests to 20, before the rows the query named are read", async () => {
+    // The handbook's four requests, the roadmap's data source, then three rows a page: the third query is the 20th request.
+    const { handbook, queries, rows } = roadmapOf(11, 3)
+    const platform = platformOn([...handbook, ...PEOPLE, ...queries, ...rows])
+
+    const { batches, askedByThen } = await paced(platform, { ...seamsOn(platform), pageSize: 3 })
+
+    expect(askedByThen).toEqual([20, 31])
+    expect(asked(platform)[19]).toBe(`POST ${queryPath(ROADMAP_ROWS)}`)
+    expect(cursorOf(batches[0]).todo).toEqual([6, 7, 8].map((place) => [rowId(place), HANDBOOK]))
+  })
+
+  test("counts the pause of a batch that begins with a query from when the query was sent", async () => {
+    // From a cursor that holds the handbook read and the roadmap still to query: ten rows a page, each costing its page and
+    // its Markdown, so that the first batch ends after 21 requests, the first of them the query.
+    const followed: StreamCursor = {
+      v: 1,
+      known: { [HANDBOOK]: [EDITED, null] },
+      sources: { [ROADMAP_ROWS]: { page: HANDBOOK, reading: { next: null, from: null, newest: null } } },
+      todo: [],
+      through: null,
+      began: END
+    }
+    const pausesWith = async (lateMs: number): Promise<Array<string | undefined>> => {
+      const { queries, rows } = roadmapOf(11, 10)
+      const [first, ...later] = queries
+      if (first === undefined) throw new Error("the roadmap's first query is missing")
+      const platform = platformOn([{ ...first, response: { ...first.response, afterMs: lateMs } }, ...later, ...rows])
+      const reading = readAll({ ...seamsOn(platform, SINCE), pageSize: 10 }, followed)
+      await turns(platform)
+      platform.clock.advance(lateMs)
+      return (await reading).map(({ resumeAt }) => resumeAt)
+    }
+
+    expect(await pausesWith(0)).toEqual(["2026-10-10T10:00:10.500Z", undefined])
+    expect(await pausesWith(1_000)).toEqual(["2026-10-10T10:00:10.500Z", undefined])
+  })
+
+  test("ends, stopped while a database's query is under way and read again from that batch's cursor, as one whole read ends", async () => {
+    const { handbook, queries, rows } = roadmapOf(11, 3)
+    const replies = [...handbook, ...queries, ...rows]
+    const seamsFor = (platform: TestPlatform): StreamSeams => ({ ...seamsOn(platform), pageSize: 3 })
+    const wholePlatform = platformOn([...replies, ...PEOPLE])
+
+    const whole = await readAll(seamsFor(wholePlatform))
+
+    expect(whole).toHaveLength(2)
+    // The read that takes the stream up asks for the people again: they are asked for once a call.
+    const platform = platformOn([...replies, ...PEOPLE, ...PEOPLE])
+    const seams = seamsFor(platform)
+    const stopped = await firstBatches(firstRead(seams, HANDBOOK, START, { end: END }, NEVER), 1)
+    const handed = cursorOf(stopped.at(-1))
+
+    const resumed = await readAll(seams, handed)
+
+    expect([...stopped, ...resumed].flatMap(({ events }) => events)).toEqual(whole.flatMap(({ events }) => events))
+    expect(resumed.at(-1)?.cursor).toStrictEqual(whole.at(-1)?.cursor)
+    // No query is sent twice: the read taken up goes on from the cursor Notion gave.
+    expect(asked(platform).filter((request) => request.startsWith("POST"))).toHaveLength(4)
+  })
+
   test("ends, stopped after any batch and read again from that batch's cursor, with the events and the cursor of one whole read", async () => {
     // Six notes, three parts under each, and the on-call rota in a toggle: 26 pages, which a whole read yields in three batches.
     const sixNotes = Array.from({ length: 6 }, (_, place): [string, string] => [noteId(place), `Note ${place}`])
@@ -687,6 +1018,28 @@ describe("the batches of a first read of a Notion stream", () => {
   })
 })
 
+describe("a page of a Notion stream taken again", () => {
+  test("leaves the query of a database it shows where it stood, when the stream follows the database already", async () => {
+    // As a poll takes a page edited since it was read: the roadmap it shows is followed, and its query is under way.
+    const reading = { next: cursorAfter(0), from: null, newest: { at: "2026-10-10T08:01:00.000Z", ids: [rowId(1)] } }
+    const cursor: StreamCursor = {
+      v: 1,
+      known: { [HANDBOOK]: [EDITED, null] },
+      sources: { [ROADMAP_ROWS]: { page: HANDBOOK, reading } },
+      todo: [],
+      through: END,
+      began: END
+    }
+    const platform = platformOn([handbookShowing(databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")), ...PEOPLE])
+    const call = startCall(seamsOn(platform), HANDBOOK, cursor, { end: END }, NEVER, "poll")
+
+    await takePage(call, pageSchema.parse(pageReply(HANDBOOK, "Engineering handbook", AT_TOP)), null)
+
+    expect(call.cursor.sources).toEqual({ [ROADMAP_ROWS]: { page: HANDBOOK, reading } })
+    expect(asked(platform)).toEqual([`GET ${markdownPath(HANDBOOK)}`, `GET /v1/users/${MAYA}`, `GET /v1/users/${PRIYA}`])
+  })
+})
+
 describe("the cursor of a Notion stream", () => {
   test("is the start, with the chosen page still to read, where none is held or the one held is of another shape or version", () => {
     const start = { v: 1, known: {}, sources: {}, todo: [[HANDBOOK, null]], through: null, began: null }
@@ -715,5 +1068,28 @@ describe("the cursor of a Notion stream", () => {
 
     expect(others.map((raw) => readStreamCursor(raw, HANDBOOK))).toEqual(others.map(() => start))
     expect(readStreamCursor(kept, HANDBOOK)).toEqual(kept)
+  })
+
+  test("is yielded in the form its schema reads back, every id in its 32 digits though Notion's replies dash them", async () => {
+    // The first batch ends at the roadmap's third query, with three rows named and not yet read.
+    const { handbook, queries, rows } = roadmapOf(11, 3)
+    const platform = platformOn([...handbook, ...PEOPLE, ...queries, ...rows])
+
+    const batches = await readAll({ ...seamsOn(platform), pageSize: 3 })
+
+    expect(batches.map(({ cursor }) => streamCursorSchema.parse(cursor))).toStrictEqual(batches.map(({ cursor }) => cursor))
+    expect(batches[0]?.cursor).toStrictEqual({
+      v: 1,
+      known: Object.fromEntries([[HANDBOOK, [EDITED, null]], ...[0, 1, 2, 3, 4, 5].map((place) => [rowId(place), [EDITED, HANDBOOK]])]),
+      sources: {
+        [ROADMAP_ROWS]: {
+          page: HANDBOOK,
+          reading: { next: cursorAfter(2), from: null, newest: { at: "2026-10-10T08:08:00.000Z", ids: [rowId(8)] } }
+        }
+      },
+      todo: [6, 7, 8].map((place) => [rowId(place), HANDBOOK]),
+      through: null,
+      began: END
+    })
   })
 })

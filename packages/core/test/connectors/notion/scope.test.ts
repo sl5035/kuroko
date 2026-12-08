@@ -1,13 +1,12 @@
 import { describe, expect, test } from "vitest"
 import { pageSchema, type NotionPage, type Parent } from "../../../src/connectors/notion/schemas"
-import { liesUnder, pageAbove, SCOPE_DEPTH, type Scope } from "../../../src/connectors/notion/scope"
-import type { RecordedExchange, TestPlatform } from "../../../src/testing/index"
+import { liesUnder, pageAbove, SCOPE_DEPTH } from "../../../src/connectors/notion/scope"
+import type { RecordedExchange } from "../../../src/testing/index"
 import {
   asked,
   AT_TOP,
   blockAt,
   blockReply,
-  clientOf,
   dashed,
   dataSourceReply,
   errorReply,
@@ -15,7 +14,6 @@ import {
   get,
   HANDBOOK,
   json,
-  NEVER,
   notFound,
   ON_CALL,
   pageAt,
@@ -23,10 +21,12 @@ import {
   platformOn,
   RELEASE,
   ROADMAP,
+  roadmapIn,
   ROADMAP_ROWS,
   ROW,
   ROW_PROPERTIES,
   rowReply,
+  scopeOn,
   TOGGLE,
   underBlock,
   underPage,
@@ -55,16 +55,6 @@ type Link = "block" | "page"
 /** A page as a reply showed it, read by its schema. */
 function page(reply: Record<string, unknown>): NotionPage {
   return pageSchema.parse(reply)
-}
-
-/** A read's scope on a platform, holding where the blocks and data sources of `placed` lie before anything is asked. */
-function scopeOn(platform: TestPlatform, placed: [string, string | null | "trashed"][] = []): Scope {
-  return { client: clientOf(platform), signal: NEVER, above: new Map(placed) }
-}
-
-/** The roadmap's data source as Notion answers for it by its id, its database lying in `databaseParent`. */
-function roadmapIn(databaseParent: Record<string, unknown>): RecordedExchange {
-  return get(`/v1/data_sources/${ROADMAP_ROWS}`, json(200, dataSourceReply(ROADMAP_ROWS, ROADMAP, databaseParent)))
 }
 
 /** The made-up id of a link of a chain, by its kind and its place counted from the page at the foot. */
