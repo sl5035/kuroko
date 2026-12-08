@@ -218,6 +218,43 @@ describe("the people an event named", () => {
     expect(peopleNamedSince(db, SINCE, 100)).toEqual(["Ines Calder"])
   })
 
+  test("leave out a person whom only an account on its way out named since, though an account in use named them before", () => {
+    const db = database()
+    identity(db, { id: "in-use", person: "ines", name: "Ines Calder", seen: "2026-09-01T10:00:00.000Z" })
+    identity(db, { id: "old", person: "ines", account: GONE, name: "Ines C.", seen: "2026-11-09T10:00:00.000Z" })
+    identity(db, { id: "sam", name: "Sam Whitlock", seen: "2026-11-08T10:00:00.000Z" })
+
+    expect(peopleNamedSince(db, SINCE, 100)).toEqual(["Sam Whitlock"])
+  })
+
+  test("are named by the identity seen first that gives a name other than a login, past one with none and one with a login", () => {
+    const db = database()
+    const seen = "2026-11-08T10:00:00.000Z"
+    identity(db, { id: "nameless", person: "theo", name: null, seen, first: "2026-01-01T00:00:00.000Z" })
+    identity(db, {
+      id: "tbrandt",
+      person: "theo",
+      account: GIT,
+      name: "tbrandt",
+      handle: "tbrandt",
+      seen,
+      first: "2026-02-01T00:00:00.000Z"
+    })
+    identity(db, { id: "theo", person: "theo", name: "Theo Brandt", seen, first: "2026-03-01T00:00:00.000Z" })
+
+    expect(peopleNamedSince(db, SINCE, 100)).toEqual(["Theo Brandt"])
+  })
+
+  test("are named by the identity of the lower id of two seen first at one moment", () => {
+    const db = database()
+    const seen = "2026-11-08T10:00:00.000Z"
+    // Stored first, so that the order of storing is not that of the ids.
+    identity(db, { id: "maya-z", person: "maya", name: "Maya O.", seen })
+    identity(db, { id: "maya-a", person: "maya", account: GIT, name: "Maya Okafor", seen })
+
+    expect(peopleNamedSince(db, SINCE, 100)).toEqual(["Maya Okafor"])
+  })
+
   test("are read from the identities through the index of their person, each account by its key, and nothing else is read whole", () => {
     const steps = planOf(database(), (noting) => peopleNamedSince(noting, SINCE, 50))
 
