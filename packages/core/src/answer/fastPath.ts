@@ -145,8 +145,8 @@ export function newProgress(): FastPathProgress {
 }
 
 /**
- * Answers a question by a fixed plan with no tools: a plain question about one issue from its record, any other by search and the records
- * of items its hits name, stopping when one changed or none can be asked about unless an image came, then one call. Throws what they throw.
+ * Answers a question by a fixed plan with no tools: a plain question on one issue from its record, any other by search and the records of
+ * items its hits name, stopping when a hit changed or none can be asked about unless an image came, then one call. Throws what they throw.
  */
 export async function runFastPath(
   seams: FastPathSeams,
@@ -177,13 +177,11 @@ export async function runFastPath(
   const found = withdraw ? retrieval.hits.length > 0 : grounded(retrieval.hits, retrieval.legs)
   // A hit that has changed since it was cut is not answered around: what is left may be the older word on the very same thing.
   const chunks = found && progress.stale === 0 ? current : []
-  const { pack: packed, behind } = packWithRecords(seams, chunks, progress)
-  // Why the sources give nothing to answer from: what was found, or an item it names, has changed since, or nothing was found.
-  const nothing: AbstainReason | undefined = chunks.length > 0 && !behind ? undefined : found ? "source_stale" : "nothing_found"
+  // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
+  const nothing: AbstainReason | undefined = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
   // An image is something to answer from too, and only the model can read it: the question that brings one is still asked.
   if (nothing !== undefined && request.image === undefined) return { state: "not_recorded", reason: nothing }
-  // What names an item whose text is behind can be the older word on it, as a hit that changed can be: only the image is sent.
-  const pack = behind ? buildEvidencePack([]) : packed
+  const pack = packWithRecords(seams, chunks, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -266,25 +264,17 @@ export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "b
   }
 }
 
-/** Packs the chunks with the record of each item they name, each brought up to date first: `behind` once an item's text is behind. */
-function packWithRecords(
-  seams: FastPathSeams,
-  chunks: readonly ChunkRow[],
-  progress: FastPathProgress
-): { pack: EvidencePack; behind: boolean } {
+/** Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. */
+function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], progress: FastPathProgress): EvidencePack {
   let named = false
-  let behind = false
   const packedAt = seams.clock.monotonic()
   try {
-    const pack = buildEvidencePack(chunks, (key) => {
+    return buildEvidencePack(chunks, (key) => {
       named = true
-      // The answer ends at the first item that is behind: what any other key names is not read.
-      if (behind) return undefined
       const record = packedRecord(seams, key)
-      behind = record === "behind"
+      // A record adds to an answer and never ends one: the item's own chunk, where the search found it behind, ends it as stale.
       return record === "behind" ? undefined : record
     })
-    return { pack, behind }
   } finally {
     if (named) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
   }

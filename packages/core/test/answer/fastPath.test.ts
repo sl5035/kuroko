@@ -2323,55 +2323,70 @@ describe("the record of an item a packed excerpt names by key", () => {
     expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
   })
 
-  test("ends as not recorded because its source changed while a named item's text is behind: nothing is asked or read", async () => {
+  test("answers from the excerpts while a named item's text is behind and its own chunk is not among them: no record, and no end as stale", async () => {
     const bench = await mentionBench()
     append(bench, [trackedTicket(4)])
-    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate })
+    const line = "Maya Okafor is rotating the signing keys before the audit"
+    plan.runner.reply(said(`${line} [E1]\n`), ended())
 
     const ending = await plan.start({ question: ROTATION })
 
-    // The mention itself is cut from its live version: what is behind is the text of the item it names.
+    // The mention itself is cut from its live version: what is behind is the text of the item it names, read and left out.
+    const mention = chunkTitled(bench.db, MENTION_TITLE)
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, record }) => [n, chunk.id, record])).toEqual([[1, mention, undefined]])
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(plan.handed).toEqual([{ kind: "headline", text: line, excerpts: [1], screen: false, n: 1, state: "checking", reason: null }])
+    expect(reads(bench)).toEqual([{ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId: mention }])
+    expect(ending).toEqual({ state: "cited", reason: null })
+  })
+
+  test("ends as not recorded because its source changed while the named item's own chunk is among the hits and behind: nothing is asked or read", async () => {
+    const bench = await mentionBench()
+    append(bench, [trackedTicket(4)])
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE, TRACKED_TITLE]))
+
+    const ending = await plan.start({ question: ROTATION })
+
     expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
     expect(plan.runner.calls).toEqual([])
     expect(plan.states).toEqual(["retrieving"])
-    expect(plan.progress).toMatchObject({ hits: 1, stale: 0, pack: null })
+    expect(plan.progress).toMatchObject({ hits: 2, stale: 1, pack: null })
     expect(reads(bench)).toEqual([])
   })
 
-  test("ends at the first named item that is behind, and reads no item named after it", async () => {
+  test("leaves out the record of a named item whose text is behind, and packs the record of an item named after it", async () => {
     const bench = await twoItemsBench()
     append(bench, [trackedTicket(4)])
     const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
     const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
 
-    const ending = await plan.start({ question: ROTATION })
+    await plan.start({ question: ROTATION })
 
-    expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
-    expect(broughtUpToDate).toEqual([SUBJECT])
-    expect(plan.runner.calls).toEqual([])
+    const migration = entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-101" })
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, namedBy }) => [n, chunk.title, namedBy])).toEqual([
+      [1, MENTION_TITLE, undefined],
+      [2, OWNER_TITLE, [1]]
+    ])
+    expect(broughtUpToDate).toEqual([SUBJECT, migration])
+    expect(plan.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
   })
 
-  test("asks the model with the image alone while a named item's text is behind, as for a hit that changed", async () => {
+  test("asks the model with the image and the excerpts, and no record, while a named item's text is behind", async () => {
     const bench = await mentionBench()
     append(bench, [trackedTicket(4)])
-    const shown = planOver(bench, idsOf(bench, [MENTION_TITLE]))
-    const unanswered = planOver(bench, idsOf(bench, [MENTION_TITLE]))
-    shown.runner.reply(said("The dialog shows error 502 for Priya Raman [S]\n"), ended())
-    unanswered.runner.reply(said("NOT_RECORDED\n"), ended())
-    const request = { question: "What does this error mean?", image: SCREEN }
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    plan.runner.reply(said("NOT_RECORDED\n"), ended())
 
-    const endings = [await shown.start(request), await unanswered.start(request)]
+    const ending = await plan.start({ question: "What does this error mean?", image: SCREEN })
 
-    expect(shown.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
-    expect(shown.runner.calls[0]?.request.messages).toEqual([{ role: "user", text: messageOf(shown.runner), images: [SCREEN] }])
-    expect(messageOf(shown.runner)).toContain("<evidence>\n\n</evidence>")
-    expect(shown.progress).toMatchObject({ stale: 0, pack: { excerpts: [] } })
-    expect(reads(bench)).toEqual([])
-    expect(shown.lines).toEqual([{ kind: "headline", text: "The dialog shows error 502 for Priya Raman", excerpts: [], screen: true }])
-    expect(endings).toEqual([
-      { state: "partial", reason: null },
-      { state: "not_recorded", reason: "source_stale" }
-    ])
+    const mention = chunkTitled(bench.db, MENTION_TITLE)
+    expect(plan.runner.calls[0]?.request.messages).toEqual([{ role: "user", text: messageOf(plan.runner), images: [SCREEN] }])
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, record }) => [n, chunk.id, record])).toEqual([[1, mention, undefined]])
+    expect(reads(bench)).toEqual([{ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId: mention }])
+    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
   })
 
   test("reads nothing for a key that names nothing, and times the looking up", async () => {
