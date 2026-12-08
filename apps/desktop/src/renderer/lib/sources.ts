@@ -103,6 +103,16 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     containers: t("conversations"),
     secrets: { userToken: t("User OAuth Token") },
     credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.")
+  },
+  google: {
+    name: t("Google"),
+    // Its grant is taken by a sign-in in the browser, never pasted: the panel offers Google once it has a form that starts one.
+    offered: false,
+    containers: t("calendars"),
+    secrets: { clientId: t("client ID"), clientSecret: t("client secret"), refreshToken: t("refresh token") },
+    credential: t(
+      "Make a Desktop app client in a Google Cloud project of your own, as the set-up page shows, and keep its JSON file somewhere private."
+    )
   }
 }
 

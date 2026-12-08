@@ -1,4 +1,5 @@
 import { DEVELOPMENT_SOURCE_NAMES, isSourceName, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
+import { GOOGLE_SOURCE } from "../connectors/google/index"
 import { accountConfigSchema } from "../connectors/registry"
 import {
   candidateSecretName,
@@ -93,6 +94,8 @@ const ANOTHER_HELD =
   "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
 const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
 const PAUSED = "the account is paused: resume it first"
+const CALENDAR_ONLY =
+  "a Google account reads its calendar while the brief or the cue is on: it has nothing to choose, pause, read again or replace"
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
@@ -106,6 +109,14 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     const found = ownAccount(db, accountId)
     // The id is the client's text, so the message does not repeat it.
     if (found === undefined) throw new RpcError("not_found", "no account of that id is the core's to change")
+    return found
+  }
+
+  /** An account the core runs whose reads and credential a client may steer, or throws: `conflict` for a Google account. */
+  function ownSteered(accountId: string): { account: SourceAccount; state: AccountState } {
+    const found = own(accountId)
+    // A refused grant is mended by connecting again, and the brief and the cue are what ask for the calendar.
+    if (found.account.source === GOOGLE_SOURCE) throw new RpcError("conflict", CALENDAR_ONLY)
     return found
   }
 
@@ -211,7 +222,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     async "sources.configure"({ accountId, containers, since }, context) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       const answer = state.check?.answer ?? null
       if (answer?.problem !== null) throw new RpcError("conflict", "the account's credential has not passed a check: check it first")
       const offered = new Set(answer.containers.map((container) => container.id))
@@ -257,7 +268,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     "sources.pause"({ accountId }, context) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
       if (account.status === "paused") return {}
       db.transaction(() => {
@@ -271,7 +282,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     "sources.resume"({ accountId }, context) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
       if (account.status !== "paused") return {}
       db.transaction(() => {
@@ -286,7 +297,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     "sources.syncNow"({ accountId }) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
       if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       // Nothing the listing says of the account changes by this, so nobody is told.
@@ -339,7 +350,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     "sources.replaceCredential"({ accountId, secrets: offered }, context) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       if (state.identity === null) {
         throw new RpcError("conflict", "no check has named who the account's credential acts as, so another cannot be held against it")
       }

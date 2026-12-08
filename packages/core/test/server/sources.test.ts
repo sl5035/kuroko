@@ -2854,6 +2854,79 @@ describe("each method answers as the account stands", () => {
   )
 })
 
+describe("an account of Google", () => {
+  const CALENDAR_ONLY =
+    "a Google account reads its calendar while the brief or the cue is on: it has nothing to choose, pause, read again or replace"
+  const MAYA_AT_GOOGLE: AccountIdentity = { ref: "google:user:104912385077395625517", name: "maya.okafor@example.com" }
+  /** What Google's check answers of a grant it takes, with the calendar's scope: nothing is wrong, and nothing can be chosen. */
+  const GRANTED: CheckAnswer = { problem: null, missing: [], containers: [], expiresAt: null }
+  // The methods that choose what an account reads, rest it, read it now or offer another credential for it, each with a call
+  // that an account of Linear standing as the Google one does is answered for.
+  const STEERING: [method: MethodName, params: (source: "google" | "linear") => unknown][] = [
+    ["sources.configure", () => ({ accountId: OWN, containers: [], since: null })],
+    ["sources.pause", () => ({ accountId: OWN })],
+    ["sources.resume", () => ({ accountId: OWN })],
+    ["sources.syncNow", () => ({ accountId: OWN })],
+    [
+      "sources.replaceCredential",
+      (source) => ({ accountId: OWN, secrets: source === "google" ? { refreshToken: OTHER_TOKEN } : { apiKey: OTHER_TOKEN } })
+    ]
+  ]
+  // A Google account as its sign-in and first check leave it, and the same marked set up in the store as no method marks one:
+  // there each of these methods would be taken but for the source.
+  const CELLS = STEERING.flatMap(([method, params]) =>
+    [false, true].map((setUp) => ({ method, params, setUp, as: setUp ? "marked set up in the store" : "as its first check leaves it" }))
+  )
+
+  /** The methods over a bench whose own account is of `source`, holds its secrets and has passed a check that named who it acts as. */
+  async function servingAccountOf(source: "google" | "linear", { setUp }: { setUp: boolean }) {
+    const bench = openBench()
+    const google = source === "google"
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, source })
+    saveCheckAnswer(bench.db, OWN, { at: at(1), identity: google ? MAYA_AT_GOOGLE : MAYA, answer: google ? GRANTED : OFFERED })
+    if (setUp) saveAccountConfig(bench.db, OWN, { containers: [], since: null, options: {} }, [])
+    const bySlot = google
+      ? { clientId: "made-up-client.apps.googleusercontent.com", clientSecret: "made-up-secret", refreshToken: TOKEN }
+      : { apiKey: TOKEN }
+    const secrets = memorySecrets(Object.fromEntries(Object.entries(bySlot).map(([slot, value]) => [`source.${OWN}.${slot}`, value])))
+    return serving(bench, { secrets })
+  }
+
+  test.each(CELLS)(
+    "$method answers conflict for a Google account $as, and changes and tells nothing",
+    async ({ method, params, setUp }) => {
+      const { bench, secrets, candidates, peer, listed, told, wakes, wiring } = await servingAccountOf("google", { setUp })
+      const listing = await listed(OWN)
+      const before = [listing, rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]
+
+      const refusal = await peer.request(1, method, params("google"))
+
+      expect(listing).toMatchObject({ status: "connected", configured: setUp, identity: MAYA_AT_GOOGLE, candidate: null })
+      expect(listing?.secrets).toEqual([
+        { slot: "clientId", held: true },
+        { slot: "clientSecret", held: true },
+        { slot: "refreshToken", held: true }
+      ])
+      expect(refusal).toEqual(errorOf(1, "conflict", CALENDAR_ONLY))
+      expect([await listed(OWN), rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]).toEqual(before)
+      expect([[...candidates], bench.logger.records, await told(), wakes(), wiring()]).toEqual([[], [], [], 0, []])
+    }
+  )
+
+  test.each(STEERING)(
+    "%s is answered for an account of Linear that stands as the Google one does once marked set up",
+    async (method, params) => {
+      const { peer, wiring } = await servingAccountOf("linear", { setUp: true })
+
+      const answer = await peer.request(1, method, params("linear"))
+
+      const offer = method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
+      expect(answer).toEqual(successOf(1, offer))
+      expect(wiring().map(([what]) => what)).toEqual(TOLD_BY[method] ?? [])
+    }
+  )
+})
+
 describe("a call whose writes cannot be committed", () => {
   /**
    * Has the database refuse the end of every transaction that writes an account: each statement of it is taken, and the

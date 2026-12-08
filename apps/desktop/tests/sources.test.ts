@@ -203,9 +203,10 @@ describe("the Sources section", () => {
     expect(inWords(false, false)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
   })
 
-  // A source for development needs what no form asks for, and is connected from the command line.
-  it("offers no source for development, and every other source the protocol lists, in the protocol's order", () => {
-    expect(offeredSources()).toEqual(SOURCE_NAMES.filter((name) => !DEVELOPMENT_SOURCE_NAMES.includes(name)))
+  // A source for development needs what no form asks for, and is connected from the command line. Google is connected through a
+  // sign-in in the browser, which no form of the panel starts yet.
+  it("offers no source for development nor Google, and every other source the protocol lists, in the protocol's order", () => {
+    expect(offeredSources()).toEqual(SOURCE_NAMES.filter((name) => !DEVELOPMENT_SOURCE_NAMES.includes(name) && name !== "google"))
     expect(offeredSources().filter((name) => DEVELOPMENT_SOURCE_NAMES.includes(name))).toEqual([])
   })
 
