@@ -362,6 +362,16 @@ describe("the check of a Slack token", () => {
     expect(askedOf(everyKind.platform)).toEqual(["auth.test", EVERY_KIND])
   })
 
+  // Slack's page of the conversation object: "Best to treat it as if it were a shared channel".
+  test("offers no channel waiting for a share with another company to be approved, as one that is shared", async () => {
+    const pending = channel("C0444MNOP", "partner-intro", { is_pending_ext_shared: true })
+    const pendingPrivately = channel("C0333IJKL", "partner-terms", { is_private: true, is_pending_ext_shared: true })
+
+    const checking = checkOn([me(), get(CHANNELS, page([pending, LEDGER, pendingPrivately, GENERAL]))])
+
+    expect(await checking.check()).toStrictEqual({ ...PASSED, containers: [OFFERED_LEDGER, OFFERED_GENERAL] })
+  })
+
   test("offers a direct message and a group one only where the account reads them, the first by the other person's name", async () => {
     // Slack lists what the request names; whatever it lists, the account's choice holds.
     const without = checkOn([me(ALL_GRANTS), get(CHANNELS, page([LEDGER, WITH_THEO, GROUP]))])

@@ -74,9 +74,12 @@ function offered(conversation: SlackConversation, directMessages: boolean): bool
   return !conversation.is_archived && mayRead(conversation, directMessages)
 }
 
-/** Whether the account may read a conversation: nothing shared with another company, and no direct message unless it reads them. */
-export function mayRead({ is_ext_shared, is_im, is_mpim }: SlackConversation, directMessages: boolean): boolean {
-  return !is_ext_shared && (directMessages || (!is_im && !is_mpim))
+/**
+ * Whether the account may read a conversation: nothing shared with another company or waiting to be, as Slack says to treat
+ * it, and no direct message unless it reads them.
+ */
+export function mayRead({ is_ext_shared, is_pending_ext_shared, is_im, is_mpim }: SlackConversation, directMessages: boolean): boolean {
+  return !is_ext_shared && !is_pending_ext_shared && (directMessages || (!is_im && !is_mpim))
 }
 
 /** Who may read what is said in a conversation: Slack calls a direct message private too, so that is told first. */

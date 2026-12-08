@@ -41,6 +41,8 @@ export const conversationSchema = z.object({
   is_archived: flagSchema,
   /** Shared with another company. */
   is_ext_shared: flagSchema,
+  /** To be shared with another company once someone approves it. */
+  is_pending_ext_shared: flagSchema,
   user: userIdSchema.optional()
 })
 export type SlackConversation = z.output<typeof conversationSchema>

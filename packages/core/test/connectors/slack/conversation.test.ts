@@ -687,6 +687,19 @@ describe("the walk of a Slack conversation", () => {
     for (const platform of [direct, group, shared]) platform.http.assertAllUsed()
   })
 
+  test("refuses a channel waiting for a share with another company to be approved, as one that is shared, storing nothing", async () => {
+    const pending = platformOn([
+      authTest(json(ME)),
+      get(`conversations.info?channel=${LEDGER.id}`, ledgerInfo({ is_pending_ext_shared: true }))
+    ])
+
+    const { failure, batches } = await run(pending, { ...KNOWN, lookedBackAt: "2024-12-05T12:00:00.000Z" })
+
+    expect(failure).toBeInstanceOf(ForbiddenError)
+    expect(batches).toEqual([])
+    pending.http.assertAllUsed()
+  })
+
   test("refuses a direct message it read before once the account reads them no more, asking nothing", async () => {
     const place = { name: "Theo Brandt", visibility: "dm" as const, workspaceUrl: WORKSPACE, at: "2024-12-06T11:00:00.000Z" }
     const read = platformOn([get(historyAt(POLL_OLDEST, TOP, 200, WITH_THEO.id), json(page([])))])

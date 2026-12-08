@@ -456,7 +456,14 @@ const BROADCAST = {
 }
 
 /** What a conversation reads as when Slack sets none of its flags. */
-const UNFLAGGED = { is_im: false, is_mpim: false, is_private: false, is_archived: false, is_ext_shared: false }
+const UNFLAGGED = {
+  is_im: false,
+  is_mpim: false,
+  is_private: false,
+  is_archived: false,
+  is_ext_shared: false,
+  is_pending_ext_shared: false
+}
 
 // Made up, each with every member its schema reads, so that read, each comes out as it went in.
 const MAYA = {
@@ -701,6 +708,7 @@ describe("the reading of Slack's replies", () => {
       is_private: "left out",
       is_archived: "left out",
       is_ext_shared: "left out",
+      is_pending_ext_shared: "left out",
       user: "left out"
     })
     expect(leniency(conversationSchema, CHANNEL).name).toBe("left out")
@@ -772,8 +780,16 @@ describe("the reading of Slack's replies", () => {
   })
 
   test("reads a flag Slack leaves out as not set: a conversation without `is_ext_shared` is not shared with another company", () => {
-    const flags = ["is_im", "is_mpim", "is_private", "is_archived", "is_ext_shared"] as const
-    const flagged = { id: CHANNEL.id, is_im: true, is_mpim: true, is_private: true, is_archived: true, is_ext_shared: true }
+    const flags = ["is_im", "is_mpim", "is_private", "is_archived", "is_ext_shared", "is_pending_ext_shared"] as const
+    const flagged = {
+      id: CHANNEL.id,
+      is_im: true,
+      is_mpim: true,
+      is_private: true,
+      is_archived: true,
+      is_ext_shared: true,
+      is_pending_ext_shared: true
+    }
 
     expect(conversationSchema.parse(flagged)).toEqual(flagged)
     expect(flags.map((flag) => conversationSchema.parse(without(flagged, flag))[flag])).toEqual(flags.map(() => false))
