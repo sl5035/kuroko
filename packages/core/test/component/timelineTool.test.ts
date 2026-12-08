@@ -18,6 +18,8 @@ const KEY = "made-up-openai-key-0123456789"
 const CHUNKS = 34
 // It names no key: asked of one key's owner, a plain question is answered from the record alone and never searches further.
 const QUESTION = "Who owned the billing migration on Oct 5?"
+// A question of another item, whose first search sends nothing that names the ticket: a look-up is then the answer's only tie to it.
+const ELSEWHERE = "Who owned the invoice PDF export on Oct 5?"
 // The fast path's model finds that the first search's excerpts do not answer, and that a deeper search might.
 const NEEDS_DEEP: ReplyStep[] = ["NEEDS_DEEP\n"]
 const NOT_RECORDED: ReplyStep[] = ["NOT_RECORDED\n"]
@@ -62,9 +64,14 @@ async function until({ platform }: TestCore, done: () => boolean | Promise<boole
 
 /** Types the question, whose fast reply asks for a deeper search of these turns, and returns its id once its end has been told. */
 async function ask(core: LookingUpCore, ...turns: ScriptedReply[]): Promise<string> {
+  return askAbout(core, QUESTION, ...turns)
+}
+
+/** Types a question, whose fast reply asks for a deeper search of these turns, and returns its id once its end has been told. */
+async function askAbout(core: LookingUpCore, question: string, ...turns: ScriptedReply[]): Promise<string> {
   core.llm.reply(NEEDS_DEEP)
   for (const turn of turns) core.llm.reply(turn)
-  const { answerId } = await core.client.call("answer.ask", { question: QUESTION })
+  const { answerId } = await core.client.call("answer.ask", { question })
   await until(core, () => core.ends.has(answerId))
   return answerId
 }
@@ -159,7 +166,7 @@ describe("a deeper search asked who owned the billing migration on a day, throug
     expect(stored.lines).toEqual([confirmedLine(line, n)])
   })
 
-  test("keeps what the look-up alone adds to an answer the first search sent the whole record to: the record's number cited, its chunk read again, the ticket among its objects", async () => {
+  test("keeps what the look-up alone adds to an answer the first search sent the whole record to: the record's number cited and its chunk read again", async () => {
     const core = await lookingUpCore()
     const db = ownConnection(core)
     let readBeforeTheLookUp: string[] = []
@@ -190,10 +197,6 @@ describe("a deeper search asked who owned the billing migration on a day, throug
         answerId
       )
     ).toEqual([{ n, chunkId: ticket?.id, objectId: TICKET_OBJECT, eventSeq: head?.latestSeq }])
-    expect(db.all("SELECT source, object_id AS objectId FROM answer_object WHERE answer_id = ?", answerId)).toContainEqual({
-      source: "linear",
-      objectId: TICKET_OBJECT
-    })
   })
 
   test("drops a line that names the later owner for that day by the names it holds, and ends saying that no line held up", async () => {
@@ -284,11 +287,14 @@ describe("a deeper search asked who owned the billing migration on a day, throug
     expect((await utc.client.call("answer.get", { answerId: today })).trail).toEqual([LOOKED_UP])
   })
 
-  test("loses its line and its step once the ticket is deleted at its source, and names the answer once", async () => {
+  test("is tied to the ticket by the look-up alone when its first search sent nothing that names it, and loses its line and its step once the ticket is deleted at its source, naming the answer once", async () => {
     const workspace = path.join(ownTempHome().home, "workspace")
     fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
     const core = await lookingUpCore(undefined, workspace)
-    const answerId = await ask(core, lookingUp("2026-10-05"), citingTheView("Maya Okafor owned ENG-101 on 2026-10-05"))
+    const db = ownConnection(core)
+    const line = "Maya Okafor owned ENG-101 on 2026-10-05"
+    const answerId = await askAbout(core, ELSEWHERE, lookingUp("2026-10-05"), citingTheView(line))
+    const objects = db.all("SELECT source, object_id AS objectId FROM answer_object WHERE answer_id = ?", answerId)
     const before = await core.client.call("answer.get", { answerId })
     const changes: string[][] = []
     core.client.on("answers.changed", ({ answerIds }) => void changes.push(answerIds))
@@ -299,8 +305,10 @@ describe("a deeper search asked who owned the billing migration on a day, throug
     await core.client.call("dev.seed", { path: workspace })
     const after = await core.client.call("answer.get", { answerId })
 
+    expect(JSON.stringify(firstRequest(core))).not.toContain(TICKET)
+    expect(objects).toContainEqual({ source: "linear", objectId: TICKET_OBJECT })
     expect(before).toMatchObject({ state: "cited", trail: [LOOKED_UP] })
-    expect(before.lines).toHaveLength(1)
+    expect(before.lines).toEqual([confirmedLine(line, viewIn(deepTurns(core)[1]))])
     expect(after).toMatchObject({ state: "cited", lines: [], trail: [] })
     expect(changes).toEqual([[answerId]])
   })
