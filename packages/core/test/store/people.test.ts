@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
-import { addAlias } from "../../src/store/aliases"
+import { addAlias, hasAliases } from "../../src/store/aliases"
 import type { Db } from "../../src/store/database"
 import {
   deleteIdentity,
   describeIdentity,
+  ensurePrincipal,
   eraseIdentityNames,
+  identitiesInUse,
   insertIdentity,
   joinPerson,
   markSeen,
@@ -13,9 +15,11 @@ import {
   peopleWithEmail,
   peopleWithExternalId,
   peopleWithHandle,
+  pinIdentity,
   readIdentity,
   readPrincipal,
   renamePrincipal,
+  settlePerson,
   standsAlone,
   type Identity,
   type IdentityNames
@@ -76,6 +80,11 @@ function storedName(db: Db, principalId: string): string | null | undefined {
   return db.get<{ name: string | null }>("SELECT display_name AS name FROM principal WHERE id = ?", principalId)?.name
 }
 
+/** A person's name twice: as it is read, and the copy the table holds. */
+function nameOf(db: Db, principalId: string): { read: string | null | undefined; stored: string | null | undefined } {
+  return { read: readPrincipal(db, principalId)?.displayName, stored: storedName(db, principalId) }
+}
+
 /** How many rows the connection has changed so far, in any table and by any means. */
 function changes(db: Db): number {
   return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
@@ -110,7 +119,7 @@ describe("an identity in the store", () => {
   test("reads back that it is pinned, and its person that they are the user, once the row says so", () => {
     const db = timelineDatabase()
     seen(db, "maya")
-    // No function pins an identity or marks a person as the user yet.
+    // Only a move the user decided pins an identity, and nothing marks a person as the user yet.
     db.run("UPDATE identity SET pinned = 1 WHERE id = 'i-maya'")
     db.run("UPDATE principal SET is_self = 1 WHERE id = 'p-maya'")
 
@@ -373,6 +382,40 @@ describe("the people an invitation's address names", () => {
   })
 })
 
+describe("a person's identities in the accounts in use", () => {
+  test("are read whole, first seen first and by id between two seen at one moment, and none is of an account on its way out", () => {
+    const db = twoAccounts()
+    seen(db, "maya", CHANGED)
+    // Two of hers seen at one later moment, the higher id stored first, one seen before her, and one of the code host.
+    joinPerson(db, seen(db, "later", LATER), "p-maya", "email")
+    joinPerson(db, seen(db, "late", LATER), "p-maya", "email")
+    joinPerson(db, seen(db, "first", CREATED), "p-maya", "email")
+    joinPerson(db, seen(db, "code", EARLIER, CODE), "p-maya", "email")
+    // One of them pinned, which is read as `readIdentity` reads it.
+    db.run("UPDATE identity SET pinned = 1 WHERE id = 'i-late'")
+    // Somebody else.
+    seen(db, "theo", EARLIER)
+
+    expect(identitiesInUse(db, "p-maya")).toEqual(["code", "first", "maya", "late", "later"].map((name) => read(db, name)))
+    expect(read(db, "late").pinned).toBe(true)
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(identitiesInUse(db, "p-maya").map((identity) => identity.id)).toEqual(["i-first", "i-maya", "i-late", "i-later"])
+    expect(identitiesInUse(db, "p-theo")).toEqual([read(db, "theo")])
+    expect(identitiesInUse(db, "p-nobody")).toEqual([])
+  })
+
+  test("are found through the index on the person, each one's account by its id, and no table is read whole", () => {
+    const steps = planOf(twoAccounts(), (noting) => identitiesInUse(noting, "p-maya"))
+
+    expect(steps).toContain("SEARCH i USING INDEX identity_principal (principal_id=?)")
+    expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+    expect(steps).not.toContain("SCAN")
+    expect(steps).not.toContain("AUTOMATIC")
+  })
+})
+
 describe("joining a person", () => {
   test("moves the identity, says how, and deletes the person that was made for it", () => {
     const db = timelineDatabase()
@@ -395,6 +438,28 @@ describe("joining a person", () => {
 
     expect(read(db, "maya")).toEqual(maya)
     expect(db.all("SELECT id FROM principal")).toEqual([{ id: "p-maya" }])
+  })
+})
+
+describe("moving an identity as the user decided", () => {
+  test("puts it with the person chosen, pinned and linked by the user, so no rule moves it again, even back with its own person", () => {
+    const db = timelineDatabase()
+    const maya = seen(db, "maya")
+    const mo = seen(db, "mo")
+    expect(standsAlone(db, mo)).toBe(true)
+
+    pinIdentity(db, "i-mo", "p-maya")
+
+    expect(read(db, "mo")).toEqual({ ...mo, principalId: "p-maya", linkMethod: "user", pinned: true })
+    expect(standsAlone(db, read(db, "mo"))).toBe(false)
+    expect(read(db, "maya")).toEqual(maya)
+    // The person it left is the mover's to settle.
+    expect(readPrincipal(db, "p-mo")).toBeDefined()
+
+    pinIdentity(db, "i-mo", "p-mo")
+
+    expect(read(db, "mo")).toEqual({ ...mo, linkMethod: "user", pinned: true })
+    expect(standsAlone(db, read(db, "mo"))).toBe(false)
   })
 })
 
@@ -519,6 +584,76 @@ describe("a person's name in the store", () => {
       expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
       expect(steps).not.toContain("SCAN")
     }
+  })
+})
+
+describe("a person a move leaves or comes back to", () => {
+  test("is made when not there, named nothing until settled, and one who is there keeps their row as it is", () => {
+    const db = timelineDatabase()
+    seen(db, "maya")
+    describeIdentity(db, "i-maya", said({ displayName: "Maya Okafor" }))
+    renamePrincipal(db, "p-maya")
+    const row = (id: string): unknown => db.get("SELECT * FROM principal WHERE id = ?", id)
+    const kept = row("p-maya")
+
+    ensurePrincipal(db, "p-maya", LATER)
+    ensurePrincipal(db, "p-mo", LATER)
+
+    expect(kept).toMatchObject({ display_name: "Maya Okafor", created_at: CREATED })
+    expect(row("p-maya")).toEqual(kept)
+    expect(readPrincipal(db, "p-mo")).toEqual({ id: "p-mo", displayName: null, isSelf: false, createdAt: LATER })
+    expect(storedName(db, "p-mo")).toBeNull()
+  })
+
+  test("is named again from the identities they have when settled, by the read and by the copy alike", () => {
+    const db = twoAccounts()
+    seen(db, "maya")
+    describeIdentity(db, "i-maya", said({ displayName: "Maya Okafor" }))
+    seen(db, "login", CHANGED, CODE)
+    describeIdentity(db, "i-login", said({ handle: "mokafor", displayName: "mokafor" }))
+    // Her login's person held both for a while, and was called by her name.
+    pinIdentity(db, "i-maya", "p-login")
+    settlePerson(db, "p-login")
+    expect(nameOf(db, "p-login")).toEqual({ read: "Maya Okafor", stored: "Maya Okafor" })
+
+    pinIdentity(db, "i-maya", "p-maya")
+    // The read follows the move at once, and the copy waits to be settled.
+    expect(nameOf(db, "p-login")).toEqual({ read: "mokafor", stored: "Maya Okafor" })
+    expect(nameOf(db, "p-maya")).toEqual({ read: "Maya Okafor", stored: null })
+    settlePerson(db, "p-login")
+    settlePerson(db, "p-maya")
+
+    expect(nameOf(db, "p-login")).toEqual({ read: "mokafor", stored: "mokafor" })
+    expect(nameOf(db, "p-maya")).toEqual({ read: "Maya Okafor", stored: "Maya Okafor" })
+  })
+
+  test("is deleted when settled with nobody left, together with the names the user gave them, and nobody else's names go", () => {
+    const db = timelineDatabase()
+    seen(db, "maya")
+    seen(db, "mo")
+    nameByUser(db, "p-mo", "Mo")
+    nameByUser(db, "p-maya", "Maya")
+    pinIdentity(db, "i-mo", "p-maya")
+
+    settlePerson(db, "p-mo")
+
+    expect(readPrincipal(db, "p-mo")).toBeUndefined()
+    expect(hasAliases(db, "principal", "p-mo")).toBe(false)
+    expect(hasAliases(db, "principal", "p-maya")).toBe(true)
+    expect(read(db, "mo").principalId).toBe("p-maya")
+  })
+
+  test("is kept, named by nothing, while only an identity of an account on its way out names them, as a removal finds them", () => {
+    const db = twoAccounts()
+    seen(db, "login", CREATED, CODE)
+    describeIdentity(db, "i-login", said({ handle: "mokafor", displayName: "mokafor" }))
+    renamePrincipal(db, "p-login")
+    setAccountStatus(db, CODE, "disconnected")
+
+    settlePerson(db, "p-login")
+
+    expect(nameOf(db, "p-login")).toEqual({ read: null, stored: null })
+    expect(read(db, "login").principalId).toBe("p-login")
   })
 })
 

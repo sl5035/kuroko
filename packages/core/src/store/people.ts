@@ -1,4 +1,4 @@
-import { hasAliases } from "./aliases"
+import { deleteAliases, hasAliases } from "./aliases"
 import type { Db } from "./database"
 
 /** A person as one account of one source knows them, and the person that is. */
@@ -91,12 +91,28 @@ export function readPrincipal(db: Db, id: string): Principal | undefined {
   return row === undefined ? undefined : { ...row, isSelf: row.isSelf === 1 }
 }
 
+/** A person's identities in accounts in use, first seen first, then by id. */
+export function identitiesInUse(db: Db, principalId: string): Identity[] {
+  return db
+    .all<IdentityRow>(
+      `SELECT ${IDENTITY_COLUMNS} FROM identity i JOIN source_account s ON s.id = i.account_id
+       WHERE i.principal_id = ? AND s.status <> 'disconnected' ORDER BY i.first_seen_at, i.id`,
+      principalId
+    )
+    .map((row) => ({ ...row, pinned: row.pinned === 1 }))
+}
+
+/** Makes sure a person's row is there: one that is keeps its row as it is. */
+export function ensurePrincipal(db: Db, id: string, at: string): void {
+  db.run("INSERT INTO principal (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", id, at)
+}
+
 /**
  * Stores an identity that has no name yet, and the person made for it unless that person is still there: one whom another
  * identity joined outlives the removal of this identity's account, and takes the identity back.
  */
 export function insertIdentity(db: Db, { id, accountId, source, externalId, principalId, at }: NewIdentity): void {
-  db.run("INSERT INTO principal (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", principalId, at)
+  ensurePrincipal(db, principalId, at)
   db.run(
     `INSERT INTO identity (id, account_id, source, external_id, kind, principal_id, link_method, first_seen_at, last_seen_at)
      VALUES (?, ?, ?, ?, 'unknown', ?, 'alone', ?, ?)`,
@@ -174,6 +190,11 @@ export function joinPerson(db: Db, identity: Identity, principalId: string, meth
   deletePrincipal(db, identity.principalId)
 }
 
+/** Moves an identity to a person as the user decided: pinned, so that automatic linking never moves it again. */
+export function pinIdentity(db: Db, id: string, principalId: string): void {
+  db.run("UPDATE identity SET principal_id = ?, link_method = 'user', pinned = 1 WHERE id = ?", principalId, id)
+}
+
 /** Stores a person's name again, as their identities in the accounts in use give it: none when none of those has a name. */
 export function renamePrincipal(db: Db, principalId: string): void {
   db.run(`UPDATE principal AS p SET display_name = (${NAME_OF_P}) WHERE p.id = ?`, principalId)
@@ -202,6 +223,15 @@ export function hasIdentity(db: Db, principalId: string): boolean {
 /** Deletes a person's own row, which the table refuses while an identity still names the person. */
 export function deletePrincipal(db: Db, id: string): void {
   db.run("DELETE FROM principal WHERE id = ?", id)
+}
+
+/** Names a person again from the identities they have, or deletes them, with the names the user gave them, when they have none. */
+export function settlePerson(db: Db, principalId: string): void {
+  // Even an identity of an account on its way out keeps them: the table refuses the delete, and the removal settles them later.
+  if (hasIdentity(db, principalId)) return renamePrincipal(db, principalId)
+  // The names the user gave them have no reference to the person, so they go first.
+  deleteAliases(db, "principal", principalId)
+  deletePrincipal(db, principalId)
 }
 
 function people(db: Db, condition: string, ...params: string[]): string[] {
