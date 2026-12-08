@@ -11,7 +11,7 @@ import {
   truncationHandlers
 } from "../../src/ingest/truncate"
 import { KurokoError } from "../../src/platform/errors"
-import { openDatabase } from "../../src/store"
+import { openDatabase, readBackupState } from "../../src/store"
 import { closing } from "../store/support"
 import { append, at, deriveQueued, document, message, openBench, refuseObject, removal, SECOND, type Bench } from "./support"
 
@@ -102,6 +102,29 @@ describe("truncateLogSoon", () => {
     ).toThrow("the erasure failed")
 
     expect(requests(bench)).toEqual([])
+  })
+
+  test("marks the erasure for the backups at the clock's time, with the transaction it is called in or not at all", () => {
+    const bench = openBench()
+    bench.clock.advance(5 * SECOND)
+
+    expect(() =>
+      bench.db.transaction(() => {
+        truncateLogSoon(bench)
+        throw new KurokoError("the erasure failed")
+      })
+    ).toThrow("the erasure failed")
+    const rolledBack = { requests: requests(bench), record: readBackupState(bench.db) }
+    bench.db.transaction(() => truncateLogSoon(bench))
+
+    expect(rolledBack).toEqual({ requests: [], record: undefined })
+    expect(readBackupState(bench.db)).toEqual({
+      startedAt: at(0, 5),
+      erasures: 1,
+      rewrittenThrough: 0,
+      erasedAt: at(0, 5),
+      owedSince: at(0, 5)
+    })
   })
 })
 
@@ -376,6 +399,32 @@ describe("the job that empties the log, and a derivation that is still owed", ()
     // At thirty-two seconds the derivation runs, being due since the second before, and no emptying follows it.
     expect(runs.slice(15)).toEqual([{ second: 32, done: 1, failed: 0, chunks: 1 }])
     expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+  })
+
+  // Each erasure was marked as it asked for the job, so a run of the job owes the backups no further rewrite.
+  test("marks no erasure of its own as it runs, with a derivation due or with none", async () => {
+    const bench = openBench()
+    erase(bench, "m1")
+    await deriveQueued(bench)
+    bench.clock.advance(3 * SECOND)
+    append(bench, [document("doc-1")])
+    const queued = bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY run_at")
+    const marked = readBackupState(bench.db)
+
+    const besideDerivation = { ...(await runDue(bench, handlers(bench), { limit: 1 })), record: readBackupState(bench.db) }
+    await drain(bench, handlers(bench))
+    erase(bench, "m2")
+    await deriveQueued(bench)
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const alone = { runs: await emptied(bench), record: readBackupState(bench.db) }
+
+    expect(queued).toEqual([
+      { kind: TRUNCATE_LOG_JOB, runAt: at(0, 2) },
+      { kind: "derive", runAt: at(0, 3) }
+    ])
+    expect(marked).toEqual({ startedAt: at(0), erasures: 1, rewrittenThrough: 0, erasedAt: at(0), owedSince: at(0) })
+    expect(besideDerivation).toEqual({ done: 1, failed: 0, record: marked })
+    expect(alone).toEqual({ runs: 1, record: { ...marked, erasures: 2, erasedAt: at(0, 3) } })
   })
 
   test("is not asked for again for a derivation that waits out the quiet period of its messages", async () => {

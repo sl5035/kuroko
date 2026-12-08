@@ -51,6 +51,7 @@ import {
   eraseUnshownAnswers,
   failRunningAnswers,
   listAccounts,
+  markErased,
   MIGRATIONS,
   openDatabase,
   openStore,
@@ -224,8 +225,10 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   const startedAt = platform.clock.monotonic()
   let db: Db | undefined
   try {
-    eraseUnkeptBeforeCopy(paths, platform.logger)
+    const erased = eraseUnkeptBeforeCopy(paths, platform.logger)
     db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
+    // Marked once the store is open: the schema they were erased under may have had no record to mark them in.
+    if (erased > 0) markErased(db, isoTime(platform.clock.now()))
     const {
       coreVersion = packageJson.version,
       devMethods = false,
@@ -256,16 +259,17 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
 
 /**
  * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
- * migrated. A migration is run behind a copy of the database: erased only once the store is open, either would stay in the copy.
+ * migrated, and returns how many of both. A migration runs behind a copy: erased only once the store is open, either would stay in it.
  */
-function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
+function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): number {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
   try {
-    if (schemaVersion(db) >= MIGRATIONS.length) return
+    if (schemaVersion(db) >= MIGRATIONS.length) return 0
     const erased = deleteUnkeptLeftovers(db)
     if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
     const answers = deleteUnshownLeftovers(db)
     if (answers > 0) logger.info("answer", "unshown_erased", { answers })
+    return erased + answers
   } finally {
     db.close()
   }

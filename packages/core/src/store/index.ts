@@ -2,6 +2,7 @@ import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
 import { clearErasedHashesInBackups, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
+import { markErased } from "./backupState"
 import { openDatabase, truncateLog, type Db } from "./database"
 import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
@@ -95,6 +96,7 @@ export {
   type TrailStep
 } from "./answers"
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
+export { markErased, markRewritten, readBackupState, settleOwed, startBackupState, type BackupState } from "./backupState"
 export {
   ASK_KINDS,
   CANDIDATE_OUTCOMES,
@@ -410,7 +412,7 @@ function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { 
     copy = copyBeforeMigrating(db, schemaVersion(db), { dir, clock, logger })
   }
   try {
-    migrate(db, migrations, { logger, beforeMigrate: takeCopy })
+    migrate(db, migrations, { logger, beforeMigrate: takeCopy, onErasure: () => markErased(db, new Date(clock.now()).toISOString()) })
   } catch (err) {
     // A start that fails again and again would otherwise leave a copy each time, each the same as the database still is.
     try {
