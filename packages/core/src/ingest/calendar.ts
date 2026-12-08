@@ -1,0 +1,238 @@
+import { sourceSecretName, type Settings, type SourceSecretSlot } from "@kuroko/protocol"
+import { z } from "zod"
+import { AuthFailedError, RateLimitedError } from "../connectors/errors"
+import { calendarWindow, readCalendarWindow, type CalendarReading } from "../connectors/google/calendar"
+import { GOOGLE_SOURCE } from "../connectors/google/index"
+import { createMcpClient, type McpClient } from "../connectors/google/mcp"
+import { googleAddresses, type AccessTokens, type GoogleCredential } from "../connectors/google/token"
+import type { Clock } from "../platform/clock"
+import type { Http } from "../platform/http"
+import type { Logger } from "../platform/logger"
+import type { Random } from "../platform/random"
+import type { Secrets } from "../platform/secrets"
+import { OTHER_IDENTITY, type AccountState, type CheckAnswer, type SourceAccount } from "../store/accounts"
+import {
+  deleteCalendarEventsOf,
+  deleteCalendarOf,
+  deleteStaleCalendarEvents,
+  readCalendarReads,
+  replaceCalendarWindow,
+  saveCalendarRead
+} from "../store/calendar"
+import type { Db } from "../store/database"
+import { ownAccount, storeCheckAnswer } from "./check"
+import { failureCode, isoTime } from "./encoding"
+import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
+import type { AccountStops } from "./syncJob"
+import { truncateLogSoon } from "./truncate"
+
+/** The kind of the job that reads one account's calendar window; its key is the account's id, its payload `{ accountId }`. */
+export const CALENDAR_JOB = "calendar"
+/** How long after one run the next reads the calendar, in milliseconds, whatever the run came to. */
+export const CALENDAR_EVERY_MS = 300_000
+/** How long a row is kept after its event ended, and after the last read that stored or confirmed it, in milliseconds. */
+export const CALENDAR_KEPT_MS = 604_800_000
+
+/** Whether anything asks for the calendar: the brief or the cue. */
+export function calendarWanted(settings: Pick<Settings, "meeting.brief" | "meeting.cue">): boolean {
+  return settings["meeting.brief"] || settings["meeting.cue"]
+}
+
+/** What asks for a read of an account's calendar: one job for an account, however often it is asked for. */
+export function calendarRequest(accountId: string): JobRequest {
+  return { kind: CALENDAR_JOB, key: accountId, payload: { accountId } }
+}
+
+export interface CalendarSeams {
+  db: Db
+  clock: Clock
+  random: Random
+  logger: Logger
+  http: Http
+  secrets: Secrets
+  tokens: AccessTokens
+  /** The signal that aborts when the account is removed: the sync jobs' own. */
+  stops: Pick<AccountStops, "signal">
+  /** Asked at every run: the switches, and where the source is reached. */
+  settings(): Pick<Settings, "meeting.brief" | "meeting.cue" | "sources.endpoints">
+  /** Kuroko's version, which each call to Google names. */
+  version: string
+  /** Told the id of an account whose credential a read found refused, once that is stored as its check. */
+  onChanged(accountId: string): void
+}
+
+/** A Google account the core runs, and how it stands. */
+interface GoogleAccount {
+  account: SourceAccount
+  state: AccountState
+}
+
+/** How a run ended, as its log line tells it: `ok` with what it read, the code it recorded, or `waiting` or `stopped`. */
+interface RunEnd {
+  outcome: string
+  reading: CalendarReading | null
+}
+
+const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
+const AUTH_FAILED = "auth_failed"
+// What a run answers when it wrote nothing: it was called off, or the account or both switches went while it read.
+const STOPPED = "stopped"
+const REFUSED: CheckAnswer = { problem: AUTH_FAILED, missing: [], containers: [], expiresAt: null }
+
+/**
+ * What a job runner needs to read the calendars of the Google accounts the core runs while a switch asks for them. A run prunes,
+ * reads the account's window unless something holds the read back, and asks the next run; it throws only for a fault of the store.
+ */
+export function calendarHandlers(seams: CalendarSeams): JobHandlers {
+  return {
+    [CALENDAR_JOB]: async (payload, jobSignal) => {
+      const { accountId } = REQUEST_SCHEMA.parse(payload)
+      const { db, clock, logger } = seams
+      const own = googleAccount(db, accountId)
+      // An account that is gone, on its way out or not the core's has no calendar to read, and neither has another source's.
+      if (own === undefined) return
+      // Nothing of Google is kept that no switch asks for, and nothing follows.
+      if (!calendarWanted(seams.settings())) {
+        eraseCalendar(seams, accountId)
+        return
+      }
+      const startedAt = clock.monotonic()
+      pruneCalendar(seams)
+      const { outcome, reading } = await run(seams, own, jobSignal)
+      logger.info("calendar", "read", {
+        accountId,
+        outcome,
+        stored: reading?.events.length ?? 0,
+        leftOut: reading?.leftOut.length ?? 0,
+        series: reading?.skipped.series ?? 0,
+        unplaced: reading?.skipped.unplaced ?? 0,
+        outside: reading?.skipped.outside ?? 0,
+        pages: reading?.pages ?? 0,
+        durationMs: Math.round(clock.monotonic() - startedAt)
+      })
+    }
+  }
+}
+
+/** Reads the account's window unless something holds the read back, and writes how the run ended. */
+async function run(seams: CalendarSeams, own: GoogleAccount, jobSignal: AbortSignal | undefined): Promise<RunEnd> {
+  const { db, clock, secrets, stops } = seams
+  const accountId = own.account.id
+  const { check } = own.state
+  const unread = (outcome: string): RunEnd => ({ outcome, reading: null })
+  // A refused grant, perhaps revoked at Google by the user, keeps nothing it gave; it and one acting as somebody else ask nothing.
+  if (check?.answer?.problem === AUTH_FAILED) return unread(settle(seams, accountId, AUTH_FAILED, (at) => refuse(seams, accountId, at)))
+  if (check?.error === OTHER_IDENTITY) return unread(recordCode(seams, accountId, OTHER_IDENTITY, null))
+  const now = clock.now()
+  const limited = readCalendarReads(db).find((read) => read.accountId === accountId)?.limitedUntil ?? null
+  // A limit holds the read back, never the prune, which this run has made; nothing is recorded, so the limit stands.
+  if (limited !== null && limited > isoTime(now)) return unread(settle(seams, accountId, "waiting", () => {}))
+  const credential = credentialOf(secrets, accountId)
+  if (credential === undefined) return unread(recordCode(seams, accountId, "secret_not_held", null))
+  const stopped = stops.signal(accountId)
+  const signal = jobSignal === undefined ? stopped : AbortSignal.any([jobSignal, stopped])
+  let reading: CalendarReading
+  // Only the read is tried: a fault of the store is thrown, for the queue to try the run again.
+  try {
+    reading = await readCalendarWindow(clientOf(seams, accountId, credential), calendarWindow(now), signal)
+  } catch (err) {
+    // A read that was called off has learnt nothing, whatever it failed with: the transport hands back no reply once it is.
+    return unread(signal.aborted ? STOPPED : recordFailure(seams, accountId, err))
+  }
+  const outcome = storeReading(seams, accountId, reading)
+  return outcome === STOPPED ? unread(STOPPED) : { outcome, reading }
+}
+
+/**
+ * Writes how a run ended and asks the next run CALENDAR_EVERY_MS on, in one transaction, while the account is still a Google account
+ * of the core's and a switch still on: answers `outcome`, or STOPPED where it wrote nothing, since a run outlives both.
+ */
+function settle(seams: CalendarSeams, accountId: string, outcome: string, write: (at: string) => void): string {
+  const { db, clock } = seams
+  return db.transaction(() => {
+    if (googleAccount(db, accountId) === undefined || !calendarWanted(seams.settings())) return STOPPED
+    write(isoTime(clock.now()))
+    enqueue(seams, { ...calendarRequest(accountId), delayMs: CALENDAR_EVERY_MS })
+    return outcome
+  })
+}
+
+/** Stores a read of the account's window, asking the log's emptying where it deleted or rewrote a row; answers as `settle` does. */
+function storeReading(seams: CalendarSeams, accountId: string, reading: CalendarReading): string {
+  const { db } = seams
+  const { window, events, leftOut } = reading
+  return settle(seams, accountId, "ok", (at) => {
+    if (replaceCalendarWindow(db, accountId, { ...window, rows: events, leftOut, at }) > 0) truncateLogSoon(seams)
+    saveCalendarRead(db, accountId, { at, error: null, limitedUntil: null })
+  })
+}
+
+/** Records a read that failed by its code, and answers as `settle` does; a grant Google refused also becomes the account's check. */
+function recordFailure(seams: CalendarSeams, accountId: string, err: unknown): string {
+  if (!(err instanceof AuthFailedError)) {
+    const limitedUntil = err instanceof RateLimitedError && err.retryAt !== null ? isoTime(err.retryAt) : null
+    return recordCode(seams, accountId, failureCode(err), limitedUntil)
+  }
+  // Google's answer to a read is the newest word on the grant: it is the account's check from here on, as a sync run's is.
+  const outcome = settle(seams, accountId, AUTH_FAILED, (at) => {
+    storeCheckAnswer(seams, accountId, { at, identity: null, answer: REFUSED })
+    refuse(seams, accountId, at)
+  })
+  seams.tokens.drop(accountId)
+  if (outcome === AUTH_FAILED) seams.onChanged(accountId)
+  return outcome
+}
+
+/** Records a run that stored nothing by its code, keeping the rows it had; answers as `settle` does. */
+function recordCode(seams: CalendarSeams, accountId: string, code: string, limitedUntil: string | null): string {
+  return settle(seams, accountId, code, (at) => saveCalendarRead(seams.db, accountId, { at, error: code, limitedUntil }))
+}
+
+/** Erases the rows of an account whose grant Google refused, asking the log's emptying where one went, and records the refusal. */
+function refuse(seams: CalendarSeams, accountId: string, at: string): void {
+  const { db } = seams
+  if (deleteCalendarEventsOf(db, accountId) > 0) truncateLogSoon(seams)
+  saveCalendarRead(db, accountId, { at, error: AUTH_FAILED, limitedUntil: null })
+}
+
+/** Deletes every row whose event ended, or that no read confirmed, over CALENDAR_KEPT_MS ago, asking the log's emptying if any went. */
+function pruneCalendar(seams: { db: Db; clock: Clock; random: Random }): void {
+  const { db, clock } = seams
+  db.transaction(() => {
+    if (deleteStaleCalendarEvents(db, isoTime(clock.now() - CALENDAR_KEPT_MS)) > 0) truncateLogSoon(seams)
+  })
+}
+
+/** Erases the account's rows and read state, asking the log's emptying where a row went. */
+function eraseCalendar(seams: { db: Db; clock: Clock; random: Random }, accountId: string): void {
+  const { db } = seams
+  db.transaction(() => {
+    if (deleteCalendarOf(db, accountId) > 0) truncateLogSoon(seams)
+  })
+}
+
+/** The account where it is a Google account the core runs; else undefined. */
+function googleAccount(db: Db, accountId: string): GoogleAccount | undefined {
+  const own = ownAccount(db, accountId)
+  return own?.account.source === GOOGLE_SOURCE ? own : undefined
+}
+
+/** The account's three secrets as the core holds them; undefined while any of them is not held. */
+function credentialOf(secrets: Secrets, accountId: string): GoogleCredential | undefined {
+  const held = (slot: SourceSecretSlot<"google">): string | undefined => secrets.get(sourceSecretName(accountId, slot))
+  const [clientId, clientSecret, refreshToken] = [held("clientId"), held("clientSecret"), held("refreshToken")]
+  if (clientId === undefined || clientSecret === undefined || refreshToken === undefined) return undefined
+  return { clientId, clientSecret, refreshToken }
+}
+
+/** The account's client of Google's calendar server, on the core's access tokens: after a 401 it drops the one held for a fresh one. */
+function clientOf(seams: CalendarSeams, accountId: string, credential: GoogleCredential): McpClient {
+  const { http, clock, tokens, version } = seams
+  const addresses = googleAddresses(seams.settings()["sources.endpoints"].google)
+  const token = async (signal: AbortSignal): Promise<string> => (await tokens.get(accountId, credential, addresses.token, signal)).value
+  const renew = (signal: AbortSignal): Promise<string> => {
+    tokens.drop(accountId)
+    return token(signal)
+  }
+  return createMcpClient({ http, clock }, { url: addresses.calendar, version, token, renew })
+}
