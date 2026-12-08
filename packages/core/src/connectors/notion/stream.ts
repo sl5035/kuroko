@@ -187,7 +187,7 @@ export async function takePage(call: StreamCall, page: NotionPage, above: string
 }
 
 /** Whether a database the stream follows has rows that its first read's query is still to name. */
-export function rowsLeft(call: StreamCall): boolean {
+function rowsLeft(call: StreamCall): boolean {
   return Object.values(call.cursor.sources).some(({ reading }) => reading !== null)
 }
 
