@@ -869,6 +869,8 @@ describe("what the relay notes of the answers the app asks for", () => {
     client.emit("answers.changed", changed)
 
     expect(answers.changed).toHaveBeenCalledExactlyOnceWith(changed.answerIds)
+    // The core names the answers of its other clients too: being named makes none of them one the app asked for.
+    expect(answers.asked).not.toHaveBeenCalled()
     expect(toldBefore).toEqual([0])
     expect(sent("core:event")).toEqual([{ event: "answers.changed", params: changed }])
   })

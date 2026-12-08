@@ -128,6 +128,7 @@ describe("the answers of this run", () => {
     answers.cited("a3", [{ n: 1, url: TICKET }])
 
     answers.changed(["a1", "a3"])
+    expect(answers.ids()).toEqual(["a1", "a2"])
     // An answer is heard of before the app is told its id, so one only heard of can turn out to be the app's own.
     answers.asked("a3")
 
