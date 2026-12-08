@@ -77,9 +77,9 @@ describe("the pages that give the scenario a source's recording is made by", () 
     }
   })
 
-  test("finds the commands of both pages", () => {
-    expect(PAGES).toEqual(expect.arrayContaining(["github.md", "linear.md"]))
-    for (const page of ["github.md", "linear.md"]) {
+  test("finds the commands of each page", () => {
+    expect(PAGES).toEqual(expect.arrayContaining(["github.md", "linear.md", "slack.md"]))
+    for (const page of ["github.md", "linear.md", "slack.md"]) {
       const commands = commandsOf(page).map(argvOf)
       expect(commands.length).toBeGreaterThanOrEqual(3)
       expect(commands.map(([command]) => command)).toContain("record")

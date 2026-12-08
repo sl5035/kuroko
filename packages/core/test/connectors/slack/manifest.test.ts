@@ -18,6 +18,13 @@ function refusals(manifest: unknown): string[] {
 
 const CHANNELS_ONLY = slackManifest({ directMessages: false })
 const WITH_DIRECT_MESSAGES = slackManifest({ directMessages: true })
+// The page that says how to connect Slack: it gives each manifest to paste, and as a link that fills in Slack's own form.
+const SETUP_PAGE = path.resolve(import.meta.dirname, "../../../../../docs/setup/slack.md")
+
+/** The address that opens Slack's form for a new app with the manifest filled in, as Slack's page on manifests writes it. */
+function linkTo(manifest: object): string {
+  return `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(manifest))}`
+}
 
 describe("the manifest a user makes their own Slack app from", () => {
   test("is valid against Slack's published schema, with direct messages and without", () => {
@@ -57,5 +64,14 @@ describe("the manifest a user makes their own Slack app from", () => {
         description: "Reads the conversations I choose into Kuroko on my own Mac. Read-only."
       })
     }
+  })
+
+  test("is what the setup page gives to paste and as a link, the one without direct messages first", () => {
+    const page = fs.readFileSync(SETUP_PAGE, "utf8")
+    const pasted = [...page.matchAll(/^```json\n([\s\S]*?)\n```$/gm)].map(([, json = ""]): unknown => JSON.parse(json))
+    const linked = page.match(/https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_json=\S+/g) ?? []
+
+    expect(pasted).toStrictEqual([CHANNELS_ONLY, WITH_DIRECT_MESSAGES])
+    expect(linked).toStrictEqual([CHANNELS_ONLY, WITH_DIRECT_MESSAGES].map(linkTo))
   })
 })
