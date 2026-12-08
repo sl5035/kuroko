@@ -183,6 +183,8 @@ describe("the scripted provider", () => {
       said: (): unknown[] => [...messages],
       /** Resolves once the provider has said one more thing to this stream. */
       nextSaid: (): Promise<void> => new Promise((resolve) => (told = resolve)),
+      /** Sends a control message as a core does, as JSON text. */
+      ask: (message: object): void => socket.send(JSON.stringify(message)),
       /** Cuts the stream off as a core that is killed does, and resolves once it has closed. */
       async cutOff(): Promise<void> {
         const closed = once(socket, "close")
@@ -240,6 +242,25 @@ describe("the scripted provider", () => {
     // The first stream's line ended half a second into that stream. The second stream's begins where its own audio does.
     const line = { transcript: "on friday", words: [{ word: "on", start: 0.1 }, { word: "friday" }] }
     expect(opened.said()).toMatchObject([{ type: "Results", is_final: true, speech_final: true, channel: { alternatives: [line] } }])
+  })
+
+  it("keeps each list of key terms a stream asks it to listen for, in order, and answers each as Deepgram does", async () => {
+    const { stt } = await stoppedAfterTest(scriptedSttServer(), ({ close }) => close())
+    const asked = await streamTo(stt.url, { Authorization: "Token made-up-key" })
+    const silent = await streamTo(stt.url, { Authorization: "Token made-up-key" })
+    const first = asked.nextSaid()
+    asked.ask({ type: "Configure", keyterms: ["Priya Raman", "billing migration"] })
+    await first
+    const second = asked.nextSaid()
+    asked.ask({ type: "Configure", keyterms: [] })
+    await second
+
+    expect(stt.streams().map((stream) => stream.keyterms)).toEqual([[["Priya Raman", "billing migration"], []], []])
+    expect(asked.said()).toEqual([
+      { type: "ConfigureSuccess", keyterms: ["Priya Raman", "billing migration"] },
+      { type: "ConfigureSuccess", keyterms: [] }
+    ])
+    expect(silent.said()).toEqual([])
   })
 
   it("measures a stream that was told half the rate an octave down", async () => {

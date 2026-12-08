@@ -496,6 +496,66 @@ test("the Usage section lists what a meeting's speech-to-text stream came to und
   client.close()
 })
 
+test("the Key terms section starts switched off, and what is switched and saved in it is what the core then holds and what a meeting's stream is sent", async ({
+  home,
+  launchApp,
+  stt
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  // Each meeting is run by a client of the test's own, which sends one frame of the other side's audio itself: the shell
+  // follows only a meeting it started, so no capture runs. The core holds no source, so the only terms are the user's own.
+  const client = await hearingCore(home, stt)
+  const samples = new Int16Array((FRAME_MS * AUDIO_SAMPLE_RATE_HZ) / 1_000)
+  const frame: AudioFrame = { channel: AUDIO_CHANNEL_SYSTEM, firstSample: 0, samples }
+  const meeting = async (): Promise<void> => {
+    const before = stt.heard().audioBytes
+    await client.call("session.start", { source: "audio", keep: false })
+    client.sendAudio(frame)
+    // A client says what a stream is to listen for before it sends the stream any audio, so the provider has it by now.
+    await expect.poll(() => stt.heard().audioBytes, { timeout: CORE_READY_MS }).toBe(before + 3_200)
+    await client.call("session.finish", {})
+  }
+  const asked = (): string[][][] => stt.streams().map((stream) => stream.keyterms)
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Key terms")
+  const toggle = settings.getByRole("switch", { name: "Send key terms" })
+  // As the app ships: off, and a meeting's stream is asked to listen for nothing.
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await expect(settings.getByText("Off: no name is sent.")).toBeVisible()
+  await meeting()
+  expect(asked()).toEqual([[]])
+
+  // What is typed is saved as a term to a line, each with no space around it and one between its words.
+  await settings.getByRole("textbox", { name: "Your own terms" }).fill("Tallybrook\n  Quoll   Ledger \n\nOkapi census")
+  await settings.getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  // Switched on over a term that was typed into Never send and not saved: the term goes to the core with the switch, in
+  // the one call, so no stream can be opened meanwhile on the blocked terms the core held before.
+  await settings.getByRole("textbox", { name: "Never send" }).fill("okapi")
+  await expect(settings.getByText("Not saved yet")).toBeVisible()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  expect((await client.call("settings.get", {})).settings).toMatchObject({
+    "stt.keyterms": true,
+    "stt.ownTerms": ["Tallybrook", "Quoll Ledger", "Okapi census"],
+    "stt.blockedTerms": ["okapi"]
+  })
+  await meeting()
+  // One list, at the stream's opening: the user's own terms without the one that holds a blocked word.
+  expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]]])
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await meeting()
+  expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]], []])
+  await settings.screenshot({ path: test.info().outputPath("key-terms.png") })
+  client.close()
+})
+
 test("notes that were typed are saved when the settings window is closed, and when Kuroko quits, with the caret still in the field", async ({
   home,
   launchApp
