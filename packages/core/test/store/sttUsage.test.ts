@@ -95,18 +95,18 @@ describe("insertSttUsage", () => {
 })
 
 describe("updateSttUsage", () => {
-  test("changes how long the stream was open, how much it was sent, its cost and whether it is closed, in its own row and no other", () => {
+  test("changes how long the stream was open, how much it was sent, whether it was given key terms, its cost and whether it is closed, in its own row and no other", () => {
     const db = openMigrated()
     const opened = { openMs: 0, audioMs: 0, costUsd: 0, closed: false }
     keep(db, { ...opened, channel: "system" }, { ...opened, channel: "microphone" }, { ...opened, provider: "assemblyai" })
     const before = db.all("SELECT * FROM stt_usage ORDER BY id")
 
-    updateSttUsage(db, "stream-1", { openMs: 60_000, audioMs: 45_000, costUsd: 0.0036, closed: true })
-    updateSttUsage(db, "stream-2", { openMs: 30_000, audioMs: 20_000, costUsd: null, closed: false })
+    updateSttUsage(db, "stream-1", { openMs: 60_000, audioMs: 45_000, keyterms: true, costUsd: 0.0036, closed: true })
+    updateSttUsage(db, "stream-2", { openMs: 30_000, audioMs: 20_000, keyterms: false, costUsd: null, closed: false })
 
     expect(db.all("SELECT * FROM stt_usage ORDER BY id")).toEqual([
-      { ...before[0], open_ms: 60_000, audio_ms: 45_000, cost_usd: 0.0036, closed: 1 },
-      { ...before[1], open_ms: 30_000, audio_ms: 20_000, cost_usd: null, closed: 0 },
+      { ...before[0], open_ms: 60_000, audio_ms: 45_000, keyterms: 1, cost_usd: 0.0036, closed: 1 },
+      { ...before[1], open_ms: 30_000, audio_ms: 20_000, keyterms: 0, cost_usd: null, closed: 0 },
       before[2]
     ])
     expect(before).toHaveLength(3)
@@ -118,7 +118,7 @@ describe("updateSttUsage", () => {
     keep(db, { openMs: 0, audioMs: 0, costUsd: 0, closed: false })
     deleteMeeting(db, "meeting-1")
 
-    updateSttUsage(db, "stream-1", { openMs: 60_000, audioMs: 45_000, costUsd: 0.0036, closed: true })
+    updateSttUsage(db, "stream-1", { openMs: 60_000, audioMs: 45_000, keyterms: false, costUsd: 0.0036, closed: true })
 
     expect(counts(db)).toEqual([{ id: "stream-1", meeting_id: null, open_ms: 60_000, audio_ms: 45_000, cost_usd: 0.0036, closed: 1 }])
   })
@@ -127,7 +127,7 @@ describe("updateSttUsage", () => {
     const db = openMigrated()
     keep(db, { openMs: 0, audioMs: 0, costUsd: 0, closed: false })
 
-    updateSttUsage(db, "stream-9", { openMs: 60_000, audioMs: 45_000, costUsd: 0.0036, closed: true })
+    updateSttUsage(db, "stream-9", { openMs: 60_000, audioMs: 45_000, keyterms: false, costUsd: 0.0036, closed: true })
 
     expect(counts(db)).toEqual([{ id: "stream-1", meeting_id: "meeting-1", open_ms: 0, audio_ms: 0, cost_usd: 0, closed: 0 }])
   })

@@ -24,6 +24,11 @@ export interface MeteredStream {
 
 /** The count the meter keeps of one stream. */
 export interface SttTally {
+  /**
+   * The stream was given key terms after it was opened: its row says so from the next write on, for good, and is priced with
+   * them for its whole length.
+   */
+  keytermsSent(): void
   /** Writes what the stream came to, and ends the count: for a stream that has closed or was cut off. Calling it again does nothing. */
   close(): void
 }
@@ -44,7 +49,8 @@ export function createSttMeter(deps: { db: Db; clock: Clock; random: Random; log
   const { db, clock, random, logger } = deps
   return {
     open(stream) {
-      const { meetingId, channel, provider, keyterms } = stream
+      const { meetingId, channel, provider } = stream
+      let { keyterms } = stream
       const id = newId(clock, random)
       const openedAt = new Date(clock.now()).toISOString()
       const since = clock.monotonic()
@@ -55,7 +61,7 @@ export function createSttMeter(deps: { db: Db; clock: Clock; random: Random; log
         // Both are rounded: the clock reads parts of a millisecond, and the table refuses a number that is not whole.
         const openMs = Math.round(clock.monotonic() - since)
         const audioMs = Math.round(stream.sentSamples() / SAMPLES_PER_MS)
-        return { openMs, audioMs, costUsd: sttCostOf(provider, { openedAt, openMs, audioMs, keyterms }), closed }
+        return { openMs, audioMs, keyterms, costUsd: sttCostOf(provider, { openedAt, openMs, audioMs, keyterms }), closed }
       }
       const contained = (write: () => void): void => {
         try {
@@ -74,10 +80,13 @@ export function createSttMeter(deps: { db: Db; clock: Clock; random: Random; log
       }
 
       contained(() =>
-        insertSttUsage(db, { id, meetingId, channel, provider, model: STT_PRICES[provider].model, openedAt, keyterms, ...count(false) })
+        insertSttUsage(db, { id, meetingId, channel, provider, model: STT_PRICES[provider].model, openedAt, ...count(false) })
       )
       scheduleSave()
       return {
+        keytermsSent() {
+          keyterms = true
+        },
         close() {
           if (cancel === null) return
           cancel()
