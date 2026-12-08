@@ -771,7 +771,7 @@ describe("a core asked a plain question about one issue of the small workspace",
     expect(core.llm.requests).toHaveLength(1)
   })
 
-  test("reads a record no job has read, through the function the core's own wiring hands its engine, and tells whoever listens", async () => {
+  test("reads a record no job has read, through the function the core's own wiring hands its engine, and tells whoever listens of that reading alone", async () => {
     const core = await answeringCore()
     const db = ownConnection(core)
     const subjectId = entityIdOf(TICKET)
@@ -783,10 +783,13 @@ describe("a core asked a plain question about one issue of the small workspace",
     await core.client.subscribe(["facts.changed"])
 
     const answer = await ask(core, OWNER_OF_TICKET)
+    // Asked again with nothing new in the log: a reading that changes no fact is told to nobody.
+    const again = await ask(core, OWNER_OF_TICKET)
 
     expect(believed).toEqual([])
     expect(answer.lines).toEqual([recorded(OWNER_LINE)])
     expect(answer.done.outcome).toBe("cited")
+    expect(again.lines).toEqual([recorded(OWNER_LINE)])
     expect(told).toEqual([[subjectId]])
   })
 })
