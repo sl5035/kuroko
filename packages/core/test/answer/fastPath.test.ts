@@ -972,6 +972,12 @@ describe("a question that comes with an image of the screen", () => {
 describe("a question that comes with an image, when the search leaves no excerpt to send", () => {
   // A newer version of the one issue the search answers with: its chunk was cut from a version that is no longer current.
   const NEWER_ISSUE = issue("issue-101", { key: "ENG-101", title: "Migrate billing" }, { occurredAt: "2026-12-01T10:00:00.000Z" })
+  // A newer version of the design: what is left beside its chunk would bring the record of the issue whose title names its key.
+  const NEWER_DESIGN = document(
+    "doc-design",
+    { title: DESIGN_TITLE, text: "Dual-write runs for three weeks before the cutover." },
+    { occurredAt: "2026-12-01T10:00:00.000Z" }
+  )
   /** The ways a search leaves nothing to send, each with the reason an answer then ends for when no image came with it. */
   const NOTHING_TO_SEND = [
     { how: "found nothing", reason: "nothing_found", stale: 0, search: (bench: Bench) => planOver(bench, []) },
@@ -988,6 +994,15 @@ describe("a question that comes with an image, when the search leaves no excerpt
       search: (bench: Bench) => {
         append(bench, [NEWER_ISSUE])
         return planOver(bench, idsOf(bench, [OWNER_TITLE]))
+      }
+    },
+    {
+      how: "found one chunk that has changed at its source since, beside chunks that have not, one of which names an issue's key",
+      reason: "source_stale",
+      stale: 1,
+      search: (bench: Bench) => {
+        append(bench, [NEWER_DESIGN])
+        return planOver(bench, idsOf(bench, ALL_TITLES))
       }
     }
   ] as const
@@ -1006,7 +1021,8 @@ describe("a question that comes with an image, when the search leaves no excerpt
       expect(messageOf(plan.runner)).toContain("<evidence>\n\n</evidence>\n\nThe image shows the user's screen as the question was asked.")
       expect(messageOf(plan.runner)).toMatch(/\n\nQuestion: What does this error mean\?$/)
       expect(plan.states).toEqual(["retrieving", "generating"])
-      expect(plan.progress).toMatchObject({ stale, pack: { excerpts: [] } })
+      // No key was looked up: the record of an item a chunk names is read only for a chunk that is sent.
+      expect(plan.progress).toMatchObject({ stale, pack: { excerpts: [] }, factsMs: null })
       expect(reads(bench)).toEqual([])
       expect(plan.lines).toEqual([{ kind: "headline", text: "The dialog shows error 502 for Priya Raman", excerpts: [], screen: true }])
       expect(ending).toEqual({ state: "partial", reason: null })
