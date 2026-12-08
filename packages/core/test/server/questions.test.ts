@@ -1,11 +1,56 @@
 import { describe, expect, test } from "vitest"
-import { meetingCandidates } from "../../src/store/index"
-import { liveParts } from "./support"
+import { principalIdOf } from "../../src/ledger/ids"
+import { recordPerson } from "../../src/ledger/people"
+import type { Candidate, CandidateListener } from "../../src/live/questions/watch"
+import { insertAccount, meetingCandidates, writeSettings, type Db, type NameMatch } from "../../src/store/index"
+import { eventLoopTurn, liveParts } from "./support"
 
 const CONNECTION = "connection-1"
 const QUESTION = "Who owns the heron budget now?"
+// A question of the other side that names a person a tracker knows, by the whole name and by the first: one person.
+const NAMED = "Has Wren Halloway signed off the heron budget?"
+const LATER = "Who approved the heron budget in the end?"
+const TRACKER = "acct-tracker"
+const CREATED = "2026-10-01T09:30:00.000Z"
+const ASK_OWNER = JSON.stringify({ verdict: "ask", kind: "owner" })
 // What the watch for questions logs, and what the session logs of it.
 const WATCH_EVENTS = ["candidate", "classify_failed", "candidate_not_recorded", "candidate_listener_failed", "questions_failed"]
+
+type Parts = ReturnType<typeof liveParts>
+
+/** Stores Wren Halloway as a tracker's account in use knows her: the store finds her by her whole name, her first name and her handle. */
+function storeWren(db: Db): NameMatch {
+  insertAccount(db, { id: TRACKER, source: "linear", label: "A made-up tracker", config: {}, status: "connected", createdAt: CREATED })
+  const identity = recordPerson(db, {
+    accountId: TRACKER,
+    source: "linear",
+    ref: "user:wren",
+    displayName: "Wren Halloway",
+    handle: "wren",
+    email: null,
+    bot: false,
+    at: CREATED,
+    newest: true
+  })
+  return { kind: "person", principalId: principalIdOf(identity) }
+}
+
+/** Turns the switch on or off, as `kuroko settings set meeting.suggestions` does. */
+function setSwitch({ bench }: Parts, value: "off" | "chips"): void {
+  writeSettings(bench.db, { "meeting.suggestions": value }, bench.logger)
+}
+
+/** The other side says one line and its turn ends at `endMs + 50`, and whatever the model replies at once is taken. */
+async function theyAsk({ sessionService }: Parts, text: string, startMs: number, endMs: number): Promise<void> {
+  sessionService.session.transcriptEvent(CONNECTION, { type: "final", channel: "system", text, startMs, endMs })
+  sessionService.session.transcriptEvent(CONNECTION, { type: "turnEnd", channel: "system", atMs: endMs + 50 })
+  await eventLoopTurn()
+}
+
+/** The calls the meter kept, by role and by what they were made for. */
+function modelCalls({ bench }: Parts): { role: string; purposeRef: string | null }[] {
+  return bench.db.all("SELECT role, purpose_ref AS purposeRef FROM model_call ORDER BY rowid")
+}
 
 describe("the watch for questions a core builds", () => {
   test("asks no model with the switch as it starts: a question of the other side is neither sent nor recorded, and nothing of it is logged", () => {
@@ -21,5 +66,70 @@ describe("the watch for questions a core builds", () => {
     expect(bench.db.all("SELECT id FROM model_call")).toEqual([])
     expect(bench.logger.records.filter(({ scope, event }) => scope === "live" && WATCH_EVENTS.includes(event))).toEqual([])
     bench.logger.assertNoContent([QUESTION])
+  })
+
+  test("asks the classify role once for a question of the other side once the switch is on, under the candidate's id, and its record counts the person the store resolves", async () => {
+    const parts = liveParts({ modelKeys: ["openai"] })
+    const { bench, sessionService, llms } = parts
+    storeWren(bench.db)
+    setSwitch(parts, "chips")
+    llms.openai.reply([ASK_OWNER])
+    const { meetingId } = sessionService.session.start({ connectionId: CONNECTION, keep: true, source: "transcript" })
+
+    await theyAsk(parts, NAMED, 100, 1_900)
+
+    const records = meetingCandidates(bench.db, meetingId)
+    expect(records).toMatchObject([
+      { firstSeq: 1, lastSeq: 1, turnEndMs: 1_950, words: 8, names: 1, outcome: "judged", verdict: "ask", kind: "owner" }
+    ])
+    expect(modelCalls(parts)).toEqual([{ role: "classify", purposeRef: records[0]?.id }])
+    expect(llms.openai.requests.map(({ jsonSchema, messages }) => [jsonSchema?.name, messages])).toEqual([
+      ["question_verdict", [{ role: "user", text: `<heard>${NAMED}</heard>` }]]
+    ])
+    bench.logger.assertNoContent([NAMED, "Wren", "Halloway", "heron"])
+  })
+
+  test("stops asking from the next turn once the switch is turned off again", async () => {
+    const parts = liveParts({ modelKeys: ["openai"] })
+    const { bench, sessionService, llms } = parts
+    setSwitch(parts, "chips")
+    llms.openai.replyAlways([ASK_OWNER])
+    const { meetingId } = sessionService.session.start({ connectionId: CONNECTION, keep: true, source: "transcript" })
+
+    await theyAsk(parts, QUESTION, 100, 1_900)
+    setSwitch(parts, "off")
+    await theyAsk(parts, LATER, 3_000, 4_800)
+
+    expect(llms.openai.requests).toHaveLength(1)
+    expect(meetingCandidates(bench.db, meetingId).map(({ turnEndMs, outcome }) => [turnEndMs, outcome])).toEqual([[1_950, "judged"]])
+    expect(modelCalls(parts).map(({ role }) => role)).toEqual(["classify"])
+    bench.logger.assertNoContent([QUESTION, LATER])
+  })
+
+  test("hands the candidate to the listener it was built with: nominated as its request goes out, and asked once the model finds it asks", async () => {
+    const handed: Candidate[] = []
+    const told: string[] = []
+    const listener: CandidateListener = {
+      nominated(candidate) {
+        handed.push(candidate)
+        told.push(`nominated ${candidate.id}`)
+      },
+      asked: (candidate, kind) => void told.push(`asked ${candidate.id} ${kind}`)
+    }
+    const parts = liveParts({ modelKeys: ["openai"], listener })
+    const { bench, sessionService, llms } = parts
+    const wren = storeWren(bench.db)
+    setSwitch(parts, "chips")
+    llms.openai.reply([ASK_OWNER])
+    const { meetingId } = sessionService.session.start({ connectionId: CONNECTION, keep: true, source: "transcript" })
+
+    await theyAsk(parts, NAMED, 100, 1_900)
+
+    const id = meetingCandidates(bench.db, meetingId)[0]?.id
+    expect(told).toEqual([`nominated ${id}`, `asked ${id} owner`])
+    expect(handed).toMatchObject([{ id, meetingId, text: NAMED, firstSeq: 1, lastSeq: 1, turnEndMs: 1_950, names: [wren], joined: false }])
+    // Its work goes on after the ask, until its deadline.
+    expect(handed.map(({ signal }) => signal.aborted)).toEqual([false])
+    bench.logger.assertNoContent([NAMED, "Wren", "Halloway", "heron"])
   })
 })
