@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { messageSchema, type SlackMessage } from "../../../src/connectors/slack/schemas"
-import { mentionedUsers, messageKind, textOf, type LeftReason, type MessageKind, type Names } from "../../../src/connectors/slack/text"
+import { mentionedUsers, messageKind, textOf, type Names } from "../../../src/connectors/slack/text"
 
 // Made up: Maya and Theo of the workspace at tallybrook.slack.com, and its private channel `ledger`, where the messages are read.
 const MAYA = "U0123ABCD"
@@ -28,9 +28,6 @@ function read(text: string, names: Names = NAMES): string {
   return textOf(message({ text }), names)
 }
 
-const KEPT: MessageKind = { kind: "kept" }
-const DELETED_PARENT: MessageKind = { kind: "deletedParent" }
-
 describe("what a read does with a Slack message", () => {
   test("keeps a person's message, plain or of the three subtypes that hold a person's words", () => {
     const kept = [
@@ -41,26 +38,26 @@ describe("what a read does with a Slack message", () => {
       message({ subtype: "thread_broadcast", text: "Agreed, Monday.", thread_ts: THREAD })
     ]
 
-    expect(kept.map(messageKind)).toEqual([KEPT, KEPT, KEPT, KEPT])
+    expect(kept.map(messageKind)).toEqual(["kept", "kept", "kept", "kept"])
   })
 
-  test("leaves out a bot's message, one no person wrote and one of any other subtype, each for its reason", () => {
-    const left: [SlackMessage, LeftReason][] = [
-      [message({ text: "Build passed.", bot_id: "B0123ABCD" }), "bot"],
-      [{ ts: POSTED, text: "Deploy finished.", subtype: "bot_message", bot_id: "B0123ABCD" }, "bot"],
-      [{ ts: POSTED, text: "Deploy finished.", subtype: "bot_message" }, "bot"],
-      [message({ user: "USLACKBOT", text: "Reminder: send the ledger plan." }), "bot"],
-      [{ ts: POSTED, text: "Nobody wrote this." }, "system"],
-      [message({ subtype: "channel_join", text: `<@${MAYA}> has joined the channel` }), "subtype"],
-      [message({ subtype: "channel_topic", text: "set the channel topic: Ledger" }), "subtype"],
+  test("leaves out a bot's message, one no person wrote and one of any other subtype", () => {
+    const left: SlackMessage[] = [
+      message({ text: "Build passed.", bot_id: "B0123ABCD" }),
+      { ts: POSTED, text: "Deploy finished.", subtype: "bot_message", bot_id: "B0123ABCD" },
+      { ts: POSTED, text: "Deploy finished.", subtype: "bot_message" },
+      message({ user: "USLACKBOT", text: "Reminder: send the ledger plan." }),
+      { ts: POSTED, text: "Nobody wrote this." },
+      message({ subtype: "channel_join", text: `<@${MAYA}> has joined the channel` }),
+      message({ subtype: "channel_topic", text: "set the channel topic: Ledger" }),
       // Slack adds subtypes: one not known to hold a person's words is left out.
-      [message({ subtype: "a_subtype_slack_adds", text: "Something new." }), "subtype"],
-      // The first reason that holds, in this order, is the one a message is counted under.
-      [message({ subtype: "channel_join", bot_id: "B0123ABCD" }), "bot"],
-      [{ ts: POSTED, text: "set the channel topic: Ledger", subtype: "channel_topic" }, "system"]
+      message({ subtype: "a_subtype_slack_adds", text: "Something new." }),
+      // Messages that more than one of the rules leaves out.
+      message({ subtype: "channel_join", bot_id: "B0123ABCD" }),
+      { ts: POSTED, text: "set the channel topic: Ledger", subtype: "channel_topic" }
     ]
 
-    expect(left.map(([leftOut]) => messageKind(leftOut))).toEqual(left.map(([, reason]) => ({ kind: "left", reason })))
+    expect(left.map(messageKind)).toEqual(left.map(() => "left"))
   })
 
   test("takes Slack's placeholder of a deleted first message for a deletion, in either form reported of it", () => {
@@ -77,16 +74,13 @@ describe("what a read does with a Slack message", () => {
     const { subtype: _subtype, ...unmarked } = placeholder
     const deleted: SlackMessage[] = [placeholder, { ts: POSTED, text: "This message was deleted.", subtype: "tombstone" }, unmarked]
 
-    expect(deleted.map(messageKind)).toEqual([DELETED_PARENT, DELETED_PARENT, DELETED_PARENT])
+    expect(deleted.map(messageKind)).toEqual(["deletedParent", "deletedParent", "deletedParent"])
   })
 
-  test("takes Slackbot's own post, and its reply in a thread, for a bot's", () => {
+  test("leaves out Slackbot's own post, and its reply in a thread, as a bot's and not as a deletion", () => {
     const posts = [message({ user: "USLACKBOT", text: "Reminder." }), message({ user: "USLACKBOT", text: "Reminder.", thread_ts: THREAD })]
 
-    expect(posts.map(messageKind)).toEqual([
-      { kind: "left", reason: "bot" },
-      { kind: "left", reason: "bot" }
-    ])
+    expect(posts.map(messageKind)).toEqual(["left", "left"])
   })
 })
 

@@ -92,7 +92,7 @@ export async function readThread(
       failures.push(messageFailure(place, ts, SCHEMA))
       if (memory !== null) replies[ts] = replyMemoryOf(ts, { ...memory, failing: true })
       taken = false
-    } else if (messageKind(message).kind !== "kept") skipped += 1
+    } else if (messageKind(message) !== "kept") skipped += 1
     else {
       const judged = await judgeKept(message, memory, judging)
       // An edit newer than the walk's `latest` is left to a later walk, which reads the thread again for it.
@@ -134,7 +134,7 @@ export async function readThread(
   const whole = end === "listed" && taken && counts !== null && (counts.latestReply === null || counts.latestReply <= walk.latest)
   // A failure stored for the first message waits for a good read of it: judged again once its thread is read whole, it is
   // yielded again under its remembered name.
-  const kept = first !== undefined && messageKind(first).kind === "kept" ? first : null
+  const kept = first !== undefined && messageKind(first) === "kept" ? first : null
   const judgedAgain = whole && stored && held.failing && kept !== null ? await judgeKept(kept, held, judging) : null
   const again = judgedAgain === null ? {} : take(judgedAgain)
   const firstMemory = memoryOf(parent, {

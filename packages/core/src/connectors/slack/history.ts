@@ -111,7 +111,7 @@ export async function readPage(
       threads = { ...threads, [parent]: { ...threads[parent], [ts]: replyMemoryOf(ts, next) } }
     }
     if (message === undefined) return misfit(ts, memory, write)
-    if (messageKind(message).kind !== "kept") {
+    if (messageKind(message) !== "kept") {
       skipped += 1
       return
     }
@@ -127,7 +127,7 @@ export async function readPage(
     }
     const threadIsDue = message !== undefined && threadDue(message, memory, walk.kind, walk.plannedAt)
     if (threadIsDue) due.push(ts)
-    const kind = message === undefined ? null : messageKind(message).kind
+    const kind = message === undefined ? null : messageKind(message)
     if (message === undefined) misfit(ts, memory, write)
     else if (kind === "deletedParent") {
       // Its deletion is yielded once, and again only to end a failure stored for it. Its text is never read.

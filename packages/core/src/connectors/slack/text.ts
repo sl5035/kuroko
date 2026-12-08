@@ -1,10 +1,7 @@
 import { USER_ID, type SlackMessage } from "./schemas"
 
-/** Why a message is left out: a bot or Slackbot posted it, no person did, or it is a person's of a subtype that is not read. */
-export type LeftReason = "bot" | "system" | "subtype"
-
-/** What a read does with a message: keeps it, leaves it out for a reason, or takes it for the placeholder of a deleted first message. */
-export type MessageKind = { kind: "kept" } | { kind: "left"; reason: LeftReason } | { kind: "deletedParent" }
+/** What a read does with a message: keeps it, leaves it out, or takes it for the placeholder of a deleted first message. */
+export type MessageKind = "kept" | "left" | "deletedParent"
 
 /** The names a read found for the ids a message's text holds, each found before the text is made. */
 export interface Names {
@@ -31,11 +28,12 @@ interface Token {
 /** What a read does with a message, by the first rule that holds of it. */
 export function messageKind(message: SlackMessage): MessageKind {
   // Slack does not document the placeholder that stands for a first message deleted while its replies stay: either reported form is it.
-  if (message.subtype === "tombstone" || (message.user === SLACKBOT && message.thread_ts === message.ts)) return { kind: "deletedParent" }
-  if (message.bot_id !== undefined || message.subtype === "bot_message" || message.user === SLACKBOT) return { kind: "left", reason: "bot" }
-  if (message.user === undefined) return { kind: "left", reason: "system" }
-  if (message.subtype !== undefined && !KEPT_SUBTYPES.includes(message.subtype)) return { kind: "left", reason: "subtype" }
-  return { kind: "kept" }
+  if (message.subtype === "tombstone" || (message.user === SLACKBOT && message.thread_ts === message.ts)) return "deletedParent"
+  // Only a person's words are read: not a bot's or Slackbot's post, one with no author, nor a subtype that holds none of theirs.
+  if (message.bot_id !== undefined || message.subtype === "bot_message" || message.user === SLACKBOT) return "left"
+  if (message.user === undefined) return "left"
+  if (message.subtype !== undefined && !KEPT_SUBTYPES.includes(message.subtype)) return "left"
+  return "kept"
 }
 
 // `&amp;` goes last, so that `&amp;lt;` reads `&lt;` and is never taken for a `<`.
