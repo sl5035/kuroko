@@ -12,8 +12,8 @@ import { ProviderError, type LlmImage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { readAccount } from "../../src/store/accounts"
 import { readAnswer, type LineCheck } from "../../src/store/answers"
-import { readChunk } from "../../src/store/chunks"
-import { newestVersion, type ObjectRef } from "../../src/store/events"
+import { ownUnitChunks, readChunk } from "../../src/store/chunks"
+import { newestVersion, readHead, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
 import { writeSetting } from "../../src/store/settings"
 import { FakeClock, type MemoryLogger } from "../../src/testing/index"
@@ -42,6 +42,8 @@ import {
   engineOver,
   KICKOFF_MESSAGE,
   KICKOFF_TITLE,
+  MENTION_MESSAGE,
+  MENTION_TITLE,
   NOW,
   OWNER_TITLE,
   pause,
@@ -54,6 +56,7 @@ import {
   Told,
   TRACKED_LINE,
   TRACKED_QUESTION,
+  TRACKED_RECORD,
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
@@ -3955,4 +3958,160 @@ describe("an answer that code composed from the record", () => {
     expect(readAnswer(bench.db, id)?.text).toBe(`${TRACKED_LINE} [E1]`)
     expect(storedRow(id)).not.toContain("platform")
   })
+})
+
+describe("an answer whose model was sent a tracker's record", () => {
+  /** The made-up ticket ENG-142, as an object of its tracker's account. */
+  const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+  const SUBJECT = entityIdOf(TICKET)
+  // It names no key, so the record does not answer it: it is searched for, and the search answers with the mention.
+  const ROTATION = "Who is rotating the signing keys?"
+  /** A line that only the ticket's record states, citing it: its owner now, and since when, and who had it before. */
+  const RECORD_LINE = "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor) [E2]"
+  /** A line that the mention states, citing the mention alone. */
+  const MENTION_LINE = "Maya Okafor is rotating the signing keys [E1]"
+  /** A line that the kick-off states, citing it: the kick-off names no key. */
+  const KICKOFF_LINE = "Maya Okafor is leading the billing migration [E1]"
+
+  /** The tracked ticket's bench with the message that names the ticket by its key, cut into a window of its own. */
+  async function mentionBench(): Promise<Bench> {
+    const bench = await trackedBench()
+    append(bench, [MENTION_MESSAGE])
+    await deriveQueued(bench)
+    return bench
+  }
+
+  /** Asks an engine whose model replies with this one line, and returns the answer's id once the answer has ended. */
+  async function answered({ engine, runner, told }: Setup, line: string, question = ROTATION): Promise<string> {
+    runner.reply(said(`${line}\n`), ended())
+    const id = engine.ask({ question, trigger: "typed" })
+    await told.end(id)
+    return id
+  }
+
+  /** The objects an answer is stored as cut from. */
+  function objectsOf(bench: Bench, answerId: string): unknown[] {
+    return bench.db.all(
+      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
+      answerId
+    )
+  }
+
+  test("stores the record a line cites as the item's chunk and live event, with the item as an object and the chunk as read", async () => {
+    const bench = await mentionBench()
+    const setup = engineOver(bench, [MENTION_TITLE])
+
+    const id = await answered(setup, RECORD_LINE)
+
+    const mention = chunkTitled(bench.db, MENTION_TITLE)
+    const ticket = ownUnitChunks(bench.db, TICKET).at(-1)?.id
+    const cited = { n: 2, chunkId: ticket, source: "linear", objectId: "issue-142", eventSeq: readHead(bench.db, TICKET)?.latestSeq }
+    const shown = { ...cited, title: TRACKED_TITLE, url: "https://tracker.example.test/issue/issue-142", ts: "2026-12-03T12:00:00.000Z" }
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: RECORD_LINE })
+    expect(readAnswer(bench.db, id)?.citations).toEqual([cited])
+    expect(setup.told.events.filter((event) => event.type === "citations")).toEqual([
+      { type: "citations", answerId: id, citations: [shown] }
+    ])
+    expect(objectsOf(bench, id)).toEqual([
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+      { accountId: ACCOUNT, source: "slack", objectId: "m-mention" }
+    ])
+    expect(reads(bench)).toEqual([mention, ticket].map((chunkId) => ({ at: ASKED_AT, actor: "answer", purposeRef: id, chunkId })))
+  })
+
+  test("erases what it said once the item is deleted, whether the line cited the record or not", async () => {
+    const bench = await mentionBench()
+    const setup = engineOver(bench, [MENTION_TITLE])
+    const citing = await answered(setup, RECORD_LINE)
+    const notCiting = await answered(setup, MENTION_LINE)
+    const before = [citing, notCiting].map((id) => readAnswer(bench.db, id)?.text)
+
+    const deleted = append(bench, [removal("tombstone", trackedTicket(3), "2026-12-04T15:01:00.000Z")])
+
+    const erased = { state: "cited", text: null, lines: null }
+    expect(before).toEqual([RECORD_LINE, MENTION_LINE])
+    expect(deleted.erasedAnswers.toSorted()).toEqual([citing, notCiting].toSorted())
+    expect([citing, notCiting].map((id) => readAnswer(bench.db, id))).toMatchObject([erased, erased])
+  })
+
+  test("erases what it said once the item's account is removed, though no line cited the record", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    connect(bench.db, OTHER_ACCOUNT)
+    // The ticket is the other account's and the messages the bench's own: only the record's object ties an answer to that account.
+    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3)], { accountId: OTHER_ACCOUNT })
+    append(bench, [MENTION_MESSAGE, KICKOFF_MESSAGE])
+    await deriveQueued(bench)
+    const overTheMention = await answered(engineOver(bench, [MENTION_TITLE]), MENTION_LINE)
+    const overTheKickoff = await answered(engineOver(bench, [KICKOFF_TITLE]), KICKOFF_LINE, QUESTION)
+    const before = {
+      cited: readAnswer(bench.db, overTheMention)?.citations.map(({ n }) => n),
+      objects: [objectsOf(bench, overTheMention), objectsOf(bench, overTheKickoff)]
+    }
+    const erased: string[] = []
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const removed = await drain(bench, disconnectHandlers({ ...bench, onAnswersErased: (answerIds) => void erased.push(...answerIds) }))
+
+    expect(before).toEqual({
+      cited: [1],
+      objects: [
+        [
+          { accountId: OTHER_ACCOUNT, source: "linear", objectId: "issue-142" },
+          { accountId: ACCOUNT, source: "slack", objectId: "m-mention" }
+        ],
+        [{ accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" }]
+      ]
+    })
+    expect(removed).toMatchObject({ failed: 0 })
+    expect(erased).toEqual([overTheMention])
+    expect(readAnswer(bench.db, overTheMention)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(readAnswer(bench.db, overTheKickoff)?.text).toBe(KICKOFF_LINE)
+  })
+
+  test("keeps what it said when the item goes out of sight afterwards, as for any excerpt", async () => {
+    const bench = await mentionBench()
+    const id = await answered(engineOver(bench, [MENTION_TITLE]), RECORD_LINE)
+    const before = readAnswer(bench.db, id)
+
+    const gone = append(bench, [removal("absent", trackedTicket(3), "2026-12-04T16:00:00.000Z")])
+    upToDateOn(bench)(SUBJECT)
+
+    // Nothing is believed of the ticket any more, and only a deletion or a removal erases what an answer said.
+    expect(subjectTimeline(bench.db, SUBJECT)?.keys).toEqual([])
+    expect(gone.erasedAnswers).toEqual([])
+    expect(before).toMatchObject({ text: RECORD_LINE, lines: [{ n: 1, kind: "headline", ...NOT_STATED }] })
+    expect(readAnswer(bench.db, id)).toEqual(before)
+  })
+
+  test.each([
+    ["stays, not confirmed, while the setting that lets a line be withdrawn is off", false, "not_confirmed", "cited", null],
+    ["is withdrawn where the setting lets it be, and the answer ends as not recorded", true, "withdrawn", "not_recorded", "unsupported"]
+  ] as const)(
+    "puts the record's lines to the checker as dated segments: a line the mention states, found replaced by the record's owner now, %s",
+    async (_how, withdraw, state, outcome, reason) => {
+      const bench = await mentionBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      const { engine, runner, told } = engineOver(bench, [MENTION_TITLE])
+      runner.reply(said(`${MENTION_LINE}\n`), ended())
+      // The mention was posted on 2026-10-10, and the record's second line holds the owner from 2026-12-01, a change the tracker recorded.
+      runner.check(said(verdict("SUPERSEDED", ["E1.1"], ["E2.2"])), ended())
+
+      const id = engine.ask({ question: ROTATION, trigger: "typed" })
+      const end = await told.end(id)
+
+      expect(runner.callsTo("classify")[0]?.request.cachedContext?.split("\n")).toEqual([
+        CHECK_PROMPT.notice,
+        "<evidence>",
+        "[E1] source: slack · title: #launch, 2026-10-10 09:00 · date: 2026-10-10 · visibility: public",
+        "[E1.1] Maya Okafor (2026-10-10 09:00): Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142.",
+        "",
+        "[E2] source: linear · record of the issue: ENG-142 Rotate the signing keys · visibility: public",
+        ...TRACKED_RECORD.map(({ text }, index) => `[E2.${index + 1}] ${text}`),
+        "</evidence>"
+      ])
+      expect(end).toMatchObject({ outcome, reason })
+      expect(checksTold(told, id)).toEqual([{ n: 1, state, reason: "superseded" }])
+      expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", state, reason: "superseded" }])
+    }
+  )
 })
