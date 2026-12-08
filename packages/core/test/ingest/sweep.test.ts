@@ -189,13 +189,19 @@ function asKind(event: SourceEvent, kind: "issue" | "pull_request"): SourceEvent
   return sourceEventSchema.parse({ ...event, kind })
 }
 
-/** The handlers of the three kinds of job about a stream on the seams given, with the tracker's entry in its place where a test wraps it. */
+/**
+ * The handlers of the three kinds of job about a stream on the seams given, with the tracker's entry in its place where a
+ * test wraps it.
+ */
 function handlersOf(seams: SyncJobSeams, entry?: ConnectorEntry<"fixture">): JobHandlers {
   const built = entry === undefined ? seams : { ...seams, connectors: { ...seams.connectors, fixture: entry } }
   return { ...syncHandlers(built), ...refetchHandlers(built), ...sweepHandlers(built) }
 }
 
-/** Runs the jobs about the account's streams that are due, one at a time, until none is; one that keeps asking for itself fails the test. */
+/**
+ * Runs the jobs about the account's streams that are due, one at a time, until none is; one that keeps asking for itself
+ * fails the test.
+ */
 async function jobsDue({ bench, seams }: Desk, entry?: ConnectorEntry<"fixture">): Promise<void> {
   const handlers = handlersOf(seams, entry)
   for (let ran = 0; ran < MOST_RUNS; ran++) {

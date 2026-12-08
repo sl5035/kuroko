@@ -65,9 +65,8 @@ function askedById(tracker: ScriptedSource): Array<[string, string[]]> {
 }
 
 /**
- * A core that reads the tracker in the fixture's place, on a clock of the test's own, with one account set to read both teams and
- * read through: a day on, the sweep of each team is held back. `confirm` confirms a sweep as a window does, through the shell's
- * relay on the core's connection, and notes each sweep it is asked for.
+ * A core reading the tracker in the fixture's place on the test's clock, a day after its account read both teams through, so
+ * that the sweep of each team is held back; `confirm` confirms a sweep as a window does, through the shell's relay, and notes it.
  */
 async function heldInBoth() {
   const clock = new FakeClock(MADE_AT + DAY)

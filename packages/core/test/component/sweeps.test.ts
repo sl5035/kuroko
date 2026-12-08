@@ -82,9 +82,8 @@ async function issuesRead(tracker: ScriptedSource, temp?: TempHome) {
 }
 
 /**
- * A core whose account read the tracker's issues to their end a minute after its check, so that its first sweep falls due a
- * minute after its first daily check and is heard apart: the clock is moved through that sweep, and `told` holds the accounts
- * each `sources.changed` named from the minute before it on.
+ * A core whose account read the tracker's issues to their end a minute after its check, so that its first sweep is heard apart,
+ * a minute after the day's check: the clock is moved through that minute, and `told` holds what each `sources.changed` named in it.
  */
 async function sweptApart(tracker: ScriptedSource, temp?: TempHome) {
   const clock = clockAtStart()
