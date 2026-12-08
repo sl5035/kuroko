@@ -39,6 +39,8 @@ const FUTURE_WORDS = /\b(?:next|tomorrow|coming|from now|later)\b|^in \S+ (?:day
 // Words that take a weekday to another week, and with "this" every word that keeps chrono's own week.
 const OTHER_WEEK = new RegExp(`\\b(?:next|last|coming|previous)\\b|${PAST}`)
 const MODIFIERS = new RegExp(`\\bthis\\b|${OTHER_WEEK.source}`)
+// This week, the one before or the one after, with or without a space as chrono reads them: to chrono "past week" is "last week".
+const NAMED_WEEK = /\b(this|last|past|next) ?week\b/
 // chrono's exact counts: digits, "a" and "an", and its number words. "A few", "several", "a couple" and "half" name no count.
 const COUNT = "(?:\\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
 const COUNTED = new RegExp(`^in ${COUNT} (?:days?|weeks?)$|^${COUNT} (?:days?|weeks?) (?:ago|from now|from today)$`)
@@ -135,6 +137,9 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
     const pointer = /\b(next|last) (?:mon|tue|wed|thu|fri|sat|sun)/.exec(lower)?.[1]
     const twoDays = named === said ? !OTHER_WEEK.test(lower) : (pointer === "next" && named > said) || (pointer === "last" && named < said)
     if (twoDays) return { kind: "no-day", why: "unclear" }
+    // chrono reads a week after the weekday as the word before it, "Monday this week" as the next Monday: the day is that week's own.
+    const week = NAMED_WEEK.exec(lower)?.[1]
+    if (week !== undefined) return onSide(addDays(today, named - said + (week === "this" ? 0 : week === "next" ? 7 : -7)))
     // What chrono only implied moves to the side asked: a bare weekday by a week.
     if (!MODIFIERS.test(lower)) day = addDays(day, direction === "future" && day < today ? 7 : direction === "past" && day > today ? -7 : 0)
   } else if (start.isCertain("month") && start.isCertain("day") && !start.isCertain("year")) {

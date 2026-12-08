@@ -530,6 +530,39 @@ describe("resolveDatePhrase, through chrono", () => {
       ]),
       ahead(FRIDAY, [["next Friday", day("2026-11-13")]])
     ],
+    namedWeeks: [
+      ahead(WEDNESDAY, [
+        // chrono reads a week after the weekday as a word before it: "this" as the next such weekday, "last" as the last one.
+        ["Monday this week", OTHER_SIDE],
+        ["Monday, this week", OTHER_SIDE],
+        ["Monday,this week", OTHER_SIDE],
+        ["Monday thisweek", OTHER_SIDE],
+        ["Monday this week at 3pm", OTHER_SIDE],
+        ["3pm Monday this week", OTHER_SIDE],
+        ["Thursday this week", day("2026-11-05")],
+        ["Sunday this week", day("2026-11-08")],
+        ["Monday next week", day("2026-11-09")],
+        // Said on that weekday, the words hold no next, last or past: no day, as for "this Wednesday".
+        ["Wednesday this week", UNCLEAR]
+      ]),
+      back(WEDNESDAY, [
+        ["Monday last week", day("2026-10-26")],
+        ["Tuesday of last week", day("2026-10-27")],
+        ["Tuesday past week", day("2026-10-27")],
+        ["Friday last week", day("2026-10-30")],
+        ["Wednesday last week", day("2026-10-28")],
+        ["Monday this week", day("2026-11-02")]
+      ]),
+      // A week starts on Monday, so the week said on a Sunday is the one that ends that day.
+      ahead(SUNDAY, [
+        ["Monday this week", OTHER_SIDE],
+        ["Friday next week", day("2026-11-13")]
+      ]),
+      back(SUNDAY, [
+        ["Friday last week", day("2026-10-30")],
+        ["Monday this week", day("2026-11-02")]
+      ])
+    ],
     daysOfMonths: [
       ahead(WEDNESDAY, [
         ["Oct 5", OTHER_SIDE],
@@ -653,6 +686,10 @@ describe("resolveDatePhrase, through chrono", () => {
     expectReadings(READINGS.twoDays)
   })
 
+  test("reads a weekday with a week after it as the day of that week, which chrono reads as the next or the last such weekday", () => {
+    expectReadings(READINGS.namedWeeks)
+  })
+
   test("moves a day of a month a year back only when asked of the past", () => {
     expectReadings(READINGS.daysOfMonths)
   })
@@ -718,13 +755,13 @@ describe("resolveDatePhrase on five lists", () => {
 
   // A resolver that gives no day passes the five tests above: exact counts hold it to the days it reads, and a change that reads
   // more updates them on purpose.
-  test("gives the day wanted for 51, 113, 204, 132 and 34 phrases, no day where none is meant for 10, 73, 71, 36 and 8, and no day for each of the 2, 30, 26, 39 and 3 that have two readings", () => {
+  test("gives the day wanted for 51, 113, 204, 132 and 67 phrases, no day where none is meant for 10, 73, 71, 36 and 24, and no day for each of the 2, 30, 26, 39 and 3 that have two readings", () => {
     expect(LISTS.map(([, groups]) => countsOf(groups))).toEqual([
       { dayWanted: 51, noDayMeant: 10, noDayForTwoReadings: 2 },
       { dayWanted: 113, noDayMeant: 73, noDayForTwoReadings: 30 },
       { dayWanted: 204, noDayMeant: 71, noDayForTwoReadings: 26 },
       { dayWanted: 132, noDayMeant: 36, noDayForTwoReadings: 39 },
-      { dayWanted: 34, noDayMeant: 8, noDayForTwoReadings: 3 }
+      { dayWanted: 67, noDayMeant: 24, noDayForTwoReadings: 3 }
     ])
   })
 

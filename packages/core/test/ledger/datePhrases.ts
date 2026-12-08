@@ -1270,8 +1270,8 @@ export const FOURTH_PHRASES: readonly PhraseGroup[] = [
 ]
 
 /**
- * Written before the rules they test first ran on them: a weekday's name beside a bare number, the word "weekday", and days of a month
- * said on a month's first day and last night, whose year and day chrono read from the calendar of the process's own zone.
+ * Written before the rules they test first ran on them: a weekday's name beside a bare number or before its week, the word "weekday", and
+ * days of a month said on a month's first day and last night, whose year and day chrono read from the calendar of the process's own zone.
  */
 export const FIFTH_PHRASES: readonly PhraseGroup[] = [
   {
@@ -1425,6 +1425,122 @@ export const FIFTH_PHRASES: readonly PhraseGroup[] = [
       ["last night", null],
       ["lastnight", null],
       ["by last night", null]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Wednesday 2026-11-04 10:00 New York",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Monday this week", null],
+      ["due Monday this week", null],
+      ["Tuesday this week", null],
+      ["Monday of this week", null],
+      ["Monday, this week", null],
+      ["Monday this week at 3pm", null],
+      ["3pm Monday this week", null],
+      ["Thursday this week", "2026-11-05"],
+      ["Friday of this week", "2026-11-06"],
+      ["Sunday this week", "2026-11-08"],
+      ["Monday next week", "2026-11-09"],
+      ["Tuesday last week", null]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Wednesday 2026-11-04 10:00 New York, asked of the past",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["Monday last week", "2026-10-26"],
+      ["Tuesday last week", "2026-10-27"],
+      ["Tuesday of last week", "2026-10-27"],
+      ["the Monday of last week", "2026-10-26"],
+      ["Tuesday, last week", "2026-10-27"],
+      ["Friday last week", "2026-10-30"],
+      ["Wednesday last week", "2026-10-28"],
+      ["Sunday last week", "2026-11-01"],
+      ["Tuesday past week", "2026-10-27"],
+      ["Monday this week", "2026-11-02"],
+      ["Tuesday this week at 3pm", "2026-11-03"],
+      ["Thursday this week", null]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Friday 2026-11-06 10:00 New York",
+    at: "2026-11-06T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Thursday this week", null],
+      ["Friday this week", "2026-11-06"],
+      ["Saturday this week", "2026-11-07"],
+      ["Monday next week", "2026-11-09"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Friday 2026-11-06 10:00 New York, asked of the past",
+    at: "2026-11-06T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["Thursday last week", "2026-10-29"],
+      ["Thursday this week", "2026-11-05"],
+      ["Monday this week", "2026-11-02"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Sunday 2026-11-08 10:00 New York",
+    at: "2026-11-08T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Monday this week", null],
+      ["due Monday this week", null],
+      ["Tuesday this week", null],
+      ["Monday of this week", null],
+      ["Thursday this week", null],
+      ["Sunday this week", "2026-11-08"],
+      ["Monday next week", "2026-11-09"],
+      ["Friday next week", "2026-11-13"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Sunday 2026-11-08 10:00 New York, asked of the past",
+    at: "2026-11-08T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["Monday last week", "2026-10-26"],
+      ["Tuesday last week", "2026-10-27"],
+      ["Tuesday of last week", "2026-10-27"],
+      ["Thursday last week", "2026-10-29"],
+      ["Friday last week", "2026-10-30"],
+      ["Sunday last week", "2026-11-01"],
+      ["Monday this week", "2026-11-02"],
+      ["Friday this week", "2026-11-06"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Friday 2026-11-06 01:30 Kolkata",
+    at: "2026-11-05T20:00:00.000Z",
+    timeZone: "Asia/Kolkata",
+    direction: "future",
+    cases: [
+      ["Thursday this week", null],
+      ["Friday this week", "2026-11-06"],
+      ["Saturday this week", "2026-11-07"]
+    ]
+  },
+  {
+    label: "fifth list, a weekday and its week, Friday 2026-11-06 01:30 Kolkata, asked of the past",
+    at: "2026-11-05T20:00:00.000Z",
+    timeZone: "Asia/Kolkata",
+    direction: "past",
+    cases: [
+      ["Thursday this week", "2026-11-05"],
+      ["Friday last week", "2026-10-30"]
     ]
   }
 ]
