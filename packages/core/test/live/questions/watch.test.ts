@@ -519,6 +519,29 @@ describe("the watch for questions, what it keeps and logs", () => {
     ])
   })
 
+  test("logs a lookup of names that throws and goes on: the candidate is recorded naming nothing, handed on, and ended at its deadline", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.reply([{ pauseMs: 300 }, verdict("ask", "owner")])
+    bench.lookUp = () => {
+      throw new TypeError("made-up fault")
+    }
+
+    turnOf(bench, SIGN_OFF)
+    await wait(bench, 300)
+    await wait(bench, 7_700)
+
+    const candidateId = bench.candidates[0]?.id
+    expect(bench.candidates.map(({ names }) => names)).toEqual([[]])
+    expect(records(bench)).toMatchObject([{ id: candidateId, names: 0, outcome: "judged", verdict: "ask", kind: "owner", classifyMs: 300 }])
+    expect(calls(bench.models.db)).toMatchObject([{ role: "classify", outcome: "ok", purposeRef: candidateId }])
+    expect(bench.told).toEqual(["nominated 1 at 0", "asked 1 owner at 300", "ended 1 deadline at 8000"])
+    expect(bench.logger.records.map(({ level, event, fields }) => [level, event, fields])).toEqual([
+      ["error", "candidate_lookup_failed", { meetingId: MEETING, candidateId, error: "TypeError", code: undefined }],
+      ["info", "candidate", expect.objectContaining({ candidateId, outcome: "judged", names: 0 })]
+    ])
+    expect(bench.clock.pendingTimers).toBe(0)
+  })
+
   test("keeps no record of a meeting erased under it, logs that, and goes on as it would", async () => {
     const bench = openWatchBench()
     bench.models.openai.reply([{ pauseMs: 300 }, verdict("ask", "owner")])

@@ -14,7 +14,14 @@ const TRACKER = "acct-tracker"
 const CREATED = "2026-10-01T09:30:00.000Z"
 const ASK_OWNER = JSON.stringify({ verdict: "ask", kind: "owner" })
 // What the watch for questions logs, and what the session logs of it.
-const WATCH_EVENTS = ["candidate", "classify_failed", "candidate_not_recorded", "candidate_listener_failed", "questions_failed"]
+const WATCH_EVENTS = [
+  "candidate",
+  "classify_failed",
+  "candidate_lookup_failed",
+  "candidate_not_recorded",
+  "candidate_listener_failed",
+  "questions_failed"
+]
 
 type Parts = ReturnType<typeof liveParts>
 

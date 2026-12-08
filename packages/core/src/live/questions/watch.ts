@@ -267,7 +267,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     void classify(runner, clock, { heard: text, before }, { signal, purposeRef: id })
       .then((result) => answered(work, result))
       .catch((err: unknown) => threw(work, err))
-    const names = namesIn(text, deps.lookUp)
+    const names = namesOf(record, text)
     work.candidate = { ...candidate, names }
     work.record = { ...work.record, names: names.length }
     write(work.record, () => insertCandidate(db, work.record))
@@ -329,6 +329,17 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     } catch (err) {
       // An isolation boundary: a candidate goes on as it was, whether or not its row could be written.
       logger.error(SCOPE, "candidate_not_recorded", { ...idsOf(record), ...errorFields(err) })
+    }
+  }
+
+  /** The known things a candidate's text names; a lookup that throws is logged, and the candidate names nothing. */
+  function namesOf(record: CandidateRecord, text: string): NameMatch[] {
+    try {
+      return namesIn(text, deps.lookUp)
+    } catch (err) {
+      // An isolation boundary: the candidate's request is started already, and a name is only a feature of a candidate.
+      logger.error(SCOPE, "candidate_lookup_failed", { ...idsOf(record), ...errorFields(err) })
+      return []
     }
   }
 
