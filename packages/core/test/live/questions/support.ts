@@ -639,9 +639,8 @@ export async function replayed({ bench = openBench(), events = recording(), list
 }
 
 /**
- * Has the stand-in work out each answer as the labelled meeting's label of the turn that asked it says: an answerable one cites
- * an excerpt of its question's object and has its first line confirmed 1,000 ms after it is prepared, and ends cited 500 ms
- * later; an unanswerable one ends not recorded 300 ms after it is prepared.
+ * Has the stand-in work out each answer as its turn's label says: an answerable one cites an excerpt of its question's object, has its
+ * first line confirmed 1,000 ms after it is prepared and ends cited 500 ms later; an unanswerable one ends not recorded after 300 ms.
  */
 export function answerAsLabelled(answers: StandInAnswers, clock: Clock, turns: readonly Turn[], labelled: readonly Label[]): void {
   answers.onCall = (call) => {

@@ -82,9 +82,8 @@ const NOT_RECORDED = "NOT_RECORDED"
 /** What it says when the answer takes more than the excerpts it was sent: a deeper search follows. */
 const NEEDS_DEEP = "NEEDS_DEEP"
 /**
- * The questions the provider has a reply for, each one line as the answer engine reads one, citing the first excerpt that holds
- * all of `holds`, what the line takes from a source. A `deep` one's line is written by a deeper search alone. `kind` is what the
- * classifier is told such a question asks for.
+ * The questions the provider has a reply for, each with the `kind` the classifier is told it asks for and one line as the engine reads one,
+ * citing the first excerpt that holds all of `holds`, what it takes from a source. A `deep` one's line is written by a deeper search alone.
  */
 const SCRIPTS: ReadonlyArray<{ asks: RegExp; kind: string; line: string; holds: readonly string[]; deep?: true }> = [
   {

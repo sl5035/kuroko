@@ -119,9 +119,8 @@ const CHIP_CODES = [
 ]
 
 /**
- * A database as the build before this migration left it, with rows in every table the helpers fill, each written at the
- * schema its helper was written for: an answer asked outside any meeting with its citation, its verdict and its object, a
- * candidate taken in the meeting that is over, and three answers asked in that meeting.
+ * A database as the build before this migration left it, with rows in every table its helpers fill, each at its helper's schema: an
+ * answer asked outside any meeting with its citation, verdict and object, a candidate of the meeting that is over, and three answers in it.
  */
 function earlierDatabase(): Db {
   const db = databaseAt(FILLED_AT)

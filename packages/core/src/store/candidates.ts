@@ -128,10 +128,8 @@ export const CHIP_OUTCOMES = [
   "erased"
 ] as const
 /**
- * What came of an ask's prepared answer and its chip: nothing prepared for the hour's budget, the day's cap on what is spent
- * unasked, a pause, the topic, or because the user asked for that line first; the work let go before its first line was
- * confirmed, or that line not confirmed; no chip for the gap since the last, the user's speech, the switch, or the session's
- * end; a chip that was opened, dismissed, left to expire or replaced; or an answer an erasure emptied before it was shown.
+ * What came of an ask's prepared answer and chip: none for the hour's budget, the day's cap, a pause, the topic or the user asking first;
+ * its first line not confirmed in time or at all; no chip for the gap, the user talking, the switch or the end; how it ended; or erased.
  */
 export type ChipOutcome = (typeof CHIP_OUTCOMES)[number]
 

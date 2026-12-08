@@ -25,9 +25,8 @@ export interface MeetingChipsResult {
   meeting: string
   provider: "openai" | "anthropic"
   /**
-   * The models the run's calls name, each once, in the order the recording of its replies first names them. Each is an object:
-   * the formatter wants a list of plain texts on one line, which `JSON.stringify(result, null, 2)` does not write, and
-   * `packages/evals/results/` is formatted.
+   * The models the run's calls name, once each, in the order its recording first names them. Each is an object: the formatter wants
+   * a list of plain texts on one line, which `JSON.stringify(result, null, 2)` does not write, and `packages/evals/results/` is formatted.
    */
   models: { model: string }[]
   /** The chips the gates and guards showed, a chip for every candidate the rules made, and none. */
@@ -109,9 +108,8 @@ export async function recordMeeting(host: EvalHost, seams: MeetingSeams): Promis
 }
 
 /**
- * Replays the meeting on a core of its own on a temporary data folder, which is gone when it ends, and reads what it stored of the
- * meeting's candidates once it has stopped. The core holds the workspace and the one provider's key, has chips on, and loads no
- * vector extension: it embeds nothing, and searches by keyword alone. Every call to a model is written to `recorded`.
+ * Replays the meeting on a core of its own on a temporary folder, gone when it ends, with the workspace, one provider's key, chips on
+ * and no vector extension, so it embeds nothing. It reads its candidates once it has stopped; each model call goes to `recorded`.
  */
 async function onOwnCore(
   { workspaceDir, core }: MeetingSeams,
@@ -141,9 +139,8 @@ async function onOwnCore(
 }
 
 /**
- * Plays the meeting through a session that takes transcript events and keeps its meeting, sending each event once the clock has
- * reached its time from the session's start, and opening each chip as it appears; finishes it `SETTLE_MS` after the last event,
- * and resolves to its id. A chip that could not be opened fails the replay, once the last chips have had their time.
+ * Plays the meeting through a session of transcript events that keeps its meeting, each sent at its time from the start, opening each
+ * chip as it appears; finishes `SETTLE_MS` after the last and resolves to its id, or fails then if a chip could not be opened.
  */
 async function replay(client: Client, clock: Clock, events: readonly RecordedEvent[]): Promise<string> {
   const opens = new Map<string, Promise<void>>()

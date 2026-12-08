@@ -155,9 +155,8 @@ function replyTo(request: Sent): ReplyStep[] {
 }
 
 /**
- * What a test runs the command with in place of the providers: a stand-in for each, which answers as `replyTo` does and confirms
- * every line it is asked to check, a clock set after the workspace's end, the meeting and its labels in a folder of the test's
- * own, and two folders that do not exist yet.
+ * What a test runs the command with: a stand-in for each provider, answering as `replyTo` does and confirming every line it checks, a
+ * clock set after the workspace's end, the meeting and its labels in a folder of the test's own, and two folders not made yet.
  */
 function standIns(): StandIns {
   const clock = new FakeClock(Date.parse(SMALL_WORLD.end) + 1)
@@ -181,9 +180,8 @@ function standIns(): StandIns {
 }
 
 /**
- * Runs the command to its end on its core's clock: held until the session has started, as loading the workspace takes no time on
- * it, then moved 100 ms at a time, or less so as to stop at each of `stops`, with twenty turns of the event loop before each move.
- * `watch` sees each moment, in milliseconds from the session's start, before the clock leaves it.
+ * Runs the command to its end on its core's clock: held until the session starts (loading takes no time on it), then moved 100 ms at a
+ * time, or less to stop at each of `stops`, twenty event-loop turns before each; `watch` sees each moment from the start before it passes.
  */
 async function paced(running: Promise<number>, { clock, log }: Pick<StandIns, "clock" | "log">, pace: Pace = {}): Promise<number> {
   const { stops = [], watch = () => {} } = pace

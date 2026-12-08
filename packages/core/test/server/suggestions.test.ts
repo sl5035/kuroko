@@ -33,9 +33,8 @@ function question(n: number): string {
 }
 
 /**
- * A core's chips and the methods that serve them on a socket, over a bench at 0 ms whose switch is on, with a live meeting whose
- * session tells them: the watch for questions is real and its model calls every line an ask, and the prepared answers are a
- * stand-in, which numbers them in order. `peer` hears every state the chips tell, and the log is checked for what was asked.
+ * A core's chips and their methods on a socket, over a bench at 0 ms whose switch is on and whose live meeting's session tells them: a
+ * real watch calling every line an ask, stand-in answers numbered in order. `peer` hears each state; the log is checked for what was asked.
  */
 async function serveChips() {
   const bench = openBench()

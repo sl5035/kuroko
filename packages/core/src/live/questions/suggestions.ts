@@ -23,9 +23,8 @@ export interface Suggestions extends CandidateListener {
   /** The session's state changed: a chip shows only while it is live, and what was prepared and never shown goes once it is idle. */
   sessionChanged(meetingId: string, state: LiveState): void
   /**
-   * For a request to answer what the other side last said: the prepared answer of that line, shown now, if it still waits to be
-   * shown, its work did not fail and was not cancelled, and no erasure emptied it. A candidate of that line not yet prepared for
-   * gets nothing prepared afterwards.
+   * For a request to answer what the other side last said: that line's prepared answer, shown now if it waits to be shown, its
+   * work neither failed nor was cancelled, and no erasure emptied it. A candidate of that line not yet prepared for gets none later.
    */
   adoptHeard(meetingId: string): string | undefined
   /**
