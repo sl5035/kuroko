@@ -434,6 +434,19 @@ describe("a person's identities in the accounts in use", () => {
     expect(identitiesInUse(db, "p-nobody")).toEqual([])
   })
 
+  test.each(["paused", "error"] as const)(
+    "are read through an account that is %s: only a removal that was asked for hides them",
+    (status) => {
+      const db = twoAccounts()
+      seen(db, "maya", CHANGED)
+      joinPerson(db, seen(db, "code", EARLIER, CODE), "p-maya", "email")
+
+      setAccountStatus(db, CODE, status)
+
+      expect(identitiesInUse(db, "p-maya")).toEqual([read(db, "code"), read(db, "maya")])
+    }
+  )
+
   test("are found through the index on the person, each one's account by its id, and no table is read whole", () => {
     const steps = planOf(twoAccounts(), (noting) => identitiesInUse(noting, "p-maya"))
 
@@ -522,6 +535,21 @@ describe("the people the suggestions compare", () => {
     expect(peopleToCompare(db, 1)).toEqual([compared(db, "maya", "maya okafor", "name")])
   })
 
+  test.each(["paused", "error"] as const)(
+    "keep a person whom only an account that is %s knows: only a removal that was asked for leaves them out",
+    (status) => {
+      const db = twoAccounts()
+      seen(db, "theo", LATER, CODE)
+      goesBy(db, "theo", ["name", "Theo Brandt"])
+      seen(db, "maya")
+      goesBy(db, "maya", ["name", "Maya Okafor"])
+
+      setAccountStatus(db, CODE, status)
+
+      expect(peopleToCompare(db, 1)).toEqual([compared(db, "theo", "theo brandt", "name")])
+    }
+  )
+
   test("are read through the index on the person, each account by its id and each name by its target, and no name is read whole", () => {
     const steps = planOf(twoAccounts(), (noting) => peopleToCompare(noting, 200))
 
@@ -583,6 +611,18 @@ describe("the people who go by a name", () => {
 
     expect(peopleWithAnyName(db, "maya okafor")).toEqual(["p-maya"])
   })
+
+  test.each(["paused", "error"] as const)(
+    "are found through an account that is %s: only a removal that was asked for hides its people",
+    (status) => {
+      const db = namesakes()
+
+      setAccountStatus(db, CODE, status)
+
+      expect(peopleWithName(db, "maya okafor")).toEqual(["p-code", "p-maya"])
+      expect(peopleWithAnyName(db, "maya okafor")).toEqual(["p-code", "p-login", "p-maya"])
+    }
+  )
 
   test("are found through the index of folded names, each identity and its account by its key, and no table is read whole", () => {
     const db = twoAccounts()
