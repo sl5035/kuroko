@@ -4311,30 +4311,37 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(ends.flatMap(({ answerId }) => stagesTold(told, answerId))).not.toContain("following_up")
   })
 
-  test("ends as not recorded, a deeper search being unavailable, where the model for deep answers cannot be offered tools: none is started, sent or told", async () => {
-    const { bench, engine, runner, told, asked, logger } = await followingUp({ takesTools: false })
-    runner.reply(...NEEDS_DEEP)
+  test.each([
+    ["said it needs one", NEEDS_DEEP],
+    ["held up in no line", UNSUPPORTED]
+  ] as const)(
+    "ends as not recorded, a deeper search being unavailable, after a fast reply that %s, where the model for deep answers cannot be offered tools: none is started, sent or told",
+    async (_what, fast) => {
+      const { bench, engine, runner, told, asked, logger } = await followingUp({ takesTools: false })
+      runner.reply(...fast)
 
-    const id = engine.ask({ question: QUESTION, trigger: "typed" })
-    await told.end(id)
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await told.end(id)
 
-    expect(told.of(id)).toEqual([
-      { type: "state", state: "retrieving", question: QUESTION },
-      { type: "state", state: "generating" },
-      { type: "end", outcome: "not_recorded", reason: "deep_unavailable", timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
-    ])
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "deep_unavailable", text: null, trail: null })
-    expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
-    expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
-    expect(asked.takesTools).toBe(1)
-    expect(logged(logger)).toMatchObject({ reason: "deep_unavailable", ...NO_FOLLOW_UP })
-  })
+      expect(told.of(id)).toEqual([
+        { type: "state", state: "retrieving", question: QUESTION },
+        { type: "state", state: "generating" },
+        { type: "end", outcome: "not_recorded", reason: "deep_unavailable", timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
+      ])
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "deep_unavailable", text: null, trail: null })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+      expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+      expect(asked.takesTools).toBe(1)
+      expect(logged(logger)).toMatchObject({ reason: "deep_unavailable", ...NO_FOLLOW_UP })
+    }
+  )
 
-  test("follows up one answer at a time: one due while another follows up ends as its fast path left it, and one due after that has ended follows up", async () => {
+  test("follows up one answer at a time: one due while another follows up ends as its fast path left it, as does one due once that one has ended and the other still searches, and one due after the follow-up has ended follows up", async () => {
     const { bench, engine, runner, told } = await followingUp()
     const whileTheFirstSearches = pause()
     runner.reply(...NEEDS_DEEP)
     runner.reply(whileTheFirstSearches.step, ...NOT_RECORDED)
+    runner.reply(...NEEDS_DEEP)
     runner.reply(...NEEDS_DEEP)
     runner.reply(...NEEDS_DEEP)
     runner.reply(...NOT_RECORDED)
@@ -4342,25 +4349,30 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     const first = engine.ask({ question: QUESTION, trigger: "typed" })
     await whileTheFirstSearches.reached
     const second = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    // The second has ended and the first still searches: only the end of the one that follows up frees its place.
+    const third = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
     whileTheFirstSearches.resume()
     const firstEnded = await told.end(first)
-    const third = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    const fourth = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
 
-    expect([firstEnded, second, third]).toMatchObject([
+    expect([firstEnded, second, third, fourth]).toMatchObject([
       { outcome: "not_recorded", reason: "model_said_so" },
+      { outcome: "not_recorded", reason: "needs_deep_search" },
       { outcome: "not_recorded", reason: "needs_deep_search" },
       { outcome: "not_recorded", reason: "model_said_so" }
     ])
-    expect(stagesTold(told, second.answerId)).toEqual(["retrieving", "generating"])
+    expect([second, third].map(({ answerId }) => stagesTold(told, answerId))).toEqual(Array(2).fill(["retrieving", "generating"]))
     expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([
       ["answer.fast", first],
       ["answer.deep", first],
       ["answer.fast", second.answerId],
       ["answer.fast", third.answerId],
-      ["answer.deep", third.answerId]
+      ["answer.fast", fourth.answerId],
+      ["answer.deep", fourth.answerId]
     ])
-    expect([first, second.answerId, third.answerId].map((id) => followUpOf(bench, id))).toEqual([
+    expect([first, second.answerId, third.answerId, fourth.answerId].map((id) => followUpOf(bench, id))).toEqual([
       { followUpAt: ASKED_AT, followUpVersion: "slow-1" },
+      { followUpAt: null, followUpVersion: null },
       { followUpAt: null, followUpVersion: null },
       { followUpAt: ASKED_AT, followUpVersion: "slow-1" }
     ])
