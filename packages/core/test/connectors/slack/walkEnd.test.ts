@@ -451,6 +451,31 @@ describe("the end of a walk of a Slack conversation", () => {
     expect(memoryAfter(ran).threads).toStrictEqual({})
   })
 
+  test("deletes a stored first message a walk saw left out, as one its admins redacted, once a later walk no longer finds it", async () => {
+    // As Slack's reference of the subtype shows a message whose content the workspace's admins redacted.
+    const redacted = {
+      type: "message",
+      subtype: "ekm_access_denied",
+      ts: firstTs(0),
+      text: "Your admins have suspended everyone's access to this content.",
+      user: MAYA
+    }
+    const platform = platformOn([
+      get(POLL_PAGE, page([first(1), redacted])),
+      get(historyAt(TWO_MINUTES_ON.oldest, TWO_MINUTES_ON.latest), page([first(1)]))
+    ])
+
+    const shownLeft = await run(platform, polled({ [firstTs(1)]: storedAs(first(1)), [firstTs(0)]: storedAs(first(0)) }))
+    platform.clock.advance(120_000)
+    const gone = await run(platform, lastCursor(shownLeft))
+
+    platform.http.assertAllUsed()
+    expect(eventsOf(shownLeft)).toEqual([])
+    expect(memoryAfter(shownLeft).messages[firstTs(0)]).toStrictEqual(storedAs(first(0)))
+    expect(eventsOf(gone)).toStrictEqual([deletion(firstTs(0))])
+    expect(memoryAfter(gone).messages).toStrictEqual({ [firstTs(1)]: storedAs(first(1)) })
+  })
+
   test("deletes the last reply of a deleted first message's placeholder gone with it, and yields no second deletion of the first", async () => {
     const cursor = polled(
       { [firstTs(1)]: storedAs(first(1)), [firstTs(0)]: { version: "deleted", replies: 1, latestReply: replyTs(0, 1) } },

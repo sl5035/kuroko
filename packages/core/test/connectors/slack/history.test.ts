@@ -287,6 +287,31 @@ describe("a page of a Slack conversation's history", () => {
     expect(emptied.read.walk.seen).toEqual([BOT_POST])
   })
 
+  test("keeps the name, hash and failure of a stored first message a page shows left out, as one its admins redacted", async () => {
+    // As Slack's reference of the subtype shows a message whose content the workspace's admins redacted, here with a thread.
+    const redacted = {
+      type: "message",
+      subtype: "ekm_access_denied",
+      ts: POSTED,
+      text: "Your admins have suspended everyone's access to this content.",
+      user: MAYA,
+      thread_ts: POSTED,
+      reply_count: 2,
+      latest_reply: "1733400250.000500"
+    }
+    const stored = { version: `${POSTED}#02`, hash: hashOf(message()), replies: 1, latestReply: REPLIED, failing: true as const }
+    const cursor = remembering({ [POSTED]: { ...stored, missingSince: "1733400900.000000" } })
+
+    const { read } = await readOn([get(FIRST_PAGE, json(page([redacted])))], cursor)
+
+    expect(read.events).toEqual([])
+    expect(read.failures).toEqual([])
+    // Its later absence still erases what was stored. It was seen, so it is missing no more, and its failure waits for its next good read.
+    expect(read.memory.messages[POSTED]).toStrictEqual({ ...stored, replies: 2, latestReply: "1733400250.000500" })
+    expect(read.walk.seen).toEqual([POSTED])
+    expect(read.walk.counts).toStrictEqual({ pages: 1, threads: 0, upserts: 0, skipped: 1 })
+  })
+
   test("yields a message memory marks failing or missing again under its remembered name, and drops the mark", async () => {
     const edited = message({ text: "The ledger write moves to Tuesday.", edited: EDITED })
     const name = "1733400100.000000+edited#02"

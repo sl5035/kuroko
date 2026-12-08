@@ -139,8 +139,9 @@ export async function readPage(
       skipped += 1
       // Its thread is followed by its counts as any other, so that the people's replies in it are read and a quiet one is not.
       if ((message.reply_count ?? 0) > 0 || memory !== null) {
-        const counts = { replies: message.reply_count ?? 0, latestReply: message.latest_reply ?? null }
-        write({ version: LEFT, hash: null, ...counts, failing: false, missingSince: null })
+        const counts = { replies: message.reply_count ?? 0, latestReply: message.latest_reply ?? null, missingSince: null }
+        // One stored before keeps its name, hash and failure, as a reply does: what was stored is still erased once it is gone.
+        write(memory !== null && memory.hash !== null ? { ...memory, ...counts } : { version: LEFT, hash: null, ...counts, failing: false })
       }
     } else {
       const judged = await judgeKept(message, memory, judging)

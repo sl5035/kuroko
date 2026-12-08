@@ -130,6 +130,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 
 - **A message deleted in Slack is erased here** once a read of its channel misses it: every version of its text, with what search holds of it and the lines of any answer written from it. A row stays that says it existed, with nothing of what it said. A deleted first message is missed at the next read while it is less than 72 hours old, and at the daily read while it is less than 14 days old; a deleted reply when its thread is read again, which its deletion brings about: at the next read while the thread's first message is less than 72 hours old, and at the daily read while it is less than 14 days old.
 - **A first message deleted while its thread has replies** is erased at the next read that reaches it, and its replies stay.
+- **A message your workspace's admins redact** stays here as it was read, until it is deleted in Slack and a read misses it.
 - **When much goes at once,** more than 20 messages of a channel and more than a fifth of those one read looked at, Kuroko erases none of them then. Each is counted in the channel's row among the items that could not be read, and is erased a day later if it is still missing.
 - **A message more than 14 days old is never erased here** by its deletion in Slack. Removing the account erases it.
 - **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
