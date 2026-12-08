@@ -357,6 +357,21 @@ describe("buildEvidencePack with records", () => {
     ])
   })
 
+  test("asks for the key an excerpt's title names before those its text names: of four, the title's is the first record", () => {
+    const { recordOf, asked } = recordsOf(...["ENG-142", "OPS-1", "OPS-2", "OPS-3"].map((key) => recordFor(key)))
+    const blocked = chunkRow({ id: "blocked", title: TRACKED_TITLE, text: "Blocked by OPS-1, OPS-2 and OPS-3." })
+
+    const pack = buildEvidencePack([blocked], recordOf)
+
+    expect(asked).toEqual(["ENG-142", "OPS-1", "OPS-2"])
+    expect(numbersOf(pack)).toEqual([
+      [1, "blocked", undefined],
+      [2, "issue-ENG-142", [1]],
+      [3, "issue-OPS-1", [1]],
+      [4, "issue-OPS-2", [1]]
+    ])
+  })
+
   test("reads a key as the model reads the excerpt: a mark that cannot be seen does not hide it", () => {
     const { recordOf, asked } = recordsOf(TICKET)
 
