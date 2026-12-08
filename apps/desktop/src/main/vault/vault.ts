@@ -34,6 +34,14 @@ export function isSourceSecret(name: string): name is SourceSecretName {
   return parseSourceSecretName(name) !== undefined
 }
 
+/** What a removal that could not be written says: a key's words, also under a source's name, which no user is shown. */
+function notRemoved(code: string): string {
+  return t(
+    "The key was not removed: Kuroko could not write to its data folder ({code}). Check that you can write there, then remove it again.",
+    { code }
+  )
+}
+
 /** A key could not be saved or removed. The message is for the user: what happened, and what to do next. */
 export class VaultError extends Error {
   override name = "VaultError"
@@ -119,17 +127,29 @@ export class Vault {
    */
   remove(name: VaultName): void {
     const { [name]: _removed, ...kept } = this.kept(name)
-    this.write(kept, (code) =>
-      t(
-        "The key was not removed: Kuroko could not write to its data folder ({code}). Check that you can write there, then remove it again.",
-        {
-          code
-        }
-      )
-    )
+    this.write(kept, notRemoved)
     this.asked += 1
     this.made.set(name, this.asked)
     this.changed({ name, value: null })
+  }
+
+  /**
+   * Removes in one write every entry under a source's account's names, a later build's slots among them, and answers their names.
+   * Null when the file cannot be read, which is left as it is. Throws VaultError when it cannot be written, in words for no user.
+   */
+  removeAccount(accountId: string): string[] | null {
+    const sealed = this.load()
+    if (sealed === null) return null
+    const ofAccount = (name: string): boolean => name.startsWith(`source.${accountId}.`)
+    const removed = Object.keys(sealed).filter(ofAccount)
+    if (removed.length === 0) return removed
+    this.write(Object.fromEntries(Object.entries(sealed).filter(([name]) => !ofAccount(name))), notRemoved)
+    this.asked += 1
+    for (const name of removed.filter(isSourceSecret)) {
+      this.made.set(name, this.asked)
+      this.changed({ name, value: null })
+    }
+    return removed
   }
 
   /** The names a key is saved under that opens, in the protocol's order: what the core holds once it was handed them. */

@@ -873,6 +873,110 @@ describe("a secret of a source's account", () => {
   })
 })
 
+// What the shell drops once the core has removed an account: no build needs what is left of it, under whatever slot.
+describe("the entries of a source's account, removed together", () => {
+  const ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+  const OTHER_SECRET = "source.01JABCDEFGHJKMNPQRSTVWXYZ1.token"
+  /** A name that begins with the account's id and is no entry of the account's. */
+  const LONGER_ID = "source.01JABCDEFGHJKMNPQRSTVWXYZ0Z.token"
+  const NEW_TOKEN = "made-up-new-token-of-a-source-for-the-vault"
+
+  /** What a removal throws, or undefined when it is made. */
+  function thrownBy(removal: () => unknown): unknown {
+    try {
+      removal()
+    } catch (err) {
+      return err
+    }
+    return undefined
+  }
+
+  it("are every entry under its names, a later build's slot among them, removed in one write, and every other entry is kept as it was written, in the file's order", () => {
+    const { vault, file, told } = vaultOn()
+    const kept: Array<[string, string]> = [
+      ["openai.apiKey", "enc:a2V5"],
+      [OTHER_SECRET, "enc:b3RoZXI="],
+      [LONGER_ID, "enc:bG9uZ2Vy"],
+      ["__proto__", "enc:cHJvdG8="]
+    ]
+    const [key, other, longer, proto] = kept
+    fs.writeFileSync(file, textOf([key, [SOURCE_SECRET, "enc:b3du"], other, [LATER_SLOT, "enc:bGF0ZXI="], longer, proto]))
+    const heldWhenTold: string[][] = []
+    vault.onChange(() => heldWhenTold.push(namesIn(file)))
+
+    expect(vault.removeAccount(ACCOUNT)).toEqual([SOURCE_SECRET, LATER_SLOT])
+
+    expect(fs.readFileSync(file, "utf8")).toBe(textOf(kept))
+    // Told of the one name this build can read, once the file holds none of the account's.
+    expect(told).toEqual([{ name: SOURCE_SECRET, value: null }])
+    expect(heldWhenTold).toEqual([kept.map(([name]) => name)])
+  })
+
+  it("are none where there is no file, which is not made, nor where the file holds none, which is not written", () => {
+    const { vault, file, told } = vaultOn()
+
+    expect(vault.removeAccount(ACCOUNT)).toEqual([])
+    expect(fs.existsSync(file)).toBe(false)
+
+    const text = textOf([[OTHER_SECRET, "enc:b3RoZXI="]])
+    fs.writeFileSync(file, text)
+    // A folder where the vault writes beside its file: a write would fail.
+    fs.mkdirSync(`${file}.tmp`)
+    expect(vault.removeAccount(ACCOUNT)).toEqual([])
+    expect(fs.readFileSync(file, "utf8")).toBe(text)
+    expect(told).toEqual([])
+  })
+
+  // What such a file holds may be whole, as one a later build wrote: the shell's own removal leaves it as a seal does.
+  it.each(UNREADABLE)("are left in a file that %s, which is left as it was written, and nobody is told", (_how, text, error) => {
+    const { vault, file, warn, told } = vaultOn()
+    fs.writeFileSync(file, text)
+
+    expect(vault.removeAccount(ACCOUNT)).toBeNull()
+
+    expect(fs.readFileSync(file, "utf8")).toBe(text)
+    expect(told).toEqual([])
+    expect(warn.mock.calls).toEqual([["vault", "file not read", { error }]])
+  })
+
+  it("are kept when the file cannot be written, with what the file system threw under the VaultError, and nobody is told", () => {
+    const { vault, file, told } = vaultOn()
+    const text = textOf([
+      [SOURCE_SECRET, "enc:b3du"],
+      [LATER_SLOT, "enc:bGF0ZXI="]
+    ])
+    fs.writeFileSync(file, text)
+    fs.mkdirSync(`${file}.tmp`)
+
+    const failure = thrownBy(() => vault.removeAccount(ACCOUNT))
+
+    expect(failure).toBeInstanceOf(VaultError)
+    expect((failure as VaultError).cause).toMatchObject({ code: "EISDIR" })
+    expect(fs.readFileSync(file, "utf8")).toBe(text)
+    expect(told).toEqual([])
+  })
+
+  // The changes of a name are made in the order they were asked for, also where one change is made to several names.
+  it("are not saved again by a seal that was asked for before their removal and ends after it", async () => {
+    const keychain = changingKeychain()
+    const { vault, file, told } = vaultOn(keychain)
+    await vault.set(SOURCE_SECRET, SOURCE_TOKEN)
+    const sealing = keychain.holdSealOf(NEW_TOKEN)
+    const saving = vault.set(SOURCE_SECRET, NEW_TOKEN)
+    await sealing
+
+    expect(vault.removeAccount(ACCOUNT)).toEqual([SOURCE_SECRET])
+    keychain.release()
+    await expect(saving).resolves.toBeUndefined()
+
+    expect(namesIn(file)).toEqual([])
+    expect(told).toEqual([
+      { name: SOURCE_SECRET, value: SOURCE_TOKEN },
+      { name: SOURCE_SECRET, value: null }
+    ])
+  })
+})
+
 // What the shell holds the core's accounts against: an entry counts whether or not it opens, and whatever its name.
 describe("the names a vault's file holds", () => {
   it("are every name in the file's order, a key's, a source's and one this build cannot read", () => {

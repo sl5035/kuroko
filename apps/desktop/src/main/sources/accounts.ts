@@ -18,7 +18,7 @@ import { VaultError, type Vault, type VaultName } from "../vault/vault"
 import { accountsWithoutCredential, orphanedSecrets, secretsOf, type ListedAccount } from "./reconcile"
 
 export interface SourceAccountsDeps {
-  vault: Pick<Vault, "set" | "remove" | "held">
+  vault: Pick<Vault, "set" | "remove" | "removeAccount" | "held">
   /** The core's supervisor: its connection to the core while the core is ready, and each change of the core's state. */
   core: Pick<Supervisor, "onChange"> & { readonly client: Client | null }
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
@@ -374,11 +374,14 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
       if (client === null) return refused("unavailable")
       const removed = await ask(client, "sources.remove", { accountId })
       if (!removed.ok) return removed
-      // Dropped only once the account is gone: in the other order a failure would leave an account without its credential.
-      const held = vault.held()
-      // Nothing is dropped from a file that cannot be read: the first look that reads it drops what the account left there.
-      if (held === null) logger.warn(SCOPE, "credential left in a file not read", { accountId })
-      else drop(secretsOf(accountId, held))
+      // Dropped only once the account is gone: in the other order a failure would leave an account without its credential. A later
+      // build's slots go too: no build needs what is left of an account the core has removed.
+      try {
+        // Nothing is dropped from a file that cannot be read: the first look that reads it drops the entries under this build's slots.
+        if (vault.removeAccount(accountId) === null) logger.warn(SCOPE, "credential left in a file not read", { accountId })
+      } catch (err) {
+        logger.warn(SCOPE, "credential not dropped", { accountId, error: vaultFailure(err) })
+      }
       logger.info(SCOPE, "account removed", { accountId })
       return { ok: true }
     }

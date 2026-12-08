@@ -667,6 +667,7 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
         return []
       },
       remove: (): void => {},
+      removeAccount: (): string[] => [],
       set: (): Promise<void> => Promise.resolve()
     }
     sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
@@ -726,13 +727,22 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
 describe("an account of a source that the shell removes", () => {
   const UNAVAILABLE = { ok: false, error: { code: "unavailable" } }
 
-  it("is gone from the core, and its credential from the vault", async () => {
+  /** Puts an entry of an account under a later build's slot into the vault's file, and answers its name: this build cannot read it. */
+  function withLaterSlot(file: string, accountId: string): string {
+    const name = `source.${accountId}.newSlot`
+    const sealed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>
+    fs.writeFileSync(file, JSON.stringify({ ...sealed, [name]: "enc:bGF0ZXI=" }))
+    return name
+  }
+
+  it("is gone from the core, and its credential from the vault, under a later build's slot too", async () => {
     const tracker = new ScriptedSource()
     const { client, home } = await ownTestCore({ devMethods: true, connectors: tracker.registry })
     const { accountId } = await client.call("sources.connect", { source: "fixture", label: LABEL })
     const name = sourceSecretName(accountId, "token")
-    const { ready, accounts, vault, logged } = shell()
+    const { ready, accounts, vault, file, logged } = shell()
     await vault.set(name, TOKEN)
+    withLaterSlot(file, accountId)
     const connection = await connectionTo(home)
     ready(connection.client)
     await connection.quiet()
@@ -756,7 +766,7 @@ describe("an account of a source that the shell removes", () => {
   // Not left to the look that follows: the core's event for a removal is no promise that one is heard.
   it("has its credential dropped as the core answers, before the core's accounts are read again", async () => {
     // The accounts alone, on a connection the test answers: a hand-over would ask it for more.
-    const { ready, accounts, vault, logged } = shell({ handOver: false })
+    const { ready, accounts, vault, file, logged } = shell({ handOver: false })
     const core = scriptedConnection()
     ready(core.client)
     core.listNone(1)
@@ -766,12 +776,14 @@ describe("an account of a source that the shell removes", () => {
     await vault.set(GONE, TOKEN)
     await vault.set(other, OTHER_TOKEN)
     await vault.set("openai.apiKey", OPENAI_KEY)
+    withLaterSlot(file, GONE_ACCOUNT)
+    const otherLater = withLaterSlot(file, "01JABCDEFGHJKMNPQRSTVWXYZ1")
 
     const removing = accounts.remove({ accountId: GONE_ACCOUNT })
     core.done(2)
 
     expect(await removing).toStrictEqual({ ok: true })
-    expect(vault.held()).toEqual([other, "openai.apiKey"])
+    expect(vault.held()).toEqual([other, "openai.apiKey", otherLater])
     expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.remove"])
     expect(logged).toEqual([["info", "sources", "account removed", { accountId: GONE_ACCOUNT }]])
   })
@@ -874,9 +886,12 @@ describe("an account of a source that the shell removes", () => {
     await connection.quiet()
     expect(await accountsOf(client)).toEqual([])
     expect(vault.held()).toEqual([name])
-    const notDropped = ["warn", "sources", "credential not dropped", { name, error: "EISDIR" }]
-    // Tried as the core answered, and once more in the look that the removal's event asked for.
-    expect(logged).toEqual([notDropped, ["info", "sources", "account removed", { accountId }], notDropped])
+    // Tried as the core answered, for the account's every entry at once, and once more by name in the look the removal's event asked for.
+    expect(logged).toEqual([
+      ["warn", "sources", "credential not dropped", { accountId, error: "EISDIR" }],
+      ["info", "sources", "account removed", { accountId }],
+      ["warn", "sources", "credential not dropped", { name, error: "EISDIR" }]
+    ])
 
     fs.rmdirSync(`${file}.tmp`)
     // Any change the core tells of has its accounts looked at again.
@@ -1335,6 +1350,7 @@ describe("an account of a source that the shell connects", () => {
         sealed.delete(name)
         did.push(`dropped ${name}`)
       },
+      removeAccount: (): string[] => [],
       set(name: string): Promise<void> {
         sealed.add(name)
         return Promise.reject(new VaultError("made-up words of the vault"))
@@ -1372,7 +1388,12 @@ describe("an account of a source that the shell connects", () => {
     const supervisor = supervised()
     const { logged, logger } = collectingLogger()
     const failure = new TypeError(QUOTING)
-    const vault = { held: (): string[] => [], remove: (): void => {}, set: (): Promise<void> => Promise.reject(failure) }
+    const vault = {
+      held: (): string[] => [],
+      remove: (): void => {},
+      removeAccount: (): string[] => [],
+      set: (): Promise<void> => Promise.reject(failure)
+    }
     const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
     const connection = await connectionTo(home)
     supervisor.ready(connection.client)
@@ -2117,7 +2138,12 @@ describe("a credential that replaces an account's own", () => {
     const supervisor = supervised()
     const { logged, logger } = collectingLogger()
     const failure = new TypeError(QUOTING)
-    const vault = { held: (): string[] => [name], remove: (): void => {}, set: (): Promise<void> => Promise.reject(failure) }
+    const vault = {
+      held: (): string[] => [name],
+      remove: (): void => {},
+      removeAccount: (): string[] => [],
+      set: (): Promise<void> => Promise.reject(failure)
+    }
     const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
     const connection = await connectionTo(home)
     supervisor.ready(connection.client)
