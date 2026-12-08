@@ -11,6 +11,7 @@ import {
   ANSWER_OUTCOME_SCHEMA,
   ANSWER_TIMINGS_SCHEMA,
   LEG_STATUSES_SCHEMA,
+  SUGGESTION_STATE_SCHEMA,
   TRAIL_STEP_SCHEMA
 } from "./shapes"
 
@@ -145,6 +146,8 @@ export const EVENTS = {
     params: z.strictObject({ answerIds: z.array(ANSWER_ID_SCHEMA).min(1) }),
     window: true
   },
+  // The chip that shows and whether chips are paused, told at each change of either.
+  "suggestion.state": { params: SUGGESTION_STATE_SCHEMA, window: true },
   // The subjects of which a value, or the time it held, is no longer what a client read: it changed, or what it rested on was
   // deleted. What an owner is called and how a beginning is known can change with no event. Ids alone, and to no window.
   "facts.changed": {

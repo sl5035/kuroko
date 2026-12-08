@@ -78,6 +78,8 @@ const OWNED_BEFORE = {
   validTo: LATER,
   basis: "created"
 } as const
+// A chip as a window is shown it: what the other side was heard to say, and the answer that waits for it, never its text.
+const CHIP = { answerId: "01JE0ANSWER", meetingId: "made-up-meeting", heard: "So are we still good for the 21st?" }
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -334,6 +336,9 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     }
   },
   "meetings.delete": { params: { meetingId: "made-up-meeting" }, result: {} },
+  "suggestion.get": { params: {}, result: { chip: CHIP, paused: false } },
+  "suggestion.open": { params: { answerId: "01JE0ANSWER" }, result: {} },
+  "suggestion.dismiss": { params: { answerId: "01JE0ANSWER" }, result: {} },
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
@@ -360,6 +365,7 @@ const SAID = SAMPLES["session.transcriptEvent"].params
 const LINE = SAMPLES["meetings.get"].result.lines[0]
 const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
 const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as const
+const SUGGESTION_METHODS = ["suggestion.get", "suggestion.open", "suggestion.dismiss"] as const
 const ALL_LEGS_OK = { exact: "ok", keyword: "ok", vector: "ok" }
 const STORED_ANSWER = SAMPLES["answer.get"].result
 const USED = SAMPLES["usage.summary"].result.usage[0]
@@ -411,13 +417,14 @@ describe("the method table", () => {
       ...SESSION_METHODS,
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
+      ...SUGGESTION_METHODS,
       "dev.seed",
       "dev.embedQuestion",
       "dev.checkLine"
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -438,7 +445,8 @@ describe("the method table", () => {
       "answer.get",
       "usage.summary",
       "session.get",
-      ...MEETINGS_METHODS
+      ...MEETINGS_METHODS,
+      ...SUGGESTION_METHODS
     ]
 
     expect(WINDOW_METHODS).toEqual(forWindows)
@@ -2200,6 +2208,40 @@ describe("the method table", () => {
     })
   })
 
+  describe("suggestion.get", () => {
+    const { result } = METHODS["suggestion.get"]
+
+    it("takes no chip, and chips that are paused", () => {
+      const paused = { chip: null, paused: true }
+
+      expect(result.parse(paused)).toStrictEqual(paused)
+    })
+
+    it.each([
+      ["a chip with no line heard", { chip: { answerId: CHIP.answerId, meetingId: CHIP.meetingId }, paused: false }],
+      ["a chip whose line heard is empty", { chip: { ...CHIP, heard: "" }, paused: false }],
+      ["a chip with a member too many: the answer it offers", { chip: { ...CHIP, text: "The rollout starts on Monday." }, paused: false }],
+      ["a chip whose answer is named by nothing", { chip: { ...CHIP, answerId: "" }, paused: false }],
+      ["a chip with no meeting", { chip: { answerId: CHIP.answerId, heard: CHIP.heard }, paused: false }],
+      ["the line heard in place of the chip", { chip: CHIP.heard, paused: false }],
+      ["no word on whether chips are paused", { chip: null }],
+      ["a word in place of the flag", { chip: null, paused: "yes" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe.each(["suggestion.open", "suggestion.dismiss"] as const)("%s", (method) => {
+    it.each([
+      ["no answer", {}],
+      ["an empty id", { answerId: "" }],
+      ["an id that is not a string", { answerId: 7 }],
+      ["the line heard beside the answer", { answerId: CHIP.answerId, heard: CHIP.heard }]
+    ])("rejects %s", (_label, value) => {
+      expect(METHODS[method].params.safeParse(value).success).toBe(false)
+    })
+  })
+
   it.each(METHOD_NAMES)("isMethodName knows %s", (name) => {
     expect(isMethodName(name)).toBe(true)
   })
@@ -2257,6 +2299,7 @@ describe("the method table", () => {
       | (typeof SESSION_METHODS)[number]
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
+      | (typeof SUGGESTION_METHODS)[number]
       | "dev.seed"
       | "dev.embedQuestion"
       | "dev.checkLine"
@@ -2345,6 +2388,16 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"meetings.delete">>().toEqualTypeOf<{ meetingId: string }>()
     expectTypeOf<MethodResult<"meetings.delete">>().toEqualTypeOf<Record<string, never>>()
+  })
+
+  it("gives the methods of the chip their own parameter and result types", () => {
+    expectTypeOf<MethodParams<"suggestion.get">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"suggestion.get">>().toEqualTypeOf<{
+      chip: { answerId: string; meetingId: string; heard: string } | null
+      paused: boolean
+    }>()
+    expectTypeOf<MethodParams<"suggestion.open" | "suggestion.dismiss">>().toEqualTypeOf<{ answerId: string }>()
+    expectTypeOf<MethodResult<"suggestion.open" | "suggestion.dismiss">>().toEqualTypeOf<Record<string, never>>()
   })
 
   it("gives the search and source methods their own parameter and result types", () => {

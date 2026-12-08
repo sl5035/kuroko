@@ -31,9 +31,9 @@ import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSock
 import { createKeytermSource } from "../../src/server/keyterms"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
-import { createCoreQuestionWatch, NO_CANDIDATE_LISTENER } from "../../src/server/questions"
+import { createCoreQuestionWatch } from "../../src/server/questions"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
-import { createSessionService, sessionHandlers } from "../../src/server/session"
+import { createSessionService, sessionHandlers, type SessionSeams } from "../../src/server/session"
 import { chooseStt, type SttProviderTable } from "../../src/server/stt"
 import { readSettings } from "../../src/store/index"
 import {
@@ -179,6 +179,9 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "meetings.list": () => ({ meetings: [] }),
   "meetings.get": () => ({ meeting: MEETING, lines: [] }),
   "meetings.delete": () => ({}),
+  "suggestion.get": () => ({ chip: null, paused: false }),
+  "suggestion.open": () => ({}),
+  "suggestion.dismiss": () => ({}),
   "dev.seed": () => SEEDED,
   "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
   "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
@@ -298,6 +301,9 @@ export async function serveRpc(
 /** A made-up key for each speech-to-text provider, as a core that was handed both holds them. */
 export const STT_KEYS = { "assemblyai.apiKey": "made-up-quoll-key-0123456789", "deepgram.apiKey": "made-up-numbat-key-9876543210" }
 
+/** Hands a candidate on to nobody, for a test of the watch alone. */
+const NO_CANDIDATE_LISTENER: CandidateListener = { nominated: () => {}, asked: () => {} }
+
 export interface LiveOptions {
   /** The store and seams to build on; a bench of the test's own when omitted. */
   bench?: Bench
@@ -309,6 +315,8 @@ export interface LiveOptions {
   modelKeys?: ProviderName[]
   /** Whoever the watch for questions hands a candidate on to; nobody when omitted. */
   listener?: CandidateListener
+  /** What the session tells of the user's words and of its states; a stand-in that notes each call in `chipsTold` when omitted. */
+  suggestions?: SessionSeams["suggestions"]
 }
 
 /**
@@ -320,7 +328,8 @@ export function liveParts({
   secrets: keys = {},
   provider,
   modelKeys = [],
-  listener = NO_CANDIDATE_LISTENER
+  listener = NO_CANDIDATE_LISTENER,
+  suggestions
 }: LiveOptions = {}) {
   const secrets = memorySecrets(keys)
   const allowList = createAllowList()
@@ -336,18 +345,24 @@ export function liveParts({
   const published: { event: string; params: unknown }[] = []
   const relay: { publish: RpcServer["publish"] } = { publish: () => {} }
   const { models, providers: llms } = modelsOver(bench, modelKeys, secrets)
+  // Each call of the stand-in, as "userSpoke meeting-1" or "sessionChanged meeting-1 live".
+  const chipsTold: string[] = []
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
     keyterms: createKeytermSource(bench),
     meetingLog,
     questions: createCoreQuestionWatch({ ...bench, runner: models, listener }),
+    suggestions: suggestions ?? {
+      userSpoke: (meetingId) => void chipsTold.push(`userSpoke ${meetingId}`),
+      sessionChanged: (meetingId, state) => void chipsTold.push(`sessionChanged ${meetingId} ${state}`)
+    },
     publish(event, params) {
       published.push({ event, params })
       relay.publish(event, params)
     }
   })
-  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay, llms }
+  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay, llms, chipsTold }
 }
 
 /**

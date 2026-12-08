@@ -65,6 +65,11 @@ function requests({ providers }: Noticing): LlmRequest[] {
   return [...providers.openai.requests, ...providers.anthropic.requests]
 }
 
+/** The requests that put a line to the classifier: an ask has an answer prepared, whose requests go to the same providers. */
+function classifierRequests(testCore: Noticing): LlmRequest[] {
+  return requests(testCore).filter(({ jsonSchema }) => jsonSchema?.name === "question_verdict")
+}
+
 describe("a whole core with the sample workspace and an OpenAI key", () => {
   test("asks nothing about a question of the other side while the switch is off, and once it is on asks the small model once, under the record's id, with the names the store resolves", async () => {
     const testCore = await noticingCore()
@@ -80,7 +85,7 @@ describe("a whole core with the sample workspace and an OpenAI key", () => {
     await client.call("session.finish", {})
 
     expect(off).toEqual({ requests: [], records: [], calls: [] })
-    expect(requests(testCore).map(({ jsonSchema, messages }) => [jsonSchema?.name, messages])).toEqual([
+    expect(classifierRequests(testCore).map(({ jsonSchema, messages }) => [jsonSchema?.name, messages])).toEqual([
       ["question_verdict", [{ role: "user", text: `<heard>${QUESTION}</heard>` }]]
     ])
     expect(classifyCalls(testCore)).toEqual([record.id])

@@ -6,11 +6,13 @@ import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
 import { CATALOG } from "../../src/models/catalog"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
+import { createCoreSuggestions } from "../../src/server/suggestions"
 import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
 import { upToDateOn } from "../answer/support"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { at, HOUR, openBench, type Bench } from "../ingest/support"
+import { standInAnswers } from "../live/questions/support"
 import { connectPeer, errorOf, greetedPeer, liveParts, modelsOver, serveRpc, STT_KEYS, successOf } from "./support"
 
 const NOT_GREETED = "hello must succeed on a connection before it calls any other method"
@@ -30,6 +32,12 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const { models } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
   const { files, http, sockets } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
+  const suggestions = createCoreSuggestions({
+    ...bench,
+    answers: standInAnswers(bench.db, bench.clock),
+    publish: (event, params) => relay.publish(event, params),
+    saidTo: (id) => sessionService.session.saidTo(id)
+  })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -52,6 +60,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
       sink: () => {},
       saidTo: (id) => sessionService.session.saidTo(id)
     }),
+    suggestions,
     files,
     connectors: CONNECTORS,
     http,

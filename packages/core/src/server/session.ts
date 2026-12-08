@@ -1,5 +1,6 @@
 import type { EventName, EventParams, MethodResult, SecretName } from "@kuroko/protocol"
 import type { KeytermSource } from "../live/keyterms"
+import type { Suggestions } from "../live/questions/suggestions"
 import type { QuestionWatch } from "../live/questions/watch"
 import { createLiveSession, type LiveEvent, type LiveSession } from "../live/session"
 import type { SttProvider } from "../live/stt/types"
@@ -37,6 +38,8 @@ export interface SessionSeams {
   meetingLog: MeetingLog
   /** What watches the other side's lines for questions. */
   questions: QuestionWatch
+  /** The chips, told of the user's words, which hold a chip back, and of the session's states. */
+  suggestions: Pick<Suggestions, "userSpoke" | "sessionChanged">
   /** Sends an event to every connection subscribed to it. */
   publish<E extends EventName>(event: E, params: EventParams<E>): void
 }
@@ -49,13 +52,15 @@ type SessionHandlers = Pick<
 const IDLE: SessionStanding = { state: "idle", meetingId: null }
 
 /** Builds the session of a core: what it tells goes out as the protocol's events, and the lines it keeps go into the event log. */
-export function createSessionService({ sttProvider, keyterms, meetingLog, publish, ...seams }: SessionSeams): SessionService {
+export function createSessionService({ sttProvider, keyterms, meetingLog, suggestions, publish, ...seams }: SessionSeams): SessionService {
   let standing = IDLE
 
   function emit(event: LiveEvent): void {
     if (event.type === "transcript") {
       const { type: _type, ...line } = event
       publish("session.transcript", line)
+      // An echo is the other side's voice coming back: only the user's own words hold a chip back.
+      if (line.channel === "microphone" && !line.echo) suggestions.userSpoke(line.meetingId)
     } else if (event.type === "notice") {
       publish("session.notice", { code: event.code, channel: event.channel })
     } else if (event.type === "answers") {
@@ -67,6 +72,8 @@ export function createSessionService({ sttProvider, keyterms, meetingLog, publis
       publish("session.state", { state, meetingId, reason })
       // Between these the meeting's row was written: it began, changed its status, ended or was erased.
       if (state === "live" || state === "paused" || state === "idle") publish("meetings.changed", { meetingId })
+      // Told last: what the chips throw, which the session logs, keeps no client from hearing of the change.
+      suggestions.sessionChanged(meetingId, state)
     }
   }
 
