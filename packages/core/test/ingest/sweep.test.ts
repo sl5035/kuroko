@@ -49,6 +49,7 @@ import {
   releaseJobs,
   saveAccountConfig,
   saveFailure,
+  saveLimit,
   setAccountPaused,
   storeListedPage,
   streamBlockedBy,
@@ -863,6 +864,25 @@ describe("a sweep", () => {
     expect(countGathered(db)).toBe(24)
   })
 
+  test("that falls due while its account is limited lists nothing, waits for the limit's end as a sweep, and runs then", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const ids = idsOf(3)
+    readThrough(desk, "issues", issuesOf(ids))
+    desk.tracker.stream("issues").lists(page(ids))
+    clock.advance(DAY)
+    saveLimit(db, { accountId: OWN, resource: "requests", until: after(DAY + 90_000), at: after(DAY) })
+
+    await jobsDue(desk)
+    const limited = { sweeps: sweeps(db), rereads: rereads(db), listed: listedFrom(desk.tracker) }
+    clock.advance(90_000)
+    await jobsDue(desk)
+
+    expect(limited).toEqual({ sweeps: [waiting("issues", DAY + 90_000)], rereads: [], listed: [] })
+    expect(listedFrom(desk.tracker)).toEqual([null])
+    expect(sweepRecords(desk.bench)).toStrictEqual([sweepRecord({ outcome: "compared", steps: 3, judged: 3, missing: 0 })])
+  })
+
   // A run that compared waits a day from its end for the next sweep; one that is full asks for its next run at once.
   test.each([
     [
@@ -957,6 +977,32 @@ describe("a sweep", () => {
     expect(countGathered(db)).toBe(0)
   })
 
+  test("a page that names an object of a kind no source has fails the job as no page", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const ids = idsOf(3)
+    readThrough(desk, "issues", issuesOf(ids))
+    desk.tracker.stream("issues").lists(page(ids))
+    // What a connector's types cannot yield, and what a page is checked for all the same as it crosses into the core.
+    const widget = { objectId: "widget-1", kind: "widget" } as unknown as ItemRef
+    const ofAnUnknownKind = rebuilt(desk.tracker, (connector) => {
+      const list = listingOf(connector)
+      return {
+        ...connector,
+        async *listIds(stream, cursor, signal) {
+          for await (const listed of list(stream, cursor, signal)) yield { ...listed, ids: [...listed.ids, widget] }
+        }
+      }
+    })
+    clock.advance(DAY)
+
+    await jobsDue(desk, ofAnUnknownKind)
+
+    expect(jobFailures(desk.bench)).toEqual([{ kind: "sweep", error: "invalid_page" }])
+    expect(readSweep(db, ISSUES)).toMatchObject({ phase: "idle", failed: { at: after(DAY), error: "invalid_page" } })
+    expect(countGathered(db)).toBe(0)
+  })
+
   test("a listing that begins again from the cursor it is handed is given up, and waits for the next day", async () => {
     const desk = openDesk()
     const { db, clock } = desk.bench
@@ -1002,6 +1048,24 @@ describe("a sweep", () => {
     expect(sweepRecords(desk.bench)).toStrictEqual([
       sweepRecord({ outcome: "more", steps: 5 }),
       sweepRecord({ outcome: "compared", steps: 4, judged: 10, missing: 0 })
+    ])
+  })
+
+  test("a first page after the cursor that names again an id the page before it named, beside a new one, goes on", async () => {
+    const desk = openDesk()
+    const { clock } = desk.bench
+    const ids = idsOf(10)
+    readThrough(desk, "issues", issuesOf(ids))
+    // Four pages fill the first run. The second's first page begins one id early, as a list whose rows moved between two runs would.
+    desk.tracker.stream("issues").lists(...pagesOf(ids.slice(0, 8)), page(ids.slice(7, 9)), page(ids.slice(9)))
+    clock.advance(DAY)
+
+    await jobsDue(desk)
+
+    expect(listedFrom(desk.tracker)).toEqual([null, 4])
+    expect(sweepRecords(desk.bench)).toStrictEqual([
+      sweepRecord({ outcome: "more", steps: 5 }),
+      sweepRecord({ outcome: "compared", steps: 3, judged: 10, missing: 0 })
     ])
   })
 
