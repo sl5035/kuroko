@@ -197,10 +197,10 @@ function responsesBody(request: LlmRequest): OpenAI.Responses.ResponseCreatePara
           })),
           tool_choice: toolChoice ?? "auto",
           parallel_tool_calls: true,
-          // The provider keeps nothing of a reply, so a turn's reasoning comes back sealed, to go back with the turn.
+          // No reply is kept to go on from (`store` is false), so a turn's reasoning comes back sealed, to go back with the turn.
           include: ["reasoning.encrypted_content"]
         }),
-    // Only the marked context is cached. Left to itself, the provider writes every whole prompt to its cache at a higher
+    // Only the input up to a mark is cached. Left to itself, the provider writes every whole prompt to its cache at a higher
     // price, and a prompt that ends differently each time is never read back from there.
     prompt_cache_options: { mode: "explicit" },
     // Nothing reads a reply back from the provider, which would else keep it and its prompt for thirty days or more.
