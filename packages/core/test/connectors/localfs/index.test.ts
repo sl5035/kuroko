@@ -1074,6 +1074,21 @@ describe("a scan of a folder's PDFs, and why a file could not be read", () => {
     ])
   })
 
+  test("records a file whose read met EACCES or EPERM as denied", async () => {
+    const locked: MadeUpEntry = { path: "locked.md", bytes: Buffer.from("# Plan\n"), createdAt: 0, inode: 1 }
+    const guarded: MadeUpEntry = { path: "guarded.md", bytes: Buffer.from("# Minutes\n"), createdAt: 0, inode: 2 }
+    const files = new MadeUpFiles([locked, guarded])
+    // A file's own permissions refuse with EACCES; a place macOS protects refuses with EPERM until Kuroko is allowed it.
+    files.fail("locked.md", "EACCES")
+    files.fail("guarded.md", "EPERM")
+
+    const batches = await scanned(connectorOf(MADE_UP_FOLDER, { files }).connector)
+
+    expect(contentsOf(batches)).toEqual([
+      { events: [], failures: [failureOf(madeUpIdOf(guarded), "denied"), failureOf(madeUpIdOf(locked), "denied")] }
+    ])
+  })
+
   test("ends a scan whose signal aborts with nothing more yielded", async () => {
     const paused = new Error("the account was paused")
     const written = Date.parse(WRITTEN)
