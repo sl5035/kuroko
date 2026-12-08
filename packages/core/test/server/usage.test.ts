@@ -4,15 +4,7 @@ import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
 import { memorySecrets } from "../../src/platform/secrets"
 import { usageHandlers } from "../../src/server/usage"
-import {
-  insertMeeting,
-  insertModelCall,
-  insertSttUsage,
-  type ModelCall,
-  readSettings,
-  type SttUsage,
-  writeSettings
-} from "../../src/store/index"
+import { insertMeeting, insertModelCall, insertSttUsage, type ModelCall, type SttUsage, writeSettings } from "../../src/store/index"
 import { FakeClock } from "../../src/testing/index"
 import { openBench } from "../ingest/support"
 import { greetedPeer, serveRpc, successOf } from "./support"
@@ -77,8 +69,7 @@ async function metered(calls: ModelCall[], streams: SttUsage[] = []) {
   insertMeeting(bench.db, { id: MEETING_ID, title: null, startedAt: "2026-12-04T09:00:00.000Z", keep: true })
   for (const kept of streams) insertSttUsage(bench.db, kept)
   const secrets = memorySecrets({ "openai.apiKey": "made-up-openai-key" })
-  const settings = (): ReturnType<typeof readSettings> => readSettings(bench.db, bench.logger)
-  const budget = createBudget({ ...bench, secrets, settings, catalog: CATALOG, costOf })
+  const budget = createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
   const { socketPath, logger } = await serveRpc(usageHandlers({ ...bench, budget }))
   const peer = await greetedPeer(socketPath)
   return {

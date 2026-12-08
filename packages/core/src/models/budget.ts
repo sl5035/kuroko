@@ -1,8 +1,10 @@
-import { RpcError, type Settings } from "@kuroko/protocol"
+import { RpcError, SETTINGS } from "@kuroko/protocol"
 import type { Clock } from "../platform/clock"
+import type { Logger } from "../platform/logger"
 import type { Secrets } from "../platform/secrets"
 import type { Db } from "../store/database"
 import { spendSince } from "../store/modelCalls"
+import { readProductSetting } from "../store/settings"
 import { resolveEmbedding, resolveRole, type CostOf, type EmbeddingModel, type ModelCatalog, type RoleModel } from "./config"
 import type { LlmUsage, ModelRole } from "./types"
 
@@ -32,9 +34,8 @@ export interface Budget {
 export interface BudgetDependencies {
   db: Db
   clock: Clock
+  logger: Logger
   secrets: Secrets
-  /** The settings as they stand; asked at every call, so that a change takes effect with the next one. */
-  settings(): Pick<Settings, "models.roles" | "models.embedding" | "cost.dailyCapUsd">
   catalog: ModelCatalog
   /** What the meter prices a call at: a model it gives no cost for at no usage has no price. */
   costOf: CostOf
@@ -44,13 +45,31 @@ const NO_USAGE: LlmUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTok
 
 /** Builds the cap of a core. */
 export function createBudget(deps: BudgetDependencies): Budget {
-  const { db, clock, secrets, settings, catalog, costOf } = deps
+  const { db, clock, logger, secrets, catalog, costOf } = deps
+  // The scheduler looks at every pass, so a stored cap that no longer fits is logged once in a run and not after every job.
+  let saidCapDoesNotFit = false
+
+  /** The cap the settings hold now, read by its key alone: its default where the stored one no longer fits. */
+  function readCap(): number {
+    const { value, fits } = readProductSetting(db, "cost.dailyCapUsd", SETTINGS["cost.dailyCapUsd"])
+    if (!fits && !saidCapDoesNotFit) {
+      logger.warn("store", "setting_invalid", { key: "cost.dailyCapUsd" })
+      saidCapDoesNotFit = true
+    }
+    return value
+  }
 
   /** The model that would serve the role now, or null when no key would let one. */
-  function servingModel(role: ModelRole, chosen: Pick<Settings, "models.roles" | "models.embedding">): RoleModel | EmbeddingModel | null {
-    if (role === "embed") return resolveEmbedding(chosen, secrets, catalog)
+  function servingModel(role: ModelRole): RoleModel | EmbeddingModel | null {
+    // Its setting alone is read, and one that no longer fits goes unlogged here: the scheduler looks at every pass, and each
+    // call of the model logs it.
+    if (role === "embed") {
+      const embedding = readProductSetting(db, "models.embedding", SETTINGS["models.embedding"]).value
+      return resolveEmbedding({ "models.embedding": embedding }, secrets, catalog)
+    }
+    const roles = readProductSetting(db, "models.roles", SETTINGS["models.roles"]).value
     try {
-      return resolveRole(role, chosen, secrets, catalog)
+      return resolveRole(role, { "models.roles": roles }, secrets, catalog)
     } catch (err) {
       if (err instanceof RpcError && err.code === "not_configured") return null
       throw err
@@ -59,8 +78,7 @@ export function createBudget(deps: BudgetDependencies): Budget {
 
   return {
     standing(role) {
-      const current = settings()
-      const capUsd = current["cost.dailyCapUsd"]
+      const capUsd = readCap()
       // The window is open at its far end, so a call is out of it at the very moment `nextLookAt` names.
       const since = new Date(clock.now() - BUDGET_WINDOW_MS).toISOString()
       const { costUsd, unpriced, firstAt } = spendSince(db, "unprompted", since)
@@ -69,7 +87,7 @@ export function createBudget(deps: BudgetDependencies): Budget {
         // Null at a cap of 0 with nothing in the window that cost anything: only a change of the cap ends that hold.
         return { ...spent, paused: "over_cap", nextLookAt: firstAt === null ? null : Date.parse(firstAt) + BUDGET_WINDOW_MS }
       }
-      const model = servingModel(role, current)
+      const model = servingModel(role)
       // A role no model would serve sends nothing, so nothing it does could go uncounted.
       const priced = model === null || costOf(model.provider, model.model, NO_USAGE) !== null
       return { ...spent, paused: priced ? null : "unpriced_model", nextLookAt: null }

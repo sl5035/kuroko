@@ -31,8 +31,28 @@ export function writeSetting(db: Db, key: string, value: unknown): void {
  */
 export function readSettings(db: Db, logger: Logger): Settings {
   const values: Record<string, unknown> = {}
-  for (const key of SETTING_KEYS) values[key] = readProductSetting(db, key, logger)
+  for (const key of SETTING_KEYS) {
+    const { value, fits } = readProductSetting(db, key, SETTINGS[key])
+    // The value is the user's own, so the log gets the setting's name and nothing of what was stored.
+    if (!fits) logger.warn("store", "setting_invalid", { key })
+    values[key] = value
+  }
   return SETTINGS_SCHEMA.parse(values)
+}
+
+/**
+ * One product setting read alone, as `readSettings` reads each but with nothing logged: the stored value, or the default where
+ * none is stored or where the stored one no longer fits the setting's schema, which `fits` then says.
+ */
+export function readProductSetting<T>(
+  db: Db,
+  key: SettingKey,
+  { schema, default: fallback }: { schema: ZodType<T>; default: T }
+): { value: T; fits: boolean } {
+  const stored = readSetting(db, key, z.unknown())
+  if (stored === undefined) return { value: fallback, fits: true }
+  const parsed = schema.safeParse(stored)
+  return parsed.success ? { value: parsed.data, fits: true } : { value: fallback, fits: false }
 }
 
 /**
@@ -51,16 +71,6 @@ export function writeSettings(db: Db, changes: SettingChanges, logger: Logger): 
     }
     return changed
   })
-}
-
-function readProductSetting(db: Db, key: SettingKey, logger: Logger): unknown {
-  const stored = readSetting(db, key, z.unknown())
-  if (stored === undefined) return SETTINGS[key].default
-  const parsed = SETTINGS[key].schema.safeParse(stored)
-  if (parsed.success) return parsed.data
-  // The value is the user's own, so the log gets the setting's name and nothing of what was stored.
-  logger.warn("store", "setting_invalid", { key })
-  return SETTINGS[key].default
 }
 
 function parseStored(key: string, valueJson: string): unknown {

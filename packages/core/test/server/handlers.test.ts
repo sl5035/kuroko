@@ -8,7 +8,7 @@ import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { createCoreSuggestions } from "../../src/server/suggestions"
-import { leaseJob, openJob, queueUnit, readSettings, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
+import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
 import { upToDateOn } from "../answer/support"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
@@ -52,7 +52,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     meetingLog,
     catalog: CATALOG,
     models,
-    budget: createBudget({ ...bench, secrets, settings: () => readSettings(bench.db, bench.logger), catalog: CATALOG, costOf }),
+    budget: createBudget({ ...bench, secrets, catalog: CATALOG, costOf }),
     retrieve,
     answers: createAnswerEngine({
       ...bench,

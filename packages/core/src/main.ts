@@ -344,7 +344,7 @@ async function serve(parts: Parts): Promise<Core> {
     logger
   })
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
-  const budget = createBudget({ db, clock, secrets, settings, catalog: CATALOG, costOf })
+  const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const meetingLog = createMeetingLog({

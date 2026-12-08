@@ -1,17 +1,18 @@
-import { SETTINGS, type SettingChanges, type Settings } from "@kuroko/protocol"
+import { SETTING_KEYS, SETTINGS, type SettingChanges, type SettingKey, type Settings } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createBudget, type Budget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
 import type { TextRole } from "../../src/models/config"
 import { MODEL_ROLES, type ProviderName } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
-import { insertModelCall, openStore, readSettings, writeSettings, type ModelCall } from "../../src/store"
+import { insertModelCall, openStore, writeSetting, writeSettings, type ModelCall } from "../../src/store"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { closing } from "../store/support"
 import { START } from "./support"
 
 const TEXT_ROLES = ["answer.fast", "answer.deep", "classify", "extract"] as const
+const OTHER_SETTINGS = SETTING_KEYS.filter((key) => key !== "cost.dailyCapUsd")
 
 /** Where the cap stands on a core as new while nothing was spent and nothing is paused. */
 const OPEN = { capUsd: 5, unpromptedUsd: 0, unpricedCalls: 0, paused: null, nextLookAt: null }
@@ -51,8 +52,12 @@ function rolesWith(role: TextRole, model: Settings["models.roles"][TextRole]): S
 interface CapBench {
   clock: FakeClock
   budget: Budget
+  /** What the cap logged, and nothing else. */
+  logger: MemoryLogger
   /** Stores new values for some of the settings, which the cap reads from the store at each call as a core's does. */
   change(changes: SettingChanges): void
+  /** Stores a value under a setting as it is, unchecked, as a value that no longer fits its schema may have been left. */
+  storeAsIs(key: SettingKey, value: unknown): void
   /** Keeps one call for each set of fields, each under an id of its own; `fields` says how it differs from `EMBEDDING`. */
   keep(...calls: Partial<ModelCall>[]): void
 }
@@ -61,15 +66,19 @@ interface CapBench {
 function openCap(keys: readonly ProviderName[] = ["openai"]): CapBench {
   const clock = new FakeClock(START)
   const logger = new MemoryLogger()
-  const db = closing(openStore({ paths: ownTempHome().paths, clock, logger, vecExtensionPath: null }))
+  const db = closing(openStore({ paths: ownTempHome().paths, clock, logger: new MemoryLogger(), vecExtensionPath: null }))
   const secrets = memorySecrets(Object.fromEntries(keys.map((name) => [`${name}.apiKey`, `made-up-${name}-key`])))
-  const budget = createBudget({ db, clock, secrets, settings: () => readSettings(db, logger), catalog: CATALOG, costOf })
+  const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
   let kept = 0
   return {
     clock,
     budget,
+    logger,
     change(changes) {
-      writeSettings(db, changes, logger)
+      writeSettings(db, changes, new MemoryLogger())
+    },
+    storeAsIs(key, value) {
+      writeSetting(db, key, value)
     },
     keep(...calls) {
       for (const fields of calls) {
@@ -227,5 +236,29 @@ describe("the cap on what Kuroko spends by itself", () => {
       paused: "over_cap",
       nextLookAt: START + 86_400_002
     })
+  })
+
+  // The scheduler asks this at every pass: a warning there would come after every job.
+  test.each(OTHER_SETTINGS)("logs nothing at the scheduler's look at each pass while %s holds a value that no longer fits", (key) => {
+    const { budget, logger, storeAsIs } = openCap()
+    storeAsIs(key, -1)
+
+    expect(budget.standing("embed")).toEqual(OPEN)
+    expect(logger.records).toEqual([])
+  })
+
+  test("reads a stored cap that no longer fits as $5, and logs that once in a core's run over three of the scheduler's looks", () => {
+    const [first, second] = [openCap(), openCap()]
+    first.storeAsIs("cost.dailyCapUsd", 2_000)
+    second.storeAsIs("cost.dailyCapUsd", 2_000)
+
+    const looks = [first.budget.standing("embed"), first.budget.standing("embed"), first.budget.standing("embed")]
+    const anotherRun = second.budget.standing("embed")
+
+    const said = [{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "cost.dailyCapUsd" } }]
+    expect(looks).toEqual([OPEN, OPEN, OPEN])
+    expect(first.logger.records).toEqual(said)
+    // Each cap keeps whether it said so: the cap of another core's run says it again.
+    expect([anotherRun, second.logger.records]).toEqual([OPEN, said])
   })
 })
