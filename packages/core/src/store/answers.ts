@@ -214,6 +214,18 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
   })
 }
 
+/**
+ * Whether an object whose excerpts an answer's model was sent is erased, by the rule its end was stored by: an account counts from
+ * the moment its removal is asked, before any step of the removal reaches the answer's lines.
+ */
+export function answerHasErasedObject(db: Db, answerId: string): boolean {
+  const sent = db.all<ObjectRef>(
+    "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ?",
+    answerId
+  )
+  return sent.some((object) => isErased(db, object))
+}
+
 /** Whether what an object said is kept no longer: its source deleted it, or its account is removed or on its way out. */
 function isErased(db: Db, object: ObjectRef): boolean {
   const account = readAccount(db, object.accountId)

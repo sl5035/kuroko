@@ -2,6 +2,7 @@ import { type MethodParams, NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { AnswerEvent } from "../../src/answer/engine"
 import { createQueryEmbedder, createRetriever } from "../../src/index/retrieval"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import type { LlmRequest, LlmToolCall, ProviderName } from "../../src/models/types"
 import { answerHandlers, type Answers, createAnswers } from "../../src/server/answers"
@@ -962,6 +963,23 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     const shown = answers.reveal(answerId)
 
     expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(shown).toBe(false)
+    expect(answers.reveal(answerId)).toBe(false)
+    expect(published).toEqual([])
+    for (const log of logs) log.assertNoContent(ITEM_WORDS)
+  })
+
+  test("shows nothing of a prepared answer that ended, and lets it go, once the user removed the account it copied from: before any step of the removal reaches its lines", async () => {
+    const { bench, answers, llm, published, logs } = await preparing()
+    llm.reply(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+
+    // What removing an account does at once: the account is marked, and its rows go in later steps, its chunks first.
+    disconnectAccount(bench, ACCOUNT)
+    const shown = answers.reveal(answerId)
+
+    expect(readAnswer(bench.db, answerId)?.lines).toHaveLength(2)
     expect(shown).toBe(false)
     expect(answers.reveal(answerId)).toBe(false)
     expect(published).toEqual([])

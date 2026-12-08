@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import {
+  answerHasErasedObject,
   answersAskedIn,
   deleteUnshownLeftovers,
   eraseAnswersFrom,
@@ -714,6 +715,26 @@ describe("the objects an answer's excerpts were cut from", () => {
         "SCALAR SUBQUERY 1",
         "SEARCH answer USING INDEX sqlite_autoindex_answer_1 (id=?)"
       ]
+    ])
+  })
+
+  test("are erased for an answer by the rule its end was stored by: once one is deleted, and from the moment the removal of their account is asked", () => {
+    const bench = threeAnswers()
+    const erasedFor = (): boolean[] => ["answer-1", "answer-2", "answer-3"].map((id) => answerHasErasedObject(bench.db, id))
+    const before = erasedFor()
+
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    const deleted = erasedFor()
+    disconnectAccount(bench, ACCOUNT)
+
+    expect([before, deleted]).toEqual([
+      [false, false, false],
+      [true, false, false]
+    ])
+    // No step of the removal has run: the issue's answer still keeps what it said.
+    expect([erasedFor(), texts(bench.db)]).toEqual([
+      [true, true, false],
+      [null, CITED.text, null]
     ])
   })
 })

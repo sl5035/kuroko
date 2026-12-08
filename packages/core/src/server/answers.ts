@@ -14,7 +14,15 @@ import { isoTime } from "../ingest/encoding"
 import { truncateLogSoon } from "../ingest/truncate"
 import type { Suggestions } from "../live/questions/suggestions"
 import type { Clock } from "../platform/clock"
-import { eraseUnshownAnswers, isAnswerHidden, readAnswer, saveAnswerVerdict, showAnswer, type StoredAnswer } from "../store/answers"
+import {
+  answerHasErasedObject,
+  eraseUnshownAnswers,
+  isAnswerHidden,
+  readAnswer,
+  saveAnswerVerdict,
+  showAnswer,
+  type StoredAnswer
+} from "../store/answers"
 import type { Db } from "../store/database"
 import type { RpcServer, ServiceHandlers } from "./rpc"
 
@@ -90,13 +98,13 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
 }
 
 /**
- * Whether an erasure took the words of a held answer that has ended: it told a line, and the store keeps none of its lines. The
- * store keeps each line told until an erasure nulls them all, and stores none for an answer whose source was deleted as it ran.
+ * Whether an erasure took the words of a held answer that has ended: it told a line, and the store keeps none of its lines, or
+ * counts erased an object it drew on, as it does an account's objects from the removal's mark, before a later step nulls the lines.
  */
 function emptiedWhileHeld(db: Db, answerId: string, kept: readonly AnswerEvent[]): boolean {
   const ended = kept.some((event) => event.type === "end")
   const toldLine = kept.some((event) => event.type === "line")
-  return ended && toldLine && (readAnswer(db, answerId)?.lines ?? null) === null
+  return ended && toldLine && ((readAnswer(db, answerId)?.lines ?? null) === null || answerHasErasedObject(db, answerId))
 }
 
 export interface AnswerDependencies {

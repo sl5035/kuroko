@@ -68,6 +68,7 @@ export {
   type NewAlias
 } from "./aliases"
 export {
+  answerHasErasedObject,
   answersAskedIn,
   deleteUnshownLeftovers,
   eraseAnswersFrom,
