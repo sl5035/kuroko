@@ -11,8 +11,8 @@ import { conversationSchema, conversationsPageSchema, type SlackConversation } f
 export const CONVERSATION_PAGES = 10
 // The conversations a page holds, as Slack advises for its lists.
 const PAGE_LIMIT = 200
-// A workspace's own address at Slack, an Enterprise organization's included: every message's link is built on it.
-const WORKSPACE_URL = /^https:\/\/[a-z0-9][a-z0-9-]*(\.enterprise)?\.slack\.com\/$/
+/** A workspace's own address at Slack, an Enterprise organization's included: every message's link is built on it. */
+export const WORKSPACE_URL = /^https:\/\/[a-z0-9][a-z0-9-]*(\.enterprise)?\.slack\.com\/$/
 
 /**
  * Asks Slack who the token acts as, which of the scopes the account needs it lacks, and which conversations the account may
@@ -69,16 +69,18 @@ async function conversationsOf(client: SlackClient, directMessages: boolean, sig
   return containers
 }
 
-/**
- * Whether the account may choose a conversation: nothing archived, nothing shared with another company, and no direct
- * message unless the account reads them.
- */
-function offered({ is_archived, is_ext_shared, is_im, is_mpim }: SlackConversation, directMessages: boolean): boolean {
-  return !is_archived && !is_ext_shared && (directMessages || (!is_im && !is_mpim))
+/** Whether the account may choose a conversation: one it may read, and nothing archived. */
+function offered(conversation: SlackConversation, directMessages: boolean): boolean {
+  return !conversation.is_archived && mayRead(conversation, directMessages)
+}
+
+/** Whether the account may read a conversation: nothing shared with another company, and no direct message unless it reads them. */
+export function mayRead({ is_ext_shared, is_im, is_mpim }: SlackConversation, directMessages: boolean): boolean {
+  return !is_ext_shared && (directMessages || (!is_im && !is_mpim))
 }
 
 /** Who may read what is said in a conversation: Slack calls a direct message private too, so that is told first. */
-function visibilityOf({ is_im, is_mpim, is_private }: SlackConversation): Visibility {
+export function visibilityOf({ is_im, is_mpim, is_private }: SlackConversation): Visibility {
   if (is_im || is_mpim) return "dm"
   return is_private ? "private" : "public"
 }
