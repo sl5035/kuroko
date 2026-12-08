@@ -53,7 +53,9 @@ describe("priceListOf", () => {
     [2e-6, 2],
     [1.25e-7, 0.125],
     [2.5e-6, 2.5],
-    [1e-8, 0.01]
+    [1e-8, 0.01],
+    // Times a million without rounding, 1e-7 is 0.09999999999999999.
+    [1e-7, 0.1]
   ])("turns a price of $%s a token into $%s for a million", (perToken, perMillion) => {
     const prices = { cache_read_input_token_cost: perToken, cache_creation_input_token_cost: perToken }
     const { openai } = keptOf({ "made-up-chat": entry({ input_cost_per_token: perToken, output_cost_per_token: perToken, ...prices }) })
@@ -65,6 +67,14 @@ describe("priceListOf", () => {
       cacheWrite: perMillion,
       output: perMillion
     })
+  })
+
+  test("takes each of a model's prices from its own field: the input, a read from the cache, a write to it and the output", () => {
+    const { openai } = keptOf({
+      "made-up-chat": entry({ cache_read_input_token_cost: 1.25e-7, cache_creation_input_token_cost: 2.5e-6 })
+    })
+
+    expect(openai["made-up-chat"]).toEqual({ mode: "chat", input: 2, cachedInput: 0.125, cacheWrite: 2.5, output: 10 })
   })
 
   test("prices Anthropic's writes to the cache as kept for an hour, which its adapter asks for, and OpenAI's at their one price", () => {
