@@ -6,6 +6,8 @@ import type { AliasTarget } from "../../src/store/aliases"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import type { Db, SqlValue } from "../../src/store/database"
 import type { ObjectRef } from "../../src/store/events"
+import { appendIdentityDecision } from "../../src/store/identityDecisions"
+import { readPrincipal } from "../../src/store/people"
 import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
 import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "../store/timelineTables/support"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "./support"
@@ -89,6 +91,11 @@ function identity(db: Db, id: string, accountId: string, principalId: string, di
     first_seen_at: CREATED,
     last_seen_at: CREATED
   })
+}
+
+/** Stores that the user moved an identity from one person to another, by a merge or by its undo, and returns the row's number. */
+function movedByUser(db: Db, identityId: string, from: string, to: string, action: "merge" | "undo"): number {
+  return appendIdentityDecision(db, { at: CHANGED, identityId, fromPrincipal: from, toPrincipal: to, action })
 }
 
 /** Stores the note that an extraction ran for one unit of an account. */
@@ -274,6 +281,51 @@ describe("removeTimelineStep", () => {
     expect(found(db, "theo-b")).toBe(0)
   })
 
+  test("takes with each identity what the user decided of it, and leaves what they decided of another account's identity", () => {
+    const db = withTopic()
+    // Maya of the chat, whom the user joined to Maya of the tracker.
+    person(db, "maya", "mayao")
+    identity(db, "maya-tracker", ACCOUNT, "maya", "Maya Okafor")
+    identity(db, "maya-chat", CHAT, "maya", "mayao")
+    movedByUser(db, "maya-chat", "maya-of-chat", "maya", "merge")
+    // The person made for Theo of the chat, whom the user joined Theo of the tracker to.
+    person(db, "theo", "theo-b")
+    identity(db, "theo-chat", CHAT, "theo", "theo-b")
+    identity(db, "theo-tracker", ACCOUNT, "theo", "Theo Brandt")
+    const theosMerge = movedByUser(db, "theo-tracker", "theo-of-tracker", "theo", "merge")
+    // Sam of the chat, whom the user joined to Sam of the tracker and parted again, and Ines, of whom the user decided nothing.
+    person(db, "sam", "Sam Lee")
+    identity(db, "sam-tracker", ACCOUNT, "sam", "Sam Lee")
+    person(db, "sam-of-chat", "saml")
+    identity(db, "sam-chat", CHAT, "sam-of-chat", "saml")
+    movedByUser(db, "sam-chat", "sam-of-chat", "sam", "merge")
+    movedByUser(db, "sam-chat", "sam", "sam-of-chat", "undo")
+    person(db, "ines", "Ines Ito")
+    identity(db, "ines-chat", CHAT, "ines", "Ines Ito")
+    setAccountStatus(db, CHAT, "disconnected")
+    expect(TIMELINE_STEP.identities).toBe(4)
+
+    // The chat's four identities are one step, as they are when the user decided nothing of them.
+    expect(removeTimelineStep(db, CHAT, AFTER)).toEqual({ taken: true, subjectIds: [] })
+    expect(removeTimelineStep(db, CHAT, AFTER)).toEqual(NOTHING)
+
+    expect(db.all("SELECT seq, identity_id AS identityId FROM identity_decision")).toEqual([
+      { seq: theosMerge, identityId: "theo-tracker" }
+    ])
+    expect(db.all("SELECT id, principal_id AS principalId FROM identity ORDER BY id")).toEqual([
+      { id: "maya-tracker", principalId: "maya" },
+      { id: "sam-tracker", principalId: "sam" },
+      { id: "theo-tracker", principalId: "theo" }
+    ])
+    // Theo's person, made for the chat's identity, stays by the tracker's, and is called what the tracker calls him, read and stored alike.
+    expect(readPrincipal(db, "theo")?.displayName).toBe("Theo Brandt")
+    expect(db.all("SELECT id, display_name AS name FROM principal ORDER BY id")).toEqual([
+      { id: "maya", name: "Maya Okafor" },
+      { id: "sam", name: "Sam Lee" },
+      { id: "theo", name: "Theo Brandt" }
+    ])
+  })
+
   test("last takes the notes that an extraction ran for the account's units, a hundred to a step", () => {
     const db = withTopic()
     for (let n = 0; n < 201; n += 1) extractionRun(db, CHAT, `m${n}`)
@@ -338,8 +390,8 @@ describe("removeTimelineStep", () => {
     expect(rows.toLowerCase()).not.toContain("quokka")
     expect(rows).not.toContain(CHAT)
     expect(found(db, "quokka")).toBe(0)
-    // What the user decided about who is who refers to nothing, and is not this removal's to take.
-    expect(db.all("SELECT identity_id AS identityId FROM identity_decision")).toEqual([{ identityId: "wren-chat" }])
+    // What the user decided of the account's people goes with them.
+    expect(db.all("SELECT identity_id AS identityId FROM identity_decision")).toEqual([])
     // The topic lost the last word that was said of it, and the tracker's issue is as it was.
     expect(db.all("SELECT id FROM entity")).toEqual([{ id: ISSUE }])
   })
