@@ -24,7 +24,8 @@ const PARAMETERS: Readonly<Record<string, string>> = {
   utterance_end_ms: "1000",
   // The audio and what was said in it are kept no longer than it takes to answer, and train nothing.
   mip_opt_out: "true",
-  // Key terms are names, and this keeps them out of the provider's records of the account's use.
+  // Key terms are names. The provider says this keeps those given in an address out of its records of the account's use; of
+  // those sent in a Configure message, as here, its pages said nothing on 2026-12-06.
   redact_usage: "true"
 }
 const SAMPLES_PER_MS = AUDIO_SAMPLE_RATE_HZ / 1000
@@ -34,6 +35,13 @@ const AUDIO = { least: 20 * SAMPLES_PER_MS, most: 100 * SAMPLES_PER_MS, leastAtE
 const KEEP_ALIVE = { everyMs: 3_000, message: { type: "KeepAlive" } }
 const MOST_KEYTERMS = 100
 const KEYTERM_LIMIT_EXCEEDED = "CONFIGURE_KEYTERM_LIMIT_EXCEEDED"
+// Why the provider says it refused a change, by the codes its page on Configure lists; any other text of its own is not logged.
+const REFUSAL_CODES: ReadonlySet<string> = new Set([
+  KEYTERM_LIMIT_EXCEEDED,
+  "CONFIGURE_KEYTERMS_NOT_SUPPORTED",
+  "CONFIGURE_ALREADY_PENDING",
+  "CONFIGURE_INTERNAL_ERROR"
+])
 // The close code for audio the provider could not read.
 const POLICY_VIOLATION = 1008
 
@@ -79,6 +87,14 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
     asked = wanted
     wanted = undefined
     wire.say({ type: "Configure", keyterms: asked })
+  }
+
+  /** Says what the provider made of the change that awaited its answer: how many terms, and never which. */
+  function note(failure?: string): void {
+    if (asked === undefined) return
+    const fields = { provider: "deepgram", terms: asked.length }
+    if (failure === undefined) options.logger.info("stt", "keyterms_taken", fields)
+    else options.logger.warn("stt", "keyterms_refused", { ...fields, code: REFUSAL_CODES.has(failure) ? failure : "other" })
   }
 
   function answered(failure?: string): void {
@@ -133,9 +149,12 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
       if (message.type === "Results") hearResults(message)
       else if (message.type === "UtteranceEnd") endTurn()
       else if (message.type === "Metadata") wire.finished()
-      else if (message.type === "ConfigureSuccess") answered()
-      else if (message.type === "ConfigureFailure") answered(message.code)
-      else hearError()
+      else if (message.type === "Error") hearError()
+      else {
+        const failure = message.type === "ConfigureFailure" ? message.code : undefined
+        note(failure)
+        answered(failure)
+      }
     },
     updateKeyterms(terms) {
       wanted = allowed(terms)
