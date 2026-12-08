@@ -696,6 +696,102 @@ describe("the scripted model provider", () => {
     expect(listed).toEqual([before, against("E2.1"), against("E3.1"), against("E1.1"), against("E12.1"), NOT_STATED, NOT_STATED])
   })
 
+  /** The other question the provider has a reply for: who owns the invoice PDF export, which the tracker's own record says. */
+  const EXPORT_OWNER = "Who owns ENG-102, the invoice PDF export?"
+  const EXPORT_LINE = "Sam Whitlock owns the invoice PDF export"
+  const ASK_OWNER = '{"verdict":"ask","kind":"owner"}'
+  const NO_ASK = '{"verdict":"no","kind":"other"}'
+  /**
+   * What a classifier is told first. Like the core's instructions it names the line's wrapper, and it has a question the
+   * provider has a reply for as an example: a stand-in that reads more of a request than the line heard takes the example for it.
+   */
+  const VERDICT_INSTRUCTIONS = [
+    "Say whether the line inside <heard> asks for what the team's records could answer.",
+    "",
+    "Examples:",
+    `"${OWNER}" -> ${ASK_OWNER}`,
+    `"Is my screen showing for everyone?" -> ${NO_ASK}`
+  ].join("\n")
+
+  /**
+   * A request for the classifier's verdict on a line as the core's adapter for OpenAI sends one: the instructions, then one
+   * message of the lines said before it, each behind who said it, and the line heard, and the name of the reply that is asked for.
+   */
+  function judging(heard: string, before: string[] = []): Record<string, unknown> {
+    const said = before.length === 0 ? [] : ["<before>", ...before, "</before>"]
+    return {
+      model: "gpt-made-up-small",
+      input: [
+        { role: "developer", content: VERDICT_INSTRUCTIONS },
+        { role: "user", content: [...said, `<heard>${heard}</heard>`].join("\n") }
+      ],
+      reasoning: { effort: "none" },
+      max_output_tokens: 64,
+      text: { format: { type: "json_schema", name: "question_verdict", schema: { type: "object" }, strict: true } },
+      store: false,
+      stream: true
+    }
+  }
+
+  it("answers the classifier that a question it has a reply for asks who owns something, and that any other line asks nothing, by the line heard alone", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    const screen = "Is my screen showing for everyone?"
+    const budget = "What is the budget for the billing migration?"
+
+    expect(await said(judging(OWNER, ["Them: the cutover is on friday", "You: I will check"]))).toBe(ASK_OWNER)
+    expect(await said(judging(EXPORT_OWNER))).toBe(ASK_OWNER)
+    // The owner question was said just before the line, and the instructions hold it: neither is the line heard.
+    expect(await said(judging(screen, [`Them: ${OWNER}`]))).toBe(NO_ASK)
+    expect(await said(judging(budget))).toBe(NO_ASK)
+    expect(await said(judging("who owns it"))).toBe(NO_ASK)
+    // Each is listed as the line heard and the verdict it was told, which is where a test of the whole app reads it.
+    expect(models.requests()).toEqual(
+      [
+        [OWNER, ASK_OWNER],
+        [EXPORT_OWNER, ASK_OWNER],
+        [screen, NO_ASK],
+        [budget, NO_ASK],
+        ["who owns it", NO_ASK]
+      ].map(([heard, reply]) => ({ kind: "verdict", model: "gpt-made-up-small", heard, reply }))
+    )
+  })
+
+  it("answers the classifier at once while a test holds the replies, and counts it as no question that has come", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const held = models.holdReplies()
+    let arrived = false
+    void held.arrived.then(() => (arrived = true))
+
+    expect(await replyOf(await post(`${models.url}/responses`, judging(OWNER)))).toBe(ASK_OWNER)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(arrived).toBe(false)
+    held.release()
+  })
+
+  it("answers who owns the invoice PDF export from the excerpt that holds the owner and the export, and finds that the excerpt supports the line", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    // Only the tracker's record holds both the owner and the export: the message names the owner alone.
+    const exportExcerpts = [
+      [
+        "source: slack · title: #billing-migration, 2026-10-21 13:00 · date: 2026-10-21 · visibility: public",
+        "Sam Whitlock (2026-10-21 13:02): Has anyone seen my badge?"
+      ],
+      [
+        "source: linear · title: ENG-102 Invoice PDF export · date: 2026-10-30 · visibility: public",
+        "Invoice PDF export\nCustomers can download any invoice as a PDF.\nStatus: Done · Assignee: Sam Whitlock"
+      ]
+    ]
+    const segmented = exportExcerpts.map(([label, text]) => [label, ...text.split("\n")])
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+
+    expect(await said(asking(EXPORT_OWNER, exportExcerpts))).toBe(`${EXPORT_LINE} [E2]`)
+    expect(await said(asking(EXPORT_OWNER, [exportExcerpts[0]]))).toBe("NOT_RECORDED")
+    // The record's title holds the export, and its fields the owner.
+    expect(await said(checking(EXPORT_LINE, [2], segmented))).toBe('{"support":["E2.1","E2.3"],"against":[],"verdict":"SUPPORTED"}')
+    expect(await said(checking(EXPORT_LINE, [1], segmented))).toBe(NOT_STATED)
+  })
+
   it("counts the words of a request's one message as the tokens in and the pieces of its reply as the tokens out, for a line check as for a question", async () => {
     const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
 

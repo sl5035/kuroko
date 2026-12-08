@@ -1,5 +1,6 @@
 import type { MethodResult } from "@kuroko/protocol"
 import type { AnswerAction } from "./answerState"
+import type { MeetingStanding } from "./meetingState"
 
 export type Suggestion = NonNullable<MethodResult<"suggestion.get">["chip"]>
 
@@ -18,4 +19,9 @@ export function chipOfLiveMeeting(chip: Suggestion | null, liveMeetingId: string
 /** What a window holds an opened chip's answer as: asked by the user, heard, under the line the chip showed. */
 export function chipAnswer(chip: Pick<Suggestion, "answerId" | "heard">): Extract<AnswerAction, { type: "asked" }> {
   return { type: "asked", answerId: chip.answerId, question: chip.heard, aboutScreen: false, heard: true }
+}
+
+/** Whether the toolbar says that suggestions are paused: while a meeting is not idle and the core says they are. */
+export function saysPaused(meeting: Pick<MeetingStanding, "state">, paused: boolean): boolean {
+  return meeting.state !== "idle" && paused
 }

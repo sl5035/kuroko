@@ -2,12 +2,14 @@ import { useEffect, useState } from "react"
 import { Captions, Mic, Pause, Play, Settings, Square, Trash, X } from "lucide-react"
 import { t } from "@shared/i18n"
 import type { MeetingReply } from "@shared/ipc"
+import { useSuggestion } from "@/lib/answers"
 import { api } from "@/lib/api"
 import { DiscardPrompt } from "@/lib/discard"
 import { useWindowDrag } from "@/lib/drag"
 import { useElapsed, useFitWindow, useWindowsState } from "@/lib/hooks"
 import { useMeeting } from "@/lib/meeting"
 import { meetingError } from "@/lib/meetingText"
+import { saysPaused } from "@/lib/suggestions"
 import { Button } from "@/components/ui/button"
 import { Dot } from "@/components/ui/badge"
 import { Toggle } from "@/components/ui/fields"
@@ -21,6 +23,7 @@ export function MainWindow() {
   const drag = useWindowDrag()
   const meeting = useMeeting()
   const windows = useWindowsState()
+  const suggestion = useSuggestion()
   const elapsed = useElapsed(meeting.since)
   const [error, setError] = useState<string | null>(null)
   // The switch beside Listen. It is what the next start asks for; whether a meeting that runs is kept, the core says.
@@ -145,6 +148,14 @@ export function MainWindow() {
             {meeting.keep === false && (
               <span className="px-1.5 text-ui text-fg-3" title={t("This meeting is erased when it ends.")}>
                 {t("Not kept")}
+              </span>
+            )}
+            {saysPaused(meeting, suggestion.paused) && (
+              <span
+                className="px-1.5 text-ui text-fg-3"
+                title={t("Three suggestions in a row were dismissed or left unopened, so none is shown for ten minutes.")}
+              >
+                {t("Suggestions paused")}
               </span>
             )}
             {live && (

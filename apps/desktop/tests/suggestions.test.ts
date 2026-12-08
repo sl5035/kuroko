@@ -1,6 +1,6 @@
 import path from "node:path"
 import { describe, expect, it } from "vitest"
-import { chipOfLiveMeeting } from "../src/renderer/lib/suggestions"
+import { chipOfLiveMeeting, saysPaused } from "../src/renderer/lib/suggestions"
 import { interfaceSource, shellSource, type SourceFile } from "./shellSource"
 
 const CHIP = { answerId: "a1", meetingId: "m1", heard: "Who owns the billing migration now?" }
@@ -15,6 +15,19 @@ describe("the chip a window draws", () => {
     expect(chipOfLiveMeeting(CHIP, "m2")).toBeNull()
     expect(chipOfLiveMeeting(CHIP, null)).toBeNull()
     expect(chipOfLiveMeeting(null, "m1")).toBeNull()
+  })
+})
+
+describe("the toolbar's word that suggestions are paused", () => {
+  it.each(["live", "paused", "starting", "finishing"] as const)("shows while the meeting is %s and the core says they are", (state) => {
+    expect(saysPaused({ state }, true)).toBe(true)
+  })
+
+  // With the switch off the core says that they are not, so the word never shows then.
+  it("never shows while no meeting is in session, whatever the core says, nor while the core says they are not paused", () => {
+    expect(saysPaused({ state: "idle" }, true)).toBe(false)
+    expect(saysPaused({ state: "idle" }, false)).toBe(false)
+    expect(saysPaused({ state: "live" }, false)).toBe(false)
   })
 })
 
