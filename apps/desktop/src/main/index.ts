@@ -9,6 +9,7 @@ import {
   systemPreferences,
   webContents
 } from "electron"
+import { randomBytes } from "node:crypto"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
@@ -20,6 +21,8 @@ import { CaptureManager } from "./capture/manager"
 import { microphoneLister } from "./capture/microphones"
 import { captureChannel, captureWindow } from "./capture/window"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { googleTokenFetch } from "./google/oauth"
+import { googleSignIn } from "./google/signIn"
 import { loginItem } from "./loginItem"
 import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
@@ -116,6 +119,15 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const keys = handOverKeys({ vault, core, logger })
   // An account of a source and its credential are the shell's to make, replace and remove together.
   const sources = sourceAccounts({ vault, core, setTimer, logger, fileVaultState: () => fileVaultState(runProgram) })
+  // Google's grant is given in the system browser and exchanged here, at the one address the shell sends a request to.
+  const signInToGoogle = googleSignIn({
+    openExternal: (url) => shell.openExternal(url),
+    fetch: googleTokenFetch(),
+    randomBytes,
+    setTimer,
+    sources,
+    logger
+  })
   const capture = new CaptureManager({
     makeWindow: () => captureWindow(windows.createCapture()),
     makeChannel: captureChannel,
@@ -234,6 +246,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   app.on("will-quit", () => {
     logger.info("app", "quitting")
     shortcuts.unregister()
+    signInToGoogle.close()
   })
   finishBeforeQuit(app, { windows, relay, meeting, capture, core, setTimer, logger })
 }

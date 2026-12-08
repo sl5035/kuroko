@@ -78,6 +78,16 @@ export type SourceConnectReply =
   | { ok: false; message: string }
   | { ok: false; error: CoreFailure }
 
+/** Why a sign-in with Google ended with no account made, as a code the window has words for. Nothing Google said is in it. */
+export type GoogleSignInFailure =
+  "cancelled" | "timed_out" | "state_mismatch" | "issuer_mismatch" | "refused" | "no_calendar" | "unavailable" | "bad_response"
+
+/**
+ * As a source's connection is answered, with the shell's notice where FileVault is not known to be on, or why the sign-in ended
+ * before any account was made. It never holds a token.
+ */
+export type GoogleConnectReply = SourceConnectReply | { ok: false; signIn: GoogleSignInFailure }
+
 /**
  * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold
  * the old one. `saved: false`: the vault lacks it, for the reason in `message`. `refused`: the core checked it and kept the old one.
