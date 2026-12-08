@@ -21,7 +21,8 @@ import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
 
 /** Why an answer says that nothing is recorded. */
-export type AbstainReason = "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported"
+export type AbstainReason =
+  "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | "deep_unavailable" | "limit_reached"
 
 /** How a run of the plan ends when nothing it called threw. */
 export type FastPathEnding =
@@ -74,6 +75,10 @@ export interface FastPathProgress {
   droppedHeld: number
   /** Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against. */
   droppedWithdrawn: number
+  /** Whether `answer.withdraw` was on as the answer began: an answer reads it once, and a deeper search goes by the same. */
+  withdraw: boolean
+  /** The numbers of the pack's excerpts only search by meaning found, and of the records only those name; empty while `withdraw` is off. */
+  byMeaning: ReadonlySet<number>
   /**
    * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a
    * key. Null where no key was looked up, neither the question's nor one a packed excerpt names.
@@ -138,6 +143,8 @@ export function newProgress(): FastPathProgress {
     droppedStale: 0,
     droppedHeld: 0,
     droppedWithdrawn: 0,
+    withdraw: false,
+    byMeaning: new Set(),
     factsMs: null,
     retrievalMs: null,
     firstTextMs: null
@@ -157,6 +164,7 @@ export async function runFastPath(
   const { db, clock, logger, retrieve } = seams
   // Read once for the answer: a change of the setting takes effect with the next question.
   const withdraw = readSettings(db, logger)["answer.withdraw"]
+  progress.withdraw = withdraw
   hooks.state("retrieving")
   const recorded = answerFromRecord(seams, request, progress, hooks)
   if (recorded !== undefined) return recorded
@@ -188,6 +196,7 @@ export async function runFastPath(
   recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: request.answerId, chunkIds })
   hooks.state("generating")
   const checking = { withdraw, byMeaning: withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>() }
+  progress.byMeaning = checking.byMeaning
   const ending = await generate(seams, request, pack, checking, progress, hooks)
   // When the screen does not answer either, why nothing is recorded is still what the search came to.
   return nothing !== undefined && ending.state === "not_recorded" ? { state: "not_recorded", reason: nothing } : ending
@@ -366,11 +375,24 @@ async function generate(
 }
 
 /** How the lines of one answer are checked. */
-interface Checking {
+export interface Checking {
   /** Whether a line the check finds against is taken away. */
   withdraw: boolean
   /** The numbers of the excerpts that only search by meaning found: a line that cites no other waits for its check. */
   byMeaning: ReadonlySet<number>
+}
+
+/**
+ * What reads one reply's lines through the checks: it takes what the reader completes, waits for the checks, and says how
+ * the reply ended.
+ */
+export interface CheckedReply {
+  take(parts: ReplyPart[]): void
+  /** Resolves once no check is under way. Throws what telling of a check threw. */
+  checked(): Promise<void>
+  ending(complete: boolean): FastPathEnding
+  /** Whether a line that passed the checks in code still waits to be shown: for its own check, or behind a line that does. */
+  waiting(): boolean
 }
 
 /** A line that passed the checks in code, and where its own check stands. */
@@ -395,14 +417,14 @@ interface Waiting {
  * Checks what a reply's reader completes, hands on what passes and has its claim checked, and says in the end what the
  * reply came to. A line is shown first and checked after: only one that rests on search by meaning alone waits for its check.
  */
-function checkedReply(
+export function checkedReply(
   { db, logger, runner }: FastPathSeams,
   { answerId, question, image, signal }: FastPathRequest,
   pack: EvidencePack,
   { withdraw, byMeaning }: Checking,
   progress: FastPathProgress,
   hooks: FastPathHooks
-) {
+): CheckedReply {
   const screen = image !== undefined
   let word: ReplyWord | undefined
   const passed: Passed[] = []
@@ -547,7 +569,6 @@ function checkedReply(
         }
       }
     },
-    /** Resolves once no check is under way. Throws what telling of a check threw. */
     async checked(): Promise<void> {
       if (checks.size > 0) hooks.state("checking")
       while (checks.size > 0) await Promise.all(checks)
@@ -570,6 +591,9 @@ function checkedReply(
       if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
       return { state: standing.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
+    },
+    waiting(): boolean {
+      return waiting.length > 0
     }
   }
 }
