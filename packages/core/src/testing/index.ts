@@ -31,16 +31,9 @@ export {
   type LoadedRecordedSource,
   type RecordedSourceFile
 } from "./recordedSource"
-export {
-  RECORDER_COMMANDS,
-  RECORDER_USAGE,
-  runRecorder,
-  secretVariable,
-  type RecorderCommandSeams,
-  type RecorderHost
-} from "./recorder/command"
-export { scanRecordings, scanText } from "./recorder/scan"
-export { readShape, shapeOf, shapeProblems, type RecordedShape } from "./recorder/shape"
+export { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder, type RecorderCommandSeams, type RecorderHost } from "./recorder/command"
+export { scanRecordings } from "./recorder/scan"
+export { shapeOf, shapeProblems, type RecordedShape } from "./recorder/shape"
 export { ScriptedLlm, UnscriptedCallError, type EmbedStep, type ReplyStep, type ScriptedReply } from "./scriptedLlm"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
