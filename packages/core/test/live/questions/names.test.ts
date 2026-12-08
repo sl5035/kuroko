@@ -87,6 +87,20 @@ describe("finding the known things a line names", () => {
     expect(keys.map((key) => namesIn(`What's the status of ${key} now?`, lookUp))).toEqual(keys.map(() => [ENG_142]))
   })
 
+  test("joins only capitals that stand alone: not one that ends a word before them, nor one that begins the word after", () => {
+    const eu = project("project-eu")
+    const bob: NameMatch = { kind: "person", principalId: "principal-bob" }
+    const { lookUp } = lookupOver(
+      new Map([
+        ["eu", [eu]],
+        ["bob", [bob]]
+      ])
+    )
+
+    expect(namesIn("Did the AWS E U rollout finish?", lookUp)).toEqual([eu])
+    expect(namesIn("Is option A Bob's pick?", lookUp)).toEqual([bob])
+  })
+
   test("counts a run that names two things not at all, and a thing found by two runs once", () => {
     const atlas: NameMatch[] = [project("project-atlas"), { kind: "entity", entityId: "repository-atlas", type: "repository" }]
     const { lookUp } = lookupOver(
@@ -98,6 +112,18 @@ describe("finding the known things a line names", () => {
     )
 
     expect(namesIn("Did Maya Okafor move Atlas, or did Maya keep it?", lookUp)).toEqual([MAYA])
+  })
+
+  test("keeps two things of one kind apart: two issues a line names are two things", () => {
+    const eng143: NameMatch = { kind: "entity", entityId: "entity-eng-143", type: "issue" }
+    const { lookUp } = lookupOver(
+      new Map([
+        ["eng 142", [ENG_142]],
+        ["eng 143", [eng143]]
+      ])
+    )
+
+    expect(namesIn("Is ENG-142 still blocked on ENG-143?", lookUp)).toEqual([ENG_142, eng143])
   })
 
   test("gives the things in the order the line first names them", () => {

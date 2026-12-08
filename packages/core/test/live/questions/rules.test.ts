@@ -1,5 +1,10 @@
+import { createHash } from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
 import { describe, expect, test } from "vitest"
 import { hasEndMark, isCandidate, judgedText, readLine } from "../../../src/live/questions/rules"
+
+const RULES_SOURCE = path.resolve(import.meta.dirname, "../../../src/live/questions/rules.ts")
 
 // Made-up lines of a meeting under two labels: whether a line asks anything, and whether a team's own records could answer
 // it. The counts the tests hold are those the rules were first measured at on these lines.
@@ -137,6 +142,19 @@ describe("the rules over made-up lines of a meeting", () => {
   })
 })
 
+describe("the rules' expressions", () => {
+  test("are the seven the rules were measured with, character for character", () => {
+    const source = fs.readFileSync(RULES_SOURCE, "utf8")
+    const written = [...source.matchAll(/^const [A-Z_]+ =\s+(\/.+\/[a-z]*)$/gm)].map(([, literal]) => literal)
+
+    expect(written).toHaveLength(7)
+    // Many of their alternatives change nothing on the lines above: a change to any of them is measured again, then this hash changes.
+    expect(createHash("sha256").update(written.join("\n")).digest("hex")).toBe(
+      "8c9a009254f48c7dc9b68995e8ad89a15854202511f00f64222cea0e5cbe52e9"
+    )
+  })
+})
+
 describe("reading a line", () => {
   test("counts the words after the openers, taken off twice", () => {
     expect(readLine("So, okay, who owns it?").words).toBe(3)
@@ -149,6 +167,13 @@ describe("reading a line", () => {
     expect(readLine("Did Priya finish the load test?").shape).toBe("yes_no")
     expect(readLine("did Priya finish the load test?").shape).toBe("yes_no")
     expect(readLine("did priya finish the load test")).toEqual({ words: 6, mark: false, shape: "none", social: false })
+  })
+
+  test("takes a question mark only at the end: a tag question that a statement follows in the same turn makes no candidate", () => {
+    const line = readLine("Okay, that's the ledger, right? Moving on to billing now.")
+
+    expect(line).toEqual({ words: 9, mark: false, shape: "none", social: false })
+    expect(isCandidate(line)).toBe(false)
   })
 
   test.each([
