@@ -304,9 +304,8 @@ describe("the versions a core stopped believing, 90 days on", () => {
   const believed = (db: Db): unknown[] => db.all("SELECT * FROM fact WHERE retracted_at IS NULL ORDER BY id")
 
   /**
-   * Loads the workspace on a core as it stood on the fifth of October, and again after its end, which retracts what the first load
-   * had believed at the clock's moment then; lets the emptying of the log that the load asks for run, and stops the core. Returns that
-   * moment, and a connection of the test's own to the folder's database.
+   * Loads the workspace on a core at the fifth of October and again after its end, which retracts what the first load believed; lets the
+   * load's emptying of the log run and stops the core, and returns when it retracted and a connection of the test's own to its database.
    */
   async function retractedAndStopped(temp: TempHome): Promise<{ retractedAt: number; db: Db }> {
     const clock = new FakeClock(Date.parse("2026-10-05T00:00:00.000Z"))

@@ -88,9 +88,8 @@ export function bringFactsUpToDate(seams: FactsSeams, subjectId: string): void {
 }
 
 /**
- * Makes the facts of an issue or a pull request say what its own record says, in one transaction, and returns the keys whose
- * facts changed. It reads every version the log holds of the item, and writes nothing when it has read just those before under
- * these rules, unless told to read them `again`.
+ * Makes the facts of an issue or a pull request say what its own record says, in one transaction, and returns the keys whose facts
+ * changed, reading every version the log holds of it: a repeat from the same versions under the same rules writes nothing, unless `again`.
  */
 export function deriveFacts(
   { db, clock, logger }: Omit<FactsSeams, "onFactsChanged">,
@@ -115,9 +114,8 @@ export function deriveFacts(
 }
 
 /**
- * Reads an item's own record again from the log and compares the claims it gives with those stored, in one transaction; replaces them as
- * a reading does, and logs that it did, only when the two differ. Undefined for what it does not read: an item of an account on its way
- * out, or an object whose head is gone or is no item.
+ * Compares the claims an item's own record in the log gives with those stored, in one transaction; replaces them as a reading does,
+ * and logs it, only when they differ; undefined for an item of an account on its way out, or an object whose head is gone or is no item.
  */
 export function rereadItemFacts(seams: Omit<FactsSeams, "onFactsChanged">, item: ObjectRef): ItemReread | undefined {
   const { db, logger } = seams
