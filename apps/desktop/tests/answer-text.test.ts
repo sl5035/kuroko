@@ -7,7 +7,8 @@ import {
   ANSWER_LINE_REASONS,
   ANSWER_LINE_STATES,
   ANSWER_OUTCOMES,
-  LEG_STATUS_SCHEMA
+  LEG_STATUS_SCHEMA,
+  TRAIL_TOOLS
 } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import type { AnswerLine, AnswerView } from "../src/renderer/lib/answerState"
@@ -23,7 +24,8 @@ import {
   searchInWords,
   sourceOrigin,
   sourceTitle,
-  standingInWords
+  standingInWords,
+  trailStepInWords
 } from "../src/renderer/lib/answerText"
 import { screenQuestion } from "../src/shared/answers"
 import { interfaceSource } from "./shellSource"
@@ -33,6 +35,7 @@ type AnswerError = NonNullable<AnswerView["error"]>
 type LegStatus = NonNullable<AnswerView["legs"]>["vector"]
 type LineState = AnswerLine["state"]
 type LineReason = NonNullable<AnswerLine["reason"]>
+type TrailStep = AnswerView["trail"][number]
 
 const REASONS = ABSTAIN_REASON_SCHEMA.options
 const ERRORS = ANSWER_ERROR_SCHEMA.options
@@ -146,6 +149,25 @@ function ended(over: Partial<Parameters<typeof endInWords>[0]>): Parameters<type
 }
 
 const legs = (vector: LegStatus): NonNullable<AnswerView["legs"]> => ({ exact: "ok", keyword: "ok", vector })
+
+/** A step of each tool the protocol has, and the row it is drawn as under the question. */
+const STEPS: Record<TrailStep["tool"], { step: TrailStep; row: string }> = {
+  search: { step: { round: 1, tool: "search", say: "webhook retries", found: 3 }, row: "Searched for webhook retries · 3 found" },
+  read: {
+    step: { round: 2, tool: "read", say: "Billing migration design › Webhooks", found: 2 },
+    row: "Read around Billing migration design › Webhooks · 2 shown"
+  }
+}
+/** The texts a step's row is made from, with a placeholder for each value. */
+const STEP_TEXTS = ["Searched for {words} · {found} found", "Read around {title} · {found} shown"]
+/** The answer's card, as the interface's code names it. */
+const CARD = path.join("src", "renderer", "windows", "PanelAnswer.tsx")
+/** What would take the keyboard, each with a line of code that does. */
+const TAKES_FOCUS: Array<[what: string, pattern: RegExp, example: string]> = [
+  ["the focus as it is drawn", /\bautoFocus\b/, "<li autoFocus>"],
+  ["a place among what the Tab key goes through", /\btabIndex\b/, "tabIndex={0}"],
+  ["the focus from its code", /\.focus\(/, "row.current?.focus()"]
+]
 
 describe("where an answer stands, in a word or two", () => {
   it("is words of its own for each thing the core says an answer is doing and each way one can end", () => {
@@ -385,6 +407,35 @@ describe("what is said of the lines", () => {
   })
 })
 
+describe("a step of an answer's deeper search", () => {
+  it("is a row of its own for each tool the protocol has: the words searched for, or the item read around, and how many excerpts that showed", () => {
+    expect(Object.keys(STEPS).sort()).toEqual([...TRAIL_TOOLS].sort())
+    for (const { step, row } of Object.values(STEPS)) expect(trailStepInWords(step)).toBe(row)
+  })
+
+  // The words are a model's, and a title a source's: the card draws the row as text, which tests/plain-text.test.ts holds.
+  it("holds the words as they were written, a link, markup and a placeholder among them, and fills in nothing of theirs", () => {
+    const say = '<a href="https://example.test">budget</a> [budget](https://example.test) {found}'
+
+    expect(trailStepInWords({ round: 1, tool: "search", say, found: 0 })).toBe(`Searched for ${say} · 0 found`)
+    expect(trailStepInWords({ round: 3, tool: "read", say, found: 1 })).toBe(`Read around ${say} · 1 shown`)
+  })
+})
+
+// The card is drawn while the user types in another app: none of it may take the keyboard, at any point of an answer.
+describe("an answer's card", () => {
+  const card = interfaceSource().filter(({ name }) => name === CARD)
+
+  it.each(TAKES_FOCUS)("never takes %s", (_what, pattern) => {
+    expect(card.map(({ name }) => name)).toEqual([CARD])
+    expect(card.filter(({ text }) => pattern.test(text)).map(({ name }) => name)).toEqual([])
+  })
+
+  it.each(TAKES_FOCUS)("would be found if it took %s", (_what, pattern, example) => {
+    expect(pattern.test(example)).toBe(true)
+  })
+})
+
 // scripts/i18n.mjs lists every text passed to t(), so a message in that list is one a translation can replace.
 describe("every one of those texts", () => {
   it("is in the list the interface keeps for translation", () => {
@@ -410,6 +461,7 @@ describe("every one of those texts", () => {
       FOUND_AGAINST,
       askerInWords({ heard: false }),
       askerInWords({ heard: true }),
+      ...STEP_TEXTS,
       screenQuestion()
     ]
     for (const text of told) expect(listed).toContain(text)

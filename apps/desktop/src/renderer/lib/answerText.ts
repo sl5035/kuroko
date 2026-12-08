@@ -4,6 +4,7 @@ import { dayInWords } from "./meetings"
 
 type AnswerError = NonNullable<AnswerView["error"]>
 type SearchLegs = NonNullable<AnswerView["legs"]>
+type TrailStep = AnswerView["trail"][number]
 
 // Each switch below has a case for every value the protocol's own type allows and no default: a value the protocol
 // gains leaves the function without a return for it, which the compiler refuses.
@@ -138,6 +139,16 @@ function meaningInWords(status: SearchLegs["vector"]): string | null {
       return t("Keyword search only: search by meaning was too slow this time.")
     case "failed":
       return t("Keyword search only: search by meaning failed this time.")
+  }
+}
+
+/** A step of an answer's deeper search, as a row: the words it searched for, or the item it read around, and what that showed. */
+export function trailStepInWords({ tool, say, found }: TrailStep): string {
+  switch (tool) {
+    case "search":
+      return t("Searched for {words} · {found} found", { words: say, found })
+    case "read":
+      return t("Read around {title} · {found} shown", { title: say, found })
   }
 }
 

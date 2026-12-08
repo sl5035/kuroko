@@ -14,7 +14,8 @@ import {
   searchInWords,
   sourceOrigin,
   sourceTitle,
-  standingInWords
+  standingInWords,
+  trailStepInWords
 } from "@/lib/answerText"
 import { plainError } from "@/lib/errors"
 import { cn } from "@/lib/utils"
@@ -76,11 +77,11 @@ interface PanelAnswerProps {
 }
 
 /**
- * A question and the answer the core gives it. A line is the text the core sent, drawn as text: nothing in it becomes
- * a link, a picture or markup. A source is opened by the shell, which is named the answer and the source's number.
+ * A question and the answer the core gives it. A line or a step is the text the core sent, drawn as text: nothing in it
+ * becomes a link, a picture or markup. A source is opened by the shell, which is named the answer and the source's number.
  */
 export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource, onDescribeSource, ...controls }: PanelAnswerProps) {
-  const { answerId, question, lines } = answer
+  const { answerId, question, lines, trail } = answer
   const sources = standingSources(answer)
   const [open, setOpen] = useState<number | null>(null)
   const notConfirmed = notConfirmedInWords(answer)
@@ -97,6 +98,13 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
         <span className="mr-1.5 text-meta font-medium text-fg-4">{askerInWords(answer)}</span>
         {question}
       </p>
+      {trail.length > 0 && (
+        <ol className="mb-2 space-y-0.5 pl-3 text-meta text-fg-4">
+          {trail.map((step, i) => (
+            <li key={i}>{trailStepInWords(step)}</li>
+          ))}
+        </ol>
+      )}
       {lines.map((line, i) =>
         line.state === "withdrawn" ? (
           <WithdrawnLine key={i} line={line} />
