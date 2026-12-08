@@ -19,7 +19,7 @@ import {
   type Db,
   type MeetingChannel
 } from "../../src/store/index"
-import { confirming, isLineCheck } from "../../src/testing/index"
+import { confirming, isLineCheck, type ReplyStep } from "../../src/testing/index"
 import {
   chunkTitled,
   DESIGN_TITLE,
@@ -912,6 +912,21 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     expect(isAnswerHidden(bench.db, answerId)).toBe(false)
   })
 
+  // The store keeps no line of an answer that told none, as of one an erasure emptied: a press of Answer for its line shows it.
+  test("shows one that ended not recorded, having told no line, as it ended", async () => {
+    const { bench, answers, llm, published } = await preparing()
+    llm.reply(["NOT_RECORDED\n"])
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+
+    const shown = answers.reveal(answerId)
+
+    expect(shown).toBe(true)
+    expect(published.at(0)).toEqual({ event: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } })
+    expect(published.at(-1)).toMatchObject({ event: "answer.done", params: { answerId, outcome: "not_recorded", reason: "model_said_so" } })
+    expect(isAnswerHidden(bench.db, answerId)).toBe(false)
+  })
+
   test("shows nothing for a typed answer, an id no answer has, or a prepared answer that was erased", async () => {
     const { answers, llm, peer, published } = await preparing()
     llm.replyAlways(ownerReply)
@@ -1012,6 +1027,21 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     expect(bench.db.all("SELECT kind FROM job")).toEqual([...queued, { kind: TRUNCATE_LOG_JOB }])
   })
 
+  // One that told a line is refused by the store's read alone; one that told none, only because what was kept of it is gone.
+  test("lets go of what it kept of the answers it erased: one stopped before it told a line is never shown after", async () => {
+    const { answers, llm, published } = await preparing()
+    llm.reply(() => [{ pauseMs: 60_000 }])
+    const { answerId, observed } = prepared(answers)
+    await until(observed, (event) => event.type === "state" && event.state === "generating")
+
+    const erased = answers.eraseUnshown(MEETING)
+    const shown = answers.reveal(answerId)
+
+    expect(erased).toBe(1)
+    expect(shown).toBe(false)
+    expect(published).toEqual([])
+  })
+
   test("publishes nothing of a prepared answer whose meeting is erased, whether it had ended or is stopped by the erasure, then or later", async () => {
     const { bench, answers, llm, published } = await preparing()
     llm.reply(ownerReply).reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
@@ -1097,5 +1127,25 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     expect(bench.logger.records.filter(({ event }) => event === "timing")).toMatchObject([
       { scope: "answer", fields: { answerId, trigger: "suggested", outcome: "cancelled" } }
     ])
+  })
+
+  test("is stopped with every other answer as a core stops, shown or still held: each ends as cancelled, and only the shown one's end is told", async () => {
+    const { bench, answers, llm, published } = await preparing()
+    const pausingAfterItsFirstLine = (request: LlmRequest): ReplyStep[] => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }]
+    llm.reply(pausingAfterItsFirstLine).reply(pausingAfterItsFirstLine)
+    const shownOne = prepared(answers)
+    const heldOne = prepared(answers)
+    await until(shownOne.observed, (event) => event.type === "line")
+    await until(heldOne.observed, (event) => event.type === "line")
+    answers.reveal(shownOne.answerId)
+
+    answers.cancelAll()
+    const states = [shownOne, heldOne].map(({ answerId }) => readAnswer(bench.db, answerId)?.state)
+
+    expect(states).toEqual(["cancelled", "cancelled"])
+    expect(published.filter(({ event }) => event === "answer.done")).toMatchObject([
+      { params: { answerId: shownOne.answerId, outcome: "cancelled" } }
+    ])
+    expect(heldOne.observed.events.at(-1)).toMatchObject({ type: "end", answerId: heldOne.answerId, outcome: "cancelled" })
   })
 })
