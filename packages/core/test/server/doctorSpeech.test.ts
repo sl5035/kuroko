@@ -1,9 +1,10 @@
 import type { DoctorCheck } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { CONNECTORS } from "../../src/connectors/registry"
 import { createAllowList } from "../../src/platform/http"
 import { doctorHandlers } from "../../src/server/doctor"
 import { writeSettings } from "../../src/store/index"
-import { RecordedHttp, type ScriptedSocket } from "../../src/testing/index"
+import { createTestPlatform, RecordedHttp, type ScriptedSocket } from "../../src/testing/index"
 import { NEVER, openBench, START, TurnHoldingClock, type Bench } from "../ingest/support"
 import { audioOf, hasSettled, kindsOf, textsOf } from "../live/stt/support"
 import { eventLoopTurn, liveParts, modelsOver, STT_KEYS } from "./support"
@@ -35,14 +36,23 @@ function failing(code: number, text: string): string {
 
 /**
  * The doctor's methods as a core builds them over a bench whose core holds the speech-to-text keys given, with the real
- * providers on scripted sockets. `run` has the doctor run its checks once, for a caller whose connection closes when
- * `signal` aborts.
+ * providers on scripted sockets, and runs no account of a source. `run` has the doctor run its checks once, for a caller
+ * whose connection closes when `signal` aborts.
  */
 function doctorHolding(keys: Record<string, string>, bench: Bench = openBench()) {
-  const { stt, sessionService, sockets } = liveParts({ bench, secrets: keys })
+  const { stt, sessionService, sockets, secrets } = liveParts({ bench, secrets: keys })
   const { models } = modelsOver(bench)
   const http = new RecordedHttp([], { allowList: createAllowList(), clock: bench.clock, logger: bench.logger })
-  const handlers = doctorHandlers({ ...bench, vectorSearch: false, models, stt, sessionService, http })
+  const { files, workers } = createTestPlatform()
+  const sources = {
+    connectors: CONNECTORS,
+    secrets,
+    sockets,
+    files,
+    workers,
+    settings: () => ({ "sources.endpoints": {} })
+  }
+  const handlers = doctorHandlers({ ...bench, ...sources, vectorSearch: false, models, stt, sessionService, http })
   const run = async (signal: AbortSignal = NEVER): Promise<DoctorCheck[]> => {
     const call = { connectionId: "connection-1", signal, afterResponse: () => {}, publish: () => {} }
     return (await handlers["doctor.run"]({}, call)).checks

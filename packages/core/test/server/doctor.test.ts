@@ -2,16 +2,17 @@ import fs from "node:fs"
 import path from "node:path"
 import { type DoctorCheck, JSON_RPC_SUCCESS_RESPONSE_SCHEMA, METHODS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { CONNECTORS } from "../../src/connectors/registry"
 import type { ProviderName } from "../../src/models/types"
 import { createAllowList } from "../../src/platform/http"
 import { doctorHandlers } from "../../src/server/doctor"
 import type { CallContext } from "../../src/server/rpc"
 import { type Db, MIGRATIONS, openDatabase, queueUnit, type SqlValue, truncateLog, writeChunk } from "../../src/store/index"
-import { FakeClock, MemoryLogger, RecordedHttp } from "../../src/testing/index"
+import { createTestPlatform, FakeClock, MemoryLogger, RecordedHttp, ScriptedSource } from "../../src/testing/index"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
-import { at, NEVER, openBench, START, TurnHoldingClock, type Bench } from "../ingest/support"
+import { at, NEVER, openBench, openTrackerBench, START, TRACKER_ACCOUNT, TurnHoldingClock, type Bench } from "../ingest/support"
 import { closing, tempDir } from "../store/support"
-import { eventLoopTurn, greetedPeer, liveParts, modelsOver, serveRpc } from "./support"
+import { eventLoopTurn, greetedPeer, liveParts, modelsOver, serveRpc, STT_KEYS } from "./support"
 
 // The embedding model the OpenAI key gives a core whose settings choose none.
 const OPENAI_EMBEDDING = { model: "text-embedding-3-small", dimensions: 512 }
@@ -33,12 +34,25 @@ interface DoctorOptions {
 
 /**
  * The doctor's methods as a core builds them over a bench: with the models a bench builds, the session a core runs on the
- * bench and its speech-to-text provider, for which it holds no key, and what the options name.
+ * bench and its speech-to-text provider, for which it holds no key, the real connectors, of which it runs no account (the
+ * bench's own is a loaded workspace's), and what the options name.
  */
 function doctorOn(bench: Bench, { keys = [], db = bench.db, http = unreplied(bench) }: DoctorOptions = {}) {
   const { models } = modelsOver(bench, keys)
-  const { stt, sessionService } = liveParts({ bench })
-  return { sessionService, handlers: doctorHandlers({ ...bench, db, vectorSearch: db.vectorSearch, models, stt, sessionService, http }) }
+  const { stt, sessionService, secrets, sockets } = liveParts({ bench })
+  const { files, workers } = createTestPlatform()
+  const sources = {
+    connectors: CONNECTORS,
+    secrets,
+    sockets,
+    files,
+    workers,
+    settings: () => ({ "sources.endpoints": {} })
+  }
+  return {
+    sessionService,
+    handlers: doctorHandlers({ ...bench, ...sources, db, vectorSearch: db.vectorSearch, models, stt, sessionService, http })
+  }
 }
 
 /** The doctor's method on a socket, over what `doctorOn` builds: each call of what it answers with runs the checks once. */
@@ -343,6 +357,35 @@ describe("doctor.checkStore", () => {
 
     expect({ checked: quickChecks(ran).length, waiting: clock.waiting }).toEqual({ checked: 1, waiting: 0 })
     expect(await checking).toEqual({ check: { id: "store", status: "unknown", code: "meeting_live", fields: {} } })
+  })
+})
+
+describe("doctor.run, on the checks that ask a provider or a source", () => {
+  test("runs them side by side and logs each as it ends, then answers with them after the clock, the speech key's first", async () => {
+    // Each check of the tracker's accounts waits a second before it answers.
+    const bench = openTrackerBench(new ScriptedSource({ source: "linear" }).checking({ pauseMs: 1_000 }))
+    const { stt, sessionService, sockets } = liveParts({ bench, secrets: { "deepgram.apiKey": STT_KEYS["deepgram.apiKey"] } })
+    const { models } = modelsOver(bench)
+    const handlers = doctorHandlers({ ...bench.seams, vectorSearch: false, models, stt, sessionService })
+    const checking = Promise.resolve(handlers["doctor.run"]({}, callOn(NEVER)))
+    await eventLoopTurn()
+    // Both have asked, and neither has an answer: the stream waits for the test to open it, the account's check for the clock.
+    const atTheStart = { streams: sockets.sockets.length, checks: bench.tracker.calls.length }
+    bench.clock.advance(1_000)
+    await eventLoopTurn()
+    bench.clock.advance(1_000)
+    sockets.last().open()
+    const { checks } = await checking
+
+    expect(atTheStart).toEqual({ streams: 1, checks: 1 })
+    expect(checks.map(({ id }) => id)).toEqual(["store", "vectors", "clock", "key.deepgram", `source.${TRACKER_ACCOUNT}`])
+    expect(bench.logger.records.filter(({ scope }) => scope === "doctor").map(({ fields }) => fields)).toEqual([
+      { id: "store", status: "ok", code: "store_ok", ms: 0 },
+      { id: "vectors", status: "warn", code: "vectors_off", ms: 0 },
+      { id: `source.${TRACKER_ACCOUNT}`, status: "ok", code: "source_ok", ms: 1_000 },
+      { id: "key.deepgram", status: "ok", code: "key_ok", ms: 2_000 },
+      { id: "clock", status: "unknown", code: "no_server_time", ms: 0 }
+    ])
   })
 })
 

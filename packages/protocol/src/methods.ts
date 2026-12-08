@@ -266,7 +266,18 @@ export const DOCTOR_CODES = {
   store: ["store_ok", "store_checked", "store_damaged", "meeting_live"],
   vectors: ["vectors_ok", "vectors_off", "no_embedding_model"],
   clock: ["clock_ok", "clock_off", "clock_wrong", "no_server_time"],
-  key: ["key_ok", "key_rejected", "key_restricted", "rate_limited", "no_reply", "unavailable", "check_failed", "meeting_live"]
+  key: ["key_ok", "key_rejected", "key_restricted", "rate_limited", "no_reply", "unavailable", "check_failed", "meeting_live"],
+  source: [
+    "source_ok",
+    "key_rejected",
+    "key_restricted",
+    "rate_limited",
+    "no_reply",
+    "unavailable",
+    "no_credential",
+    "other_identity",
+    "check_failed"
+  ]
 } as const
 
 /** The codes of each kind of the core's checks, as types: the typecheck asks a table of words keyed by them for every code. */
@@ -335,8 +346,8 @@ export const METHODS = {
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
   "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
-  // Runs the core's checks and answers with each one's status and code, in a fixed order, storing nothing. The one that asks
-  // a provider has 10 seconds, and the clock is read once it has ended. Run only when somebody asks.
+  // Runs the core's checks and answers with each one's status and code, in a fixed order, storing nothing. Those that ask a
+  // provider or a source run side by side, each within 10 seconds, and the clock is read once they have ended. Run only when somebody asks.
   "doctor.run": {
     params: NOTHING_SCHEMA,
     result: z.strictObject({ checks: z.array(DOCTOR_CHECK_SCHEMA) }),

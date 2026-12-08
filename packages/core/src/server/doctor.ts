@@ -1,19 +1,18 @@
 import fs from "node:fs"
 import { type DoctorCheck, type DoctorCodes, RpcError } from "@kuroko/protocol"
+import type { ConnectorSeams } from "../ingest/accounts"
 import type { ModelRunner } from "../models/types"
-import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
-import type { Http } from "../platform/http"
-import type { Logger } from "../platform/logger"
 import type { Db } from "../store/database"
 import { schemaVersion } from "../store/migrate"
 import { countVectors, findVectorIndex } from "../store/vectors"
+import { sourceChecks } from "./doctorSources"
 import { speechKeyCheck } from "./doctorSpeech"
 import type { ServiceHandlers } from "./rpc"
 import type { SessionService } from "./session"
 import type { SttChoice } from "./stt"
 
-/** How long a check that asks a provider has, from its start: less than the 15 seconds a window waits for any call. */
+/** How long a check that asks a provider or a source has, from its start: less than the 15 seconds a window waits for any call. */
 export const DOCTOR_LIMIT_MS = 10_000
 /** How far this Mac's clock may stand from a server's, either way, before the clock check warns. */
 export const CLOCK_WARN_MS = 60_000
@@ -22,7 +21,8 @@ export const CLOCK_FAIL_MS = 300_000
 /** How old a server's time may be and still be compared: an older one says nothing of this Mac's clock now. */
 export const SERVER_TIME_KEPT_MS = 3_600_000
 
-export interface DoctorDependencies {
+/** What the doctor reads and asks through: what builds each account's connector, whose `http` also keeps servers' clocks, and these. */
+export interface DoctorDependencies extends ConnectorSeams {
   /** The database: `db.file` names its file, whose log file's size is reported beside it. */
   db: Db
   /** Whether the vector extension loaded: without it nothing is searched by meaning. */
@@ -32,10 +32,6 @@ export interface DoctorDependencies {
   stt: SttChoice
   /** Where the meeting session stands: while a meeting is in session no table is checked and no key is tried. */
   sessionService: Pick<SessionService, "standing">
-  /** What servers' replies said of their clocks: this Mac's is held to the newest. */
-  http: Pick<Http, "serverTime">
-  clock: Clock
-  logger: Logger
 }
 
 type Check = (dependencies: DoctorDependencies) => DoctorCheck
@@ -57,14 +53,22 @@ export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHa
     return ended(check(dependencies), startedAt)
   }
 
-  /** Runs the check that asks a provider until it ends, which it does by the limit or once the caller has gone, and logs it. */
+  /**
+   * Runs the checks that ask a provider or a source side by side until each has ended, by the limit at the latest or once
+   * the caller has gone, and logs each as it ends. The speech-to-text key's comes first, then each account's.
+   */
   async function askedChecks(caller: AbortSignal): Promise<DoctorCheck[]> {
     const startedAt = clock.monotonic()
     const limit = new AbortController()
     const cancelLimit = clock.setTimeout(() => limit.abort(), DOCTOR_LIMIT_MS)
+    const signal = AbortSignal.any([caller, limit.signal])
     try {
-      const speech = await speechKeyCheck(dependencies, AbortSignal.any([caller, limit.signal]))
-      return speech === undefined ? [] : [ended(speech, startedAt)]
+      const asked: Promise<DoctorCheck | undefined>[] = [speechKeyCheck(dependencies, signal), ...sourceChecks(dependencies, signal)]
+      // Each is logged as it ends, and keeps its place in the answer whenever that was.
+      const checks = await Promise.all(
+        asked.map((asking) => asking.then((found) => (found === undefined ? [] : [ended(found, startedAt)])))
+      )
+      return checks.flat()
     } finally {
       cancelLimit()
     }

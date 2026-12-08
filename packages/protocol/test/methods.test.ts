@@ -127,7 +127,8 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
         { id: "store", status: "ok", code: "store_ok", fields: { schemaVersion: 9, databaseBytes: 48_234_496, logBytes: 4_128_272 } },
         { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} },
         { id: "clock", status: "warn", code: "clock_off", fields: { host: "api.github.com", macAheadMs: -95_310 } },
-        { id: "key.deepgram", status: "fail", code: "key_rejected", fields: { provider: "deepgram", customAddress: false, status: 401 } }
+        { id: "key.deepgram", status: "fail", code: "key_rejected", fields: { provider: "deepgram", customAddress: false, status: 401 } },
+        { id: "source.01JE0ACCT00000000000000001", status: "warn", code: "key_restricted", fields: { source: "github", missing: 2 } }
       ]
     }
   },
@@ -706,10 +707,10 @@ describe("the method table", () => {
     // The lists are what a core answers with, not what the schema takes: a window that knows fewer codes takes a newer core's checks.
     it("takes a check whose kind and code no list here holds, with a string, a number, a flag and nothing among its fields", () => {
       const newer = withCheck({
-        id: "source.01JE0ACCT00000000000000001",
+        id: "backups.daily",
         status: "unknown",
-        code: "no_reply",
-        fields: { source: "github", missing: 0, customAddress: false, until: null }
+        code: "backup_unread",
+        fields: { folder: "backups", kept: 0, encrypted: false, lastAt: null }
       })
 
       expect(result.parse(newer)).toStrictEqual(newer)
@@ -2582,6 +2583,16 @@ describe("the method table", () => {
       readonly clock: "clock_ok" | "clock_off" | "clock_wrong" | "no_server_time"
       readonly key:
         "key_ok" | "key_rejected" | "key_restricted" | "rate_limited" | "no_reply" | "unavailable" | "check_failed" | "meeting_live"
+      readonly source:
+        | "source_ok"
+        | "key_rejected"
+        | "key_restricted"
+        | "rate_limited"
+        | "no_reply"
+        | "unavailable"
+        | "no_credential"
+        | "other_identity"
+        | "check_failed"
     }>()
   })
 
