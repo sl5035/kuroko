@@ -1,12 +1,24 @@
-import type { MethodResult } from "@kuroko/protocol"
+import type { MethodResult, SecretName, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { sourceKind } from "./sources"
+import { durationInDigits } from "./usage"
 
 /** One entry of what was read from the memory, as the core lists it: an answer's reads, or reads that served none. */
 type Read = MethodResult<"audit.reads">["reads"][number]
 type Excerpt = Read["excerpts"][number]
+
+/** What was sent to one provider, as the core counts it: the calls of one role, or the streams of one channel. */
+type Calls = MethodResult<"audit.sends">["models"][number]
+type Streams = MethodResult<"audit.sends">["speech"][number]
+
+/** A provider a key can be saved for, as the settings name it: of language models, or of speech-to-text. */
+type Provider = NonNullable<Settings["models.embedding"]>["provider"] | NonNullable<Settings["stt.provider"]>
+/** A role the core counts model calls under: one the settings give a model, or the embedding model's. */
+type CallRole = keyof Settings["models.roles"] | "embed"
+/** The settings that can send a provider's requests to an address in place of its own. */
+type Endpoints = Pick<Settings, "models.endpoints" | "stt.endpoints">
 
 /** An excerpt that is still there, as its source and its title now. */
 interface KeptExcerpt {
@@ -28,6 +40,20 @@ export interface ReadRow {
   excerpts: string[]
 }
 
+/** One provider and kind of thing sent from this Mac, in words: a row of Activity. */
+export interface SentRow {
+  /** The provider it went to, in words, or by the core's name for one this window has no words for. */
+  to: string
+  /** What was sent, or that nothing was, to a provider whose key is saved. */
+  what: string
+  /** How many calls, with how many of them failed, or how many streams; null where nothing was sent. */
+  count: string | null
+  /** When the last was sent; null where nothing was sent. */
+  last: string | null
+  /** That streams were also sent names to listen for, and where an address set in the settings took the requests. */
+  note: string | null
+}
+
 // The parts of Kuroko that record what they read, by the name each records itself under: another is shown by that name.
 const READER_WORDS: Readonly<Record<string, string>> = {
   answer: t("An answer"),
@@ -36,6 +62,34 @@ const READER_WORDS: Readonly<Record<string, string>> = {
 
 // The source the core names a meeting's lines by: Sources does not list it, and the meetings have a section of their own.
 const MEETINGS_SOURCE = "meeting"
+
+// A line for each provider the settings name, which the compiler asks for, in the order Keys lists them: its name, its
+// key, and the setting that can send its requests to another address.
+const PROVIDERS: Record<Provider, { name: string; key: SecretName; endpoints: keyof Endpoints }> = {
+  openai: { name: t("OpenAI"), key: "openai.apiKey", endpoints: "models.endpoints" },
+  anthropic: { name: t("Anthropic"), key: "anthropic.apiKey", endpoints: "models.endpoints" },
+  assemblyai: { name: t("AssemblyAI"), key: "assemblyai.apiKey", endpoints: "stt.endpoints" },
+  deepgram: { name: t("Deepgram"), key: "deepgram.apiKey", endpoints: "stt.endpoints" }
+}
+
+// What a call of each role carries, which the compiler asks for: a role it has no words for is shown by the core's name.
+const CALL_WORDS: Record<CallRole, string> = {
+  "answer.fast": t(
+    "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"
+  ),
+  "answer.deep": t(
+    "Questions for a deeper answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"
+  ),
+  classify: t("Lines of answers, with their excerpts, to check them, and lines of meetings, to tell a question"),
+  extract: t("Items from your sources, to read facts from"),
+  embed: t("The text of your sources' items and meetings, and questions, to search by meaning")
+}
+
+// A meeting's audio by its channel, which the compiler asks for: the channel is the speaker.
+const AUDIO_WORDS: Record<Streams["channel"], (duration: string) => string> = {
+  microphone: (duration) => t("Meeting audio from your microphone: {duration}", { duration }),
+  system: (duration) => t("Meeting audio from the other side: {duration}", { duration })
+}
 
 function isKept(excerpt: Excerpt): excerpt is KeptExcerpt {
   return excerpt.source !== null && excerpt.title !== null
@@ -86,4 +140,94 @@ export function readRows(reads: MethodResult<"audit.reads">["reads"], now: Date)
     count: countInWords(read),
     excerpts: read.excerpts.map(excerptInWords)
   }))
+}
+
+function isProvider(provider: string): provider is Provider {
+  return Object.hasOwn(PROVIDERS, provider)
+}
+
+function isCallRole(role: string): role is CallRole {
+  return Object.hasOwn(CALL_WORDS, role)
+}
+
+function providerInWords(provider: string): string {
+  return isProvider(provider) ? PROVIDERS[provider].name : provider
+}
+
+function callsInWords({ calls, failed }: Calls): string {
+  if (calls === 1) return failed === 0 ? t("1 call") : t("1 call, which failed")
+  const count = counted(calls)
+  return failed === 0 ? t("{count} calls", { count }) : t("{count} calls, {failed} of them failed", { count, failed: counted(failed) })
+}
+
+function streamsInWords(streams: number): string {
+  return streams === 1 ? t("1 stream") : t("{count} streams", { count: counted(streams) })
+}
+
+function lastInWords(lastAt: string, now: Date): string {
+  return t("Last sent: {day}, {time}", { day: dayInWords(new Date(lastAt), now), time: timeOfDay(lastAt) })
+}
+
+function keytermsNote(keyterms: number): string | null {
+  if (keyterms === 0) return null
+  if (keyterms === 1) return t("1 of these streams was also sent names to listen for, from your own terms and your sources.")
+  return t("{count} of these streams were also sent names to listen for, from your own terms and your sources.", {
+    count: counted(keyterms)
+  })
+}
+
+/** That the settings send a provider's requests to an address of their own, named by its host alone; null where they do not. */
+function addressNote(provider: string, endpoints: Readonly<Record<string, string | undefined>>): string | null {
+  const address = Object.hasOwn(endpoints, provider) ? endpoints[provider] : undefined
+  if (address === undefined) return null
+  return t("Its requests go to the address set in Kuroko's settings, {host}, not to {provider}'s own.", {
+    host: new URL(address).host,
+    provider: providerInWords(provider)
+  })
+}
+
+/** Notes as one, each a sentence of its own; null where there is none. */
+function together(...notes: Array<string | null>): string | null {
+  const said = notes.filter((note) => note !== null)
+  return said.length === 0 ? null : said.join(" ")
+}
+
+/**
+ * A row for each provider and kind of thing sent, in the order the core lists them: the model calls by provider and
+ * role, then the streams by provider and channel. After them a row for each provider whose key is saved and that was
+ * sent nothing, so that every provider that can be sent anything is listed. Each time by this Mac's clock, as seen from `now`.
+ */
+export function sentRows(
+  sends: MethodResult<"audit.sends">,
+  keys: MethodResult<"secrets.status">["secrets"],
+  settings: Endpoints,
+  now: Date
+): SentRow[] {
+  const calls = sends.models.map((sent) => ({
+    to: providerInWords(sent.provider),
+    what: isCallRole(sent.role) ? CALL_WORDS[sent.role] : sent.role,
+    count: callsInWords(sent),
+    last: lastInWords(sent.lastAt, now),
+    note: addressNote(sent.provider, settings["models.endpoints"])
+  }))
+  const streams = sends.speech.map((sent) => ({
+    to: providerInWords(sent.provider),
+    what: AUDIO_WORDS[sent.channel](durationInDigits(sent.audioMs)),
+    count: streamsInWords(sent.streams),
+    last: lastInWords(sent.lastAt, now),
+    note: together(keytermsNote(sent.keyterms), addressNote(sent.provider, settings["stt.endpoints"]))
+  }))
+  const held = new Set(keys.filter(({ set }) => set).map(({ name }) => name))
+  const sentTo = new Set([...sends.models, ...sends.speech].map(({ provider }) => provider))
+  const unused = Object.keys(PROVIDERS)
+    .filter(isProvider)
+    .filter((provider) => held.has(PROVIDERS[provider].key) && !sentTo.has(provider))
+  const nothing = unused.map((provider) => ({
+    to: PROVIDERS[provider].name,
+    what: t("Nothing sent in the last seven days."),
+    count: null,
+    last: null,
+    note: addressNote(provider, settings[PROVIDERS[provider].endpoints])
+  }))
+  return [...calls, ...streams, ...nothing]
 }
