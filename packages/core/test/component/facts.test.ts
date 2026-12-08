@@ -2,13 +2,14 @@ import fs from "node:fs"
 import path from "node:path"
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
-import { personRef } from "../../src/connectors/contract"
+import { personRef, type PayloadOf } from "../../src/connectors/contract"
 import { entityIdOf, identityIdOf } from "../../src/ledger/ids"
 import { openDatabase, readIdentity, readPrincipal, type Db } from "../../src/store/index"
-import { FakeClock, MemoryLogger, type TempHome, type TestCore } from "../../src/testing/index"
-import { issue, START } from "../ingest/support"
+import { FakeClock, MemoryLogger, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { at, issue, NUMBER_FOURTEEN, numberFourteen, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { caughtUp, clockAtStart, withAccount } from "./support"
 
 type Stretch = MethodResult<"facts.get">["facts"][number]["history"][number]
 type Value = Pick<Stretch, "valueKind" | "valueKey" | "text" | "category">
@@ -209,5 +210,44 @@ describe("a core that starts on a folder whose items an earlier build stored", (
       { label: "ENG-101" },
       { label: "ENG-102" }
     ])
+  })
+})
+
+describe("an issue its code host made a pull request and then merged, each version read as it came", () => {
+  test("is one subject: no version set aside, its number names the pull request, open then merged, and only its id is told", async () => {
+    const host = new ScriptedSource({ source: "github" })
+    host.stream("issues").yields([numberFourteen("issue", 1)])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(host, clock)
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const asIssue = await client.call("facts.get", { key: "#14" })
+
+    // Made a pull request under its number, so under its id, and then merged: each version read when the source is next asked.
+    const merged: Partial<PayloadOf<"issue">> = { fields: { status: "merged", assignee: null }, statusCategory: "done" }
+    for (const version of [numberFourteen("pull_request", 5), numberFourteen("pull_request", 9, merged)]) {
+      host.stream("issues").yields([version])
+      clock.advance(60_000)
+      await caughtUp(testCore, db)
+    }
+    const { accounts } = await client.call("sources.list", {})
+    const asMerged = await client.call("facts.get", { key: "#14" })
+
+    const subject = { id: entityIdOf({ accountId, source: "github", objectId: NUMBER_FOURTEEN }), label: "#14", source: "github" }
+    expect(asIssue.subject).toEqual({ ...subject, type: "issue" })
+    // Every version stored, none of them a failure of the item: an issue made a pull request is one object.
+    expect(accounts).toMatchObject([{ accountId, events: 3, failures: 0, streams: [{ stream: "issues", setAside: 0 }] }])
+    // No version holds a change, so each state stands from the version that showed it; with no id, a state is keyed by its name.
+    const mergedNow = stretch(state("merged", "merged", "done"), at(9), { basis: "observed" })
+    const openBefore = stretch(state("open", "open", "started"), at(1), { validTo: at(9), basis: "observed" })
+    expect(asMerged).toEqual({
+      subject: { ...subject, type: "pull_request" },
+      facts: [{ predicate: "status", single: true, current: [mergedNow], replaced: openBefore, history: [mergedNow, openBefore] }]
+    })
+    // Once as its state was first read and once as it was merged: the version that made it a pull request changed no fact.
+    expect(told).toEqual([[subject.id], [subject.id]])
   })
 })
