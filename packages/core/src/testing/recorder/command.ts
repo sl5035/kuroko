@@ -67,7 +67,7 @@ const FLAGS = {
 } as const
 const UNREADABLE = "the options cannot be read"
 const REPLACE_WHAT = "--replace takes <text>=<made-up>, in plain characters with no quote, the made-up text of four or more"
-const optionsSchema = z.record(z.string(), z.json())
+const OPTIONS_SCHEMA = z.record(z.string(), z.json())
 // A text of the account, an equals sign and the made-up text: each of printable ASCII with neither a quote nor a backslash, which
 // a JSON body holds as it was typed. The first holds no equals sign, so a pair is split at its first one.
 const WRITTEN_AS = /^([\x20\x21\x23-\x3c\x3e-\x5b\x5d-\x7e]{1,200})=([\x20\x21\x23-\x5b\x5d-\x7e]{1,200})$/
@@ -154,9 +154,9 @@ function instantOf(text: string, flag: string): string {
 }
 
 /** The JSON object `--options` gives; a text that is none is refused. */
-function optionsOf(text: string): z.output<typeof optionsSchema> {
+function optionsOf(text: string): z.output<typeof OPTIONS_SCHEMA> {
   try {
-    return optionsSchema.parse(JSON.parse(text))
+    return OPTIONS_SCHEMA.parse(JSON.parse(text))
   } catch {
     // The parser's message quotes what was typed: that the flag cannot be read is all that is said.
     throw new RecorderUsageError("--options cannot be read")

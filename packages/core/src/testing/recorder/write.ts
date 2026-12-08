@@ -10,7 +10,7 @@ import { RecordingStoppedError } from "./tape"
 /** The name of the file a recorder writes: `fixtures/recordings/<source>/recorded.json`. */
 export const RECORDED = "recorded"
 
-const jsonSchema = z.json()
+const JSON_SCHEMA = z.json()
 
 type FileExchange = NonNullable<RecordedSourceFile["exchanges"]>[number]
 
@@ -39,10 +39,10 @@ export function writeRecording(file: RecordedSourceFile, root?: string): string 
 }
 
 /** A body as a file holds it: the JSON it is, or its text where that JSON written out again would be another text. */
-function filed(body: string | undefined): { body?: string; json?: z.output<typeof jsonSchema> } {
+function filed(body: string | undefined): { body?: string; json?: z.output<typeof JSON_SCHEMA> } {
   if (body === undefined) return {}
   try {
-    const json = jsonSchema.parse(JSON.parse(body))
+    const json = JSON_SCHEMA.parse(JSON.parse(body))
     // The double matches a request's body to the letter and plays a response's as it was said: neither is laid out anew.
     return JSON.stringify(json) === body ? { json } : { body }
   } catch {

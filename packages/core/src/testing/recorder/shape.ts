@@ -3,6 +3,7 @@ import path from "node:path"
 import { z } from "zod"
 import type { RecordedExchange } from "../recordedHttp"
 import { recordedSourceFileSchema } from "../recordedSource"
+import { GRAPHQL_BODY_SCHEMA } from "../suiteBench"
 import { recordingFiles, recordingsRoot } from "./scan"
 
 /** The shape of a recorded source: for each kind of request, every JSON path its responses showed, with the types seen there. */
@@ -15,7 +16,6 @@ const SECTIONS = ["credential", "refused", "underPermitted", "rateLimited", "wro
 const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 // The part of a path that names a version of a source's API: it holds a digit and is no id.
 const VERSION = /^v\d+$/
-const graphqlBodySchema = z.object({ query: z.string() })
 
 /** An exchange as a file on disk, a loaded file and a tape hold it: a body is its text or, in a file on disk, the JSON it is. */
 interface Exchange {
@@ -71,7 +71,7 @@ export function shapeDifferences(known: RecordedShape, seen: RecordedShape): { g
 
 /** The name a GraphQL request gives its query, where its body is one and names it. */
 export function operationOf(request: { body?: string; json?: unknown }): string | undefined {
-  const query = graphqlBodySchema.safeParse(jsonOf(request)).data?.query ?? ""
+  const query = GRAPHQL_BODY_SCHEMA.safeParse(jsonOf(request)).data?.query ?? ""
   return /^\s*query\s+(\w+)/.exec(query)?.[1]
 }
 

@@ -71,7 +71,7 @@ export const ACCOUNT = "acct-suite"
  */
 export const BETWEEN_SYNCS_MS = 60_000
 const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"])
-const GRAPHQL_BODY_SCHEMA = z.object({ query: z.string() })
+export const GRAPHQL_BODY_SCHEMA = z.object({ query: z.string() })
 const EVENT_KIND_SCHEMA = z.enum(EVENT_KINDS)
 
 /** Runs `use` on a store of its own whose clock stands at `start`, and removes the store's folder afterwards. */
