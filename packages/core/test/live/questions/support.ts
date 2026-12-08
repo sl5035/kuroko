@@ -1,4 +1,8 @@
+import fs from "node:fs"
+import path from "node:path"
+import { METHODS, type MethodParams } from "@kuroko/protocol"
 import { onTestFinished } from "vitest"
+import { z } from "zod"
 import type { ClaimState } from "../../../src/answer/claimCheck"
 import type { AnswerEvent, AnswerLine, AnswerSink, CitedExcerpt } from "../../../src/answer/engine"
 import type { LineReason, LineState } from "../../../src/answer/fastPath"
@@ -10,19 +14,23 @@ import {
   createQuestionWatch,
   type Candidate,
   type CandidateEnd,
+  type CandidateListener,
   type QuestionWatch
 } from "../../../src/live/questions/watch"
+import type { TranscriptInput } from "../../../src/live/session"
 import type { LlmRequest } from "../../../src/models/types"
 import type { Clock } from "../../../src/platform/clock"
 import { seededRandom } from "../../../src/platform/random"
-import type { NameMatch } from "../../../src/store/aliases"
+import { foldName, type NameMatch } from "../../../src/store/aliases"
 import { eraseUnshownAnswers, insertAnswer, showAnswer, type AnswerOutcome } from "../../../src/store/answers"
-import { meetingCandidates, type CandidateRecord } from "../../../src/store/candidates"
+import { ASK_KINDS, meetingCandidates, type CandidateRecord } from "../../../src/store/candidates"
 import type { Db } from "../../../src/store/database"
-import { appendMeetingLine, insertMeeting, type MeetingChannel, type MeetingLine } from "../../../src/store/meetings"
-import { MemoryLogger } from "../../../src/testing/index"
+import { appendMeetingLine, insertMeeting, meetingLines, type MeetingChannel, type MeetingLine } from "../../../src/store/meetings"
+import { MemoryLogger, type FakeClock, type ReplyStep } from "../../../src/testing/index"
 import { openModelBench, START, type ModelBench } from "../../models/support"
 import { CountingClock } from "../../platform/support"
+import { modelsOver } from "../../server/support"
+import { openBench, request, say as sayOnBench, type Bench } from "../support"
 
 /** The meeting every bench's lines are said in until a test opens another: its id holds no word a test's line says. */
 export const MEETING = "meeting-1"
@@ -405,4 +413,254 @@ export function checkOf(answerId: string, n: number, state: ClaimState, reason =
 /** The end of an answer. */
 export function endOf(answerId: string, outcome: AnswerOutcome): AnswerEvent {
   return { type: "end", answerId, outcome, reason: null, timings: NO_TIMES, legs: null }
+}
+
+const SESSIONS = path.resolve(import.meta.dirname, "../../../../../fixtures/sessions")
+const RECORDING = path.join(SESSIONS, "migration-standup.jsonl")
+const LABELS = path.join(SESSIONS, "migration-standup.labels.json")
+
+const MOMENT_SCHEMA = z.looseObject({ atMs: z.int().nonnegative() })
+const LABELS_SCHEMA = z.array(
+  z.strictObject({
+    turnEndMs: z.int().nonnegative(),
+    label: z.enum(["answerable", "unanswerable", "not_an_ask", "unfinished"]),
+    question: z.string().optional(),
+    kind: z.enum(ASK_KINDS).optional()
+  })
+)
+
+// The other side's turns in the order they end, each by a name of the test's own for what it says.
+export const TURNS = [
+  "hearMe",
+  "migrationOwner",
+  "whoOwnsEng102",
+  "whoOwnsEng102Now",
+  "theoMerged",
+  "standupDay",
+  "raining",
+  "launchDate",
+  "cutoverWindow",
+  "thirtyMinutes",
+  "readOnlyWindow",
+  "halfAnHour",
+  "webhookRetries",
+  "whoReviewed",
+  "whoWroteThe",
+  "migrationDesign",
+  "budgetFor",
+  "wholeMigration",
+  "sixtyWords",
+  "sixtyOneWords",
+  "howLongDoes",
+  "dualWriteRun",
+  ...Array.from({ length: 14 }, (_value, index) => `ask${index + 1}`),
+  "goodbye"
+]
+// How long the classifier takes to reply about a turn of the other side; 300 ms for any turn not named here.
+const REPLY_MS: Readonly<Record<string, number>> = { cutoverWindow: 2_000, webhookRetries: 2_499, whoReviewed: 2_500, whoWroteThe: 800 }
+const REPLY_MS_OTHERWISE = 300
+// Three of the sample workspace's names that the meeting says, folded as the store folds them.
+const KNOWN: ReadonlyMap<string, readonly NameMatch[]> = new Map<string, NameMatch[]>([
+  [foldName("Theo"), [{ kind: "person", principalId: "person-theo" }]],
+  [foldName("ENG-102"), [{ kind: "entity", entityId: "entity-eng-102", type: "issue" }]],
+  [foldName("billing migration"), [{ kind: "entity", entityId: "entity-billing-migration", type: "project" }]]
+])
+
+export type Recorded = { atMs: number } & MethodParams<"session.transcriptEvent">
+export type Label = z.output<typeof LABELS_SCHEMA>[number]
+
+/** A turn of the other side as the recording holds it. */
+export interface Turn {
+  name: string
+  finals: string[]
+  /** Where it ended, in milliseconds into the meeting: what its label and its record say. */
+  endMs: number
+}
+
+/** The recording's events, each read as `kuroko replay` reads one: its moment, and the rest under the method's own schema. */
+export function recording(): Recorded[] {
+  return fs
+    .readFileSync(RECORDING, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const { atMs, ...said } = MOMENT_SCHEMA.parse(JSON.parse(line))
+      return { atMs, ...METHODS["session.transcriptEvent"].params.parse(said) }
+    })
+}
+
+export function labels(): Label[] {
+  return LABELS_SCHEMA.parse(JSON.parse(fs.readFileSync(LABELS, "utf8")))
+}
+
+/** The other side's turns: its finals since its last turn end, up to each of its turn ends. */
+export function turnsOf(events: readonly Recorded[]): Turn[] {
+  const turns: Turn[] = []
+  let finals: string[] = []
+  for (const { kind, channel, text, endMs } of events) {
+    if (channel !== "system") continue
+    if (kind === "final") finals.push(text)
+    if (kind !== "turnEnd") continue
+    turns.push({ name: TURNS[turns.length] ?? `turn ${turns.length + 1}`, finals, endMs })
+    finals = []
+  }
+  return turns
+}
+
+/** The one turn whose last final a heard text ends with; it throws, naming no word, when there is none or more than one. */
+export function turnHeard(turns: readonly Turn[], heard: string): Turn {
+  const found = turns.filter(({ finals }) => {
+    const last = finals.at(-1)
+    return last !== undefined && heard.endsWith(last)
+  })
+  const [turn] = found
+  if (turn === undefined || found.length > 1) throw new Error(`the heard text ends with the last final of ${found.length} turns`)
+  return turn
+}
+
+/** The reply the classifier is scripted to give a request: what the label of its turn says the turn is, once its time has passed. */
+function replyTo(turns: readonly Turn[], labelled: readonly Label[], request: LlmRequest): ReplyStep[] {
+  const turn = turnHeard(turns, heardIn(request))
+  const label = labelled.find(({ turnEndMs }) => turnEndMs === turn.endMs)
+  const asks = label?.label === "answerable" || label?.label === "unanswerable"
+  const reply = asks
+    ? { verdict: "ask", kind: label.kind }
+    : { verdict: label?.label === "unfinished" ? "unfinished" : "no", kind: "other" }
+  return [{ pauseMs: REPLY_MS[turn.name] ?? REPLY_MS_OTHERWISE }, JSON.stringify(reply)]
+}
+
+function heardIn(request: LlmRequest): string {
+  return /<heard>(.*)<\/heard>/s.exec(messageOf(request))?.[1] ?? "no line is heard in this message"
+}
+
+/** What a client's event is to the session, as the server hands it on. */
+function inputOf({ kind, channel, text, startMs, endMs }: Recorded): TranscriptInput {
+  return kind === "turnEnd" ? { type: kind, channel, atMs: endMs } : { type: kind, channel, text, startMs, endMs }
+}
+
+/**
+ * Moves the clock to a moment of the meeting by way of each timer due by then, with a turn of the event loop before the first
+ * move and after each: what one timer lets go on is done before the next runs, as a reply at 2,499 ms is before a cut at 2,500.
+ */
+async function reach(clock: FakeClock, atMs: number): Promise<void> {
+  await clock.turn()
+  for (let due = clock.nextTimerAt(); due !== undefined && due <= atMs; due = clock.nextTimerAt()) {
+    clock.advance(due - clock.monotonic())
+    await clock.turn()
+  }
+  clock.advance(atMs - clock.monotonic())
+}
+
+/** The meeting as it was replayed, and everything the watch for questions did with it. */
+export interface Replay {
+  bench: Bench
+  turns: Turn[]
+  /** The meeting's stored lines, in order. */
+  lines: MeetingLine[]
+  /** The meeting's records in the order they were stored, each with the turn it judged. */
+  records: (CandidateRecord & { turn: string })[]
+  /** Each request to the classifier, in order: the turn it was about, the text it was to judge and the whole message. */
+  requests: { turn: string; heard: string; message: string }[]
+  /** What the listener was told, and when the work on each candidate ended and why, as "migrationOwner asked owner at 9150". */
+  notes: string[]
+  /** Every name the lookup was asked, in order. */
+  looked: string[]
+}
+
+/** What a replay is given in place of its own: the bench it runs on, the events it sends, and what else hears of each candidate. */
+export interface ReplayOptions {
+  /** A bench the test has set up; a new one when omitted. */
+  bench?: Bench
+  /** The events sent, in order; the recording's when omitted. */
+  events?: readonly Recorded[]
+  /** Told each candidate the watch hands on, once the replay has noted it. */
+  listener?: CandidateListener
+}
+
+/**
+ * Replays the labelled meeting through a session that has the real watch for questions, its switch on: each event is sent
+ * at its moment on a fake clock, and the session is finished after the last.
+ */
+export async function replayed({ bench = openBench(), events = recording(), listener: alsoTold }: ReplayOptions = {}): Promise<Replay> {
+  const { clock } = bench
+  const turns = turnsOf(events)
+  const labelled = labels()
+  const turnAt = (endMs: number): string => turns.find((turn) => turn.endMs === endMs)?.name ?? `the turn that ended at ${endMs}`
+  const { models, providers } = modelsOver(bench, ["openai"])
+  providers.openai.replyAlways((asked) => replyTo(turns, labelled, asked))
+  const notes: string[] = []
+  const note = (what: string): void => void notes.push(`${what} at ${clock.monotonic()}`)
+  const listener: CandidateListener = {
+    nominated(candidate) {
+      const { turnEndMs, signal } = candidate
+      note(`${turnAt(turnEndMs)} nominated`)
+      const why = (): string => (signal.reason instanceof CandidateEndedError ? signal.reason.why : "a reason that is no candidate's end")
+      signal.addEventListener("abort", () => note(`${turnAt(turnEndMs)} ended ${why()}`), { once: true })
+      alsoTold?.nominated(candidate)
+    },
+    asked(candidate, kind) {
+      note(`${turnAt(candidate.turnEndMs)} asked ${kind}`)
+      alsoTold?.asked(candidate, kind)
+    }
+  }
+  const looked: string[] = []
+  bench.questions = createQuestionWatch({
+    db: bench.db,
+    clock,
+    random: bench.random,
+    logger: bench.logger,
+    runner: models,
+    lookUp(name) {
+      looked.push(name)
+      return KNOWN.get(name) ?? []
+    },
+    enabled: () => true,
+    listener
+  })
+  const { meetingId } = bench.session.start(request({ source: "transcript" }))
+  for (const event of events) {
+    await reach(clock, event.atMs)
+    sayOnBench(bench, inputOf(event))
+  }
+  await clock.turn()
+  await bench.session.finish()
+  return {
+    bench,
+    turns,
+    lines: meetingLines(bench.db, meetingId),
+    records: meetingCandidates(bench.db, meetingId).map((record) => ({ ...record, turn: turnAt(record.turnEndMs) })),
+    requests: providers.openai.requests.map((asked) => {
+      const heard = heardIn(asked)
+      return { turn: turnHeard(turns, heard).name, heard, message: messageOf(asked) }
+    }),
+    notes,
+    looked
+  }
+}
+
+/**
+ * Has the stand-in work out each answer as the labelled meeting's label of the turn that asked it says: an answerable one cites
+ * an excerpt of its question's object and has its first line confirmed 1,000 ms after it is prepared, and ends cited 500 ms
+ * later; an unanswerable one ends not recorded 300 ms after it is prepared.
+ */
+export function answerAsLabelled(answers: StandInAnswers, clock: Clock, turns: readonly Turn[], labelled: readonly Label[]): void {
+  answers.onCall = (call) => {
+    const answerId = /^prepare (\S+) at /.exec(call)?.[1]
+    if (answerId === undefined) return
+    // A call is noted before its answer is kept: what the answer was asked is read as each step runs.
+    const label = (): Label | undefined => {
+      const turn = turnHeard(turns, answers.prepared.get(answerId)?.question ?? "")
+      return labelled.find(({ turnEndMs }) => turnEndMs === turn.endMs)
+    }
+    clock.setTimeout(() => {
+      if (label()?.label === "unanswerable") answers.tell(endOf(answerId, "not_recorded"))
+    }, 300)
+    clock.setTimeout(() => {
+      const answerable = label()
+      if (answerable?.label !== "answerable") return
+      answers.tell(citationsOf(answerId, answerable.question ?? null))
+      answers.tell(lineOf(answerId, 1, "confirmed"))
+      clock.setTimeout(() => answers.tell(endOf(answerId, "cited")), 500)
+    }, 1_000)
+  }
 }
