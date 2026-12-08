@@ -1,11 +1,15 @@
 import { once } from "node:events"
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
+import { answerLinear } from "@kuroko/core/linear-stand-in"
+import { SETTINGS } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
 import { launches } from "../e2e/support/launches"
+import { linearStandInServer } from "../e2e/support/linearServer"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
 import { scriptedModelServer } from "../e2e/support/modelServer"
 import { filesHolding } from "../e2e/support/scan"
@@ -452,6 +456,73 @@ describe("the scripted model provider", () => {
     expect(await replyOf(await reply)).toContain("[E2]")
     // Once the replies are let go, the next one is not kept back.
     expect(await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))).toContain("[E2]")
+  })
+})
+
+// The server a test of the whole app has its core read in Linear's place, reached here on this Mac as a core reaches it.
+describe("the stand-in for Linear", () => {
+  const KEY = "made-up-key-for-this-test"
+
+  /** A request as the core's client for Linear sends one: a body of JSON, and the key as it is, with no `Bearer` before it. */
+  function post(url: string, body: string, authorization: string | null = KEY): Promise<Response> {
+    const headers = { "content-type": "application/json", ...(authorization === null ? {} : { authorization }) }
+    return fetch(url, { method: "POST", headers, body })
+  }
+
+  it("answers a request at Linear's address with the status, the headers and the body the made-up workspace gives that body", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+    // A body Linear refuses, which needs none of the connector's queries written out here.
+    const given = answerLinear("{}", "before")
+
+    const response = await post(`${linear.url}/graphql`, "{}")
+
+    expect(given.status).toBe(400)
+    expect({ status: response.status, body: await response.text() }).toEqual({ status: given.status, body: given.body })
+    // Node's server adds headers of its own: the date, and how the connection is kept and the body is sent.
+    expect(Object.fromEntries(response.headers)).toMatchObject(given.headers)
+  })
+
+  it("gives an address on this Mac that a core takes in place of Linear's own", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+
+    expect(SETTINGS["sources.endpoints"].schema.safeParse({ linear: linear.url }).success).toBe(true)
+  })
+
+  it("answers any other request with a 404, and keeps none of them among the requests it answered", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+
+    const asked = await fetch(`${linear.url}/graphql`, { headers: { authorization: KEY } })
+    const elsewhere = await post(`${linear.url}/other`, "{}")
+
+    expect([asked.status, elsewhere.status]).toEqual([404, 404])
+    expect(linear.requests()).toEqual([])
+  })
+
+  it("keeps the path of each request it answered and the key it carried, in the order they came", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+
+    await post(`${linear.url}/graphql`, "{}", "made-up-key-of-one")
+    await post(`${linear.url}/graphql`, "no JSON", null)
+    await post(`${linear.url}/graphql`, "{}", "made-up-key-of-another")
+
+    expect(linear.requests()).toEqual([
+      { path: "/graphql", authorization: "made-up-key-of-one" },
+      { path: "/graphql", authorization: null },
+      { path: "/graphql", authorization: "made-up-key-of-another" }
+    ])
+  })
+
+  it("frees its port once it is closed, after a request as well", async () => {
+    const { linear, close } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+    await (await post(`${linear.url}/graphql`, "{}")).text()
+
+    await close()
+    const again = http.createServer()
+    onTestFinished(() => new Promise<void>((resolve) => again.close(() => resolve())))
+    again.listen(Number(new URL(linear.url).port), "localhost")
+    await once(again, "listening")
+
+    expect(again.listening).toBe(true)
   })
 })
 

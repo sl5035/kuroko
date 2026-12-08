@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { connectCore, homePaths, type CoreConnection } from "@kuroko/core/client"
 import { launches } from "./launches"
+import { linearStandInServer, type LinearStandInServer } from "./linearServer"
 import { standInMicrophone, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "./microphone"
 import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
@@ -37,6 +38,8 @@ interface AppFixtures {
   stt: ScriptedSttServer
   /** A model provider of the test's own, on this Mac, which takes `MODEL_KEY` and no other. It is closed when the test is over. */
   models: ScriptedModelServer
+  /** A stand-in for Linear of the test's own, on this Mac, which serves the made-up workspace. It is closed when the test is over. */
+  linear: LinearStandInServer
 }
 
 /** A line for the scripted provider to say. No log may hold a word of it. */
@@ -47,6 +50,9 @@ export const SCRIPTED_KEY = "made-up-key-for-the-scripted-provider"
 
 /** The key the scripted model provider takes, which is nobody's key either. It has no shape a logger cuts short, as `sk-` is. */
 export const MODEL_KEY = "made-up-key-for-the-scripted-model-provider"
+
+/** The key a Linear account of a test is given, which is nobody's key: the stand-in reads none. */
+export const LINEAR_KEY = "made-up-key-for-the-linear-stand-in"
 
 /** The shortest word of a line that is looked for in the logs by itself: a log has "the" and "is" in lines of its own. */
 const SHORTEST_TELLING_WORD = 5
@@ -94,6 +100,15 @@ export const test = base.extend<AppFixtures>({
     const { models, close } = await scriptedModelServer(MODEL_KEY)
     try {
       await use(models)
+    } finally {
+      await close()
+    }
+  },
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads what a fixture needs from this pattern, and this one needs nothing
+  linear: async ({}, use) => {
+    const { linear, close } = await linearStandInServer()
+    try {
+      await use(linear)
     } finally {
       await close()
     }
