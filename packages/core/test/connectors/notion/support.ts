@@ -1,0 +1,161 @@
+// A made-up workspace: the ids of its pages and people as Kuroko keeps them, and what Notion answers about each, written
+// as the reference's examples have it: every id dashed, every time on a whole minute. A test spreads a reply to change it.
+
+export const HANDBOOK = "e3106e0ddc3545649d25c065d4914efb"
+export const RELEASE = "cc779203dfbb4f9091973e6246c7f87e"
+/** A toggle in the handbook: a page in it lies in a block. */
+export const TOGGLE = "4f97f29cecc24238b59dda369752181e"
+/** The roadmap: a database in the handbook, and the one data source whose rows are its pages. */
+export const ROADMAP = "8f143f7e30bd4528bd72325133840c7d"
+export const ROADMAP_ROWS = "b3f40058809841bc81178d8b853a9135"
+export const ROW = "d0a16ed6fdc84369bc981d1fea4b487d"
+export const MAYA = "0e886fac773847c6a745cd5d006355d2"
+export const PRIYA = "0984d025652a4bddab740e9187dadc33"
+/** A person who has no name: since its version of 2026-12-01, Notion gives theirs as null. */
+export const UNNAMED = "cf1642d44d524d7ba335c6575ed008cf"
+/** The bot a token acts through. */
+export const BOT = "cb43138d5c8540f6b5a47440bde0d1b3"
+const WORKSPACE = "5d3c2b1a0f9e4d8c8b7a6f5e4d3c2b1a"
+
+const CREATED = "2026-10-10T08:00:00.000Z"
+const EDITED = "2026-10-10T09:00:00.000Z"
+
+/** An id as Notion writes it in a reply and in its addresses: the 32 digits Kuroko keeps, dashed 8-4-4-4-12. */
+export function dashed(id: string): string {
+  return `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`
+}
+
+/** A text as a title or a rich text holds it: one run with no formatting, and none for no text. */
+export function richText(text: string): Record<string, unknown>[] {
+  if (text === "") return []
+  const annotations = { bold: false, italic: false, strikethrough: false, underline: false, code: false, color: "default" }
+  return [{ type: "text", text: { content: text, link: null }, annotations, plain_text: text, href: null }]
+}
+
+/** The parent of what lies in a page. */
+export function underPage(id: string): Record<string, unknown> {
+  return { type: "page_id", page_id: dashed(id) }
+}
+
+/** The parent of what lies in a block. */
+export function underBlock(id: string): Record<string, unknown> {
+  return { type: "block_id", block_id: dashed(id) }
+}
+
+/** The parent of the roadmap's rows: its data source, and the database that holds it. */
+export const UNDER_ROADMAP = { type: "data_source_id", data_source_id: dashed(ROADMAP_ROWS), database_id: dashed(ROADMAP) }
+
+/** A page as Notion answers for it: created by Maya, last edited by Priya, its title its only property. */
+export function pageReply(id: string, title: string, parent: Record<string, unknown>): Record<string, unknown> {
+  return {
+    object: "page",
+    id: dashed(id),
+    created_time: CREATED,
+    last_edited_time: EDITED,
+    created_by: { object: "user", id: dashed(MAYA) },
+    last_edited_by: { object: "user", id: dashed(PRIYA) },
+    cover: null,
+    icon: null,
+    parent,
+    in_trash: false,
+    is_archived: false,
+    is_locked: false,
+    properties: { title: { id: "title", type: "title", title: richText(title) } },
+    url: `https://app.notion.com/p/${[...title.split(" ").filter((word) => word !== ""), id].join("-")}`,
+    public_url: null
+  }
+}
+
+/** A row of the roadmap as Notion answers for it: its title property is named Name, after the others. */
+export function rowReply(id: string, title: string, properties: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...pageReply(id, title, UNDER_ROADMAP),
+    properties: { ...properties, Name: { id: "title", type: "title", title: richText(title) } }
+  }
+}
+
+/** A person as Notion answers for them. It gives an email only to a connection that may read one. */
+export function personReply(id: string, name: string | null, email?: string): Record<string, unknown> {
+  return { object: "user", id: dashed(id), name, avatar_url: null, type: "person", person: email === undefined ? {} : { email } }
+}
+
+/** `GET /v1/users/me`: the bot a personal access token of Maya's acts through, or an internal connection's, which the workspace owns. */
+export function meReply(owner: "person" | "workspace"): Record<string, unknown> {
+  return {
+    object: "user",
+    id: dashed(BOT),
+    name: "Handbook reader",
+    avatar_url: null,
+    type: "bot",
+    bot: {
+      owner:
+        owner === "person"
+          ? { type: "user", user: personReply(MAYA, "Maya Okafor", "maya.okafor@example.test") }
+          : { type: "workspace", workspace: true },
+      workspace_id: dashed(WORKSPACE),
+      workspace_limits: { max_file_upload_size_in_bytes: 5_368_709_120 },
+      workspace_name: "Tallybrook"
+    }
+  }
+}
+
+/** A page of results, as a search or a query answers it; `next` is where the page after it starts. */
+export function listReply(results: readonly unknown[], next: string | null = null): Record<string, unknown> {
+  return {
+    object: "list",
+    results,
+    next_cursor: next,
+    has_more: next !== null,
+    type: "page_or_data_source",
+    page_or_data_source: {},
+    request_status: { type: "complete" }
+  }
+}
+
+/** A page's content, as `GET /v1/pages/{id}/markdown` answers it whole. */
+export function markdownReply(id: string, markdown: string): Record<string, unknown> {
+  return { object: "page_markdown", id: dashed(id), markdown, truncated: false, unknown_block_ids: [] }
+}
+
+/** A data source as Notion answers for it: `databaseParent` is where its database lies. */
+export function dataSourceReply(id: string, database: string, databaseParent: Record<string, unknown>): Record<string, unknown> {
+  return {
+    object: "data_source",
+    id: dashed(id),
+    created_time: CREATED,
+    last_edited_time: EDITED,
+    created_by: { object: "user", id: dashed(MAYA) },
+    last_edited_by: { object: "user", id: dashed(MAYA) },
+    title: richText("Roadmap"),
+    description: [],
+    icon: null,
+    properties: { Name: { id: "title", name: "Name", type: "title", title: {} } },
+    parent: { type: "database_id", database_id: dashed(database) },
+    database_parent: databaseParent,
+    database_type: null,
+    in_trash: false
+  }
+}
+
+/** A block as Notion answers for it: a toggle under `parent`. */
+export function blockReply(id: string, parent: Record<string, unknown>): Record<string, unknown> {
+  return {
+    object: "block",
+    id: dashed(id),
+    parent,
+    created_time: CREATED,
+    last_edited_time: EDITED,
+    created_by: { object: "user", id: dashed(MAYA) },
+    last_edited_by: { object: "user", id: dashed(MAYA) },
+    has_children: true,
+    in_trash: false,
+    type: "toggle",
+    toggle: { rich_text: richText("On call"), color: "default" }
+  }
+}
+
+/** What Notion says of a request it refused; some failures say more in `additional_data`. */
+export function errorReply(status: number, code: string, message: string, additional?: Record<string, unknown>): Record<string, unknown> {
+  const said = { object: "error", status, code, message, request_id: "6e1f0c2a-4b3d-4e5f-8a7b-9c0d1e2f3a4b" }
+  return additional === undefined ? said : { ...said, additional_data: additional }
+}
