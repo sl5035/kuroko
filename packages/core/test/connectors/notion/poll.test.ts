@@ -1124,6 +1124,18 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
     expect(await pollAll(seamsOn(platform))).toStrictEqual([{ events: [], cursor: { ...READ, through: POLLED }, failures: [] }])
   })
 
+  test("writes nothing for a page of the trash the stream had still to read and never stored", async () => {
+    // Found too new by the first read, the drafts went to the trash before a read stored them.
+    const waiting: StreamCursor = { ...READ, todo: [[DRAFTS, RELEASE]] }
+    const trashed = inTrash(DRAFTS, "Drafts", underPage(RELEASE), CHANGED)
+    const platform = platformOn([HANDBOOK_PAGE, searchShowing(), trashShowing(trashed), get(`/v1/pages/${DRAFTS}`, json(200, trashed))])
+
+    const batches = await pollAll(seamsOn(platform), waiting)
+
+    expect(objects(batches)).toEqual([])
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, through: POLLED })
+  })
+
   test("reads nothing of a page the trash shows, though search shows it edited before it went there", async () => {
     // Search's index lags: it shows the release process edited, and the trash shows it put there a minute after.
     const platform = platformOn([
