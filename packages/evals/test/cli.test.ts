@@ -1,9 +1,9 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { Clock } from "@kuroko/core/clock"
-import { FakeClock, type runRecorder } from "@kuroko/core/testing"
+import { FakeClock } from "@kuroko/core/testing"
 import { describe, expect, test } from "vitest"
-import { run, SMALL_WORKSPACE_DIR } from "../src/cli"
+import { run, type RunSeams, SMALL_WORKSPACE_DIR } from "../src/cli"
 import { workspaceFiles } from "../src/workspaces/emit"
 import { SMALL_WORLD } from "../src/workspaces/small"
 import { fakeHost, ownTempFolder } from "./support"
@@ -66,9 +66,9 @@ interface Handed {
 }
 
 /** A recorder of a test's own, which asks no source: it keeps what it is handed, says a line on each stream and answers `status`. */
-function recorderOf(status: number): { recorder: typeof runRecorder; handed: Handed[] } {
+function recorderOf(status: number): { recorder: NonNullable<RunSeams["recorder"]>; handed: Handed[] } {
   const handed: Handed[] = []
-  const recorder: typeof runRecorder = (argv, host, seams) => {
+  const recorder: NonNullable<RunSeams["recorder"]> = (argv, host, seams) => {
     handed.push({ argv, env: host.env, clock: seams.clock })
     host.stdout.write("said\n")
     host.stderr.write("failed\n")
