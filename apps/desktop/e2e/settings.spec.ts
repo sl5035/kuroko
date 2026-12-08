@@ -1,5 +1,6 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test"
 import fs from "node:fs"
+import path from "node:path"
 import { homePaths } from "@kuroko/core/client"
 import { AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioFrame } from "@kuroko/protocol"
 import type { CaptureState } from "../src/shared/capture"
@@ -52,6 +53,30 @@ const NOTION_TOKEN = "made-up-notion-token-for-the-consent-form"
 /** How Notion's notice begins, and the agreement to it that the form asks for before it sends. */
 const NOTION_NOTICE = /^Kuroko copies to this Mac the text of the pages you choose/
 const NOTION_AGREEMENT = "I agree that Kuroko reads, keeps and sends what this notice describes."
+
+/**
+ * One more person for a copy of the sample workspace, whose full name is alike Ines Calder's and nobody else's, in a source
+ * that knows no Ines Calder: the one pair of the sample's people whose names are alike.
+ */
+const INEZ = {
+  source: "gdrive",
+  objectId: "gdrive:user:7009",
+  sourceVersion: "2026-10-02T00:00:00.000Z",
+  via: "backfill",
+  occurredAt: "2026-10-02T00:00:00.000Z",
+  actorRef: null,
+  visibility: "public",
+  kind: "person",
+  op: "upsert",
+  payload: {
+    url: null,
+    createdAt: "2026-10-02T00:00:00.000Z",
+    displayName: "Inez Calder",
+    handle: "inez",
+    email: "inez@elsewhere.example",
+    bot: false
+  }
+}
 
 /** The roles a row of Usage can be of, in the order the section lists them, each under its name there. */
 const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
@@ -272,6 +297,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Notes",
     "Key terms",
     "Sources",
+    "People",
     "Meetings",
     "Calendar",
     "Usage",
@@ -720,6 +746,69 @@ test("the form that adds a source asks for Notion's consent before anything is s
   client.close()
   await quitApp(app)
   expect(filesHolding(home, NOTION_TOKEN)).toEqual([])
+})
+
+test("the People section suggests two people whose full names are alike, joins them on Same person and parts them on Undo, and shows what the core then holds", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  // What the section has to show is asked of the core by a client of the test's own, which also loads the workspace.
+  const client = await connectWhenServed(homePaths(home).socket)
+  const suggested = settings.getByRole("region", { name: "Suggested", exact: true })
+  const joined = settings.getByRole("region", { name: "Joined by you", exact: true })
+
+  // With no source there is nobody to suggest, and nobody was joined.
+  await showSection(settings, "People")
+  await expect(suggested.getByText("No suggestions.", { exact: true })).toBeVisible()
+  await expect(joined.getByText("You have joined nobody.", { exact: true })).toBeVisible()
+
+  // A copy of the sample workspace with Inez Calder in it, which goes with the data folder. The core suggests her once, to
+  // be joined to Ines Calder, beside the sample's two GitHub logins, each its owner's first initial and surname.
+  const workspace = path.join(home, "workspace")
+  fs.cpSync(SAMPLE_WORKSPACE, workspace, { recursive: true })
+  fs.appendFileSync(path.join(workspace, "people.jsonl"), `${JSON.stringify(INEZ)}\n`)
+  await client.call("dev.seed", { path: workspace })
+  const listed = await client.call("people.list", {})
+  const others = listed.suggestions.filter(({ person }) => person.name !== "Inez Calder")
+  expect(listed.suggestions.filter(({ person }) => person.name === "Inez Calder")).toMatchObject([
+    { person: { identities: [{ source: "gdrive", name: "Inez Calder" }] }, into: { name: "Ines Calder" } }
+  ])
+  expect(others).toHaveLength(2)
+  expect(listed.merges).toEqual([])
+
+  // The section was open all along: it asks the core again by itself, and shows the two in one row once they are there.
+  const row = suggested.getByRole("listitem").filter({ hasText: "Inez Calder" })
+  await expect(row).toHaveCount(1, { timeout: ASKED_AGAIN_MS })
+  await expect(row.getByText("Inez Calder (gdrive)", { exact: true })).toBeVisible()
+  await expect(row.getByText(/^Ines Calder \((Slack, Linear|Linear, Slack)\)$/)).toBeVisible()
+  await expect(suggested.getByRole("listitem")).toHaveCount(listed.suggestions.length)
+  await settings.screenshot({ path: test.info().outputPath("people.png") })
+
+  // Same person joins Inez to Ines, and the row is then under Joined by you, as the core holds it.
+  await row.getByRole("button", { name: "Same person" }).click()
+  await expect(joined.getByText("Inez Calder on gdrive is Ines Calder", { exact: true })).toBeVisible()
+  await expect(joined.getByRole("listitem")).toHaveCount(1)
+  await expect(row).toHaveCount(0)
+  await expect(suggested.getByRole("listitem")).toHaveCount(others.length)
+  const merged = await client.call("people.list", {})
+  expect(merged.merges).toMatchObject([{ identity: { source: "gdrive", name: "Inez Calder" }, into: { name: "Ines Calder" } }])
+  expect(merged.merges[0].into.identities.map(({ source }) => source).toSorted()).toEqual(["gdrive", "linear", "slack"])
+  expect(merged.suggestions).toEqual(others)
+  await settings.screenshot({ path: test.info().outputPath("people-joined.png") })
+
+  // Undo parts them again: the row is back under Suggested, and the core holds what it held before the join.
+  await joined.getByRole("button", { name: "Undo" }).click()
+  await expect(joined.getByText("You have joined nobody.", { exact: true })).toBeVisible()
+  await expect(row).toHaveCount(1)
+  await expect(settings.getByRole("alert")).toHaveCount(0)
+  expect(await client.call("people.list", {})).toEqual(listed)
+  client.close()
+
+  // The suggestions are made from names, and no log has one of them.
+  expect(loggedOf(home, ["Inez Calder", "Ines Calder"])).toEqual([])
 })
 
 test("the Usage section lists what the model calls used under each column, by role, for today and for the last seven days", async ({
