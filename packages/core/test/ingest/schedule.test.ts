@@ -6,12 +6,15 @@ import { CHECK_JOB, checkHandlers, checkRequest } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { CHECK_EVERY_MS, dropWaitingCheck, onSchedule, queueDailyCheck, queueReads, type ScheduleSeams } from "../../src/ingest/schedule"
+import { queueSweeps } from "../../src/ingest/sweep"
 import { createAccountStops, syncHandlers, type AccountStops } from "../../src/ingest/syncJob"
 import {
   insertAccount,
   insertManagedAccount,
+  leaseJob,
   openJob,
   readAccountState,
+  readSweep,
   restartUnavailableWaits,
   saveAccountConfig,
   saveCheckAnswer,
@@ -141,6 +144,13 @@ function queued({ db }: Bench): QueuedJob[] {
 function rereads({ db }: Bench): QueuedJob[] {
   return db.all<QueuedJob>(
     `SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt FROM job WHERE kind = 'refetch' ORDER BY key, rowid`
+  )
+}
+
+/** The sweeps the queue holds, by key, in the shape `queued` gives. */
+function sweeps({ db }: Bench): QueuedJob[] {
+  return db.all<QueuedJob>(
+    `SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt FROM job WHERE kind = 'sweep' ORDER BY key, rowid`
   )
 }
 
@@ -329,6 +339,40 @@ describe("queueReads", () => {
 
     expect(queued(bench)).toEqual([readDue(OWN, "comments", 1_000), readDue(OWN, "issues", 1_000)])
     expect(rereads(bench)).toEqual([{ ...readDue(OWN, "issues", 1_000), kind: "refetch" }])
+  })
+
+  test("plans the sweep of every stream that is read, and leaves one that waits at its time", () => {
+    const bench = openTrackerBench(trackerOf(), ["issues", "comments"])
+    const { db } = bench
+    connectTracker(bench, OTHER, ["issues"])
+    // The sweep of the comments was planned an hour earlier: its job waits for a day after then.
+    queueSweeps(bench, OWN, ["comments"])
+    // And the other account's issues are being read: a stream whose read is under way is swept all the same.
+    enqueue(bench, syncRequest(OTHER, "issues"))
+    const read = openJob(db, "sync", syncRequest(OTHER, "issues").key)
+    if (read === undefined || !leaseJob(db, read.id, { until: after(2 * HOUR), at: after(0) })) {
+      throw new Error("the read could not be held")
+    }
+    bench.clock.advance(HOUR)
+
+    queueReads(bench)
+
+    const sweepDue = (accountId: string, stream: string, dueAfterMs: number) => ({
+      ...readDue(accountId, stream, dueAfterMs),
+      kind: "sweep"
+    })
+    const refs = [
+      { accountId: OWN, stream: "comments" },
+      { accountId: OWN, stream: "issues" },
+      { accountId: OTHER, stream: "issues" }
+    ]
+    // The comments keep the day they were planned for; the two streams planned now are due a day from now.
+    expect(sweeps(bench)).toEqual([
+      sweepDue(OWN, "comments", DAY),
+      sweepDue(OWN, "issues", HOUR + DAY),
+      sweepDue(OTHER, "issues", HOUR + DAY)
+    ])
+    expect(refs.map((ref) => readSweep(db, ref)?.dueAt)).toEqual([after(DAY), after(HOUR + DAY), after(HOUR + DAY)])
   })
 })
 

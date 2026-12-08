@@ -17,6 +17,7 @@ import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
 import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
+import { queueSweeps } from "../ingest/sweep"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -231,6 +232,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
         if (now.account.status !== "paused") {
           queueStreams(seams, accountId, streams)
+          queueSweeps(seams, accountId, streams)
           queueRefetches(seams, accountId, streams)
         }
       })
@@ -261,6 +263,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       db.transaction(() => {
         setAccountPaused(db, accountId, false)
         queueStreams(seams, accountId, state.streams)
+        queueSweeps(seams, accountId, state.streams)
         queueRefetches(seams, accountId, state.streams)
         queueDailyCheck(seams, accountId)
       })

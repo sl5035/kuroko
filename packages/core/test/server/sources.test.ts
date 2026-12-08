@@ -1643,7 +1643,8 @@ describe("sources.configure", () => {
 
     expect([paused, resting, answer]).toEqual([successOf(2, {}), [], successOf(1, {})])
     expect(await listed(OWN)).toMatchObject({ status: "paused", configured: true, containers: ["issues", "comments"] })
-    expect(reads(bench)).toEqual([])
+    // No read, re-read or sweep of either stream: a paused account has nothing queued.
+    expect(jobs(bench)).toEqual([])
   })
 
   test("queues a read of each stream chosen when the account is resumed while its streams are asked for", async () => {
@@ -1719,8 +1720,10 @@ describe("sources.pause and sources.resume", () => {
     enqueue(bench, syncRequest(OTHER, "issues"))
     const itsCheck = { kind: "check", key: OWN, status: "pending", runAt: at(0) }
     const anothers = { kind: "sync", key: `${OTHER}:issues`, status: "pending", runAt: at(0) }
-    const itsReads = (runAt: string) =>
-      ["comments", "issues"].map((stream) => ({ kind: "sync", key: `${OWN}:${stream}`, status: "pending", runAt }))
+    const itsJobs = (kind: string, runAt: string) =>
+      ["comments", "issues"].map((stream) => ({ kind, key: `${OWN}:${stream}`, status: "pending", runAt }))
+    // Each stream's sweep is planned a day after it was chosen, and a resume asks for it again for that day.
+    const itsSweeps = itsJobs("sweep", at(24 * 60))
     const queued = jobs(bench)
     await told()
     wakes()
@@ -1731,12 +1734,12 @@ describe("sources.pause and sources.resume", () => {
     const resumed = await peer.request(2, "sources.resume", { accountId: OWN })
 
     expect([paused, resumed]).toEqual([successOf(1, {}), successOf(2, {})])
-    expect(queued).toEqual([itsCheck, ...itsReads(at(0)), anothers])
+    expect(queued).toEqual([itsCheck, ...itsSweeps, ...itsJobs("sync", at(0)), anothers])
     // Nothing was queued by the pause, so the background work was left to rest.
     expect(resting).toEqual(["paused", [itsCheck, anothers], [[OWN]], 0])
     expect([(await listed(OWN))?.status, jobs(bench), await told(), wakes()]).toEqual([
       "connected",
-      [itsCheck, ...itsReads(at(1)), anothers],
+      [itsCheck, ...itsSweeps, ...itsJobs("sync", at(1)), anothers],
       [[OWN]],
       1
     ])
@@ -1758,6 +1761,7 @@ describe("sources.pause and sources.resume", () => {
     expect(queued).toEqual([
       { ...othersCheck, key: OWN },
       othersCheck,
+      { kind: "sweep", key: `${OWN}:issues`, status: "pending", runAt: at(24 * 60) },
       { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: at(0) }
     ])
     // An account that rests is asked nothing of the core's own accord.
@@ -1791,8 +1795,10 @@ describe("sources.pause and sources.resume", () => {
 
     const now = MINUTE + sinceTheCheckMs
     expect(resumed).toEqual(successOf(1, {}))
+    // A stream whose sweep was never planned has its first planned a day on.
     expect(jobs(bench)).toEqual([
       { kind: "check", key: OWN, status: "pending", runAt: afterMs(now + dueInMs) },
+      { kind: "sweep", key: `${OWN}:issues`, status: "pending", runAt: afterMs(now + 86_400_000) },
       { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: afterMs(now) }
     ])
   })
@@ -2113,6 +2119,8 @@ describe("sources.remove", () => {
       [
         { kind: "check", key: OWN, status: "pending", runAt: at(0) },
         others[0],
+        { kind: "sweep", key: `${OWN}:comments`, status: "pending", runAt: at(24 * 60) },
+        { kind: "sweep", key: `${OWN}:issues`, status: "pending", runAt: at(24 * 60) },
         { kind: "sync", key: `${OWN}:comments`, status: "pending", runAt: at(0) },
         { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: at(0) },
         others[1]
@@ -2288,10 +2296,11 @@ describe("sources.remove", () => {
     const refusal = await peer.request(1, "sources.remove", { accountId: OWN })
 
     expect(refusal).toEqual(errorOf(1, "internal", "sources.remove failed inside the core"))
-    // Its check and its read are queued still: an account that stays is not left without the jobs it had.
+    // Its check, its sweep and its read are queued still: an account that stays is not left without the jobs it had.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), bench.logger.records]).toEqual(before)
     expect(jobs(bench)).toEqual([
       { kind: "check", key: OWN, status: "pending", runAt: at(0) },
+      { kind: "sweep", key: `${OWN}:issues`, status: "pending", runAt: at(24 * 60) },
       { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: at(0) }
     ])
     expect([secrets.names(), (await listed(OWN))?.status, await told(), wakes()]).toEqual([[`source.${OWN}.token`], "connected", [], 0])

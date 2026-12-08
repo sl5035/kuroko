@@ -1,5 +1,5 @@
-import { type Client, type EventParams, type MethodResult, RpcError } from "@kuroko/protocol"
-import { describe, expect, onTestFinished, test } from "vitest"
+import { type Client, type EventParams, RpcError } from "@kuroko/protocol"
+import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { AuthFailedError, CursorExpiredError, ForbiddenError, RateLimitedError, UnavailableError } from "../../src/connectors/errors"
 import { CONNECTORS } from "../../src/connectors/registry"
@@ -7,112 +7,40 @@ import { enqueueDerivation } from "../../src/ingest/derive"
 import { isoTime } from "../../src/ingest/encoding"
 import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
-import { finishAnswer, insertAnswer, listStreams, openDatabase, type Db } from "../../src/store/index"
-import { FakeClock, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { afterMs, at, comment, HOUR, issue, message, removal, START } from "../ingest/support"
+import { finishAnswer, insertAnswer, listStreams, type Db } from "../../src/store/index"
+import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { at, comment, HOUR, issue, message, removal, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { checkEnded, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import {
+  caughtUp,
+  checked,
+  checkedAccount,
+  clockAtStart,
+  coreOver,
+  failedJobs,
+  fetched,
+  jobs,
+  type Listed,
+  ownConnection,
+  settled,
+  sinceStart,
+  stopped,
+  TOKEN,
+  until,
+  waiting,
+  withAccount
+} from "./support"
 
-type Listed = MethodResult<"sources.list">["accounts"][number]
-
-const TOKEN = "made-up-quoll-token"
 const OTHER_TOKEN = "made-up-numbat-token"
 // A time before every event the shared helpers make, for an account that is set to read nothing older.
 const JUNE = "2026-06-01T00:00:00.000Z"
-
-/** A clock set to the moment every test here starts its first core at. */
-function clockAtStart(): FakeClock {
-  return new FakeClock(START + HOUR)
-}
-
-/** The time so many milliseconds after the moment a test started its first core at. */
-function sinceStart(ms: number): string {
-  return afterMs(HOUR + ms)
-}
 
 /** A tracker that offers the given streams, for a core to be handed in the fixture's place. */
 function trackerOf(...streams: string[]): ScriptedSource {
   const tracker = new ScriptedSource({ source: "linear" })
   for (const stream of streams) tracker.stream(stream)
   return tracker
-}
-
-/** A whole core that serves the development methods over a tracker, with a client that hears of changed accounts. */
-async function coreOver(tracker: ScriptedSource, clock: FakeClock, temp: TempHome = ownTempHome()): Promise<TestCore> {
-  const testCore = await ownTestCore({ devMethods: true, clock, connectors: { ...CONNECTORS, fixture: tracker.entry } }, temp)
-  await testCore.client.subscribe(["sources.changed"])
-  return testCore
-}
-
-/** A connection of the test's own to a core's database, which stays open when that core is stopped and another started on its folder. */
-function ownConnection({ core, platform }: TestCore): Db {
-  const db = openDatabase({ file: core.paths.dbFile, vecExtensionPath: null, logger: platform.logger })
-  onTestFinished(() => db.close())
-  return db
-}
-
-/** Stops a core and leaves its folder where it is, for the next core to start on. */
-async function stopped({ core, client }: TestCore): Promise<void> {
-  await core.stop()
-  await client.closed
-}
-
-/** Asks for a check of an account, and resolves with the account as it is listed once the check has ended. */
-async function checked(client: Client, accountId: string): Promise<Listed> {
-  const ended = checkEnded(client, accountId)
-  await client.call("sources.check", { accountId })
-  return ended
-}
-
-/** Connects an account of the tracker, hands the core its token and has it checked: its id, once that check has ended. */
-async function checkedAccount({ client }: TestCore): Promise<string> {
-  const { accountId } = await client.call("sources.connect", { source: "fixture" })
-  await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
-  await checked(client, accountId)
-  return accountId
-}
-
-/** A core over a tracker with one account of it, checked and with its token held: what it reads is still to be chosen. */
-async function withAccount(tracker: ScriptedSource, clock: FakeClock, temp?: TempHome) {
-  const testCore = await coreOver(tracker, clock, temp)
-  return { testCore, client: testCore.client, db: ownConnection(testCore), accountId: await checkedAccount(testCore) }
-}
-
-/**
- * Gives the background work its turns with no time passing: it rests on the clock after each job, and takes one that is due at
- * each turn. For a source that is scripted, whose answers wait on nothing but the clock.
- */
-async function settled({ client, platform }: TestCore, turns = 4): Promise<void> {
-  for (let turn = 0; turn < turns; turn++) {
-    platform.clock.advance(0)
-    await client.call("health", {})
-  }
-}
-
-/** Gives the background work its turns, with no time passing, until `done` says so: a wait that never ends fails the test in words. */
-async function until(testCore: TestCore, done: () => boolean): Promise<void> {
-  for (let turns = 0; turns < 500; turns++) {
-    if (done()) return
-    await settled(testCore, 1)
-  }
-  throw new Error("what the test waits for did not come about")
-}
-
-/** Lets the background work take every job whose time has come, with no time passing: one that waits for a later time is left. */
-function caughtUp(testCore: TestCore, db: Db): Promise<void> {
-  const now = isoTime(testCore.platform.clock.now())
-  const dueOrUnderWay = "SELECT 1 FROM job WHERE status = 'running' OR (status = 'pending' AND run_at <= ?) LIMIT 1"
-  return until(testCore, () => db.get(dueOrUnderWay, now) === undefined)
-}
-
-/** Every job the queue holds, by kind and key and then in the order they were made. */
-function jobs(db: Db): { kind: string; key: string; status: string; attempts: number; runAt: string }[] {
-  return db.all("SELECT kind, key, status, attempts, run_at AS runAt FROM job ORDER BY kind, key, rowid")
-}
-
-/** A job of an account as the queue holds it while it waits, due so long after the test's start. */
-function waiting(kind: "check" | "sync" | "refetch", key: string, dueAfterMs: number) {
-  return { kind, key, status: "pending", attempts: 0, runAt: sinceStart(dueAfterMs) }
 }
 
 /** The reads the queue holds. Jobs of every other kind are left out: each item a read stores asks for one that cuts it. */
@@ -133,11 +61,6 @@ function batchesOf(count: number, first = 1): SourceEvent[][] {
 /** The reads the tracker was asked for, in order: the stream of each, and the cursor it was handed. */
 function asked(tracker: ScriptedSource): [stream: string, cursor: unknown][] {
   return tracker.calls.flatMap((call) => (call.method === "sync" ? [[call.stream, call.cursor] satisfies [string, unknown]] : []))
-}
-
-/** The ids the tracker was asked for by id, call by call. */
-function fetched(tracker: ScriptedSource): string[][] {
-  return tracker.calls.flatMap((call) => (call.method === "fetch" ? [call.items.map((item) => item.objectId)] : []))
 }
 
 /** The object of each event the log holds, in the order they were stored. */
@@ -179,11 +102,6 @@ async function midRead(tracker: ScriptedSource, containers: string[] = ["issues"
   await account.client.call("sources.configure", { accountId: account.accountId, containers, since })
   await waitingOnItsSource(account.testCore, account.db, tracker, { reads: 1, events: 1 })
   return { ...account, clock }
-}
-
-/** The records a core's log holds of jobs whose run failed. */
-function failedJobs({ platform }: TestCore) {
-  return platform.logger.records.filter(({ event }) => event === "job_failed")
 }
 
 /** How each run of a core's re-read by id that asked its source ended, in order. */
@@ -268,18 +186,19 @@ describe("a core that checks its accounts each day and queues what they read", (
     await caughtUp(second, db)
 
     const check = waiting("check", accountId, 86_400_000)
+    const sweeps = [waiting("sweep", `${accountId}:comments`, 86_400_000), waiting("sweep", `${accountId}:issues`, 86_400_000)]
     // The first core read each stream to its end: each waits for its next poll, which a start has to bring forward.
     expect(left).toEqual({
-      jobs: [check, waiting("sync", `${accountId}:comments`, 60_000), waiting("sync", `${accountId}:issues`, 60_000)],
+      jobs: [check, ...sweeps, waiting("sync", `${accountId}:comments`, 60_000), waiting("sync", `${accountId}:issues`, 60_000)],
       asked: 2
     })
     // Each was taken at once, 59,000 ms before its poll, by a core that holds no secret: the source's connector was called, and
-    // the read went with nothing stored. The check that waits for its day keeps its time.
+    // the read went with nothing stored. The check and each stream's sweep, which wait for their day, keep their time.
     expect(asked(tracker).slice(2).sort()).toEqual([
       ["comments", null],
       ["issues", null]
     ])
-    expect(jobs(db)).toEqual([check])
+    expect(jobs(db)).toEqual([check, ...sweeps])
   })
 
   test("a secret that is set queues a read of each stream of its account, and of no other account's", async () => {
@@ -517,7 +436,11 @@ describe("a core that reads its accounts in the background", () => {
       events: 12,
       streams: [{ stream: "issues", lastOkAt: sinceStart(0), lastError: null }]
     })
-    expect(read.jobs).toEqual([waiting("check", accountId, 86_400_000), waiting("sync", `${accountId}:issues`, 60_000)])
+    expect(read.jobs).toEqual([
+      waiting("check", accountId, 86_400_000),
+      waiting("sweep", `${accountId}:issues`, 86_400_000),
+      waiting("sync", `${accountId}:issues`, 60_000)
+    ])
     expect([nearly, asked(tracker).length]).toEqual([3, 4])
     expect(asked(tracker).at(-1)).toEqual(["issues", 12])
   })
@@ -1277,17 +1200,19 @@ describe("a core that is told the Mac woke", () => {
     await caughtUp(testCore, db)
 
     const check = waiting("check", accountId, 86_400_000)
+    const sweeps = [waiting("sweep", `${accountId}:comments`, 86_400_000), waiting("sweep", `${accountId}:issues`, 86_400_000)]
     const polledFrom = (ms: number) => [
       waiting("sync", `${accountId}:comments`, ms + 60_000),
       waiting("sync", `${accountId}:issues`, ms + 60_000)
     ]
-    expect(read).toEqual({ asked: 2, jobs: [check, ...polledFrom(0)] })
-    // Each stream was asked for 50,000 ms before its poll, and stands a poll on from that read. Nobody asked for a check.
+    expect(read).toEqual({ asked: 2, jobs: [check, ...sweeps, ...polledFrom(0)] })
+    // Each stream was asked for 50,000 ms before its poll, and stands a poll on from that read. Nobody asked for a check, and
+    // each stream's sweep keeps its day.
     expect(asked(tracker).slice(2).sort()).toEqual([
       ["comments", null],
       ["issues", null]
     ])
-    expect(jobs(db)).toEqual([check, ...polledFrom(10_000)])
+    expect(jobs(db)).toEqual([check, ...sweeps, ...polledFrom(10_000)])
     expect(checksAsked(tracker)).toBe(1)
   })
 

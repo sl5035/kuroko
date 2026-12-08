@@ -1,0 +1,205 @@
+import { describe, expect, test } from "vitest"
+import type { EventKind, ItemRef, SourceEvent } from "../../src/connectors/contract"
+import { readHead, readSweep, type Db, type StreamRef } from "../../src/store/index"
+import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { comment, issue } from "../ingest/support"
+import { ownTempHome } from "../platform/support"
+import {
+  caughtUp,
+  clockAtStart,
+  coreOver,
+  failedJobs,
+  fetched,
+  jobs,
+  settled,
+  stopped,
+  TOKEN,
+  until,
+  waiting,
+  withAccount
+} from "./support"
+
+const DAY = 86_400_000
+
+/** A tracker that goes by `linear` and lists the kinds given, for a core to be handed in the fixture's place. */
+function listingTracker(listed: EventKind[] = ["issue"]): ScriptedSource {
+  return new ScriptedSource({ source: "linear", capabilities: { listed } })
+}
+
+/** A page of a listing that names each object as of its kind. */
+function page(events: readonly SourceEvent[]): ItemRef[] {
+  return events.map(({ objectId, kind }) => ({ objectId, kind }))
+}
+
+/** Three issues, `issue-1` to `issue-3`, as a read first stores them. */
+function threeIssues(): SourceEvent[] {
+  return ["issue-1", "issue-2", "issue-3"].map((objectId) => issue(objectId))
+}
+
+/**
+ * A tracker whose issues are the three, and whose listing names the first, waits 5,000 ms on its source and names the second:
+ * the third is missing, and its read by id answers it as it is.
+ */
+function pausedListing(): ScriptedSource {
+  const tracker = listingTracker()
+  const events = threeIssues()
+  tracker
+    .stream("issues")
+    .yields(events)
+    .lists(page(events.slice(0, 1)), { pauseMs: 5_000 }, page(events.slice(1, 2)))
+    .answers("issue-3", issue("issue-3"))
+  return tracker
+}
+
+/** A core whose account was set to read the tracker's issues and has read them to their end: its first sweep is a day on. */
+async function issuesRead(tracker: ScriptedSource, temp?: TempHome) {
+  const clock = clockAtStart()
+  const account = await withAccount(tracker, clock, temp)
+  const ref: StreamRef = { accountId: account.accountId, stream: "issues" }
+  await account.client.call("sources.configure", { accountId: account.accountId, containers: ["issues"], since: null })
+  await caughtUp(account.testCore, account.db)
+  return { ...account, clock, ref }
+}
+
+/** The cursors the tracker's listing was asked from, call by call. */
+function listedFrom(tracker: ScriptedSource): unknown[] {
+  return tracker.calls.flatMap((call) => (call.method === "listIds" ? [call.cursor] : []))
+}
+
+/**
+ * Lets the core work until the tracker's listing was asked so many times and the sweep holds its first page, and for one turn
+ * more: the listing under way then waits on its source behind that page, which it does until the clock moves.
+ */
+async function listingWaits(testCore: TestCore, db: Db, ref: StreamRef, tracker: ScriptedSource, calls: number): Promise<void> {
+  await until(testCore, () => listedFrom(tracker).length === calls && readSweep(db, ref)?.cursor === 1)
+  await settled(testCore, 1)
+}
+
+/** The jobs about one stream that the queue holds: reads, re-reads by id and sweeps. */
+function streamJobs(db: Db) {
+  return jobs(db).filter((job) => ["sync", "refetch", "sweep"].includes(job.kind))
+}
+
+/** How each run of a core's sweep that went past its secrets ended, in order. */
+function sweepOutcomes({ platform }: TestCore): unknown[] {
+  return platform.logger.records.flatMap((record) => (record.event === "sweep_run" ? [record.fields.outcome] : []))
+}
+
+/** How many rows a table holds. */
+function count(db: Db, table: "sweep" | "sweep_item"): number | undefined {
+  return db.get<{ rows: number }>(`SELECT count(*) AS rows FROM ${table}`)?.rows
+}
+
+describe("a core that sweeps the streams it reads", () => {
+  test("a core that stops in the middle of a listing goes on from the stored cursor after its next start", async () => {
+    const tracker = pausedListing()
+    const temp = ownTempHome()
+    const first = await issuesRead(tracker, temp)
+    const { db, accountId, clock, ref } = first
+    clock.advance(DAY)
+    await listingWaits(first.testCore, db, ref, tracker, 1)
+
+    await stopped(first.testCore)
+    const left = readSweep(db, ref)
+    // A second core draws its ids from the same seed: on a clock that had not moved it would draw the first one's again.
+    clock.advance(1_000)
+    const second = await coreOver(tracker, clock, temp)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await listingWaits(second, db, ref, tracker, 2)
+    clock.advance(5_000)
+    await caughtUp(second, db)
+
+    expect(left).toMatchObject({ phase: "listing", cursor: 1 })
+    // Gone on from the stored cursor, the listing waits on its source again before it names the second issue.
+    expect(listedFrom(tracker)).toEqual([null, 1])
+    expect(fetched(tracker)).toEqual([["issue-3"]])
+    expect(readSweep(db, ref)).toMatchObject({ phase: "idle", judged: 3, missing: 1 })
+    expect(failedJobs(second)).toEqual([])
+  })
+
+  test("a pause ends a listing under way with no failure, and a resume goes on from its cursor", async () => {
+    const tracker = pausedListing()
+    const { testCore, client, db, accountId, clock, ref } = await issuesRead(tracker)
+    clock.advance(DAY)
+    await listingWaits(testCore, db, ref, tracker, 1)
+
+    await client.call("sources.pause", { accountId })
+    await caughtUp(testCore, db)
+    const paused = { jobs: streamJobs(db), sweep: readSweep(db, ref), outcomes: sweepOutcomes(testCore) }
+    await client.call("sources.resume", { accountId })
+    await listingWaits(testCore, db, ref, tracker, 2)
+    clock.advance(5_000)
+    await caughtUp(testCore, db)
+
+    expect(paused).toMatchObject({ jobs: [], sweep: { phase: "listing", cursor: 1 }, outcomes: ["stopped"] })
+    expect(failedJobs(testCore)).toEqual([])
+    expect(listedFrom(tracker)).toEqual([null, 1])
+    expect(readSweep(db, ref)).toMatchObject({ phase: "idle", judged: 3, missing: 1 })
+  })
+
+  test("choosing what to read again while a listing is under way calls it off, and the sweep goes on by itself", async () => {
+    const tracker = pausedListing()
+    const { testCore, client, db, accountId, clock, ref } = await issuesRead(tracker)
+    clock.advance(DAY)
+    await listingWaits(testCore, db, ref, tracker, 1)
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await listingWaits(testCore, db, ref, tracker, 2)
+    clock.advance(5_000)
+    await caughtUp(testCore, db)
+
+    expect(listedFrom(tracker)).toEqual([null, 1])
+    expect(sweepOutcomes(testCore)).toEqual(["stopped", "compared"])
+    expect(failedJobs(testCore)).toEqual([])
+    expect(readSweep(db, ref)).toMatchObject({ phase: "idle", judged: 3, missing: 1 })
+  })
+
+  test("an issue the source says is deleted takes its comments out of sight in the same reading", async () => {
+    const tracker = listingTracker(["issue", "comment"])
+    const deleted = issue("issue-1")
+    const kept = issue("issue-2")
+    const onDeleted = comment("comment-1", { parentId: "issue-1" })
+    const onKept = comment("comment-2", { parentId: "issue-2" })
+    // The listing names everything but the issue the source has deleted since.
+    tracker
+      .stream("issues")
+      .yields([deleted, kept, onDeleted, onKept])
+      .lists(page([kept, onDeleted, onKept]))
+      .answers("issue-1", "deleted")
+    const { testCore, db, accountId, clock } = await issuesRead(tracker)
+    const opOf = (objectId: string) => readHead(db, { accountId, source: "linear", objectId })?.op
+
+    clock.advance(DAY)
+    await caughtUp(testCore, db)
+
+    expect(fetched(tracker)).toEqual([["issue-1"]])
+    expect(["issue-1", "comment-1", "issue-2", "comment-2"].map(opOf)).toEqual(["tombstone", "absent", "upsert", "upsert"])
+    // Out of sight, the comment keeps what it said: only its own source's deletion would erase it.
+    expect(db.all("SELECT op, payload_json IS NOT NULL AS kept FROM source_event WHERE object_id = 'comment-1' ORDER BY seq")).toEqual([
+      { op: "upsert", kept: 1 },
+      { op: "absent", kept: 0 }
+    ])
+  })
+
+  test("removing the account takes its sweep out of the queue and its rows out of the two tables", async () => {
+    const tracker = listingTracker()
+    const events = threeIssues()
+    tracker.stream("issues").yields(events).lists(page(events))
+    const { testCore, client, db, accountId, clock } = await issuesRead(tracker)
+    clock.advance(DAY)
+    await caughtUp(testCore, db)
+    const swept = { sweeps: jobs(db).filter((job) => job.kind === "sweep"), rows: [count(db, "sweep"), count(db, "sweep_item")] }
+
+    await client.call("sources.remove", { accountId })
+    const atTheRemoval = streamJobs(db)
+    await caughtUp(testCore, db)
+    clock.advance(DAY)
+    await caughtUp(testCore, db)
+
+    expect(swept).toEqual({ sweeps: [waiting("sweep", `${accountId}:issues`, 2 * DAY)], rows: [1, 3] })
+    expect(atTheRemoval).toEqual([])
+    expect([count(db, "sweep"), count(db, "sweep_item"), db.all("SELECT id FROM source_account")]).toEqual([0, 0, []])
+    expect(listedFrom(tracker)).toEqual([null])
+    expect(failedJobs(testCore)).toEqual([])
+  })
+})
