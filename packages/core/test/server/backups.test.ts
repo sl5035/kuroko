@@ -1,6 +1,26 @@
-import { describe, expect, test } from "vitest"
-import { backupDueAt } from "../../src/server/backups"
-import type { BackupState } from "../../src/store/index"
+import fs from "node:fs"
+import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { describe, expect, onTestFinished, test } from "vitest"
+import { TRUNCATE_LOG_JOB, truncateLogSoon } from "../../src/ingest/truncate"
+import type { LogFields } from "../../src/platform/logger"
+import { homePaths, type HomePaths } from "../../src/platform/paths"
+import { TimeMachineError } from "../../src/platform/timeMachine"
+import { backupDueAt, createBackups, type Backups } from "../../src/server/backups"
+import {
+  deleteChunksFrom,
+  fullTextIndexes,
+  MERGE_SPACER_ROWID,
+  MERGE_SPACER_WORD,
+  readBackupState,
+  startBackupState,
+  writeChunk,
+  type BackupState
+} from "../../src/store/index"
+import { MemoryTimeMachine, type LogRecord } from "../../src/testing/index"
+import { chunkOf } from "../index/support"
+import { ACCOUNT, openBench, START, type Bench } from "../ingest/support"
+import { CountingClock, filesHolding } from "../platform/support"
 
 // Every time below is in milliseconds from T, the clock's reading.
 const T = Date.parse("2026-12-08T09:00:00.000Z")
@@ -81,5 +101,523 @@ describe("backupDueAt", () => {
 
   test("counts a backup named later than the clock reads as taken now", () => {
     expect(backupDueAt(nothingErased(), at(18_000_000), T)).toBe(T + 86_400_000)
+  })
+})
+
+/** The backups of a bench's store, with the folders it lies in and a Time Machine that touches nothing. */
+interface BackingUp extends Bench {
+  paths: HomePaths
+  timeMachine: MemoryTimeMachine
+  backups: Backups
+}
+
+// The made-up chunks of a store whose keyword index has a segment of content: written in one transaction, each text its own.
+const CHUNKS = ["rota-1", "rota-2", "rota-3"]
+
+/**
+ * The backups of the bench's store, told that nothing live is under way unless `idle` says otherwise. They are stopped when
+ * the test finishes, before the store is closed.
+ */
+function backingUp(bench: Bench, idle: () => boolean = () => true, timeMachine = new MemoryTimeMachine()): BackingUp {
+  const paths = homePaths(path.dirname(path.dirname(bench.db.file)))
+  const backups = createBackups({ ...bench, paths, timeMachine, idle })
+  onTestFinished(() => backups.stop())
+  return { ...bench, paths, timeMachine, backups }
+}
+
+/** Starts the backups of a store whose backups began two days ago and which has none: one is overdue. */
+function startOverdue(bench: BackingUp): void {
+  startBackupState(bench.db, new Date(bench.clock.now() - 172_800_000).toISOString())
+  bench.backups.start()
+}
+
+/** Moves the clock on, and waits for the look that falls due on the way, which runs at the clock's time then. */
+async function after(bench: BackingUp, ms: number): Promise<void> {
+  bench.clock.advance(ms)
+  await bench.backups.settled()
+}
+
+/** What the backups folder holds, by name. */
+function backupsFolder(bench: BackingUp): string[] {
+  return fs.readdirSync(bench.paths.backupsDir).sort()
+}
+
+/** The name of a backup taken at `ms` since the epoch. */
+function backupAt(ms: number): string {
+  return `kuroko-${new Date(ms).toISOString().replace(/[:.]/g, "-")}.db`
+}
+
+/** The records the backups logged, in order. */
+function backupRecords(bench: Bench): LogRecord[] {
+  return bench.logger.records.filter((record) => record.scope === "backups")
+}
+
+function events(bench: Bench): string[] {
+  return backupRecords(bench).map((record) => record.event)
+}
+
+function fieldsOf(bench: Bench, event: string): LogFields[] {
+  return backupRecords(bench)
+    .filter((record) => record.event === event)
+    .map((record) => record.fields)
+}
+
+/** The made-up phrase a chunk's text begins with, which no other chunk's holds. */
+function phraseOf(id: string): string {
+  return `The ${id} plan moves the harbour ferry to the quiet slot`
+}
+
+/**
+ * Writes the made-up chunks in one transaction, each text longer than a page: the deletion of a chunk frees pages, and its
+ * phrase stays whole in the row's own page.
+ */
+function writeChunks(bench: Bench): void {
+  bench.db.transaction(() => {
+    for (const id of CHUNKS) {
+      const words = Array.from({ length: 500 }, (_, k) => `${id.replace("-", "")}w${k}`)
+      writeChunk(bench.db, chunkOf(`${phraseOf(id)} ${words.join(" ")}`, { id }))
+    }
+  })
+}
+
+/** Deletes a chunk as every erasure does: in a transaction that asks for the log to be emptied, which marks it for the backups. */
+function erase(bench: Bench, id: string): void {
+  bench.db.transaction(() => {
+    expect(deleteChunksFrom(bench.db, { accountId: ACCOUNT, source: "gdrive", unitKey: `doc:${id}` }, 0)).toBe(1)
+    truncateLogSoon(bench)
+  })
+}
+
+/** Whether a merge of the keyword indexes is under way: their made-up entry is in one of them only then. */
+function merging(bench: Bench): boolean {
+  return fullTextIndexes(bench.db).some((index) => {
+    const sql = `SELECT count(*) AS n FROM ${index} WHERE ${index} MATCH ? AND rowid = ${MERGE_SPACER_ROWID}`
+    return (bench.db.get<{ n: number }>(sql, MERGE_SPACER_WORD)?.n ?? 0) > 0
+  })
+}
+
+/** How many pages of the database file are free: none once it was written anew from its live rows. */
+function freePages(bench: Bench): number | undefined {
+  return bench.db.get<{ n: number }>("SELECT freelist_count AS n FROM pragma_freelist_count()")?.n
+}
+
+/** Whether a copy is under way: its unfinished file lies in the backups folder only then. */
+function copying(bench: BackingUp): boolean {
+  return backupsFolder(bench).some((name) => name.endsWith(".partial"))
+}
+
+/**
+ * Takes a first backup at the first look of an overdue store of the made-up chunks, then erases the first chunk two hours
+ * later, right after a look: the fresh backup is due five minutes after the erasure. Resolves to the first backup's name.
+ */
+async function erasedTwoHoursAfterABackup(bench: BackingUp): Promise<string> {
+  writeChunks(bench)
+  startOverdue(bench)
+  await after(bench, 60_000)
+  const first = backupAt(bench.clock.now())
+  expect(backupsFolder(bench)).toEqual([first])
+  await after(bench, 7_200_000)
+  erase(bench, "rota-1")
+  expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toContain(path.join("backups", first))
+  return first
+}
+
+describe("createBackups", () => {
+  test("says how the backups stand before they start: none taken, nothing owed, nothing failed, no second folder", () => {
+    const { backups } = backingUp(openBench())
+
+    expect(backups.standing()).toEqual({ newestAt: null, owed: false, failed: false, secondFolder: "none" })
+  })
+
+  test("keeps the database's folder and the backups folder out of Time Machine as they start", () => {
+    const bench = backingUp(openBench())
+
+    bench.backups.start()
+
+    expect(bench.timeMachine.calls).toEqual([[bench.paths.dbDir, bench.paths.backupsDir]])
+  })
+
+  test("logs once that Time Machine did not exclude the folders, and goes on with the backups", async () => {
+    const timeMachine = new MemoryTimeMachine()
+    timeMachine.failWith(new TimeMachineError("tmutil addexclusion exited with 1"))
+    const bench = backingUp(openBench(), undefined, timeMachine)
+
+    startOverdue(bench)
+    await after(bench, 60_000)
+    await after(bench, 86_400_000)
+
+    expect(fieldsOf(bench, "time_machine_not_excluded")).toEqual([
+      { folders: 2, error: "TimeMachineError", message: "tmutil addexclusion exited with 1" }
+    ])
+    expect(events(bench)).toEqual(["time_machine_not_excluded", "backup_taken", "backup_taken"])
+    expect(timeMachine.calls).toHaveLength(1)
+  })
+
+  test("takes an overdue backup at the first look, a minute after the start, and not before", async () => {
+    const bench = backingUp(openBench())
+
+    startOverdue(bench)
+    await after(bench, 59_999)
+    expect(backupsFolder(bench)).toEqual([])
+    await after(bench, 1)
+
+    const taken = backupAt(START + 60_000)
+    expect(backupsFolder(bench)).toEqual([taken])
+    const bytes = fs.statSync(path.join(bench.paths.backupsDir, taken)).size
+    expect(fieldsOf(bench, "backup_taken")).toEqual([{ ms: 0, bytes, rewrote: false, pruned: 0 }])
+    expect(bench.backups.standing()).toEqual({
+      newestAt: new Date(START + 60_000).toISOString(),
+      owed: false,
+      failed: false,
+      secondFolder: "none"
+    })
+    bench.logger.assertNoContent([bench.paths.home])
+  })
+
+  test("takes a backup a day after the newest, not a millisecond sooner, and keeps the three newest", async () => {
+    const bench = backingUp(openBench())
+    startOverdue(bench)
+    await after(bench, 60_000)
+    const taken = [backupAt(bench.clock.now())]
+
+    for (let day = 1; day <= 4; day += 1) {
+      await after(bench, 86_399_999)
+      expect(backupsFolder(bench)).toEqual(taken.slice(-3))
+      await after(bench, 1)
+      taken.push(backupAt(bench.clock.now()))
+      expect(backupsFolder(bench)).toEqual(taken.slice(-3))
+    }
+
+    expect(fieldsOf(bench, "backup_taken").map((fields) => fields.pruned)).toEqual([0, 0, 0, 1, 1])
+    expect(bench.backups.standing().newestAt).toBe(new Date(bench.clock.now()).toISOString())
+  })
+
+  test("rewrites the file five minutes after an erasure, then takes a fresh backup and keeps it alone", async () => {
+    const bench = backingUp(openBench())
+    const first = await erasedTwoHoursAfterABackup(bench)
+
+    expect(freePages(bench)).toBeGreaterThan(0)
+    await after(bench, 299_999)
+    expect(backupsFolder(bench)).toEqual([first])
+    expect(bench.backups.standing().owed).toBe(true)
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken"])
+    const fresh = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([fresh])
+    expect(fieldsOf(bench, "rewritten")).toEqual([
+      { mergeSteps: expect.any(Number), mergeMs: 0, vacuumMs: 0, bytesBefore: expect.any(Number), bytesAfter: expect.any(Number) }
+    ])
+    const bytes = fs.statSync(path.join(bench.paths.backupsDir, fresh)).size
+    expect(fieldsOf(bench, "backup_taken").at(-1)).toEqual({ ms: 0, bytes, rewrote: true, pruned: 1 })
+    expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false })
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 1, rewrittenThrough: 1, owedSince: null })
+    expect(freePages(bench)).toBe(0)
+    expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toEqual([])
+    expect(filesHolding(bench.paths.home, phraseOf("rota-2"))).toEqual([path.join("backups", fresh), path.join("db", "kuroko.db")])
+  })
+
+  test("takes no backup that falls due while live work is under way, and looks again five minutes later", async () => {
+    const live = { idle: false }
+    const bench = backingUp(openBench(), () => live.idle)
+
+    startOverdue(bench)
+    await after(bench, 60_000)
+    expect(backupsFolder(bench)).toEqual([])
+    live.idle = true
+    await after(bench, 299_999)
+    expect(backupsFolder(bench)).toEqual([])
+    await after(bench, 1)
+
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(events(bench)).toEqual(["backup_taken"])
+  })
+
+  test("gives up a rewrite when live work begins during the merge, and rewrites five minutes later", async () => {
+    let armed = false
+    let interrupted = false
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (!armed || interrupted || !merging(bench)) return true
+      interrupted = true
+      return false
+    })
+    const first = await erasedTwoHoursAfterABackup(bench)
+    armed = true
+
+    await after(bench, 300_000)
+    expect(interrupted).toBe(true)
+    expect(events(bench)).toEqual(["backup_taken", "backup_abandoned"])
+    expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "merge" }])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 1, rewrittenThrough: 0 })
+    expect(backupsFolder(bench)).toEqual([first])
+    await after(bench, 299_999)
+    expect(events(bench)).toEqual(["backup_taken", "backup_abandoned"])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "backup_abandoned", "rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 1, rewrittenThrough: 1, owedSince: null })
+    expect(merging(bench)).toBe(false)
+  })
+
+  test("gives up a rewrite when live work begins as the merge ends, before the file is written anew", async () => {
+    let armed = false
+    let merged = false
+    let interrupted = false
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (!armed || interrupted) return true
+      if (merging(bench)) merged = true
+      if (!merged || merging(bench)) return true
+      interrupted = true
+      return false
+    })
+    await erasedTwoHoursAfterABackup(bench)
+    armed = true
+
+    await after(bench, 300_000)
+
+    expect(interrupted).toBe(true)
+    expect(events(bench)).toEqual(["backup_taken", "backup_abandoned"])
+    expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "merge" }])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 1, rewrittenThrough: 0 })
+  })
+
+  test("gives up a copy when live work begins once it is made, and copies five minutes later without a second rewrite", async () => {
+    let armed = false
+    let interrupted = false
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (!armed || interrupted || !copying(bench)) return true
+      interrupted = true
+      return false
+    })
+    const first = await erasedTwoHoursAfterABackup(bench)
+    armed = true
+
+    await after(bench, 300_000)
+    expect(interrupted).toBe(true)
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_abandoned"])
+    expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "copy" }])
+    expect(backupsFolder(bench)).toEqual([first])
+    expect(bench.backups.standing().owed).toBe(true)
+    await after(bench, 299_999)
+    expect(backupsFolder(bench)).toEqual([first])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_abandoned", "backup_taken"])
+    expect(fieldsOf(bench, "backup_taken").at(-1)).toMatchObject({ rewrote: false, pruned: 1 })
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing().owed).toBe(false)
+  })
+
+  test("an erasure during the merge stays owed: the backup is taken, and the next run an hour after it rewrites again", async () => {
+    let armed = false
+    let erasedDuringMerge = false
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (armed && !erasedDuringMerge && merging(bench)) {
+        erase(bench, "rota-2")
+        erasedDuringMerge = true
+      }
+      return true
+    })
+    await erasedTwoHoursAfterABackup(bench)
+    armed = true
+
+    await after(bench, 300_000)
+    expect(erasedDuringMerge).toBe(true)
+    const run = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([run])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 2, rewrittenThrough: 1 })
+    expect(bench.backups.standing().owed).toBe(true)
+    await after(bench, 3_599_999)
+    expect(backupsFolder(bench)).toEqual([run])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken", "rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 2, rewrittenThrough: 2, owedSince: null })
+    expect(filesHolding(bench.paths.home, phraseOf("rota-2"))).toEqual([])
+  })
+
+  test("an erasure during the copy stays owed: the copy is kept, and the next run an hour after it rewrites again", async () => {
+    let armed = false
+    let erasedDuringCopy = false
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (armed && !erasedDuringCopy && copying(bench)) {
+        erase(bench, "rota-2")
+        erasedDuringCopy = true
+      }
+      return true
+    })
+    await erasedTwoHoursAfterABackup(bench)
+    armed = true
+
+    await after(bench, 300_000)
+    expect(erasedDuringCopy).toBe(true)
+    const run = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([run])
+    expect(filesHolding(bench.paths.backupsDir, phraseOf("rota-2"))).toEqual([run])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 2, rewrittenThrough: 1 })
+    expect(bench.backups.standing().owed).toBe(true)
+    await after(bench, 3_599_999)
+    expect(backupsFolder(bench)).toEqual([run])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken", "rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing().owed).toBe(false)
+    expect(filesHolding(bench.paths.home, phraseOf("rota-2"))).toEqual([])
+  })
+
+  test("a copy that fails keeps the older backups, says so, and is tried again an hour later", async () => {
+    const bench = backingUp(openBench())
+    const first = await erasedTwoHoursAfterABackup(bench)
+    // A folder standing under the unfinished copy's name, which follows from the clock, keeps the copy from being written.
+    const unfinished = `${backupAt(bench.clock.now() + 300_000)}.partial`
+    fs.mkdirSync(path.join(bench.paths.backupsDir, unfinished))
+
+    await after(bench, 300_000)
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_failed"])
+    expect(fieldsOf(bench, "backup_failed")).toEqual([{ stage: "copy", error: "Error", code: "EEXIST" }])
+    expect(backupsFolder(bench)).toEqual([first, unfinished])
+    expect(bench.backups.standing()).toMatchObject({ owed: true, failed: true })
+    fs.rmdirSync(path.join(bench.paths.backupsDir, unfinished))
+    await after(bench, 3_599_999)
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_failed"])
+    expect(backupsFolder(bench)).toEqual([first])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_failed", "backup_taken"])
+    expect(fieldsOf(bench, "backup_taken").at(-1)).toMatchObject({ rewrote: false, pruned: 1 })
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false })
+  })
+
+  test("a store the disk has no room to rewrite is left as it is, counts as failed, and is tried again an hour later", async () => {
+    const bench = backingUp(openBench())
+    const first = await erasedTwoHoursAfterABackup(bench)
+    // A log far larger than any disk, which takes no room of its own: what it held is left where it was.
+    const log = `${bench.paths.dbFile}-wal`
+    const logBytes = fs.statSync(log).size
+    fs.truncateSync(log, 2 ** 43)
+
+    await after(bench, 300_000)
+    fs.truncateSync(log, logBytes)
+    expect(events(bench)).toEqual(["backup_taken", "rewrite_skipped", "backup_failed"])
+    expect(fieldsOf(bench, "rewrite_skipped")).toEqual([
+      { reason: "no_room", freeBytes: expect.any(Number), neededBytes: 2 * (fs.statSync(bench.paths.dbFile).size + 2 ** 43) }
+    ])
+    expect(fieldsOf(bench, "backup_failed")).toEqual([{ stage: "rewrite" }])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 1, rewrittenThrough: 0 })
+    expect(backupsFolder(bench)).toEqual([first])
+    expect(bench.backups.standing()).toMatchObject({ owed: true, failed: true })
+    await after(bench, 3_599_999)
+    expect(events(bench)).toEqual(["backup_taken", "rewrite_skipped", "backup_failed"])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewrite_skipped", "backup_failed", "rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false })
+  })
+
+  test("copies, settles and prunes nothing until the log the rewrite filled is emptied into the file, and rewrites once", async () => {
+    const bench = backingUp(openBench())
+    const first = await erasedTwoHoursAfterABackup(bench)
+    // A read transaction on a connection of the test's own: the rewrite runs beside it, and the log cannot be emptied under it.
+    const reader = new DatabaseSync(bench.paths.dbFile, { readOnly: true })
+    onTestFinished(() => reader.close())
+    reader.exec("BEGIN")
+    reader.prepare("SELECT count(*) AS n FROM chunk").get()
+    const truncationJobs = (): number | undefined =>
+      bench.db.get<{ n: number }>("SELECT count(*) AS n FROM job WHERE kind = ?", TRUNCATE_LOG_JOB)?.n
+    const jobsBefore = truncationJobs()
+    const stateBefore = readBackupState(bench.db)
+
+    await after(bench, 300_000)
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "log_not_emptied_after_rewrite"])
+    expect(backupsFolder(bench)).toEqual([first])
+    expect(bench.backups.standing().owed).toBe(true)
+    expect(truncationJobs()).toBe(jobsBefore)
+    expect(readBackupState(bench.db)).toEqual({ ...stateBefore, rewrittenThrough: 1 })
+    await after(bench, 300_000)
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "log_not_emptied_after_rewrite"])
+    expect(backupsFolder(bench)).toEqual([first])
+    reader.exec("COMMIT")
+    await after(bench, 299_999)
+    expect(backupsFolder(bench)).toEqual([first])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "log_not_emptied_after_rewrite", "backup_taken"])
+    expect(fieldsOf(bench, "backup_taken").at(-1)).toMatchObject({ rewrote: false, pruned: 1 })
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing().owed).toBe(false)
+    expect(truncationJobs()).toBe(jobsBefore)
+    expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toEqual([])
+  })
+
+  test("a stop during a copy resolves once the copy has ended, and leaves no unfinished copy and no new backup", async () => {
+    let stopped: Promise<void> | undefined
+    let leftWhenStopped: string[] | undefined
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (stopped === undefined && copying(bench)) {
+        stopped = bench.backups.stop().then(() => {
+          leftWhenStopped = backupsFolder(bench)
+        })
+      }
+      return true
+    })
+    startOverdue(bench)
+
+    await after(bench, 60_000)
+    await stopped
+
+    expect(stopped).toBeDefined()
+    expect(leftWhenStopped).toEqual([])
+    expect(events(bench)).toEqual(["backup_abandoned"])
+    expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "check" }])
+  })
+
+  test("a stop before the first look leaves no look and no timer", async () => {
+    const clock = new CountingClock(START)
+    const bench = backingUp(openBench(clock))
+    startOverdue(bench)
+
+    await bench.backups.stop()
+    expect(clock.pendingTimers).toBe(0)
+    await after(bench, 60_000)
+
+    expect(backupsFolder(bench)).toEqual([])
+    expect(events(bench)).toEqual([])
+  })
+
+  test("a stop that comes once the first look fell due, before it began, leaves no look", async () => {
+    const bench = backingUp(openBench())
+    startOverdue(bench)
+
+    bench.clock.advance(60_000)
+    await bench.backups.stop()
+    await bench.backups.settled()
+
+    expect(backupsFolder(bench)).toEqual([])
+    expect(events(bench)).toEqual([])
+  })
+
+  test("logs whatever a look throws, and looks again five minutes later", async () => {
+    const bench = backingUp(openBench())
+    startOverdue(bench)
+    fs.rmSync(bench.paths.backupsDir, { recursive: true })
+    fs.writeFileSync(bench.paths.backupsDir, "")
+
+    await after(bench, 60_000)
+    expect(backupRecords(bench)).toEqual([
+      { level: "error", scope: "backups", event: "look_failed", fields: { error: "Error", code: "ENOTDIR" } }
+    ])
+    fs.rmSync(bench.paths.backupsDir)
+    fs.mkdirSync(bench.paths.backupsDir, { mode: 0o700 })
+    await after(bench, 299_999)
+    expect(backupsFolder(bench)).toEqual([])
+    await after(bench, 1)
+
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(events(bench)).toEqual(["look_failed", "backup_taken"])
   })
 })
