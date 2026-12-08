@@ -176,7 +176,15 @@ const ACCOUNT = {
 const SEEDED_ONE = { accountId: "fixture-stand-in", streams: 1, events: 1, chunks: 1, rejected: 0, heldBack: 0 }
 // What a stand-in for a core tells of an answer: its source, the line that cites it, what the line's check came to and
 // its end. Under them, what the command prints of such an answer.
-const SOURCE_TOLD = { n: 1, chunkId: "c0ffee", source: "gdrive", title: "Quarterly plan", url: null, ts: "2026-11-01T09:00:00.000Z" }
+const SOURCE_TOLD = {
+  n: 1,
+  chunkId: "c0ffee",
+  source: "gdrive",
+  title: "Quarterly plan",
+  url: null,
+  ts: "2026-11-01T09:00:00.000Z",
+  visibility: "public" as const
+}
 const LINE_TOLD: EventParams<"answer.line">["line"] = {
   n: 1,
   kind: "headline",
@@ -1524,7 +1532,8 @@ describe("kuroko ask", () => {
           source: "linear",
           title: TICKET,
           url: "https://linear.example/issue/ENG-101",
-          ts: "2026-11-05T09:10:00.000Z"
+          ts: "2026-11-05T09:10:00.000Z",
+          visibility: "public"
         }
       ]
     })

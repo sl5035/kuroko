@@ -106,6 +106,7 @@
  "Delete this meeting? Its lines are erased from Kuroko's database and from search. Kuroko's backups made before now still hold them until it replaces those backups: within the hour while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it.",
  "Delete this meeting…",
  "Diagnostics",
+ "Direct message",
  "Direct messages",
  "Discard",
  "Discard this meeting",

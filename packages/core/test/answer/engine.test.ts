@@ -53,6 +53,7 @@ import {
   MENTION_TITLE,
   mentionBench,
   NOW,
+  OWNER_ISSUE,
   OWNER_TITLE,
   pause,
   QUESTION,
@@ -144,8 +145,14 @@ function citations(bench: Bench) {
   return {
     stored: [owner, kickoff],
     told: [
-      { ...owner, title: OWNER_TITLE, url: "https://tracker.example.test/issue/issue-101", ts: "2026-11-03T16:20:00.000Z" },
-      { ...kickoff, title: KICKOFF_TITLE, url: "https://chat.example.test/launch/m-kickoff", ts: at(0) }
+      {
+        ...owner,
+        title: OWNER_TITLE,
+        url: "https://tracker.example.test/issue/issue-101",
+        ts: "2026-11-03T16:20:00.000Z",
+        visibility: "public"
+      },
+      { ...kickoff, title: KICKOFF_TITLE, url: "https://chat.example.test/launch/m-kickoff", ts: at(0), visibility: "public" }
     ]
   }
 }
@@ -280,6 +287,30 @@ describe("ask", () => {
       { type: "check", n: 2, ...NOT_STATED },
       { type: "check", n: 3, ...NOT_STATED },
       { type: "end", outcome: "cited", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
+    ])
+  })
+
+  // A private channel's excerpt and a direct message's are marked where an answer shows its sources.
+  test("tells with each excerpt it cites who can see it at its source, as its chunk has it", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    append(bench, [OWNER_ISSUE, { ...KICKOFF_MESSAGE, visibility: "private" }, { ...MENTION_MESSAGE, visibility: "dm" }])
+    await deriveQueued(bench)
+    const { engine, runner, told } = engineOver(bench, [OWNER_TITLE, KICKOFF_TITLE, MENTION_TITLE])
+    const lines = [
+      "Theo Brandt owns the billing migration [E1]",
+      "- Maya Okafor is leading it [E2]",
+      "- Maya Okafor is rotating the signing keys [E3]"
+    ]
+    runner.reply(said(`${lines.join("\n")}\n`), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    const cited = told.events.flatMap((event) => (event.type === "citations" && event.answerId === id ? [event.citations] : []))
+    expect(cited.at(-1)?.map(({ n, title, visibility }) => ({ n, title, visibility }))).toEqual([
+      { n: 1, title: OWNER_TITLE, visibility: "public" },
+      { n: 2, title: KICKOFF_TITLE, visibility: "private" },
+      { n: 3, title: MENTION_TITLE, visibility: "dm" }
     ])
   })
 
@@ -3736,7 +3767,8 @@ describe("an answer that code composed from the record", () => {
       eventSeq: 3,
       title: TRACKED_TITLE,
       url: "https://tracker.example.test/issue/issue-142",
-      ts: "2026-12-03T12:00:00.000Z"
+      ts: "2026-12-03T12:00:00.000Z",
+      visibility: "public"
     }
     expect(told.of(id)).toEqual([
       { type: "state", state: "retrieving", question: TRACKED_QUESTION },
@@ -4033,7 +4065,13 @@ describe("an answer whose model was sent a tracker's record", () => {
     const mention = chunkTitled(bench.db, MENTION_TITLE)
     const ticket = ownUnitChunks(bench.db, TICKET).at(-1)?.id
     const cited = { n: 2, chunkId: ticket, source: "linear", objectId: "issue-142", eventSeq: readHead(bench.db, TICKET)?.latestSeq }
-    const shown = { ...cited, title: TRACKED_TITLE, url: "https://tracker.example.test/issue/issue-142", ts: "2026-12-03T12:00:00.000Z" }
+    const shown = {
+      ...cited,
+      title: TRACKED_TITLE,
+      url: "https://tracker.example.test/issue/issue-142",
+      ts: "2026-12-03T12:00:00.000Z",
+      visibility: "public"
+    }
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: RECORD_LINE })
     expect(readAnswer(bench.db, id)?.citations).toEqual([cited])
     expect(setup.told.events.filter((event) => event.type === "citations")).toEqual([

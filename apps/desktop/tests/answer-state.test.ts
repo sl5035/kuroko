@@ -50,15 +50,32 @@ const TICKET = {
   source: "linear",
   title: "ENG-101",
   url: "https://linear.example/issue/ENG-101",
-  ts: "2026-11-03T10:00:00.000Z"
+  ts: "2026-11-03T10:00:00.000Z",
+  visibility: "public" as const
 }
-const MEETING = { n: 2, chunkId: "c2", source: "meeting", title: "Cutover check-in", url: null, ts: "2026-11-04T10:00:00.000Z" }
+const MEETING = {
+  n: 2,
+  chunkId: "c2",
+  source: "meeting",
+  title: "Cutover check-in",
+  url: null,
+  ts: "2026-11-04T10:00:00.000Z",
+  visibility: "private" as const
+}
 /** The two sources as a window keeps them once the core has told of them: with no address. */
-const TICKET_KEPT = { n: 1, chunkId: "c1", source: "linear", title: "ENG-101", ts: TICKET.ts, linked: true }
-const MEETING_KEPT = { n: 2, chunkId: "c2", source: "meeting", title: "Cutover check-in", ts: MEETING.ts, linked: false }
+const TICKET_KEPT = { n: 1, chunkId: "c1", source: "linear", title: "ENG-101", ts: TICKET.ts, linked: true, visibility: "public" }
+const MEETING_KEPT = {
+  n: 2,
+  chunkId: "c2",
+  source: "meeting",
+  title: "Cutover check-in",
+  ts: MEETING.ts,
+  linked: false,
+  visibility: "private"
+}
 /** The same two as the core's store names them: the piece and its kind alone. */
-const TICKET_STORED = { n: 1, chunkId: "c1", source: "linear", title: null, ts: null, linked: null }
-const MEETING_STORED = { n: 2, chunkId: "c2", source: "meeting", title: null, ts: null, linked: null }
+const TICKET_STORED = { n: 1, chunkId: "c1", source: "linear", title: null, ts: null, linked: null, visibility: null }
+const MEETING_STORED = { n: 2, chunkId: "c2", source: "meeting", title: null, ts: null, linked: null, visibility: null }
 /** Two steps of a deeper search: a search by the words it went by, and a read around an excerpt by the excerpt's title. */
 const SEARCHED: AnswerView["trail"][number] = { round: 1, tool: "search", say: "billing migration owner", found: 2 }
 const READ: AnswerView["trail"][number] = { round: 2, tool: "read", say: "ENG-101", found: 3 }
@@ -165,6 +182,18 @@ describe("an answer a window asked for", () => {
 
     expect(answer.sources).toEqual([TICKET_KEPT, MEETING_KEPT])
     expect(JSON.stringify(answer)).not.toContain("linear.example")
+  })
+
+  // A private channel's excerpt and a direct message's are marked in the panel: the core says of each source which it is.
+  it("keeps who can see each source where it was said, as the core told it", () => {
+    const direct = { n: 3, chunkId: "c3", source: "slack", title: "Maya Okafor", url: null, ts: MEETING.ts, visibility: "dm" as const }
+    const [answer] = shown(asked("a1"), cited("a1", [TICKET, MEETING, direct]))
+
+    expect(answer.sources.map(({ n, visibility }) => ({ n, visibility }))).toEqual([
+      { n: 1, visibility: "public" },
+      { n: 2, visibility: "private" },
+      { n: 3, visibility: "dm" }
+    ])
   })
 
   // The core tells of a source before the line that cites it. A window that is made between the two hears the line alone.
@@ -570,7 +599,7 @@ describe("an answer the app did not ask for", () => {
     const held = after(asked("a1"))
 
     expect(answersReducer(held, { type: "judged", answerId: "unknown", verdict: "right" })).toEqual(held)
-    const facts = { title: "ENG-101", ts: TICKET.ts, linked: true }
+    const facts = { title: "ENG-101", ts: TICKET.ts, linked: true, visibility: "public" } as const
     expect(answersReducer(held, { type: "described", answerId: "unknown", chunkId: "c1", facts })).toEqual(held)
   })
 })
@@ -666,7 +695,7 @@ describe("an answer read back from the core", () => {
     const another = stored("a1", { citations: [{ n: 1, chunkId: "c9", source: "linear" }] })
     const [answer] = shown(asked("a1"), cited("a1", [TICKET]), line("a1", HEADLINE), done("a1"), another)
 
-    expect(answer.sources).toEqual([{ n: 1, chunkId: "c9", source: "linear", title: null, ts: null, linked: null }])
+    expect(answer.sources).toEqual([{ n: 1, chunkId: "c9", source: "linear", title: null, ts: null, linked: null, visibility: null }])
   })
 
   // A source that was deleted takes the answer's lines with it at the core, and so on screen.
@@ -702,7 +731,7 @@ describe("an answer read back from the core", () => {
 
 // The core erases an answer's lines when a source its model was sent is deleted, and names no answer when it does.
 describe("an answer the core says has changed, read again", () => {
-  const facts = { title: "Cutover check-in", ts: MEETING.ts, linked: false }
+  const facts = { title: "Cutover check-in", ts: MEETING.ts, linked: false, visibility: "private" } as const
   const held = [asked("a1"), cited("a1", [TICKET, MEETING]), line("a1", HEADLINE), done("a1"), stored("a1")]
   const gone: AnswerAction = { type: "gone", answerId: "a1" }
 
@@ -824,12 +853,20 @@ describe("what the user makes of an answer", () => {
 })
 
 describe("what the core says a cited piece of text is", () => {
-  const facts = { title: "ENG-101", ts: TICKET.ts, linked: true }
+  const facts = { title: "ENG-101", ts: TICKET.ts, linked: true, visibility: "public" } as const
 
   it("is taken for the source of an answer read back, which the core's store names by its kind alone", () => {
     const [answer] = shown({ type: "listed", ids: ["a1"] }, stored("a1"), { type: "described", answerId: "a1", chunkId: "c1", facts })
 
     expect(answer.sources).toEqual([TICKET_KEPT, MEETING_STORED])
+  })
+
+  it("says who can see it where it was said, which the core's store does not keep with the answer", () => {
+    const meeting = { title: "Cutover check-in", ts: MEETING.ts, linked: false, visibility: "private" } as const
+    const described: AnswerAction = { type: "described", answerId: "a1", chunkId: "c2", facts: meeting }
+    const [answer] = shown({ type: "listed", ids: ["a1"] }, stored("a1"), described)
+
+    expect(answer.sources).toEqual([TICKET_STORED, MEETING_KEPT])
   })
 
   it("changes no source of that answer that is another piece of text", () => {

@@ -217,8 +217,8 @@ export function useAnswers(meetingId: string | null): AnswersView {
     // A piece the core no longer has as it was cited stays named by its kind: nothing is said of a call that found none.
     void core.call("search.open", { chunkId }).then((reply) => {
       if (!reply.ok) return
-      const { title, ts, url } = reply.result
-      dispatch({ type: "described", answerId, chunkId, facts: { title, ts, linked: url !== null } })
+      const { title, ts, url, visibility } = reply.result
+      dispatch({ type: "described", answerId, chunkId, facts: { title, ts, linked: url !== null, visibility } })
     })
   }, [])
   const stop = useCallback(

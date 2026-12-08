@@ -567,7 +567,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
         source: "linear",
         title: TICKET_TITLE,
         url: "https://linear.example/issue/ENG-101",
-        ts: "2026-11-05T09:10:00.000Z"
+        ts: "2026-11-05T09:10:00.000Z",
+        visibility: "public"
       }
     ])
     expect(stored).toEqual([{ n: 8, chunkId: ticket?.id, objectId: "issue:ENG-101", eventSeq: head?.latestSeq }])

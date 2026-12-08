@@ -174,6 +174,19 @@ export function sourceOrigin({ source, ts }: Pick<AnswerSource, "source" | "ts">
   return ts === null ? source : t("{source} · {day}", { source, day: dayInWords(new Date(ts), now) })
 }
 
+/** The mark a source's row carries for where it was said, or null for a public one and one not known yet. */
+export function visibilityInWords(visibility: AnswerSource["visibility"]): string | null {
+  switch (visibility) {
+    case "private":
+      return t("Private")
+    case "dm":
+      return t("Direct message")
+    case "public":
+    case null:
+      return null
+  }
+}
+
 /**
  * Where the check of what a line claims stands, in a word or two that say no more than a second model's opinion; a line
  * Kuroko wrote from a tracker's record, which no model checked, says where it came from instead.

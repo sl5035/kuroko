@@ -22,7 +22,8 @@ import {
   SEARCH_LEG_SCHEMA,
   SUGGESTION_STATE_SCHEMA,
   TIME_SCHEMA,
-  TRAIL_STEP_SCHEMA
+  TRAIL_STEP_SCHEMA,
+  VISIBILITY_SCHEMA
 } from "./shapes"
 import { SOURCE_NAME_SCHEMA } from "./sources"
 
@@ -38,8 +39,6 @@ export interface MethodDefinition {
 const NOTHING_SCHEMA = z.strictObject({})
 const TOPICS_SCHEMA = z.strictObject({ topics: z.array(EVENT_NAME_SCHEMA) })
 const COUNT_SCHEMA = z.int().nonnegative()
-/** Who can see a piece of text at its source, so the user knows what is safe to read aloud. */
-const VISIBILITY_SCHEMA = z.enum(["public", "private", "dm"])
 const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
 /** Every setting as it stands: the stored value, or the default of a setting that was never changed. */
 const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })

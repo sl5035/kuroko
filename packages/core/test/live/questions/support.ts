@@ -406,7 +406,8 @@ export function citationsOf(answerId: string, ...objectIds: (string | null)[]): 
       eventSeq: n,
       title: `Excerpt ${n}`,
       url: null,
-      ts: "2026-12-01T09:00:00.000Z"
+      ts: "2026-12-01T09:00:00.000Z",
+      visibility: "public"
     }
   })
   return { type: "citations", answerId, citations }
