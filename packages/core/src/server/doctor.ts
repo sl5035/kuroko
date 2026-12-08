@@ -1,5 +1,5 @@
 import fs from "node:fs"
-import type { DoctorCheck, DoctorCodes } from "@kuroko/protocol"
+import { type DoctorCheck, type DoctorCodes, RpcError } from "@kuroko/protocol"
 import type { ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
@@ -8,6 +8,7 @@ import type { Db } from "../store/database"
 import { schemaVersion } from "../store/migrate"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import type { ServiceHandlers } from "./rpc"
+import type { SessionService } from "./session"
 
 export interface DoctorDependencies {
   /** The database: `db.file` names its file, whose log file's size is reported beside it. */
@@ -15,6 +16,8 @@ export interface DoctorDependencies {
   /** Whether the vector extension loaded: without it nothing is searched by meaning. */
   vectorSearch: boolean
   models: Pick<ModelRunner, "embedding">
+  /** Where the meeting session stands: no table is checked while a meeting is in session. */
+  sessionService: Pick<SessionService, "standing">
   clock: Clock
   logger: Logger
 }
@@ -22,20 +25,28 @@ export interface DoctorDependencies {
 type Check = (dependencies: DoctorDependencies) => DoctorCheck
 
 /** The methods that run the doctor's checks: each says a status and a code, and none stores anything. */
-export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHandlers, "doctor.run"> {
+export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHandlers, "doctor.run" | "doctor.checkStore"> {
   const { clock, logger } = dependencies
 
-  function logged(check: Check): DoctorCheck {
-    const startedAt = clock.monotonic()
-    const found = check(dependencies)
+  /** Logs what a check that began at `startedAt` came to, once it has ended. */
+  function ended(found: DoctorCheck, startedAt: number): DoctorCheck {
     const { id, status, code } = found
     // What the check came to, and none of its fields: those are for whoever asked, and may name a model.
     logger.info("doctor", "checked", { id, status, code, ms: Math.round(clock.monotonic() - startedAt) })
     return found
   }
 
+  function logged(check: Check): DoctorCheck {
+    const startedAt = clock.monotonic()
+    return ended(check(dependencies), startedAt)
+  }
+
   return {
-    "doctor.run": () => ({ checks: [storeCheck, vectorsCheck].map(logged) })
+    "doctor.run": () => ({ checks: [storeCheck, vectorsCheck].map(logged) }),
+    async "doctor.checkStore"(_params, { signal }) {
+      const startedAt = clock.monotonic()
+      return { check: ended(await tablesCheck(dependencies, signal), startedAt) }
+    }
   }
 }
 
@@ -45,6 +56,33 @@ function storeCheck({ db }: DoctorDependencies): DoctorCheck {
     databaseBytes: databaseBytes(db),
     logBytes: logBytes(db)
   })
+}
+
+/**
+ * Has SQLite check each table with its indexes, one table at a time and in the order of their names, until one is found
+ * damaged. The event loop has a turn between two tables, so a meeting begun or a caller gone meanwhile stops the walk.
+ */
+async function tablesCheck({ db, clock, sessionService }: DoctorDependencies, signal: AbortSignal): Promise<DoctorCheck> {
+  // A virtual table keeps its rows in tables of its own, which are checked in its place.
+  const tables = db.all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type = 'table' AND rootpage > 0 ORDER BY name")
+  for (const [checked, { name }] of tables.entries()) {
+    if (signal.aborted) throw new RpcError("cancelled", `the caller's connection closed after ${checked} of ${tables.length} tables`)
+    if (sessionService.standing().state !== "idle") return doctorCheck("store", "unknown", "meeting_live")
+    if (!isSound(db, name)) return doctorCheck("store", "fail", "store_damaged", { table: name })
+    await clock.turn()
+  }
+  return doctorCheck("store", "ok", "store_checked", { tables: tables.length })
+}
+
+/** Whether SQLite finds a table and its indexes sound: its check answers with the one row "ok". */
+function isSound(db: Db, table: string): boolean {
+  try {
+    const found = db.all<{ quick_check: string }>(`PRAGMA quick_check("${table.replaceAll('"', '""')}")`)
+    return found.length === 1 && found[0]?.quick_check === "ok"
+  } catch {
+    // SQLite gives up on a page it cannot read at all, and that table is as damaged as one whose faults it lists.
+    return false
+  }
 }
 
 function vectorsCheck({ db, vectorSearch, models }: DoctorDependencies): DoctorCheck {

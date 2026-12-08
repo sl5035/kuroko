@@ -1,28 +1,107 @@
 import fs from "node:fs"
+import path from "node:path"
 import { type DoctorCheck, JSON_RPC_SUCCESS_RESPONSE_SCHEMA, METHODS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { ProviderName } from "../../src/models/types"
 import { doctorHandlers } from "../../src/server/doctor"
-import { MIGRATIONS, queueUnit, truncateLog, writeChunk } from "../../src/store/index"
+import type { CallContext } from "../../src/server/rpc"
+import { type Db, MIGRATIONS, openDatabase, queueUnit, type SqlValue, truncateLog, writeChunk } from "../../src/store/index"
+import { MemoryLogger } from "../../src/testing/index"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
-import { at, openBench, type Bench } from "../ingest/support"
-import { greetedPeer, modelsOver, serveRpc } from "./support"
+import { at, NEVER, openBench, START, TurnHoldingClock, type Bench } from "../ingest/support"
+import { closing, tempDir } from "../store/support"
+import { eventLoopTurn, greetedPeer, liveParts, modelsOver, serveRpc } from "./support"
 
 // The embedding model the OpenAI key gives a core whose settings choose none.
 const OPENAI_EMBEDDING = { model: "text-embedding-3-small", dimensions: 512 }
+// The tables whose rows SQLite keeps in pages of their own: a virtual table keeps its rows in tables of this kind.
+const TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' AND rootpage > 0 ORDER BY name"
+
+/**
+ * The doctor's methods as a core builds them over a bench, checking `db`, the bench's store unless the test names another:
+ * with the models a bench builds, which hold a made-up key for each provider named, and the session a core runs on the bench.
+ */
+function doctorOn(bench: Bench, keys: readonly ProviderName[] = [], db: Db = bench.db) {
+  const { models } = modelsOver(bench, keys)
+  const { sessionService } = liveParts({ bench })
+  return { sessionService, handlers: doctorHandlers({ ...bench, db, vectorSearch: db.vectorSearch, models, sessionService }) }
+}
 
 /**
  * The doctor's method on a socket, over a bench's store, with the models a bench builds: they hold a made-up key for each
  * provider named. Each call of what it answers with runs the checks once.
  */
 async function doctorOver(bench: Bench, keys: readonly ProviderName[] = []): Promise<() => Promise<DoctorCheck[]>> {
-  const { models } = modelsOver(bench, keys)
-  const { socketPath } = await serveRpc(doctorHandlers({ ...bench, vectorSearch: bench.db.vectorSearch, models }))
+  const { socketPath } = await serveRpc(doctorOn(bench, keys).handlers)
   const peer = await greetedPeer(socketPath)
   return async () => {
     const { result } = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request(1, "doctor.run", {}))
     return METHODS["doctor.run"].result.parse(result).checks
   }
+}
+
+/** Has the doctor's methods check every table once, over a socket, as the command line asks them to. */
+async function checkedOver(handlers: ReturnType<typeof doctorHandlers>): Promise<DoctorCheck> {
+  const { socketPath } = await serveRpc(handlers)
+  const peer = await greetedPeer(socketPath)
+  const { result } = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request(1, "doctor.checkStore", {}))
+  return METHODS["doctor.checkStore"].result.parse(result).check
+}
+
+/** What a handler is told of a call made on a connection that closes when `signal` aborts. */
+function callOn(signal: AbortSignal): CallContext {
+  return { connectionId: "connection-1", signal, afterResponse: () => {}, publish: () => {} }
+}
+
+/** A connection that notes the text of each statement it is given, and passes the call on to `db`. */
+function noting(db: Db): { db: Db; ran: string[] } {
+  const ran: string[] = []
+  const noted: Db = {
+    ...db,
+    exec(sql: string) {
+      ran.push(sql)
+      db.exec(sql)
+    },
+    run(sql: string, ...params: SqlValue[]) {
+      ran.push(sql)
+      return db.run(sql, ...params)
+    },
+    get<T extends object>(sql: string, ...params: SqlValue[]): T | undefined {
+      ran.push(sql)
+      return db.get<T>(sql, ...params)
+    },
+    all<T extends object>(sql: string, ...params: SqlValue[]): T[] {
+      ran.push(sql)
+      return db.all<T>(sql, ...params)
+    }
+  }
+  return { db: noted, ran }
+}
+
+/** The statements among those noted that had SQLite check a table. */
+function quickChecks(ran: readonly string[]): string[] {
+  return ran.filter((sql) => sql.startsWith("PRAGMA quick_check"))
+}
+
+/**
+ * A database of its own, of the tables "a", 'q"q', "t" and "z", with the index "t_x" on "t". The first page of the table
+ * or index `damaged` names is overwritten with zeros in the file while the database is closed.
+ */
+function damagedDatabase(damaged: string): Db {
+  const file = path.join(tempDir(), "damaged.sqlite")
+  const logger = new MemoryLogger()
+  const db = openDatabase({ file, vecExtensionPath: null, logger })
+  db.exec(`CREATE TABLE a (x); CREATE TABLE "q""q" (x); CREATE TABLE t (x TEXT); CREATE INDEX t_x ON t (x); CREATE TABLE z (x)`)
+  for (let row = 0; row < 20; row++) db.run("INSERT INTO t VALUES (?)", `heron ${row}`)
+  const root = db.get<{ rootpage: number }>("SELECT rootpage FROM sqlite_schema WHERE name = ?", damaged)?.rootpage
+  const pageBytes = db.get<{ page_size: number }>("PRAGMA page_size")?.page_size
+  if (root === undefined || pageBytes === undefined) throw new Error(`the database holds no first page of ${damaged}`)
+  truncateLog(db)
+  db.close()
+  const opened = fs.openSync(file, "r+")
+  fs.writeSync(opened, new Uint8Array(pageBytes), 0, pageBytes, (root - 1) * pageBytes)
+  fs.closeSync(opened)
+  return closing(openDatabase({ file, vecExtensionPath: null, logger }))
 }
 
 describe("doctor.run, on the database", () => {
@@ -107,6 +186,90 @@ describe("doctor.run, on search by meaning", () => {
       code: "vectors_ok",
       fields: { model: "text-embedding-3-small", embedded: 2, waiting: 1 }
     })
+  })
+})
+
+describe("doctor.checkStore", () => {
+  test("has SQLite check each table once, one after another in the order of their names, and answers ok with how many", async () => {
+    const bench = openVectorBench()
+    embedded(bench.db, wordIndex(bench.db), chunkOf("heron count"))
+    const { db, ran } = noting(bench.db)
+    const tables = bench.db.all<{ name: string }>(TABLES)
+
+    const check = await checkedOver(doctorOn(bench, [], db).handlers)
+
+    expect(check).toEqual({ id: "store", status: "ok", code: "store_checked", fields: { tables: tables.length } })
+    expect(quickChecks(ran)).toEqual(tables.map(({ name }) => `PRAGMA quick_check("${name}")`))
+    expect(bench.logger.records.filter(({ scope }) => scope === "doctor")).toEqual([
+      { level: "info", scope: "doctor", event: "checked", fields: { id: "store", status: "ok", code: "store_checked", ms: 0 } }
+    ])
+  })
+
+  test.each([
+    ["that SQLite cannot read, its first page overwritten with zeros", "t"],
+    ["whose index SQLite finds fault with, the index's first page overwritten with zeros", "t_x"]
+  ])("fails on the first table %s, names it, and checks no table after it", async (_label, damaged) => {
+    const { db, ran } = noting(damagedDatabase(damaged))
+
+    const check = await checkedOver(doctorOn(openBench(), [], db).handlers)
+
+    expect(check).toEqual({ id: "store", status: "fail", code: "store_damaged", fields: { table: "t" } })
+    expect(quickChecks(ran)).toEqual(['PRAGMA quick_check("a")', 'PRAGMA quick_check("q""q")', 'PRAGMA quick_check("t")'])
+  })
+
+  test.each(["live", "paused"] as const)(
+    "says a meeting is in session, and has no table checked, while the session is %s",
+    async (state) => {
+      const bench = openBench()
+      const { db, ran } = noting(bench.db)
+      const { handlers, sessionService } = doctorOn(bench, [], db)
+      sessionService.session.start({ connectionId: "connection-1", keep: true, source: "transcript" })
+      if (state === "paused") sessionService.session.pause()
+
+      const check = await checkedOver(handlers)
+
+      expect(sessionService.standing().state).toBe(state)
+      expect(check).toEqual({ id: "store", status: "unknown", code: "meeting_live", fields: {} })
+      expect(quickChecks(ran)).toEqual([])
+    }
+  )
+
+  test("checks no table after the one under way once the caller's connection has closed, and ends as called off, unlogged", async () => {
+    const clock = new TurnHoldingClock(START)
+    const bench = openBench(clock)
+    const { db, ran } = noting(bench.db)
+    const caller = new AbortController()
+    const walked = (): unknown => ({ checked: quickChecks(ran).length, waiting: clock.waiting })
+
+    // The first table is checked at once, and the walk then waits for a turn of the event loop, which the clock holds.
+    const checking = Promise.resolve(doctorOn(bench, [], db).handlers["doctor.checkStore"]({}, callOn(caller.signal)))
+    const ended = checking.catch((err: unknown) => err)
+    const firstTable = walked()
+    caller.abort()
+    clock.release()
+    await eventLoopTurn()
+
+    expect([firstTable, walked()]).toEqual([
+      { checked: 1, waiting: 1 },
+      { checked: 1, waiting: 0 }
+    ])
+    expect(await ended).toMatchObject({ code: "cancelled" })
+    expect(bench.logger.records.filter(({ scope }) => scope === "doctor")).toEqual([])
+  })
+
+  test("checks no table after the one under way once a meeting has begun, and says one is in session", async () => {
+    const clock = new TurnHoldingClock(START)
+    const bench = openBench(clock)
+    const { db, ran } = noting(bench.db)
+    const { handlers, sessionService } = doctorOn(bench, [], db)
+
+    const checking = Promise.resolve(handlers["doctor.checkStore"]({}, callOn(NEVER)))
+    sessionService.session.start({ connectionId: "connection-1", keep: true, source: "transcript" })
+    clock.release()
+    await eventLoopTurn()
+
+    expect({ checked: quickChecks(ran).length, waiting: clock.waiting }).toEqual({ checked: 1, waiting: 0 })
+    expect(await checking).toEqual({ check: { id: "store", status: "unknown", code: "meeting_live", fields: {} } })
   })
 })
 

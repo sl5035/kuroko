@@ -263,7 +263,7 @@ export const DOCTOR_STATUSES = ["ok", "warn", "fail", "unknown"] as const
  * one. A check's kind is its id up to the dot.
  */
 export const DOCTOR_CODES = {
-  store: ["store_ok"],
+  store: ["store_ok", "store_checked", "store_damaged", "meeting_live"],
   vectors: ["vectors_ok", "vectors_off", "no_embedding_model"]
 } as const
 
@@ -339,6 +339,14 @@ export const METHODS = {
     params: NOTHING_SCHEMA,
     result: z.strictObject({ checks: z.array(DOCTOR_CHECK_SCHEMA) }),
     window: true,
+    dev: false
+  },
+  // Has SQLite check every table of the database, one at a time, and answers with the store's check. It holds the core
+  // while each table is read, so no window may ask for it, and nothing is checked while a meeting is in session.
+  "doctor.checkStore": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({ check: DOCTOR_CHECK_SCHEMA }),
+    window: false,
     dev: false
   },
   // Both answer with every topic the connection is subscribed to once the change is made.

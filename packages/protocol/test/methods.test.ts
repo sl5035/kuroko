@@ -129,6 +129,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "doctor.checkStore": {
+    params: {},
+    result: { check: { id: "store", status: "fail", code: "store_damaged", fields: { table: "chunk" } } }
+  },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
   "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
@@ -427,6 +431,7 @@ describe("the method table", () => {
       "shutdown",
       "system.resumed",
       "doctor.run",
+      "doctor.checkStore",
       "events.subscribe",
       "events.unsubscribe",
       "secrets.set",
@@ -549,6 +554,11 @@ describe("the method table", () => {
   // The command line asks for a sweep now, to see a deletion arrive; the app waits for each stream's daily one.
   it("keeps the method that sweeps an account now from windows", () => {
     expect(METHODS["sources.sweepNow"].window).toBe(false)
+  })
+
+  // SQLite reads each table whole for it and the core waits meanwhile: a window could hold the core longer than it waits for an answer.
+  it("keeps the method that has SQLite check every table from windows", () => {
+    expect(METHODS["doctor.checkStore"].window).toBe(false)
   })
 
   // No window shows the timeline, and a method no window needs is none it may call: the command line reads the facts.
@@ -727,6 +737,17 @@ describe("the method table", () => {
       ["a check with no fields, which is an empty set of them when there are none", withCheck({ fields: undefined })]
     ])("its result rejects %s", (_label, given) => {
       expect(result.safeParse(given).success).toBe(false)
+    })
+
+    // A window may call this one: were the check of every table a parameter of it, any window could hold the core with it.
+    it("takes no parameter that asks for more, such as every table checked", () => {
+      expect(METHODS["doctor.run"].params.safeParse({ deep: true }).success).toBe(false)
+    })
+  })
+
+  describe("doctor.checkStore", () => {
+    it("takes no parameter that asks for more or less: every table is checked, or none is", () => {
+      expect(METHODS["doctor.checkStore"].params.safeParse({ deep: true }).success).toBe(false)
     })
   })
 
@@ -2473,6 +2494,7 @@ describe("the method table", () => {
       | "shutdown"
       | "system.resumed"
       | "doctor.run"
+      | "doctor.checkStore"
       | "events.subscribe"
       | "events.unsubscribe"
       | "secrets.set"
@@ -2541,9 +2563,11 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
   })
 
-  it("gives the doctor's method its own parameter and result types, and the codes of each kind of check as types of their own", () => {
+  it("gives the doctor's methods their own parameter and result types, and the codes of each kind of check as types of their own", () => {
     expectTypeOf<MethodParams<"doctor.run">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"doctor.run">>().toEqualTypeOf<{ checks: DoctorCheck[] }>()
+    expectTypeOf<MethodParams<"doctor.checkStore">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"doctor.checkStore">>().toEqualTypeOf<{ check: DoctorCheck }>()
     expectTypeOf<DoctorCheck>().toEqualTypeOf<{
       id: string
       status: "ok" | "warn" | "fail" | "unknown"
@@ -2551,7 +2575,7 @@ describe("the method table", () => {
       fields: Record<string, string | number | boolean | null>
     }>()
     expectTypeOf<DoctorCodes>().toEqualTypeOf<{
-      readonly store: "store_ok"
+      readonly store: "store_ok" | "store_checked" | "store_damaged" | "meeting_live"
       readonly vectors: "vectors_ok" | "vectors_off" | "no_embedding_model"
     }>()
   })
