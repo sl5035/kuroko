@@ -589,8 +589,8 @@ describe("a scan of a folder's text and Markdown files", () => {
     expect(contentsOf(batches)).toEqual([{ events: [], failures: [failureOf(madeUpIdOf(grown), "too_large")] }])
   })
 
-  test("leaves a file with no block on disk unread as not_downloaded, and reads it once its content is there", async () => {
-    const folder = folderOf({})
+  test("leaves a file with no block on disk unread as not_downloaded, but not an empty one, and reads it once its content is there", async () => {
+    const folder = folderOf({ "empty.md": "" })
     sparse(folder, "evicted.md")
     const file = path.join(folder, "evicted.md")
     const id = idOf(file)
@@ -601,8 +601,9 @@ describe("a scan of a folder's text and Markdown files", () => {
 
     const second = await scanned(connector, cursorAfter(first), LATER)
 
-    // Read, its 10,240 bytes of nothing would have been binary.
-    expect(contentsOf(first)).toEqual([{ events: [], failures: [failureOf(id, "not_downloaded")] }])
+    // Read, its 10,240 bytes of nothing would have been binary; an empty file has no block on disk either, and is read.
+    expect(eventsOf(first).map((event) => [event.objectId, documentOf(event).text])).toEqual([[idOf(path.join(folder, "empty.md")), ""]])
+    expect(failuresOf(first)).toEqual([failureOf(id, "not_downloaded")])
     expect(contentsOf(second).map(({ events, failures }) => ({ events: briefly(events), failures }))).toEqual([
       { events: [{ op: "upsert", objectId: id, sourceVersion: EDITED }], failures: [] }
     ])
