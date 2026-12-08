@@ -1,5 +1,5 @@
 import { ConnectorError, SchemaDriftError } from "../../../src/connectors/errors"
-import { allowSource } from "../../../src/connectors/registry"
+import { allowSource, CONNECTORS, createConnector } from "../../../src/connectors/registry"
 import {
   createSlackClient,
   SLACK_HOSTS,
@@ -7,8 +7,16 @@ import {
   type SlackClient,
   type SlackClientOptions
 } from "../../../src/connectors/slack/client"
-import { createAllowList } from "../../../src/platform/http"
-import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
+import { createAllowList, type Http } from "../../../src/platform/http"
+import {
+  createTestPlatform,
+  FakeClock,
+  type ConnectorSubject,
+  type LoadedRecordedSource,
+  type RecordedExchange,
+  type RecordedResponse,
+  type TestPlatform
+} from "../../../src/testing/index"
 
 // What a test that asks Slack stands on: the replies it plays back, the platform that plays them, and a client on that platform.
 
@@ -44,6 +52,37 @@ export function platformOn(recordings: RecordedExchange[], endpoint?: string): T
   const allowList = createAllowList()
   allowSource(allowList, { hosts: SLACK_HOSTS, rateProfile: SLACK_RATE_PROFILE }, endpoint)
   return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
+}
+
+/**
+ * What the shared suite is handed for a recorded source of Slack: the connector as the registry builds it from the file's own
+ * configuration, with the hosts and the rate profile of Slack's entry. `through` stands between it and the platform's HTTP double.
+ */
+export function subjectOn(
+  recorded: LoadedRecordedSource,
+  through: (platform: TestPlatform) => Http = ({ http }) => http
+): ConnectorSubject {
+  return {
+    build: (platform) => {
+      const { files, sockets, clock, logger } = platform
+      const http = through(platform)
+      return createConnector(CONNECTORS, "slack", {
+        config: recorded.config,
+        files,
+        http,
+        sockets,
+        clock,
+        logger,
+        secret: () => Promise.resolve(TOKEN)
+      })
+    },
+    hosts: [...CONNECTORS.slack.hosts],
+    // Handed over so that the suite allows the host as a core does, and reads a limit by Slack's profile.
+    rateProfile: CONNECTORS.slack.rateProfile,
+    // auth.test is asked by a POST with no body: it tells who the token acts as, and changes nothing.
+    reads: ["/api/auth.test"],
+    recorded
+  }
 }
 
 /** A client on a platform's seams that holds the made-up token, unless `rest` says otherwise. */

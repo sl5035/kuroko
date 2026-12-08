@@ -1,0 +1,1682 @@
+{
+  "source": "slack",
+  "origin": {
+    "how": "written",
+    "from": [
+      "https://docs.slack.dev/reference/methods/auth.test",
+      "https://docs.slack.dev/reference/methods/users.conversations",
+      "https://docs.slack.dev/reference/methods/conversations.info",
+      "https://docs.slack.dev/reference/methods/conversations.history",
+      "https://docs.slack.dev/reference/methods/conversations.replies",
+      "https://docs.slack.dev/reference/methods/users.info",
+      "https://docs.slack.dev/reference/methods/users.list",
+      "https://docs.slack.dev/apis/web-api/pagination",
+      "https://docs.slack.dev/apis/web-api/rate-limits"
+    ],
+    "read": "2026-12-06"
+  },
+  "config": {
+    "containers": [
+      "C0123ABCD"
+    ],
+    "since": null,
+    "options": {
+      "pageSize": 2
+    }
+  },
+  "at": "2026-10-10T10:00:00.000Z",
+  "during": "2026-10-09T09:00:00.000Z",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/users.list?limit=2"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "members": [
+            {
+              "id": "U0123ABCD",
+              "team_id": "T0123ABCD",
+              "name": "mokafor",
+              "deleted": false,
+              "real_name": "Maya Okafor",
+              "profile": {
+                "real_name": "Maya Okafor",
+                "display_name": "Maya"
+              },
+              "is_bot": false,
+              "updated": 1789459200
+            },
+            {
+              "id": "U0789IJKL",
+              "team_id": "T0123ABCD",
+              "name": "jlinde",
+              "deleted": false,
+              "real_name": "Jonas Linde",
+              "profile": {
+                "real_name": "Jonas Linde",
+                "display_name": "Jonas at cinder-wharf"
+              },
+              "is_bot": false,
+              "updated": 1791568800
+            }
+          ],
+          "response_metadata": {
+            "next_cursor": "dXNlcjpXMDQ1NkVGR0g="
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/users.list?limit=2&cursor=dXNlcjpXMDQ1NkVGR0g%3D"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "members": [
+            {
+              "id": "W0456EFGH",
+              "team_id": "T0123ABCD",
+              "name": "tbrandt",
+              "deleted": false,
+              "real_name": "Theo Brandt",
+              "profile": {
+                "real_name": "Theo Brandt",
+                "display_name": ""
+              },
+              "is_bot": false,
+              "updated": 1789459500
+            },
+            {
+              "id": "U0246MNOP",
+              "team_id": "T0123ABCD",
+              "name": "tallybot",
+              "deleted": false,
+              "real_name": "Tallybot",
+              "profile": {
+                "real_name": "Tallybot",
+                "display_name": ""
+              },
+              "is_bot": true,
+              "updated": 1789459800
+            }
+          ],
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://slack.com/api/auth.test"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT",
+          "x-oauth-scopes": "channels:history,groups:history,channels:read,groups:read,users:read,im:history,mpim:history,im:read,mpim:read"
+        },
+        "json": {
+          "ok": true,
+          "url": "https://tallybrook.slack.com/",
+          "user": "mokafor",
+          "team_id": "T0123ABCD",
+          "user_id": "U0123ABCD"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.info?channel=C0123ABCD"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "channel": {
+            "id": "C0123ABCD",
+            "name": "cinder-wharf",
+            "is_channel": true,
+            "is_group": false,
+            "is_im": false,
+            "is_mpim": false,
+            "is_private": true,
+            "is_archived": false,
+            "is_ext_shared": false
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850400.000000&latest=1791626395.000000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "<!here> the call with the client moved to 15:00.",
+              "ts": "1791622053.091552"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "thread_ts": "1791479144.310000",
+              "reply_count": 1,
+              "latest_reply": "1791559330.703114",
+              "ts": "1791479144.310000"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxNDc3MDAwMTIwMDAw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/users.info?user=U0789IJKL"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "user": {
+            "id": "U0789IJKL",
+            "team_id": "T0123ABCD",
+            "name": "jlinde",
+            "deleted": false,
+            "real_name": "Jonas Linde",
+            "profile": {
+              "real_name": "Jonas Linde",
+              "display_name": "Jonas at cinder-wharf"
+            },
+            "is_bot": false,
+            "updated": 1791568800
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/users.info?user=U0123ABCD"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "user": {
+            "id": "U0123ABCD",
+            "team_id": "T0123ABCD",
+            "name": "mokafor",
+            "deleted": false,
+            "real_name": "Maya Okafor",
+            "profile": {
+              "real_name": "Maya Okafor",
+              "display_name": "Maya"
+            },
+            "is_bot": false,
+            "updated": 1789459200
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791479144.310000&limit=2&latest=1791626395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "thread_ts": "1791479144.310000",
+              "reply_count": 1,
+              "latest_reply": "1791559330.703114",
+              "ts": "1791479144.310000"
+            },
+            {
+              "type": "message",
+              "user": "W0456EFGH",
+              "text": "I will bring the printed plan.",
+              "thread_ts": "1791479144.310000",
+              "ts": "1791559330.703114"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/users.info?user=W0456EFGH"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "user": {
+            "id": "W0456EFGH",
+            "team_id": "T0123ABCD",
+            "name": "tbrandt",
+            "deleted": false,
+            "real_name": "Theo Brandt",
+            "profile": {
+              "real_name": "Theo Brandt",
+              "display_name": ""
+            },
+            "is_bot": false,
+            "updated": 1789459500
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850400.000000&latest=1791479144.310000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxMjk1NDMxNjcyMzEw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791477000.120000&limit=2&latest=1791626395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "Checked: the floor plan renders.",
+              "thread_ts": "1791477000.120000",
+              "ts": "1791477667.903114"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791373202.008411&limit=2&latest=1791626395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "Thursday works.",
+              "thread_ts": "1791373202.008411",
+              "ts": "1791373339.551000"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850400.000000&latest=1791373202.008411&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "file_share",
+              "user": "U0789IJKL",
+              "text": "The second draft for cinder-wharf, with the stairs moved.",
+              "files": [
+                {
+                  "id": "F0123ABCD",
+                  "name": "floor-plan-2.pdf",
+                  "title": "Floor plan for cinder-wharf, second draft"
+                }
+              ],
+              "ts": "1791295431.672310"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791191550.481207&limit=2&latest=1791626395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            },
+            {
+              "type": "message",
+              "user": "W0456EFGH",
+              "text": "On it, the draft is <https://drive.tallybrook.test/plan-7|plan 7>.",
+              "edited": {
+                "user": "W0456EFGH",
+                "ts": "1791192011.000000"
+              },
+              "thread_ts": "1791191550.481207",
+              "ts": "1791192011.104882"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxNTM2Mzk4MDAwMDAw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791191550.481207&limit=2&latest=1791626395.000000&inclusive=true&cursor=bmV4dF90czoxNzkxNTM2Mzk4MDAwMDAw"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "The client signed plan 7 off.",
+              "thread_ts": "1791191550.481207",
+              "ts": "1791536398.000000"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1791367260.000000&latest=1791626455.000000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:01:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "<!here> the call with the client moved to 15:00.",
+              "ts": "1791622053.091552"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "thread_ts": "1791479144.310000",
+              "reply_count": 1,
+              "latest_reply": "1791559330.703114",
+              "ts": "1791479144.310000"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxNDc3MDAwMTIwMDAw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1791367260.000000&latest=1791479144.310000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:01:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850520.000000&latest=1791626515.000000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "<!here> the call with the client moved to 15:00.",
+              "ts": "1791622053.091552"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "thread_ts": "1791479144.310000",
+              "reply_count": 1,
+              "latest_reply": "1791559330.703114",
+              "ts": "1791479144.310000"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxNDc3MDAwMTIwMDAw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791479144.310000&limit=2&latest=1791626515.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "thread_ts": "1791479144.310000",
+              "reply_count": 1,
+              "latest_reply": "1791559330.703114",
+              "ts": "1791479144.310000"
+            },
+            {
+              "type": "message",
+              "user": "W0456EFGH",
+              "text": "I will bring the printed plan.",
+              "thread_ts": "1791479144.310000",
+              "ts": "1791559330.703114"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850520.000000&latest=1791479144.310000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxMjk1NDMxNjcyMzEw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791477000.120000&limit=2&latest=1791626515.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "Checked: the floor plan renders.",
+              "thread_ts": "1791477000.120000",
+              "ts": "1791477667.903114"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791373202.008411&limit=2&latest=1791626515.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "Thursday works.",
+              "thread_ts": "1791373202.008411",
+              "ts": "1791373339.551000"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850520.000000&latest=1791373202.008411&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "file_share",
+              "user": "U0789IJKL",
+              "text": "The second draft for cinder-wharf, with the stairs moved.",
+              "files": [
+                {
+                  "id": "F0123ABCD",
+                  "name": "floor-plan-2.pdf",
+                  "title": "Floor plan for cinder-wharf, second draft"
+                }
+              ],
+              "ts": "1791295431.672310"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791191550.481207&limit=2&latest=1791626515.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            },
+            {
+              "type": "message",
+              "user": "W0456EFGH",
+              "text": "On it, the draft is <https://drive.tallybrook.test/plan-7|plan 7>.",
+              "edited": {
+                "user": "W0456EFGH",
+                "ts": "1791192011.000000"
+              },
+              "thread_ts": "1791191550.481207",
+              "ts": "1791192011.104882"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxNTM2Mzk4MDAwMDAw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791191550.481207&limit=2&latest=1791626515.000000&inclusive=true&cursor=bmV4dF90czoxNzkxNTM2Mzk4MDAwMDAw"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:02:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "The client signed plan 7 off.",
+              "thread_ts": "1791191550.481207",
+              "ts": "1791536398.000000"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783760400.000000&latest=1791536395.000000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Fri, 09 Oct 2026 09:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "ts": "1791479144.310000"
+            },
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxMzczMjAyMDA4NDEx"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791477000.120000&limit=2&latest=1791536395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Fri, 09 Oct 2026 09:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "Checked: the floor plan renders.",
+              "thread_ts": "1791477000.120000",
+              "ts": "1791477667.903114"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783760400.000000&latest=1791477000.120000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Fri, 09 Oct 2026 09:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            },
+            {
+              "type": "message",
+              "subtype": "file_share",
+              "user": "U0789IJKL",
+              "text": "The second draft for cinder-wharf, with the stairs moved.",
+              "files": [
+                {
+                  "id": "F0123ABCD",
+                  "name": "floor-plan-2.pdf",
+                  "title": "Floor plan for cinder-wharf, second draft"
+                }
+              ],
+              "ts": "1791295431.672310"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxMTkxNTUwNDgxMjA3"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791373202.008411&limit=2&latest=1791536395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Fri, 09 Oct 2026 09:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "Thursday works.",
+              "thread_ts": "1791373202.008411",
+              "ts": "1791373339.551000"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783760400.000000&latest=1791295431.672310&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Fri, 09 Oct 2026 09:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1791191550.481207&limit=2&latest=1791536395.000000&inclusive=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Fri, 09 Oct 2026 09:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            },
+            {
+              "type": "message",
+              "user": "W0456EFGH",
+              "text": "On it, the draft is <https://drive.tallybrook.test/plan-7|plan 7>.",
+              "edited": {
+                "user": "W0456EFGH",
+                "ts": "1791192011.000000"
+              },
+              "thread_ts": "1791191550.481207",
+              "ts": "1791192011.104882"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1790416800.000000&latest=1791626395.000000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0789IJKL",
+              "text": "<!here> the call with the client moved to 15:00.",
+              "ts": "1791622053.091552"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "The review is on Thursday at 11, in <#C0456EFGH|general>.",
+              "edited": {
+                "user": "U0123ABCD",
+                "ts": "1791479702.000000"
+              },
+              "thread_ts": "1791479144.310000",
+              "reply_count": 1,
+              "latest_reply": "1791559330.703114",
+              "ts": "1791479144.310000"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxNDc3MDAwMTIwMDAw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1790416800.000000&latest=1791479144.310000&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "user": "U0246MNOP",
+              "bot_id": "B0246MNOP",
+              "text": "Build 4410 deployed to staging.",
+              "thread_ts": "1791477000.120000",
+              "reply_count": 1,
+              "latest_reply": "1791477667.903114",
+              "ts": "1791477000.120000"
+            },
+            {
+              "type": "message",
+              "subtype": "tombstone",
+              "user": "USLACKBOT",
+              "text": "This message was deleted.",
+              "thread_ts": "1791373202.008411",
+              "reply_count": 1,
+              "latest_reply": "1791373339.551000",
+              "ts": "1791373202.008411"
+            }
+          ],
+          "has_more": true,
+          "response_metadata": {
+            "next_cursor": "bmV4dF90czoxNzkxMjk1NDMxNjcyMzEw"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1790416800.000000&latest=1791373202.008411&inclusive=false"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+        },
+        "json": {
+          "ok": true,
+          "messages": [
+            {
+              "type": "message",
+              "subtype": "file_share",
+              "user": "U0789IJKL",
+              "text": "The second draft for cinder-wharf, with the stairs moved.",
+              "files": [
+                {
+                  "id": "F0123ABCD",
+                  "name": "floor-plan-2.pdf",
+                  "title": "Floor plan for cinder-wharf, second draft"
+                }
+              ],
+              "ts": "1791295431.672310"
+            },
+            {
+              "type": "message",
+              "user": "U0123ABCD",
+              "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+              "thread_ts": "1791191550.481207",
+              "reply_count": 2,
+              "latest_reply": "1791536398.000000",
+              "ts": "1791191550.481207"
+            }
+          ],
+          "has_more": false,
+          "response_metadata": {
+            "next_cursor": ""
+          }
+        }
+      }
+    }
+  ],
+  "holds": [
+    {
+      "source": "slack",
+      "objectId": "slack:user:U0123ABCD",
+      "sourceVersion": "1789459200"
+    },
+    {
+      "source": "slack",
+      "objectId": "slack:user:U0789IJKL",
+      "sourceVersion": "1791568800"
+    },
+    {
+      "source": "slack",
+      "objectId": "slack:user:W0456EFGH",
+      "sourceVersion": "1789459500"
+    },
+    {
+      "source": "slack",
+      "objectId": "slack:user:U0246MNOP",
+      "sourceVersion": "1789459800"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791191550.481207",
+      "sourceVersion": "1791191550.481207"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791192011.104882",
+      "sourceVersion": "1791192011.104882+edited"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791536398.000000",
+      "sourceVersion": "1791536398.000000"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791295431.672310",
+      "sourceVersion": "1791295431.672310"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791373202.008411",
+      "sourceVersion": "deleted"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791373339.551000",
+      "sourceVersion": "1791373339.551000"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791477667.903114",
+      "sourceVersion": "1791477667.903114"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791479144.310000",
+      "sourceVersion": "1791479702.000000+edited"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791559330.703114",
+      "sourceVersion": "1791559330.703114"
+    },
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791622053.091552",
+      "sourceVersion": "1791622053.091552"
+    }
+  ],
+  "deleted": [
+    {
+      "source": "slack",
+      "objectId": "C0123ABCD:1791373202.008411"
+    }
+  ],
+  "credential": {
+    "exchanges": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://slack.com/api/users.conversations?types=public_channel%2Cprivate_channel&exclude_archived=true&limit=200"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "ok": true,
+            "channels": [
+              {
+                "id": "C0456EFGH",
+                "name": "general",
+                "is_channel": true,
+                "is_group": false,
+                "is_im": false,
+                "is_mpim": false,
+                "is_private": false,
+                "is_archived": false,
+                "is_ext_shared": false
+              },
+              {
+                "id": "C0123ABCD",
+                "name": "cinder-wharf",
+                "is_channel": true,
+                "is_group": false,
+                "is_im": false,
+                "is_mpim": false,
+                "is_private": true,
+                "is_archived": false,
+                "is_ext_shared": false
+              },
+              {
+                "id": "C0789IJKL",
+                "name": "quayside-shared",
+                "is_channel": true,
+                "is_group": false,
+                "is_im": false,
+                "is_mpim": false,
+                "is_private": false,
+                "is_archived": false,
+                "is_ext_shared": true
+              }
+            ],
+            "response_metadata": {
+              "next_cursor": ""
+            }
+          }
+        }
+      }
+    ],
+    "identity": {
+      "ref": "slack:user:U0123ABCD",
+      "name": "mokafor"
+    },
+    "containers": [
+      "C0456EFGH",
+      "C0123ABCD"
+    ]
+  },
+  "refused": {
+    "exchanges": [
+      {
+        "note": "A token Slack does not take. What it says beside the error is written by hand, around the made-up text bramble-osprey.",
+        "request": {
+          "method": "POST",
+          "url": "https://slack.com/api/auth.test"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "ok": false,
+            "error": "invalid_auth",
+            "response_metadata": {
+              "messages": [
+                "[ERROR] The token was not taken, says bramble-osprey"
+              ]
+            }
+          }
+        }
+      }
+    ]
+  },
+  "underPermitted": {
+    "exchanges": [
+      {
+        "note": "A token made without groups:read, which lets an app see the names of private channels.",
+        "request": {
+          "method": "POST",
+          "url": "https://slack.com/api/auth.test"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT",
+            "x-oauth-scopes": "channels:history,groups:history,channels:read,users:read,im:history,mpim:history,im:read,mpim:read"
+          },
+          "json": {
+            "ok": true,
+            "url": "https://tallybrook.slack.com/",
+            "user": "mokafor",
+            "team_id": "T0123ABCD",
+            "user_id": "U0123ABCD"
+          }
+        }
+      }
+    ],
+    "missing": [
+      "groups:read"
+    ]
+  },
+  "rateLimited": {
+    "exchanges": [
+      {
+        "note": "The limit meets the second page of a first read, after the first is stored. Its message is written by hand, around bramble-osprey.",
+        "request": {
+          "method": "GET",
+          "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850400.000000&latest=1791479144.310000&inclusive=false"
+        },
+        "response": {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT",
+            "retry-after": "30"
+          },
+          "json": {
+            "ok": false,
+            "error": "ratelimited",
+            "response_metadata": {
+              "messages": [
+                "[ERROR] Too many requests, says bramble-osprey"
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "retryAt": "2026-10-10T10:00:30.000Z"
+  },
+  "wrongItem": {
+    "exchanges": [
+      {
+        "note": "The message that shares the floor plan, with a number where its text belongs: its file's title still holds cinder-wharf.",
+        "request": {
+          "method": "GET",
+          "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850400.000000&latest=1791373202.008411&inclusive=false"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "ok": true,
+            "messages": [
+              {
+                "type": "message",
+                "subtype": "file_share",
+                "user": "U0789IJKL",
+                "text": 14,
+                "files": [
+                  {
+                    "id": "F0123ABCD",
+                    "name": "floor-plan-2.pdf",
+                    "title": "Floor plan for cinder-wharf, second draft"
+                  }
+                ],
+                "ts": "1791295431.672310"
+              },
+              {
+                "type": "message",
+                "user": "U0123ABCD",
+                "text": "cinder-wharf wants the floor plan by Friday. <@W0456EFGH>, can you take it?",
+                "thread_ts": "1791191550.481207",
+                "reply_count": 2,
+                "latest_reply": "1791536398.000000",
+                "ts": "1791191550.481207"
+              }
+            ],
+            "has_more": false,
+            "response_metadata": {
+              "next_cursor": ""
+            }
+          }
+        }
+      }
+    ],
+    "failures": [
+      {
+        "source": "slack",
+        "kind": "message",
+        "objectId": "C0123ABCD:1791295431.672310"
+      }
+    ],
+    "unstored": [
+      {
+        "source": "slack",
+        "objectId": "C0123ABCD:1791295431.672310",
+        "sourceVersion": "1791295431.672310"
+      }
+    ]
+  },
+  "wrongPage": {
+    "exchanges": [
+      {
+        "note": "The second page of a first read as a page of HTML, around the made-up text gannet-moraine.",
+        "request": {
+          "method": "GET",
+          "url": "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=2&oldest=1783850400.000000&latest=1791479144.310000&inclusive=false"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "content-type": "text/html; charset=utf-8",
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "body": "<html><body><p>gannet-moraine is no page of history.</p></body></html>"
+        }
+      }
+    ],
+    "unstored": [
+      {
+        "source": "slack",
+        "objectId": "C0123ABCD:1791373202.008411",
+        "sourceVersion": "deleted"
+      },
+      {
+        "source": "slack",
+        "objectId": "C0123ABCD:1791373339.551000",
+        "sourceVersion": "1791373339.551000"
+      },
+      {
+        "source": "slack",
+        "objectId": "C0123ABCD:1791477667.903114",
+        "sourceVersion": "1791477667.903114"
+      }
+    ]
+  },
+  "planted": [
+    "cinder-wharf",
+    "gannet-moraine",
+    "bramble-osprey"
+  ]
+}
