@@ -653,6 +653,7 @@ describe("the real seams", () => {
     ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
     "tmutilTimeMachine",
     "nodeFolderWatch",
+    "createWorkers",
     ...RECORDER_NETWORK,
     ...SESSION_OPENERS
   ]

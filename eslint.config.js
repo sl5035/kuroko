@@ -246,6 +246,7 @@ const REAL_SEAMS = [
   ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
   "tmutilTimeMachine",
   "nodeFolderWatch",
+  "createWorkers",
   ...RECORDER_NETWORK,
   ...SESSION_OPENERS
 ]
