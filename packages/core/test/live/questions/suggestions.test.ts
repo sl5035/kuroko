@@ -281,6 +281,23 @@ describe("suggestions, what is prepared", () => {
     expect(prepares(bench)).toEqual(["prepare answer-1 at 0", "prepare answer-2 at 30000", "prepare answer-3 at 600000"])
   })
 
+  test("looks at what holds chips back before the hour's budget: an ask of a dismissed topic, once twelve were prepared, is topic", async () => {
+    const bench = openSuggestionsBench()
+    ask(bench, 1, { names: [KESTREL] })
+    confirmFirstLine(bench, "answer-1")
+    bench.suggestions.dismiss("answer-1")
+    for (let n = 2; n <= 12; n += 1) {
+      await reach(bench, (n - 1) * 1_000)
+      ask(bench, n)
+    }
+
+    await reach(bench, 20_000)
+    ask(bench, 13, { names: [KESTREL] })
+
+    expect(prepares(bench)).toHaveLength(12)
+    expect(codes(bench).at(-1)).toBe("topic")
+  })
+
   test("never holds the work for the user's speech: with a word every 500 ms, the answer is prepared as the ask comes and only its chip waits", async () => {
     const bench = openSuggestionsBench()
     for (let at = 0; at <= 10_000; at += 250) {
