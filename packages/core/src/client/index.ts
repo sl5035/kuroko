@@ -1,6 +1,7 @@
 import { type Client, createClient, type MethodResult, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import { connectUnixSocket } from "../platform/unixSocket"
 
+export { redact } from "../platform/logger"
 export { defaultHome, homePaths, type HomePaths } from "../platform/paths"
 
 /** A connection to a core that has answered its hello. */

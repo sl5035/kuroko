@@ -2,25 +2,33 @@ import { execFile } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { promisify } from "node:util"
+import { homePaths } from "@kuroko/core/client"
 import type { MethodResult } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
 import type { DiagnosticsExportReply } from "../../shared/ipc"
 import type { CoreState } from "../../shared/types"
 import { errorLabel, type Logger } from "../services/logger"
-import { exportFiles, type CoreReportFile, type ExportInput } from "./files"
+import { exportedLogs, exportFiles, linesLeftOut, type CoreReportFile, type ExportInput } from "./files"
+import type { Identity } from "./scrub"
 
-/** What the shell asks the core for an export, side by side: its health and its report. */
+/** What the shell asks the core for an export, side by side: its health, its report, and the endpoints of its settings. */
 export interface CoreAnswers {
   health: MethodResult<"health">
   report: MethodResult<"diagnostics.report">
+  /** `endpointHosts` of the settings the core answered: used to scrub, never written. */
+  endpoints: string[]
 }
 
 export interface ExporterDeps {
-  /** The data folder: an export is written under its `diagnostics/`. */
+  /** The data folder: an export is written under its `diagnostics/`, and the core's logs are read from its `logs/`. */
   home: string
+  /** What names this Mac and its user, read afresh for each export; the endpoints come from the core. */
+  identity(): Omit<Identity, "endpoints">
   now(): number
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
+  /** Lets the event loop turn once. */
+  turn(): Promise<void>
   /** The facts that do not come from the core or the logs, read afresh for each export. */
   facts(): Promise<Pick<ExportInput, "app" | "settings" | "checks">>
   /** Asks the core; rejects when no core is connected. */
@@ -72,16 +80,20 @@ async function exportOnce(deps: ExporterDeps): Promise<DiagnosticsExportReply> {
   const staged = path.join(folder, `kuroko-diagnostics-${createdAt.slice(0, 19).replaceAll(":", "-")}Z`)
   const zip = `${staged}.zip`
   let stage: "write" | "archive" = "write"
-  let written: { files: number; bytes: number }
+  let written: { files: number; bytes: number; coreLinesLeftOut: number; shellLinesLeftOut: number }
   try {
-    const core = await coreReport(deps)
-    const files = exportFiles({ createdAt, ...(await deps.facts()), core })
+    const { core, endpoints } = await coreReport(deps)
+    const identity = { ...deps.identity(), endpoints }
+    const facts = await deps.facts()
+    const logs = await exportedLogs(logsBeside(homePaths(deps.home).coreLog), identity, deps.turn)
+    const files = exportFiles({ createdAt, identity, ...facts, core, logs })
     stageFiles(folder, staged, files)
     stage = "archive"
     await deps.archive(staged, zip)
     // ditto writes the zip as the umask has it, for every user of this Mac to read.
     fs.chmodSync(zip, 0o600)
-    written = { files: files.size, bytes: fs.statSync(zip).size }
+    const leftOut = linesLeftOut(logs)
+    written = { files: files.size, bytes: fs.statSync(zip).size, coreLinesLeftOut: leftOut.core, shellLinesLeftOut: leftOut.shell }
   } catch (err) {
     // A zip the archive began and did not finish is none to share.
     if (stage === "archive") fs.rmSync(zip, { force: true })
@@ -96,20 +108,37 @@ async function exportOnce(deps: ExporterDeps): Promise<DiagnosticsExportReply> {
   return { ok: true, name: path.basename(zip) }
 }
 
-/** The core's health and report, asked once, or the core's state once it refused or had not answered in time. */
-function coreReport(deps: ExporterDeps): Promise<CoreReportFile> {
+/**
+ * The core's health and report, asked once, with the hosts its settings set in providers' stead; or the core's state, and
+ * no hosts, once it refused or had not answered in time.
+ */
+function coreReport(deps: ExporterDeps): Promise<{ core: CoreReportFile; endpoints: string[] | null }> {
   return new Promise((resolve) => {
     // A refusal says no more than a silence: either way the export holds how the core was doing, and goes on without it.
     const unanswered = (): void => {
       cancel()
-      resolve({ answered: false, state: deps.coreState() })
+      resolve({ core: { answered: false, state: deps.coreState() }, endpoints: null })
     }
     const cancel = deps.setTimer(unanswered, REPORT_DEADLINE_MS)
-    deps.askCore().then(({ health, report }) => {
+    deps.askCore().then(({ health, report, endpoints }) => {
       cancel()
-      resolve({ answered: true, health, report })
+      resolve({ core: { answered: true, health, report }, endpoints })
     }, unanswered)
   })
+}
+
+/** A log and the three files its logger keeps beside it, those that are there, newest first, each by its name and with its text. */
+function logsBeside(file: string): Array<{ name: string; text: string }> {
+  const logs: Array<{ name: string; text: string }> = []
+  for (const name of [file, `${file}.1`, `${file}.2`, `${file}.3`]) {
+    try {
+      logs.push({ name: path.basename(name), text: fs.readFileSync(name, "utf8") })
+    } catch (err) {
+      // A log the core has not written yet, or not put aside that often, is not there.
+      if (errorLabel(err) !== "ENOENT") throw err
+    }
+  }
+  return logs
 }
 
 /**
@@ -140,5 +169,8 @@ function stageFiles(folder: string, staged: string, files: Map<string, string>):
     if (entry.isDirectory() && STAGED_NAME.test(entry.name)) fs.rmSync(path.join(folder, entry.name), { recursive: true, force: true })
   }
   fs.mkdirSync(staged, { mode: 0o700 })
-  for (const [file, text] of files) fs.writeFileSync(path.join(staged, file), text, { mode: 0o600 })
+  for (const [file, text] of files) {
+    fs.mkdirSync(path.dirname(path.join(staged, file)), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(staged, file), text, { mode: 0o600 })
+  }
 }

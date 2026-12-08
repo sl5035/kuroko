@@ -3,6 +3,7 @@ import { describe, expect, onTestFinished, test } from "vitest"
 import packageJson from "../../package.json"
 import * as clientEntry from "../../src/client/index"
 import { connectCore } from "../../src/client/index"
+import { redact } from "../../src/platform/logger"
 import { defaultHome, homePaths } from "../../src/platform/paths"
 import { ownTempHome } from "../platform/support"
 import { ownTestCore } from "../server/support"
@@ -149,9 +150,11 @@ describe("connectCore", () => {
 })
 
 describe("the client entry", () => {
-  test("exports what a client needs to find and reach a core, and nothing else", () => {
-    expect(Object.keys(clientEntry).sort()).toEqual(["connectCore", "defaultHome", "homePaths"])
+  test("exports what a client needs to find and reach a core and to cut keys out of what it writes, and nothing else", () => {
+    expect(Object.keys(clientEntry).sort()).toEqual(["connectCore", "defaultHome", "homePaths", "redact"])
     expect(clientEntry.homePaths).toBe(homePaths)
     expect(clientEntry.defaultHome).toBe(defaultHome)
+    // The logger's own, which knows every shape of key the core cuts from its log: the shell's knows three.
+    expect(clientEntry.redact).toBe(redact)
   })
 })

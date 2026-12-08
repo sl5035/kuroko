@@ -82,20 +82,28 @@ function modeOf(file: string): number {
   return fs.statSync(file).mode & 0o777
 }
 
-/** What an archive was handed: the folder with its permissions and each of its files, as they were then, and the zip's path. */
+/**
+ * What an archive was handed: the folder with its permissions, those of its folder of logs if it had one, and each of its
+ * files, as they were then, and the zip's path.
+ */
 interface Archived {
   folder: string
   zip: string
   folderMode: number
+  logsMode: number | null
   files: Array<{ name: string; mode: number; text: string }>
 }
 
-/** The files of a folder, by name, each with its permissions and its text. */
-function filesIn(folder: string): Archived["files"] {
+/** The files under a folder, by their path inside it, each with its permissions and its text. */
+function filesIn(folder: string, inside = ""): Archived["files"] {
   return fs
-    .readdirSync(folder)
-    .sort()
-    .map((name) => ({ name, mode: modeOf(path.join(folder, name)), text: fs.readFileSync(path.join(folder, name), "utf8") }))
+    .readdirSync(path.join(folder, inside), { withFileTypes: true })
+    .sort((one, other) => (one.name < other.name ? -1 : 1))
+    .flatMap((entry) => {
+      const name = path.join(inside, entry.name)
+      const file = path.join(folder, name)
+      return entry.isDirectory() ? filesIn(folder, name) : [{ name, mode: modeOf(file), text: fs.readFileSync(file, "utf8") }]
+    })
 }
 
 /** The text of a file an archive was handed. */
@@ -116,18 +124,23 @@ function zipsMadeBefore(folder: string, names: string[]): void {
   for (const name of names) fs.writeFileSync(path.join(folder, name), ZIP_TEXT, { mode: 0o600 })
 }
 
+/** A line of the core's log as its logger writes one, made at the time of the export: a record of a request, unless the test says. */
+function coreLine(members: Record<string, unknown> = {}): string {
+  return JSON.stringify({ t: "2026-12-08T14:03:22.123Z", level: "info", scope: "http", event: "request", status: 200, ...members })
+}
+
 /** An error as Node's file system gives one: its code is what Kuroko names it by. */
 function failure(code: string): Error {
   return Object.assign(new Error(`${code}: made-up failure of a quokka-word file`), { code })
 }
 
 /**
- * An exporter on a data folder of the test's own, with a clock and timers the test sets, a core that answers at once, and
- * an archive that keeps what it was handed and writes the zip as ditto does, for every user of the Mac to read; what was
- * shown in Finder, and what was logged.
+ * An exporter on a data folder of the test's own, with a clock and timers the test sets, a made-up user on a made-up Mac, a
+ * core that answers at once with an address set in a provider's stead, and an archive that keeps what it was handed and
+ * writes the zip as ditto does, for every user of the Mac to read; what was shown in Finder, and what was logged.
  */
 function exporterOn(overrides: Partial<ExporterDeps> = {}) {
-  const { home } = ownTempHome()
+  const { home, paths } = ownTempHome()
   const clock = { now: NOW }
   const timers = manualTimers()
   const archived: Archived[] = []
@@ -136,11 +149,20 @@ function exporterOn(overrides: Partial<ExporterDeps> = {}) {
     home,
     now: () => clock.now,
     setTimer: timers.setTimer,
+    identity: () => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local" }),
+    turn,
     facts: async () => ({ app: APP, settings: { ...DEFAULT_SETTINGS, shortcutConflicts: [] }, checks: [] }),
-    askCore: async () => ({ health: HEALTH, report: REPORT }),
+    askCore: async () => ({ health: HEALTH, report: REPORT, endpoints: ["proxy.example"] }),
     coreState: () => "ready",
     archive: async (folder, zip) => {
-      archived.push({ folder, zip, folderMode: modeOf(folder), files: filesIn(folder) })
+      const logs = path.join(folder, "logs")
+      archived.push({
+        folder,
+        zip,
+        folderMode: modeOf(folder),
+        logsMode: fs.existsSync(logs) ? modeOf(logs) : null,
+        files: filesIn(folder)
+      })
       fs.writeFileSync(zip, ZIP_TEXT)
       fs.chmodSync(zip, 0o644)
     },
@@ -152,7 +174,7 @@ function exporterOn(overrides: Partial<ExporterDeps> = {}) {
     ...overrides
   }
   const folder = path.join(home, "diagnostics")
-  return { folder, clock, timers, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
+  return { folder, coreLog: paths.coreLog, clock, timers, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
 }
 
 describe("a diagnostics export", () => {
@@ -205,7 +227,7 @@ describe("a diagnostics export", () => {
   })
 
   it("holds the core's health and its report as the core answered them, asked of it once", async () => {
-    const askCore = vi.fn(async () => ({ health: HEALTH, report: REPORT }))
+    const askCore = vi.fn(async () => ({ health: HEALTH, report: REPORT, endpoints: [] }))
     const { archived, timers, exportDiagnostics } = exporterOn({ askCore })
 
     await exportDiagnostics()
@@ -331,12 +353,84 @@ describe("a diagnostics export", () => {
     expect(fs.readdirSync(folder).sort()).toEqual([`${NAME}.zip`, "kuroko-diagnostics-2026-12-08T14-03-23Z.zip"])
   })
 
-  it("logs how many files the zip holds and its size, and nothing else", async () => {
+  it("logs how many files the zip holds, its size and how many lines it left out of each kind of log, and nothing else", async () => {
     const { logged, exportDiagnostics } = exporterOn()
 
     await exportDiagnostics()
 
-    expect(logged).toEqual([["info", "diagnostics", "exported", { files: 6, bytes: ZIP_TEXT.length }]])
+    expect(logged).toEqual([
+      ["info", "diagnostics", "exported", { files: 6, bytes: ZIP_TEXT.length, coreLinesLeftOut: 0, shellLinesLeftOut: 0 }]
+    ])
+  })
+
+  it("logs how many lines of the core's logs were none of its records, across the logs", async () => {
+    const { coreLog, logged, exportDiagnostics } = exporterOn()
+    fs.writeFileSync(coreLog, `${coreLine()}\nnot a record of the core's\n`)
+    fs.writeFileSync(`${coreLog}.1`, `{"t":\n${coreLine()}\n{"t":\n`)
+
+    await exportDiagnostics()
+
+    expect(logged).toEqual([
+      ["info", "diagnostics", "exported", { files: 8, bytes: ZIP_TEXT.length, coreLinesLeftOut: 3, shellLinesLeftOut: 0 }]
+    ])
+  })
+})
+
+describe("the core's logs in a diagnostics export", () => {
+  it("are the core's log and the three before it, those that are there, in a folder only this user may open", async () => {
+    const { coreLog, archived, exportDiagnostics } = exporterOn()
+    for (const file of [coreLog, `${coreLog}.1`, `${coreLog}.3`, `${coreLog}.4`]) fs.writeFileSync(file, `${coreLine()}\n`)
+    fs.writeFileSync(path.join(path.dirname(coreLog), "shell.log"), "2026-12-08T14:03:22.123Z INFO  [app] starting\n")
+
+    await exportDiagnostics()
+
+    expect(archived[0].logsMode).toBe(0o700)
+    expect(archived[0].files.filter(({ name }) => name.startsWith("logs")).map(({ name, mode }) => [name, mode])).toEqual([
+      ["logs/core.log", 0o600],
+      ["logs/core.log.1", 0o600],
+      ["logs/core.log.3", 0o600]
+    ])
+  })
+
+  it("hold each record rebuilt, and none of the lines that are no record", async () => {
+    const { coreLog, archived, exportDiagnostics } = exporterOn()
+    fs.writeFileSync(coreLog, `${coreLine({ said: { made: "up" } })}\nnot a record of the core's\n`)
+
+    await exportDiagnostics()
+
+    expect(fileIn(archived[0], "logs/core.log")).toBe(`${coreLine()}\n`)
+  })
+
+  it("say ~, <user> and <mac> in place of the home folder, the user and the Mac the shell read for this export", async () => {
+    const identity = vi.fn(() => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local" }))
+    const { coreLog, archived, exportDiagnostics } = exporterOn({ identity })
+    fs.writeFileSync(coreLog, `${coreLine({ file: "/Users/canary-user/x", account: "canary-user", machine: "canary-host.local" })}\n`)
+
+    await exportDiagnostics()
+
+    expect(fileIn(archived[0], "logs/core.log")).toBe(`${coreLine({ file: "~/x", account: "<user>", machine: "<mac>" })}\n`)
+    expect(identity).toHaveBeenCalledOnce()
+  })
+
+  it("say <endpoint> for the host of each address the core's settings set in a provider's stead", async () => {
+    const { coreLog, archived, exportDiagnostics } = exporterOn()
+    fs.writeFileSync(coreLog, `${coreLine({ host: "proxy.example:8443" })}\n`)
+
+    await exportDiagnostics()
+
+    expect(fileIn(archived[0], "logs/core.log")).toBe(`${coreLine({ host: "<endpoint>:8443" })}\n`)
+  })
+
+  // The core names an address set in a provider's stead in these, and it alone could have said which addresses are set.
+  it("keep only the length of a host, the hosts and a message once the core has not answered", async () => {
+    const { coreLog, archived, exportDiagnostics } = exporterOn({ askCore: () => Promise.reject(new Error("no core is connected")) })
+    fs.writeFileSync(coreLog, `${coreLine({ host: "proxy.example:8443", hosts: "proxy.example", message: "proxy.example" })}\n`)
+
+    await exportDiagnostics()
+
+    expect(fileIn(archived[0], "logs/core.log")).toBe(
+      `${coreLine({ host: "[18 characters left out]", hosts: "[13 characters left out]", message: "[13 characters left out]" })}\n`
+    )
   })
 })
 
@@ -404,7 +498,7 @@ describe("a diagnostics export that fails", () => {
     expect(deps.reveal).toHaveBeenCalledExactlyOnceWith(path.join(folder, `${NAME}.zip`))
     expect(logged).toEqual([
       ["warn", "diagnostics", "export_failed", { stage: "prune", error: "EACCES" }],
-      ["info", "diagnostics", "exported", { files: 6, bytes: ZIP_TEXT.length }]
+      ["info", "diagnostics", "exported", { files: 6, bytes: ZIP_TEXT.length, coreLinesLeftOut: 0, shellLinesLeftOut: 0 }]
     ])
   })
 

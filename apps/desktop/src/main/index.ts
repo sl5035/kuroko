@@ -23,6 +23,7 @@ import { microphoneLister } from "./capture/microphones"
 import { captureChannel, captureWindow } from "./capture/window"
 import { archiveWithDitto, diagnosticsExporter } from "./diagnostics/exporter"
 import type { AppFacts } from "./diagnostics/files"
+import { endpointHosts } from "./diagnostics/scrub"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { googleTokenFetch } from "./google/oauth"
 import { googleSignIn } from "./google/signIn"
@@ -104,14 +105,20 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.
   const exportDiagnostics = diagnosticsExporter({
     home: paths.home,
+    identity: () => ({ home: os.homedir(), user: os.userInfo().username, host: os.hostname() }),
     now: () => Date.now(),
     setTimer,
+    turn: () => new Promise((resolve) => setImmediate(resolve)),
     facts: async () => ({ app: appFacts(), settings: settings.view(), checks: [] }),
     askCore: async () => {
       const client = core.client
       if (client === null) throw new Error("no core is connected")
-      const [health, report] = await Promise.all([client.call("health", {}), client.call("diagnostics.report", {})])
-      return { health, report }
+      const [health, report, coreSettings] = await Promise.all([
+        client.call("health", {}),
+        client.call("diagnostics.report", {}),
+        client.call("settings.get", {})
+      ])
+      return { health, report, endpoints: endpointHosts(coreSettings.settings) }
     },
     coreState: () => core.status.state,
     archive: archiveWithDitto,
