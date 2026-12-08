@@ -12,6 +12,7 @@ import {
 import { holdAnswers, type PreparedAnswers } from "../answer/prepared"
 import { isoTime } from "../ingest/encoding"
 import { truncateLogSoon } from "../ingest/truncate"
+import type { Suggestions } from "../live/questions/suggestions"
 import type { Clock } from "../platform/clock"
 import { eraseUnshownAnswers, isAnswerHidden, readAnswer, saveAnswerVerdict, showAnswer, type StoredAnswer } from "../store/answers"
 import type { Db } from "../store/database"
@@ -98,12 +99,23 @@ function emptiedWhileHeld(db: Db, answerId: string, kept: readonly AnswerEvent[]
   return ended && toldLine && (readAnswer(db, answerId)?.lines ?? null) === null
 }
 
+export interface AnswerDependencies {
+  db: Db
+  clock: Clock
+  answers: AnswerEngine
+  /** What a press of Answer shows in place of a new answer: one prepared for the line it takes, while it waits to be shown. */
+  suggestions: Pick<Suggestions, "adoptHeard">
+}
+
 /** The methods that ask a question, follow its answer and keep what the user made of it. */
-export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; answers: AnswerEngine }): AnswerHandlers {
+export function answerHandlers({ db, clock, answers, suggestions }: AnswerDependencies): AnswerHandlers {
   return {
     // A question in words was typed by the user. A call without one is the user asking, by hand, for what the other side said.
     "answer.ask": ({ question, meetingId, image, again }) => {
       if (again !== undefined) return { answerId: answers.ask(askedAgain(db, again)) }
+      const pressed = question === undefined && image === undefined && meetingId !== undefined
+      const adopted = pressed ? suggestions.adoptHeard(meetingId) : undefined
+      if (adopted !== undefined) return { answerId: adopted }
       return { answerId: answers.ask({ question, meetingId, image, trigger: question === undefined ? "manual" : "typed" }) }
     },
     "answer.cancel": ({ answerId }) => ({ cancelled: answers.cancel(answerId) }),

@@ -45,6 +45,10 @@ interface SuggestionsBench {
   on: boolean
   /** Thrown by every read of the switch while it is set. */
   switchFails: Error | null
+  /** The number of the line a press of Answer takes, as the test sets it: none until it does. */
+  lastHeard: number | undefined
+  /** The meetings that line was read for, in order. */
+  heardReads: string[]
   told: Told[]
   /** Every line a candidate heard. */
   said: string[]
@@ -61,7 +65,18 @@ function openSuggestionsBench(): SuggestionsBench {
   migrate(db, MIGRATIONS, { logger: new MemoryLogger() })
   for (const id of [MEETING, OTHER_MEETING]) insertMeeting(db, { id, title: null, startedAt: "2026-12-04T09:00:00.000Z", keep: true })
   const answers = standInAnswers(db, clock)
-  const seams: Omit<SuggestionsBench, "suggestions"> = { db, clock, logger, answers, on: true, switchFails: null, told: [], said: [] }
+  const seams: Omit<SuggestionsBench, "suggestions"> = {
+    db,
+    clock,
+    logger,
+    answers,
+    on: true,
+    switchFails: null,
+    lastHeard: undefined,
+    heardReads: [],
+    told: [],
+    said: []
+  }
   const suggestions = createSuggestions({
     db,
     clock,
@@ -70,6 +85,10 @@ function openSuggestionsBench(): SuggestionsBench {
     enabled() {
       if (seams.switchFails !== null) throw seams.switchFails
       return seams.on
+    },
+    heardSeq(meetingId) {
+      seams.heardReads.push(meetingId)
+      return seams.lastHeard
     },
     tell(state) {
       seams.told.push({ at: clock.monotonic(), ...state })
@@ -657,6 +676,191 @@ describe("suggestions, opening a chip", () => {
       { at: 90_000, chip: "answer-4", paused: false },
       { at: 90_000, chip: null, paused: true }
     ])
+  })
+})
+
+describe("suggestions, a press of Answer", () => {
+  test("shows the prepared answer of the line a press of Answer takes while it is worked out, gives its id and records it taken: the candidate's end no longer lets it go", async () => {
+    const bench = openSuggestionsBench()
+    const held = ask(bench, 1, { firstSeq: 3, lastSeq: 5 })
+    bench.answers.tell(citationsOf("answer-1", "issue-1"))
+    bench.answers.tell(lineOf("answer-1", 1, "checking"))
+    await reach(bench, 2_000)
+    bench.lastHeard = 5
+
+    const adopted = bench.suggestions.adoptHeard(MEETING)
+    await reach(bench, 8_000)
+    held.end("deadline")
+
+    expect(adopted).toBe("answer-1")
+    expect(bench.answers.calls).toEqual(["prepare answer-1 at 0", "reveal answer-1 at 2000"])
+    expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: "answer-1", chip: "taken", chipMs: null }])
+    expect(bench.heardReads).toEqual([MEETING])
+    expect(bench.told).toEqual([])
+  })
+
+  test.each([
+    ["shows is opened", false, { chip: "opened", chipMs: 1_000 }, [1_000, 2_000]],
+    ["waits for the user to stop speaking is taken", true, { chip: "taken", chipMs: null }, []]
+  ] satisfies [string, boolean, Pick<ChipRecord, "chip" | "chipMs">, number[]][])(
+    "shows the prepared answer of that line once it has ended cited, and settles its chip: one that %s",
+    async (_chip, spoke, recorded, toldAt) => {
+      const bench = openSuggestionsBench()
+      ask(bench, 1)
+      await reach(bench, 1_000)
+      if (spoke) bench.suggestions.userSpoke(MEETING)
+      confirmFirstLine(bench, "answer-1")
+      bench.answers.tell(endOf("answer-1", "cited"))
+      await reach(bench, 2_000)
+      bench.lastHeard = 1
+
+      const adopted = bench.suggestions.adoptHeard(MEETING)
+      await reach(bench, 60_000)
+
+      expect(adopted).toBe("answer-1")
+      expect(bench.answers.calls).toEqual(["prepare answer-1 at 0", "reveal answer-1 at 2000"])
+      expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: "answer-1", ...recorded }])
+      expect(states(bench).map(({ at }) => at)).toEqual(toldAt)
+      expect(bench.suggestions.state()).toEqual({ chip: null, paused: false })
+      expect(bench.clock.pendingTimers).toBe(0)
+    }
+  )
+
+  test("prepares nothing for a candidate of that line that is still being judged: it is taken when its ask comes", () => {
+    const bench = openSuggestionsBench()
+    const { candidate } = nominate(bench, 1)
+    bench.lastHeard = 1
+
+    const adopted = bench.suggestions.adoptHeard(MEETING)
+    bench.suggestions.asked(candidate, "owner")
+
+    expect(adopted).toBeUndefined()
+    expect(bench.answers.calls).toEqual([])
+    expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: null, chip: "taken", chipMs: null }])
+  })
+
+  test("adopts nothing once the other side has said a later line than the candidate's, nor when it said none, and leaves the answer waiting", () => {
+    const bench = openSuggestionsBench()
+    ask(bench, 1, { firstSeq: 1, lastSeq: 2 })
+
+    bench.lastHeard = 3
+    const later = bench.suggestions.adoptHeard(MEETING)
+    bench.lastHeard = undefined
+    const none = bench.suggestions.adoptHeard(MEETING)
+
+    expect([later, none]).toEqual([undefined, undefined])
+    expect(bench.answers.calls).toEqual(["prepare answer-1 at 0"])
+    expect(codes(bench)).toEqual([null])
+  })
+
+  test.each([
+    ["failed", (bench) => bench.answers.tell(endOf("answer-1", "failed"))],
+    ["was cancelled at its candidate's deadline", (_bench, held) => held.end("deadline")],
+    ["was cancelled by something else", (bench) => void bench.answers.cancel("answer-1")]
+  ] satisfies [string, (bench: SuggestionsBench, held: HeldCandidate) => void][])(
+    "adopts nothing whose answer %s, and shows none of it",
+    (_how, end) => {
+      const bench = openSuggestionsBench()
+      const held = ask(bench, 1)
+      bench.answers.tell(lineOf("answer-1", 1, "checking"))
+      end(bench, held)
+      const calls = [...bench.answers.calls]
+      bench.lastHeard = 1
+
+      const adopted = bench.suggestions.adoptHeard(MEETING)
+
+      expect(adopted).toBeUndefined()
+      expect(bench.answers.calls).toEqual(calls)
+    }
+  )
+
+  test("adopts nothing that was shown already, by its chip or by an earlier press, and reveals it no more", () => {
+    const bench = openSuggestionsBench()
+    ask(bench, 1)
+    confirmFirstLine(bench, "answer-1")
+    const opened = bench.suggestions.open("answer-1")
+    ask(bench, 2, { firstSeq: 2, lastSeq: 2 })
+
+    bench.lastHeard = 2
+    const first = bench.suggestions.adoptHeard(MEETING)
+    const again = bench.suggestions.adoptHeard(MEETING)
+    bench.lastHeard = 1
+    const ofTheChip = bench.suggestions.adoptHeard(MEETING)
+
+    expect([opened, first, again, ofTheChip]).toEqual([true, "answer-2", undefined, undefined])
+    expect(bench.answers.calls.filter((call) => call.startsWith("reveal"))).toEqual(["reveal answer-1 at 0", "reveal answer-2 at 0"])
+    expect(codes(bench)).toEqual(["opened", "taken"])
+  })
+
+  test("shows nothing an erasure emptied, takes its chip away and records it erased, counting toward no pause", async () => {
+    const bench = openSuggestionsBench()
+    for (const n of [1, 2]) {
+      await reach(bench, (n - 1) * 30_000)
+      ask(bench, n)
+      confirmFirstLine(bench, `answer-${n}`)
+      bench.suggestions.dismiss(`answer-${n}`)
+    }
+    await reach(bench, 61_000)
+    ask(bench, 3, { firstSeq: 3, lastSeq: 3, heardAt: 60_000 })
+    confirmFirstLine(bench, "answer-3")
+    ask(bench, 4, { firstSeq: 4, lastSeq: 4 })
+    bench.answers.empty("answer-3")
+    bench.answers.empty("answer-4")
+    await reach(bench, 63_000)
+
+    bench.lastHeard = 3
+    const ofTheChip = bench.suggestions.adoptHeard(MEETING)
+    bench.lastHeard = 4
+    const neverOffered = bench.suggestions.adoptHeard(MEETING)
+    await reach(bench, 91_000)
+    ask(bench, 5, { firstSeq: 5, lastSeq: 5 })
+    confirmFirstLine(bench, "answer-5")
+    const beforeFifth = bench.suggestions.state()
+    bench.suggestions.dismiss("answer-5")
+
+    expect([ofTheChip, neverOffered]).toEqual([undefined, undefined])
+    expect(records(bench).slice(2, 4)).toEqual([
+      { candidateId: "candidate-3", answerId: "answer-3", chip: "erased", chipMs: 1_000 },
+      { candidateId: "candidate-4", answerId: "answer-4", chip: "erased", chipMs: null }
+    ])
+    expect(states(bench).slice(4)).toEqual([
+      { at: 61_000, chip: "answer-3", paused: false },
+      { at: 63_000, chip: null, paused: false },
+      { at: 91_000, chip: "answer-5", paused: false },
+      { at: 91_000, chip: null, paused: true }
+    ])
+    expect(beforeFifth.paused).toBe(false)
+  })
+
+  test("takes the newest candidate whose lines hold that line: a turn joined to the one before holds the earlier turn's lines too", () => {
+    const bench = openSuggestionsBench()
+    const unfinished = ask(bench, 1, { firstSeq: 1, lastSeq: 1 })
+    unfinished.end("superseded")
+    ask(bench, 2, { firstSeq: 1, lastSeq: 3, joined: true })
+    bench.lastHeard = 1
+
+    const adopted = bench.suggestions.adoptHeard(MEETING)
+
+    expect(adopted).toBe("answer-2")
+    expect(codes(bench)).toEqual(["not_ready", "taken"])
+  })
+
+  test("reads nothing of the store while no candidate of the meeting is held: none was judged in it, or its session is over", () => {
+    const bench = openSuggestionsBench()
+    bench.lastHeard = 1
+
+    const adopted = [bench.suggestions.adoptHeard(MEETING)]
+    nominate(bench, 1, { meetingId: OTHER_MEETING })
+    adopted.push(bench.suggestions.adoptHeard(MEETING))
+    const readsBefore = [...bench.heardReads]
+    nominate(bench, 2)
+    adopted.push(bench.suggestions.adoptHeard(MEETING))
+    bench.suggestions.sessionChanged(MEETING, "idle")
+    adopted.push(bench.suggestions.adoptHeard(MEETING))
+
+    expect(adopted).toEqual([undefined, undefined, undefined, undefined])
+    expect(readsBefore).toEqual([])
+    expect(bench.heardReads).toEqual([MEETING])
   })
 })
 

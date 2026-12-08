@@ -1,5 +1,5 @@
 import type { Db } from "../store/database"
-import { recentMeetingLines, type MeetingChannel } from "../store/meetings"
+import { recentMeetingLines, type MeetingChannel, type RecentMeetingLine } from "../store/meetings"
 import { escapeWrapper } from "./evidence"
 import { UNSEEN } from "./parse"
 
@@ -32,15 +32,25 @@ const SPEAKERS: Readonly<Record<MeetingChannel, string>> = { microphone: "You", 
  * each on one line behind who said it, and of those the last thirty. A spoken line can so open no line of its own, and closes no wrapper.
  */
 export function readConversation(db: Db, meetingId: string, saidToMs?: number): Conversation {
-  const said = recentMeetingLines(db, meetingId, CONVERSATION_WINDOW_MS, saidToMs)
-    .filter((line) => !line.echo)
-    .map(({ channel, text }) => ({ channel, text: onOneLine(text) }))
-    .filter(({ text }) => text !== "")
+  const said = linesSaid(db, meetingId, saidToMs)
   const lines = said.slice(-MAX_CONVERSATION_LINES).map(({ channel, text }) => `${SPEAKERS[channel]}: ${escapeWrapper(text)}`)
   return {
     text: lines.length === 0 ? undefined : [NOTICE, OPENING, ...lines, CLOSING].join("\n"),
     theirs: said.flatMap(({ channel, text }) => (channel === "system" ? [text] : []))
   }
+}
+
+/** The number of the line a question nobody typed is taken from: the last of `theirs`, as `readConversation` reads them. */
+export function lastHeardSeq(db: Db, meetingId: string, saidToMs?: number): number | undefined {
+  return linesSaid(db, meetingId, saidToMs).findLast(({ channel }) => channel === "system")?.seq
+}
+
+/** A meeting's lines of its last two minutes that are no echo and say something, each on one line and with its number. */
+function linesSaid(db: Db, meetingId: string, saidToMs: number | undefined): RecentMeetingLine[] {
+  return recentMeetingLines(db, meetingId, CONVERSATION_WINDOW_MS, saidToMs)
+    .filter((line) => !line.echo)
+    .map((line) => ({ ...line, text: onOneLine(line.text) }))
+    .filter(({ text }) => text !== "")
 }
 
 /**

@@ -1,0 +1,328 @@
+import { type EventName, NO_QUESTION_HEARD } from "@kuroko/protocol"
+import { describe, expect, onTestFinished, test } from "vitest"
+import type { LlmRequest } from "../../src/models/types"
+import { memorySecrets } from "../../src/platform/secrets"
+import { meetingChips, openDatabase, type ChipRecord, type Db } from "../../src/store/index"
+import { confirming, isLineCheck, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+
+const KEY = "made-up-openai-key-0123456789"
+// The sample workspace's own question about the owner, as the other side asks it.
+const QUESTION = "Who owns the billing migration now?"
+const ASK_OWNER = JSON.stringify({ verdict: "ask", kind: "owner" })
+// What the workspace's kick-off message says of the owner, and the line an answer makes of it, which a check can confirm.
+const KICK_OFF = "Maya is leading it"
+const HEADLINE = "Maya is leading the billing migration"
+const LOOKING = "Let me look that up."
+// What a client would hear of an answer or of a chip.
+const HEARD: EventName[] = ["answer.state", "answer.citations", "answer.line", "answer.check", "answer.done", "suggestion.state"]
+
+/** An event the test's connection heard, and when, on the core's monotonic clock. */
+interface Heard {
+  name: EventName
+  params: unknown
+  at: number
+}
+
+type ChipsCore = TestCore & { db: Db; heard: Heard[] }
+
+/**
+ * A whole core that has loaded the sample workspace, holds an OpenAI key and has chips on, with a connection of the test's own
+ * to its database. `heard` is every answer event and chip its client was told of. Its log is checked for what was said.
+ */
+async function chipsCore(): Promise<ChipsCore> {
+  const secrets = memorySecrets({ "openai.apiKey": KEY })
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
+  const { client, core, platform } = testCore
+  await client.call("dev.seed", { path: SMALL_WORKSPACE })
+  await client.call("settings.set", { changes: { "meeting.suggestions": "chips" } })
+  const db = openDatabase({ file: core.paths.dbFile, vecExtensionPath: null, logger: platform.logger })
+  onTestFinished(() => db.close())
+  onTestFinished(() => platform.logger.assertNoContent([QUESTION, KICK_OFF, HEADLINE, LOOKING, "Maya"]))
+  const heard: Heard[] = []
+  for (const name of HEARD) client.on(name, (params) => void heard.push({ name, params, at: platform.clock.monotonic() }))
+  await client.subscribe(HEARD)
+  return { ...testCore, db, heard }
+}
+
+/**
+ * Has the stand-in reply by what each request asks: the classifier that the line asks who owns something, the answer model as
+ * `answer` says. A line's check is answered as the test scripts it, and NOT_STATED unless it does.
+ */
+function replying({ providers }: ChipsCore, answer: (request: LlmRequest) => ReplyStep[], classifier: ReplyStep[] = [ASK_OWNER]): void {
+  providers.openai.replyAlways((request) => (request.jsonSchema?.name === "question_verdict" ? classifier : answer(request)))
+}
+
+/** A reply that repeats what the kick-off said of the owner, in one line that cites the excerpt that says it. */
+function kickOffReply(request: LlmRequest): ReplyStep[] {
+  return [`${HEADLINE} [E${excerptHolding(request, KICK_OFF)}]\n`]
+}
+
+/** The number of the excerpt of a request that holds these words. */
+function excerptHolding(request: LlmRequest, words: string): number {
+  let excerpt: string | undefined
+  for (const line of request.messages[0]?.text.split("\n") ?? []) {
+    excerpt = /^\[E(\d+)\]/.exec(line)?.[1] ?? excerpt
+    if (excerpt !== undefined && line.includes(words)) return Number(excerpt)
+  }
+  throw new Error("the evidence holds no excerpt that says so")
+}
+
+/** Starts a meeting the test's connection feeds, in which the other side asks the question and its turn ends; the session stays live. */
+async function theyAsk({ client, platform }: ChipsCore): Promise<{ meetingId: string; turnEndAt: number }> {
+  const { meetingId } = await client.call("session.start", { source: "transcript" })
+  await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: QUESTION, startMs: 100, endMs: 1_900 })
+  await client.call("session.transcriptEvent", { kind: "turnEnd", channel: "system", text: "", startMs: 1_900, endMs: 1_900 })
+  return { meetingId, turnEndAt: platform.clock.monotonic() }
+}
+
+/** Asks the core how it is until `done` says so: each answer it gives lets its work go on. The clock does not move. */
+async function until({ client }: ChipsCore, done: () => boolean): Promise<void> {
+  for (let calls = 0; calls < 200; calls++) {
+    if (done()) return
+    await client.call("health", {})
+  }
+  throw new Error("what the test waits for did not come about")
+}
+
+/** Moves the core's clock to `ms` on the monotonic clock, letting what was under way go on first and what falls due go on after. */
+async function reach({ client, platform }: ChipsCore, ms: number): Promise<void> {
+  await client.call("health", {})
+  platform.clock.advance(ms - platform.clock.monotonic())
+  await client.call("health", {})
+}
+
+/** The requests that asked the answer model for an answer: neither the classifier's nor a line's check. */
+function answerRequests({ providers }: ChipsCore): LlmRequest[] {
+  return providers.openai.requests.filter((request) => request.jsonSchema?.name !== "question_verdict" && !isLineCheck(request))
+}
+
+/** The answers the core stores, prepared or asked, with how far each has gone. */
+function answersStored({ db }: ChipsCore): { id: string; state: string; trigger: string; shownAt: string | null }[] {
+  return db.all("SELECT id, state, trigger, shown_at AS shownAt FROM answer ORDER BY asked_at, id")
+}
+
+/** The one answer the core stores, once it has ended. */
+async function endedAnswer(chips: ChipsCore): Promise<string> {
+  await until(chips, () => answersStored(chips).some(({ state }) => state !== "running"))
+  const [answer] = answersStored(chips)
+  if (answer === undefined) throw new Error("the core stores no answer")
+  return answer.id
+}
+
+/** What the connection heard of an answer, by the name of each event, in order. */
+function toldOf({ heard }: ChipsCore, answerId: string): EventName[] {
+  return heard.filter(({ name, params }) => name !== "suggestion.state" && namesAnswer(params, answerId)).map(({ name }) => name)
+}
+
+function namesAnswer(params: unknown, answerId: string): boolean {
+  return typeof params === "object" && params !== null && "answerId" in params && params.answerId === answerId
+}
+
+/** The chips the connection was told of, each with when. */
+function chipsHeard({ heard }: ChipsCore): { at: number; params: unknown }[] {
+  return heard.filter(({ name }) => name === "suggestion.state").map(({ at, params }) => ({ at, params }))
+}
+
+/** The one record of the meeting's candidates, as far as what came of its chip goes. */
+function chipRecord({ db }: ChipsCore, meetingId: string): Omit<ChipRecord, "candidateId"> | undefined {
+  const [record] = meetingChips(db, meetingId)
+  if (record === undefined) return undefined
+  const { candidateId: _candidateId, ...chip } = record
+  return chip
+}
+
+describe("a whole core with chips on and the sample workspace", () => {
+  test("offers a chip for the other side's question once its answer's first line is confirmed, and tells nothing of the answer nor lets it be read until the chip is opened", async () => {
+    const chips = await chipsCore()
+    const { client, providers } = chips
+    replying(chips, kickOffReply)
+    providers.openai.checkReplyAlways(confirming)
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => chipsHeard(chips).length > 0)
+    const answerId = await endedAnswer(chips)
+    const heardBefore = [...chips.heard]
+    const readBefore = client.call("answer.get", { answerId })
+    await expect(readBefore).rejects.toMatchObject({ code: "not_found" })
+    await client.call("suggestion.open", { answerId })
+    const read = await client.call("answer.get", { answerId })
+
+    const chip = { chip: { answerId, meetingId, heard: QUESTION }, paused: false }
+    expect(heardBefore.map(({ name, params }) => ({ name, params }))).toEqual([{ name: "suggestion.state", params: chip }])
+    expect(toldOf(chips, answerId)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.done"
+    ])
+    expect(chipsHeard(chips).map(({ params }) => params)).toEqual([chip, { chip: null, paused: false }])
+    expect(read).toMatchObject({ answerId, question: QUESTION, state: "cited", lines: [{ n: 1, text: HEADLINE, confirmed: true }] })
+    expect(answersStored(chips)).toEqual([{ id: answerId, state: "cited", trigger: "suggested", shownAt: expect.any(String) }])
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId, chip: "opened", chipMs: 0 })
+  })
+
+  test("offers no chip when the check does not confirm the first line, and erases the answer unshown once the meeting is finished, asking for the log file to be emptied", async () => {
+    const chips = await chipsCore()
+    const { client, db } = chips
+    replying(chips, kickOffReply)
+
+    const { meetingId } = await theyAsk(chips)
+    const answerId = await endedAnswer(chips)
+    const recorded = chipRecord(chips, meetingId)
+    await client.call("session.finish", {})
+
+    expect(recorded).toEqual({ answerId, chip: "not_confirmed", chipMs: null })
+    expect(answersStored(chips)).toEqual([])
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId: null, chip: "not_confirmed", chipMs: null })
+    expect(db.all("SELECT kind FROM job WHERE kind = 'truncate-log'")).toEqual([{ kind: "truncate-log" }])
+    expect(chips.heard).toEqual([])
+  })
+
+  test("shows the prepared answer when Answer is pressed for the line it was prepared for, with one request to the answer model in all", async () => {
+    const chips = await chipsCore()
+    const { client, providers } = chips
+    replying(chips, kickOffReply)
+    providers.openai.checkReplyAlways(confirming)
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => chipsHeard(chips).length > 0)
+    const [prepared] = answersStored(chips)
+    const pressed = await client.call("answer.ask", { meetingId })
+    await until(chips, () => toldOf(chips, pressed.answerId).includes("answer.done"))
+
+    expect(pressed.answerId).toBe(prepared?.id)
+    expect(answerRequests(chips)).toHaveLength(1)
+    expect(toldOf(chips, pressed.answerId)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.done"
+    ])
+    expect(chipsHeard(chips).map(({ params }) => params)).toEqual([
+      { chip: { answerId: pressed.answerId, meetingId, heard: QUESTION }, paused: false },
+      { chip: null, paused: false }
+    ])
+    expect(await client.call("answer.get", pressed)).toMatchObject({ question: QUESTION, state: "cited" })
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId: pressed.answerId, chip: "opened", chipMs: 0 })
+  })
+
+  test("shows no prepared answer for a press of Answer once its line is more than two minutes behind what the session heard: the press takes no line then", async () => {
+    const chips = await chipsCore()
+    const { client } = chips
+    replying(chips, kickOffReply)
+
+    const { meetingId } = await theyAsk(chips)
+    const answerId = await endedAnswer(chips)
+    // The user's words in progress, two minutes and a little after the other side's line ended at 1,900 ms: no line is stored.
+    await client.call("session.transcriptEvent", {
+      kind: "partial",
+      channel: "microphone",
+      text: LOOKING,
+      startMs: 121_000,
+      endMs: 121_901
+    })
+    const pressed = client.call("answer.ask", { meetingId })
+
+    await expect(pressed).rejects.toMatchObject({ code: "invalid_params", messageKey: NO_QUESTION_HEARD })
+    expect(answersStored(chips)).toEqual([{ id: answerId, state: "cited", trigger: "suggested", shownAt: null }])
+    expect(answerRequests(chips)).toHaveLength(1)
+    expect(chips.heard).toEqual([])
+  })
+
+  test("offers the chip 1,500 ms after a line of the user's told before the first line was confirmed, not 1,499, while the answer's request went out at the ask", async () => {
+    const chips = await chipsCore()
+    const { client, providers } = chips
+    // The classifier takes half a second, and the answer model a second and a half more before its first line.
+    replying(chips, (request) => [{ pauseMs: 1_500 }, ...kickOffReply(request)], [{ pauseMs: 500 }, ASK_OWNER])
+    providers.openai.checkReplyAlways(confirming)
+
+    // When the session told the user's line: from then, a chip waits for quiet.
+    const userLineToldAt: number[] = []
+    client.on("session.transcript", ({ channel, final }) => {
+      if (channel === "microphone" && final) userLineToldAt.push(chips.platform.clock.monotonic())
+    })
+    await client.subscribe(["session.transcript"])
+
+    const { meetingId, turnEndAt } = await theyAsk(chips)
+    // The user speaks as the classifier is asked: words in progress are told at once, the line once the echo filter's second is up.
+    await client.call("session.transcriptEvent", { kind: "partial", channel: "microphone", text: "Let me", startMs: 2_000, endMs: 2_400 })
+    await client.call("session.transcriptEvent", { kind: "final", channel: "microphone", text: LOOKING, startMs: 2_000, endMs: 3_000 })
+    await reach(chips, turnEndAt + 500)
+    await until(chips, () => answerRequests(chips).length === 1)
+    const requestedAt = chips.platform.clock.monotonic()
+    await reach(chips, turnEndAt + 1_000)
+    await reach(chips, turnEndAt + 2_000)
+    const answerId = await endedAnswer(chips)
+    await reach(chips, turnEndAt + 2_499)
+    const before = chipsHeard(chips)
+    await reach(chips, turnEndAt + 2_500)
+
+    expect(requestedAt).toBe(turnEndAt + 500)
+    expect(userLineToldAt).toEqual([turnEndAt + 1_000])
+    expect(before).toEqual([])
+    expect(chipsHeard(chips)).toEqual([
+      { at: turnEndAt + 2_500, params: { chip: { answerId, meetingId, heard: QUESTION }, paused: false } }
+    ])
+  })
+
+  test("lets a prepared answer go at its candidate's deadline, 8,000 ms after the turn's end: it ends cancelled and is told to nobody, and its record is not_ready", async () => {
+    const chips = await chipsCore()
+    const { platform } = chips
+    replying(chips, () => [{ pauseMs: 60_000 }])
+
+    const { meetingId, turnEndAt } = await theyAsk(chips)
+    await until(chips, () => answerRequests(chips).length === 1)
+    await reach(chips, turnEndAt + 7_999)
+    const before = { answers: answersStored(chips).map(({ state }) => state), record: chipRecord(chips, meetingId) }
+    await reach(chips, turnEndAt + 8_000)
+    const answerId = await endedAnswer(chips)
+
+    expect(before).toEqual({ answers: ["running"], record: { answerId, chip: null, chipMs: null } })
+    expect(answersStored(chips)).toEqual([{ id: answerId, state: "cancelled", trigger: "suggested", shownAt: null }])
+    expect(platform.logger.records.filter(({ scope, event }) => scope === "answer" && event === "timing")).toMatchObject([
+      { fields: { answerId, trigger: "suggested", outcome: "cancelled" } }
+    ])
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId, chip: "not_ready", chipMs: null })
+    expect(chips.heard).toEqual([])
+  })
+
+  test("lets a prepared answer go when the session pauses before its first line is confirmed, and records it ended", async () => {
+    const chips = await chipsCore()
+    const { client } = chips
+    replying(chips, () => [{ pauseMs: 60_000 }])
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => answerRequests(chips).length === 1)
+    await client.call("session.pause", {})
+    const answerId = await endedAnswer(chips)
+
+    expect(answersStored(chips)).toEqual([{ id: answerId, state: "cancelled", trigger: "suggested", shownAt: null }])
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId, chip: "ended", chipMs: null })
+    expect(chips.heard).toEqual([])
+  })
+
+  test("erases a prepared answer with its meeting when the session is discarded, and tells nothing of it", async () => {
+    const chips = await chipsCore()
+    const { client, db } = chips
+    replying(chips, () => [{ pauseMs: 60_000 }])
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => answerRequests(chips).length === 1)
+    const prepared = answersStored(chips)
+    await client.call("session.discard", {})
+    await client.call("health", {})
+
+    expect(prepared).toEqual([{ id: expect.any(String), state: "running", trigger: "suggested", shownAt: null }])
+    expect(answersStored(chips)).toEqual([])
+    expect(db.all("SELECT id FROM meeting WHERE id = ?", meetingId)).toEqual([])
+    expect(meetingChips(db, meetingId)).toEqual([])
+    expect(chips.heard).toEqual([])
+  })
+})

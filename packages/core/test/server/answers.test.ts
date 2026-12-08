@@ -1,4 +1,4 @@
-import { NO_QUESTION_HEARD } from "@kuroko/protocol"
+import { type MethodParams, NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { AnswerEvent } from "../../src/answer/engine"
 import { createQueryEmbedder, createRetriever } from "../../src/index/retrieval"
@@ -63,6 +63,14 @@ interface Told {
   params: Record<string, unknown>
 }
 
+/** What a press of Answer is handed in place of a new answer: nothing, until a test says otherwise. */
+interface Adoption {
+  /** The meetings each press of Answer was made in, in order. */
+  pressed: string[]
+  /** The answer a press of Answer in the meeting shows, if any. */
+  adopt(meetingId: string): string | undefined
+}
+
 /**
  * The answer and settings methods on a socket, hearing every answer event, over a made-up billing migration, the scripted stand-in
  * answering while the core holds its key. With `followUp`, an answer the fast path could not give follows up, its model taking tools.
@@ -90,11 +98,18 @@ async function answering(keys: ProviderName[] = ["openai"], { followUp = false }
     ...(followUp ? { followUp: { embedQueries: createQueryEmbedder({ ...bench, models }), deepTakesTools: () => true } } : {})
   })
   const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
-  const { rpc, socketPath, logger } = await serveRpc({ ...answerHandlers({ ...bench, answers }), ...settings })
+  const adoption: Adoption = { pressed: [], adopt: () => undefined }
+  const suggestions = {
+    adoptHeard(meetingId: string): string | undefined {
+      adoption.pressed.push(meetingId)
+      return adoption.adopt(meetingId)
+    }
+  }
+  const { rpc, socketPath, logger } = await serveRpc({ ...answerHandlers({ ...bench, answers, suggestions }), ...settings })
   publish = rpc.publish
   const peer = await greetedPeer(socketPath)
   await peer.request("listen", "events.subscribe", { topics: ANSWER_EVENTS })
-  return { bench, answers, llm: providers.openai, peer, published, logs: [logger, bench.logger] }
+  return { bench, answers, llm: providers.openai, peer, published, adoption, logs: [logger, bench.logger] }
 }
 
 /** The number the one request the stand-in was sent gives to the excerpt with this title: the number a reply cites it by. */
@@ -127,7 +142,7 @@ function ask(peer: Peer, question: string = QUESTION): Promise<string> {
 }
 
 /** Calls answer.ask with these parameters, and returns the id of the answer the core began. */
-async function askWith(peer: Peer, params: { question?: string; meetingId?: string }): Promise<string> {
+async function askWith(peer: Peer, params: MethodParams<"answer.ask">): Promise<string> {
   const answer = await peer.request(1, "answer.ask", params)
   if (typeof answer !== "object" || answer === null || !("result" in answer))
     throw new Error(`the question was refused: ${JSON.stringify(answer)}`)
@@ -141,6 +156,17 @@ async function toldUntilDone(peer: Peer): Promise<Told[]> {
     const event = (await peer.nextJson()) as Told
     told.push({ method: event.method, params: event.params })
     if (event.method === "answer.done") return told
+  }
+}
+
+/** Sends a request and returns what the connection is told before its response, and the response, which comes last. */
+async function toldUpToAnswer(peer: Peer, id: number, method: string, params: object): Promise<{ told: Told[]; response: unknown }> {
+  peer.sendJson(requestOf(id, method, params))
+  const told: Told[] = []
+  for (;;) {
+    const message = (await peer.nextJson()) as Told | { id: unknown }
+    if ("id" in message && message.id === id) return { told, response: message }
+    if ("method" in message) told.push({ method: message.method, params: message.params })
   }
 }
 
@@ -1000,6 +1026,60 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     expect(readAnswer(bench.db, running.answerId)?.state).toBe("cancelled")
     expect([answers.reveal(ended.answerId), answers.reveal(running.answerId)]).toEqual([false, false])
     expect(published).toEqual([])
+  })
+
+  test("is what answer.ask that brings a meeting alone answers with when it was prepared for that line: told first, asking no model again; once it is shown, the same call asks a new manual answer, told through its end", async () => {
+    const { bench, answers, llm, peer, adoption } = await preparing()
+    llm.replyAlways(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+    adoption.adopt = () => (answers.reveal(answerId) ? answerId : undefined)
+
+    const pressed = await toldUpToAnswer(peer, 1, "answer.ask", { meetingId: MEETING })
+    const pressedAgain = await askWith(peer, { meetingId: MEETING })
+    const toldAgain = await toldUntilDone(peer)
+
+    expect(pressed.response).toEqual(successOf(1, { answerId }))
+    expect(pressed.told.map(({ method }) => method)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.check",
+      "answer.done"
+    ])
+    expect(pressed.told[0]).toEqual({ method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } })
+    expect(pressed.told.map(({ params }) => params.answerId)).toEqual(pressed.told.map(() => answerId))
+    expect(pressedAgain).not.toBe(answerId)
+    expect(toldAgain.map(({ params }) => params.answerId)).toEqual(toldAgain.map(() => pressedAgain))
+    expect(toldAgain.at(-1)).toMatchObject({ method: "answer.done", params: { answerId: pressedAgain, outcome: "cited" } })
+    expect(readAnswer(bench.db, pressedAgain)).toMatchObject({ meetingId: MEETING, question: QUESTION, trigger: "manual" })
+    // The prepared answer's question went to the answer model once, and the new one's once: each line went to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true, false, true, true])
+    expect(adoption.pressed).toEqual([MEETING, MEETING])
+  })
+
+  test("is never what answer.ask answers with for a question in words, an image of the screen or an answer asked again", async () => {
+    const { bench, answers, llm, peer, adoption } = await preparing()
+    llm.replyAlways(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+    adoption.adopt = () => (answers.reveal(answerId) ? answerId : undefined)
+
+    const typed = await askWith(peer, { question: QUESTION, meetingId: MEETING })
+    await toldUntilDone(peer)
+    const aboutTheScreen = await askWith(peer, { meetingId: MEETING, image: { mediaType: "image/png", base64: "iVBORw0KGgoAAAAA" } })
+    await toldUntilDone(peer)
+    const askedAgain = await askWith(peer, { again: typed })
+    await toldUntilDone(peer)
+
+    expect(adoption.pressed).toEqual([])
+    expect(new Set([answerId, typed, aboutTheScreen, askedAgain]).size).toBe(4)
+    expect(isAnswerHidden(bench.db, answerId)).toBe(true)
+    expect(llm.requests.filter((request) => !isLineCheck(request))).toHaveLength(4)
   })
 
   test("names its kind in its timing line, and tells its observer of a cancelled end inside cancel, publishing it to nobody", async () => {

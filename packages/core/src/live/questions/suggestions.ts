@@ -5,6 +5,7 @@ import type { PreparedAnswers } from "../../answer/prepared"
 import type { Clock } from "../../platform/clock"
 import { errorFields, type Logger } from "../../platform/logger"
 import type { NameMatch } from "../../store/aliases"
+import type { AnswerOutcome } from "../../store/answers"
 import { noteCandidateAnswer, settleChip, type ChipOutcome } from "../../store/candidates"
 import type { Db } from "../../store/database"
 import type { LiveState } from "../session"
@@ -22,6 +23,12 @@ export interface Suggestions extends CandidateListener {
   /** The session's state changed: a chip shows only while it is live, and what was prepared and never shown goes once it is idle. */
   sessionChanged(meetingId: string, state: LiveState): void
   /**
+   * For a request to answer what the other side last said: the prepared answer of that line, shown now, if it still waits to be
+   * shown, its work did not fail and was not cancelled, and no erasure emptied it. A candidate of that line not yet prepared for
+   * gets nothing prepared afterwards.
+   */
+  adoptHeard(meetingId: string): string | undefined
+  /**
    * Shows the prepared answer a chip offered in the meeting in session, if it waits to be shown; false for any other id, for an
    * answer whose first line was never confirmed, and for one an erasure emptied, whose chip then goes.
    */
@@ -38,6 +45,8 @@ export interface SuggestionsDeps {
   answers: PreparedAnswers
   /** Whether the user has chips on. */
   enabled(): boolean
+  /** The number of the line a question nobody typed would be taken from in the meeting, now; undefined when there is none. */
+  heardSeq(meetingId: string): number | undefined
   /** Told the chip's state at each change. */
   tell(state: ChipState): void
 }
@@ -48,6 +57,9 @@ const SCOPE = "live"
 interface Entry {
   readonly candidateId: string
   readonly meetingId: string
+  /** The first and the last line of the other side its text was taken from. */
+  readonly firstSeq: number
+  readonly lastSeq: number
   readonly heardAt: number
   /** The topic the known things its line names give; null when it names none. */
   readonly topic: string | null
@@ -55,7 +67,11 @@ interface Entry {
   heard: string | null
   /** Whether the classifier called it an ask: only an ask gets a code. */
   asked: boolean
+  /** Whether the user pressed Answer for its line before anything was prepared for it: nothing is then. */
+  taken: boolean
   answerId: string | null
+  /** How its answer ended, noted also once the code is set; null while it is worked out, and when none was prepared. */
+  outcome: AnswerOutcome | null
   /** The excerpts the answer cited so far, until the code is set. */
   citations: readonly CitedExcerpt[]
   /** The object of the excerpt its first line cites first, as a topic; null when that excerpt has no object. */
@@ -123,6 +139,8 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
 
   /** What the answer tells until it is shown: its first line confirmed makes it ready, and any other end of that line settles it. */
   function observe(entry: Entry, event: AnswerEvent): void {
+    // Noted also once the code is set: a press of Answer shows no answer that failed or was cancelled.
+    if (event.type === "end") entry.outcome = event.outcome
     if (entry.chip !== null) return
     if (event.type === "citations") {
       entry.citations = event.citations
@@ -178,6 +196,23 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
     return deps.enabled() ? "ended" : "off"
   }
 
+  /** Shows a prepared answer the user asked for, by its chip or by pressing Answer; false when an erasure emptied it meanwhile. */
+  function show(entry: Entry, answerId: string): boolean {
+    if (!answers.reveal(answerId)) {
+      // Its chip goes, counting toward no pause.
+      chips.withdrawn(answerId)
+      settle(entry, "erased", null)
+      return false
+    }
+    entry.shown = true
+    // The user reads it now: its candidate's end no longer lets it go.
+    entry.unlink()
+    chips.opened(answerId)
+    // The chips settle a chip that showed (opened) or an offer that waited (taken); one never offered is taken, a code set before stays.
+    settle(entry, "taken", null)
+    return true
+  }
+
   /** Sets an ask's code once, in its record and in the log; what was said goes with it. */
   function settle(entry: Entry, chip: ChipOutcome, chipMs: number | null): void {
     if (entry.chip !== null) return
@@ -206,7 +241,7 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
   }
 
   return {
-    nominated({ id, meetingId, text, heardAt, names }) {
+    nominated({ id, meetingId, text, firstSeq, lastSeq, heardAt, names }) {
       if (held !== null && held !== meetingId) {
         chips.left(held)
         forget()
@@ -215,11 +250,15 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
       entries.set(id, {
         candidateId: id,
         meetingId,
+        firstSeq,
+        lastSeq,
         heardAt,
         topic: namesTopic(names),
         heard: text,
         asked: false,
+        taken: false,
         answerId: null,
+        outcome: null,
         citations: [],
         cited: null,
         chip: null,
@@ -232,7 +271,9 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
       const entry = entries.get(candidate.id)
       if (entry === undefined) return
       entry.asked = true
-      if (!candidate.signal.aborted) prepare(entry, candidate)
+      // The user pressed Answer for its line while it was judged: the answer that press asked for is the one to read.
+      if (entry.taken) settle(entry, "taken", null)
+      else if (!candidate.signal.aborted) prepare(entry, candidate)
     },
     userSpoke: () => chips.userSpoke(),
     sessionChanged(meetingId, state) {
@@ -243,17 +284,25 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
       if (held === meetingId) forget()
       if (preparedIn.delete(meetingId)) answers.eraseUnshown(meetingId)
     },
+    adoptHeard(meetingId) {
+      if (held !== meetingId) return undefined
+      const seq = deps.heardSeq(meetingId)
+      if (seq === undefined) return undefined
+      const entry = [...entries.values()].findLast(({ firstSeq, lastSeq }) => firstSeq <= seq && seq <= lastSeq)
+      if (entry === undefined) return undefined
+      const { answerId, shown, outcome } = entry
+      if (answerId === null) {
+        entry.taken = true
+        return undefined
+      }
+      // One shown already is asked afresh: its end was told, and whoever waits for the end of the id it is given would wait for good.
+      if (shown || outcome === "failed" || outcome === "cancelled") return undefined
+      return show(entry, answerId) ? answerId : undefined
+    },
     open(answerId) {
       const entry = [...entries.values()].find((noted) => noted.answerId === answerId)
       if (entry === undefined || !entry.offered || entry.shown) return false
-      if (!answers.reveal(answerId)) {
-        // An erasure emptied it while it waited: its chip goes, counting toward no pause.
-        chips.withdrawn(answerId)
-        return false
-      }
-      entry.shown = true
-      chips.opened(answerId)
-      return true
+      return show(entry, answerId)
     },
     dismiss: (answerId) => chips.dismissed(answerId),
     state: () => chips.state()

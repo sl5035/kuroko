@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import {
   CONVERSATION_WINDOW_MS,
+  lastHeardSeq,
   lineBefore,
   MAX_CONVERSATION_LINES,
   readConversation,
@@ -215,6 +216,69 @@ describe("what the other side said, of which the last is the question when none 
     const db = meetingOf([["system", "  Who is\non call​ for the\tcutover?\r\n", 1_000]])
 
     expect(readConversation(db, MEETING).theirs).toEqual(["Who is on call for the cutover?"])
+  })
+})
+
+describe("lastHeardSeq", () => {
+  test("is the number of the other side's last line in the meeting's last two minutes, the line a question nobody typed is taken from", () => {
+    const db = meetingOf([
+      ["system", "Is dual-write still clean in production?", 6_400],
+      ["microphone", "Yes, since the third.", 13_900],
+      ["system", "Good. Who is on call with you?", 18_300],
+      ["microphone", "Let me check.", 21_000]
+    ])
+
+    expect(lastHeardSeq(db, MEETING)).toBe(3)
+    expect(readConversation(db, MEETING).theirs.at(-1)).toBe("Good. Who is on call with you?")
+  })
+
+  test("goes by the lines' numbers, the order they were said in, and not by when each ended", () => {
+    const db = meetingOf([
+      ["system", "I began first and went on for a while.", 9_000],
+      ["system", "I cut in and was done sooner.", 5_000]
+    ])
+
+    expect(lastHeardSeq(db, MEETING)).toBe(2)
+    expect(readConversation(db, MEETING).theirs.at(-1)).toBe("I cut in and was done sooner.")
+  })
+
+  test("is never an echo of theirs nor a line of the user's own, and none when the other side said nothing", () => {
+    const db = meetingOf([
+      ["system", "Who is on call for the cutover?", 5_000],
+      ["microphone", "Who is on call for the cutover?", 5_200, true],
+      ["microphone", "Do we know when the window starts?", 9_000]
+    ])
+    const mine = meetingOf([["microphone", "Do we know when the window starts?", 9_000]])
+
+    expect(lastHeardSeq(db, MEETING)).toBe(1)
+    expect(lastHeardSeq(mine, MEETING)).toBeUndefined()
+  })
+
+  test("is none for a line of theirs from before the two minutes, counted from where the meeting was said to when a session heard further", () => {
+    const db = meetingOf([
+      ["system", "Who is on call for the cutover?", 10_000],
+      ["microphone", "Let me look that up.", 131_000]
+    ])
+    const heardFurther = meetingOf([["system", "the last line that is stored", 190_000]])
+
+    expect(lastHeardSeq(db, MEETING)).toBeUndefined()
+    expect(lastHeardSeq(heardFurther, MEETING, 310_000)).toBe(1)
+    expect(lastHeardSeq(heardFurther, MEETING, 310_001)).toBeUndefined()
+  })
+
+  test("passes over a line of theirs that holds nothing once what cannot be seen is gone, as the question does", () => {
+    const db = meetingOf([
+      ["system", "Who is on call for the cutover?", 1_000],
+      ["system", "​ ⁠\n", 2_000]
+    ])
+
+    expect(lastHeardSeq(db, MEETING)).toBe(1)
+    expect(readConversation(db, MEETING).theirs).toEqual(["Who is on call for the cutover?"])
+  })
+
+  test("is none for a meeting without a line, and for one that does not exist", () => {
+    expect(lastHeardSeq(meetingOf([]), MEETING)).toBeUndefined()
+    expect(lastHeardSeq(meetingOf([["system", "said in the first meeting", 5_000]]), "meeting-9")).toBeUndefined()
   })
 })
 
