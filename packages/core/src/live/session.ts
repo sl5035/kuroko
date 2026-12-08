@@ -636,7 +636,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
           if (!counts()) return
           proven()
           const open = channel.open
-          if (open !== run || open === null) return
+          if (open !== run) return
           // A stream that ends a turn with its key terms was not refused for them.
           if (open.keyterms.length > 0) channel.keytermRefusals = 0
           // A turn has just ended, so no word is cut in two by changing streams here, and new key terms meet no word half said.
