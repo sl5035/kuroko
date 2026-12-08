@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
-import { writeKey, type Stretch, type StretchLink } from "../../src/store/facts"
+import { writeKey, writeKeyCounted, type KeyWrite, type Stretch, type StretchLink } from "../../src/store/facts"
 import { OWNER, said, unsound } from "../ledger/support"
 import { insert } from "./migrations/support"
 import { believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
@@ -80,6 +80,35 @@ function evidence(db: Db, factId: number): StretchLink[] {
 /** How many rows the connection has changed so far, in any table and by any means. */
 function changes(db: Db): number {
   return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
+}
+
+interface Rows {
+  facts: object[]
+  links: object[]
+}
+
+/** Every row of the versions and of their links, all columns. */
+function rows(db: Db): Rows {
+  return { facts: db.all("SELECT * FROM fact ORDER BY id"), links: db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role") }
+}
+
+/** The row of the believed version of a value, where only one is. */
+function believedRow(db: Db, value: string): number {
+  return db.get<{ id: number }>("SELECT id FROM fact WHERE value_key = ? AND retracted_at IS NULL", value)?.id ?? -1
+}
+
+/** The stretch as the fold links it once the next one has begun: it ends there, names it, and rests on the claim that closed it. */
+function closedBy(earlier: Stretch, next: Stretch): Stretch {
+  const closes = next.claims.map((link): StretchLink => ({ ...link, role: "closes" }))
+  return { ...endedBy(earlier, next), claims: [...earlier.claims, ...closes] }
+}
+
+/** The issue's owner as the fold gives it, its claims stored: Maya and then Theo, each closed by the next, and Sam since the twelfth. */
+function threeOwners(db: Db): Stretch[] {
+  const maya = stretch(db, "maya", CREATED)
+  const theo = stretch(db, "theo", CHANGED)
+  const sam = stretch(db, "sam", "2026-10-12T00:00:00.000Z")
+  return [closedBy(maya, theo), closedBy(theo, sam), sam]
 }
 
 describe("writeKey", () => {
@@ -434,5 +463,65 @@ describe("writeKey", () => {
     writeKey(db, OWNER, true, given, RECORDED)
 
     expect(byRow(db)).toBe("theo ines sam")
+  })
+})
+
+describe("writeKeyCounted", () => {
+  /** A minute after Sam's stretch began, when the key is written, and the next day. */
+  const WRITTEN = "2026-10-12T00:01:00.000Z"
+  const AGAIN = "2026-10-13T00:00:00.000Z"
+  /** What a write says that finds the three versions as they are given. */
+  const ALL_KEPT: KeyWrite = { retracted: 0, inserted: 0, kept: 3, relinked: 0 }
+
+  /** A database where `writeKey` has just written the three owners, with the stretches it was given and the rows it left. */
+  function written(): { db: Db; given: Stretch[]; sound: Rows } {
+    const db = timelineDatabase()
+    const given = threeOwners(db)
+    writeKey(db, OWNER, true, given, WRITTEN)
+    return { db, given, sound: rows(db) }
+  }
+
+  test("given the stretches it holds, keeps every version and links none again, in whatever order each one's links come", () => {
+    const { db, given, sound } = written()
+    const before = changes(db)
+    // The same evidence in the other order is the same evidence: of the two orders one is not the order the table keeps.
+    const reversed = given.map((each): Stretch => ({ ...each, claims: [...each.claims].reverse() }))
+
+    expect(writeKeyCounted(db, OWNER, true, given, AGAIN)).toEqual(ALL_KEPT)
+    expect(writeKeyCounted(db, OWNER, true, reversed, "2026-10-14T00:00:00.000Z")).toEqual(ALL_KEPT)
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(sound)
+  })
+
+  test("links a kept version again when one of its links went or took another role, and counts it; the version keeps its row", () => {
+    const { db, given, sound } = written()
+    const maya = believedRow(db, "maya")
+    db.run("DELETE FROM fact_claim WHERE fact_id = ? AND role = 'closes'", maya)
+
+    expect(writeKeyCounted(db, OWNER, true, given, AGAIN)).toEqual({ ...ALL_KEPT, relinked: 1 })
+    // The link is back, and the version has the id and the record time it had: every row is as it was written.
+    expect(rows(db)).toEqual(sound)
+    expect(writeKeyCounted(db, OWNER, true, given, "2026-10-14T00:00:00.000Z")).toEqual(ALL_KEPT)
+
+    db.run("UPDATE fact_claim SET role = 'corroborates' WHERE fact_id = ? AND role = 'closes'", maya)
+    expect(writeKeyCounted(db, OWNER, true, given, "2026-10-15T00:00:00.000Z")).toEqual({ ...ALL_KEPT, relinked: 1 })
+    expect(rows(db)).toEqual(sound)
+  })
+
+  test("counts a version once however many of its links it put right, and writeKey puts the same damage right row for row", () => {
+    const counted = written()
+    const plain = written()
+    // The same damage to both: Maya's version loses both its links, and the claim that closed Theo's stretch takes another role.
+    for (const { db } of [counted, plain]) {
+      db.run("DELETE FROM fact_claim WHERE fact_id = ?", believedRow(db, "maya"))
+      db.run("UPDATE fact_claim SET role = 'corroborates' WHERE fact_id = ? AND role = 'closes'", believedRow(db, "theo"))
+    }
+
+    expect(writeKeyCounted(counted.db, OWNER, true, counted.given, AGAIN)).toEqual({ ...ALL_KEPT, relinked: 2 })
+    expect(writeKey(plain.db, OWNER, true, plain.given, AGAIN)).toEqual({ retracted: 0, inserted: 0, kept: 3 })
+
+    expect(rows(counted.db)).toEqual(counted.sound)
+    expect(rows(plain.db)).toEqual(rows(counted.db))
   })
 })

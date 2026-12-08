@@ -56,6 +56,11 @@ export interface KeyChange {
   kept: number
 }
 
+/** What a write did to the versions a key had, and how many of the versions it kept had the claims they rest on linked again. */
+export interface KeyWrite extends KeyChange {
+  relinked: number
+}
+
 /** A claim a believed version rests on: the stored version of the object it was read from, and where in that version's text. */
 export interface FactEvidence extends ObjectRef {
   role: EvidenceRole
@@ -100,6 +105,15 @@ function stillRead(subject: string, predicate: string): string {
  * one that is no longer so is retracted, and what is new is stored beside it. `at` is this installation's clock.
  */
 export function writeKey(db: Db, key: FactKey, single: boolean, stretches: readonly Stretch[], at: string): KeyChange {
+  const { retracted, inserted, kept } = writeKeyCounted(db, key, single, stretches, at)
+  return { retracted, inserted, kept }
+}
+
+/**
+ * Makes the believed versions of one key equal to `stretches`, as `writeKey` does, and also counts the kept versions whose evidence
+ * it linked again, so that a rebuild can report every difference it puts right.
+ */
+export function writeKeyCounted(db: Db, key: FactKey, single: boolean, stretches: readonly Stretch[], at: string): KeyWrite {
   if (stretches.some((stretch) => !stretch.claims.some((link) => link.role === "basis"))) {
     // Which stretch is not said: its start is a time a source gave, and the message of this error may be logged.
     throw new KurokoError(`a stretch of ${key.predicate} has no claim as its basis`)
@@ -135,11 +149,12 @@ export function writeKey(db: Db, key: FactKey, single: boolean, stretches: reado
       retracted += 1
     }
     let inserted = 0
+    let relinked = 0
     // Newest first, so that the stretch that closed another is there before the row that names it.
     for (const stretch of [...stretches].sort(newestFirst)) {
       const keptId = kept.get(stretch.episodeId)
       if (keptId !== undefined) {
-        relink(db, keptId, stretch.claims)
+        if (relink(db, keptId, stretch.claims)) relinked += 1
         continue
       }
       const factId = db.run(
@@ -164,7 +179,7 @@ export function writeKey(db: Db, key: FactKey, single: boolean, stretches: reado
       link(db, factId, stretch.claims)
       inserted += 1
     }
-    return { retracted, inserted, kept: kept.size }
+    return { retracted, inserted, kept: kept.size, relinked }
   })
 }
 
@@ -198,12 +213,13 @@ function link(db: Db, factId: number, claims: readonly StretchLink[]): void {
 }
 
 // The evidence of a version that stays is the one thing of it that may change, and it is written only when it did.
-function relink(db: Db, factId: number, claims: readonly StretchLink[]): void {
+function relink(db: Db, factId: number, claims: readonly StretchLink[]): boolean {
   const stored = db.all<StretchLink>("SELECT claim_id AS claimId, role FROM fact_claim WHERE fact_id = ?", factId)
   const names = (links: readonly StretchLink[]): string => JSON.stringify(links.map(({ claimId, role }) => [claimId, role]).sort())
-  if (names(stored) === names(claims)) return
+  if (names(stored) === names(claims)) return false
   db.run("DELETE FROM fact_claim WHERE fact_id = ?", factId)
   link(db, factId, claims)
+  return true
 }
 
 /** Deletes every version of a key, believed or not, with its evidence links, and returns how many there were. */
