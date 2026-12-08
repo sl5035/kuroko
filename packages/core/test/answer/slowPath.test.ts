@@ -395,23 +395,27 @@ describe("the rounds of a deeper search", () => {
     expect(run.slow).toMatchObject({ rounds: 1, toolCalls: 1, refusedCalls: 1 })
   })
 
-  test.each<[string, number, string | undefined, number]>([
-    ["is followed by a turn that offers calls", NO_NEW_ROUND_FROM_MS - 1, undefined, 2],
-    ["is followed by the answer turn, its round's note saying that no more calls are allowed", NO_NEW_ROUND_FROM_MS, "none", 0]
-  ])("start none from 18,000 ms: a first turn whose round showed a new excerpt %s, when it took %i ms", async (_then, ms, choice, left) => {
-    const bench = await seededBench()
-    const run = followUpOver(bench)
-    run.runner.reply(...asking([searchCall("call-1", "owner")], ms))
-    run.runner.reply(...replyOf("NOT_RECORDED"))
+  test.each<[string, number, number, string | undefined, number]>([
+    ["is followed by a turn that offers calls", NO_NEW_ROUND_FROM_MS - 1, 0, undefined, 2],
+    ["is followed by the answer turn, its round's note saying that no more calls are allowed", NO_NEW_ROUND_FROM_MS, 0, "none", 0],
+    ["is followed by the answer turn, its round's note saying that no more calls are allowed", NO_NEW_ROUND_FROM_MS - 1, 1, "none", 0]
+  ])(
+    "start none from 18,000 ms, counted once the round has run: a first turn whose round showed a new excerpt %s, when the turn took %i ms and its round %i ms",
+    async (_then, turnMs, roundMs, choice, left) => {
+      const bench = await seededBench()
+      const run = followUpOver(bench, { searchMs: roundMs })
+      run.runner.reply(...asking([searchCall("call-1", "owner")], turnMs))
+      run.runner.reply(...replyOf("NOT_RECORDED"))
 
-    expect(await run.start()).toEqual(MODEL_SAID_SO)
+      expect(await run.start()).toEqual(MODEL_SAID_SO)
 
-    expect(NO_NEW_ROUND_FROM_MS).toBe(18_000)
-    const second = run.turns()[1]
-    expect(second?.toolChoice).toBe(choice)
-    expect(second?.toolRounds?.map(({ note }) => note)).toEqual([roundNote(QUESTION, left)])
-    expect(run.turns()).toHaveLength(2)
-  })
+      expect(NO_NEW_ROUND_FROM_MS).toBe(18_000)
+      const second = run.turns()[1]
+      expect(second?.toolChoice).toBe(choice)
+      expect(second?.toolRounds?.map(({ note }) => note)).toEqual([roundNote(QUESTION, left)])
+      expect(run.turns()).toHaveLength(2)
+    }
+  )
 
   test("end with a round that showed no excerpt not shown before: the next turn is the answer turn", async () => {
     const bench = await seededBench()
@@ -530,6 +534,24 @@ describe("a deeper search held to 40,000 ms", () => {
     bench.clock.advance(HARD_STOP_MS - NO_NEW_ROUND_FROM_MS)
 
     expect(await running).toEqual(MODEL_SAID_SO)
+  })
+
+  test("ends as its checks decided before the cut, its reply still under way: a held line its check found against leaves it unsupported", async () => {
+    // The round's search finds the issue, E2, by meaning alone: a line that cites only it waits for its check.
+    const { bench, run } = await atItsAnswerTurn({ withdraw: true, foundBy: [["vector"]] })
+    const writing = pause()
+    run.runner.reply(said("Theo Brandt owns the billing migration [E2]\n"), writing.step, ended())
+    run.runner.check(said(verdict("CONTRADICTED", [], ["E2.3"])), ended())
+
+    const running = run.start()
+    await writing.reached
+    // The check, sent as the line was written, ends before the cut.
+    await eventLoopTurn()
+    bench.clock.advance(HARD_STOP_MS - NO_NEW_ROUND_FROM_MS)
+
+    expect(await running).toEqual({ state: "not_recorded", reason: "unsupported" })
+    expect(run.handed).toEqual([])
+    expect(run.runner.callsTo("classify")).toHaveLength(1)
   })
 
   test("ends as its limit reached when the cut comes in a turn of calls, and sends nothing more", async () => {
