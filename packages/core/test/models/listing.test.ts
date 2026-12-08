@@ -26,8 +26,10 @@ describe("describeListed", () => {
     expect(described?.kind).toBe("answer")
   })
 
-  test("takes it from the catalog where the provider does not say: the embedding model embeds, and a model a role or a backup starts with answers", () => {
-    const described = describeListed("openai", [listed("text-embedding-3-small"), listed("gpt-6.2-sol"), listed("gpt-6-luna")])
+  test("takes it from the catalog where the provider does not say, though the price list knows none of the models: the embedding model embeds, and a model a role or a backup starts with answers", () => {
+    const models = [listed("text-embedding-3-small"), listed("gpt-6.2-sol"), listed("gpt-6-luna")]
+
+    const described = describeListed("openai", models, () => undefined)
 
     expect(described.map(({ id, kind }) => [id, kind])).toEqual([
       ["text-embedding-3-small", "embedding"],
