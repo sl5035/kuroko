@@ -23,7 +23,10 @@ export interface LineCheck {
   reason: string
 }
 
-/** One step of a deeper search: a search it ran, by its words, or an item it read around, by its title. Content, as a line is. */
+/**
+ * One step of a deeper search: a search it ran, by its words, an item it read around, by its title, or an item whose record it looked
+ * up, by the key the call gave. Content, as a line is.
+ */
 export type TrailStep = z.infer<typeof TRAIL_STEP_SCHEMA>
 
 /** How long the stages of an answer took, in milliseconds; null for a stage it never reached. */
@@ -184,7 +187,8 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
       id
     )
     if (ended.changes === 0) return
-    // A trail holds the title of each excerpt it read around and the words its model searched for: it names their objects as a text does.
+    // A trail holds the words its model searched for, the title of each excerpt it read around and the key of each item it looked up:
+    // like a text, it names the objects of what they showed.
     for (const { accountId, source, objectId } of text === null && trail === null ? [] : end.objects) {
       db.run(
         "INSERT OR IGNORE INTO answer_object (answer_id, account_id, source, object_id) VALUES (?, ?, ?, ?)",
