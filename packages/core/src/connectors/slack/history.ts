@@ -236,6 +236,6 @@ export function messageFailure(place: Place, ts: string, reason: string): ItemFa
 }
 
 /** How what a walk yields was come by: a backfill until a walk of the conversation has once reached its end. */
-function viaOf(walk: Walk): SourceEvent["via"] {
+export function viaOf(walk: Walk): SourceEvent["via"] {
   return walk.kind === "backfill" ? "backfill" : "poll"
 }

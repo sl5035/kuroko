@@ -262,6 +262,7 @@ async function run(platform: TestPlatform, cursor: Cursor | null, options: RunOp
   const seams = {
     client: clientOf(platform),
     clock: platform.clock,
+    logger: platform.logger,
     since: null,
     directMessages: false,
     pace: conversationPace(1),
@@ -290,6 +291,11 @@ function lastCursor({ batches }: Run): Cursor {
 /** Every event the runs yielded, in their order. */
 function eventsOf(...runs: Run[]): SourceEvent[] {
   return runs.flatMap(({ batches }) => batches.flatMap(({ events }) => events))
+}
+
+/** What each walk that ended on the platform told of itself, in their order. */
+function walksEnded(platform: TestPlatform): unknown[] {
+  return platform.logger.records.filter(({ event }) => event === "walk_ended").map(({ fields }) => fields)
 }
 
 /** The backfill of `ledger` at END, two messages a page, and the run a minute on, on one platform. */
@@ -352,6 +358,9 @@ describe("the walk of a Slack conversation", () => {
       walk: null,
       ...WALKED
     })
+    // Its end tells what the whole walk read, in counts alone.
+    const counted = { kind: "backfill", pages: 3, threads: 2, upserts: 8, skipped: 0, deletions: 0, held: 0, whole: true }
+    expect(walksEnded(platform)).toEqual([counted])
 
     for (const [after, rest] of [
       [0, [P2, `users.info?user=${MAYA}`, `users.info?user=${THEO}`, P3]],
@@ -363,6 +372,7 @@ describe("the walk of a Slack conversation", () => {
       expect(askedOf(again)).toEqual(rest)
       expect(resumed.batches.map(({ events }) => events)).toStrictEqual(batches.slice(after + 1).map(({ events }) => events))
       expect(lastCursor(resumed)).toStrictEqual(batches[2]?.cursor)
+      expect(walksEnded(again)).toEqual([counted])
     }
   })
 
@@ -746,6 +756,8 @@ describe("the walk of a Slack conversation", () => {
     expect(eventsOf(changed)).toStrictEqual([M6, M5, R6, R5].map((sent) => upsertOf(sent, "poll", { version: `${sent.ts}#02` })))
     expect(eventsOf(changed).every(({ visibility }) => visibility === "private")).toBe(true)
     expect(eventsOf(unchanged)).toEqual([])
+    // The look-back's end forgets the first messages that a look-back from it no longer reaches, and judges none of them.
+    for (const ended of [changed, unchanged]) expect(Object.keys(readCursor(lastCursor(ended))?.messages ?? {})).toEqual([M6_TS, M5_TS])
   })
 
   test("takes a conversation the token is no longer in, or one Slack no longer finds, for stream_gone, storing nothing", async () => {
@@ -869,6 +881,7 @@ describe("the walk of a Slack conversation", () => {
     const seams = {
       client: clientOf(platform),
       clock: platform.clock,
+      logger: platform.logger,
       since: null,
       directMessages: false,
       pace: conversationPace(1),
