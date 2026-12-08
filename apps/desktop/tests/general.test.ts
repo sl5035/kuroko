@@ -1,8 +1,21 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { SECRET_NAMES, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA, type SecretName } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
-import { CAPTURE_HIDING_SWITCH, captureHidingInWords, LOGIN_SWITCH, loginItemInWords, loginSwitch } from "../src/renderer/lib/general"
+import {
+  CAPTURE_HIDING_SWITCH,
+  captureHidingInWords,
+  LOGIN_SWITCH,
+  loginItemInWords,
+  loginSwitch,
+  STT_CHOICES,
+  sttChoiceLabel,
+  sttChoiceOf,
+  sttNoteInWords,
+  sttSettingOf
+} from "../src/renderer/lib/general"
+import { heldKeys } from "../src/renderer/lib/keys"
 import type { LoginItemState } from "../src/shared/types"
 
 /** Words that promise what macOS does not give: that nobody can see Kuroko, or that it was made sure of. */
@@ -66,6 +79,120 @@ describe("the switch that asks macOS to start Kuroko at login", () => {
   })
 })
 
+/** The keys a row knows of when the core says it holds these and no other. */
+function holding(...held: SecretName[]): ReadonlySet<SecretName> | null {
+  return heldKeys({ secrets: SECRET_NAMES.map((name) => ({ name, set: held.includes(name) })) })
+}
+
+/** The keys of both speech-to-text providers and of both model providers. */
+const EVERY_KEY = holding(...SECRET_NAMES)
+/** What is said last under every choice. */
+const WHEN_IT_COUNTS =
+  "A change counts from the next meeting, or when a paused one resumes. Audio never goes to another provider by itself."
+/** An address on this Mac that a setting gives a provider in place of its own, as a stand-in's. */
+const STAND_IN = "ws://127.0.0.1:4410/listen"
+
+describe("the choice of the speech-to-text provider", () => {
+  it("offers Automatic, then AssemblyAI, then Deepgram", () => {
+    expect(STT_CHOICES).toEqual(["automatic", "assemblyai", "deepgram"])
+  })
+
+  // The core looks in its own list's order, which its tests hold to the protocol's: the words follow where the audio goes.
+  it("looks under Automatic in the order the protocol lists the providers, the order it offers them in", () => {
+    const [first, ...others] = STT_PROVIDER_NAME_SCHEMA.options
+    expect(STT_CHOICES).toEqual(["automatic", first, ...others])
+    expect(sttNoteInWords("automatic", EVERY_KEY, {})[0]).toBe(`A meeting listens with ${sttChoiceLabel(first, null)}.`)
+  })
+
+  it("is Automatic while the setting names no provider, and Automatic names none", () => {
+    expect(sttChoiceOf(null)).toBe("automatic")
+    expect(sttSettingOf("automatic")).toBeNull()
+    for (const provider of STT_PROVIDER_NAME_SCHEMA.options) {
+      expect(sttChoiceOf(provider)).toBe(provider)
+      expect(sttSettingOf(provider)).toBe(provider)
+    }
+  })
+
+  it("sends for every choice a change the protocol takes from a window", () => {
+    for (const choice of STT_CHOICES) {
+      expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "stt.provider": sttSettingOf(choice) }).success).toBe(true)
+    }
+  })
+})
+
+describe("what each choice of the speech-to-text provider is called", () => {
+  it("is the provider and whether its key is saved, or its name alone while the core has not said which keys it holds", () => {
+    expect(sttChoiceLabel("deepgram", holding("deepgram.apiKey"))).toBe("Deepgram: key saved")
+    expect(sttChoiceLabel("assemblyai", holding("deepgram.apiKey"))).toBe("AssemblyAI: no key saved")
+    expect(sttChoiceLabel("assemblyai", null)).toBe("AssemblyAI")
+    expect(STT_CHOICES.map((choice) => sttChoiceLabel(choice, holding("assemblyai.apiKey")))).toEqual([
+      "Automatic: AssemblyAI if its key is saved, else Deepgram",
+      "AssemblyAI: key saved",
+      "Deepgram: no key saved"
+    ])
+  })
+
+  it("is for Automatic the order it looks in, whatever keys are saved", () => {
+    for (const held of [EVERY_KEY, holding(), null]) {
+      expect(sttChoiceLabel("automatic", held)).toBe("Automatic: AssemblyAI if its key is saved, else Deepgram")
+    }
+  })
+})
+
+describe("what is said under the choice of the speech-to-text provider", () => {
+  it("names the provider chosen, which a meeting listens with once its key is saved", () => {
+    expect(sttNoteInWords("deepgram", holding("deepgram.apiKey"), {})).toEqual(["A meeting listens with Deepgram.", WHEN_IT_COUNTS])
+  })
+
+  // Audio goes only to the provider chosen: the other's key is no way around a missing one.
+  it("says that a meeting can't listen with a provider chosen whose key is not saved, whatever the other's key", () => {
+    for (const held of [holding(), holding("assemblyai.apiKey", "openai.apiKey")]) {
+      expect(sttNoteInWords("deepgram", held, {})).toEqual([
+        "No Deepgram key is saved, so a meeting can't listen. Add one under Keys, or choose Automatic.",
+        WHEN_IT_COUNTS
+      ])
+    }
+  })
+
+  it("names under Automatic AssemblyAI when both keys are saved, and otherwise the provider whose key is", () => {
+    expect(sttNoteInWords("automatic", EVERY_KEY, {})).toEqual(["A meeting listens with AssemblyAI.", WHEN_IT_COUNTS])
+    expect(sttNoteInWords("automatic", holding("assemblyai.apiKey"), {})[0]).toBe("A meeting listens with AssemblyAI.")
+    expect(sttNoteInWords("automatic", holding("deepgram.apiKey"), {})[0]).toBe("A meeting listens with Deepgram.")
+  })
+
+  it("says under Automatic that a meeting can't listen while no speech-to-text key is saved, whatever keys of models are", () => {
+    for (const held of [holding(), holding("openai.apiKey", "anthropic.apiKey")]) {
+      expect(sttNoteInWords("automatic", held, {})).toEqual([
+        "No speech-to-text key is saved, so a meeting can't listen. Add one under Keys.",
+        WHEN_IT_COUNTS
+      ])
+    }
+  })
+
+  it("names the address set for the provider a meeting would listen with, chosen or under Automatic, in place of the provider", () => {
+    const viaAddress = (provider: string): string =>
+      `A meeting's audio goes to the address set for ${provider} in Kuroko's settings, not to ${provider}'s own.`
+
+    expect(sttNoteInWords("deepgram", EVERY_KEY, { deepgram: STAND_IN })).toEqual([viaAddress("Deepgram"), WHEN_IT_COUNTS])
+    expect(sttNoteInWords("automatic", EVERY_KEY, { assemblyai: STAND_IN })).toEqual([viaAddress("AssemblyAI"), WHEN_IT_COUNTS])
+    expect(sttNoteInWords("automatic", holding("deepgram.apiKey"), { deepgram: STAND_IN })[0]).toBe(viaAddress("Deepgram"))
+  })
+
+  it("is not changed by an address set for a provider a meeting would not listen with", () => {
+    expect(sttNoteInWords("deepgram", EVERY_KEY, { assemblyai: STAND_IN })[0]).toBe("A meeting listens with Deepgram.")
+    expect(sttNoteInWords("automatic", EVERY_KEY, { deepgram: STAND_IN })[0]).toBe("A meeting listens with AssemblyAI.")
+    expect(sttNoteInWords("automatic", holding("deepgram.apiKey"), { assemblyai: STAND_IN })[0]).toBe("A meeting listens with Deepgram.")
+    // No meeting listens without the key, wherever its audio would have gone.
+    expect(sttNoteInWords("deepgram", holding(), { deepgram: STAND_IN })[0]).toBe(
+      "No Deepgram key is saved, so a meeting can't listen. Add one under Keys, or choose Automatic."
+    )
+  })
+
+  it("says nothing of whether a meeting can listen while the core has not said which keys it holds", () => {
+    for (const choice of STT_CHOICES) expect(sttNoteInWords(choice, null, { deepgram: STAND_IN })).toEqual([WHEN_IT_COUNTS])
+  })
+})
+
 // scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
 describe("every one of General's texts", () => {
   it("is in the list the interface keeps for translation", () => {
@@ -77,11 +204,21 @@ describe("every one of General's texts", () => {
       captureHidingInWords(false),
       LOGIN_SWITCH,
       ...LOGIN_ITEM_STATES.map(loginItemInWords),
+      sttChoiceLabel("automatic", null),
+      ...sttNoteInWords("automatic", holding(), {}),
+      // The others name a provider, so the list holds them as they are written.
+      "{provider}: key saved",
+      "{provider}: no key saved",
+      "No {provider} key is saved, so a meeting can't listen. Add one under Keys, or choose Automatic.",
+      "A meeting listens with {provider}.",
+      "A meeting's audio goes to the address set for {provider} in Kuroko's settings, not to {provider}'s own.",
       // Written in the section itself.
       "General",
       "Screen capture",
       "Start at login",
-      "Kuroko couldn't change that. Try again."
+      "Kuroko couldn't change that. Try again.",
+      "Speech-to-text",
+      "Speech-to-text provider"
     ]
 
     for (const text of told) expect(listed).toContain(text)

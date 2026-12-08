@@ -1,3 +1,4 @@
+import type { SecretName, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { LoginItemState } from "@shared/types"
 
@@ -42,4 +43,75 @@ export function loginItemInWords(state: LoginItemState): string {
  */
 export function loginSwitch(state: LoginItemState): { on: boolean; enabled: boolean } {
   return { on: state === "enabled" || state === "requires-approval", enabled: state !== "not-packaged" }
+}
+
+/** A speech-to-text provider, as the setting names it. */
+type SttProviderName = NonNullable<Settings["stt.provider"]>
+
+/** What the speech-to-text row offers: a provider, or Automatic, which leaves it to the keys that are saved. */
+export type SttChoice = SttProviderName | "automatic"
+
+// A line for each provider the protocol's setting takes, which the compiler asks for, in the order the core looks for a key
+// under Automatic: a window takes no list from the protocol's code.
+const STT_PROVIDERS: Record<SttProviderName, { name: string; key: SecretName }> = {
+  assemblyai: { name: t("AssemblyAI"), key: "assemblyai.apiKey" },
+  deepgram: { name: t("Deepgram"), key: "deepgram.apiKey" }
+}
+
+function isSttProviderName(name: string): name is SttProviderName {
+  return Object.hasOwn(STT_PROVIDERS, name)
+}
+
+const AUTOMATIC_ORDER: SttProviderName[] = Object.keys(STT_PROVIDERS).filter(isSttProviderName)
+
+/** The choices of the speech-to-text row: Automatic, then each provider in the order Automatic looks for a key. */
+export const STT_CHOICES: SttChoice[] = ["automatic", ...AUTOMATIC_ORDER]
+
+/** The choice the setting comes to: Automatic while it names no provider. */
+export function sttChoiceOf(stored: Settings["stt.provider"]): SttChoice {
+  return stored ?? "automatic"
+}
+
+/** The setting a choice comes to: Automatic names no provider. */
+export function sttSettingOf(choice: SttChoice): Settings["stt.provider"] {
+  return choice === "automatic" ? null : choice
+}
+
+/**
+ * A choice as the row offers it: a provider with whether its key is saved, or its name alone while the keys are not known.
+ * Automatic's names the providers in the order the core looks for a key, so another provider changes it.
+ */
+export function sttChoiceLabel(choice: SttChoice, held: ReadonlySet<SecretName> | null): string {
+  if (choice === "automatic") return t("Automatic: AssemblyAI if its key is saved, else Deepgram")
+  const { name, key } = STT_PROVIDERS[choice]
+  if (held === null) return name
+  return held.has(key) ? t("{provider}: key saved", { provider: name }) : t("{provider}: no key saved", { provider: name })
+}
+
+/**
+ * What to know of a choice: the provider a meeting listens with, or where its audio goes when the settings give that provider
+ * an address in place of its own, or that a meeting can't listen for want of a key; then when a change counts.
+ */
+export function sttNoteInWords(choice: SttChoice, held: ReadonlySet<SecretName> | null, endpoints: Settings["stt.endpoints"]): string[] {
+  const counts = t("A change counts from the next meeting, or when a paused one resumes. Audio never goes to another provider by itself.")
+  // Until the core says which keys it holds, nothing is said of whether a meeting can listen.
+  if (held === null) return [counts]
+  // As the core chooses: the provider chosen and no other, or under Automatic the first that has a key.
+  const candidates = choice === "automatic" ? AUTOMATIC_ORDER : [choice]
+  const listening = candidates.find((provider) => held.has(STT_PROVIDERS[provider].key))
+  return [listening === undefined ? noSttKeyInWords(choice) : listensWithInWords(listening, endpoints), counts]
+}
+
+function noSttKeyInWords(choice: SttChoice): string {
+  if (choice === "automatic") return t("No speech-to-text key is saved, so a meeting can't listen. Add one under Keys.")
+  return t("No {provider} key is saved, so a meeting can't listen. Add one under Keys, or choose Automatic.", {
+    provider: STT_PROVIDERS[choice].name
+  })
+}
+
+function listensWithInWords(provider: SttProviderName, endpoints: Settings["stt.endpoints"]): string {
+  const words = { provider: STT_PROVIDERS[provider].name }
+  return endpoints[provider] === undefined
+    ? t("A meeting listens with {provider}.", words)
+    : t("A meeting's audio goes to the address set for {provider} in Kuroko's settings, not to {provider}'s own.", words)
 }

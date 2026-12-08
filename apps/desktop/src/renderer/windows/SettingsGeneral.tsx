@@ -1,15 +1,33 @@
 import { useCallback, useEffect, useState } from "react"
+import type { SecretName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { LoginItemState, SettingsPatch } from "@shared/types"
 import { api, log } from "@/lib/api"
+import { useCoreCall, useCoreSettings, useCoreStatus, type CoreSettings } from "@/lib/core"
 import { plainError } from "@/lib/errors"
-import { CAPTURE_HIDING_SWITCH, captureHidingInWords, LOGIN_SWITCH, loginItemInWords, loginSwitch } from "@/lib/general"
+import {
+  CAPTURE_HIDING_SWITCH,
+  captureHidingInWords,
+  LOGIN_SWITCH,
+  loginItemInWords,
+  loginSwitch,
+  STT_CHOICES,
+  sttChoiceLabel,
+  sttChoiceOf,
+  sttNoteInWords,
+  sttSettingOf,
+  type SttChoice
+} from "@/lib/general"
 import { useSettings } from "@/lib/hooks"
-import { Toggle } from "@/components/ui/fields"
+import { heldKeys } from "@/lib/keys"
+import { failureInWords, unreadOf } from "@/lib/unread"
+import { cn } from "@/lib/utils"
+import { FIELD_LOOK, Toggle } from "@/components/ui/fields"
+import { SettingsUnread } from "./SettingsUnread"
 
 /**
- * How Kuroko behaves as an app on this Mac: whether it asks macOS to leave its windows out of screen captures, and whether
- * macOS starts it at login.
+ * How Kuroko listens and behaves as an app on this Mac: the provider a meeting's audio goes to, whether it asks macOS to
+ * leave its windows out of screen captures, and whether macOS starts it at login.
  */
 export function SettingsGeneral() {
   const [settings, update] = useSettings()
@@ -17,9 +35,85 @@ export function SettingsGeneral() {
   // The shell answers at once, and until it has there is no setting to show a switch for.
   return (
     <div className="space-y-8">
+      <SpeechToText />
       {settings && <CaptureHiding on={settings.stealth} update={update} />}
       <StartAtLogin update={update} />
     </div>
+  )
+}
+
+/** The provider a meeting's audio goes to, which the core holds, each choice marked with whether its key is saved. */
+function SpeechToText() {
+  const settings = useCoreSettings()
+  const unread = unreadOf(useCoreStatus(), settings)
+  const keys = useCoreCall("secrets.status", {})
+
+  return (
+    <section aria-labelledby="general-stt" className="space-y-2">
+      <h2 id="general-stt" className="text-ui font-medium text-fg-3">
+        {t("Speech-to-text")}
+      </h2>
+      <SettingsUnread unread={unread} retry={settings.reload} />
+      {settings.data && <SttProvider stored={settings.data.settings} held={heldKeys(keys.data)} update={settings.update} />}
+    </section>
+  )
+}
+
+interface SttProviderProps {
+  /** The settings as the core holds them. */
+  stored: NonNullable<CoreSettings["data"]>["settings"]
+  /** The keys the core holds, or null while it has not said. */
+  held: ReadonlySet<SecretName> | null
+  update: CoreSettings["update"]
+}
+
+/** The choice of the provider, saved as it is made, with what a meeting then listens with and when a change counts. */
+function SttProvider({ stored, held, update }: SttProviderProps) {
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const choice = sttChoiceOf(stored["stt.provider"])
+  const choose = async (chosen: SttChoice): Promise<void> => {
+    setBusy(true)
+    setProblem(null)
+    const failure = await update({ "stt.provider": sttSettingOf(chosen) })
+    setBusy(false)
+    if (failure) setProblem(failureInWords(failure))
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="general-stt-provider" className="text-body text-fg-2">
+          {t("Speech-to-text provider")}
+        </label>
+        <select
+          id="general-stt-provider"
+          className={cn(FIELD_LOOK, "h-8")}
+          value={choice}
+          disabled={busy}
+          onChange={(event) => {
+            const chosen = STT_CHOICES.find((offered) => offered === event.target.value)
+            if (chosen !== undefined) void choose(chosen)
+          }}
+        >
+          {STT_CHOICES.map((offered) => (
+            <option key={offered} value={offered}>
+              {sttChoiceLabel(offered, held)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {sttNoteInWords(choice, held, stored["stt.endpoints"]).map((line) => (
+        <p key={line} className="max-w-prose text-body text-fg-2">
+          {line}
+        </p>
+      ))}
+      {problem && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {problem}
+        </p>
+      )}
+    </>
   )
 }
 

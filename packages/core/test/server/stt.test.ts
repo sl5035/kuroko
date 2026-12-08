@@ -1,6 +1,6 @@
-import { RpcError } from "@kuroko/protocol"
+import { RpcError, STT_PROVIDER_NAME_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import type { SttListener } from "../../src/live/stt/types"
+import { STT_PROVIDER_NAMES, type SttListener } from "../../src/live/stt/types"
 import { writeSettings } from "../../src/store/index"
 import { ScriptedStt } from "../../src/testing/index"
 import { thrownBy } from "../store/support"
@@ -56,6 +56,11 @@ describe("the provider a session would use", () => {
     writeSettings(bench.db, { "stt.provider": null }, bench.logger)
 
     expect([...seen, stt.configured()]).toEqual([null, "deepgram", "assemblyai", "deepgram", null, "assemblyai"])
+  })
+
+  // A window says which provider a meeting would listen with by the protocol's order, so the core must look in that order.
+  test("is looked for, while the settings name none, in the order the protocol lists the providers", () => {
+    expect([...STT_PROVIDER_NAMES]).toEqual(STT_PROVIDER_NAME_SCHEMA.options)
   })
 })
 
