@@ -164,6 +164,17 @@ export function usageRead(
   return { data, error: today.error ?? week.error }
 }
 
+/**
+ * What the section has of its three calls, for the line that says what it lacks: both periods once the cap's call is
+ * answered too, and what went wrong with any of the three.
+ */
+export function usageAndBudgetRead(
+  read: { data: UsagePeriods | null; error: CoreFailure | null },
+  budget: CoreAnswer<"usage.budget">
+): { data: UsagePeriods | null; error: CoreFailure | null } {
+  return { data: budget.data === null ? null : read.data, error: read.error ?? budget.error }
+}
+
 /** What Usage says of the cap, a sentence or two a line. */
 export interface BudgetWords {
   /** The cap, and what the work it holds cost in the last 24 hours. */

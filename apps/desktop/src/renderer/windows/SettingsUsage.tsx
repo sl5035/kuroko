@@ -8,6 +8,7 @@ import {
   budgetWords,
   costInWords,
   durationInDigits,
+  usageAndBudgetRead,
   usageRead,
   usageSince,
   type BudgetWords,
@@ -50,10 +51,7 @@ export function SettingsUsage() {
   const week = useCoreCall("usage.summary", { since: since.week })
   const budget = useCoreCall("usage.budget", {})
   const read = usageRead(today, week)
-  const unread = unreadOf(useCoreStatus(), {
-    data: read.data === null || budget.data === null ? null : read.data,
-    error: read.error ?? budget.error
-  })
+  const unread = unreadOf(useCoreStatus(), usageAndBudgetRead(read, budget))
   const reload = useCallback((): void => {
     today.reload()
     week.reload()

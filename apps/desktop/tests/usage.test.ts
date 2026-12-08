@@ -5,7 +5,16 @@ import { METHODS, STT_PROVIDER_NAME_SCHEMA, type MethodResult } from "@kuroko/pr
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import { unreadOf } from "../src/renderer/lib/unread"
-import { budgetWords, byProvider, byRole, costInWords, durationInDigits, usageRead, usageSince } from "../src/renderer/lib/usage"
+import {
+  budgetWords,
+  byProvider,
+  byRole,
+  costInWords,
+  durationInDigits,
+  usageAndBudgetRead,
+  usageRead,
+  usageSince
+} from "../src/renderer/lib/usage"
 import type { CoreCallReply } from "../src/shared/ipc"
 
 type Summary = MethodResult<"usage.summary">
@@ -261,12 +270,12 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
-/** One of the section's two calls, which the test answers when it chooses, as the bridge would. */
-function call() {
-  let resolve: (reply: CoreCallReply<"usage.summary">) => void = () => {}
-  const query = new CoreQuery<"usage.summary">(() => new Promise((answer) => (resolve = answer)))
+/** One of the section's calls, which the test answers when it chooses, as the bridge would. */
+function call<M extends "usage.summary" | "usage.budget" = "usage.summary">() {
+  let resolve: (reply: CoreCallReply<M>) => void = () => {}
+  const query = new CoreQuery<M>(() => new Promise((answer) => (resolve = answer)))
   query.coreIs("ready")
-  async function answer(reply: CoreCallReply<"usage.summary">): Promise<void> {
+  async function answer(reply: CoreCallReply<M>): Promise<void> {
     resolve(reply)
     await settle()
   }
@@ -378,6 +387,49 @@ describe("what the Usage section has of its two calls", () => {
       kind: "away",
       words: "Kuroko's core is not running: Kuroko is starting it again. What it holds shows here once it runs."
     })
+  })
+})
+
+describe("what the Usage section has of its calls once the cap's is beside the two periods'", () => {
+  const DAY = summary(used("2026-12-05", "answer.fast", { calls: 2, inputTokens: 900, costUsd: 0.002 }))
+
+  /** Both periods answered, the cap's call still to be, and what the section then has of the three. */
+  async function periodsAnswered() {
+    const today = call()
+    const week = call()
+    const budget = call<"usage.budget">()
+    await today.answer({ ok: true, result: DAY })
+    await week.answer({ ok: true, result: DAY })
+    return { budget, read: () => usageAndBudgetRead(usageRead(today.query.answer(), week.query.answer()), budget.query.answer()) }
+  }
+
+  it("is nothing while the cap's call is still to be answered, though both periods are, and whole once it is", async () => {
+    const { budget, read } = await periodsAnswered()
+    expect(unreadOf(RUNNING, read())).toEqual({ kind: "loading", words: "Loading…" })
+
+    await budget.answer({ ok: true, result: standing() })
+
+    expect(unreadOf(RUNNING, read())).toBeNull()
+    expect(read().data?.today).toHaveLength(1)
+  })
+
+  it("is what went wrong with the cap's call, by its code, when that call alone failed", async () => {
+    const { budget, read } = await periodsAnswered()
+
+    await budget.answer({ ok: false, error: { code: "internal", messageKey: "errors.madeUp" } })
+
+    expect(unreadOf(RUNNING, read())).toEqual({ kind: "failed", words: "Kuroko couldn't do that (internal). Try again in a moment." })
+  })
+
+  it("keeps both periods beside a later failure of the cap's call, and says what went wrong with it", async () => {
+    const { budget, read } = await periodsAnswered()
+    await budget.answer({ ok: true, result: standing() })
+
+    budget.query.reload()
+    await budget.answer({ ok: false, error: { code: "unavailable" } })
+
+    expect(read().data?.week).toHaveLength(1)
+    expect(unreadOf(RUNNING, read())).toEqual({ kind: "failed", words: "Kuroko's core is not running right now. Try again in a moment." })
   })
 })
 

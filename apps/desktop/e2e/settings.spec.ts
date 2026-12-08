@@ -414,6 +414,13 @@ test("the Sources section lists a source once the core holds it and keeps it thr
     paused: null
   })
   await settings.screenshot({ path: test.info().outputPath("usage.png") })
+  // The section asks the core again by itself, the cap with the rest, so a cap set while it is open is the one it shows.
+  await client.call("settings.set", { changes: { "cost.dailyCapUsd": 10 } })
+  await expect(
+    settings.getByText("Kuroko may spend $10.00 in any 24 hours on work it does by itself. In the last 24 hours that work cost $0.0000.", {
+      exact: true
+    })
+  ).toBeVisible({ timeout: ASKED_AGAIN_MS })
   client.close()
 
   // A core that goes is said to be away, over the source that was read of it. The section is itself again once a core
