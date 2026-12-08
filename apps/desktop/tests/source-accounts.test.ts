@@ -324,6 +324,23 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
     expect(logged).toEqual([])
   })
 
+  // A folder's source keeps no secret: such an account has no credential to want, however it was made.
+  it("keeps a folder's account that was never set up, once a core is ready", async () => {
+    const { client, home } = await emptyCore()
+    const folder = ownTempHome().home
+    const { accountId } = await client.call("sources.connect", { source: "localfs", options: { path: folder } })
+    const { ready, vault, logged } = shell()
+    const connection = await connectionTo(home)
+
+    ready(connection.client)
+    await connection.quiet()
+
+    expect(await accountsOf(client)).toMatchObject([{ accountId, source: "localfs", configured: false, secrets: [] }])
+    expect(connection.calls).toEqual([SUBSCRIPTION, LISTING])
+    expect(vault.held()).toEqual([])
+    expect(logged).toEqual([])
+  })
+
   it("keeps an account whose secret the core holds, as one the command line connected has", async () => {
     const { client, home, accountId } = await withAccount()
     await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
@@ -990,6 +1007,27 @@ describe("an account of a source that the shell connects", () => {
       ["sources.connect", { source: "fixture" }]
     ])
     expect(JSON.stringify(logged)).not.toContain(LABEL)
+  })
+
+  // A folder's account is made with its path among its source's options, and the source keeps no secret.
+  it("carries its source's own options to the core, and seals nothing for a source that keeps no secret", async () => {
+    const { client, accounts, vault, file, logged, connection } = await readyShell()
+    const folder = ownTempHome().home
+    const before = connection.calls.length
+
+    const reply = await accounts.connect({ source: "localfs", label: LABEL, secrets: {}, options: { path: folder } })
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(asked(connection, before)).toStrictEqual([["sources.connect", { source: "localfs", label: LABEL, options: { path: folder } }]])
+    await connection.quiet()
+    expect(await accountsOf(client)).toMatchObject([
+      { accountId, source: "localfs", label: LABEL, managed: true, configured: false, secrets: [] }
+    ])
+    expect(asked(connection, before)).toHaveLength(1)
+    expect(vault.held()).toEqual([])
+    expect(fs.existsSync(file)).toBe(false)
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "localfs" }]])
   })
 
   it("is removed again when its credential cannot be sealed, and the window is told in the vault's words", async () => {

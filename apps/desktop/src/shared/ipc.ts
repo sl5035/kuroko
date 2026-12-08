@@ -89,6 +89,9 @@ export type GoogleSignInFailure =
 export type GoogleConnectReply =
   SourceConnectReply | (Extract<SourceConnectReply, { ok: false }> & { granted: true }) | { ok: false; signIn: GoogleSignInFailure }
 
+/** The answer to a folder being added: what connecting it answered, or that its dialog was cancelled and the core was asked nothing. */
+export type SourceFolderReply = SourceConnectReply | { ok: false; cancelled: true }
+
 /**
  * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold
  * the old one. `saved: false`: the vault lacks it, for the reason in `message`. `refused`: the core checked it and kept the old one.
@@ -200,6 +203,11 @@ export interface InvokeMap {
    * `secrets` holds one for each slot of the source. The window then asks the core to check it (`sources.check`).
    */
   "sources:connect": (request: { source: SourceName; label?: string; secrets: SourceSecrets }) => SourceConnectReply
+  /**
+   * Connects a folder chosen in the shell's own dialog, which opens over the window that asked: a window never names a path. The
+   * account is called `label`, or after the folder when none is sent, and has no credential. The window then asks `sources.check`.
+   */
+  "sources:add-folder": (request: { label?: string }) => SourceFolderReply
   /** Hands over a credential in place of an account's own. It is answered once the core uses it or has refused it. */
   "sources:replace-credential": (request: { accountId: string; secrets: SourceSecrets }) => SourceCredentialReply
   /** Removes an account, everything read through it, and its credential. */

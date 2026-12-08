@@ -17,6 +17,12 @@ describe("the channels the bridge lists", () => {
     expect(INVOKE_CHANNELS.filter((channel) => !made.has(channel))).toEqual([])
   })
 
+  // The preload refuses a request on any other, so a channel the contract types and does not list fails in the window alone.
+  it("include every request the interface makes", () => {
+    const listed = new Set<string>(INVOKE_CHANNELS)
+    expect([...named(/\binvoke\(\s*"([^"]+)"/g)].filter((channel) => !listed.has(channel))).toEqual([])
+  })
+
   it("are all messages the interface sends", () => {
     const sent = named(/\bapi\.send\(\s*"([^"]+)"/g)
     expect(SEND_CHANNELS.filter((channel) => !sent.has(channel))).toEqual([])

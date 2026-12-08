@@ -6,18 +6,33 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 
-// Electron's ipcMain, reduced to keeping the handlers it is given.
-const fake = vi.hoisted(() => ({ handlers: new Map<string, Handler>(), listeners: new Map<string, Handler>() }))
+// Electron's ipcMain, reduced to keeping the handlers it is given, and its dialog, which answers what the test chose in it.
+const fake = vi.hoisted(() => ({
+  handlers: new Map<string, Handler>(),
+  listeners: new Map<string, Handler>(),
+  /** The paths the next dialog answers with: none is a dialog that was cancelled. */
+  chosen: [] as string[],
+  /** Each dialog that was opened, with what it was opened with. */
+  dialogs: [] as unknown[][]
+}))
 vi.mock("electron", () => ({
   ipcMain: {
     handle: (channel: string, handler: Handler) => fake.handlers.set(channel, handler),
     on: (channel: string, listener: Handler) => fake.listeners.set(channel, listener)
+  },
+  dialog: {
+    showOpenDialog: async (...opened: unknown[]) => {
+      fake.dialogs.push(opened)
+      return { canceled: fake.chosen.length === 0, filePaths: fake.chosen }
+    }
   }
 }))
 
 import { registerIpc } from "../src/main/bridge"
+import { sourceRequests } from "../src/main/bridge/sources"
 import { vaultRequests } from "../src/main/bridge/vault"
 import { SettingsStore } from "../src/main/services/settings"
+import { folderLabel } from "../src/main/sources/folder"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
 import type { CaptureState } from "../src/shared/capture"
@@ -58,6 +73,8 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
   fake.handlers.clear()
   fake.listeners.clear()
+  fake.chosen = []
+  fake.dialogs.length = 0
   vi.restoreAllMocks()
 })
 
@@ -113,7 +130,7 @@ function bridge() {
   /** The shell's accounts of sources, as much as the bridge uses: what a window asks of them, each answered as the test says. */
   const sources = {
     connected: { ok: true, accountId: ACCOUNT } as SourceConnectReply,
-    connect: vi.fn(async (_request: { source: string; label?: string; secrets: SourceSecrets }) => sources.connected),
+    connect: vi.fn(async (_request: { source: string; label?: string; secrets: SourceSecrets; options?: unknown }) => sources.connected),
     replaced: { ok: true, saved: true, inUse: true } as SourceCredentialReply,
     replaceCredential: vi.fn(async (_request: { accountId: string; secrets: SourceSecrets }) => sources.replaced),
     removed: { ok: true } as SourceRemoveReply,
@@ -857,6 +874,22 @@ describe("a source a window asks to connect", () => {
     expect(sources.connect).toHaveBeenCalledExactlyOnceWith(linear)
   })
 
+  // A folder is named by the shell's own dialog alone, whatever a window sends beside the source.
+  it("refuses a window's request to connect a folder on the channel for credentials", async () => {
+    const { sources, invoke } = bridge()
+
+    expect(await invoke("sources:connect", { source: "localfs", secrets: SECRETS })).toStrictEqual({
+      ok: false,
+      error: { code: "invalid_params" }
+    })
+    expect(await invoke("sources:connect", { source: "localfs", label: "Made-up folder", secrets: SECRETS })).toStrictEqual({
+      ok: false,
+      error: { code: "invalid_params" }
+    })
+
+    expect(sources.connect).not.toHaveBeenCalled()
+  })
+
   // What the shell's accounts answer is a value. What they throw is no answer to a window, and goes the way of every channel's.
   it("has a failure of the shell's accounts thrown on with its message, as every channel has", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
@@ -964,6 +997,120 @@ describe("a client a window sends to connect Google with", () => {
     await expect(fake.handlers.get("google:connect")?.(stranger, CLIENT)).rejects.toThrow("Untrusted IPC sender")
 
     expect(signInToGoogle.connect).not.toHaveBeenCalled()
+  })
+})
+
+// A window sends at most a name for the account: the folder is the one chosen in the shell's own dialog, and has no credential.
+describe("a folder a window asks to add", () => {
+  /** A made-up window of the app's, as the bridge is handed the one that asked. */
+  const WINDOW = { title: "Made-up settings window" }
+
+  /** The bridge's requests over the stand-in for the shell's accounts, and a folder of the test's own to choose things in. */
+  function adding() {
+    const { sources } = bridge()
+    const requests = sourceRequests(sources)
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-folders-"))
+    dirs.push(home)
+    return { sources, home, add: (input: unknown) => requests.addFolder(input, WINDOW as never) }
+  }
+
+  it("asks the core nothing when the dialog is cancelled", async () => {
+    const { sources, add } = adding()
+
+    expect(await add({})).toStrictEqual({ ok: false, cancelled: true })
+    expect(await add({ label: "Made-up team notes" })).toStrictEqual({ ok: false, cancelled: true })
+
+    expect(fake.dialogs).toHaveLength(2)
+    expect(sources.connect).not.toHaveBeenCalled()
+  })
+
+  it("anchors the dialog to the window that asked", async () => {
+    const { add } = adding()
+
+    await add({})
+
+    expect(fake.dialogs).toStrictEqual([[WINDOW, { properties: ["openDirectory"], buttonLabel: "Add" }]])
+  })
+
+  // The dialog may answer with a way through a link: the account reads the folder at its own place.
+  it("connects the folder chosen, by its real path, named after it, with no secret", async () => {
+    const { sources, home, add } = adding()
+    const folder = path.join(home, "Harbour notes")
+    fs.mkdirSync(folder)
+    fs.symlinkSync(folder, path.join(home, "chosen"))
+    fake.chosen = [path.join(home, "chosen")]
+    const request = { source: "localfs", label: "Harbour notes", secrets: {}, options: { path: fs.realpathSync(folder) } }
+
+    expect(await add({})).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith(request)
+
+    // What the shell's accounts answer is the window's answer, a refusal of the core's as much as an account.
+    sources.connected = { ok: false, error: { code: "unavailable", messageKey: "sources.madeUp" } }
+    expect(await add({})).toStrictEqual({ ok: false, error: { code: "unavailable", messageKey: "sources.madeUp" } })
+    expect(sources.connect.mock.calls).toStrictEqual([[request], [request]])
+  })
+
+  it("keeps the name a window typed", async () => {
+    const { sources, home, add } = adding()
+    fake.chosen = [home]
+
+    expect(await add({ label: "Made-up team notes" })).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(await add({ label: "L".repeat(100) })).toStrictEqual({ ok: true, accountId: ACCOUNT })
+
+    expect(sources.connect.mock.calls).toStrictEqual([
+      [{ source: "localfs", label: "Made-up team notes", secrets: {}, options: { path: fs.realpathSync(home) } }],
+      [{ source: "localfs", label: "L".repeat(100), secrets: {}, options: { path: fs.realpathSync(home) } }]
+    ])
+  })
+
+  // The core takes a name of 1 to 100 UTF-16 units, as length counts them: half of a pair would be no character at all.
+  it("names a folder whose name is longer than 100 characters by its first 100, without splitting a pair, and the disk's root as A folder", async () => {
+    const { sources, home, add } = adding()
+    const long = path.join(home, `${"n".repeat(100)}s`)
+    fs.mkdirSync(long)
+    fake.chosen = [long]
+
+    await add({})
+
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "n".repeat(100) }))
+    expect(folderLabel(`/Users/made-up/${"n".repeat(100)}`)).toBe("n".repeat(100))
+    expect(folderLabel(`/Users/made-up/${"n".repeat(98)}🌊 notes`)).toBe(`${"n".repeat(98)}🌊`)
+    expect(folderLabel(`/Users/made-up/${"n".repeat(99)}🌊 notes`)).toBe("n".repeat(99))
+    expect(folderLabel("/")).toBe("A folder")
+  })
+
+  it("refuses a file chosen in place of a folder", async () => {
+    const { sources, home, add } = adding()
+    const file = path.join(home, "notes.md")
+    fs.writeFileSync(file, "# Made-up notes\n")
+    fake.chosen = [file]
+
+    expect(await add({})).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+    // Nor a place where nothing is any more by the time the shell looks.
+    fake.chosen = [path.join(home, "gone")]
+    expect(await add({})).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+
+    expect(sources.connect).not.toHaveBeenCalled()
+  })
+
+  const NOT_A_FOLDER_REQUEST: Array<[string, unknown]> = [
+    ["sent with an empty name", { label: "" }],
+    ["sent with a name of 101 characters", { label: "L".repeat(101) }],
+    ["sent with a name that is no text", { label: 7 }],
+    ["sent with a path", { path: "/made/up/folder" }],
+    ["sent with a name and a path", { label: "Made-up team notes", path: "/made/up/folder" }],
+    ["sent as text alone", "Made-up team notes"],
+    ["not sent at all", undefined]
+  ]
+
+  it.each(NOT_A_FOLDER_REQUEST)("opens no dialog when it is %s, and asks the shell's accounts nothing", async (_how, input) => {
+    const { sources, home, add } = adding()
+    fake.chosen = [home]
+
+    expect(await add(input)).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+
+    expect(fake.dialogs).toEqual([])
+    expect(sources.connect).not.toHaveBeenCalled()
   })
 })
 
