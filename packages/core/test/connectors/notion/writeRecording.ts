@@ -435,13 +435,14 @@ function learning(http: Http, learnt: Learnt, part: Part, moment: Moment): Http 
 function accountOn(learnt: Learnt, part: Part, moment: Moment, at: string): Connector {
   const allowList = createAllowList()
   allowSource(allowList, CONNECTORS.notion, undefined)
-  const { files, sockets, clock, logger, http } = createTestPlatform({ clock: new FakeClock(Date.parse(at)), allowList })
+  const { files, sockets, workers, clock, logger, http } = createTestPlatform({ clock: new FakeClock(Date.parse(at)), allowList })
   const secret = (): Promise<string> => Promise.resolve(TOKEN)
   return createConnector(CONNECTORS, SOURCE, {
     config: CONFIG,
     files,
     http: learning(http, learnt, part, moment),
     sockets,
+    workers,
     clock,
     logger,
     secret
@@ -613,8 +614,8 @@ export async function writtenFile(): Promise<RecordedSourceFile> {
 export function subjectOn(recorded: LoadedRecordedSource): ConnectorSubject {
   const secret = (): Promise<string> => Promise.resolve(TOKEN)
   return {
-    build: ({ files, http, sockets, clock, logger }) =>
-      createConnector(CONNECTORS, SOURCE, { config: recorded.config, files, http, sockets, clock, logger, secret }),
+    build: ({ files, http, sockets, workers, clock, logger }) =>
+      createConnector(CONNECTORS, SOURCE, { config: recorded.config, files, http, sockets, workers, clock, logger, secret }),
     hosts: [...CONNECTORS.notion.hosts],
     // Handed over so that the suite allows the host as a core does: with no profile, Notion's limit would name no time.
     rateProfile: CONNECTORS.notion.rateProfile,

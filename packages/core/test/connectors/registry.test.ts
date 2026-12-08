@@ -1,8 +1,9 @@
 import fs from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { RpcError, SOURCE_NAMES, type SourceName } from "@kuroko/protocol"
 import { describe, expect, expectTypeOf, test } from "vitest"
-import type { Batch, SourceEvent } from "../../src/connectors/contract"
+import { PAYLOAD_SCHEMAS, type Batch, type SourceEvent } from "../../src/connectors/contract"
 import { SecretNotHeldError } from "../../src/connectors/errors"
 import { GOOGLE_RATE_PROFILE } from "../../src/connectors/google/token"
 import { LINEAR_RATE_PROFILE } from "../../src/connectors/linear/client"
@@ -96,13 +97,22 @@ function configOf(options: unknown, containers: string[] = ["drive"]): unknown {
 
 /** What a connector is built from: the seams of a test platform, and the secrets of a core that holds none. */
 function optionsWith(files: (root: string) => Files, config: unknown): ConnectorOptions {
-  const { http, sockets, clock, logger } = createTestPlatform()
-  return { config, files, http, sockets, clock, logger, secret: (slot) => Promise.reject(new SecretNotHeldError(slot)) }
+  const { http, sockets, workers, clock, logger } = createTestPlatform()
+  return { config, files, http, sockets, workers, clock, logger, secret: (slot) => Promise.reject(new SecretNotHeldError(slot)) }
 }
 
 /** What a connector that asks its source is built from: a platform's seams, and the secrets of a core that holds the account's key. */
-function heldOn({ files, http, sockets, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
-  return { config, files, http, sockets, clock, logger, secret: () => Promise.resolve(KEY) }
+function heldOn({ files, http, sockets, workers, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
+  return { config, files, http, sockets, workers, clock, logger, secret: () => Promise.resolve(KEY) }
+}
+
+/** A folder of notes in the test's own temporary folder, as a folder on this Mac that an account reads. */
+function notes(): string {
+  const folder = path.join(ownTempHome().home, "notes")
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path.join(folder, "plan.md"), "# Plan\n\nShip the folder reader.\n")
+  fs.writeFileSync(path.join(folder, "review.md"), "# Review\n\nThe rollout went well.\n")
+  return folder
 }
 
 // Slack's replies, written from its reference as it stood on 2026-12-06 and not recorded: the private channel `ledger` of the
@@ -159,8 +169,8 @@ function slackCheck(api?: string): RecordedExchange[] {
 }
 
 /** What a Slack connector is built from: a platform's seams, and a core that holds a user token of Slack's form for the account. */
-function slackHeldOn({ files, http, sockets, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
-  return { config, files, http, sockets, clock, logger, secret: () => Promise.resolve(slack.TOKEN) }
+function slackHeldOn({ files, http, sockets, workers, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
+  return { config, files, http, sockets, workers, clock, logger, secret: () => Promise.resolve(slack.TOKEN) }
 }
 
 /** A configuration each source's connector can be built from. The compiler asks for one with every new source. */
@@ -170,7 +180,8 @@ const BUILDABLE: Record<SourceName, () => unknown> = {
   github: () => configOf({}, []),
   slack: () => configOf({}, []),
   google: () => configOf({}, []),
-  notion: () => configOf({}, [])
+  notion: () => configOf({}, []),
+  localfs: () => configOf({ path: notes() }, ["."])
 }
 
 async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
@@ -215,6 +226,8 @@ describe("CONNECTORS", () => {
     expectTypeOf<Parameters<ConnectorOptions<"google">["secret"]>[0]>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
     expectTypeOf<Parameters<BuildOptions<"notion">["secret"]>[0]>().toEqualTypeOf<"token">()
     expectTypeOf<Parameters<ConnectorOptions<"notion">["secret"]>[0]>().toEqualTypeOf<"token">()
+    // A folder holds no credential, so its connector can ask for no secret at all.
+    expectTypeOf<Parameters<BuildOptions<"localfs">["secret"]>[0]>().toEqualTypeOf<never>()
   })
 
   // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
@@ -289,6 +302,47 @@ describe("createConnector", () => {
     const batches = await collect(connector.sync("drive", null, WINDOW, NEVER))
 
     expect(batches.flatMap((batch) => batch.events)).toEqual(EVENTS)
+  })
+
+  test("builds a folder's connector from an absolute path", async () => {
+    const folder = notes()
+    const { files, opened } = notedFiles()
+
+    const connector = createConnector(CONNECTORS, "localfs", optionsWith(files, configOf({ path: folder, batchSize: 1 }, ["."])))
+    const batches = await collect(connector.sync(".", null, WINDOW, NEVER))
+
+    expect(opened).toEqual([folder])
+    expect(await connector.streams()).toEqual(["."])
+    // A batch of one file each, and the last says that the scan went through the folder whole.
+    expect(batches.map(({ events }) => events.length)).toEqual([1, 1, 0])
+    // Each file's address is made of the folder's path, which the connector is handed beside its files.
+    expect(batches.flatMap(({ events }) => events.map((event) => PAYLOAD_SCHEMAS.document.parse(event.payload).url))).toEqual([
+      pathToFileURL(path.join(folder, "plan.md")).href,
+      pathToFileURL(path.join(folder, "review.md")).href
+    ])
+  })
+
+  test("refuses a relative path, an unknown option and a since that is not null", () => {
+    const folder = notes()
+    const configs = [
+      configOf({ path: "notes" }, ["."]),
+      configOf({ path: folder, depth: 3 }, ["."]),
+      // An earlier since would clear the stream's cursor, and with it the ids of the files that were moved or saved anew.
+      { containers: ["."], since: "2026-01-01T00:00:00.000Z", options: { path: folder } }
+    ]
+    const tried = configs.map((config) => {
+      const { files, opened } = notedFiles()
+      return { refusal: refusalOf("localfs", config, files), opened }
+    })
+
+    expect(tried.map(({ refusal }) => refusal)).toEqual(configs.map(() => expect.any(RpcError)))
+    expect(tried.map(({ refusal }) => refusal)).toMatchObject([
+      { code: "invalid_params", message: "the localfs connector's config is invalid: options.path: custom" },
+      { code: "invalid_params", message: "the localfs connector's config is invalid: options: unrecognized_keys" },
+      { code: "invalid_params", message: "a folder is read whole: its since must be null" }
+    ])
+    // Each is refused before the folder is opened.
+    expect(tried.map(({ opened }) => opened)).toEqual([[], [], []])
   })
 
   test("builds the Linear connector with nothing chosen: it has no stream", async () => {
@@ -494,6 +548,7 @@ describe("createConnector", () => {
     expect(replaced?.files).toBe(options.files)
     expect(replaced?.http).toBe(options.http)
     expect(replaced?.sockets).toBe(options.sockets)
+    expect(replaced?.workers).toBe(options.workers)
     expect(replaced?.clock).toBe(options.clock)
     expect(replaced?.logger).toBe(options.logger)
     expect(replaced?.secret).toBe(options.secret)
@@ -512,7 +567,7 @@ describe("createConnector", () => {
       expect(refusal).toBeInstanceOf(RpcError)
       expect(refusal).toMatchObject({
         code: "not_found",
-        message: "no connector exists for that source; the sources are: fixture, linear, github, slack, google, notion"
+        message: "no connector exists for that source; the sources are: fixture, linear, github, slack, google, notion, localfs"
       })
       expect(opened).toEqual([])
     }

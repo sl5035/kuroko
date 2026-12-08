@@ -56,7 +56,7 @@ export interface Session {
    * it asks for is waited out up to a minute past that time, else stops the recording, unless `pauses` is "kept": then it is handed on.
    */
   connector(tape: Tape, platform: TestPlatform, sections: TapeSections, pauses?: "kept"): Connector
-  /** A platform of doubles whose clock stands at a moment: the connector takes its log, its files and its sockets from it. */
+  /** A platform of doubles whose clock stands at a moment: the connector takes its log, its files, its sockets and its threads from it. */
   standingAt(moment: string): TestPlatform
 }
 
@@ -104,10 +104,10 @@ export function openSession(request: AskedSource, seams: RecorderSeams): Session
     connector(tape, platform, sections, pauses) {
       // A read is made at the platform's moment, and a request's time limit runs on the recorder's own clock.
       const clock = standingClock(platform.clock, seams.clock)
-      const { files, sockets, logger } = platform
+      const { files, sockets, workers, logger } = platform
       const on = (section: TapeSection): Connector => {
         const http = recordingHttp({ allowList, clock, logger }, tape.life(section))
-        return createConnector(registry, source, { config, files, http, sockets, clock, logger, secret, baseUrl })
+        return createConnector(registry, source, { config, files, http, sockets, workers, clock, logger, secret, baseUrl })
       }
       const feed = on(sections.sync)
       const checker = on(sections.check)

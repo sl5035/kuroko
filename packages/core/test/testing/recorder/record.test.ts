@@ -270,7 +270,8 @@ function replayed(root: string, build: Build = EXAMPLE_ENTRY.build): Promise<Rec
   const recorded = loadRecordedSource("example", "recorded", root)
   const secret = (): Promise<string> => Promise.resolve(EXAMPLE_TOKEN)
   return outcomes({
-    build: ({ files, http, sockets, clock, logger }) => build({ config: recorded.config, files, http, sockets, clock, logger, secret }),
+    build: ({ files, http, sockets, workers, clock, logger }) =>
+      build({ config: recorded.config, files, http, sockets, workers, clock, logger, secret }),
     hosts: [...EXAMPLE_HOSTS],
     recorded
   })

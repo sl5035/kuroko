@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import {
   type ErrorCode,
   EVENTS,
@@ -70,6 +72,7 @@ import {
   rows,
   type Bench
 } from "../ingest/support"
+import { ownTempHome } from "../platform/support"
 import { errorOf, greetedPeer, HEALTH, listeningPeer, type Peer, requestOf, serveRpc, SMALL_WORKSPACE, successOf } from "./support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
@@ -340,6 +343,14 @@ function jobs({ db }: Bench): unknown[] {
 /** Sets what the core's own account reads, and fails the test unless the call is answered. */
 async function choose(peer: Peer, containers: string[], since: string | null = null): Promise<void> {
   expect(await peer.request("choice", "sources.configure", { accountId: OWN, containers, since })).toEqual(successOf("choice", {}))
+}
+
+/** A folder of notes in the test's own temporary folder, as a folder on this Mac that an account reads. */
+function notesFolder(): string {
+  const folder = path.join(ownTempHome().home, "notes")
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path.join(folder, "plan.md"), "# Plan\n\nShip the folder reader.\n")
+  return folder
 }
 
 /** The id of the account a call of sources.connect answered with. */
@@ -1057,6 +1068,28 @@ describe("sources.connect", () => {
     expect(rows(bench.db, "source_account")).toEqual(before)
     expect([tracker.builds, bench.logger.records, await told()]).toEqual([[], [], []])
   })
+
+  // A folder is no source for development: it connects on a core that serves no development methods, as the installed app's.
+  test("connects a folder with no secret, and lists it with no slot", async () => {
+    const { bench, secrets, peer, listed, told } = await serving(openBench(), { devMethods: false })
+    const folder = notesFolder()
+    bench.clock.advance(MINUTE)
+
+    const answer = await peer.request(1, "sources.connect", { source: "localfs", label: "Notes", options: { path: folder } })
+
+    const accountId = connected(answer)
+    expect(readAccount(bench.db, accountId)).toEqual({
+      id: accountId,
+      source: "localfs",
+      label: "Notes",
+      config: { containers: [], since: null, options: { path: folder } },
+      status: "connected",
+      createdAt: at(1)
+    })
+    expect(await listed(accountId)).toEqual({ ...AS_CONNECTED, accountId, source: "localfs", label: "Notes", secrets: [] })
+    expect(await told()).toEqual([[accountId]])
+    expect([secrets.names(), rows(bench.db, "job")]).toEqual([[], []])
+  })
 })
 
 describe("sources.setSecret", () => {
@@ -1229,6 +1262,21 @@ describe("sources.setSecret", () => {
     expect(refusal).toEqual(
       errorOf(1, "invalid_params", "sources.setSecret params are invalid: slot: the account's source keeps no secret there")
     )
+    expect([secrets.names(), bench.logger.records, await told(), wiring()]).toEqual([[], [], [], []])
+    for (const log of logs) log.assertNoContent(["quoll"])
+  })
+
+  test("takes no secret for a folder", async () => {
+    const config = { containers: [], since: null, options: { path: "/made-up/notes" } }
+    const { bench, secrets, peer, logs, told, wiring } = await servingOwn({ source: "localfs", label: "Notes", config })
+
+    const refusals = [
+      await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN }),
+      await peer.request(2, "sources.setSecret", { accountId: OWN, slot: "apiKey", value: TOKEN })
+    ]
+
+    const words = "sources.setSecret params are invalid: slot: the account's source keeps no secret there"
+    expect(refusals).toEqual([errorOf(1, "invalid_params", words), errorOf(2, "invalid_params", words)])
     expect([secrets.names(), bench.logger.records, await told(), wiring()]).toEqual([[], [], [], []])
     for (const log of logs) log.assertNoContent(["quoll"])
   })
@@ -1423,6 +1471,36 @@ describe("sources.configure", () => {
     )
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), tracker.builds]).toEqual(before)
     expect([await told(), wakes()]).toEqual([[], 0])
+  })
+
+  test("refuses to set up a folder with a since, and stores and queues nothing", async () => {
+    const { bench, peer, check, told, wakes, wiring } = await serving()
+    const accountId = connected(await peer.request(1, "sources.connect", { source: "localfs", options: { path: notesFolder() } }))
+    await peer.request(2, "sources.check", { accountId })
+    await check()
+    await told()
+    wakes()
+    wiring()
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), readAccountState(bench.db, accountId)]
+
+    const refusal = await peer.request(3, "sources.configure", { accountId, containers: ["."], since: JANUARY })
+    const after = [rows(bench.db, "source_account"), rows(bench.db, "job"), readAccountState(bench.db, accountId)]
+    const done = [wiring(), wakes(), await told()]
+    const setUp = await peer.request(4, "sources.configure", { accountId, containers: ["."], since: null })
+
+    // The check walked the folder: it offers the folder whole, under its own name, and names nobody.
+    expect(before[2]).toMatchObject({
+      identity: null,
+      check: { answer: { problem: null, missing: [], containers: [{ id: ".", name: "notes", visibility: "private" }], expiresAt: null } }
+    })
+    // An earlier since clears a stream's cursor, and a folder's cursor holds the ids of the files that were moved or saved anew.
+    expect(refusal).toEqual(errorOf(3, "invalid_params", "a folder is read whole: its since must be null"))
+    expect(after).toEqual(before)
+    expect(done).toEqual([[], 0, []])
+    // Read whole, it is set up.
+    expect(setUp).toEqual(successOf(4, {}))
+    expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: ["."] })
+    expect(await told()).toEqual([[accountId]])
   })
 
   test("refuses an id the last check did not offer, by its place and not its text", async () => {

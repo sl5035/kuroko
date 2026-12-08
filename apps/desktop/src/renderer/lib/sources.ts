@@ -140,6 +140,14 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
       ),
       agreement: t("I agree that Kuroko reads, keeps and sends what this notice describes.")
     }
+  },
+  localfs: {
+    name: t("A folder"),
+    offered: true,
+    signsIn: false,
+    containers: t("folders"),
+    secrets: {},
+    credential: t("Choose a folder on this Mac: Kuroko reads the Markdown, text and PDF files in it and in the folders inside it.")
   }
 }
 

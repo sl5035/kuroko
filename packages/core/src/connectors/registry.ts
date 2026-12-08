@@ -5,6 +5,7 @@ import type { Files } from "../platform/files"
 import type { AllowList, Http, RateProfile } from "../platform/http"
 import type { Logger } from "../platform/logger"
 import type { WebSockets } from "../platform/websockets"
+import type { Workers } from "../platform/workers"
 import { isoTimeSchema, type Connector } from "./contract"
 import { createFixtureConnector, fixtureOptionsSchema } from "./fixture/index"
 import { GITHUB_HOSTS, GITHUB_RATE_PROFILE } from "./github/client"
@@ -13,6 +14,7 @@ import { createGoogleConnector, googleCredential, googleOptionsSchema } from "./
 import { GOOGLE_HOSTS, GOOGLE_RATE_PROFILE } from "./google/token"
 import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
 import { createLinearConnector, linearOptionsSchema } from "./linear/index"
+import { createLocalFolderConnector, localfsOptionsSchema } from "./localfs/index"
 import { NOTION_HOSTS, NOTION_RATE_PROFILE } from "./notion/client"
 import { createNotionConnector, notionOptionsSchema } from "./notion/index"
 import { SLACK_HOSTS, SLACK_RATE_PROFILE } from "./slack/client"
@@ -38,6 +40,8 @@ export interface ConnectorOptions<S extends SourceName = SourceName> {
   files(root: string): Files
   http: Http
   sockets: WebSockets
+  /** Runs a task in a thread of its own, as the platform's `workers` does: where a source parses what a stranger wrote. */
+  workers: Workers
   clock: Clock
   logger: Logger
   /** One of the account's secrets, by its slot. Rejects with SecretNotHeldError while the core holds none. */
@@ -156,6 +160,25 @@ export const CONNECTORS: ConnectorRegistry = {
         since: config.since,
         pageSize,
         baseUrl
+      })
+    }
+  },
+  localfs: {
+    hosts: [],
+    rateProfile: null,
+    optionsSchema: localfsOptionsSchema,
+    build({ files, workers, clock, logger, config }) {
+      // A folder is read whole: an earlier since would clear the manifest, and with it the ids of moved and saved files.
+      if (config.since !== null) throw new RpcError("invalid_params", "a folder is read whole: its since must be null")
+      const { path, batchSize } = localfsOptionsSchema.parse(config.options)
+      return createLocalFolderConnector({
+        folder: path,
+        files: files(path),
+        workers,
+        clock,
+        logger,
+        containers: config.containers,
+        batchSize
       })
     }
   }

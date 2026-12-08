@@ -9,6 +9,7 @@ import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Secrets } from "../platform/secrets"
 import type { WebSockets } from "../platform/websockets"
+import type { Workers } from "../platform/workers"
 import type { SourceAccount } from "../store/accounts"
 import type { Db } from "../store/database"
 import { enqueue, type JobRequest } from "./jobs"
@@ -34,6 +35,8 @@ export interface ConnectorSeams {
   files(root: string): Files
   http: Http
   sockets: WebSockets
+  /** Runs a task in a thread of its own: a folder's PDFs are read in one. */
+  workers: Workers
   clock: Clock
   logger: Logger
   /** The settings as they stand, asked each time a connector is built: one of them can put an address in place of a source's own. */
@@ -65,7 +68,7 @@ export function connectorOf(
   account: Pick<SourceAccount, "id" | "source" | "config">,
   { candidate = false }: { candidate?: boolean } = {}
 ): Connector {
-  const { connectors, secrets, files, http, sockets, clock, logger, settings } = seams
+  const { connectors, secrets, files, http, sockets, workers, clock, logger, settings } = seams
   const secret = (slot: SourceSecretSlot): Promise<string> => {
     const offered = candidate ? secrets.get(candidateSecretName(account.id, slot)) : undefined
     const value = offered ?? secrets.get(sourceSecretName(account.id, slot))
@@ -74,7 +77,7 @@ export function connectorOf(
   const { source } = account
   // Where the source is reached is asked here and allowed elsewhere: a connector is also built for an account that holds no credential.
   const baseUrl = isSourceName(source) ? sourceReach(connectors[source], settings()["sources.endpoints"][source]).baseUrl : undefined
-  return createConnector(connectors, source, { config: account.config, files, http, sockets, clock, logger, secret, baseUrl })
+  return createConnector(connectors, source, { config: account.config, files, http, sockets, workers, clock, logger, secret, baseUrl })
 }
 
 /** What asks for one stream of an account to be read. */

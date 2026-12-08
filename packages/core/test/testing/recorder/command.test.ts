@@ -271,8 +271,8 @@ describe("runRecorder", () => {
     const recorded = loadRecordedSource("example", "recorded", out)
     const secret = (): Promise<string> => Promise.resolve(EXAMPLE_TOKEN)
     const replayed = await outcomes({
-      build: ({ files, http, sockets, clock, logger }) =>
-        EXAMPLE_ENTRY.build({ config: recorded.config, files, http, sockets, clock, logger, secret }),
+      build: ({ files, http, sockets, workers, clock, logger }) =>
+        EXAMPLE_ENTRY.build({ config: recorded.config, files, http, sockets, workers, clock, logger, secret }),
       hosts: [...EXAMPLE_HOSTS],
       recorded
     })

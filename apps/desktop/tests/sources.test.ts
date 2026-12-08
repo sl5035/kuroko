@@ -254,6 +254,15 @@ describe("the Sources section", () => {
       secrets: { userToken: "User OAuth Token" },
       credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."
     })
+    // A folder on this Mac holds no credential: its sentence says what is read, and the form's own says what is sent where.
+    expect(sourceKind("localfs")).toEqual({
+      name: "A folder",
+      offered: true,
+      signsIn: false,
+      containers: "folders",
+      secrets: {},
+      credential: "Choose a folder on this Mac: Kuroko reads the Markdown, text and PDF files in it and in the folders inside it."
+    })
     // The meetings Kuroko keeps are a source with no connector, and "constructor" is a name every object inherits.
     expect(sourceKind("meeting")).toBeUndefined()
     expect(sourceKind("constructor")).toBeUndefined()
@@ -293,7 +302,7 @@ describe("the Sources section", () => {
 
   // A form has a field for each of them, and the shell takes a credential only with one secret for each slot.
   it("names every secret of every source, by the slots the protocol gives the source and in their order", () => {
-    const named = SOURCE_NAMES.map((name) => Object.entries(sourceKind(name)?.secrets ?? {}))
+    const named = SOURCE_NAMES.map((name) => Object.entries<string>(sourceKind(name)?.secrets ?? {}))
 
     expect(named.map((secrets) => secrets.map(([slot]) => slot))).toEqual(SOURCE_NAMES.map((name) => [...SOURCE_SECRET_SLOTS[name]]))
     expect(named.flat().filter(([, word]) => word.trim() === "")).toEqual([])

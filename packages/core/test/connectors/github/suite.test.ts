@@ -13,13 +13,14 @@ const SAID = "quince-lantern"
 function subjectOn(name: string): ConnectorSubject {
   const recorded = loadRecordedSource("github", name)
   return {
-    build: ({ files, http, sockets, clock, logger }) =>
+    build: ({ files, http, sockets, workers, clock, logger }) =>
       createConnector(CONNECTORS, "github", {
         // What the file's responses were made with: its containers are the file's own.
         config: recorded.config,
         files,
         http,
         sockets,
+        workers,
         clock,
         logger,
         secret: () => Promise.resolve(TOKEN)

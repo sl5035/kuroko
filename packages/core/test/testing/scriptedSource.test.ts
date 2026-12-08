@@ -72,12 +72,13 @@ interface AccountOptions {
 /** Builds a connector as the runtime does: through a registry that holds the entry in the fixture's place. */
 function build(entry: ConnectorEntry<"fixture">, account: AccountOptions = {}): Account<Connector> {
   const { containers = [], since = null, options = {}, secrets = { token: TOKEN }, baseUrl } = account
-  const { files, http, sockets, clock, logger } = createTestPlatform({ clock: account.clock })
+  const { files, http, sockets, workers, clock, logger } = createTestPlatform({ clock: account.clock })
   const connector = createConnector({ ...CONNECTORS, fixture: entry }, "fixture", {
     config: { containers, since, options },
     files,
     http,
     sockets,
+    workers,
     clock,
     logger,
     secret: (slot) => {

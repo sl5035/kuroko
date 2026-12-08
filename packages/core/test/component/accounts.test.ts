@@ -262,6 +262,7 @@ describe("a core that connects an account", () => {
     // What reaches a source is the core's own, so that it is held to the core's allow-list, timed by its clock and logged in its log.
     expect(options?.http).toBe(platform.http)
     expect(options?.sockets).toBe(platform.sockets)
+    expect(options?.workers).toBe(platform.workers)
     expect(options?.clock).toBe(platform.clock)
     expect(options?.logger).toBe(platform.logger)
     expect(unheld).toBeInstanceOf(SecretNotHeldError)

@@ -467,6 +467,7 @@ async function serve(parts: Parts): Promise<Core> {
     files: (root: string) => platform.files(root),
     http: platform.http,
     sockets: platform.sockets,
+    workers: platform.workers,
     clock,
     logger,
     settings,

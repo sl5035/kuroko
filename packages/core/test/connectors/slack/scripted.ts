@@ -64,13 +64,14 @@ export function subjectOn(
 ): ConnectorSubject {
   return {
     build: (platform) => {
-      const { files, sockets, clock, logger } = platform
+      const { files, sockets, workers, clock, logger } = platform
       const http = through(platform)
       return createConnector(CONNECTORS, "slack", {
         config: recorded.config,
         files,
         http,
         sockets,
+        workers,
         clock,
         logger,
         secret: () => Promise.resolve(TOKEN)

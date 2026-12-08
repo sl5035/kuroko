@@ -10,8 +10,8 @@ import {
 } from "../src/sources"
 
 it("names the sources a connector exists for", () => {
-  expect(SOURCE_NAMES).toEqual(["fixture", "linear", "github", "slack", "google", "notion"])
-  expectTypeOf<SourceName>().toEqualTypeOf<"fixture" | "linear" | "github" | "slack" | "google" | "notion">()
+  expect(SOURCE_NAMES).toEqual(["fixture", "linear", "github", "slack", "google", "notion", "localfs"])
+  expectTypeOf<SourceName>().toEqualTypeOf<"fixture" | "linear" | "github" | "slack" | "google" | "notion" | "localfs">()
 })
 
 // A source's name and a slot are joined into longer names by a dot or a colon: neither holds one, so those read back without doubt.
@@ -28,12 +28,15 @@ it("gives every source its slots and no other name", () => {
   expect(SOURCE_SECRET_SLOTS.slack).toEqual(["userToken"])
   expect(SOURCE_SECRET_SLOTS.google).toEqual(["clientId", "clientSecret", "refreshToken"])
   expect(SOURCE_SECRET_SLOTS.notion).toEqual(["token"])
+  // A folder on this Mac is read with no credential.
+  expect(SOURCE_SECRET_SLOTS.localfs).toEqual([])
   expectTypeOf<SourceSecretSlot<"fixture">>().toEqualTypeOf<"token">()
   expectTypeOf<SourceSecretSlot<"linear">>().toEqualTypeOf<"apiKey">()
   expectTypeOf<SourceSecretSlot<"github">>().toEqualTypeOf<"token">()
   expectTypeOf<SourceSecretSlot<"slack">>().toEqualTypeOf<"userToken">()
   expectTypeOf<SourceSecretSlot<"google">>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
   expectTypeOf<SourceSecretSlot<"notion">>().toEqualTypeOf<"token">()
+  expectTypeOf<SourceSecretSlot<"localfs">>().toEqualTypeOf<never>()
 })
 
 it.each(SOURCE_NAMES)("names each slot of %s once, in letters and digits after a lower-case letter", (source) => {
@@ -58,6 +61,7 @@ it("isSourceName knows the name of a source and no other text", () => {
   expect(isSourceName("slack")).toBe(true)
   expect(isSourceName("google")).toBe(true)
   expect(isSourceName("notion")).toBe(true)
+  expect(isSourceName("localfs")).toBe(true)
   expect(["constructor", "toString", "__proto__", "hasOwnProperty", "", "Fixture"].filter(isSourceName)).toEqual([])
 })
 
