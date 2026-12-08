@@ -106,11 +106,13 @@ describe("the answers of this run", () => {
   })
 
   it("keep the address of the one source an answer still cites when it is read back citing one of two, and not the other's", () => {
-    const answers = citingBoth("a1")
+    const answers = citingBoth("a1", "a2")
 
     answers.readBack({ answerId: "a1", state: "cited", lines: [{ citations: [2] }] })
+    answers.readBack({ answerId: "a2", state: "cited", lines: [{ citations: [1] }] })
 
     expect(keptOf(answers, "a1")).toEqual([null, THREAD])
+    expect(keptOf(answers, "a2")).toEqual([TICKET, null])
   })
 
   // An answer's lines are stored when it ends: one that is still worked out is read back with none, and cites what was told.
