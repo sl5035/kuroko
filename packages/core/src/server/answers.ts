@@ -111,6 +111,8 @@ function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): 
       const { type: _type, ...state } = event
       return publish("answer.state", state)
     }
+    case "step":
+      return publish("answer.step", { answerId, step: event.step })
     case "line":
       return publish("answer.line", { answerId, line: lineOf(event.line) })
     case "check": {

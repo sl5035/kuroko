@@ -1,17 +1,20 @@
 import { ANSWER_LINE_REASON_SCHEMA, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
-import type { Retrieval } from "../index/types"
+import type { EmbedQueries, Retrieval } from "../index/types"
 import { ProviderError, type LlmImage } from "../models/types"
 import { errorFields, type LogFields } from "../platform/logger"
 import { newId, type Random } from "../platform/random"
 import {
   finishAnswer,
+  followUpsSince,
   insertAnswer,
+  startFollowUp,
   type AnswerCitation,
   type AnswerOutcome,
   type AnswerTimings,
   type AnswerTrigger,
   type LineCheck,
-  type LineCheckState
+  type LineCheckState,
+  type TrailStep
 } from "../store/answers"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
@@ -22,7 +25,7 @@ import {
   newProgress,
   runFastPath,
   type AbstainReason,
-  type FastPathHooks,
+  type FastPathEnding,
   type FastPathProgress,
   type FastPathRequest,
   type FastPathSeams,
@@ -34,6 +37,9 @@ import {
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
 import { CHECK_PROMPT } from "./prompts/check"
 import { FAST_PROMPT } from "./prompts/fast"
+import { SLOW_PROMPT } from "./prompts/slow"
+import { FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart } from "./route"
+import { newSlowProgress, runSlowPath, type SlowPathHooks, type SlowPathProgress } from "./slowPath"
 
 /** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
 export type FailureCode = "not_configured" | "rate_limited" | "provider_error" | "internal"
@@ -88,12 +94,13 @@ export interface AnswerEnd {
 }
 
 /**
- * What the engine tells of an answer: its stages, each line as it passes, what a line's check came to, and its end. Before a
- * line that cites an excerpt no line cited yet, it tells every excerpt cited so far, so that its numbers can be shown at once.
+ * What the engine tells of an answer: its stages, a deeper search's steps, each line as it passes, what its check came to, and its end.
+ * Before a line that cites an excerpt no line cited yet, it tells every excerpt cited so far, so that its numbers can be shown at once.
  */
 export type AnswerEvent =
   | { type: "state"; answerId: string; state: "retrieving"; question: string }
-  | { type: "state"; answerId: string; state: "generating" | "checking" }
+  | { type: "state"; answerId: string; state: "generating" | "following_up" | "checking" }
+  | { type: "step"; answerId: string; step: TrailStep }
   | { type: "line"; answerId: string; line: AnswerLine }
   | ({ type: "check"; answerId: string; n: number } & SettledLine)
   | { type: "citations"; answerId: string; citations: CitedExcerpt[] }
@@ -117,11 +124,20 @@ export interface AnswerEngine {
   cancelAskedIn(meetingId: string): void
 }
 
+/** What a core hands its engine for deeper searches; without it, no answer follows up. */
+export interface FollowUpSeams {
+  /** Makes the vectors of a round's queries in one request. */
+  embedQueries: EmbedQueries
+  /** Whether the model that serves deep answers now can be offered tools: its provider takes them, and its key is set. */
+  deepTakesTools(): boolean
+}
+
 export interface AnswerEngineOptions extends FastPathSeams {
   random: Random
   sink: AnswerSink
   /** Where the newest words heard in the meeting in session end, in milliseconds into it, stored or not; undefined for another meeting. */
   saidTo(meetingId: string): number | undefined
+  followUp?: FollowUpSeams
 }
 
 interface Run {
@@ -132,6 +148,8 @@ interface Run {
   startedAt: number
   controller: AbortController
   progress: FastPathProgress
+  /** What its deeper search has done, once one started for it. */
+  slow?: SlowPathProgress
   /** The lines handed on so far, each as its check stands. */
   lines: HandedLine[]
   /** How many excerpts the sink has been told of. */
@@ -152,20 +170,24 @@ const SCOPE = "answer"
 
 /** Builds the engine of a core. Every answer it starts ends in a stored final state, whatever the search or the model does. */
 export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
-  const { db, clock, random, logger, sink } = options
+  const { db, clock, random, logger, sink, followUp } = options
   const runs = new Map<string, Run>()
+  /** The answer whose deeper search is under way: one at a time. */
+  let followingUp: string | undefined
 
   /** Ends a running answer: stores how it ended, logs how long it took, and tells the sink. One that has ended is left alone. */
   function settle(answerId: string, run: Run, { state, reason }: Ending): void {
     if (!runs.delete(answerId)) return
-    const { progress, lines } = run
+    if (followingUp === answerId) followingUp = undefined
+    const { progress, lines, slow } = run
+    const endedAt = clock.monotonic()
     const timings: AnswerTimings = {
       retrievalMs: progress.retrievalMs,
       firstTextMs: progress.firstTextMs,
       firstLineMs: run.firstLineMs,
       // A confirmed line that went with its headline was taken back: the time is told only where a line ended confirmed.
       firstConfirmedMs: lines.some((line) => line.state === "confirmed") ? run.firstConfirmedMs : null,
-      totalMs: Math.round(clock.monotonic() - run.startedAt)
+      totalMs: Math.round(endedAt - run.startedAt)
     }
     // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
     const standing = lines.filter((line) => line.state !== "withdrawn")
@@ -180,6 +202,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         reason,
         text,
         lines: checks,
+        trail: slow?.trail,
         // A line that code composed was put to no checker: an answer of nothing else was checked under no instructions.
         checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
@@ -193,7 +216,8 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         reason,
         factsMs: progress.factsMs,
         ...timings,
-        ...counts(run, checks ?? [])
+        ...counts(run, checks ?? []),
+        ...followUpCounts(slow, endedAt)
       })
     } finally {
       // No line is left as checking: one whose check the end cut short is told as it is kept, as one nothing checked.
@@ -208,7 +232,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     await clock.turn()
     if (!runs.has(answerId)) return
     // Nothing is told of an answer once it has ended, also when it is the sink itself that cancels it as it is told something.
-    const hooks: FastPathHooks = {
+    const hooks: SlowPathHooks = {
       state(state) {
         if (!runs.has(answerId)) return
         // The first thing told of an answer names its question: whoever follows one that was taken from a meeting never typed it.
@@ -234,11 +258,17 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         run.lines = run.lines.map((line) => (line.n === n ? { ...line, state, reason } : line))
         if (state === "confirmed") run.firstConfirmedMs ??= Math.round(clock.monotonic() - run.startedAt)
         sink({ type: "check", answerId, n, state, reason })
+      },
+      step(step) {
+        if (!runs.has(answerId)) return
+        sink({ type: "step", answerId, step })
       }
     }
+    const request: FastPathRequest = { answerId, ...asked, signal: run.controller.signal }
     let ending: Ending
     try {
-      ending = await runFastPath(options, { answerId, ...asked, signal: run.controller.signal }, run.progress, hooks)
+      const fast = await runFastPath(options, request, run.progress, hooks)
+      ending = await followedUp(request, run, hooks, fast)
     } catch (err) {
       // A cancelled answer has ended already, and what its unwinding throws is the cancellation itself.
       if (!runs.has(answerId)) return
@@ -247,6 +277,32 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       ending = { state: "failed", reason }
     }
     settle(answerId, run, ending)
+  }
+
+  /**
+   * The ending of the deeper search that follows the fast path's, where one is due and may start now. Where its model cannot be
+   * offered tools the answer says so; otherwise the fast path's ending stands. Throws what the deeper search throws.
+   */
+  async function followedUp(request: FastPathRequest, run: Run, hooks: SlowPathHooks, ending: FastPathEnding): Promise<FastPathEnding> {
+    const { answerId } = request
+    // An answer can be cancelled while its fast path waits for a check, which then ends as if nothing had happened.
+    if (followUp === undefined || !runs.has(answerId)) return ending
+    if (!followUpDue({ ending, trigger: run.trigger, linesShown: run.lines.length, image: request.image !== undefined })) return ending
+    const now = clock.now()
+    const start = followUpStart({
+      takesTools: followUp.deepTakesTools(),
+      oneRunning: followingUp !== undefined,
+      startedToday: followUpsSince(db, new Date(now - FOLLOW_UP_WINDOW_MS).toISOString())
+    })
+    if (start === "unavailable") return { state: "not_recorded", reason: "deep_unavailable" }
+    if (start === "not_now") return ending
+    startFollowUp(db, answerId, { at: new Date(now).toISOString(), version: SLOW_PROMPT.version })
+    followingUp = answerId
+    run.slow = newSlowProgress(clock.monotonic())
+    sink({ type: "state", answerId, state: "following_up" })
+    // Whoever was told can have cancelled the answer as it was told: nothing is then sent for it.
+    request.signal.throwIfAborted()
+    return runSlowPath({ ...options, embedQueries: followUp.embedQueries }, request, run.progress, run.slow, hooks)
   }
 
   function cancel(answerId: string): boolean {
@@ -415,5 +471,17 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     droppedStale,
     droppedHeld,
     droppedWithdrawn
+  }
+}
+
+/** What the timing line says of a deeper search: what it did, and its time from its start to the answer's end; null where none ran. */
+function followUpCounts(slow: SlowPathProgress | undefined, endedAt: number): LogFields {
+  return {
+    rounds: slow?.rounds ?? null,
+    toolCalls: slow?.toolCalls ?? null,
+    refusedCalls: slow?.refusedCalls ?? null,
+    deepInputTokens: slow?.inputTokens ?? null,
+    deepOutputTokens: slow?.outputTokens ?? null,
+    followUpMs: slow === undefined ? null : Math.round(endedAt - slow.startedAt)
   }
 }

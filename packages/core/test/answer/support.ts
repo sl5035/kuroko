@@ -1,5 +1,5 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
-import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
+import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink, type FollowUpSeams } from "../../src/answer/engine"
 import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
 import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
@@ -506,6 +506,8 @@ export interface EngineOptions extends SearchOptions {
   saidTo?: (meetingId: string) => number | undefined
   /** What brings a subject's facts up to date, in place of the reading of the bench's own log. */
   bringUpToDate?: BringUpToDate
+  /** What a deeper search takes; without it, no answer follows up. */
+  followUp?: FollowUpSeams
 }
 
 /** An engine over a bench, a scripted runner and a search that answers with the chunks titled so, best first. */
@@ -522,7 +524,8 @@ export function engineOver(bench: Bench, titles: readonly string[], options: Eng
     retrieve: options.retrieve ?? retrieve,
     bringUpToDate: options.bringUpToDate ?? upToDateOn(bench),
     sink: options.sink ?? told.sink,
-    saidTo: options.saidTo ?? (() => undefined)
+    saidTo: options.saidTo ?? (() => undefined),
+    followUp: options.followUp
   })
   return { bench, engine, runner, logger, told, asked }
 }

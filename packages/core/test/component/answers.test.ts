@@ -240,6 +240,16 @@ function recordReply(request: LlmRequest) {
   return [`${OWNER_HEADLINE} [E${recordTitled(request, TICKET_TITLE)}]\n`, { end: USED }]
 }
 
+/** The stages a client was told an answer went through, in order. */
+function stagesOf(core: AnsweringCore, answerId: string): string[] {
+  return core.heard.flatMap((event) => (event.name === "answer.state" && event.params.answerId === answerId ? [event.params.state] : []))
+}
+
+/** How many calls each role of the answer models made, as the meter keeps them. */
+function answerCalls(core: AnsweringCore): unknown[] {
+  return ownConnection(core).all("SELECT role, count(*) AS calls FROM model_call WHERE role <> 'embed' GROUP BY role ORDER BY role")
+}
+
 /** The first request the stand-in was sent. */
 function firstRequest({ llm }: AnsweringCore): LlmRequest {
   const [request] = llm.requests
@@ -619,17 +629,25 @@ describe("a core that holds a key and has loaded the small workspace", () => {
   test("drops the same reply with the wrong name in it, and the answer ends as not recorded: nothing the reply said was supported", async () => {
     const core = await answeringCore()
     core.llm.reply(ownerReply(ownConnection(core), OWNER_HEADLINE.replace(OWNER, "Sam Whitlock")))
+    // Nothing of the reply held up, so a deeper search follows: its model answers at once that nothing is recorded.
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const answer = await ask(core, TICKET_OWNER_QUESTION)
 
-    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
-    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.done"])
-    expect(core.llm.requests).toHaveLength(1)
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.state", "answer.state", "answer.done"])
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(core.llm.requests).toHaveLength(2)
+    expect(answerCalls(core)).toEqual([
+      { role: "answer.deep", calls: 1 },
+      { role: "answer.fast", calls: 1 }
+    ])
     expect(await core.client.call("answer.get", { answerId: answer.answerId })).toMatchObject({
       state: "not_recorded",
-      reason: "unsupported",
+      reason: "model_said_so",
       lines: [],
-      citations: []
+      citations: [],
+      trail: []
     })
     expect(core.platform.logger.records.find((record) => record.event === "timing")?.fields).toMatchObject({ lines: 0, droppedName: 1 })
   })
@@ -637,10 +655,17 @@ describe("a core that holds a key and has loaded the small workspace", () => {
   test("drops the same reply with a date that no excerpt it cites holds, though the ticket holds its year, its month and its day in other dates", async () => {
     const core = await answeringCore()
     core.llm.reply(ownerReply(ownConnection(core), OWNER_HEADLINE.replace("2026-10-10", "2026-10-11")))
+    // Nothing of the reply held up, so a deeper search follows: its model answers at once that nothing is recorded.
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const answer = await ask(core, TICKET_OWNER_QUESTION)
 
-    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(answerCalls(core)).toEqual([
+      { role: "answer.deep", calls: 1 },
+      { role: "answer.fast", calls: 1 }
+    ])
     expect(answer.lines).toEqual([])
     expect(core.platform.logger.records.find((record) => record.event === "timing")?.fields).toMatchObject({ lines: 0, droppedNumber: 1 })
   })
@@ -774,6 +799,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     core.llm
       .reply(ownerReply(db))
       .reply(ownerReply(db, OWNER_HEADLINE.replace(OWNER, "Sam Whitlock")))
+      // The deeper search that follows the reply none of whose lines held up.
+      .reply(["NOT_RECORDED\n"])
       .reply(["NOT_RECORDED\n"])
       .reply((request) => [`${STATUS_HEADLINE} [E${excerptTitled(request, TICKET_TITLE)}]\n- more on it is in the team's chat [E2]\n`])
     const owner = await ask(core, TICKET_OWNER_QUESTION)
@@ -792,7 +819,7 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       records.filter((record) => record.scope === "answer").map((record) => [record.event, record.fields.outcome, record.fields.reason])
     ).toEqual([
       ["timing", "cited", null],
-      ["timing", "not_recorded", "unsupported"],
+      ["timing", "not_recorded", "model_said_so"],
       ["timing", "not_recorded", "model_said_so"],
       ["timing", "cited", null]
     ])
@@ -2289,8 +2316,9 @@ describe("a core that checks what the lines of its answers claim", () => {
       })
     })
 
-    test("never shows such a line when its check takes 2,500 ms: with all three dropped so, the answer ends as not recorded, unsupported, and each call is kept as one that was cut", async () => {
+    test("never shows such a line when its check takes 2,500 ms: with all three dropped so, nothing of the reply held up, the deeper search that follows finds nothing either, and each check is kept as a call that was cut", async () => {
       const { core, answerId } = await askedAndHolding(2_500)
+      core.llm.reply(["NOT_RECORDED\n"])
       core.platform.clock.advance(2_499)
       const justBefore = await toldOf(core, answerId)
       core.platform.clock.advance(1)
@@ -2304,8 +2332,18 @@ describe("a core that checks what the lines of its answers claim", () => {
         lines: []
       })
       expect(answer.lines).toEqual([])
-      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
-      expect(await core.client.call("answer.get", { answerId })).toMatchObject({ state: "not_recorded", reason: "unsupported", lines: [] })
+      expect(stagesOf(core, answerId)).toEqual(["retrieving", "generating", "checking", "following_up", "generating"])
+      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+      expect(await core.client.call("answer.get", { answerId })).toMatchObject({
+        state: "not_recorded",
+        reason: "model_said_so",
+        lines: []
+      })
+      expect(answerCalls(core)).toEqual([
+        { role: "answer.deep", calls: 1 },
+        { role: "answer.fast", calls: 1 },
+        { role: "classify", calls: 3 }
+      ])
       expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT])
       expect(logged(core)).toMatchObject({ lines: 0, droppedHeld: 3 })
     })
