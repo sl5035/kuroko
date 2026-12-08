@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { failedCheck, type CheckName } from "../../../src/answer/checks"
-import type { EvidencePack } from "../../../src/answer/evidence"
+import { recordExcerpt, type EvidencePack } from "../../../src/answer/evidence"
 import { RECORD_FIELDS } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../../src/answer/prompts/fast"
@@ -21,6 +21,7 @@ import {
   timelineSummary
 } from "../../../src/answer/prompts/slow"
 import type { LlmTool } from "../../../src/models/types"
+import { chunkRow } from "../support"
 import { holds, workspaceAnswers } from "./support"
 
 // The turns of tool calls a note after a round can say are left.
@@ -49,6 +50,8 @@ const TIMELINES_SAID: readonly TimelineSaid[] = [
 ]
 // A question of no workspace's, as a run hands it to the note after a round.
 const QUESTION = "Who moved the audit log to cold storage, and why?"
+// A made-up issue of no workspace's, its key in its title.
+const ISSUE = chunkRow({ id: "made-up-issue", source: "linear", unitKind: "issue", title: "OPS-91 Move the audit log to cold storage" })
 const NO_EVIDENCE: EvidencePack = { excerpts: [], text: "" }
 const SCHEMA = z.record(z.string(), z.unknown())
 // The keywords the tools' schemas keep to, each one both providers' strict modes take. Bounds on a number, a length or a
@@ -80,8 +83,16 @@ function everyText(): string {
     SEARCH_FAILED,
     ...SEARCHES_SAID.map(searchSummary),
     ...READS_SAID.map(readSummary),
-    ...TIMELINES_SAID.map(timelineSummary)
+    ...TIMELINES_SAID.map(timelineSummary),
+    lookedUpLabel()
   ].join("\n---\n")
+}
+
+/** The label of a made-up issue's record looked up for a day: the words a look-up adds to a record's are the deeper search's. */
+function lookedUpLabel(): string {
+  const view = recordExcerpt({ chunk: ISSUE, lines: [] }, 9, Number.POSITIVE_INFINITY, "2025-03-14")
+  if (view === undefined) throw new Error("a record given no limit of room was not shown")
+  return view.label
 }
 
 /** A tool's input schema and every schema inside it, each as a strict mode reads it. */
@@ -112,10 +123,10 @@ function linkIn(text: string): CheckName | undefined {
 }
 
 describe("the deeper search's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, the words the user's notes come under included", () => {
+  test("has a version name, and its text is the text that name was given to, the words the user's notes come under and a looked-up record's label included", () => {
     expect(SLOW_PROMPT.version).toBe("slow-2")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("c9b00ff4a03aaaa23b41bd262d47fb02160319abde319179278c5a763872a365")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("ee880dd0e751e628c285a54dabfcfad4398a3ec5bacab0dc1139d02a3f7f20f4")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
