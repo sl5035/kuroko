@@ -71,7 +71,7 @@ export function enqueueFactsOwed(seams: { db: Db; clock: Clock; random: Random }
 export function factDerivationHandlers(seams: FactsSeams): JobHandlers {
   return {
     [FACTS_JOB]: (payload) => {
-      tell(seams, deriveFacts(seams, OBJECT_REF_SCHEMA.parse(payload)))
+      tellSubjectsChanged(seams, deriveFacts(seams, OBJECT_REF_SCHEMA.parse(payload)))
     }
   }
 }
@@ -84,7 +84,7 @@ export function bringFactsUpToDate(seams: FactsSeams, subjectId: string): void {
   const { accountId, source, objectId } = readEntity(seams.db, subjectId) ?? {}
   // A topic is no object of any source, and has no record of its own.
   if (typeof accountId !== "string" || typeof source !== "string" || typeof objectId !== "string") return
-  tell(seams, deriveFacts(seams, { accountId, source, objectId }))
+  tellSubjectsChanged(seams, deriveFacts(seams, { accountId, source, objectId }))
 }
 
 /**
@@ -138,8 +138,8 @@ export function rereadItemFacts(seams: Omit<FactsSeams, "onFactsChanged">, item:
   })
 }
 
-/** Tells whoever listens which subjects' facts a reading changed, each once, and nobody when it changed none. */
-function tell({ onFactsChanged }: FactsSeams, changed: readonly FactKey[]): void {
+/** Tells whoever listens which subjects' facts changed, each once, and nobody when none did. */
+export function tellSubjectsChanged({ onFactsChanged }: Pick<FactsSeams, "onFactsChanged">, changed: readonly FactKey[]): void {
   const subjectIds = [...new Set(changed.map((key) => key.subjectId))]
   if (subjectIds.length > 0) onFactsChanged?.(subjectIds)
 }

@@ -9,7 +9,7 @@ import { livePlacements, objectsOfKinds, type LivePlacement, type ObjectRef } fr
 import { timelineKeys, type KeyWrite } from "../store/facts"
 import { deriveUnit, type DeriveSeams } from "./derive"
 import { failureCode, isoTime } from "./encoding"
-import { rereadItemFacts, type ItemReread } from "./facts"
+import { rereadItemFacts, tellSubjectsChanged, type ItemReread } from "./facts"
 import { hasUnit, unitKeyOf } from "./units"
 
 export interface RebuildResult {
@@ -155,7 +155,7 @@ function readItemAgain(seams: TimelineRebuildSeams, item: ObjectRef, counts: Tim
   if (found.found === "same") return
   counts.itemsReplaced += 1
   counts.keysChangedByItems += found.changed.length
-  tell(seams, found.changed)
+  tellSubjectsChanged(seams, found.changed)
 }
 
 /** Folds a key again and counts what writing it took; one that cannot be folded keeps what it had, and its error is logged. */
@@ -182,13 +182,7 @@ function foldKeyAgain(seams: TimelineRebuildSeams, key: FactKey, counts: Timelin
   // Counted, and named by its predicate alone, which passed the rules: what was said of the subject stays out of the log.
   seams.logger.warn("ingest", "timeline_key_differs", { predicate: key.predicate, retracted, inserted, relinked })
   // Evidence linked again changes no value and no time that a client read.
-  if (retracted + inserted > 0) tell(seams, [key])
-}
-
-/** Tells whoever listens which subjects' facts changed, each once, and nobody when none did. */
-function tell({ onFactsChanged }: TimelineRebuildSeams, changed: readonly FactKey[]): void {
-  const subjectIds = [...new Set(changed.map((key) => key.subjectId))]
-  if (subjectIds.length > 0) onFactsChanged?.(subjectIds)
+  if (retracted + inserted > 0) tellSubjectsChanged(seams, [key])
 }
 
 /** A listing read a page at a time, each page beginning after the last row of the one before, with a turn of the event loop between two. */
