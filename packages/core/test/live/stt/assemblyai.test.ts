@@ -118,19 +118,12 @@ describe("the connection an AssemblyAI stream asks for", () => {
     expect(JSON.parse(withKeyterms.searchParams.get("language_codes") ?? "null")).toEqual(["en"])
   })
 
-  test("carries the key terms it was opened with as a JSON list", () => {
+  // A list of names can outgrow what an address may hold, and a handshake refused for that fails each stream opened in its place.
+  test("carries no key term, whatever the stream was opened with", () => {
     const url = new URL(connecting({ keyterms: ["Priya Raman", "billing migration", "PLAT-2291"] }).socket.url)
 
-    expect(JSON.parse(url.searchParams.get("keyterms_prompt") ?? "null")).toEqual(["Priya Raman", "billing migration", "PLAT-2291"])
-  })
-
-  test("carries the first hundred key terms of fifty characters or fewer, in the order they were given", () => {
-    const tooLong = "x".repeat(51)
-    const justFits = "y".repeat(50)
-    const terms = Array.from({ length: 103 }, (_value, index) => `term ${index}`)
-    const url = new URL(connecting({ keyterms: [tooLong, justFits, ...terms] }).socket.url)
-
-    expect(JSON.parse(url.searchParams.get("keyterms_prompt") ?? "null")).toEqual([justFits, ...terms.slice(0, 99)])
+    expect(url.searchParams.has("keyterms_prompt")).toBe(false)
+    expect(url.href).not.toContain("Priya")
   })
 
   test("carries the key in the Authorization header, bare, and nowhere else", () => {
@@ -152,14 +145,7 @@ describe("the connection an AssemblyAI stream asks for", () => {
     const url = new URL(socket.url)
 
     expect(`${url.origin}${url.pathname}`).toBe("ws://localhost:8787/relay")
-    expect([...url.searchParams.keys()]).toEqual([
-      "speech_model",
-      "sample_rate",
-      "encoding",
-      "inactivity_timeout",
-      "language_codes",
-      "keyterms_prompt"
-    ])
+    expect([...url.searchParams.keys()]).toEqual(["speech_model", "sample_rate", "encoding", "inactivity_timeout", "language_codes"])
     expect(socket.options).toEqual({ headers: { Authorization: KEY } })
   })
 
@@ -384,12 +370,41 @@ describe("what an AssemblyAI stream hears", () => {
 })
 
 describe("the key terms of an AssemblyAI stream", () => {
+  test("are sent in an UpdateConfiguration message once the session has begun, and not before", () => {
+    const { stream, socket } = connecting({ keyterms: ["Priya Raman", "billing migration", "PLAT-2291"] })
+    stream.send(audio(0, 1_600))
+    socket.open()
+    const sentOnceOpen = kindsOf(socket)
+    socket.deliver(BEGIN)
+
+    expect(sentOnceOpen).toEqual(["audio"])
+    expect(audioOf(socket)).toEqual([Array.from(audio(0, 1_600))])
+    expect(kindsOf(socket)).toEqual(["audio", "text"])
+    expect(textsOf(socket)).toEqual([{ type: "UpdateConfiguration", keyterms_prompt: ["Priya Raman", "billing migration", "PLAT-2291"] }])
+  })
+
+  test("are not mentioned when the stream is opened with none", () => {
+    const { socket } = streaming()
+
+    expect(socket.sent).toEqual([])
+  })
+
+  test("are the first hundred of fifty characters or fewer of those the stream was opened with, in the order they were given", () => {
+    const tooLong = "x".repeat(51)
+    const justFits = "y".repeat(50)
+    const terms = Array.from({ length: 103 }, (_value, index) => `term ${index}`)
+    const { socket } = streaming([tooLong, justFits, ...terms])
+
+    expect(textsOf(socket)).toEqual([{ type: "UpdateConfiguration", keyterms_prompt: [justFits, ...terms.slice(0, 99)] }])
+  })
+
   test("are replaced mid-stream by an UpdateConfiguration message, and cleared by an empty list", () => {
     const { stream, socket } = streaming(["Priya Raman"])
     stream.updateKeyterms(["Tomas Lindqvist", "billing migration"])
     stream.updateKeyterms([])
 
     expect(textsOf(socket)).toEqual([
+      { type: "UpdateConfiguration", keyterms_prompt: ["Priya Raman"] },
       { type: "UpdateConfiguration", keyterms_prompt: ["Tomas Lindqvist", "billing migration"] },
       { type: "UpdateConfiguration", keyterms_prompt: [] }
     ])
