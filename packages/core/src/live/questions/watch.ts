@@ -10,7 +10,7 @@ import type { MeetingChannel, MeetingLine } from "../../store/meetings"
 import { classify, type ClassifierResult } from "./classifier"
 import { namesIn, type NameLookup } from "./names"
 import { TRIGGER_PROMPT } from "./prompt"
-import { isCandidate, judgedText, readLine, type LineFeatures } from "./rules"
+import { hasEndMark, isCandidate, judgedText, readLine, type LineFeatures } from "./rules"
 
 /** The same channel's next line beginning within this long of the end of a turn with no end mark makes the two one turn. */
 export const SUPERSEDE_GAP_MS = 1_200
@@ -95,15 +95,35 @@ export interface QuestionWatchDeps {
 
 const SCOPE = "live"
 
-/** The other side's lines stored since its last turn's end. */
+/** The other side's lines stored since its last turn's end, after the text of any turn carried into them. */
 interface Turn {
   /** Where its first line begins, in milliseconds into the meeting. */
   startMs: number
   firstSeq: number
   lastSeq: number
+  /** The judged text of a turn carried into it, if one was, and then the texts of its own lines. */
   texts: string[]
-  /** The kept lines as they were when its first line was stored, oldest first. */
+  /** The kept lines as they were when its first line was stored, oldest first; a carried turn's own once one is carried. */
   before: readonly MeetingLine[]
+  /** Whether an earlier turn's text was carried into it. */
+  joined: boolean
+  /** Whether it holds a text carried on after the classifier called it unfinished: such a text is carried on so only once. */
+  afterUnfinished: boolean
+  /** The turn before, when only the classifier's verdict on it, still to come, may carry it into this one. */
+  waitingOn: EndedTurn | null
+}
+
+/** A turn of the other side that has ended, as the next line of that side may carry it on. */
+interface EndedTurn {
+  /** Where it ended, in milliseconds into the meeting. */
+  turnEndMs: number
+  /** Its judged text. */
+  text: string
+  firstSeq: number
+  before: readonly MeetingLine[]
+  afterUnfinished: boolean
+  /** The work on its candidate, once the classifier is asked about it. */
+  work: Work | null
 }
 
 /** A candidate whose request was started, with its record as it now stands and what ends its work. */
@@ -126,6 +146,8 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
   const { db, clock, random, logger, runner } = deps
   let watched: string | null = null
   let turn: Turn | null = null
+  // The other side's last turn that ended, until the next line of that side looks at it.
+  let last: EndedTurn | null = null
   // The last lines of either channel that are no echo, oldest first by number: an echo is the other side's line heard twice.
   let kept: readonly MeetingLine[] = []
   // When the classifier was asked within the last minute, on the monotonic clock.
@@ -143,6 +165,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
   function letGo(): void {
     endAll()
     turn = null
+    last = null
     kept = []
   }
 
@@ -150,14 +173,59 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     for (const work of [...working]) end(work, "stopped")
   }
 
+  /** A line of the other side joins its turn; the first after a turn's end looks once at the turn that ended. */
+  function addToTurn(line: MeetingLine): void {
+    if (turn === null) {
+      const opened: Turn = {
+        startMs: line.startMs,
+        firstSeq: line.seq,
+        lastSeq: line.seq,
+        texts: [],
+        before: kept,
+        joined: false,
+        afterUnfinished: false,
+        waitingOn: null
+      }
+      if (last !== null) lookBack(opened, last)
+      last = null
+      turn = opened
+    }
+    turn.lastSeq = line.seq
+    turn.texts.push(line.text)
+  }
+
+  /** Carries the turn that ended into the one just opened when the other side went on at once, or broke off as the classifier found. */
+  function lookBack(opened: Turn, ended: EndedTurn): void {
+    const gapMs = opened.startMs - ended.turnEndMs
+    if (gapMs < SUPERSEDE_GAP_MS && !hasEndMark(ended.text)) {
+      if (ended.work !== null) end(ended.work, "superseded")
+      carry(opened, ended, false)
+    } else if (gapMs < UNFINISHED_KEEP_MS && !ended.afterUnfinished && ended.work !== null) {
+      // A verdict still to come carries it on when it comes, if the turn just opened has not ended by then.
+      if (ended.work.record.verdict === "unfinished") carry(opened, ended, true)
+      else if (ended.work.record.outcome === "pending") opened.waitingOn = ended
+    }
+  }
+
+  function carry(into: Turn, ended: EndedTurn, unfinished: boolean): void {
+    into.texts.unshift(ended.text)
+    into.firstSeq = ended.firstSeq
+    into.before = ended.before
+    into.joined = true
+    into.afterUnfinished = unfinished || ended.afterUnfinished
+  }
+
   /** Reads a turn of the other side that has ended, and puts it to the classifier when the rules take it for a question. */
   function judge(meetingId: string, ended: Turn, turnEndMs: number): void {
     const text = judgedText(ended.texts)
     const features = readLine(text)
+    const { firstSeq, lastSeq, before, joined, afterUnfinished } = ended
+    // Judged or not, rationed or asked, it is the turn the next line looks at.
+    const gone: EndedTurn = { turnEndMs, text, firstSeq, before, afterUnfinished, work: null }
+    last = gone
     if (!isCandidate(features)) return
     const heardAt = clock.monotonic()
     calls = calls.filter((at) => heardAt - at < CLASSIFIER_WINDOW_MS)
-    const { firstSeq, lastSeq } = ended
     const { words, shape, mark } = features
     const record: CandidateRecord = {
       id: newId(clock, random),
@@ -169,7 +237,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
       shape,
       mark,
       names: 0,
-      joined: false,
+      joined,
       promptVersion: TRIGGER_PROMPT.version,
       verdict: null,
       kind: null,
@@ -188,7 +256,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     const { id } = record
     const controller = new AbortController()
     const { signal } = controller
-    const candidate: Candidate = { id, meetingId, text, firstSeq, lastSeq, turnEndMs, features, names: [], joined: false, heardAt, signal }
+    const candidate: Candidate = { id, meetingId, text, firstSeq, lastSeq, turnEndMs, features, names: [], joined, heardAt, signal }
     const work: Work = {
       candidate,
       record,
@@ -196,7 +264,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
       cancelDeadline: clock.setTimeout(() => end(work, "deadline"), CANDIDATE_DEADLINE_MS)
     }
     // Started before the rest: the request goes out once the core's thread is free, so what follows comes out of its 2,500 ms.
-    void classify(runner, clock, { heard: text, before: ended.before }, { signal, purposeRef: id })
+    void classify(runner, clock, { heard: text, before }, { signal, purposeRef: id })
       .then((result) => answered(work, result))
       .catch((err: unknown) => threw(work, err))
     const names = namesIn(text, deps.lookUp)
@@ -204,6 +272,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     work.record = { ...work.record, names: names.length }
     write(work.record, () => insertCandidate(db, work.record))
     working.add(work)
+    gone.work = work
     tell(work, () => deps.listener.nominated(work.candidate))
   }
 
@@ -221,6 +290,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     if (verdict !== "ask" || kind === null) end(work, "declined")
     else if (!deps.enabled()) end(work, "stopped")
     else tell(work, () => deps.listener.asked(work.candidate, kind))
+    if (verdict === "unfinished" && turn?.waitingOn?.work === work) carry(turn, turn.waitingOn, true)
   }
 
   /** What neither the classifier nor the taking of its answer was to throw: a candidate still asked fails, and its work ends. */
@@ -237,8 +307,13 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     if (!working.delete(work)) return
     work.cancelDeadline()
     work.controller.abort(new CandidateEndedError(why))
-    if (work.record.outcome !== "pending" || why === "declined") return
-    settle(work, { outcome: UNANSWERED[why], verdict: null, kind: null, classifyMs: null }, why === "deadline" ? "timeout" : undefined)
+    const { outcome, verdict, kind, classifyMs } = work.record
+    if (outcome === "pending" && why !== "declined") {
+      settle(work, { outcome: UNANSWERED[why], verdict: null, kind: null, classifyMs: null }, why === "deadline" ? "timeout" : undefined)
+    } else if (outcome === "judged" && why === "superseded") {
+      // An ask already handed on keeps its verdict: what came of it is that its turn went on.
+      settle(work, { outcome: "superseded", verdict, kind, classifyMs })
+    }
   }
 
   function settle(work: Work, ending: CandidateEnding, failure?: string): void {
@@ -274,11 +349,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
   return {
     stored(line) {
       follow(line.meetingId)
-      if (line.channel === "system") {
-        turn ??= { startMs: line.startMs, firstSeq: line.seq, lastSeq: line.seq, texts: [], before: kept }
-        turn.lastSeq = line.seq
-        turn.texts.push(line.text)
-      }
+      if (line.channel === "system") addToTurn(line)
       if (!line.echo) kept = [...kept, line].sort((a, b) => a.seq - b.seq).slice(-LINES_BEFORE)
     },
     turnEnded(meetingId, channel, atMs) {
