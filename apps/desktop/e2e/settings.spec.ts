@@ -236,7 +236,9 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
 
   // With no key for a model that answers, Models says so, and where one goes.
   await showSection(settings, "Models")
-  const noAnswerKey = settings.getByText("No key for a model that answers is set yet, so Kuroko can't answer. Add one under Keys.")
+  const noAnswerKey = settings.getByText(
+    "No key for a model that answers is set yet, so Kuroko answers only a plain question about one issue, from the record. Add one under Keys."
+  )
   await expect(noAnswerKey).toBeVisible()
 
   // What the shell will not take as a key is not saved, and the row says why in the shell's own words.

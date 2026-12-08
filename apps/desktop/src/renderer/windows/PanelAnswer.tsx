@@ -54,6 +54,7 @@ const VERDICTS: Record<AnswerVerdict, { mark: LucideIcon; label: string }> = {
 
 const CHIP = "mx-0.5 inline-flex h-4 min-w-4 select-none items-center justify-center rounded px-1 align-middle text-meta font-medium"
 // One width for the three words, a little over the widest's ("Not confirmed"), so that a check that settles moves no text.
+// The record's words are wider, and never change, since no model checks a line composed from the record: no text moves for them.
 const CHECK_CHIP = "min-w-[7.75em] bg-white/[0.06]"
 
 /** Opens the settings window on Keys, which is where a key is added. */
@@ -112,7 +113,7 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
               </span>
             )}
             <span title={checkReasonInWords(line)} className={cn(CHIP, CHECK_CHIP, CHECKS[line.state])}>
-              {checkInWords(line.state)}
+              {checkInWords(line)}
             </span>
           </p>
         )
@@ -145,7 +146,7 @@ function WithdrawnLine({ line }: { line: AnswerLine }) {
   return (
     <p className={line.kind === "bullet" ? "pl-3 text-ui text-fg-3" : "text-ui text-fg-3"}>
       <Undo2 aria-hidden className="mr-1 inline h-3 w-3 align-[-1px] text-amber-200" />
-      <span className="font-medium text-amber-200">{checkInWords(line.state)}</span>
+      <span className="font-medium text-amber-200">{checkInWords(line)}</span>
       {` · ${checkReasonInWords(line)}`}
     </p>
   )

@@ -22,7 +22,12 @@ export interface KeyGroup {
 
 // The purposes in the order the settings window lists them.
 const PURPOSES: Record<KeyPurpose, Pick<KeyGroup, "label" | "about">> = {
-  answers: { label: t("Answers"), about: t("Kuroko needs one of these keys to answer. Search by meaning needs OpenAI's.") },
+  answers: {
+    label: t("Answers"),
+    about: t(
+      "Kuroko needs one of these keys to answer, except a plain question about one issue, which it answers from the record. Search by meaning needs OpenAI's."
+    )
+  },
   speech: { label: t("Speech-to-text"), about: t("Kuroko needs one of these keys to listen to a meeting.") }
 }
 
