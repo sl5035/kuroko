@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { principalIdOf } from "../../src/ledger/ids"
 import { recordPerson } from "../../src/ledger/people"
 import type { Candidate, CandidateListener } from "../../src/live/questions/watch"
-import { insertAccount, meetingCandidates, writeSettings, type Db, type NameMatch } from "../../src/store/index"
+import { insertAccount, meetingCandidates, meetingLines, writeSettings, type Db, type NameMatch } from "../../src/store/index"
 import { eventLoopTurn, liveParts } from "./support"
 
 const CONNECTION = "connection-1"
@@ -10,6 +10,10 @@ const QUESTION = "Who owns the heron budget now?"
 // A question of the other side that names a person a tracker knows, by the whole name and by the first: one person.
 const NAMED = "Has Wren Halloway signed off the heron budget?"
 const LATER = "Who approved the heron budget in the end?"
+// What the user and the other side say while the switch is off.
+const MINE = "My private aside about the salmon payroll."
+const THEIRS = "We merged the walrus change on Monday."
+const ASIDE = "Before we start, a private matter of the salmon payroll."
 const TRACKER = "acct-tracker"
 const CREATED = "2026-10-01T09:30:00.000Z"
 const ASK_OWNER = JSON.stringify({ verdict: "ask", kind: "owner" })
@@ -52,6 +56,19 @@ async function theyAsk({ sessionService }: Parts, text: string, startMs: number,
   sessionService.session.transcriptEvent(CONNECTION, { type: "final", channel: "system", text, startMs, endMs })
   sessionService.session.transcriptEvent(CONNECTION, { type: "turnEnd", channel: "system", atMs: endMs + 50 })
   await eventLoopTurn()
+}
+
+/** The user says one line and their turn ends; the line is stored once the echo filter has held it, well within 3,000 ms. */
+async function userSays({ bench, sessionService }: Parts, text: string, startMs: number, endMs: number): Promise<void> {
+  sessionService.session.transcriptEvent(CONNECTION, { type: "final", channel: "microphone", text, startMs, endMs })
+  sessionService.session.transcriptEvent(CONNECTION, { type: "turnEnd", channel: "microphone", atMs: endMs + 50 })
+  bench.clock.advance(3_000)
+  await eventLoopTurn()
+}
+
+/** The channel of each line the meeting holds, in order. */
+function channelsOf({ bench }: Parts, meetingId: string): string[] {
+  return meetingLines(bench.db, meetingId).map(({ channel }) => channel)
 }
 
 /** The calls the meter kept, by role and by what they were made for. */
@@ -111,6 +128,45 @@ describe("the watch for questions a core builds", () => {
     expect(meetingCandidates(bench.db, meetingId).map(({ turnEndMs, outcome }) => [turnEndMs, outcome])).toEqual([[1_950, "judged"]])
     expect(modelCalls(parts).map(({ role }) => role)).toEqual(["classify"])
     bench.logger.assertNoContent([QUESTION, LATER])
+  })
+
+  test("sends nothing said while the switch was off once it is on: neither a line of the user's nor a turn of the other side's", async () => {
+    const parts = liveParts({ modelKeys: ["openai"] })
+    const { bench, sessionService, llms } = parts
+    llms.openai.replyAlways([ASK_OWNER])
+    const { meetingId } = sessionService.session.start({ connectionId: CONNECTION, keep: true, source: "transcript" })
+
+    await userSays(parts, MINE, 100, 900)
+    await theyAsk(parts, THEIRS, 3_200, 4_000)
+    const off = {
+      lines: channelsOf(parts, meetingId),
+      requests: llms.openai.requests.length,
+      records: meetingCandidates(bench.db, meetingId)
+    }
+    setSwitch(parts, "chips")
+    await theyAsk(parts, QUESTION, 60_000, 61_000)
+
+    expect(off).toEqual({ lines: ["microphone", "system"], requests: 0, records: [] })
+    expect(llms.openai.requests.map(({ messages }) => messages)).toEqual([[{ role: "user", text: `<heard>${QUESTION}</heard>` }]])
+    bench.logger.assertNoContent([MINE, THEIRS, QUESTION])
+  })
+
+  test("judges a turn under way as the switch is turned on from its first line stored after, and sends nothing the other side said before", async () => {
+    const parts = liveParts({ modelKeys: ["openai"] })
+    const { bench, sessionService, llms } = parts
+    llms.openai.replyAlways([ASK_OWNER])
+    const { meetingId } = sessionService.session.start({ connectionId: CONNECTION, keep: true, source: "transcript" })
+
+    sessionService.session.transcriptEvent(CONNECTION, { type: "final", channel: "system", text: ASIDE, startMs: 100, endMs: 900 })
+    await eventLoopTurn()
+    const off = channelsOf(parts, meetingId)
+    setSwitch(parts, "chips")
+    await theyAsk(parts, QUESTION, 1_000, 2_000)
+
+    expect(off).toEqual(["system"])
+    expect(llms.openai.requests.map(({ messages }) => messages)).toEqual([[{ role: "user", text: `<heard>${QUESTION}</heard>` }]])
+    expect(meetingCandidates(bench.db, meetingId)).toMatchObject([{ firstSeq: 2, lastSeq: 2, words: 6, joined: false }])
+    bench.logger.assertNoContent([ASIDE, QUESTION])
   })
 
   test("hands the candidate to the listener it was built with: nominated as its request goes out, and asked once the model finds it asks", async () => {

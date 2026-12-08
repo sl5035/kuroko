@@ -89,8 +89,8 @@ describe("the watch for questions, at a turn's end", () => {
     ])
     expect(bench.told).toEqual(["nominated 1 at 0", "asked 1 owner at 300"])
     expect(calls(bench.models.db)).toMatchObject([{ role: "classify", outcome: "ok", purposeRef: id }])
-    // Once at the turn's end, and once more before the ask is handed on.
-    expect(bench.switchAsked).toBe(2)
+    // At the line, at the turn's end, and once more before the ask is handed on.
+    expect(bench.switchAsked).toBe(3)
   })
 
   test("never judges the microphone, whose turn's end ends nothing of the other side's and whose lines are shown behind You, never an echo", async () => {
@@ -119,7 +119,8 @@ describe("the watch for questions, at a turn's end", () => {
       ].join("\n")
     ])
     expect(records(bench)).toMatchObject([{ firstSeq: 4, lastSeq: 5 }])
-    expect(bench.switchAsked).toBe(2)
+    // At each of the five lines, the echo's too, and at the other side's two turn ends: never at the microphone's.
+    expect(bench.switchAsked).toBe(7)
   })
 
   test("makes a candidate of a question of four words as the rules count them, and not of one of three", async () => {
@@ -367,7 +368,7 @@ describe("the watch for questions, and the classifier", () => {
 })
 
 describe("the watch for questions, and its switch", () => {
-  test("does nothing with the switch off, not even a lookup, a timer or a line of the log, and judges the next turn once it is on", async () => {
+  test("does nothing with the switch off, not even a lookup, a timer or a line of the log, and once it is on judges the next turn alone", async () => {
     const bench = openWatchBench()
     bench.on = false
     bench.known.set("heron", [HERON])
@@ -388,8 +389,29 @@ describe("the watch for questions, and its switch", () => {
     await bench.clock.turn()
 
     expect(off).toEqual({ requests: 0, records: [], looked: [], log: [], timers: 0, told: [] })
-    expect(messages(bench)).toEqual([[...shownBefore([["system", SIGN_OFF]]), `<heard>${CENSUS}</heard>`].join("\n")])
+    expect(messages(bench)).toEqual([`<heard>${CENSUS}</heard>`])
     expect(records(bench)).toMatchObject([{ firstSeq: 2, outcome: "judged" }])
+  })
+
+  test("lets go of the turn under way and the lines before at a line stored with the switch off, the user's too, and ends no work there", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.reply([{ pauseMs: 300 }, verdict("ask", "owner")]).replyAlways([verdict("no", "other")])
+
+    turnOf(bench, SIGN_OFF)
+    say(bench, "system", "Is the okapi census")
+    bench.on = false
+    say(bench, "microphone", "Sorry, my line dropped for a moment.")
+    bench.on = true
+    await wait(bench, 300)
+    turnOf(bench, "still due on Friday?")
+    await bench.clock.turn()
+
+    expect(messages(bench)).toEqual([`<heard>${SIGN_OFF}</heard>`, "<heard>still due on Friday?</heard>"])
+    expect(bench.told).toEqual(["nominated 1 at 0", "asked 1 owner at 300", "nominated 2 at 300", "ended 2 declined at 300"])
+    expect(records(bench)).toMatchObject([
+      { firstSeq: 1, lastSeq: 1, outcome: "judged", verdict: "ask" },
+      { firstSeq: 4, lastSeq: 4, joined: false, outcome: "judged", verdict: "no" }
+    ])
   })
 
   test("hands nothing on once the switch is turned off between a turn's end and its ask: the record keeps the ask, and the work stops", async () => {
@@ -518,6 +540,8 @@ describe("the watch for questions, letting go", () => {
     expect(heard(bench)).toEqual([CENSUS])
     expect(meetingCandidates(bench.models.db, MEETING)).toEqual([])
     expect(records(bench)).toMatchObject([{ meetingId: "meeting-2", firstSeq: 1, lastSeq: 1, outcome: "judged" }])
+    // The end of the turn left open, said in the meeting before, does not even ask the switch.
+    expect(bench.switchAsked).toBe(4)
   })
 })
 

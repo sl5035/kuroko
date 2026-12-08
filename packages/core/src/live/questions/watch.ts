@@ -88,7 +88,7 @@ export interface QuestionWatchDeps {
   logger: Logger
   runner: Pick<ModelRunner, "stream">
   lookUp: NameLookup
-  /** Whether the user has chips on: asked at each end of a turn of the other side and before an ask is handed on. */
+  /** Whether the user has chips on: asked at each stored line, at each end of a turn of the other side and before an ask is handed on. */
   enabled(): boolean
   listener: CandidateListener
 }
@@ -150,6 +150,8 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
   let last: EndedTurn | null = null
   // The last lines of either channel that are no echo, oldest first by number: an echo is the other side's line heard twice.
   let kept: readonly MeetingLine[] = []
+  // Whether the other side said a line since its last turn's end, held or dropped with the switch off: only then does that end act.
+  let otherSideSpoke = false
   // When the classifier was asked within the last minute, on the monotonic clock.
   let calls: number[] = []
   // The candidates whose work has not ended.
@@ -164,6 +166,12 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
 
   function letGo(): void {
     endAll()
+    forget()
+    otherSideSpoke = false
+  }
+
+  /** Drops every line the watch holds, so that none of them is joined, carried or shown to the classifier. */
+  function forget(): void {
     turn = null
     last = null
     kept = []
@@ -360,16 +368,23 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
   return {
     stored(line) {
       follow(line.meetingId)
+      if (line.channel === "system") otherSideSpoke = true
+      if (!deps.enabled()) {
+        // Nothing said with the switch off, nor before it, is ever shown; no work ends here, as the user's line must end none.
+        forget()
+        return
+      }
       if (line.channel === "system") addToTurn(line)
       if (!line.echo) kept = [...kept, line].sort((a, b) => a.seq - b.seq).slice(-LINES_BEFORE)
     },
     turnEnded(meetingId, channel, atMs) {
       follow(meetingId)
+      if (channel !== "system" || !otherSideSpoke) return
       const ended = turn
-      if (channel !== "system" || ended === null) return
       turn = null
-      if (deps.enabled()) judge(meetingId, ended, atMs)
-      else endAll()
+      otherSideSpoke = false
+      if (!deps.enabled()) endAll()
+      else if (ended !== null) judge(meetingId, ended, atMs)
     },
     stop: letGo
   }

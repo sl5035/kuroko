@@ -506,7 +506,15 @@ describe("the watch for questions, when a turn breaks off", () => {
 describe("the watch for questions, forgetting what it would carry on", () => {
   test.each<[string, (bench: WatchBench) => void]>([
     ["a stop", (bench) => bench.watch.stop()],
-    ["the start of another meeting", (bench) => openMeeting(bench, "meeting-2")]
+    ["the start of another meeting", (bench) => openMeeting(bench, "meeting-2")],
+    [
+      "a line of the user's stored with the switch off",
+      (bench) => {
+        bench.on = false
+        say(bench, "microphone", "Sorry, go on.")
+        bench.on = true
+      }
+    ]
   ])("forgets the turn it would carry on after %s: the other side going on at once is judged alone", async (_after, letGo) => {
     const bench = openWatchBench()
     bench.models.openai.replyAlways([verdict("no", "other")])
