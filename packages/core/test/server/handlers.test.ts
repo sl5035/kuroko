@@ -105,6 +105,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     configurationMayHaveChanged: () => {},
     secretSet: () => {},
     credentialsMayHaveChanged: () => {},
+    foldersMayHaveChanged: () => {},
     stopReads: () => {},
     stopChecks: () => {},
     releaseGrant: () => {},

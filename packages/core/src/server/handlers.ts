@@ -86,6 +86,8 @@ export interface HandlerDependencies extends DevDependencies {
    * the account's removal is stored and while its secrets are still held; it hands any request to the HTTP seam before it returns.
    */
   releaseGrant(account: SourceAccount): void
+  /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
+  foldersMayHaveChanged(): void
   /** Told that the Mac woke from sleep: what is read in the background is read again at once. */
   resumed(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */

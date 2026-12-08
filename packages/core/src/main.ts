@@ -12,6 +12,7 @@ import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
+import { createFolderWatches } from "./ingest/folderWatches"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
@@ -476,6 +477,7 @@ async function serve(parts: Parts): Promise<Core> {
   // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
   // stays when the source's last credential goes.
   const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  const watches = createFolderWatches({ ...seams, folderWatch: platform.folderWatch, wake: () => scheduler.wake() })
   const stops = createAccountStops()
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
@@ -626,6 +628,7 @@ async function serve(parts: Parts): Promise<Core> {
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
     releaseGrant: (account) => releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account),
+    foldersMayHaveChanged: () => void watches.mayHaveChanged(),
     secretSet(accountId) {
       sourceHosts.mayHaveChanged()
       queueReads({ db, clock, random }, accountId)
@@ -638,6 +641,8 @@ async function serve(parts: Parts): Promise<Core> {
       queueReads({ db, clock, random })
       requestCalendarRead({ db, clock, random, settings })
       scheduler.wake()
+      // A folder whose watch was refused or ended is watched again: the Mac may wake to a disk that was away.
+      void watches.mayHaveChanged()
     },
     configurationMayHaveChanged() {
       // Where a source is reached is a setting too.
@@ -668,6 +673,8 @@ async function serve(parts: Parts): Promise<Core> {
     meetings.suggestions.stop()
     // While the socket still carries their end to whoever follows them, and well before the store closes.
     answers.cancelAll()
+    // A watch keeps the process alive, and a change it told later would queue a read in a store that is closing.
+    watches.close()
     await closeSocket()
     try {
       // The store stays open until the background work has let go of it.
@@ -695,6 +702,8 @@ async function serve(parts: Parts): Promise<Core> {
   }
   // Begun last, so that a start that fails has no background work to stop before its store is closed.
   scheduler.start()
+  // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
+  void watches.mayHaveChanged()
   return { paths, socketPath: paths.socket, stop, stopped }
 }
 

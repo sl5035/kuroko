@@ -62,6 +62,8 @@ export interface SourcesDependencies extends ConnectorSeams {
    * the account's removal is stored and while its secrets are still held; it hands any request to the HTTP seam before it returns.
    */
   releaseGrant(account: SourceAccount): void
+  /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
+  foldersMayHaveChanged(): void
 }
 
 type SourcesHandlers = Pick<
@@ -105,8 +107,8 @@ const CALENDAR_ONLY =
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet, credentialsMayHaveChanged } =
-    dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet } = dependencies
+  const { credentialsMayHaveChanged, foldersMayHaveChanged } = dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -269,6 +271,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       })
       // Once the choice is stored: a read that is under way read by what was chosen before, and its stream is read anew if still chosen.
       stopReads(accountId)
+      foldersMayHaveChanged()
       wake()
       changed(context, accountId)
       return {}
@@ -284,6 +287,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         dropWaitingCheck(seams, accountId)
       })
       stopReads(accountId)
+      foldersMayHaveChanged()
       changed(context, accountId)
       return {}
     },
@@ -298,6 +302,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         queueRefetches(seams, accountId, state.streams)
         queueDailyCheck(seams, accountId)
       })
+      foldersMayHaveChanged()
       wake()
       changed(context, accountId)
       return {}
@@ -349,6 +354,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       stopChecks(accountId)
       // While the account's secrets are still held: a revocation is asked with them, and their source's hosts leave the list with them.
       dependencies.releaseGrant(account)
+      foldersMayHaveChanged()
       // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
       takeCandidate(secrets, accountId)

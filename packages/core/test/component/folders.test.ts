@@ -5,7 +5,7 @@ import type { Client, MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { isoTime } from "../../src/ingest/encoding"
 import { openDatabase, type Db } from "../../src/store/index"
-import { FakeClock, type TestCore } from "../../src/testing/index"
+import { FakeClock, ScriptedFolderWatch, type TestCore } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { ownTestCore } from "../server/support"
 
@@ -51,6 +51,15 @@ async function caughtUp({ client, platform }: TestCore, own: Db): Promise<void> 
     await client.call("health", {})
   }
   throw new Error("the background work did not take every job that was due")
+}
+
+/**
+ * Has the background work rest until its next job's time: after each job it waits for the clock to move, even by nothing, and
+ * takes whatever is due then. From here on, a job queued for now runs only if whoever queued it wakes the work.
+ */
+async function atRest({ client, platform }: TestCore): Promise<void> {
+  platform.clock.advance(0)
+  await client.call("health", {})
 }
 
 /** Connects the folder, checks it and sets it up to be read whole, as the panel does, and lets the core read it. */
@@ -123,5 +132,89 @@ describe("a core that reads a folder on this Mac", () => {
     expect(denied).toEqual({ events: { events: 1 }, failures: [{ reason: "denied" }] })
     // The read yielded the version the log holds: the log stored nothing of it again, and the file's failure ended.
     expect(stored()).toEqual(read)
+  })
+
+  test("a change in a watched folder leads to a read of it", async () => {
+    const folder = folderOf({ "Harbour plan.md": "# Harbour plan\n\nThe quillwort survey starts on Monday.\n" })
+    const testCore = await ownTestCore({ clock: new FakeClock(Date.parse(NOW)) })
+    const { client, platform } = testCore
+    const own = ownConnection(testCore)
+    const accountId = await connectedFolder(testCore, own, folder)
+    // Until the stream's poll, ten minutes on: the read the change asks for is taken only if the watch wakes the work.
+    await atRest(testCore)
+    const watched = platform.folderWatch.watching()
+    const runs = (): unknown[] =>
+      platform.logger.records.flatMap(({ event, fields }) =>
+        event === "sync_run" && fields.accountId === accountId ? [fields.inserted] : []
+      )
+    // Saved as its owner saves a note, and told as the system tells it: that something under the folder may have changed.
+    const ferry = path.join(folder, "Ferry times.md")
+    fs.writeFileSync(ferry, "# Ferry times\n\nThe first ferry to the skerry leaves at seven.\n")
+    fs.utimesSync(ferry, new Date(SAVED), new Date(SAVED))
+    platform.folderWatch.change(folder)
+
+    platform.clock.advance(1_999)
+    await caughtUp(testCore, own)
+    const early = runs()
+    platform.clock.advance(1)
+    await caughtUp(testCore, own)
+    const { hits } = await client.call("search.query", { query: "skerry", legs: ["keyword"] })
+
+    expect(watched).toEqual([folder])
+    // The stream's run before the change read one file, and the run the change led to read the new one.
+    expect([early, runs()]).toEqual([[1], [1, 1]])
+    expect(hits.map(({ url }) => url)).toEqual([pathToFileURL(ferry).href])
+  })
+
+  test("a core whose folder's watch never starts still serves", async () => {
+    const folder = folderOf({ "plan.md": "# Plan\n\nThe quillwort survey starts on Monday.\n" })
+    const temp = ownTempHome()
+    const clock = new FakeClock(Date.parse(NOW))
+    const first = await ownTestCore({ clock }, temp)
+    const accountId = await connectedFolder(first, ownConnection(first), folder)
+    await first.core.stop()
+    await first.client.closed
+    // A second core draws its ids from the same seed: on a clock that had not moved it would draw the first one's again.
+    clock.advance(1_000)
+    // As a folder on a disk that does not answer: the start of its watch is never answered.
+    const folderWatch = new ScriptedFolderWatch()
+    const answer = folderWatch.hold(folder)
+
+    const { client } = await ownTestCore({ clock, folderWatch }, temp)
+    const served = await listed(client, accountId)
+    const unanswered = folderWatch.watching()
+    answer()
+    await client.call("health", {})
+
+    expect(served).toMatchObject({ source: "localfs", configured: true, streams: [{ stream: "." }] })
+    expect(unanswered).toEqual([])
+    // It was asked for all the same, and the folder is watched once its start answers.
+    expect(folderWatch.watching()).toEqual([folder])
+  })
+
+  test("a wake watches again a folder whose watch was refused", async () => {
+    const folder = folderOf({ "plan.md": "# Plan\n\nThe quillwort survey starts on Monday.\n" })
+    const testCore = await ownTestCore({ clock: new FakeClock(Date.parse(NOW)) })
+    const { client, platform } = testCore
+    platform.folderWatch.refuse(folder, "ENOENT")
+    await connectedFolder(testCore, ownConnection(testCore), folder)
+    const refused = platform.folderWatch.watching()
+
+    await client.call("system.resumed", {})
+
+    expect(refused).toEqual([])
+    expect(platform.folderWatch.watching()).toEqual([folder])
+  })
+
+  test("a core that stops watches no folder", async () => {
+    const folder = folderOf({ "plan.md": "# Plan\n\nThe quillwort survey starts on Monday.\n" })
+    const testCore = await ownTestCore({ clock: new FakeClock(Date.parse(NOW)) })
+    await connectedFolder(testCore, ownConnection(testCore), folder)
+    const watched = testCore.platform.folderWatch.watching()
+
+    await testCore.core.stop()
+
+    expect(watched).toEqual([folder])
+    expect(testCore.platform.folderWatch.watching()).toEqual([])
   })
 })

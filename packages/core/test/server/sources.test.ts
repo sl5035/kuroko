@@ -202,6 +202,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     wake: () => void (woken += 1),
     secretSet: (accountId) => void wired.push(["secretSet", accountId, held(secrets)]),
     credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
+    foldersMayHaveChanged: () => void wired.push(["foldersMayHaveChanged", held(secrets)]),
     stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
     stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)]),
     releaseGrant: (account) => void wired.push(["releaseGrant", account.id, held(secrets)])
@@ -437,9 +438,10 @@ const NAMING_AN_ACCOUNT: [method: MethodName, params: (accountId: string) => unk
 // What each method that is answered tells the rest of the core beside waking it, in order; a method that is not here tells it nothing.
 const TOLD_BY: Partial<Record<MethodName, string[]>> = {
   "sources.setSecret": ["secretSet"],
-  "sources.configure": ["stopReads"],
-  "sources.pause": ["stopReads"],
-  "sources.remove": ["stopReads", "stopChecks", "releaseGrant", "credentialsMayHaveChanged"],
+  "sources.configure": ["stopReads", "foldersMayHaveChanged"],
+  "sources.pause": ["stopReads", "foldersMayHaveChanged"],
+  "sources.resume": ["foldersMayHaveChanged"],
+  "sources.remove": ["stopReads", "stopChecks", "releaseGrant", "foldersMayHaveChanged", "credentialsMayHaveChanged"],
   "sources.replaceCredential": ["credentialsMayHaveChanged", "stopReads"]
 }
 // The four kinds of account that are not the core's to change: what puts one of each into a bench, and answers its id.
@@ -1416,7 +1418,11 @@ describe("sources.configure", () => {
     await choose(peer, ["issues"], JANUARY)
 
     // A read that is under way read by what was chosen before. Nothing reads an account that was not set up, and its choice says the same.
-    const calledOff = [["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]]
+    // The account may be a folder's, which is watched only while it is read.
+    const calledOff = [
+      ["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]],
+      ["foldersMayHaveChanged", [[`source.${OWN}.token`, TOKEN]]]
+    ]
     expect([first, wiring()]).toEqual([calledOff, calledOff])
   })
 
@@ -1987,7 +1993,10 @@ describe("sources.pause and sources.resume", () => {
     const again = await peer.request(2, "sources.pause", { accountId: OWN })
 
     expect([paused, again]).toEqual([successOf(1, {}), successOf(2, {})])
-    expect(calledOff).toEqual([["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]])
+    expect(calledOff).toEqual([
+      ["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]],
+      ["foldersMayHaveChanged", [[`source.${OWN}.token`, TOKEN]]]
+    ])
     expect(wiring()).toEqual([])
   })
 
@@ -2469,6 +2478,8 @@ describe("sources.remove", () => {
       ["stopChecks", OWN, heldBefore],
       // Given up while the account's secrets, which it is asked with, are still held.
       ["releaseGrant", OWN, heldBefore],
+      // With them the watch of its folder, where it is a folder's.
+      ["foldersMayHaveChanged", heldBefore],
       // Said once, with nothing of the account in the core's hands any more, an offered secret included: what is held is another account's.
       ["credentialsMayHaveChanged", [[`source.${OTHER}.token`, OTHER_TOKEN]]]
     ])
@@ -2681,6 +2692,7 @@ describe("sources.remove", () => {
       ["stopReads", OWN, heldBefore],
       ["stopChecks", OWN, heldBefore],
       ["releaseGrant", OWN, heldBefore],
+      ["foldersMayHaveChanged", heldBefore],
       ["credentialsMayHaveChanged", googleSecrets(OTHER, "numbat")]
     ])
   })
@@ -2997,9 +3009,10 @@ describe("each method answers as the account stands", () => {
     // With nothing, but for an offer: that is answered with the id it goes by.
     const offer = cell.method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
     expect(answer).toEqual(successOf(1, offer))
-    // What a method tells the rest of the core is the same however the account stands, and most tell it nothing. The one call
-    // that is answered and changes nothing tells it nothing either: the pause of an account that rests already.
-    const changesNothing = cell.method === "sources.pause" && cell.standing === "paused"
+    // What a method tells the rest of the core is the same however the account stands. The two calls that are answered and change
+    // nothing tell it nothing: the pause of an account that rests already, and the resume of one that is read.
+    const changesNothing =
+      (cell.method === "sources.pause" && cell.standing === "paused") || (cell.method === "sources.resume" && cell.standing === "connected")
     expect(wiring().map(([what]) => what)).toEqual(changesNothing ? [] : (TOLD_BY[cell.method] ?? []))
   })
 
@@ -3086,7 +3099,8 @@ describe("an account of Google", () => {
 
       const offer = method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
       expect(answer).toEqual(successOf(1, offer))
-      expect(wiring().map(([what]) => what)).toEqual(TOLD_BY[method] ?? [])
+      // As for the cells above: the resume of an account that is read changes nothing, and tells nothing.
+      expect(wiring().map(([what]) => what)).toEqual(method === "sources.resume" ? [] : (TOLD_BY[method] ?? []))
     }
   )
 })
