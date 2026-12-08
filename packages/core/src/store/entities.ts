@@ -76,3 +76,16 @@ export function deleteUnspokenTopic(db: Db, id: string): boolean {
   )
   return deleted.changes === 1
 }
+
+/**
+ * Deletes a topic that no claim speaks of and no version of a fact names, believed or retracted, and says whether it did: what
+ * pruning leaves of a topic a re-read left with nothing. Its names refer to nothing and go after it, by the caller.
+ */
+export function deleteBareTopic(db: Db, id: string): boolean {
+  const deleted = db.run(
+    `DELETE FROM entity WHERE id = ? AND type = 'topic' AND NOT EXISTS (SELECT 1 FROM claim WHERE claim.subject_id = entity.id)
+       AND NOT EXISTS (SELECT 1 FROM fact WHERE fact.subject_id = entity.id)`,
+    id
+  )
+  return deleted.changes === 1
+}

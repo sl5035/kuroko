@@ -197,6 +197,7 @@ export {
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
 export {
   accountEntityIds,
+  deleteBareTopic,
   deleteEntity,
   deleteUnspokenTopic,
   objectEntityId,
@@ -240,8 +241,10 @@ export {
 export { deleteAccountExtractionRuns } from "./extractionRuns"
 export {
   deleteKeyFacts,
+  deleteRetractedBefore,
   factEvidence,
   factsAsOf,
+  oldestRetraction,
   subjectFacts,
   timelineKeys,
   writeKey,

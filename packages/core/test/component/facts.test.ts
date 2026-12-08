@@ -3,6 +3,7 @@ import path from "node:path"
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { personRef, type PayloadOf } from "../../src/connectors/contract"
+import { isoTime } from "../../src/ingest/encoding"
 import { TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
 import { entityIdOf, identityIdOf } from "../../src/ledger/ids"
 import { openDatabase, readIdentity, readPrincipal, type Db } from "../../src/store/index"
@@ -293,5 +294,84 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     expect(db.all("SELECT id FROM fact WHERE retracted_at IS NOT NULL").length).toBeGreaterThan(0)
     expect(timeline()).toEqual(before)
     expect(await client.call("facts.get", { key: "ENG-101" })).toEqual(held)
+  })
+})
+
+describe("the versions a core stopped believing, 90 days on", () => {
+  /** Every version believed no more, with all its columns. */
+  const history = (db: Db): { retracted_at: string }[] =>
+    db.all<{ retracted_at: string }>("SELECT * FROM fact WHERE retracted_at IS NOT NULL ORDER BY id")
+  const believed = (db: Db): unknown[] => db.all("SELECT * FROM fact WHERE retracted_at IS NULL ORDER BY id")
+
+  /**
+   * Loads the workspace on a core as it stood on the fifth of October, and again after its end, which retracts what the first load
+   * had believed at the clock's moment then; lets the emptying of the log that the load asks for run, and stops the core. Returns that
+   * moment, and a connection of the test's own to the folder's database.
+   */
+  async function retractedAndStopped(temp: TempHome): Promise<{ retractedAt: number; db: Db }> {
+    const clock = new FakeClock(Date.parse("2026-10-05T00:00:00.000Z"))
+    const first = await loaded(clock, { ...temp, remove: () => {} })
+    const retractedAt = clockAfter(SMALL_WORKSPACE).now()
+    clock.advance(retractedAt - clock.now())
+    await first.client.call("dev.seed", { path: SMALL_WORKSPACE })
+    clock.advance(TRUNCATE_QUIET_MS)
+    await first.client.call("health", {})
+    expect((await first.client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
+    await first.stop()
+    const db = ownConnection(first.core.paths.dbFile)
+    expect(history(db).length).toBeGreaterThan(0)
+    expect(new Set(history(db).map((version) => version.retracted_at))).toEqual(new Set([isoTime(retractedAt)]))
+    return { retractedAt, db }
+  }
+
+  /** Lets a core's background work go on until nothing waits in its queue, one job each time its clock lets it. */
+  async function idle({ client, platform }: TestCore): Promise<void> {
+    for (let turn = 0; turn < 10 && (await client.call("health", {})).jobs.pending > 0; turn++) {
+      platform.clock.advance(0)
+      await eventLoopTurn()
+    }
+  }
+
+  test("are kept by a core started a millisecond short of 90 days after, and deleted by one started at 90 days once its queue is idle", async () => {
+    const temp = ownTempHome()
+    const { retractedAt, db } = await retractedAndStopped(temp)
+    const kept = { believed: believed(db), history: history(db) }
+
+    const early = await ownTestCore({ clock: new FakeClock(retractedAt + 7_775_999_999) }, { ...temp, remove: () => {} })
+    const facts = await early.client.call("facts.get", { key: "ENG-101" })
+    await idle(early)
+    expect((await early.client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
+    expect([believed(db), history(db)]).toEqual([kept.believed, kept.history])
+    await early.stop()
+
+    const due = await ownTestCore({ clock: new FakeClock(retractedAt + 7_776_000_000) }, temp)
+    await idle(due)
+
+    expect((await due.client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
+    expect([believed(db), history(db)]).toEqual([kept.believed, []])
+    expect(await due.client.call("facts.get", { key: "ENG-101" })).toEqual(facts)
+  })
+
+  test("are deleted on a core that runs on by its daily look after they came due, which tells nobody that any facts changed", async () => {
+    const temp = ownTempHome()
+    const { retractedAt, db } = await retractedAndStopped(temp)
+    const kept = { believed: believed(db), versions: history(db).length }
+    const testCore = await ownTestCore({ clock: new FakeClock(retractedAt + 7_775_999_999) }, temp)
+    const { client, platform } = testCore
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+    await idle(testCore)
+    expect(history(db)).toHaveLength(kept.versions)
+
+    platform.clock.advance(86_400_000)
+    await idle(testCore)
+
+    expect((await client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
+    expect([believed(db), history(db)]).toEqual([kept.believed, []])
+    expect(told).toEqual([])
+    expect(platform.logger.records.filter((record) => record.event === "facts_pruned")).toEqual([
+      { level: "info", scope: "ingest", event: "facts_pruned", fields: { versions: kept.versions, topics: 0, durationMs: 0 } }
+    ])
   })
 })

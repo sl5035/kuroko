@@ -227,6 +227,23 @@ export function deleteKeyFacts(db: Db, { subjectId, predicate }: FactKey): numbe
   return db.run("DELETE FROM fact WHERE subject_id = ? AND predicate = ?", subjectId, predicate).changes
 }
 
+/** When the version that stopped being believed longest ago was retracted, on this installation's clock; undefined when none was. */
+export function oldestRetraction(db: Db): string | undefined {
+  return db.get<{ at: string | null }>("SELECT min(retracted_at) AS at FROM fact WHERE retracted_at IS NOT NULL")?.at ?? undefined
+}
+
+/** Deletes, oldest first, at most `limit` versions retracted at `before` or earlier, with their links; returns the subject of each. */
+export function deleteRetractedBefore(db: Db, before: string, limit: number): string[] {
+  return db
+    .all<{ subjectId: string }>(
+      `DELETE FROM fact WHERE id IN (SELECT id FROM fact WHERE retracted_at IS NOT NULL AND retracted_at <= ? ORDER BY retracted_at LIMIT ?)
+       RETURNING subject_id AS subjectId`,
+      before,
+      limit
+    )
+    .map((version) => version.subjectId)
+}
+
 /** Every believed stretch of a subject, of every key and status: by predicate, and within one newest first. */
 export function subjectFacts(db: Db, subjectId: string): DatedFact[] {
   return db
@@ -243,8 +260,8 @@ export function subjectFacts(db: Db, subjectId: string): DatedFact[] {
 }
 
 /**
- * The asserted value of a key at the moment `at`, or its values where it holds several. With `believedAt`, as this
- * installation believed it at that moment: an erasure or a rebuild writes a key's rows again, and a moment before that answers nothing.
+ * The asserted value of a key at the moment `at`, or its values where it holds several. With `believedAt`, as this installation believed
+ * it then, as far as its record goes: nothing before an erasure of the key, and from more than 90 days back only part of what it believed.
  */
 export function factsAsOf(db: Db, { subjectId, predicate }: FactKey, moment: { at: string; believedAt?: string }): Fact[] {
   const believed =
