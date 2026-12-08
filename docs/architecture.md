@@ -102,7 +102,7 @@ The fast path is a fixed plan with no tools. One kind of question does not go th
 - An answer ends as cited, partial, sources disagree, not recorded, failed or cancelled. A failed answer model is an error, never an empty answer.
 - A question about the screen adds a screenshot, which only the model can read. A line that rests on it alone cannot be checked, in code or by the second model, and is marked as such.
 - A question asked in a meeting adds the meeting's last lines as context, which an answer may never rest on.
-- Every chunk sent to the answer model, and the chunk a composed line cites, is written to a read record.
+- Every chunk sent to the answer model, the chunk a tracker's record sent with them is cited as, and the chunk a composed line cites, is written to a read record.
 
 ### Live meetings
 
