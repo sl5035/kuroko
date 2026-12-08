@@ -52,9 +52,9 @@ The core is a process of its own for four reasons:
 
 ### Seams
 
-The core reaches time, randomness, the network, its keys, its log and files outside the store only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
+The core reaches time, randomness, the network, its keys, its log, files outside the store and Time Machine only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
 
-- **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch` or open a socket,** and only `main.ts` may build all the real seams. The lint enforces both rules, but it cannot see a date turned into text, or a date and time parsed with no offset, both of which read the Mac's zone.
+- **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch`, open a socket or start a process,** and only `main.ts` may build all the real seams. The lint enforces both rules, but it cannot see a date turned into text, or a date and time parsed with no offset, both of which read the Mac's zone. The one process is `tmutil`, with no shell and fixed arguments, which keeps the database and its backups out of Time Machine.
 - **Outside `platform/` the core may import seven of Node's built-in modules and no other:** `crypto` without its random functions, `fs`, `os`, `path`, `sqlite`, `url` and `util`, which leave time, randomness, the network and other processes alone. Every other built-in is `platform/`'s, since a list of the dangerous ones would miss the next one Node adds.
 - **Besides `main.ts`, four files may each build one real seam,** whose builders the lint knows by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`): `client/index.ts` the connection to a core's socket; the evaluation's command line (`packages/evals/src/cli.ts`) the real clock, which a benchmark times its work on; the recorder's `testing/recorder/live.ts` the real HTTP seam, since a recording asks the source itself; and `testing/recorder/session.ts` what `live.ts` makes of it, to open a session with a source on an allow-list of its own. The evaluation's command line may also start the recorder's command, for `record` and `probe`.
 - **All outbound traffic passes the HTTP or WebSocket seam,** which refuses any host that is not on the allow-list and never follows a redirect.
@@ -64,6 +64,7 @@ The core reaches time, randomness, the network, its keys, its log and files outs
 One SQLite file holds everything Kuroko knows. The engine is the SQLite built into Node and Electron, with its full-text search, plus the sqlite-vec extension for vectors. There is no native database addon.
 
 - **Migrations** are numbered and forward-only, tracked by `user_version`. The database is copied before one runs.
+- **Backups:** a core that serves until it is stopped takes one a day, and after an erasure writes the file anew and takes a fresh one within the hour, then prunes the older ones, so that neither the file nor a backup keeps what was erased. `kuroko restore` puts one in place of the database as a core starts ([core.md](core.md)).
 - **A data folder has one owner:** a core takes the folder's lock before it opens anything, and a second core is refused.
 
 ### The knowledge path
@@ -131,7 +132,7 @@ When the fast path ends "not recorded" with no line shown, because its model sai
 ```
 ~/Library/Application Support/Kuroko/   the installed app's data folder
 ├── db/kuroko.db               everything Kuroko knows
-├── backups/                   copies taken before migrations; the newest three
+├── backups/                   daily backups, the copy before a migration, the fresh one after an erasure
 ├── run/core.sock, core.lock   the socket and the folder's lock
 ├── logs/core.log              JSON lines: counts, identifiers, durations, errors
 ├── logs/shell.log             text lines, with the windows' console warnings and errors
@@ -139,7 +140,8 @@ When the fast path ends "not recorded" with no line shown, because its model sai
 └── shell/                     window placement, shell settings, Chromium's own files
 ```
 
-- Neither log holds content. A backup still holds text deleted after it was made, and what the update it was made before erased, until it is pruned.
+- Neither log holds content. A backup still holds text deleted after it was made until the fresh backup after the erasure replaces it, within the hour while the core runs and no meeting is live, and the copy taken before an update also holds what the update erased until then. After a daily backup the three newest are kept, and after an erasure the fresh one alone. `db/replaced-<time>/` and `db/discarded-<time>/` stand only during a restore.
+- `db/`, `backups/` and, when a second backup folder is named, the folder `Kuroko backups` that the core keeps in it, are left out of Time Machine. A second folder that a sync service uploads would send every backup off the Mac.
 - A run from the source tree uses `Kuroko-dev` beside it, and so does the command line unless it is told otherwise. Tests use temporary folders. `KUROKO_HOME` overrides the location.
 
 ## What leaves the Mac
@@ -190,7 +192,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 
 ## Known limits
 
-- **Only part of Kuroko has been run against the real services.** By hand on 2026-12-05 and 2026-12-06, with the installed app and the owner's keys, these worked: the OpenAI adapter (answers and embeddings), the Deepgram speech-to-text client, the real Keychain sealing the key vault across restarts, system audio capture, the question about the screen, and deleting meetings. The Anthropic adapter and the AssemblyAI client are written from documentation and have not been run against their providers, and Linear's connector and GitHub's have read no real workspace or repository. No automated test uses a real key. Not yet tried: echo with loudspeakers, a real call with another person, a meeting that is not kept, the deeper search, the check of what a line claims, which no real provider has been sent, key terms, which none has been sent either, and the classifier of a meeting's lines and the answers prepared for what it calls a question, which have not been sent to one either.
+- **Only part of Kuroko has been run against the real services.** By hand on 2026-12-05 and 2026-12-06, with the installed app and the owner's keys, these worked: the OpenAI adapter (answers and embeddings), the Deepgram speech-to-text client, the real Keychain sealing the key vault across restarts, system audio capture, the question about the screen, and deleting meetings. The Anthropic adapter and the AssemblyAI client are written from documentation and have not been run against their providers, and Linear's connector and GitHub's have read no real workspace or repository. No automated test uses a real key. Not yet tried: echo with loudspeakers, a real call with another person, a meeting that is not kept, the deeper search, the check of what a line claims, which no real provider has been sent, key terms, which none has been sent either, the classifier of a meeting's lines and the answers prepared for what it calls a question, which have not been sent to one either, and the backups, a restore and the exclusion from Time Machine on the installed app's data folder.
 - **An embedding request is slow after a pause.** In that run it took 195 to 330 ms when another request had been made within about 15 seconds, 570 to 870 ms after 25 seconds or more without one, and from 400 ms to over 900 ms as the first request after a start. A new connection costs under 0.1 s, so the connection is not the cause.
 - **Mixed search is over its goal on a large store.** The goal is a 95th percentile of 50 ms. With 300,000 chunks mixed search is at 63 ms, and at 67 ms when limited to one source. The benchmark is run by hand, so no check guards these times, and it times a search whose question is already embedded.
 - **Search by meaning is unmeasured on real embeddings.** Its sign-bit first pass was checked with a stand-in embedder only. The retrieval scores come from 34 chunks whose vectors are made from word hashes, where keyword search alone finds more of the evidence than the two together (recall at five 0.84 against 0.82).
@@ -199,3 +201,4 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 - **A deletion that a source does not announce takes about a day to arrive.** An item deleted that way stays in search and answers until the stream's next sweep has found it missing and the source has answered for it by id: about a day, and longer while the source cannot be asked, while a sweep fails (the stream then says so) or is held back for the user, while the stream's own read is refused, and where the item's read by id fails. It stays until the account is removed in a stream whose source says the stream is gone, such as a deleted repository or one the token no longer reaches, unless a read of the stream works again, and in a container that is chosen no more, unless it is chosen again.
 - **The echo filter compares words, not sound.** It needs both channels transcribed, and it can miss an echo the provider heard differently.
 - **Capture runs in Chromium.** System audio comes from its loopback capture, a CoreAudio tap that needs the system-audio recording permission. A native audio helper is the planned replacement if it drops audio.
+- **Time Machine keeps what Kuroko cannot reach.** Kuroko leaves its database and backups out of Time Machine from this version on, and the Time Machine backups made before keep both for as long as Time Machine keeps them. With Time Machine on, macOS also keeps local snapshots of the whole disk for up to a day, which no app can reach or remove: what was erased can be read from one until it goes.

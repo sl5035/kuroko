@@ -176,7 +176,7 @@ In a live meeting:
 ## The data folder and the environment
 
 - **Everything the app stores is in one data folder** (`src/main/paths.ts`): `~/Library/Application Support/Kuroko` for the installed app, `Kuroko-dev` beside it for a run from the source tree, or wherever `KUROKO_HOME` points. Folders are created `0700` and files `0600`.
-- The shell's log is `logs/shell.log`, the vault is `vault.json`, and its settings, the toolbar's position and Chromium's own files are under `shell/`. The core keeps its own files in the same folder: `logs/core.log`, `db/`, `backups/` and `run/`.
+- The shell's log is `logs/shell.log`, the vault is `vault.json`, and its settings, the toolbar's position and Chromium's own files are under `shell/`. The core keeps its own files in the same folder: `logs/core.log`, `db/`, `backups/` and `run/`, and, when a second backup folder is named, a folder `Kuroko backups` inside that one. It leaves `db/`, `backups/` and that folder out of Time Machine ([core.md](core.md)).
 - **An installed app takes one thing from outside: `KUROKO_HOME`.** The log level (`KUROKO_LOG_LEVEL`), listening at start (`KUROKO_AUTOSTART=listen`, which begins a kept meeting) and the development server's address (`ELECTRON_RENDERER_URL`) are read only in a run from the source tree (`src/main/environment.ts`).
 - No fuse covers what the Node and Chromium inside Electron read for themselves. So an installed app that finds any command-line argument, or any `NODE_*` variable but the one its own `Info.plist` sets, starts again without them before it opens its data folder. A proxy, more trusted certificates and Chromium's remote debugger all come in that way. Only the entry touches `process.env`.
 
