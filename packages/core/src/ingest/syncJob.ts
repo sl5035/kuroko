@@ -34,7 +34,8 @@ import {
   limitedUntil,
   markStreamBlocked,
   readStreamRun,
-  saveLimit
+  saveLimit,
+  streamBlockedBy
 } from "../store/streamRuns"
 import { connectorOf, refetchRequest, SYNC_JOB, syncRequest, type ConnectorSeams } from "./accounts"
 import { appendBatch } from "./append"
@@ -275,6 +276,8 @@ function settle(seams: SyncJobSeams, ref: StreamRef, outcome: RunOutcome, pollSe
   clearUnavailableRuns(db, ref, at)
   switch (outcome.kind) {
     case "current":
+      // A re-read that found the stream blocked asked for nothing more: it is asked for in the run's transaction, before the block goes.
+      if (streamBlockedBy(db, ref) !== null) enqueue(seams, refetchRequest(ref.accountId, ref.stream))
       markStreamOk(db, ref, { windowEnd: outcome.windowEnd, at })
       endReconcile(db, ref)
       return pollSeconds * 1_000

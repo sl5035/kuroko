@@ -7,6 +7,7 @@ import type { Random } from "../platform/random"
 import { readStream } from "../store/accounts"
 import type { Db } from "../store/database"
 import { openJob } from "../store/jobs"
+import { streamBlockedBy } from "../store/streamRuns"
 import {
   beginComparing,
   beginListing,
@@ -124,6 +125,11 @@ async function sweepStream(seams: SyncJobSeams, { ref, account, signal }: Stream
     const now = clock.now()
     return { dueAt: isoTime(now + SWEEP_EVERY_MS), at: isoTime(now) }
   }
+  const record = (fields: Record<string, number | string>): void => {
+    const durationMs = Math.round(clock.monotonic() - startedAt)
+    // Counts, a code and a path: never the stream's name, an object's id or anything a listing held.
+    logger.info("ingest", "sweep_run", { accountId: ref.accountId, source: account.source, ...fields, durationMs })
+  }
   const sweep = readSweep(db, ref)
   // A job nobody planned: whatever plans the stream's sweep asks for it.
   if (sweep === undefined) return
@@ -141,6 +147,13 @@ async function sweepStream(seams: SyncJobSeams, { ref, account, signal }: Stream
     // Nothing to compare: the connector cannot list, or ask by id, or the stream's first read has not ended. A day later, again.
     putOffSweep(db, ref, aDayOn())
     return again(SWEEP_EVERY_MS)
+  }
+  const blockedBy = streamBlockedBy(db, ref)
+  if (blockedBy !== null) {
+    // The source refused the stream's own read: its listing may name nothing. The day's sweep is given up; one held or handed on stands.
+    giveUpSweep(db, ref, { error: blockedBy, ...aDayOn() })
+    again(SWEEP_EVERY_MS)
+    return record({ outcome: "blocked", error: blockedBy })
   }
   if (!underWay) {
     beginSweep(db, ref, isoTime(now))
@@ -196,11 +209,6 @@ async function sweepStream(seams: SyncJobSeams, { ref, account, signal }: Stream
     return { end: "more", taken }
   }
 
-  const record = (fields: Record<string, number | string>): void => {
-    const durationMs = Math.round(clock.monotonic() - startedAt)
-    // Counts, a code and a path: never the stream's name, an object's id or anything a listing held.
-    logger.info("ingest", "sweep_run", { accountId: ref.accountId, source: account.source, ...fields, durationMs })
-  }
   let steps: Steps
   try {
     steps = await takeSteps()

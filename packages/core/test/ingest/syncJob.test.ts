@@ -42,6 +42,7 @@ import {
   insertAccount,
   insertAnswer,
   insertManagedAccount,
+  markStreamBlocked,
   OTHER_IDENTITY,
   readAccountState,
   readAnswer,
@@ -1171,6 +1172,37 @@ describe("the job that reads a stream", () => {
 
     expect(summary).toEqual({ done: 0, failed: 1 })
     expect([readStream(db, ISSUES)?.lastError, streamBlockedBy(db, ISSUES)]).toEqual(["TypeError", "forbidden"])
+  })
+
+  test("a run that reaches its window's end asks for the re-read of a stream that stood blocked, in its transaction, and of no other", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    tracker.stream("comments").yields([comment("c", { parentId: "a" })])
+    const desk = reading(tracker, ["comments", "issues"])
+    const { db } = desk.bench
+    // Marked as a refused run marks it, with no error beside: what is read is the block.
+    markStreamBlocked(db, ISSUES, { code: "forbidden", at: after(0) })
+    const refusedTracker = new ScriptedSource({ source: "linear" })
+    refusedTracker.stream("issues").yields([issue("a")])
+    const refused = reading(refusedTracker)
+    markStreamBlocked(refused.bench.db, ISSUES, { code: "forbidden", at: after(0) })
+    // Refuses the statement that makes a running job pending again, which alone names the time the job was asked for.
+    refused.bench.db.exec("CREATE TRIGGER refuse BEFORE UPDATE OF created_at ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    const summaries = [await run(desk), await run(desk), await run(refused)]
+
+    expect(summaries).toEqual([
+      { done: 1, failed: 0 },
+      { done: 1, failed: 0 },
+      { done: 0, failed: 1 }
+    ])
+    expect(outcomes(desk.bench)).toEqual(["current", "current"])
+    // Due at once for the stream that stood blocked, and for no other stream that was read to its end.
+    expect(rereads(desk.bench)).toEqual([waiting("issues", 0)])
+    expect(streamBlockedBy(db, ISSUES)).toBeNull()
+    // Stored without the run's end, the request would leave a re-read of a stream that is blocked still.
+    expect(rereads(refused.bench)).toEqual([])
+    expect(streamBlockedBy(refused.bench.db, ISSUES)).toBe("forbidden")
   })
 
   test("a cursor the source no longer takes is cleared, and the stream is read from its start at once, marked reconcile", async () => {

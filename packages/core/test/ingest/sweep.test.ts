@@ -1,11 +1,19 @@
 import { sourceSecretName } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { sourceEventSchema, type Connector, type EventKind, type ItemRef, type SourceEvent } from "../../src/connectors/contract"
-import { CursorExpiredError, RateLimitedError, SchemaDriftError, StreamGoneError, UnavailableError } from "../../src/connectors/errors"
+import {
+  CursorExpiredError,
+  ForbiddenError,
+  RateLimitedError,
+  SchemaDriftError,
+  StreamGoneError,
+  UnavailableError
+} from "../../src/connectors/errors"
 import type { ConnectorEntry } from "../../src/connectors/registry"
-import { STREAM_JOBS, SWEEP_JOB, sweepRequest } from "../../src/ingest/accounts"
+import { queueStreams, STREAM_JOBS, SWEEP_JOB, sweepRequest } from "../../src/ingest/accounts"
 import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { queueRefetches, refetchHandlers } from "../../src/ingest/refetch"
+import { queueReads } from "../../src/ingest/schedule"
 import {
   isHeldBack,
   queueSweeps,
@@ -16,7 +24,7 @@ import {
   sweepHandlers,
   sweepNow
 } from "../../src/ingest/sweep"
-import { createAccountStops, syncHandlers, type AccountStops, type SyncJobSeams } from "../../src/ingest/syncJob"
+import { createAccountStops, LIMITED_WAIT_MS, syncHandlers, type AccountStops, type SyncJobSeams } from "../../src/ingest/syncJob"
 import {
   beginComparing,
   beginListing,
@@ -31,19 +39,22 @@ import {
   markStreamOk,
   openJob,
   planSweep,
+  readFailure,
   readHead,
   readStream,
   readSweep,
   releaseJobs,
   saveAccountConfig,
+  saveFailure,
   setAccountPaused,
   storeListedPage,
   streamBlockedBy,
   type Db,
+  type FailureRef,
   type StreamRef,
   type SweepPhase
 } from "../../src/store"
-import { ScriptedSource } from "../../src/testing/index"
+import { ScriptedSource, type ScriptedStream } from "../../src/testing/index"
 import { eventLoopTurn } from "../server/support"
 import {
   afterMs,
@@ -308,6 +319,57 @@ function rereadRecords({ logger }: Bench): unknown[] {
 /** What the queue logged of each job whose handler threw: its kind, and the code it threw with. */
 function jobFailures({ logger }: Bench): unknown[] {
   return logger.records.flatMap(({ event, fields }) => (event === "job_failed" ? [{ kind: fields.kind, error: fields.error }] : []))
+}
+
+// The issues a stream holds when its own read is refused, and the one of them that waits to be read again by id.
+const HELD = ["i1", "i2", "i3", "b"]
+const SET_ASIDE: FailureRef = { ...ISSUES, source: SOURCE, kind: "issue", objectId: "b" }
+
+/**
+ * Reads the account's issues through with `i1`, `i2`, `i3` and `b`, sets `b` aside and due with its re-read asked for, and
+ * plans the stream's first sweep a day on. Answers the stream's script, for the test to go on with.
+ */
+function readWithOneSetAside(desk: Desk): ScriptedStream {
+  readThrough(desk, "issues", issuesOf(HELD))
+  saveFailure(desk.bench.db, SET_ASIDE, { reason: "item_unread", attempts: 1, at: after(0), nextAt: after(0) })
+  queueRefetches(desk.bench, OWN, ["issues"])
+  return desk.tracker.stream("issues")
+}
+
+/** Asks for the read of the account's issues and runs it alone, before anything else that is due: the test scripts how it ends. */
+async function readAlone({ bench, seams }: Desk): Promise<void> {
+  queueStreams(bench, OWN, ["issues"])
+  await runDue(bench, syncHandlers(seams), { limit: 1 })
+}
+
+/** Has a stream answer as Linear does for a team its key no longer shows: a listing that names nothing, and each issue hidden by id. */
+function asAGoneTeam(script: ScriptedStream, objectIds: readonly string[]): void {
+  script.lists()
+  for (const objectId of objectIds) script.answers(objectId, "hidden")
+}
+
+/** Runs the re-reads and the sweeps that are due, one at a time, until none is: a read that is due waits for the test to run it. */
+async function besideTheReadDue({ bench, seams }: Desk): Promise<void> {
+  const handlers = { ...refetchHandlers(seams), ...sweepHandlers(seams) }
+  for (let ran = 0; ran < MOST_RUNS; ran++) {
+    const summary = await runDue(bench, handlers, { limit: 1 })
+    if (summary.done + summary.failed === 0) return
+  }
+  throw new Error(`a job was still due after ${MOST_RUNS} runs`)
+}
+
+/**
+ * Runs the jobs that are due as `jobsDue` does, with 1 ms passing before each, as on a real clock: a job that asks for itself
+ * again is then due after one that was asked for before it ran.
+ */
+async function jobsDueAsTimePasses({ bench, seams }: Desk): Promise<void> {
+  const handlers = handlersOf(seams)
+  for (let ran = 0; ran < MOST_RUNS; ran++) {
+    bench.clock.advance(1)
+    const summary = await runDue(bench, handlers, { limit: 1 })
+    if (summary.done + summary.failed === 0) return
+  }
+  throw new Error(`a job was still due after ${MOST_RUNS} runs`)
 }
 
 describe("isHeldBack", () => {
@@ -1449,5 +1511,244 @@ describe("a sweep", () => {
     ])
     expect(headOf(db, "issue-0000")).toMatchObject({ op: "upsert", kind: "pull_request" })
     expect(readSweep(db, ISSUES)).toMatchObject({ phase: "idle", judged: 3, missing: 0 })
+  })
+})
+
+describe("a stream whose own read was refused", () => {
+  test.each<[string, Error]>([
+    ["forbidden", new ForbiddenError()],
+    ["stream_gone", new StreamGoneError()]
+  ])("keeps what it held whatever its source would answer: nothing is listed, asked by id or hidden (%s)", async (code, fail) => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const script = readWithOneSetAside(desk).yields({ fail })
+    // A row that shows no number, which nothing can ask for by id: a re-read that may ask the source gives it up first.
+    const unaskable = { ...SET_ASIDE, kind: "unknown", objectId: "row-7" }
+    saveFailure(db, unaskable, { reason: "item_unread", attempts: 1, at: after(0), nextAt: after(0) })
+    await readAlone(desk)
+    asAGoneTeam(script, HELD)
+
+    clock.advance(DAY)
+    await jobsDue(desk)
+
+    expect([listedFrom(desk.tracker), fetched(desk.tracker)]).toEqual([[], []])
+    expect(HELD.map((objectId) => headOf(db, objectId)?.op)).toEqual(["upsert", "upsert", "upsert", "upsert"])
+    expect([readFailure(db, SET_ASIDE), readFailure(db, unaskable)]).toEqual([
+      { attempts: 1, nextAt: after(0) },
+      { attempts: 1, nextAt: after(0) }
+    ])
+    expect(readSweep(db, ISSUES)).toMatchObject({ phase: "idle", dueAt: after(2 * DAY), failed: { at: after(DAY), error: code } })
+    expect(sweeps(db)).toEqual([waiting("issues", 2 * DAY)])
+    expect(sweepRecords(desk.bench)).toStrictEqual([sweepRecord({ outcome: "blocked", error: code })])
+    expect(desk.changed).toEqual([])
+    // The re-read found the stream blocked: it asked nothing, wrote nothing, logged nothing and left no job.
+    expect([rereadRecords(desk.bench), rereads(db)]).toEqual([[], []])
+  })
+
+  test("stays blocked through three unavailable runs and a limited one, and nothing is asked meanwhile", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const script = readWithOneSetAside(desk).yields(
+      { fail: new ForbiddenError() },
+      { fail: new UnavailableError(), times: 3 },
+      { fail: new RateLimitedError(null) }
+    )
+    await readAlone(desk)
+    asAGoneTeam(script, HELD)
+    const seen: unknown[] = []
+
+    for (let day = 0; day < 4; day++) {
+      clock.advance(DAY)
+      // The end of the day's check: the read, and the re-read of what is set aside.
+      queueReads(desk.bench, OWN)
+      await runDue(desk.bench, syncHandlers(desk.seams), { limit: 1 })
+      // Once a limit the read met has ended, the re-read and the day's sweep run; the read waits for the next day's check.
+      clock.advance(LIMITED_WAIT_MS)
+      await besideTheReadDue(desk)
+      seen.push([readStream(db, ISSUES)?.lastError ?? null, streamBlockedBy(db, ISSUES)])
+    }
+
+    // The stream's error gives way to the source's absence and then to nothing, though no read has ended well: the block stays.
+    expect(seen).toEqual([
+      ["forbidden", "forbidden"],
+      ["forbidden", "forbidden"],
+      ["unavailable", "forbidden"],
+      [null, "forbidden"]
+    ])
+    expect([listedFrom(desk.tracker), fetched(desk.tracker)]).toEqual([[], []])
+    expect(HELD.map((objectId) => headOf(db, objectId)?.op)).toEqual(["upsert", "upsert", "upsert", "upsert"])
+    const blocked = sweepRecord({ outcome: "blocked", error: "forbidden" })
+    expect(sweepRecords(desk.bench)).toStrictEqual([blocked, blocked, blocked, blocked])
+    expect(rereadRecords(desk.bench)).toEqual([])
+  })
+
+  test("after a read of it that reaches its window's end both run again, also where that read takes two runs", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const read = Array.from({ length: 6 }, (_, index) => `a${index}`)
+    const script = readWithOneSetAside(desk).yields({ fail: new ForbiddenError() }, ...read.map((objectId) => [issue(objectId)]))
+    await readAlone(desk)
+    script.lists(page([...HELD, ...read])).answers("b", issue("b"))
+    // A day on, the re-read finds the stream blocked and asks for nothing more, and the day's sweep is given up.
+    clock.advance(DAY)
+    await jobsDue(desk)
+    const givenUp = readSweep(db, ISSUES)
+
+    // The end of the account's check: the read takes two runs, and the re-read runs between them, the stream still blocked.
+    queueReads(desk.bench, OWN)
+    await jobsDueAsTimePasses(desk)
+    const readWell = { blockedBy: streamBlockedBy(db, ISSUES), fetched: fetched(desk.tracker), rereads: rereadRecords(desk.bench) }
+    clock.advance(DAY)
+    await jobsDue(desk)
+
+    expect(givenUp).toMatchObject({ phase: "idle", dueAt: after(2 * DAY), failed: { at: after(DAY), error: "forbidden" } })
+    expect(readWell).toMatchObject({ blockedBy: null, fetched: [["b"]], rereads: [{ outcome: "read", items: 1 }] })
+    expect(headOf(db, "b")?.op).toBe("upsert")
+    expect(readFailure(db, SET_ASIDE)).toBeUndefined()
+    // A day after the sweep that was given up, the next one lists and compares.
+    expect(listedFrom(desk.tracker)).toEqual([null])
+    expect(readSweep(db, ISSUES)).toMatchObject({ phase: "idle", judged: 10, missing: 0, failed: null })
+  })
+
+  test("a held sweep stands while its stream is blocked, and what a confirmation releases waits for a read that ends well", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const ids = idsOf(25)
+    const missing = ids.slice(4)
+    readThrough(desk, "issues", issuesOf(ids))
+    const script = desk.tracker.stream("issues").lists(page(ids.slice(0, 4)))
+    for (const objectId of missing) script.answers(objectId, "hidden")
+    clock.advance(DAY)
+    await jobsDue(desk)
+    script.yields({ fail: new ForbiddenError() })
+    await readAlone(desk)
+
+    clock.advance(DAY)
+    await jobsDue(desk)
+    const blocked = readSweep(db, ISSUES)
+    const confirmed = confirmSweep(db, ISSUES, { heldAt: after(DAY), dueAt: after(3 * DAY), at: after(2 * DAY) })
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await jobsDue(desk)
+    const released = { phase: readSweep(db, ISSUES)?.phase, fetched: fetched(desk.tracker) }
+    queueStreams(desk.bench, OWN, ["issues"])
+    await jobsDue(desk)
+
+    // Given up for the day with the block's code, the held sweep keeps its phase and its time, and can be confirmed.
+    expect(blocked).toMatchObject({
+      phase: "held",
+      heldAt: after(DAY),
+      missing: 21,
+      judged: 25,
+      failed: { at: after(2 * DAY), error: "forbidden" }
+    })
+    // Told once, when it was held: the list of sources shows it still.
+    expect(desk.changed).toEqual([OWN])
+    expect(confirmed).toBe(true)
+    expect(released).toEqual({ phase: "reading", fetched: [] })
+    expect(fetched(desk.tracker)).toEqual([missing])
+    expect(live(db)).toEqual(ids.slice(0, 4))
+    expect(readSweep(db, ISSUES)?.phase).toBe("idle")
+  })
+
+  test("a sweep under way when its stream is refused is given up, and the next one begins anew", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const ids = idsOf(4)
+    readThrough(desk, "issues", issuesOf(ids))
+    const limited = { fail: new RateLimitedError(Date.parse(after(DAY + 90_000))) }
+    const script = desk.tracker.stream("issues").lists(page(ids.slice(0, 2)), limited, page(ids.slice(2)))
+    clock.advance(DAY)
+    await jobsDue(desk)
+    const waited = readSweep(db, ISSUES)
+    script.yields({ fail: new ForbiddenError() })
+
+    // At the limit's end the read comes first, and is refused.
+    clock.advance(90_000)
+    await readAlone(desk)
+    await jobsDue(desk)
+    const givenUp = { sweep: readSweep(db, ISSUES), gathered: countGathered(db) }
+    queueStreams(desk.bench, OWN, ["issues"])
+    await jobsDue(desk)
+    // The next day's listing does not name what the given-up one did: it is missing, which a row left from that one would hide.
+    script.lists(page(ids.slice(1))).answers("issue-0000", "deleted")
+    clock.advance(DAY)
+    await jobsDue(desk)
+
+    expect(waited).toMatchObject({ phase: "listing", cursor: 1 })
+    expect(givenUp).toMatchObject({
+      sweep: { phase: "idle", cursor: 1, dueAt: after(2 * DAY + 90_000), failed: { at: after(DAY + 90_000), error: "forbidden" } },
+      gathered: 2
+    })
+    expect(listedFrom(desk.tracker)).toEqual([null, null])
+    expect(fetched(desk.tracker)).toEqual([["issue-0000"]])
+    expect(readSweep(db, ISSUES)).toMatchObject({ phase: "idle", judged: 4, missing: 1, failed: null })
+    expect(sweepRecords(desk.bench)).toStrictEqual([
+      sweepRecord({ outcome: "limited" }),
+      sweepRecord({ outcome: "blocked", error: "forbidden" }),
+      sweepRecord({ outcome: "compared", steps: 3, judged: 4, missing: 1 })
+    ])
+  })
+
+  // The block is looked at once the sweep is due, its secrets are held and there is something to compare.
+  test.each<[string, (desk: Desk) => ConnectorEntry<"fixture"> | undefined]>([
+    [
+      "runs before its time",
+      ({ bench }) => {
+        bench.clock.advance(HOUR)
+        // As whatever brings a job forward asks for it.
+        enqueue(bench, sweepRequest(OWN, "issues"))
+        return undefined
+      }
+    ],
+    [
+      "finds no secret held",
+      ({ bench }) => {
+        bench.clock.advance(DAY)
+        bench.seams.secrets.set(sourceSecretName(OWN, "token"), null)
+        return undefined
+      }
+    ],
+    [
+      "has nothing to compare",
+      ({ bench, tracker }) => {
+        bench.clock.advance(DAY)
+        return rebuilt(tracker, (connector) => ({ ...connector, listIds: undefined }))
+      }
+    ]
+  ])("a sweep of a blocked stream that %s ends as it would have before, and shows no failure", async (_what, arrange) => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    const ids = idsOf(3)
+    readThrough(desk, "issues", issuesOf(ids))
+    desk.tracker.stream("issues").lists(page(ids)).yields({ fail: new ForbiddenError() })
+    await readAlone(desk)
+
+    await jobsDue(desk, arrange(desk))
+
+    expect(listedFrom(desk.tracker)).toEqual([])
+    expect(readSweep(db, ISSUES)?.failed).toBeNull()
+    expect(sweepRecords(desk.bench)).toEqual([])
+  })
+
+  test("a sweep asked for now on a blocked stream is given up with the code, and lists nothing", async () => {
+    const desk = openDesk()
+    const { db, clock } = desk.bench
+    const ids = idsOf(3)
+    readThrough(desk, "issues", issuesOf(ids))
+    desk.tracker.stream("issues").lists(page(ids)).yields({ fail: new StreamGoneError() })
+    await readAlone(desk)
+    clock.advance(HOUR)
+
+    sweepNow(desk.bench, OWN, ["issues"])
+    await jobsDue(desk)
+
+    expect(listedFrom(desk.tracker)).toEqual([])
+    expect(readSweep(db, ISSUES)).toMatchObject({
+      phase: "idle",
+      dueAt: after(DAY + HOUR),
+      failed: { at: after(HOUR), error: "stream_gone" }
+    })
+    expect(sweeps(db)).toEqual([waiting("issues", DAY + HOUR)])
+    expect(sweepRecords(desk.bench)).toStrictEqual([sweepRecord({ outcome: "blocked", error: "stream_gone" })])
   })
 })

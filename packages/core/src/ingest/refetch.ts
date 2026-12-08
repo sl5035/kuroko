@@ -15,7 +15,7 @@ import {
 import { countChunksNaming } from "../store/chunks"
 import type { Db } from "../store/database"
 import { readHead } from "../store/events"
-import { dropPassedLimits, limitedUntil, saveLimit } from "../store/streamRuns"
+import { dropPassedLimits, limitedUntil, saveLimit, streamBlockedBy } from "../store/streamRuns"
 import { endSweepReading, forgetSweepItems, readSweep, streamsToReread, sweepItemsToRead, type SweepItem } from "../store/sweeps"
 import { connectorOf, REFETCH_JOB, refetchRequest } from "./accounts"
 import { appendReading, itemKey, type AppendResult } from "./append"
@@ -154,6 +154,9 @@ export function refetchHandlers(seams: SyncJobSeams): JobHandlers {
 /** One run of a stream's re-read: asks its source by id for what is due, stores the answer, and asks for the run that follows. */
 async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobStart): Promise<void> {
   const { db, clock, logger } = seams
+  // The source refused the stream's own read, so its answers by id could hide all the stream held. The run of that read that
+  // reaches its window's end asks for this job again.
+  if (streamBlockedBy(db, ref) !== null) return
   const startedAt = clock.monotonic()
   const again = (delayMs: number): void => enqueue(seams, { ...refetchRequest(ref.accountId, ref.stream), delayMs })
   const connector = connectorOf(seams, account)
