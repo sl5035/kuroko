@@ -18,6 +18,11 @@ const USAGE = `usage: pnpm eval <command>
   bench-search [--chunks <n>]
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
                      unless told otherwise, and write the result to packages/evals/results/bench-search.json
+  time-embeddings <model> [--cold <n>] [--warm <n>]
+                     time how long OpenAI's <model> takes to embed ten made-up questions in turn at 512 dimensions, on a
+                     core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
+                     told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
+                     the median, the 95th percentile and the slowest of each, and keep no reply
   record <source> --container <id> --during <instant> --planted <text> [options]
                      ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
                      fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's
@@ -212,6 +217,9 @@ describe("a command line that is not understood", () => {
     [["bench-search", "--chunks", "0"]],
     [["bench-search", "2000"]],
     [["Bench-search"]],
+    [["time-embeddings"]],
+    [["time-embeddings", "--cold", "2"]],
+    [["Time-embeddings", "text-embedding-3-small"]],
     [["Record", "fixture"]],
     [["probes", "fixture"]],
     [["--container", "chat", "record", "fixture"]]

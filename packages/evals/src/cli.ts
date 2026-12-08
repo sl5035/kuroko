@@ -3,6 +3,7 @@ import path from "node:path"
 import { systemClock, type Clock } from "@kuroko/core/clock"
 import { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder } from "@kuroko/core/testing"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
+import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { workspaceFiles } from "./workspaces/emit"
 import { SMALL_WORLD } from "./workspaces/small"
@@ -11,7 +12,7 @@ import { SMALL_WORLD } from "./workspaces/small"
 export interface EvalHost {
   stdout: { write(text: string): unknown }
   stderr: { write(text: string): unknown }
-  /** The environment the recorder reads a throwaway account's secret from; no other command reads it. */
+  /** The environment the recorder reads a throwaway account's secret from, and `time-embeddings` its key; no other command reads it. */
   env?: Record<string, string | undefined>
 }
 
@@ -24,6 +25,8 @@ export interface RunSeams {
   resultDir?: string
   /** What runs `record` and `probe`, in place of the recorder, which asks a source. */
   recorder?: typeof runRecorder
+  /** What starts the core `time-embeddings` asks, in place of one of its own, which asks a model provider. */
+  timingCore?: () => Promise<TimingCore>
 }
 
 /** Where the small workspace is kept: fixtures/workspaces/small at the repository's root. */
@@ -39,6 +42,11 @@ const USAGE = `usage: pnpm eval <command>
   bench-search [--chunks <n>]
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
                      unless told otherwise, and write the result to packages/evals/results/bench-search.json
+  time-embeddings <model> [--cold <n>] [--warm <n>]
+                     time how long OpenAI's <model> takes to embed ten made-up questions in turn at 512 dimensions, on a
+                     core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
+                     told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
+                     the median, the 95th percentile and the slowest of each, and keep no reply
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
@@ -47,8 +55,8 @@ const EXIT_DIFFERENT = 1
 const EXIT_USAGE = 2
 
 /**
- * Runs one `pnpm eval` command and resolves to its exit status: 0 when it worked, 1 when the files in `dir` are not what
- * the code produces or a recording or a probe failed, 2 when the command was not understood.
+ * Runs one `pnpm eval` command and resolves to its exit status: 0 when it worked, 1 when the files in `dir` are not what the code
+ * produces, a recording or a probe failed or a timing's core refused it, 2 when the command was not understood or a timing has no key.
  */
 export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WORKSPACE_DIR, seams: RunSeams = {}): Promise<number> {
   if (RECORDER_COMMANDS.some((command) => command === argv[0])) {
@@ -59,6 +67,11 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   const benchOptions = argv[0] === BENCH_SEARCH ? parseBenchArgs(argv.slice(1)) : undefined
   if (benchOptions !== undefined) {
     return runSearchBench(benchOptions, host, { clock: seams.clock ?? systemClock(), resultFile: seams.resultFile ?? BENCH_RESULT_FILE })
+  }
+  const timingOptions = argv[0] === TIME_EMBEDDINGS ? parseEmbeddingTimesArgs(argv.slice(1)) : undefined
+  if (timingOptions !== undefined) {
+    const startCore = seams.timingCore ?? (() => ownTimingCore())
+    return runEmbeddingTimes(timingOptions, host, { clock: seams.clock ?? systemClock(), startCore })
   }
   if (argv.length === 1 && argv[0] === RETRIEVAL) {
     return runRetrieval(host, { workspaceDir: dir, resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR })

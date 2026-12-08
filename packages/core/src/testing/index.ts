@@ -1,3 +1,5 @@
+// What a scripted model provider throws to fail as the provider itself would: the core tells a provider's failure by it.
+export { ProviderError } from "../models/types"
 export {
   connectorSuite,
   type ConnectorSubject,

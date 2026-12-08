@@ -34,7 +34,7 @@ export function parseBenchArgs(args: string[]): { chunks: number } | undefined {
 }
 
 /** Whether an error is the argument parser's own, about arguments it could not read: each of those carries one of its codes. */
-function isParseFailure(err: unknown): boolean {
+export function isParseFailure(err: unknown): boolean {
   return err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")
 }
 

@@ -343,7 +343,7 @@ function timed(clock: Clock, work: () => unknown): number {
 }
 
 /** The median and the 95th percentile of the timings: for each, the smallest timing that so large a share of them does not exceed. */
-function latency(timings: number[]): Latency {
+export function latency(timings: number[]): Latency {
   const sorted = timings.toSorted((a, b) => a - b)
   const at = (share: number): number => Math.round((sorted[Math.ceil(share * sorted.length) - 1] ?? 0) * 100) / 100
   return { p50: at(0.5), p95: at(0.95) }
