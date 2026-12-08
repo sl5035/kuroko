@@ -1,7 +1,10 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
+import type { BringUpToDate } from "../../src/answer/entityRoute"
 import type { EventTimes } from "../../src/answer/segments"
+import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import { bringFactsUpToDate } from "../../src/ingest/facts"
 import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
@@ -52,6 +55,72 @@ export async function seededBench(): Promise<Bench> {
   append(bench, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
   await deriveQueued(bench)
   return bench
+}
+
+/** A plain question about the made-up ticket below, which its record answers. */
+export const TRACKED_QUESTION = "Who owns ENG-142?"
+export const TRACKED_TITLE = "ENG-142 Rotate the signing keys"
+/** The line code composes from the ticket's record to answer that question. */
+export const TRACKED_LINE = "Theo Brandt owns ENG-142 (since 2026-12-01; was Maya Okafor)"
+
+type TicketChange = PayloadOf<"issue">["changes"][number]
+
+// The ids the ticket's tracker gives its two people.
+const TRACKED_MAYA = personRef("linear", "u-maya")
+const TRACKED_THEO = personRef("linear", "u-theo")
+
+/**
+ * The made-up ticket ENG-142 as its tracker had it at noon UTC of a day of December 2026, day 0 being 30 November: Maya
+ * Okafor's until she handed it to Theo Brandt on the 1st, in review since the 3rd, each person and state with its id.
+ */
+export function trackedTicket(day: number, payload: Partial<PayloadOf<"issue">> = {}): SourceEvent {
+  const handOver: TicketChange = {
+    field: "assignee",
+    from: "Maya Okafor",
+    to: "Theo Brandt",
+    at: "2026-12-01T10:05:00.000Z",
+    actorRef: TRACKED_MAYA,
+    fromRef: TRACKED_MAYA,
+    toRef: TRACKED_THEO
+  }
+  const review: TicketChange = {
+    field: "status",
+    from: "In Progress",
+    to: "In Review",
+    at: "2026-12-03T09:00:00.000Z",
+    actorRef: TRACKED_THEO,
+    fromRef: "s-doing",
+    toRef: "s-review",
+    fromCategory: "started",
+    toCategory: "started"
+  }
+  const handedOver = day >= 1
+  const inReview = day >= 3
+  const whole: Partial<PayloadOf<"issue">> = {
+    createdAt: "2026-11-20T09:00:00.000Z",
+    fields: { status: inReview ? "In Review" : "In Progress", assignee: handedOver ? "Theo Brandt" : "Maya Okafor", dueDate: "2026-12-18" },
+    refs: { assignee: [handedOver ? TRACKED_THEO : TRACKED_MAYA], status: inReview ? "s-review" : "s-doing" },
+    statusCategory: "started",
+    changes: [...(handedOver ? [handOver] : []), ...(inReview ? [review] : [])],
+    ...payload
+  }
+  return issue("issue-142", whole, { occurredAt: new Date(Date.UTC(2026, 11, day, 12)).toISOString() })
+}
+
+/**
+ * A bench at the moment the questions are asked: the ticket as of days 0, 1 and 3 and the kick-off message, all cut into
+ * chunks. No job has read the ticket's facts.
+ */
+export async function trackedBench(): Promise<Bench> {
+  const bench = openBench(new FakeClock(NOW))
+  append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3), KICKOFF_MESSAGE])
+  await deriveQueued(bench)
+  return bench
+}
+
+/** What a core hands its engine to read the record with: a subject's facts brought up to date from the bench's own log. */
+export function upToDateOn(bench: Bench): BringUpToDate {
+  return (subjectId) => bringFactsUpToDate(bench, subjectId)
 }
 
 /** The id of the stored chunk with this title. */
