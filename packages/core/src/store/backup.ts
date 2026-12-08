@@ -3,7 +3,7 @@ import path from "node:path"
 import { backup, DatabaseSync } from "node:sqlite"
 import { pathToFileURL } from "node:url"
 import type { Clock } from "../platform/clock"
-import { KurokoError } from "../platform/errors"
+import { errorCode, KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { openDatabase, type Db } from "./database"
 import { clearErasedHashes } from "./events"
@@ -258,8 +258,7 @@ function writeCopy(db: Db, backup: string, target: string, { dir, logger }: Back
   fs.closeSync(fs.openSync(unfinished, "wx", FILE_MODE))
   try {
     db.run("VACUUM INTO ?", unfinished)
-    // A link, unlike a rename, refuses to replace a copy that is already there.
-    fs.linkSync(unfinished, target)
+    nameCopy(unfinished, target)
   } finally {
     fs.rmSync(unfinished, { force: true })
   }
@@ -284,12 +283,26 @@ async function writeChecked(
     if (!(await between())) throw new CopyAbandonedError("the copy was given up before its check")
     const problems = await checkCopy(unfinished, between)
     if (problems.length > 0) throw new CopyCheckFailedError(problems.length)
-    // A link, unlike a rename, refuses to replace a copy that is already there.
-    fs.linkSync(unfinished, target)
+    nameCopy(unfinished, target)
   } finally {
     fs.rmSync(unfinished, { force: true })
   }
   return target
+}
+
+/**
+ * Gives a whole copy its name, never in place of a file that has it: by a link, which refuses a name that is taken, or on a disk
+ * that keeps no hard links, such as exFAT, by a rename once the name is found free.
+ */
+function nameCopy(unfinished: string, target: string): void {
+  try {
+    fs.linkSync(unfinished, target)
+  } catch (err) {
+    if (errorCode(err) !== "ENOTSUP") throw err
+    // Nothing runs between the check and the rename, and a copy's name is its time to the millisecond: no other copy takes it.
+    if (fs.existsSync(target)) throw new KurokoError(`a copy named ${path.basename(target)} is already there`)
+    fs.renameSync(unfinished, target)
+  }
 }
 
 // One table at a time: the whole check would also run each full-text index's own, which holds the loop for seconds.

@@ -20,6 +20,7 @@ import {
 import { openDatabase, type Db } from "../../src/store/database"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
+import { exfatDisk } from "../platform/support"
 import { closing, fileMode, tempDir } from "./support"
 
 const NOON = Date.UTC(2026, 11, 4, 12)
@@ -27,6 +28,9 @@ const HOUR = 3_600_000
 const INSERT = "INSERT INTO note (body) VALUES (?)"
 const PROBE = "INSERT INTO probe (kind, body) VALUES (?, ?)"
 const ORDINARY_TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' AND rootpage > 0 ORDER BY name"
+const NOT_MACOS = process.platform !== "darwin"
+// Making a disk image, mounting it and putting it away takes seconds on a busy Mac.
+const MOUNTING = { timeout: 60_000 }
 
 function open(file: string): Db {
   return closing(openDatabase({ file, vecExtensionPath: null, logger: new MemoryLogger() }))
@@ -103,6 +107,14 @@ function bodies(db: Db): string[] {
 /** The name a copy taken so many hours after noon gets. */
 function copyName(hours: number): string {
   return `kuroko-2026-12-04T${12 + hours}-00-00-000Z.db`
+}
+
+/** The names in a folder, without the `._<name>` files in which macOS keeps each file's extended attributes on such a disk. */
+function namesIn(folder: string): string[] {
+  return fs
+    .readdirSync(folder)
+    .filter((name) => !name.startsWith("._"))
+    .sort()
 }
 
 describe("backupDatabase", () => {
@@ -680,6 +692,42 @@ describe("placeCopy", () => {
     ).rejects.toMatchObject({ code: "ENOENT" })
 
     expect(fs.existsSync(unmounted)).toBe(false)
+  })
+})
+
+describe.skipIf(NOT_MACOS)("on a disk that keeps no hard links, as exFAT, the usual format of a disk shared with other systems", () => {
+  test("takes, places and writes each copy there under its own name, whole, and leaves nothing unfinished", MOUNTING, async () => {
+    const dir = tempDir()
+    const db = openWithNotes(dir)
+    const clock = new FakeClock(NOON)
+    const backup = backupDatabase(db, { dir: path.join(dir, "backups"), clock, logger: new MemoryLogger() })
+    const disk = exfatDisk()
+
+    const copies = [
+      await takeBackup(db.file, { dir: path.join(disk, "backups"), clock, logger: new MemoryLogger(), between: turnsUntil(clock).between }),
+      await placeCopy(backup, path.join(disk, "Kuroko backups"), { logger: new MemoryLogger(), between: turnsUntil(clock).between }),
+      backupDatabase(db, { dir: path.join(disk, "written"), clock, logger: new MemoryLogger() })
+    ]
+
+    expect(copies).toEqual(["backups", "Kuroko backups", "written"].map((folder) => path.join(disk, folder, copyName(0))))
+    for (const copy of copies) {
+      expect(namesIn(path.dirname(copy))).toEqual([copyName(0)])
+      expect(readCopy(copy, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
+    }
+  })
+
+  test("refuses to put a copy in place of a backup already under its name there, and leaves that backup as it was", MOUNTING, async () => {
+    const dir = tempDir()
+    const clock = new FakeClock(NOON)
+    const backup = backupDatabase(openWithNotes(dir), { dir: path.join(dir, "backups"), clock, logger: new MemoryLogger() })
+    const other = path.join(exfatDisk(), "Kuroko backups")
+    fs.mkdirSync(other)
+    fs.writeFileSync(path.join(other, copyName(0)), "already here")
+
+    await expect(placeCopy(backup, other, { logger: new MemoryLogger(), between: turnsUntil(clock).between })).rejects.toThrow()
+
+    expect(namesIn(other)).toEqual([copyName(0)])
+    expect(fs.readFileSync(path.join(other, copyName(0)), "utf8")).toBe("already here")
   })
 })
 
