@@ -397,6 +397,8 @@ export interface EngineOptions extends SearchOptions {
   sink?: AnswerSink
   /** Where a meeting in session was said to; without it no meeting is in session. */
   saidTo?: (meetingId: string) => number | undefined
+  /** What brings a subject's facts up to date, in place of the reading of the bench's own log. */
+  bringUpToDate?: BringUpToDate
 }
 
 /** An engine over a bench, a scripted runner and a search that answers with the chunks titled so, best first. */
@@ -411,6 +413,7 @@ export function engineOver(bench: Bench, titles: readonly string[], options: Eng
     logger,
     runner,
     retrieve: options.retrieve ?? retrieve,
+    bringUpToDate: options.bringUpToDate ?? upToDateOn(bench),
     sink: options.sink ?? told.sink,
     saidTo: options.saidTo ?? (() => undefined)
   })

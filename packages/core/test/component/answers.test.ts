@@ -55,9 +55,10 @@ const BEFORE_THE_DESIGN_WAS_EDITED = "2026-10-12T00:00:00.000Z"
 const TICKET_TITLE = "ENG-101 Migrate billing to the new ledger service"
 // The workspace's own question about the owner. It names no ticket, and the search by every leg brings none of its evidence.
 const OWNER_QUESTION = "Who owns the billing migration now?"
-// The same question with the ticket named by its key, which every search brings first.
-const TICKET_OWNER_QUESTION = "Who owns ENG-101 now?"
-const STATUS_QUESTION = "What is the status of ENG-101?"
+// The same question with the ticket named by its key, which every search brings first. It and the next ask why as well, which
+// only a model can answer: the record answers a plain question about one issue with no model.
+const TICKET_OWNER_QUESTION = "Who owns ENG-101 now, and why?"
+const STATUS_QUESTION = "What is the status of ENG-101, and why?"
 const BUDGET_QUESTION = "What is the budget?"
 // Its words are in the workspace and its answer is not: the search finds chunks, and only the model can say they do not answer.
 const MIGRATION_BUDGET_QUESTION = "What is the budget for the billing migration?"

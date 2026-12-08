@@ -7,7 +7,7 @@ import type { RpcServer } from "../../src/server/rpc"
 import { settingsHandlers } from "../../src/server/settings"
 import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
 import { confirming, isLineCheck } from "../../src/testing/index"
-import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, verdict } from "../answer/support"
+import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, upToDateOn, verdict } from "../answer/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
@@ -39,7 +39,14 @@ async function answering(keys: ProviderName[] = ["openai"]) {
   let publish: RpcServer["publish"] = () => {}
   // No session runs here: a meeting these tests ask in holds the lines they store, and nothing was heard beyond them.
   const saidTo = (): undefined => undefined
-  const answers = createAnswers({ ...bench, runner: models, retrieve, saidTo, publish: (event, params) => publish(event, params) })
+  const answers = createAnswers({
+    ...bench,
+    runner: models,
+    retrieve,
+    bringUpToDate: upToDateOn(bench),
+    saidTo,
+    publish: (event, params) => publish(event, params)
+  })
   const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
   const { rpc, socketPath, logger } = await serveRpc({ ...answerHandlers({ ...bench, answers }), ...settings })
   publish = rpc.publish

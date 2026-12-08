@@ -9,7 +9,7 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
-import { enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
+import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
@@ -394,6 +394,10 @@ async function serve(parts: Parts): Promise<Core> {
     ...seams,
     runner: models,
     retrieve,
+    bringUpToDate(subjectId) {
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
+    },
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
     publish: (event, params) => rpc.publish(event, params)
   })

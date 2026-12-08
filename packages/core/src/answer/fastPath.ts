@@ -12,8 +12,10 @@ import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
 import { failedCheck, valuesAppear, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
+import { recordedLine, type BringUpToDate } from "./entityRoute"
 import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
 import type { FactLine } from "./factLine"
+import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
@@ -33,6 +35,7 @@ export interface FastPathSeams {
   logger: Logger
   runner: ModelRunner
   retrieve: Retrieve
+  bringUpToDate: BringUpToDate
 }
 
 export interface FastPathRequest {
@@ -61,7 +64,7 @@ export interface FastPathProgress {
   hits: number
   /** Hits whose chunk was cut from a version that is no longer its object's live one, or is gone. */
   stale: number
-  /** What the model was given; null when the run ended before it. */
+  /** What the model was given, or the one excerpt a line that code composed cites; null when the run ended before either. */
   pack: EvidencePack | null
   /** Lines of the reply that were not handed on, by the check each failed. */
   dropped: Record<CheckName, number>
@@ -71,6 +74,8 @@ export interface FastPathProgress {
   droppedHeld: number
   /** Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against. */
   droppedWithdrawn: number
+  /** What reading the record for the question took, its facts brought up to date first; null for a question that is not asked of it. */
+  factsMs: number | null
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
   firstTextMs: number | null
@@ -130,14 +135,15 @@ export function newProgress(): FastPathProgress {
     droppedStale: 0,
     droppedHeld: 0,
     droppedWithdrawn: 0,
+    factsMs: null,
     retrievalMs: null,
     firstTextMs: null
   }
 }
 
 /**
- * Answers a question by a fixed plan with no tools: search, stop when a hit has changed since it was cut or none can be asked
- * about, unless an image came too, pack, ask the model once, and hand on each line that passes. Throws what the search or the model throws.
+ * Answers a question by a fixed plan with no tools: a plain question about one issue from its record alone, any other by search, stopping
+ * when a hit changed since it was cut or none can be asked about unless an image came, then one call of the model. Throws what they throw.
  */
 export async function runFastPath(
   seams: FastPathSeams,
@@ -149,6 +155,8 @@ export async function runFastPath(
   // Read once for the answer: a change of the setting takes effect with the next question.
   const withdraw = readSettings(db, logger)["answer.withdraw"]
   hooks.state("retrieving")
+  const recorded = answerFromRecord(seams, request, progress, hooks)
+  if (recorded !== undefined) return recorded
   const searchedAt = clock.monotonic()
   const { meetingId, signal } = request
   const filters = meetingId === undefined ? {} : { filters: { exceptMeeting: meetingId } }
@@ -180,6 +188,38 @@ export async function runFastPath(
   const ending = await generate(seams, request, pack, checking, progress, hooks)
   // When the screen does not answer either, why nothing is recorded is still what the search came to.
   return nothing !== undefined && ending.state === "not_recorded" ? { state: "not_recorded", reason: nothing } : ending
+}
+
+/**
+ * Answers from the fact timeline a question that asks one property of the one issue or pull request it names, with a line
+ * code composed and cited as that object's own text. Undefined for any other question, which the search then answers.
+ */
+function answerFromRecord(
+  seams: FastPathSeams,
+  { answerId, question, image, signal }: FastPathRequest,
+  progress: FastPathProgress,
+  hooks: FastPathHooks
+): FastPathEnding | undefined {
+  const { db, clock } = seams
+  // Only the model can read an image. An answer cancelled as it was told it is searching is ended by the path below.
+  const asked = image === undefined && !signal.aborted ? factQuestion(question) : undefined
+  if (asked === undefined) return undefined
+  const startedAt = clock.monotonic()
+  try {
+    const recorded = recordedLine(seams, asked)
+    if (recorded === undefined) return undefined
+    const chunk = recordChunk(db, recorded.object, recorded)
+    // The record is ahead of the item's text until that is cut again: a line is not cited as a text that does not say it yet.
+    if (chunk === "behind") return { state: "not_recorded", reason: "source_stale" }
+    if (chunk === undefined) return undefined
+    progress.pack = buildEvidencePack([chunk])
+    recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: answerId, chunkIds: [chunk.id] })
+    // No model wrote the line, so none is asked to check it: the record is the check.
+    hooks.line({ kind: "headline", text: recorded.text, excerpts: [1], screen: false, n: 1, state: "confirmed", reason: "record" })
+    return { state: "cited", reason: null }
+  } finally {
+    progress.factsMs = Math.round(clock.monotonic() - startedAt)
+  }
 }
 
 /**

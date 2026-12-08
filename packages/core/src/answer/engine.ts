@@ -331,7 +331,8 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 
 /**
  * Every object the excerpts the model was sent hold words of, cited or not: those each was cut from, and the one its title was taken
- * from. A line's names and numbers are held to the excerpts it cites, and its other words to none: the model can copy from any it read.
+ * from; or the item a line code composed is cited as. A line's names and numbers are held to the excerpts it cites, and its other
+ * words to none: the model can copy from any it read.
  */
 function sentObjects(pack: EvidencePack | null): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []

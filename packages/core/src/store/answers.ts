@@ -66,7 +66,10 @@ export interface AnswerEnd {
   checkVersion: string | null
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
-  /** Every object the excerpts its model was sent hold words of, in a title too: the lines can hold them, and go when one is deleted. */
+  /**
+   * Every object the excerpts its model was sent hold words of, in a title too, or the item a line code composed is cited as: the
+   * lines can hold their words, and go when one of them is deleted.
+   */
   objects: readonly ObjectRef[]
 }
 
@@ -202,8 +205,9 @@ function deletedSinceAsked(db: Db, answerId: string, { accountId, source, object
 }
 
 /**
- * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, and returns their ids. The
- * answers stay, as the log's row of a deleted object does: that a question was asked and how it ended, and nothing of what was said.
+ * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, or that code composed
+ * from its record, and returns their ids. The answers stay, as the log's row of a deleted object does: what was asked and how it
+ * ended, and nothing of what was said.
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   const erased = db.all<{ id: string }>(
