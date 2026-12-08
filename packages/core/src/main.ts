@@ -267,7 +267,7 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       // Owed no more only when the backup's file was rewritten after its newest erasure, and this open marked none since.
       settleOwed(db)
       if (swap.request === undefined) logger.info(SCOPE, "restore_settled", { outcome: "finished" })
-      else logger.info(SCOPE, "restored", { schemaVersion: opened.backupVersion, forced: swap.request.force })
+      else logger.info(SCOPE, "restored", { schemaVersion: opened.schemaVersion, forced: swap.request.force })
     }
     const {
       coreVersion = packageJson.version,
@@ -317,19 +317,17 @@ function swapBeforeOpening(
 }
 
 /**
- * Opens the store, having erased what the meetings not to be kept left. A swap whose open fails is undone, which loses nothing:
- * no core has served on it. Says too which schema a backup restored at this start was taken at.
+ * Opens the store, having erased what the meetings not to be kept left, and gives the schema it found before migrating: a restored
+ * backup's own. A swap whose open fails is undone, which loses nothing: no core has served on it.
  */
 function openOrUndo(
   paths: HomePaths,
   swap: Swap | undefined,
   { clock, logger, vecExtensionPath }: Pick<Platform, "clock" | "logger"> & Pick<StartCoreOptions, "vecExtensionPath">
-): { db: Db; erased: number; backupVersion: number | undefined } {
+): { db: Db; erased: number; schemaVersion: number } {
   try {
-    // Read before the open migrates it.
-    const backupVersion = swap?.request === undefined ? undefined : schemaVersionOf(paths, logger)
-    const erased = eraseUnkeptBeforeCopy(paths, logger)
-    return { db: openStore({ paths, clock, logger, vecExtensionPath }), erased, backupVersion }
+    const found = eraseUnkeptBeforeCopy(paths, logger)
+    return { db: openStore({ paths, clock, logger, vecExtensionPath }), ...found }
   } catch (err) {
     if (swap !== undefined) {
       undoRestore(paths, swap.replaced)
@@ -340,29 +338,20 @@ function openOrUndo(
   }
 }
 
-/** The schema of the database in the data folder, read without migrating it. */
-function schemaVersionOf(paths: HomePaths, logger: Logger): number {
-  const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
-  try {
-    return schemaVersion(db)
-  } finally {
-    db.close()
-  }
-}
-
 /**
  * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
- * migrated, and returns how many of both. A migration runs behind a copy: erased only once the store is open, either would stay in it.
+ * migrated. A migration runs behind a copy: erased only once the store is open, either would stay in it.
  */
-function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): number {
+function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): { erased: number; schemaVersion: number } {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
   try {
-    if (schemaVersion(db) >= MIGRATIONS.length) return 0
+    const version = schemaVersion(db)
+    if (version >= MIGRATIONS.length) return { erased: 0, schemaVersion: version }
     const erased = deleteUnkeptLeftovers(db)
     if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
     const answers = deleteUnshownLeftovers(db)
     if (answers > 0) logger.info("answer", "unshown_erased", { answers })
-    return erased + answers
+    return { erased: erased + answers, schemaVersion: version }
   } finally {
     db.close()
   }
