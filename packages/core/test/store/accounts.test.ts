@@ -299,6 +299,36 @@ describe("deleteAccountRows", () => {
     expect(readAnswer(bench.db, "answer-1")).toMatchObject({ text: null, lines: null, checkVersion: "made-up-check-1" })
   })
 
+  test("takes the steps of an answer's deeper search with what it said, and names an answer that held only those steps: another account's answer keeps its own", async () => {
+    const bench = await twoAccounts()
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
+    const trail = [{ round: 1, tool: "search", say: "heron notes", found: 2 }] as const
+    const lines = [{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }] as const
+    const said = { state: "cited", reason: null, text: "Note 0 is on herons [E1]", lines, checkVersion: "made-up-check-1" } as const
+    const searched = { state: "not_recorded", reason: "model_said_so", text: null, lines: null, checkVersion: null } as const
+    setAccountStatus(bench.db, ACCOUNT, "connected")
+    for (const [id, accountId, end] of [
+      ["answer-said", ACCOUNT, said],
+      ["answer-searched", ACCOUNT, searched],
+      ["answer-elsewhere", OTHER_ACCOUNT, searched]
+    ] as const) {
+      insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
+      finishAnswer(bench.db, id, { ...end, timings, citations: [], objects: [{ accountId, source: "gdrive", objectId: "note-0" }], trail })
+    }
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    const named: string[] = []
+
+    const taken = deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 }, (answerId) => void named.push(answerId))
+
+    expect([taken, [...named].sort()]).toEqual([2, ["answer-said", "answer-searched"]])
+    expect(bench.db.all("SELECT id, text, lines_json, trail_json, check_version FROM answer ORDER BY id")).toEqual([
+      { id: "answer-elsewhere", text: null, lines_json: null, trail_json: JSON.stringify(trail), check_version: null },
+      { id: "answer-said", text: null, lines_json: null, trail_json: null, check_version: "made-up-check-1" },
+      { id: "answer-searched", text: null, lines_json: null, trail_json: null, check_version: null }
+    ])
+    expect(readAnswer(bench.db, "answer-searched")).toMatchObject({ state: "not_recorded", text: null, trail: null })
+  })
+
   test("leaves an answer whose every line was taken away what the checks came to: it stored no text, and names no object of the account to lose that with", async () => {
     const bench = await twoAccounts()
     const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }

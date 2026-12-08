@@ -6,7 +6,7 @@ import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain, runDue, type JobHandlers } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS, truncationHandlers } from "../../src/ingest/truncate"
-import { backupDatabase, openDatabase, readAnswer } from "../../src/store"
+import { backupDatabase, finishAnswer, insertAnswer, openDatabase, readAnswer } from "../../src/store"
 import { ended, engineOver, said } from "../answer/support"
 import { closing } from "../store/support"
 import {
@@ -570,5 +570,61 @@ describe("what an answer copied from a text that is deleted", () => {
     expect(taken).toMatchObject({ failed: 0 })
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
     expect(tracesOnDisk(bench)).toEqual([])
+  })
+})
+
+describe("the steps of an answer's deeper search that read a text that is deleted", () => {
+  const SAID = "Wren Okonkwo holds the periwinklemongoose token [E1]"
+  // A search by words that only the secret holds, then a read around the excerpt of the message that holds it, by its title.
+  const TRAIL = [
+    { round: 1, tool: "search", say: "who holds the periwinklemongoose token", found: 1 },
+    { round: 2, tool: "read", say: "#launch, 2026-10-10 09:30", found: 2 }
+  ] as const
+
+  /** Stores an answer whose deeper search read the secret, with this text or none, and returns its id. */
+  function searchedTheSecret(bench: Bench, text: string | null): string {
+    const id = "answer-searched"
+    insertAnswer(bench.db, { id, meetingId: null, askedAt: at(40), trigger: "typed", question: "Who holds the token?", promptVersion: "p" })
+    finishAnswer(bench.db, id, {
+      state: text === null ? "not_recorded" : "cited",
+      reason: text === null ? "model_said_so" : null,
+      text,
+      lines: null,
+      checkVersion: null,
+      timings: { retrievalMs: 1, firstTextMs: 1, firstLineMs: null, firstConfirmedMs: null, totalMs: 1 },
+      citations: [],
+      objects: [{ accountId: ACCOUNT, source: DOOMED.source, objectId: DOOMED.objectId }],
+      trail: TRAIL
+    })
+    return id
+  }
+
+  function held({ db }: Bench, id: string): unknown {
+    return db.get("SELECT text, trail_json FROM answer WHERE id = ?", id)
+  }
+
+  test("go with a deletion of the text, which names the answer though it held no line, and leave nothing of their words in the file", () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    const id = searchedTheSecret(bench, null)
+    const before = held(bench, id)
+
+    const deleted = append(bench, [removal("tombstone", DOOMED, at(31))])
+
+    expect(before).toEqual({ text: null, trail_json: JSON.stringify(TRAIL) })
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(held(bench, id)).toEqual({ text: null, trail_json: null })
+    expect(tracesOnDisk(bench)).toEqual([])
+  })
+
+  test("stay through an absence of the text, as what the answer said does, and the absence names no answer", () => {
+    const bench = openBench()
+    append(bench, [...others(), DOOMED])
+    const id = searchedTheSecret(bench, SAID)
+
+    const absent = append(bench, [removal("absent", DOOMED, at(31))])
+
+    expect(absent.erasedAnswers).toEqual([])
+    expect(held(bench, id)).toEqual({ text: SAID, trail_json: JSON.stringify(TRAIL) })
   })
 })

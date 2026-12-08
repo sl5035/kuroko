@@ -1,4 +1,6 @@
+import { TRAIL_STEP_SCHEMA } from "@kuroko/protocol"
 import { z } from "zod"
+import { KurokoError } from "../platform/errors"
 import { readAccount } from "./accounts"
 import type { Db } from "./database"
 import { readHead, type ObjectRef } from "./events"
@@ -20,6 +22,9 @@ export interface LineCheck {
   /** Why the check came to that, as a code. */
   reason: string
 }
+
+/** One step of a deeper search: a search it ran, by its words, or an item it read around, by its title. Content, as a line is. */
+export type TrailStep = z.infer<typeof TRAIL_STEP_SCHEMA>
 
 /** How long the stages of an answer took, in milliseconds; null for a stage it never reached. */
 export interface AnswerTimings {
@@ -62,6 +67,8 @@ export interface AnswerEnd {
   text: string | null
   /** Every line that was shown, in the order of their numbers, a withdrawn one too, which `text` no longer holds; null when none was. */
   lines: readonly LineCheck[] | null
+  /** The steps of its deeper search, in the order they ran; absent, or empty, when it ran none. Erased with the text. */
+  trail?: readonly TrailStep[]
   /** The version of the instructions the lines are checked under; null when no line was shown, or code composed every one. */
   checkVersion: string | null
   timings: AnswerTimings
@@ -84,6 +91,8 @@ export interface StoredAnswer {
   text: string | null
   /** Null for an answer with no line, for one whose text was erased, and for one stored before lines were checked. */
   lines: LineCheck[] | null
+  /** The steps of its deeper search; null when it ran none, and once its text is erased. */
+  trail: TrailStep[] | null
   promptVersion: string | null
   /**
    * The version of the instructions its lines were checked under. It says nothing of the lines, and stays when they are
@@ -98,9 +107,10 @@ export interface StoredAnswer {
   verdict: AnswerVerdict | null
 }
 
-interface AnswerRow extends Omit<StoredAnswer, "timings" | "citations" | "lines"> {
+interface AnswerRow extends Omit<StoredAnswer, "timings" | "citations" | "lines" | "trail"> {
   timingsJson: string | null
   linesJson: string | null
+  trailJson: string | null
 }
 
 const TIMINGS_SCHEMA = z.strictObject({
@@ -121,6 +131,8 @@ const LINES_SCHEMA = z.array(
   })
 )
 
+const TRAIL_SCHEMA = z.array(TRAIL_STEP_SCHEMA)
+
 /** Stores a question as a running answer. */
 export function insertAnswer(db: Db, answer: NewAnswer): void {
   db.run(
@@ -134,6 +146,18 @@ export function insertAnswer(db: Db, answer: NewAnswer): void {
   )
 }
 
+/** Notes that a deeper search started by itself for a running answer: when, and under which version of its instructions. */
+export function startFollowUp(db: Db, id: string, { at, version }: { at: string; version: string }): void {
+  db.run("UPDATE answer SET follow_up_at = ?, follow_up_version = ? WHERE id = ? AND state = 'running'", at, version, id)
+}
+
+/** How many deeper searches started by themselves after `since`, a time as the store writes one. */
+export function followUpsSince(db: Db, since: string): number {
+  const counted = db.get<{ started: number }>("SELECT count(*) AS started FROM answer WHERE follow_up_at > ?", since)
+  if (counted === undefined) throw new KurokoError("counting the deeper searches that started returned no row")
+  return counted.started
+}
+
 /**
  * Ends a running answer and stores what it cites, all together or not at all. An answer that is not running is left as
  * it is: it has ended already, or it went with the meeting it was asked in.
@@ -145,19 +169,23 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
     const text = erased ? null : end.text
     // Such an answer stays as a record with no line: what the checks of its lines came to goes with what they said.
     const lines = erased ? null : end.lines
+    // A trail of no step is none, or an answer that has nothing to lose would name objects and be named by their erasures.
+    const trail = erased || end.trail === undefined || end.trail.length === 0 ? null : end.trail
     const ended = db.run(
-      `UPDATE answer SET state = ?, reason = ?, text = ?, lines_json = ?, check_version = ?, timings_json = ?
+      `UPDATE answer SET state = ?, reason = ?, text = ?, lines_json = ?, trail_json = ?, check_version = ?, timings_json = ?
        WHERE id = ? AND state = 'running'`,
       end.state,
       end.reason,
       text,
       lines === null ? null : JSON.stringify(lines),
+      trail === null ? null : JSON.stringify(trail),
       end.checkVersion,
       JSON.stringify(end.timings),
       id
     )
     if (ended.changes === 0) return
-    for (const { accountId, source, objectId } of text === null ? [] : end.objects) {
+    // A trail holds words its model wrote after it read the excerpts, so it names their objects as a text does.
+    for (const { accountId, source, objectId } of text === null && trail === null ? [] : end.objects) {
       db.run(
         "INSERT OR IGNORE INTO answer_object (answer_id, account_id, source, object_id) VALUES (?, ?, ?, ?)",
         id,
@@ -205,13 +233,13 @@ function deletedSinceAsked(db: Db, answerId: string, { accountId, source, object
 }
 
 /**
- * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, or that code composed
- * from its record, and returns their ids. The answers stay, as the log's row of a deleted object does: what was asked and how it
- * ended, and nothing of what was said.
+ * Erases what every answer said, and the steps of its deeper search, whose model was sent an excerpt cut from this object or titled
+ * after it, or that code composed from its record, and returns their ids. Each answer stays, as the log's row of a deleted object
+ * does: its question and its end.
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   const erased = db.all<{ id: string }>(
-    `UPDATE answer SET text = NULL, lines_json = NULL WHERE text IS NOT NULL AND id IN
+    `UPDATE answer SET text = NULL, lines_json = NULL, trail_json = NULL WHERE (text IS NOT NULL OR trail_json IS NOT NULL) AND id IN
        (SELECT answer_id FROM answer_object WHERE account_id = ? AND source = ? AND object_id = ?) RETURNING id`,
     accountId,
     source,
@@ -237,7 +265,7 @@ export function failRunningAnswers(db: Db, reason: string): number {
 export function readAnswer(db: Db, id: string): StoredAnswer | undefined {
   const row = db.get<AnswerRow>(
     `SELECT a.id, a.meeting_id AS meetingId, a.asked_at AS askedAt, a.trigger, a.question, a.state, a.reason, a.text,
-       a.lines_json AS linesJson, a.prompt_version AS promptVersion, a.check_version AS checkVersion,
+       a.lines_json AS linesJson, a.trail_json AS trailJson, a.prompt_version AS promptVersion, a.check_version AS checkVersion,
        a.timings_json AS timingsJson, f.verdict
      FROM answer a LEFT JOIN answer_feedback f ON f.answer_id = a.id WHERE a.id = ?`,
     id
@@ -248,10 +276,11 @@ export function readAnswer(db: Db, id: string): StoredAnswer | undefined {
      WHERE answer_id = ? ORDER BY n`,
     id
   )
-  const { timingsJson, linesJson, ...answer } = row
+  const { timingsJson, linesJson, trailJson, ...answer } = row
   return {
     ...answer,
     lines: linesJson === null ? null : LINES_SCHEMA.parse(JSON.parse(linesJson)),
+    trail: trailJson === null ? null : TRAIL_SCHEMA.parse(JSON.parse(trailJson)),
     timings: timingsJson === null ? null : TIMINGS_SCHEMA.parse(JSON.parse(timingsJson)),
     citations
   }

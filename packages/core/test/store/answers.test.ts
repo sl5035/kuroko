@@ -4,18 +4,22 @@ import {
   eraseAnswersFrom,
   failRunningAnswers,
   finishAnswer,
+  followUpsSince,
+  insertAccount,
   insertAnswer,
   newestVersion,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
+  startFollowUp,
   type AnswerCitation,
   type AnswerEnd,
   type AnswerOutcome,
   type AnswerTrigger,
   type Db,
   type NewAnswer,
-  type StoredAnswer
+  type StoredAnswer,
+  type TrailStep
 } from "../../src/store/index"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { FakeClock } from "../../src/testing/index"
@@ -36,6 +40,7 @@ const RUNNING: StoredAnswer = {
   reason: null,
   text: null,
   lines: null,
+  trail: null,
   checkVersion: null,
   timings: null,
   citations: [],
@@ -65,6 +70,24 @@ const CHECKED: AnswerEnd = {
 }
 const CHECKED_JSON =
   '[{"n":1,"kind":"headline","state":"confirmed","reason":"supported"},{"n":2,"kind":"bullet","state":"withdrawn","reason":"contradicted"}]'
+// The steps of a deeper search, in the order they ran: a search by its words, a read around an excerpt by its title, a search again.
+const TRAIL: TrailStep[] = [
+  { round: 1, tool: "search", say: "billing migration owner", found: 3 },
+  { round: 1, tool: "read", say: "ENG-101 Migrate billing to the new ledger service", found: 2 },
+  { round: 2, tool: "search", say: "ledger service handover", found: 0 }
+]
+// An answer that showed no line: its deeper search ran those steps, and its model then said that nothing it found answers the question.
+const SEARCHED: AnswerEnd = {
+  state: "not_recorded",
+  reason: "model_said_so",
+  text: null,
+  lines: null,
+  checkVersion: null,
+  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: null, firstConfirmedMs: null, totalMs: 21_400 },
+  citations: [],
+  objects: [],
+  trail: TRAIL
+}
 
 /** A meeting that is live, for an answer to be asked in. */
 function meeting(db: Db, id: string): string {
@@ -117,7 +140,10 @@ describe("insertAnswer", () => {
         prompt_version: "made-up-prompt-1",
         timings_json: null,
         lines_json: null,
-        check_version: null
+        check_version: null,
+        trail_json: null,
+        follow_up_at: null,
+        follow_up_version: null
       }
     ])
   })
@@ -146,6 +172,46 @@ describe("insertAnswer", () => {
 
     expect(() => insertAnswer(db, { ...ASKED, question: "When is it due?" })).toThrow(/UNIQUE constraint failed/)
     expect(readAnswer(db, "answer-1")?.question).toBe("Who owns the billing migration now?")
+  })
+})
+
+describe("startFollowUp", () => {
+  test("notes when a deeper search started for a running answer and under which instructions, and leaves an answer that has ended as it is", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    insertAnswer(db, { ...ASKED, id: "answer-2" })
+    finishAnswer(db, "answer-2", CITED)
+    const ended = readAnswer(db, "answer-2")
+
+    startFollowUp(db, "answer-1", { at: at(1), version: "made-up-slow-1" })
+    startFollowUp(db, "answer-2", { at: at(1), version: "made-up-slow-1" })
+
+    expect(db.all("SELECT id, state, follow_up_at, follow_up_version FROM answer ORDER BY id")).toEqual([
+      { id: "answer-1", state: "running", follow_up_at: at(1), follow_up_version: "made-up-slow-1" },
+      { id: "answer-2", state: "cited", follow_up_at: null, follow_up_version: null }
+    ])
+    expect(readAnswer(db, "answer-2")).toEqual(ended)
+  })
+})
+
+describe("followUpsSince", () => {
+  test("counts a deeper search that started a millisecond after the time it is given, and not one that started at that time", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    startFollowUp(db, "answer-1", { at: afterMs(60_000), version: "made-up-slow-1" })
+
+    expect([followUpsSince(db, afterMs(59_999)), followUpsSince(db, afterMs(60_000))]).toEqual([1, 0])
+  })
+
+  test("counts every answer that followed up, whether it has ended or still runs, and none that did not", () => {
+    const { db } = openBench()
+    for (const id of ["answer-1", "answer-2", "answer-3"]) insertAnswer(db, { ...ASKED, id })
+    startFollowUp(db, "answer-1", { at: at(1), version: "made-up-slow-1" })
+    startFollowUp(db, "answer-2", { at: at(2), version: "made-up-slow-1" })
+    finishAnswer(db, "answer-1", SEARCHED)
+    finishAnswer(db, "answer-3", CITED)
+
+    expect([followUpsSince(db, at(0)), followUpsSince(db, at(1)), followUpsSince(db, at(2))]).toEqual([2, 1, 0])
   })
 })
 
@@ -207,6 +273,36 @@ describe("finishAnswer", () => {
 
     expect(linesHeld(db)).toEqual({ text: CITED.text, lines_json: null, check_version: null })
     expect(readAnswer(db, "answer-1")).toMatchObject({ lines: null, checkVersion: null })
+  })
+
+  test("stores the steps of a deeper search beside the text, as JSON, and reads them back in the order they ran", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", { ...CITED, trail: TRAIL })
+
+    expect(readAnswer(db, "answer-1")).toEqual({
+      ...RUNNING,
+      state: "cited",
+      text: CITED.text,
+      trail: TRAIL,
+      timings: CITED.timings,
+      citations: [OWNER_CITATION, KICKOFF_CITATION]
+    })
+    expect(db.get("SELECT text, trail_json FROM answer")).toEqual({ text: CITED.text, trail_json: JSON.stringify(TRAIL) })
+  })
+
+  test.each([
+    ["names no trail", undefined],
+    ["names a trail of no step", []]
+  ] as const)("stores no trail for an end that %s, and such an answer reads back with none", (_what, trail) => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", { ...SEARCHED, trail })
+
+    expect(db.get("SELECT trail_json FROM answer")).toEqual({ trail_json: null })
+    expect(readAnswer(db, "answer-1")).toMatchObject({ state: "not_recorded", text: null, trail: null })
   })
 
   test.each([
@@ -400,6 +496,92 @@ describe("the objects an answer's excerpts were cut from", () => {
     expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "not_recorded", text: null, lines, checkVersion: "made-up-check-1" })
   })
 
+  test("are stored with an answer that ends with no text and a trail of one step or more, and with none that ends with neither", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    const trails = [TRAIL.slice(0, 1), [], undefined]
+    trails.forEach((trail, index) => {
+      insertAnswer(bench.db, { ...ASKED, id: `answer-${index + 1}` })
+      finishAnswer(bench.db, `answer-${index + 1}`, { ...SEARCHED, trail, objects: [ROOT, REPLY] })
+    })
+
+    expect(objectsOf(bench.db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT }
+    ])
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "not_recorded", text: null, trail: TRAIL.slice(0, 1) })
+  })
+
+  test("take the steps of an answer's deeper search with what it said when one is deleted, and name an answer that held only those steps", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    const ends = [
+      { ...CHECKED, trail: TRAIL, objects: [ROOT, REPLY] },
+      { ...SEARCHED, objects: [REPLY] },
+      { ...SEARCHED, objects: [ISSUE] }
+    ]
+    ends.forEach((end, index) => {
+      insertAnswer(bench.db, { ...ASKED, id: `answer-${index + 1}` })
+      startFollowUp(bench.db, `answer-${index + 1}`, { at: at(1), version: "made-up-slow-1" })
+      finishAnswer(bench.db, `answer-${index + 1}`, end)
+    })
+
+    const erased = eraseAnswersFrom(bench.db, REPLY)
+
+    expect([...erased].sort()).toEqual(["answer-1", "answer-2"])
+    expect(bench.db.all("SELECT id, text, lines_json, trail_json FROM answer ORDER BY id")).toEqual([
+      { id: "answer-1", text: null, lines_json: null, trail_json: null },
+      { id: "answer-2", text: null, lines_json: null, trail_json: null },
+      { id: "answer-3", text: null, lines_json: null, trail_json: JSON.stringify(TRAIL) }
+    ])
+    // The time each deeper search started and the version of its instructions say nothing of what it found: both stay, for the day's count.
+    expect(bench.db.all("SELECT DISTINCT follow_up_at, follow_up_version FROM answer")).toEqual([
+      { follow_up_at: at(1), follow_up_version: "made-up-slow-1" }
+    ])
+  })
+
+  test("pass over an answer that names the object and holds neither a text nor a trail any more: its steps went with another of its objects", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    insertAnswer(bench.db, ASKED)
+    finishAnswer(bench.db, "answer-1", { ...SEARCHED, objects: [ROOT, REPLY] })
+    const first = eraseAnswersFrom(bench.db, REPLY)
+
+    const second = eraseAnswersFrom(bench.db, ROOT)
+
+    expect([first, second]).toEqual([["answer-1"], []])
+    expect(objectsOf(bench.db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT }
+    ])
+  })
+
+  test("keep an answer from storing the steps of its deeper search, with its text and its lines, when one has been deleted by the time it ends", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    insertAnswer(bench.db, ASKED)
+
+    finishAnswer(bench.db, "answer-1", { ...CHECKED, trail: TRAIL, objects: [ROOT, REPLY] })
+
+    expect(bench.db.get("SELECT text, lines_json, trail_json FROM answer")).toEqual({ text: null, lines_json: null, trail_json: null })
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, lines: null, trail: null })
+    expect(objectsOf(bench.db)).toEqual([])
+  })
+
+  test("take the steps of a deeper search that read a line of a past meeting with that line, as a meeting's erasure reaches an answer asked elsewhere", () => {
+    const bench = openBench()
+    insertAccount(bench.db, { id: "meetings", source: "meeting", label: "Meetings", config: {}, status: "connected", createdAt: at(0) })
+    const line = { accountId: "meetings", source: "meeting", objectId: "transcript_segment:meeting-past/4" }
+    insertAnswer(bench.db, ASKED)
+    finishAnswer(bench.db, "answer-1", { ...SEARCHED, objects: [line] })
+
+    const erased = eraseAnswersFrom(bench.db, line)
+
+    expect(erased).toEqual(["answer-1"])
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ meetingId: null, state: "not_recorded", text: null, trail: null })
+  })
+
   test("keep an answer from storing what it said when the account of one is on its way out", () => {
     const bench = openBench()
     append(bench, [message("m-root")])
@@ -591,6 +773,21 @@ describe("readAnswer", () => {
     insertAnswer(db, ASKED)
     finishAnswer(db, "answer-1", CHECKED)
     db.run("UPDATE answer SET lines_json = ? WHERE id = ?", JSON.stringify(lines), "answer-1")
+
+    expect(() => readAnswer(db, "answer-1")).toThrow(refusal)
+  })
+
+  const STEP = { round: 1, tool: "search", say: "billing migration owner", found: 3 }
+
+  test.each([
+    ["a step of a tool no deeper search calls", [{ ...STEP, tool: "browse" }], /tool/],
+    ["a step that holds more than a step does", [{ ...STEP, text: "Theo Brandt owns the billing migration" }], /Unrecognized key/],
+    ["what is no list of steps", STEP, /expected array/]
+  ])("refuses %s in what is kept of a deeper search's steps, instead of handing it on", (_what, trail, refusal) => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", { ...CITED, trail: TRAIL })
+    db.run("UPDATE answer SET trail_json = ? WHERE id = ?", JSON.stringify(trail), "answer-1")
 
     expect(() => readAnswer(db, "answer-1")).toThrow(refusal)
   })

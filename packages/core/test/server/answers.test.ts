@@ -5,9 +5,19 @@ import type { LlmRequest, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
 import { settingsHandlers } from "../../src/server/settings"
-import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
+import {
+  appendMeetingLine,
+  eraseAnswersFrom,
+  finishAnswer,
+  insertAnswer,
+  insertMeeting,
+  readAnswer,
+  type Db,
+  type MeetingChannel
+} from "../../src/store/index"
 import { confirming, isLineCheck } from "../../src/testing/index"
 import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, upToDateOn, verdict } from "../answer/support"
+import { ACCOUNT } from "../ingest/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
@@ -604,6 +614,46 @@ describe("answer.get", () => {
     expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
       result: { state: "running", reason: null, error: null, lines: [], citations: [], timings: null, verdict: null }
     })
+  })
+
+  test("answers with the steps of an answer's deeper search as they are stored, in the order they ran, and with none once they are erased", async () => {
+    const { bench, peer } = await answering()
+    const trail = [
+      { round: 1, tool: "search", say: "billing migration owner", found: 3 },
+      { round: 2, tool: "read", say: OWNER_TITLE, found: 2 }
+    ] as const
+    const ticket = { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+    const answerId = "answer-searched"
+    insertAnswer(bench.db, { id: answerId, meetingId: null, askedAt: ASKED_AT, trigger: "typed", question: QUESTION, promptVersion: "p" })
+    finishAnswer(bench.db, answerId, {
+      state: "not_recorded",
+      reason: "model_said_so",
+      text: null,
+      lines: null,
+      checkVersion: null,
+      timings: NO_TIME,
+      citations: [],
+      objects: [ticket],
+      trail
+    })
+    const stored = await peer.request(2, "answer.get", { answerId })
+
+    eraseAnswersFrom(bench.db, ticket)
+
+    const ended = {
+      answerId,
+      askedAt: ASKED_AT,
+      question: QUESTION,
+      state: "not_recorded",
+      reason: "model_said_so",
+      error: null,
+      lines: [],
+      citations: [],
+      timings: NO_TIME,
+      verdict: null
+    }
+    expect(stored).toEqual(successOf(2, { ...ended, trail }))
+    expect(await peer.request(3, "answer.get", { answerId })).toEqual(successOf(3, { ...ended, trail: [] }))
   })
 
   test("answers not_found for an id no answer has", async () => {

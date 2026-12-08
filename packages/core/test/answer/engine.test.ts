@@ -201,6 +201,7 @@ describe("ask", () => {
         reason: null,
         text: null,
         lines: null,
+        trail: null,
         promptVersion: "fast-4",
         checkVersion: null,
         timings: null,
@@ -294,6 +295,7 @@ describe("ask", () => {
         { n: 1, kind: "headline", state: "not_confirmed", reason: "not_stated" },
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
+      trail: null,
       promptVersion: "fast-4",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
@@ -3737,6 +3739,7 @@ describe("an answer that code composed from the record", () => {
       reason: null,
       text: `${TRACKED_LINE} [E1]`,
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
+      trail: null,
       // Written as the question is asked, before anything knows which path answers it.
       promptVersion: "fast-4",
       checkVersion: null,
