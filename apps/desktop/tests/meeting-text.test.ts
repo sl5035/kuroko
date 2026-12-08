@@ -20,7 +20,7 @@ describe("what the user is told when a source of the capture cannot be opened", 
     sourceNoticeText({ code: "source_failed", source, failure, reopening })
   const GENERIC = "The microphone could not be opened. Check that it is connected, then pause and resume to try again."
 
-  // No window lists the microphones any more, so there is none to pick instead: the source menu offers the default one.
+  // The source menu, at hand in a meeting, offers the default one: another microphone is picked by name in General.
   it("a microphone picked earlier that is gone: go back to the default one in the source menu", () => {
     expect(failed("microphone", "not_found", false)).toBe(
       "The microphone picked earlier was not found. Choose the default one in the source menu."
