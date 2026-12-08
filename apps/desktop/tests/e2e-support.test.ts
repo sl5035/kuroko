@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { answerLinear } from "@kuroko/core/linear-stand-in"
+import { loadRecordedSource, type StagedReplies } from "@kuroko/core/testing"
 import { SETTINGS } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
@@ -296,6 +297,15 @@ describe("the seal of Chromium's stand-in for the Keychain's key", () => {
     expect(sealed.includes(TEXT)).toBe(false)
     expect(openedWithStandInKey(sealed)).toBe(TEXT)
   })
+
+  it("is the seal Chromium makes of the text with that key, worked out apart from this code, and opens it", () => {
+    // By OpenSSL from Chromium's constants: "v10", then AES-128-CBC with sixteen spaces for the IV, under the key that
+    // PBKDF2 with SHA-1 derives from "mock_password" and "saltysalt" in 1,003 rounds. A round trip cannot see a wrong constant.
+    const workedOut = Buffer.from("djEwWN+UQayC2BLoVeRlAqFkQL7vifh+8jflkvrrZKDAg0+Sb+slZm8ob+GCz1Gxes69", "base64")
+
+    expect(sealedWithStandInKey(TEXT)).toEqual(workedOut)
+    expect(openedWithStandInKey(workedOut)).toBe(TEXT)
+  })
 })
 
 // The provider a test of the whole app has its core ask in OpenAI's place, reached here on this Mac as a core reaches it.
@@ -536,9 +546,21 @@ describe("the scripted model provider", () => {
   })
 })
 
+/** The body of the first request a part of Linear's written responses keeps: one the connector sent, its query to the letter. */
+function firstBodyOf(part: StagedReplies | undefined): string {
+  const body = part?.exchanges?.[0]?.request.body
+  if (body === undefined) throw new Error("Linear's written responses keep no request in that part")
+  return body
+}
+
 // The server a test of the whole app has its core read in Linear's place, reached here on this Mac as a core reaches it.
 describe("the stand-in for Linear", () => {
   const KEY = "made-up-key-for-this-test"
+  // Two requests of the connector's: whom the key acts as, and the first page of the issues' ids, which a server answering as the
+  // workspace stands afterwards, with one issue in the trash and another in the other team, answers otherwise.
+  const WRITTEN = loadRecordedSource("linear", "written")
+  const WHOM = firstBodyOf(WRITTEN.credential)
+  const ISSUE_IDS = firstBodyOf(WRITTEN.listing)
 
   /** A request as the core's client for Linear sends one: a body of JSON, and the key as it is, with no `Bearer` before it. */
   function post(url: string, body: string, authorization: string | null = KEY): Promise<Response> {
@@ -546,17 +568,23 @@ describe("the stand-in for Linear", () => {
     return fetch(url, { method: "POST", headers, body })
   }
 
-  it("answers a request at Linear's address with the status, the headers and the body the made-up workspace gives that body", async () => {
+  it("answers each request at Linear's address with the status, the headers and the body the made-up workspace gives that body, as a sync finds it", async () => {
     const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
-    // A body Linear refuses, which needs none of the connector's queries written out here.
-    const given = answerLinear("{}", "before")
+    // The last is a body Linear refuses.
+    const bodies = [WHOM, ISSUE_IDS, "{}"]
+    const given = bodies.map((body) => answerLinear(body, "before"))
 
-    const response = await post(`${linear.url}/graphql`, "{}")
+    const answered: { status: number; headers: Record<string, string>; body: string }[] = []
+    for (const body of bodies) {
+      const response = await post(`${linear.url}/graphql`, body)
+      answered.push({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() })
+    }
 
-    expect(given.status).toBe(400)
-    expect({ status: response.status, body: await response.text() }).toEqual({ status: given.status, body: given.body })
+    expect(given.map(({ status }) => status)).toEqual([200, 200, 400])
+    expect(answerLinear(ISSUE_IDS, "after").body).not.toBe(answerLinear(ISSUE_IDS, "before").body)
+    expect(answered.map(({ status, body }) => ({ status, body }))).toEqual(given.map(({ status, body }) => ({ status, body })))
     // Node's server adds headers of its own: the date, and how the connection is kept and the body is sent.
-    expect(Object.fromEntries(response.headers)).toMatchObject(given.headers)
+    expect(answered.map(({ headers }) => headers)).toMatchObject(given.map(({ headers }) => headers))
   })
 
   it("gives an address on this Mac that a core takes in place of Linear's own", async () => {
