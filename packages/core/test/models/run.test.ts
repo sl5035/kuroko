@@ -1922,6 +1922,37 @@ describe("a reply that asks for calls", () => {
       { role: "answer.deep", outcome: "ok", firstTokenMs: 500, totalMs: 500 }
     ])
   })
+
+  test("fails a turn with tools at once for a role Anthropic serves: a bad request, not tried again, metered as costing nothing, and no count against the role's breaker", async () => {
+    const { runner, anthropic, clock, db } = openModelBench({ keys: ["anthropic"] })
+    anthropic.replyAlways(["On Monday."])
+    const sentAfterEach: number[] = []
+
+    for (let turn = 0; turn < 3; turn += 1) {
+      const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+      await clock.turn()
+      await elapse(clock, LONGEST_RETRY_MS)
+      expect(await reply.ended).toMatchObject({ provider: "anthropic", failure: "bad_request" })
+      sentAfterEach.push(anthropic.requests.length)
+    }
+    const answer = await eventsOf(runner.stream("answer.deep", ASK))
+
+    expect(sentAfterEach).toEqual([1, 2, 3])
+    expect(textOf(answer)).toBe("On Monday.")
+    // The role's backup is a model on the same double: had the refusals counted, the breaker would have sent the answer there.
+    expect(anthropic.requests.map((request) => request.model)).toEqual(Array<string>(4).fill("made-up-bilby-5-large"))
+    const refused = {
+      role: "answer.deep",
+      provider: "anthropic",
+      model: "made-up-bilby-5-large",
+      costUsd: 0,
+      firstTokenMs: null,
+      totalMs: 0,
+      outcome: "error",
+      errorCode: "bad_request"
+    }
+    expect(calls(db)).toMatchObject([refused, refused, refused, { model: "made-up-bilby-5-large", outcome: "ok", errorCode: null }])
+  })
 })
 
 describe("embedding", () => {

@@ -75,6 +75,16 @@ export async function failureOf(call: Promise<unknown>): Promise<unknown> {
   return settled.error
 }
 
+/** What a call throws at once; fails the test when it returns. */
+export function thrownBy(call: () => unknown): unknown {
+  try {
+    call()
+  } catch (error) {
+    return error
+  }
+  throw new Error("the call returned where it was expected to throw")
+}
+
 /** The bodies of the requests the network double kept, in order, read as the JSON they were sent as. */
 export function bodiesOf(http: RecordedHttp): unknown[] {
   return http.requests.map((request): unknown => JSON.parse(request.body))

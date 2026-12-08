@@ -1,6 +1,8 @@
 import { CHECK_PROMPT } from "../answer/prompts/check"
 import {
+  asksForTools,
   ProviderError,
+  TAKES_TOOLS,
   type EmbeddingProvider,
   type EmbedRequest,
   type LlmEvent,
@@ -120,9 +122,13 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
-  /** Takes the call's reply from the script at once; like any provider's, the reply itself begins when it is first read. */
+  /**
+   * Takes the call's reply from the script at once; like any provider's, the reply itself begins when it is first read. A call
+   * that asks for tools of a provider whose adapter takes none is refused at once instead, as that adapter refuses it, and takes no reply.
+   */
   stream(request: LlmRequest): AsyncIterable<LlmEvent> {
     this.seen.push(request)
+    if (!TAKES_TOOLS.has(this.name) && asksForTools(request)) throw new ProviderError(this.name, "bad_request")
     const scripted = isLineCheck(request) ? (this.checkReplies.shift() ?? this.everyCheckReply) : (this.replies.shift() ?? this.everyReply)
     return this.play(request, this.seen.length, scripted)
   }

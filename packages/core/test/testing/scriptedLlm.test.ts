@@ -5,6 +5,7 @@ import {
   type LlmEvent,
   type LlmReplay,
   type LlmRequest,
+  type LlmTool,
   type LlmToolCall,
   type LlmToolRound
 } from "../../src/models/types"
@@ -65,6 +66,18 @@ const SEALED: LlmReplay = {
   ]
 }
 const ROUND: LlmToolRound = { replay: SEALED, results: [{ callId: "call_1", text: "<excerpts></excerpts>" }], note: "Two rounds are left." }
+const TOOL: LlmTool = {
+  name: "search",
+  description: "Searches what the sources hold.",
+  inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+}
+/** The question asking for tools in each of the four ways a request can, one way each. */
+const ASKING_FOR_TOOLS: LlmRequest[] = [
+  { ...ASK, tools: [TOOL] },
+  { ...ASK, toolChoice: "auto" },
+  { ...ASK, toolRounds: [ROUND] },
+  { ...ASK, cacheTurns: false }
+]
 
 function setup(): { clock: FakeClock; llm: ScriptedLlm } {
   const clock = new FakeClock()
@@ -98,6 +111,16 @@ function failureOf(promise: Promise<unknown>): Promise<unknown> {
     () => undefined,
     (err: unknown) => err
   )
+}
+
+/** What a call throws at once; fails the test when it returns. */
+function thrownBy(call: () => unknown): unknown {
+  try {
+    call()
+  } catch (err) {
+    return err
+  }
+  throw new Error("the call returned where it was expected to throw")
 }
 
 /** The text of a reply, read to its end. */
@@ -428,6 +451,42 @@ describe("ScriptedLlm, scripting a turn of calls", () => {
       stop: "tool_calls",
       replay: { provider: "openai", items: [{ id: "call_3", name: "search" }] }
     })
+  })
+})
+
+describe("ScriptedLlm, asked for tools", () => {
+  test("named for a provider that takes no tools, refuses a request that asks for them as that provider's adapter does, and keeps it", () => {
+    const llm = new ScriptedLlm({ clock: new FakeClock(), name: "anthropic" })
+    llm.replyAlways(["never said"])
+
+    const refusals = ASKING_FOR_TOOLS.map((request) => thrownBy(() => llm.stream(request)))
+
+    for (const refusal of refusals) {
+      expect(refusal).toBeInstanceOf(ProviderError)
+      expect(refusal).toMatchObject({ provider: "anthropic", failure: "bad_request", message: "anthropic call failed: bad_request" })
+    }
+    expect(llm.requests).toEqual(ASKING_FOR_TOOLS)
+  })
+
+  test("takes no scripted reply for a request it refused: the next call gets it", async () => {
+    const llm = new ScriptedLlm({ clock: new FakeClock(), name: "anthropic" })
+    llm.reply(["On Monday."])
+
+    thrownBy(() => llm.stream({ ...ASK, tools: [TOOL] }))
+
+    expect(await textOf(llm.stream(ASK))).toBe("On Monday.")
+    expect(llm.requests).toHaveLength(2)
+  })
+
+  test("named OpenAI's, takes such a request", async () => {
+    const { llm } = setup()
+    llm.replyAlways(["On Monday."])
+
+    const texts: string[] = []
+    for (const request of ASKING_FOR_TOOLS) texts.push(await textOf(llm.stream(request)))
+
+    expect(texts).toEqual(["On Monday.", "On Monday.", "On Monday.", "On Monday."])
+    expect(llm.requests).toEqual(ASKING_FOR_TOOLS)
   })
 })
 

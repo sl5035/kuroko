@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { createAnthropicProvider } from "../../src/models/anthropic"
 import { CATALOG } from "../../src/models/catalog"
-import type { Effort, LlmEvent, LlmRequest } from "../../src/models/types"
+import { TAKES_TOOLS, type Effort, type LlmEvent, type LlmRequest, type LlmTool, type LlmToolRound } from "../../src/models/types"
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
@@ -16,6 +16,7 @@ import {
   sse,
   streamed,
   streamedAs,
+  thrownBy,
   type WireEvent
 } from "./recordings"
 
@@ -43,6 +44,21 @@ const CONTENT = [API_KEY, "numbered excerpts", "checkout rollout", "weekly relea
 /** The counts a reply begins with when most of its prompt was read from the provider's cache. */
 const MOSTLY_CACHED = { input_tokens: 304, cache_creation_input_tokens: 0, cache_read_input_tokens: 1536, output_tokens: 1 }
 const UNCACHED = { input_tokens: 40, output_tokens: 1 }
+/** A tool a deep answer may offer the model. */
+const TOOL: LlmTool = {
+  name: "search",
+  description: "Searches the release notes.",
+  inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+}
+/** A round of one call as a later turn would send it back, in the shape the provider's own turn would have. */
+const ROUND: LlmToolRound = {
+  replay: {
+    provider: "anthropic",
+    items: [{ type: "tool_use", id: "toolu_01Kq7MadeUp", name: "search", input: { query: "checkout rollout" } }]
+  },
+  results: [{ callId: "toolu_01Kq7MadeUp", text: "<excerpts></excerpts>" }],
+  note: "Two rounds are left."
+}
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -435,6 +451,37 @@ describe("the request Anthropic is sent", () => {
     await eventsOf(provider.stream(ASK))
 
     expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+})
+
+describe("a request to Anthropic that asks for tools", () => {
+  test.each<[string, Partial<LlmRequest>]>([
+    ["tools", { tools: [TOOL] }],
+    ["a choice of tool", { toolChoice: "auto" }],
+    ["a round of calls", { toolRounds: [ROUND] }],
+    ["a mark for caching turns, though it is false", { cacheTurns: false }]
+  ])("is refused when it carries %s, as a bad request, before anything is sent", (_label, asking) => {
+    const { http, provider } = setup([streamed(MESSAGES, reply(PIECES))])
+
+    const refusal = thrownBy(() => provider.stream({ ...ASK, ...asking }))
+
+    expectProviderError(refusal, { provider: "anthropic", failure: "bad_request" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("is not one that leaves each of them undefined: that is sent as a request without them", async () => {
+    const { http, provider } = setup([streamed(MESSAGES, reply(PIECES)), streamed(MESSAGES, reply(PIECES))])
+
+    await eventsOf(provider.stream(ASK))
+    await eventsOf(provider.stream({ ...ASK, tools: undefined, toolChoice: undefined, toolRounds: undefined, cacheTurns: undefined }))
+
+    const [bare, unset] = http.requests.map((request) => request.body)
+    expect(http.requests).toHaveLength(2)
+    expect(unset).toBe(bare)
+  })
+
+  test("leaves Anthropic out of the providers that take tools: OpenAI's is the one adapter that does", () => {
+    expect([...TAKES_TOOLS]).toEqual(["openai"])
   })
 })
 

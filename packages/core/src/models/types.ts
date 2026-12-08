@@ -3,6 +3,9 @@ import { KurokoError } from "../platform/errors"
 export const PROVIDER_NAMES = ["openai", "anthropic"] as const
 export type ProviderName = (typeof PROVIDER_NAMES)[number]
 
+/** The providers whose adapter takes a request that asks for tools. Any other refuses one as a bad request, before it sends anything. */
+export const TAKES_TOOLS: ReadonlySet<ProviderName> = new Set<ProviderName>(["openai"])
+
 /** What code asks for. Settings map each role to a provider and a model; code never names a model. */
 export const MODEL_ROLES = ["answer.fast", "answer.deep", "classify", "extract", "embed"] as const
 export type ModelRole = (typeof MODEL_ROLES)[number]
@@ -110,6 +113,11 @@ export type LlmEvent =
   | { type: "text"; text: string }
   | { type: "tool_call"; call: LlmToolCall }
   | { type: "end"; usage: LlmUsage | null; stop: "complete" | "length" | "tool_calls"; replay?: LlmReplay }
+
+/** Whether a request asks for anything of tool calling: tools, a choice of tool, rounds of calls, or a cache mark for turns. */
+export function asksForTools({ tools, toolChoice, toolRounds, cacheTurns }: LlmRequest): boolean {
+  return tools !== undefined || toolChoice !== undefined || toolRounds !== undefined || cacheTurns !== undefined
+}
 
 export interface LlmProvider {
   readonly name: ProviderName
