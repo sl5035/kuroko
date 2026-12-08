@@ -137,7 +137,8 @@ const QUERIES: SearchBenchResult["queries"] = {
 const CHUNKS_PER_TRANSACTION = 1_000
 const EXACT_TABLE = "bench_exact_scan"
 const BENCH_MODEL = { model: "bench-clusters", dimensions: BENCH_DIMENSIONS }
-const SILENT: Logger = { debug() {}, info() {}, warn() {}, error() {} }
+/** The logger of the core's parts that the evaluation runs by itself, outside a core: nobody reads what they log. */
+export const SILENT: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
 /**
  * Builds a temporary database of made-up chunks with their vectors, through the store's own writers, then times keyword

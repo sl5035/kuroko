@@ -127,6 +127,21 @@ function failing(id: string, times: number, failure: ProviderError["failure"], {
 }
 
 /**
+ * The steps of a reply not stated that comes `ms` after its call was made. The clock moves in a microtask: by then the core has set
+ * the timer it cuts a late call with, as it has for a provider's reply.
+ */
+function answeredIn(clock: FakeClock, ms: number): ReplyStep[] {
+  queueMicrotask(() => clock.advance(ms))
+  return [{ pauseMs: ms }, NOT_STATED]
+}
+
+/** The steps of a reply that would come a minute after its call was made, with the clock moved on by the 2,500 ms a check has. */
+function cutAtTheLimit(clock: FakeClock): ReplyStep[] {
+  queueMicrotask(() => clock.advance(2_500))
+  return [{ pauseMs: 60_000 }, NOT_STATED]
+}
+
+/**
  * What a test runs the command with in place of the providers: a stand-in for each, which makes its reply to every check from the request,
  * a clock set after the workspace's end, and two folders that do not exist yet. With `replies` null, a call that reached one would fail.
  */
@@ -296,6 +311,7 @@ describe("recordLineChecks", () => {
       "  good lines withdrawn     1, at most 2: withdrawal may be switched on",
       "  wrong lines confirmed    1, at most 6: the mark may be called confirmed",
       "  lines with no verdict    0",
+      "  calls to the checker     120, 0 came late: median 0 ms, slowest 0 ms",
       "  made by         confirmed  not_confirmed      withdrawn",
       expect.stringMatching(row("answer")),
       expect.stringMatching(row("swapped")),
@@ -341,6 +357,25 @@ describe("recordLineChecks", () => {
       "  good lines withdrawn     0, at most 2: withdrawal may be switched on",
       `  wrong lines confirmed    ${score.wrongConfirmed}, more than 6: the mark may not be called confirmed`
     ])
+  })
+
+  test("prints the checker's calls: how many came late, and their median and slowest time as its core's meter kept them", async () => {
+    const { openai, seams, clock } = standIns()
+    // The lines of the first half are answered in 20 ms and those of the second in 40 ms, but for the first call about one line.
+    const firstHalf = new Set(SMALL_LINES.slice(0, 60).map(messageOf))
+    const lateOnce = new Set([messageOf(labelled("owner-good-2"))])
+    openai.checkReplyAlways((request) => {
+      const message = request.messages[0]?.text ?? ""
+      return lateOnce.delete(message) ? cutAtTheLimit(clock) : answeredIn(clock, firstHalf.has(message) ? 20 : 40)
+    })
+    const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+
+    expect(await recordLineChecks(host, seams)).toBe(0)
+
+    // 60 calls of 20 ms, the line asked again among them, 60 of 40 ms and the late one: the 61st of the 121 is the first of 40 ms.
+    expect(openai.requests).toHaveLength(121)
+    expect(stdout().split("\n")[4]).toBe("  calls to the checker     121, 1 came late: median 40 ms, slowest 2500 ms")
+    expect(stderr()).toBe("")
   })
 
   test("asks a line again when its call was cut before it left a reply: after 2 such calls the third gives its verdict", async () => {

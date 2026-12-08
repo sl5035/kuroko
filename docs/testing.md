@@ -54,7 +54,7 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 ### What no test of the whole app covers
 
 - A real provider or a real key: the scripted providers play OpenAI's and Deepgram's parts and no other.
-- What a real model that checks a line says of it, and how long that takes: the scripted provider's verdicts are written into it and come at once. `pnpm eval record-checks` scores a real one on labelled lines with a key, and has not been run.
+- What a real model that checks a line says of it, and how long that takes: the scripted provider's verdicts are written into it and come at once. `pnpm eval record-checks` scores a real one on labelled lines with a key and prints how long its calls took, and has not been run.
 - The real Keychain, a real microphone, a real picture of the screen, and the packaged, signed app.
 - What the Mac plays: capturing it takes a permission of macOS that no test may ask for, so what the other side says is always said by a client of the test's own.
 - The real Linear and GitHub. A stand-in plays Linear's part with a made-up workspace, and no test of the whole app connects GitHub: the core's own tests read GitHub's connector through a whole core, on responses written from GitHub's reference. Every tracker's record an answer of these tests reads is of a made-up workspace: the sample workspace, which a development method loads, or the stand-in's.

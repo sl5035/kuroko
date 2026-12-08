@@ -1,10 +1,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import { withCore, type StartCoreOptions } from "@kuroko/core"
-import { secretsFromEnv } from "@kuroko/core/bench"
-import { tempHome } from "@kuroko/core/testing"
+import { callTimes, openStore, secretsFromEnv, type CallTime } from "@kuroko/core/bench"
+import type { Clock } from "@kuroko/core/clock"
+import { tempHome, type TempHome } from "@kuroko/core/testing"
 import { RpcError, type Client } from "@kuroko/protocol"
 import { z } from "zod"
+import { latency, SILENT } from "../bench/search"
 import type { EvalHost } from "../cli"
 import { SMALL_WORLD } from "../workspaces/small"
 import { checkParams, type LabelledLine } from "./labelled"
@@ -53,6 +55,8 @@ const PROVIDERS: readonly Provider[] = ["openai", "anthropic"]
 // What the command reads of a recorded call: the model that was asked, and how the call failed when it did.
 const RECORDED_SCHEMA = z.looseObject({ model: z.string(), failure: z.looseObject({ failure: z.string() }).optional() })
 const CLIENT_NAME = "evals"
+// The role whose model checks a line.
+const CHECKER_ROLE = "classify"
 const NO_KEY = "no key to check the lines with: set OPENAI_API_KEY or ANTHROPIC_API_KEY"
 const NOT_KEPT = "nothing was kept: a recording is kept only when every line got a verdict and no call failed"
 // Made up: a replay reaches no provider, and its core needs a key only to give the checker's role to that provider's model.
@@ -71,8 +75,9 @@ const EXIT_KEPT = 0
 const EXIT_NOT_KEPT = 1
 
 /**
- * Puts every labelled line to the checker of a core of its own, with the key the environment holds, prints the score, and keeps the
- * replies and the score unless a line got no verdict or a call failed. Resolves to the exit status: 0 when they were kept, 1 when not.
+ * Puts every labelled line to the checker of a core of its own, with the key the environment holds, prints the score and how long
+ * the calls took, and keeps the replies and the score unless a line got no verdict or a call failed. Resolves to the exit status:
+ * 0 when they were kept, 1 when not.
  */
 export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): Promise<number> {
   const keys = secretsFromEnv(host.env)
@@ -86,9 +91,11 @@ export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): P
   }
   const { provider } = held
   const recorded: string[] = []
-  const checked = await onOwnCore(seams, { record: (call) => void recorded.push(call) }, held, (client) => askAll(client, recorded))
+  const { used: checked, calls } = await onOwnCore(seams, { record: (call) => void recorded.push(call) }, held, (client) =>
+    askAll(client, recorded)
+  )
   const { score, perLine } = scored(checked)
-  host.stdout.write(scoreText(provider, score))
+  host.stdout.write(scoreText(provider, score, calls))
   const faults = faultsOf(checked)
   if (faults.length > 0) {
     host.stderr.write(`${NOT_KEPT}\n${faults.map((fault) => `  ${fault}\n`).join("")}`)
@@ -116,7 +123,7 @@ export async function replayLineChecks(
   provider: "openai" | "anthropic",
   seams: Pick<LineCheckSeams, "workspaceDir" | "core">
 ): Promise<Pick<LineCheckResult, "score" | "perLine">> {
-  const checked = await onOwnCore(seams, { replay: recording }, { provider, key: REPLAY_KEY }, async (client) => {
+  const { used: checked } = await onOwnCore(seams, { replay: recording }, { provider, key: REPLAY_KEY }, async (client) => {
     const answered: Checked[] = []
     for (const line of SMALL_LINES) {
       const outcome = await check(client, line).catch((err: unknown) => stopAt(line, err))
@@ -128,25 +135,40 @@ export async function replayLineChecks(
 }
 
 /**
- * Runs `use` against a core of its own on a temporary data folder, which is gone when it ends. The core holds the workspace
- * and the one provider's key, and loads no vector extension: it embeds nothing, so every model call is the check of a line.
+ * Runs `use` against a core of its own on a temporary data folder, which is gone when it ends, and resolves to what `use` came to
+ * and the checker's calls. The core holds the workspace and the one provider's key, and loads no vector extension: it embeds
+ * nothing, so every model call is the check of a line.
  */
 async function onOwnCore<T>(
   { workspaceDir, core }: Pick<LineCheckSeams, "workspaceDir" | "core">,
   cassette: NonNullable<StartCoreOptions["cassette"]>,
   { provider, key }: { provider: Provider; key: string },
   use: (client: Client) => Promise<T>
-): Promise<T> {
+): Promise<{ used: T; calls: CallTime[] }> {
   const temp = tempHome()
   try {
     const own = { home: temp.home, client: CLIENT_NAME, devMethods: true, vecExtensionPath: null, cassette, ...core }
-    return await withCore(own, async (client) => {
+    const { used, clock } = await withCore(own, async (client, clock) => {
       await client.call("secrets.set", { name: `${provider}.apiKey`, value: key })
       await client.call("dev.seed", { path: workspaceDir })
-      return use(client)
+      return { used: await use(client), clock }
     })
+    return { used, calls: checkerCalls(temp, clock) }
   } finally {
     temp.remove()
+  }
+}
+
+/**
+ * The checker's calls as the meter of the folder's core kept them, read once that core has stopped: a call cut late leaves its
+ * row there, and no reply in the recording.
+ */
+function checkerCalls({ paths }: TempHome, clock: Clock): CallTime[] {
+  const db = openStore({ paths, clock, logger: SILENT, vecExtensionPath: null })
+  try {
+    return callTimes(db, { role: CHECKER_ROLE })
+  } finally {
+    db.close()
   }
 }
 
@@ -219,8 +241,11 @@ function faultsOf(checked: readonly Asked[]): string[] {
   return causes.filter(([, lines]) => lines !== "").map(([cause, lines]) => `${cause}: ${lines}`)
 }
 
-/** The score as lines of text: the two numbers with what the owner's rule makes of each, then the lines by how they were made. */
-function scoreText(provider: Provider, score: LineCheckScore): string {
+/**
+ * The score as lines of text: the two numbers with what the owner's rule makes of each, the checker's calls, then the lines by how
+ * they were made.
+ */
+function scoreText(provider: Provider, score: LineCheckScore, calls: readonly CallTime[]): string {
   const { mayWithdraw, mayCallConfirmed } = reading(score)
   const measured = `the checker on the labelled lines of the ${SMALL_WORLD.name} workspace, asked of ${provider}`
   const withdrawal = mayWithdraw ? "withdrawal may be switched on" : "withdrawal stays off"
@@ -233,8 +258,18 @@ function scoreText(provider: Provider, score: LineCheckScore): string {
     `  good lines withdrawn     ${score.goodWithdrawn}, ${most(mayWithdraw, MOST_GOOD_WITHDRAWN)}: ${withdrawal}`,
     `  wrong lines confirmed    ${score.wrongConfirmed}, ${most(mayCallConfirmed, MOST_WRONG_CONFIRMED)}: ${mark}`,
     `  lines with no verdict    ${score.unavailable + score.dropped}`,
+    callsRow(calls),
     cells("made by", "confirmed", "not_confirmed", "withdrawn"),
     ...Object.entries(score.byMaking).map(([making, counts]) => cells(making, counts.confirmed, counts.not_confirmed, counts.withdrawn)),
     ""
   ].join("\n")
+}
+
+/** How many calls the checker was asked and how many of them came late, and of their times the median and the slowest. */
+function callsRow(calls: readonly CallTime[]): string {
+  const late = calls.filter(({ outcome }) => outcome === "timeout").length
+  const counted = `  calls to the checker     ${calls.length}, ${late} came late`
+  if (calls.length === 0) return counted
+  const times = calls.map(({ totalMs }) => totalMs)
+  return `${counted}: median ${latency(times).p50} ms, slowest ${Math.max(...times)} ms`
 }
