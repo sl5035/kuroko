@@ -166,10 +166,13 @@ export {
   dropPassedLimits,
   endReconcile,
   limitedUntil,
+  markStreamBlocked,
   readStreamRun,
   restartUnavailableWaits,
   saveLimit,
   setAsideCounts,
+  streamBlockedBy,
+  type StreamBlock,
   type StreamRun
 } from "./streamRuns"
 export {

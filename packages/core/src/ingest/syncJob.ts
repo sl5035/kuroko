@@ -32,6 +32,7 @@ import {
   dropPassedLimits,
   endReconcile,
   limitedUntil,
+  markStreamBlocked,
   readStreamRun,
   saveLimit
 } from "../store/streamRuns"
@@ -292,6 +293,8 @@ function settle(seams: SyncJobSeams, ref: StreamRef, outcome: RunOutcome, pollSe
       // The read a check queues next begins at the start: the cursor that expired is of no use to it.
       if (outcome.code === "cursor_expired") restartStream(db, ref, at)
       markStreamError(db, ref, { error: outcome.code, at })
+      // The source refused the stream itself: nothing else asks it about the stream until a read reaches the window's end.
+      if (outcome.code === "forbidden" || outcome.code === "stream_gone") markStreamBlocked(db, ref, { code: outcome.code, at })
       return undefined
     case "cursor_expired":
       restartStream(db, ref, at)

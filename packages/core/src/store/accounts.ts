@@ -402,12 +402,13 @@ export function restartStream(db: Db, { accountId, stream }: StreamRef, at: stri
   )
 }
 
-/** Records a run that read its stream to the window's end, and clears the error of an earlier run. */
+/** Records a run that read its stream to the window's end, and clears the error of an earlier run and the block of a refused one. */
 export function markStreamOk(db: Db, { accountId, stream }: StreamRef, run: { windowEnd: string; at: string }): void {
   db.run(
     `INSERT INTO sync_stream (account_id, stream, window_end, last_ok_at, updated_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (account_id, stream) DO UPDATE SET
-       window_end = excluded.window_end, last_ok_at = excluded.last_ok_at, last_error = NULL, updated_at = excluded.updated_at`,
+       window_end = excluded.window_end, last_ok_at = excluded.last_ok_at, last_error = NULL, blocked_by = NULL,
+       updated_at = excluded.updated_at`,
     accountId,
     stream,
     run.windowEnd,

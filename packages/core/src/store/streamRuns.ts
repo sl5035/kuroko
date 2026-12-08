@@ -51,6 +51,31 @@ export function restartUnavailableWaits(db: Db, at: string): void {
   db.run("UPDATE sync_stream SET unavailable_runs = 0, updated_at = ? WHERE unavailable_runs > 0", at)
 }
 
+/** The codes a refused run of a stream's own read can leave that keep the stream from being swept or read again by id. */
+export type StreamBlock = "forbidden" | "stream_gone"
+
+/** The code that keeps a stream from being swept or read again by id; null where no refused run left one, or a later run read it through. */
+export function streamBlockedBy(db: Db, { accountId, stream }: StreamRef): StreamBlock | null {
+  const row = db.get<{ blockedBy: StreamBlock | null }>(
+    "SELECT blocked_by AS blockedBy FROM sync_stream WHERE account_id = ? AND stream = ?",
+    accountId,
+    stream
+  )
+  return row?.blockedBy ?? null
+}
+
+/** Records that a run of a stream's own read was refused with one of the two codes; only a run that reads it to the window's end clears that. */
+export function markStreamBlocked(db: Db, { accountId, stream }: StreamRef, blocked: { code: StreamBlock; at: string }): void {
+  db.run(
+    `INSERT INTO sync_stream (account_id, stream, blocked_by, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (account_id, stream) DO UPDATE SET blocked_by = excluded.blocked_by, updated_at = excluded.updated_at`,
+    accountId,
+    stream,
+    blocked.code,
+    blocked.at
+  )
+}
+
 /** Records that a stream read again from its start has reached its window: what is read from now on is marked as any poll's is. */
 export function endReconcile(db: Db, { accountId, stream }: StreamRef): void {
   db.run("UPDATE sync_stream SET reconcile = 0 WHERE account_id = ? AND stream = ?", accountId, stream)

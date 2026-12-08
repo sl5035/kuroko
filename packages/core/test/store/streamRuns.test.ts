@@ -5,6 +5,7 @@ import {
   dropPassedLimits,
   endReconcile,
   limitedUntil,
+  markStreamBlocked,
   markStreamError,
   markStreamOk,
   readStream,
@@ -15,6 +16,7 @@ import {
   saveFailure,
   saveLimit,
   setAsideCounts,
+  streamBlockedBy,
   type Db,
   type StreamRef
 } from "../../src/store/index"
@@ -23,6 +25,7 @@ import { ACCOUNT, afterMs, at, connect, openBench, OTHER_ACCOUNT } from "../inge
 const TRACKER = { accountId: ACCOUNT, stream: "tracker" }
 const CHAT = { accountId: ACCOUNT, stream: "chat" }
 const ELSEWHERE = { accountId: OTHER_ACCOUNT, stream: "tracker" }
+const NEVER_READ = { accountId: ACCOUNT, stream: "never-read" }
 
 /** What the store holds of each stream's runs, with its cursor and when it was last written, by account and stream. */
 function streams(db: Db): unknown[] {
@@ -231,6 +234,76 @@ describe("restartUnavailableWaits", () => {
       { ...TRACKER, unavailableRuns: 0, updatedAt: at(1) }
     ])
     expect(streams(db)).toEqual(before)
+  })
+})
+
+describe("markStreamBlocked and streamBlockedBy", () => {
+  test("a stream's block is the code a refused run marked it with", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    saveCursor(db, TRACKER, { cursor: { page: 3 }, windowEnd: at(0), at: at(0) })
+    // The same code as a stream's error alone: what keeps a stream unasked is its block, never its error.
+    markStreamError(db, CHAT, { error: "forbidden", at: at(0) })
+    markStreamBlocked(db, ELSEWHERE, { code: "forbidden", at: at(0) })
+    const before = streamBlockedBy(db, TRACKER)
+    const marked: unknown[] = []
+
+    for (const [minute, code] of [
+      [1, "forbidden"],
+      [2, "stream_gone"]
+    ] as const) {
+      markStreamBlocked(db, TRACKER, { code, at: at(minute) })
+      marked.push(streamBlockedBy(db, TRACKER))
+    }
+
+    expect(before).toBeNull()
+    expect(marked).toEqual(["forbidden", "stream_gone"])
+    expect(readStream(db, TRACKER)).toEqual({ cursor: { page: 3 }, windowEnd: at(0), lastOkAt: null, lastError: null, updatedAt: at(2) })
+    expect([CHAT, ELSEWHERE, NEVER_READ].map((ref) => streamBlockedBy(db, ref))).toEqual([null, "forbidden", null])
+    // The row of a stream no run had touched is made with the block alone.
+    expect(readStream(db, ELSEWHERE)).toEqual({ cursor: null, windowEnd: null, lastOkAt: null, lastError: null, updatedAt: at(0) })
+  })
+
+  test("only a run that read the stream to the window's end clears its block", () => {
+    const { db } = openBench()
+    markStreamError(db, TRACKER, { error: "forbidden", at: at(0) })
+    markStreamBlocked(db, TRACKER, { code: "forbidden", at: at(0) })
+    markStreamBlocked(db, CHAT, { code: "stream_gone", at: at(0) })
+    const seen: unknown[] = []
+    const look = (): void => void seen.push([readStream(db, TRACKER)?.lastError, streamBlockedBy(db, TRACKER)])
+
+    markStreamError(db, TRACKER, { error: "unavailable", at: at(1) })
+    look()
+    markStreamError(db, TRACKER, { error: "schema_drift", at: at(2) })
+    look()
+    for (const minute of [3, 4, 5]) {
+      countUnavailableRun(db, TRACKER, { shownFrom: 3, at: at(minute) })
+      look()
+    }
+    restartUnavailableWaits(db, at(6))
+    look()
+    clearUnavailableRuns(db, TRACKER, at(7))
+    look()
+    restartStream(db, TRACKER, at(8))
+    saveCursor(db, TRACKER, { cursor: { page: 1 }, windowEnd: at(9), at: at(9) })
+    endReconcile(db, TRACKER)
+    look()
+    markStreamOk(db, TRACKER, { windowEnd: at(10), at: at(10) })
+    look()
+
+    expect(seen).toEqual([
+      ["unavailable", "forbidden"],
+      ["schema_drift", "forbidden"],
+      ["schema_drift", "forbidden"],
+      ["schema_drift", "forbidden"],
+      // The third unavailable run in a row writes over the stream's error, as a Mac that wakes with no network does.
+      ["unavailable", "forbidden"],
+      ["unavailable", "forbidden"],
+      [null, "forbidden"],
+      [null, "forbidden"],
+      [null, null]
+    ])
+    expect(streamBlockedBy(db, CHAT)).toBe("stream_gone")
   })
 })
 
