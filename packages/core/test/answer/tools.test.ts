@@ -263,7 +263,10 @@ describe("the input of a search", () => {
     ["a last day before the year 1", { ...ASKED, since: null, until: "0000-12-31" }],
     ["a first day after 9999-12-29", { ...ASKED, since: "9999-12-30", until: null }],
     ["a last day after 9999-12-29", { ...ASKED, until: "9999-12-30" }],
-    ["a missing member", { query: "billing cutover", sources: null, since: null }],
+    ["a missing query", { sources: null, since: null, until: null }],
+    ["a missing list of sources", { query: "billing cutover", since: null, until: null }],
+    ["a missing first day", { query: "billing cutover", sources: null, until: null }],
+    ["a missing last day", { query: "billing cutover", sources: null, since: null }],
     ["a member no search has", { ...ASKED, limit: 50 }],
     ["arguments that were not JSON", undefined]
   ])("is refused for %s", (_what, input) => {
@@ -327,7 +330,9 @@ describe("the input of a look-up in an item's record", () => {
     ["a day that does not exist", { ...ASKED, on: "2026-02-30" }],
     ["a day written month first", { ...ASKED, on: "12/01/2026" }],
     ["a day before the year 1", { ...ASKED, on: "0000-12-31" }],
-    ["a missing member", { about: "ENG-142", fact: "owner" }],
+    ["a missing key", { fact: "owner", on: "2026-12-01" }],
+    ["a missing field", { about: "ENG-142", on: "2026-12-01" }],
+    ["a missing day", { about: "ENG-142", fact: "owner" }],
     ["a member no look-up has", { ...ASKED, since: "2026-11-01" }],
     ["a key written as a number", { ...ASKED, about: 142 }]
   ])("is refused for %s", (_what, input) => {
