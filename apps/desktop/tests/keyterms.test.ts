@@ -1,3 +1,6 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { SETTINGS, WINDOW_SETTING_CHANGES_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
@@ -92,5 +95,18 @@ describe("what flipping the switch sends", () => {
     expect(switchChanges(true, null)).toEqual({ "stt.keyterms": true })
     expect(switchChanges(false, null)).toEqual({ "stt.keyterms": false })
     expect(switchChanges(false, unsaved)).toEqual({ "stt.keyterms": false })
+  })
+})
+
+describe("the page of the check of key terms", () => {
+  // The page sends its reader to a section and a control by its name: each has to be a text the window writes.
+  it("names the section and its controls as the window writes them", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const page = fs.readFileSync(path.resolve(here, "../../../docs/checks/key-terms.md"), "utf8")
+    const listed = JSON.parse(fs.readFileSync(path.resolve(here, "../src/shared/i18n/locales/en.json"), "utf8")) as string[]
+
+    for (const section of ["Key terms", "Meetings"]) expect(page).toContain(`under ${section}`)
+    for (const control of ["Send key terms", "Your own terms"]) expect(page).toContain(control)
+    expect(listed).toEqual(expect.arrayContaining(["Key terms", "Meetings", "Send key terms", "Your own terms"]))
   })
 })
