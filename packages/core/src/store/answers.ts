@@ -279,7 +279,10 @@ export function failRunningAnswers(db: Db, reason: string): number {
   return db.run("UPDATE answer SET state = 'failed', reason = ? WHERE state = 'running'", reason).changes
 }
 
-/** Whether an answer was prepared before anyone asked and has not been shown: no client is told of it or may read it. */
+/**
+ * Whether an answer was prepared before anyone asked and has not been shown: no client may read it, and none is told anything of
+ * it but its id, among the answers an erasure changed.
+ */
 export function isAnswerHidden(db: Db, id: string): boolean {
   return db.get("SELECT 1 AS found FROM answer WHERE id = ? AND shown_at IS NULL", id) !== undefined
 }
