@@ -9,7 +9,9 @@ import { ASK_KINDS, CANDIDATE_VERDICTS } from "../../../src/store/candidates"
 import { holds, workspaceAnswers } from "../../answer/prompts/support"
 
 const WORKSPACES = path.resolve(import.meta.dirname, "../../../../../fixtures/workspaces")
+const LABELLED_MEETING = path.resolve(import.meta.dirname, "../../../../../fixtures/sessions/migration-standup.jsonl")
 const QUESTIONS_SCHEMA = z.array(z.object({ question: z.string() }))
+const SAID_SCHEMA = z.object({ text: z.string() })
 const { verdict: VERDICT, kind: KIND } = TRIGGER_PROMPT.schema.schema.properties
 const REPLY_SCHEMA = z.strictObject({ verdict: z.enum(VERDICT.enum), kind: z.enum(KIND.enum) })
 const EXAMPLES_HEADING = "Examples, whose people and projects are made up:\n"
@@ -44,6 +46,16 @@ function workspaceQuestions(): string[] {
   })
 }
 
+/** Every line of the labelled meeting, of either side, finished or still in progress. */
+function labelledLines(): string[] {
+  return fs
+    .readFileSync(LABELLED_MEETING, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => SAID_SCHEMA.parse(JSON.parse(line)).text)
+    .filter((text) => text !== "")
+}
+
 /** Every three words in a row of a question but those with its first: "who owns the" opens many a question, of any workspace. */
 function partsOf(question: string): string[] {
   const words = question.replace(/[?.!]+$/, "").split(" ")
@@ -70,6 +82,15 @@ describe("the classifier's prompt", () => {
     expect(answers.filter((answer) => holds(text, answer))).toEqual([])
     expect(questions.filter((question) => holds(text, question))).toEqual([])
     expect(parts.filter((part) => holds(text, part))).toEqual([])
+  })
+
+  // The labelled meeting is replayed against the classifier: a line of it in the prompt would hand the classifier its verdict.
+  test("holds none of the labelled meeting's lines, finished or in progress", () => {
+    const text = everyText()
+    const lines = labelledLines()
+
+    expect(lines.length).toBeGreaterThan(40)
+    expect(lines.filter((line) => holds(text, line))).toEqual([])
   })
 
   test("has examples whose replies each parse under its schema, and an example of every verdict and of every kind but other under ask", () => {
