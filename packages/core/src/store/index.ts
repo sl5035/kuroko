@@ -145,6 +145,21 @@ export {
   type ChipRecord
 } from "./candidates"
 export {
+  deleteAllCalendar,
+  deleteCalendarEventsOf,
+  deleteCalendarOf,
+  deleteStaleCalendarEvents,
+  readCalendarEvents,
+  readCalendarReads,
+  replaceCalendarWindow,
+  saveCalendarRead,
+  type CalendarAttendeeRow,
+  type CalendarPersonRow,
+  type CalendarRead,
+  type CalendarRow,
+  type StoredCalendarEvent
+} from "./calendar"
+export {
   chunkedUnits,
   countChunksNaming,
   deleteChunksFrom,
