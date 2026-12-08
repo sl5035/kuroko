@@ -44,6 +44,7 @@ export {
   ScriptedLlm,
   UnscriptedCallError,
   type EmbedStep,
+  type ModelListStep,
   type ReplyStep,
   type ScriptedReply
 } from "./scriptedLlm"

@@ -125,10 +125,26 @@ export function asksForTools({ tools, toolChoice, toolRounds, cacheTurns }: LlmR
   return tools !== undefined || toolChoice !== undefined || toolRounds !== undefined || cacheTurns !== undefined
 }
 
+/** What a model serves, as far as its provider or the price list says: answers, vectors, or neither that is known. */
+export type ModelKind = "answer" | "embedding" | "other"
+
+/** One model as its provider lists it. What the provider's list does not say is null. */
+export interface ListedModel {
+  id: string
+  /** The provider's own name for it, or its id where the provider gives none. */
+  name: string
+  /** What the provider says it serves; null where its list does not say. */
+  kind: ModelKind | null
+  /** Whether the provider has said that it is retiring the model. A model it has already retired is not listed. */
+  deprecated: boolean
+}
+
 export interface LlmProvider {
   readonly name: ProviderName
   /** Streams one reply. Throws ProviderError when the provider fails or refuses the request. */
   stream(request: LlmRequest): AsyncIterable<LlmEvent>
+  /** The models the key may use, as the provider lists them in one request. Throws ProviderError as `stream` does. */
+  listModels(signal: AbortSignal): Promise<ListedModel[]>
 }
 
 export interface EmbedRequest {

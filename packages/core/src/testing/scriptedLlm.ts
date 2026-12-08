@@ -5,6 +5,7 @@ import {
   TAKES_TOOLS,
   type EmbeddingProvider,
   type EmbedRequest,
+  type ListedModel,
   type LlmEvent,
   type LlmProvider,
   type LlmReplay,
@@ -35,6 +36,9 @@ export type ScriptedReply = ReplyStep[] | ((request: LlmRequest) => ReplyStep[])
  * in place of the length it was asked for, or report a count of its own.
  */
 export type EmbedStep = { pauseMs: number } | { fail: Error } | { dimensions: number } | { inputTokens: number }
+
+/** What a scripted listing of the models does before it answers: wait on the clock, or fail instead of answering. */
+export type ModelListStep = { pauseMs: number } | { fail: Error }
 
 /** Thrown by a scripted double for a call it cannot answer from its script; it names a place at most, never what was asked. */
 export class UnscriptedCallError extends KurokoError {}
@@ -72,8 +76,11 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private readonly checkReplies: ScriptedReply[] = []
   private everyCheckReply: ScriptedReply = NOTHING_STATED
   private readonly embedSteps: EmbedStep[][] = []
+  private listed: ListedModel[] = []
+  private listSteps: ModelListStep[] = []
   private readonly seen: LlmRequest[] = []
   private readonly seenEmbeds: EmbedRequest[] = []
+  private readonly seenListings: AbortSignal[] = []
 
   /** The clock is what a scripted pause waits on; the name is "openai" when omitted. */
   constructor({ clock, name = "openai" }: { clock: Clock; name?: ProviderName }) {
@@ -90,6 +97,11 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   /** Every request `embed` was called with, in order. */
   get embedRequests(): readonly EmbedRequest[] {
     return this.seenEmbeds
+  }
+
+  /** The signal each listing was handed, in order: how many there were, and whether each was called off. */
+  get listings(): readonly AbortSignal[] {
+    return this.seenListings
   }
 
   /** Scripts the reply to one call: the first that has none yet. */
@@ -122,6 +134,13 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
+  /** Scripts what every later listing of the models answers, after the steps; until then a listing answers no model. */
+  listReply(models: ListedModel[], steps: ModelListStep[] = []): this {
+    this.listed = models
+    this.listSteps = steps
+    return this
+  }
+
   /**
    * Takes the call's reply from the script at once; like any provider's, the reply itself begins when it is first read. A call
    * that asks for tools of a provider whose adapter takes none is refused at once instead, as that adapter refuses it, and takes no reply.
@@ -146,6 +165,18 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     }
     const embedded = await this.embedder.embed({ ...request, dimensions })
     return { ...embedded, inputTokens: counted ?? embedded.inputTokens }
+  }
+
+  /** Plays the script; a pause the signal ends throws ProviderError `cancelled`. */
+  async listModels(signal: AbortSignal): Promise<ListedModel[]> {
+    this.seenListings.push(signal)
+    this.refuseIfCancelled(signal)
+    for (const step of this.listSteps) {
+      if ("fail" in step) throw step.fail
+      await this.pause(step.pauseMs, signal)
+    }
+    // A copy for each listing, as a provider's answers are: what one caller changes in its answer is in no later one.
+    return this.listed.map((model) => ({ ...model }))
   }
 
   private async *play(request: LlmRequest, call: number, scripted: ScriptedReply | undefined): AsyncGenerator<LlmEvent, void, void> {

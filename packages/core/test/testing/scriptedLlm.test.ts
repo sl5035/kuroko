@@ -1,7 +1,8 @@
-import { describe, expect, test } from "vitest"
+import { describe, expect, expectTypeOf, test } from "vitest"
 import {
   ProviderError,
   type EmbedRequest,
+  type ListedModel,
   type LlmEvent,
   type LlmReplay,
   type LlmRequest,
@@ -10,7 +11,15 @@ import {
   type LlmToolRound
 } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
-import { confirming, FakeClock, hashEmbedding, isLineCheck, ScriptedLlm, UnscriptedCallError } from "../../src/testing/index"
+import {
+  confirming,
+  FakeClock,
+  hashEmbedding,
+  isLineCheck,
+  ScriptedLlm,
+  UnscriptedCallError,
+  type ModelListStep
+} from "../../src/testing/index"
 
 const ASK: LlmRequest = {
   model: "made-up-wombat-2",
@@ -71,6 +80,12 @@ const TOOL: LlmTool = {
   description: "Searches what the sources hold.",
   inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
 }
+/** Three made-up models as a provider's adapter lists them. */
+const LISTED: ListedModel[] = [
+  { id: "made-up-wombat-2", name: "Made-up Wombat 2", kind: "answer", deprecated: false },
+  { id: "made-up-quoll-mini", name: "made-up-quoll-mini", kind: null, deprecated: true },
+  { id: "made-up-numbat-embedding", name: "made-up-numbat-embedding", kind: "embedding", deprecated: false }
+]
 /** The question asking for tools in each of the four ways a request can, one way each. */
 const ASKING_FOR_TOOLS: LlmRequest[] = [
   { ...ASK, tools: [TOOL] },
@@ -687,5 +702,89 @@ describe("ScriptedLlm, embedding", () => {
 
     expect(await embedding).toMatchObject({ provider: "openai", failure: "cancelled" })
     expect(await failureOf(llm.embed({ ...EMBED, signal: caller.signal }))).toMatchObject({ failure: "cancelled" })
+  })
+})
+
+describe("ScriptedLlm, listing the models", () => {
+  test("answers a listing nothing was scripted for with no model, and keeps it apart from the other kinds of request", async () => {
+    const { llm } = setup()
+
+    expect(await llm.listModels(new AbortController().signal)).toEqual([])
+    expect(llm.listings).toHaveLength(1)
+    expect([llm.requests, llm.embedRequests]).toEqual([[], []])
+  })
+
+  test("answers every listing after the script with a copy of the scripted models, and none before it", async () => {
+    const { llm } = setup()
+
+    const before = await llm.listModels(new AbortController().signal)
+    llm.listReply(LISTED)
+    const first = await llm.listModels(new AbortController().signal)
+    const second = await llm.listModels(new AbortController().signal)
+
+    expect([before, first, second]).toEqual([[], LISTED, LISTED])
+    expect(first).not.toBe(LISTED)
+    expect(second).not.toBe(first)
+    expect(first.some((model, place) => model === LISTED[place] || model === second[place])).toBe(false)
+  })
+
+  test("keeps the signal each listing was handed, in order", async () => {
+    const { llm } = setup()
+    const signals = [new AbortController().signal, new AbortController().signal]
+
+    for (const signal of signals) await llm.listModels(signal)
+
+    expect(llm.listings).toHaveLength(2)
+    expect(llm.listings[0]).toBe(signals[0])
+    expect(llm.listings[1]).toBe(signals[1])
+  })
+
+  test("holds a listing at a pause until the test has moved the clock past it, and not a millisecond sooner", async () => {
+    const { clock, llm } = setup()
+    llm.listReply(LISTED, [{ pauseMs: 5_000 }])
+    let answered: ListedModel[] | undefined
+
+    const listing = llm.listModels(new AbortController().signal).then((models) => {
+      answered = models
+    })
+    await clock.turn()
+    clock.advance(4_999)
+    await clock.turn()
+    const duringThePause = answered
+    clock.advance(1)
+    await listing
+
+    expect([duringThePause, answered]).toEqual([undefined, LISTED])
+  })
+
+  test("ends a listing that is cancelled during a pause at once, as the provider's own failure, and one cancelled before it began", async () => {
+    const { clock, llm } = setup()
+    const caller = new AbortController()
+    llm.listReply(LISTED, [{ pauseMs: 5_000 }])
+
+    const listing = failureOf(llm.listModels(caller.signal))
+    await clock.turn()
+    caller.abort()
+    const failure = await listing
+
+    expect(failure).toBeInstanceOf(ProviderError)
+    expect(failure).toMatchObject({ provider: "openai", failure: "cancelled" })
+    expect(await failureOf(llm.listModels(caller.signal))).toMatchObject({ provider: "openai", failure: "cancelled" })
+  })
+
+  test("fails every listing after the script with the scripted failure", async () => {
+    const { llm } = setup()
+    const refused = new ProviderError("openai", "auth", 401)
+    llm.listReply(LISTED, [{ fail: refused }])
+
+    expect(await failureOf(llm.listModels(new AbortController().signal))).toBe(refused)
+    expect(await failureOf(llm.listModels(new AbortController().signal))).toBe(refused)
+    expect(llm.listings).toHaveLength(2)
+  })
+
+  // The name is imported from the testing entry: one that the entry no longer exports fails the typecheck here.
+  test("is scripted in steps of a type that the testing entry exports by name", () => {
+    expectTypeOf<Parameters<ScriptedLlm["listReply"]>>().toEqualTypeOf<[models: ListedModel[], steps?: ModelListStep[]]>()
+    expectTypeOf<ModelListStep>().toEqualTypeOf<{ pauseMs: number } | { fail: Error }>()
   })
 })

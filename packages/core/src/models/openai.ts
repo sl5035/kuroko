@@ -1,5 +1,5 @@
 // Shapes checked on 2026-12-04 against OpenAI's API documentation, and again on 2026-12-06 against the types of the
-// openai SDK, version 7.71.0; those of tools and of turns of calls were written from the same types on 2026-12-08.
+// openai SDK, version 7.71.0; those of tools, of turns of calls and of the list of models were written from the same types on 2026-12-08.
 import { APIError, APIUserAbortError, OpenAI } from "openai"
 import { z } from "zod"
 import type { Fetch } from "../platform/http"
@@ -7,6 +7,7 @@ import { withOwnHeaders } from "./ownHeaders"
 import {
   type EmbeddingProvider,
   type EmbedRequest,
+  type ListedModel,
   type LlmEvent,
   type LlmMessage,
   type LlmProvider,
@@ -90,6 +91,9 @@ const EMBEDDINGS_SCHEMA = z.object({
   data: z.array(z.object({ index: COUNT_SCHEMA, embedding: z.array(z.number()) })),
   usage: z.object({ prompt_tokens: COUNT_SCHEMA })
 })
+// A list of models is read item by item: one that cannot be read is left out, and the others are still listed.
+const LISTED_SCHEMA = z.array(z.unknown())
+const LISTED_MODEL_SCHEMA = z.object({ id: z.string(), shutdown_date: z.string().nullish() })
 // No caller could keep to a wait of more than a day, and a number too long to hold is no time at all: such a header is taken as none.
 const LONGEST_WAIT_SECONDS = 24 * 60 * 60
 const SECONDS_SCHEMA = z
@@ -125,7 +129,8 @@ export function createOpenAiProvider({
       if (request.toolRounds?.some(({ replay }) => replay.provider !== NAME)) throw new ProviderError(NAME, "bad_request")
       return streamReply(client, request)
     },
-    embed: (request) => embed(client, request)
+    embed: (request) => embed(client, request),
+    listModels: (signal) => listModels(client, signal)
   }
 }
 
@@ -327,6 +332,24 @@ function unitVector(values: number[]): Float32Array {
   // A vector with no length points nowhere, and one that is not a number throughout cannot be compared with any other.
   if (!(length > 0 && Number.isFinite(length))) throw new ProviderError(NAME, "unavailable")
   return Float32Array.from(values, (value) => value / length)
+}
+
+/**
+ * The models the key may use, in the provider's order. The list names each by its id alone and says nothing of what it
+ * serves; a model the provider has named a day to shut down is one it is retiring.
+ */
+async function listModels(client: OpenAI, signal: AbortSignal): Promise<ListedModel[]> {
+  try {
+    const { data } = await client.models.list({ signal })
+    return LISTED_SCHEMA.parse(data).flatMap((item): ListedModel[] => {
+      const model = LISTED_MODEL_SCHEMA.safeParse(item)
+      if (!model.success) return []
+      const { id, shutdown_date: shutdownDate } = model.data
+      return [{ id, name: id, kind: null, deprecated: Boolean(shutdownDate) }]
+    })
+  } catch (err) {
+    throw toProviderError(err, signal)
+  }
 }
 
 /** The failure a caller is told of: its kind, its status and the wait the provider asked for, and nothing of what was sent or said. */
