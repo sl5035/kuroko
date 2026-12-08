@@ -52,7 +52,7 @@ For development, the command line connects an account too: `sources connect line
 
 ## What a deletion in Linear does here
 
-Kuroko erases what Linear says is deleted, and Linear says so only of what is in its trash. What goes in any other way is at most hidden: taken out of search and answers, with its text still in Kuroko's database.
+Kuroko erases what Linear says is deleted, and Linear says so only of what is in its trash. What goes in any other way is at most hidden: taken out of search, so that no new answer uses it, with its text still in Kuroko's database. An answer already written from it keeps its words.
 
 - **An issue or a project you move to Linear's trash is erased here, where Linear still shows it to your key as trashed:** every version of its text, with what search holds of it and the lines of any answer written from it. A row stays that says it existed, with nothing of what it said. That takes a few minutes where Linear shows the trashed item among what changed, and up to a day otherwise. Whether Linear shows a trashed item to a key at all has not been seen: if it does not, the item is hidden like anything else Linear stops showing, not erased. An item you restore from the trash is read again once Linear shows it as changed.
 - **A comment you delete in Linear is not erased here.** Linear has no trash for a comment and does not say that one was deleted. Where it stops returning the comment, Kuroko hides it within a day, and its text stays in the database until you remove the account. Whether Linear stops returning a deleted comment has not been seen.

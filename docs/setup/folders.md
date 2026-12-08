@@ -47,11 +47,11 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 
 ## A large folder
 
-- **Past 50,000 files to read, or 200,000 names met in its folders, a folder is not read whole.** Its check offers its own files, those directly in it, and each folder directly inside it, as parts that you choose and that are read each on its own. A folder that is read whole and then grows past that stops with "The folder holds more than 50,000 files to read": remove it and add it again, which reads every file again under its parts.
+- **Past 50,000 files to read, or 200,000 names met in its folders, a folder is not read whole.** Its check offers its own files, those directly in it, and each folder directly inside it, as parts that you choose and that are read each on its own. A folder that is read whole and then grows past that stops with "The folder holds more than 50,000 files to read". Nothing in it is read or erased from then on: what it read stays in search and answers, files deleted since included, until you remove it and add it again, which reads every file again under its parts.
 - **A folder stays read whole, or in parts, as it was first set up.** Kuroko refuses to set a folder read whole to read its parts, and one read in parts to read it whole: each way reads every file under ids of its own, and what the other way read would stay, out of reach of a deletion in the folder. Remove it and add it again.
 - A part is found by its folder's identity on the disk, so renaming that folder keeps it, and its files keep their answers.
 - **A file moved from one part to another** is removed from the one and read as a new file in the other: an answer that cited it loses those lines.
-- A part whose folder is deleted, or renamed to a name that starts with a dot, goes as its files would. A part that holds more than 50,000 files to read by itself is not read.
+- A part whose folder is deleted, or renamed to a name that starts with a dot, goes as its files would. A part that holds more than 50,000 files to read by itself is not read, and what it read before stays, files deleted since included, until you remove the folder.
 
 ## What leaves your Mac because of it
 
@@ -62,7 +62,7 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 ## What a deletion in the folder does here
 
 - **A file deleted or moved out of the folder is erased at the next scan:** every version of its text, with what search holds of it and the lines of any answer written from it. A row stays that says it existed, with nothing of what it said and nothing of its name.
-- **More than 20 files gone at once, when they are also more than a fifth of what was read, are hidden first:** out of search and answers at once, their text kept, and erased a day later if they are still gone. One that comes back meanwhile is read again. So a large part of the folder moved away by mistake, or a disk that shows only part of itself, erases nothing on one scan's word.
+- **More than 20 files gone at once, when they are also more than a fifth of what was read, are hidden first:** out of search at once, so that no new answer uses them, their text kept, and erased a day later if they are still gone. An answer already written from one keeps its words until then. One that comes back meanwhile is read again. So a large part of the folder moved away by mistake, or a disk that shows only part of itself, erases nothing on one scan's word.
 - **A file renamed or moved inside the folder keeps its answers** (inside one part of a large folder), and so does one that an editor saves through a temporary file. A file put back from the Trash comes back as a newer version of itself.
 - **The folder itself, renamed, moved or replaced by another of the same name, stops being read,** and nothing is erased. Its row says that its last run failed: `unavailable` while nothing is at that place, which a check then says as "Kuroko cannot find the folder", and `stream_gone` for another folder there. Remove it and add it again.
 - **Removing the folder's account erases everything read through it.** Nothing changes in the folder.
