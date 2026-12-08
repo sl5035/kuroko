@@ -314,6 +314,7 @@ export {
   type NewIdentity,
   type Principal
 } from "./people"
+export { finishRestore, RestoreRefusedError, settleRestore, swapInBackup, undoRestore, type RestoreRequest } from "./restore"
 export {
   freeBytesAt,
   fullTextIndexes,
