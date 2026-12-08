@@ -207,6 +207,18 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "usage.summary": () => ({ usage: [], speech: [] }),
   "usage.budget": () => ({ capUsd: 5, unpromptedUsd: 0, unpricedCalls: 0, askedUsd: 0, speechUsd: 0, paused: null }),
   "index.rebuild": () => ({ accounts: [] }),
+  "facts.rebuild": () => ({
+    items: 0,
+    itemsReplaced: 0,
+    itemsOwed: 0,
+    keysChangedByItems: 0,
+    keys: 0,
+    keysRewritten: 0,
+    versionsRetracted: 0,
+    versionsInserted: 0,
+    versionsRelinked: 0,
+    failed: 0
+  }),
   "session.start": () => ({ meetingId: MEETING.meetingId }),
   "session.pause": () => ({}),
   "session.resume": () => ({}),

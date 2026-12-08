@@ -856,6 +856,32 @@ export const METHODS = {
     window: false,
     dev: false
   },
+  // Reads every issue's and pull request's own record again from the event log and folds every key of the fact timeline again,
+  // writing only what differs from what is stored, and answers once that is done.
+  "facts.rebuild": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      // Items whose record was read again, and of them those whose stored claims were not what the log gives, which were replaced.
+      items: COUNT_SCHEMA,
+      itemsReplaced: COUNT_SCHEMA,
+      // Items not read because a reading of each waited in the queue, which was left to read it.
+      itemsOwed: COUNT_SCHEMA,
+      // Keys whose believed versions changed when the claims of the items replaced were folded.
+      keysChangedByItems: COUNT_SCHEMA,
+      // Keys folded again, and of them those whose believed versions, or their evidence, were not what their claims give, which were
+      // written again.
+      keys: COUNT_SCHEMA,
+      keysRewritten: COUNT_SCHEMA,
+      // What writing those keys again took: versions retracted, versions stored, versions kept whose evidence was linked again.
+      versionsRetracted: COUNT_SCHEMA,
+      versionsInserted: COUNT_SCHEMA,
+      versionsRelinked: COUNT_SCHEMA,
+      // Items and keys that could not be read or folded: each keeps what it had, and the core's log names the error.
+      failed: COUNT_SCHEMA
+    }),
+    window: false,
+    dev: false
+  },
   // Starts the core's one meeting session, and stores its meeting before it answers. Only the connection that starts a
   // session may feed it, and when that closes the session ends: a meeting that is kept is left interrupted, any other erased.
   "session.start": {
