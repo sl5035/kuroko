@@ -51,6 +51,16 @@ function openPruneBench(now: string): PruneBench {
   return { db: timelineDatabase(), clock: new FakeClock(Date.parse(now)), random: seededRandom(1), logger: new MemoryLogger() }
 }
 
+/** A clock on which each reading of the time that only moves forward is `stepMs` later than the one before, as a real one moves on. */
+class SteppingClock extends FakeClock {
+  stepMs = 0
+  private readings = 0
+
+  override monotonic(): number {
+    return super.monotonic() + this.stepMs * this.readings++
+  }
+}
+
 /** How many rows the connection has changed so far, in any table and by any means. */
 function changes({ db }: PruneBench): number {
   return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
@@ -66,9 +76,9 @@ function dueNow({ clock }: PruneBench): unknown {
   return { kind: "prune-facts", key: "prune-facts", payload: "{}", status: "pending", runAt: isoTime(clock.now()), lastError: null }
 }
 
-/** The line a run that deleted something logs. */
-function prunedLine(versions: number, topics: number): unknown {
-  return { level: "info", scope: "ingest", event: "facts_pruned", fields: { versions, topics, durationMs: 0 } }
+/** The line a run that deleted something logs: on a clock that stands still, it took no time. */
+function prunedLine(versions: number, topics: number, durationMs = 0): unknown {
+  return { level: "info", scope: "ingest", event: "facts_pruned", fields: { versions, topics, durationMs } }
 }
 
 /** When each version believed no more was retracted, oldest first. */
@@ -163,6 +173,18 @@ describe("the job that prunes the timeline", () => {
     expect(bench.logger.records).toEqual([prunedLine(1, 0)])
   })
 
+  test("logs how long its run took, by the time that only moves forward", async () => {
+    const clock = new SteppingClock(Date.parse(RECORDED))
+    clock.stepMs = 37
+    const bench = { ...openPruneBench(RECORDED), clock }
+    handOver(bench, RECORDED)
+    clock.advance(RETRACTED_KEPT_MS)
+
+    await pruneHandlers(bench)[PRUNE_JOB]?.({})
+
+    expect([retractions(bench), bench.logger.records]).toEqual([[], [prunedLine(1, 0, 37)]])
+  })
+
   test("is not queued for a version retracted later than the clock reads, as where the clock was set back", async () => {
     const bench = openPruneBench("2026-10-09T10:06:00.000Z")
     handOver(bench, RECORDED)
@@ -232,6 +254,31 @@ describe("the job that prunes the timeline", () => {
     expect(bench.logger.records).toEqual([prunedLine(3, 0)])
   })
 
+  test("takes every topic a run leaves with nothing, with its names, whatever else the run deleted before it", async () => {
+    const bench = openPruneBench(RECORDED)
+    const { db } = bench
+    // The issue's first owner stops being believed first, so a run deletes that version before either topic's.
+    handOver(bench, RECORDED)
+    const alerts = topic(bench, "topic-alerts", "Who mutes the alerts?", "alert noise")
+    const freeze = topic(bench, "topic-freeze", "When does the freeze begin?", "code freeze")
+    insertClaim(db, said(decided(alerts, "on-call", CREATED, message("E"))))
+    insertClaim(db, said(decided(freeze, "friday", CREATED, message("F"))))
+    for (const key of [alerts, freeze]) recomputeKey(db, key, FIRST)
+    // Each message is read again a day later and says nothing more: neither topic is spoken of, and each has its one version.
+    for (const id of ["E", "F"]) replaceObjectClaims(db, message(id), [], A_DAY_LATER)
+    expect(retractions(bench)).toEqual([RECORDED, A_DAY_LATER, A_DAY_LATER])
+
+    bench.clock.advance(Date.parse(A_DAY_LATER) - Date.parse(RECORDED) + RETRACTED_KEPT_MS)
+    expect(queuePruneIfDue(bench)).toBe(true)
+    expect(await pruneDue(bench)).toEqual({ done: 1, failed: 0 })
+
+    expect([topics(bench), names(bench), retractions(bench)]).toEqual([[], [], []])
+    expect(db.all("SELECT id FROM entity WHERE type = 'issue'")).toEqual([{ id: ISSUE }])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+    expect(bench.logger.records).toEqual([prunedLine(3, 2)])
+    bench.logger.assertNoContent(["Who mutes the alerts?", "alert noise", "When does the freeze begin?", "code freeze"])
+  })
+
   test("deletes 200 versions a run, the oldest, and has itself run once more while more are due", async () => {
     const base = Date.parse("2026-11-01T00:00:00.000Z")
     const bench = openPruneBench(isoTime(base + 200 + RETRACTED_KEPT_MS))
@@ -291,9 +338,9 @@ describe("the job that prunes the timeline", () => {
 describe("startPruneLooks", () => {
   test("looks a day after it is called and each day after, and queues the job and wakes the queue only when a version is due", async () => {
     const bench = openPruneBench(isoTime(CALLED))
-    // One version comes due a millisecond after the call, another a millisecond after the first look.
-    retractedAt(bench, isoTime(CALLED + 1 - RETRACTED_KEPT_MS))
-    retractedAt(bench, isoTime(CALLED + 86_400_001 - RETRACTED_KEPT_MS))
+    // Versions retracted so as to come due a millisecond after the call, a millisecond after the first look, and one after the third.
+    const comingDue = (ms: number): string => isoTime(CALLED + ms - RETRACTED_KEPT_MS)
+    for (const ms of [1, 86_400_001, 259_200_001]) retractedAt(bench, comingDue(ms))
     let wakes = 0
     const stop = startPruneLooks({ ...bench, wake: () => void (wakes += 1) })
 
@@ -302,13 +349,18 @@ describe("startPruneLooks", () => {
     bench.clock.advance(1)
     expect([jobs(bench), wakes]).toEqual([[dueNow(bench)], 1])
     expect(await pruneDue(bench)).toEqual({ done: 1, failed: 0 })
-    expect(retractions(bench)).toEqual([isoTime(CALLED + 86_400_001 - RETRACTED_KEPT_MS)])
+    expect(retractions(bench)).toEqual([comingDue(86_400_001), comingDue(259_200_001)])
 
     bench.clock.advance(86_399_999)
     expect([jobs(bench), wakes]).toEqual([[], 1])
     bench.clock.advance(1)
     expect([jobs(bench), wakes]).toEqual([[dueNow(bench)], 2])
     expect(await pruneDue(bench)).toEqual({ done: 1, failed: 0 })
+    expect(retractions(bench)).toEqual([comingDue(259_200_001)])
+
+    // The third look finds only a version that is not due yet: it queues nothing and wakes nobody.
+    bench.clock.advance(86_400_000)
+    expect([jobs(bench), wakes]).toEqual([[], 2])
 
     stop()
     retractedAt(bench, isoTime(bench.clock.now() - RETRACTED_KEPT_MS))
