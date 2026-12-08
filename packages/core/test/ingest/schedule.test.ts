@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest"
 import type { CheckResult } from "../../src/connectors/contract"
 import { UnavailableError } from "../../src/connectors/errors"
+import { CALENDAR_SCOPE } from "../../src/connectors/google/token"
+import { allowSource, CONNECTORS } from "../../src/connectors/registry"
 import { queueStreams, syncRequest } from "../../src/ingest/accounts"
 import { CHECK_JOB, checkHandlers, checkRequest } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
@@ -12,6 +14,7 @@ import {
   insertAccount,
   insertManagedAccount,
   leaseJob,
+  listAccounts,
   openJob,
   readAccountState,
   readSweep,
@@ -23,7 +26,7 @@ import {
   type AccountCheck,
   type SourceAccount
 } from "../../src/store"
-import { ScriptedSource } from "../../src/testing/index"
+import { RecordedHttp, ScriptedSource, type RecordedResponse } from "../../src/testing/index"
 import {
   afterMs,
   at,
@@ -55,6 +58,13 @@ const UNCHOSEN: SourceAccount = {
 }
 /** What a source answers about a credential it takes no more. */
 const REFUSED: CheckResult = { problem: "auth_failed", identity: null, missing: [], containers: [], expiresAt: null }
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+/** What Google answers a refresh it grants, written from its reference as of 2026-12-06 and not recorded; the token is made up. */
+const GOOGLE_GRANT: RecordedResponse = {
+  status: 200,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ access_token: "made-up-access-token", expires_in: 3_599, scope: CALENDAR_SCOPE, token_type: "Bearer" })
+}
 
 interface QueuedJob {
   kind: string
@@ -670,6 +680,41 @@ describe("onSchedule", () => {
     expect(lastCheck(bench)?.at).toBe(after(0))
     expect(queued(bench)).toEqual([])
     expect(desk.told).toEqual([OWN, "hosts"])
+  })
+
+  test("after a Google account's check nothing follows, nor is one asked a day on, while the tracker's is checked daily", async () => {
+    const bench = openTrackerBench(trackerOf("issues"))
+    const { db, clock, seams } = bench
+    insertManagedAccount(db, { ...UNCHOSEN, source: "google", label: "google" })
+    saveCheckAnswer(db, OTHER, { at: at(0), identity: null, answer: { ...REFUSED, problem: null } })
+    for (const slot of ["clientId", "clientSecret", "refreshToken"]) seams.secrets.set(`source.${OTHER}.${slot}`, `made-up-${slot}`)
+    allowSource(seams.allowList, CONNECTORS.google, undefined)
+    const google = new RecordedHttp([{ request: { method: "POST", url: GOOGLE_TOKEN_URL }, response: GOOGLE_GRANT }], {
+      allowList: seams.allowList,
+      clock,
+      logger: bench.logger
+    })
+    const desk = deskOver({ ...bench, seams: { ...seams, http: google } })
+    enqueue(bench, checkRequest(OTHER))
+    enqueue(bench, checkRequest(OWN))
+
+    const asked = await runDue(bench, desk.handlers, { limit: 2 })
+    const followed = checks(bench)
+    clock.advance(DAY)
+    // As a start asks for every account's daily check.
+    for (const { id } of listAccounts(db)) queueDailyCheck(bench, id)
+    const dayOn = checks(bench)
+    const later = await runDue(bench, desk.handlers, { limit: 2 })
+
+    expect([asked, later]).toEqual([
+      { done: 2, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    // Its check was asked for, and made: Google was asked for a token once, and only then.
+    expect(lastCheck(bench, OTHER)).toMatchObject({ at: after(0), error: null, answer: { problem: null } })
+    expect(google.requests.map(({ method, url }) => `${method} ${url}`)).toEqual([`POST ${GOOGLE_TOKEN_URL}`])
+    expect([followed, dayOn]).toEqual([[checkDue(OWN, DAY)], [checkDue(OWN, DAY)]])
+    expect(checks(bench)).toEqual([checkDue(OWN, 2 * DAY)])
   })
 
   test("after a check that was called off, nothing follows, and the queue keeps the job", async () => {

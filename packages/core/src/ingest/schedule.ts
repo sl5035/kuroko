@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { GOOGLE_SOURCE } from "../connectors/google/index"
 import type { Clock } from "../platform/clock"
 import type { Random } from "../platform/random"
 import { listAccounts, readAccount, readAccountState } from "../store/accounts"
@@ -81,7 +82,7 @@ export function onSchedule(seams: ScheduleSeams, handlers: JobHandlers): JobHand
         return
       }
       seams.hostsMayHaveChanged()
-      // Nothing follows for an account the core does not check of its own accord: one that went, is paused, or was never checked.
+      // Nothing follows for an account the core does not check of its own accord: one gone, paused, never checked, or of Google.
       if (lastCheckAt(seams.db, accountId) === undefined) return
       enqueue(seams, { ...checkRequest(accountId), delayMs: CHECK_EVERY_MS })
       queueReads(seams, accountId)
@@ -89,8 +90,14 @@ export function onSchedule(seams: ScheduleSeams, handlers: JobHandlers): JobHand
   }
 }
 
-/** When an account was last checked, if the core checks it of its own accord: it runs it, has checked it before, and it is not paused. */
+/**
+ * When an account was last checked, if the core checks it of its own accord: it runs it, has checked it before, it is not paused, and
+ * it is not a Google account.
+ */
 function lastCheckAt(db: Db, accountId: string): string | undefined {
   const own = ownAccount(db, accountId)
-  return own === undefined || own.account.status === "paused" ? undefined : own.state.check?.at
+  // A Google account's check asks Google for a token, which only somebody's asking does; while a switch is on, the calendar's reads
+  // find a refused grant.
+  if (own === undefined || own.account.status === "paused" || own.account.source === GOOGLE_SOURCE) return undefined
+  return own.state.check?.at
 }

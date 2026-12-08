@@ -4,14 +4,15 @@ import { AuthFailedError, RateLimitedError } from "../connectors/errors"
 import { calendarWindow, readCalendarWindow, type CalendarReading } from "../connectors/google/calendar"
 import { GOOGLE_SOURCE } from "../connectors/google/index"
 import { createMcpClient, type McpClient } from "../connectors/google/mcp"
-import { googleAddresses, type AccessTokens, type GoogleCredential } from "../connectors/google/token"
+import { googleAddresses, revokeGrant, type AccessTokens, type GoogleCredential } from "../connectors/google/token"
 import type { Clock } from "../platform/clock"
 import type { Http } from "../platform/http"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Secrets } from "../platform/secrets"
-import { OTHER_IDENTITY, type AccountState, type CheckAnswer, type SourceAccount } from "../store/accounts"
+import { listAccounts, OTHER_IDENTITY, type AccountState, type CheckAnswer, type SourceAccount } from "../store/accounts"
 import {
+  deleteAllCalendar,
   deleteCalendarEventsOf,
   deleteCalendarOf,
   deleteStaleCalendarEvents,
@@ -20,6 +21,7 @@ import {
   saveCalendarRead
 } from "../store/calendar"
 import type { Db } from "../store/database"
+import { deleteJobs, openJob } from "../store/jobs"
 import { ownAccount, storeCheckAnswer } from "./check"
 import { failureCode, isoTime } from "./encoding"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
@@ -59,6 +61,24 @@ export interface CalendarSeams {
   version: string
   /** Told the id of an account whose credential a read found refused, once that is stored as its check. */
   onChanged(accountId: string): void
+}
+
+export interface ReleaseSeams {
+  http: Http
+  clock: Clock
+  logger: Logger
+  secrets: Secrets
+  tokens: AccessTokens
+  /** Where Google is reached, as the setting stands. */
+  settings(): Pick<Settings, "sources.endpoints">
+}
+
+/** What asks for the calendar's reads, or erases it: the store and the queue's seams, and the switches as they stand. */
+interface Asking {
+  db: Db
+  clock: Clock
+  random: Random
+  settings(): Pick<Settings, "meeting.brief" | "meeting.cue">
 }
 
 /** A Google account the core runs, and how it stands. */
@@ -112,6 +132,60 @@ export function calendarHandlers(seams: CalendarSeams): JobHandlers {
       })
     }
   }
+}
+
+/**
+ * At a start and after a setting changed: with both switches off, erases every row and read state and takes every read off the queue;
+ * else prunes, and asks a read, due now, of each Google account the core runs that has none open.
+ */
+export function settleCalendar(seams: Asking): void {
+  const { db } = seams
+  if (!calendarWanted(seams.settings())) {
+    db.transaction(() => {
+      if (deleteAllCalendar(db) > 0) truncateLogSoon(seams)
+      for (const accountId of googleAccountIds(db)) deleteJobs(db, CALENDAR_JOB, accountId)
+    })
+    return
+  }
+  pruneCalendar(seams)
+  db.transaction(() => {
+    for (const accountId of googleAccountIds(db)) {
+      // An open read keeps its time: this runs at a change of any setting, which must not hurry it.
+      if (openJob(db, CALENDAR_JOB, accountId) === undefined) enqueue(seams, calendarRequest(accountId))
+    }
+  })
+}
+
+/**
+ * Asks a read now, ending a wait, of the account named, or of every Google account the core runs when none is: only while a switch
+ * is on.
+ */
+export function requestCalendarRead(seams: Asking, accountId?: string): void {
+  const { db } = seams
+  if (!calendarWanted(seams.settings())) return
+  db.transaction(() => {
+    for (const id of googleAccountIds(db, accountId)) enqueue(seams, calendarRequest(id))
+  })
+}
+
+/**
+ * Forgets the account's access token and, for a Google account whose three secrets are held, asks Google to revoke its grant: the
+ * request reaches the HTTP seam before this returns, and how it ends is only logged. Called once the account's removal is stored and
+ * before its secrets are forgotten; nothing waits for it or fails with it.
+ */
+export function releaseGoogleGrant(seams: ReleaseSeams, account: Pick<SourceAccount, "id" | "source">): void {
+  const { http, clock, logger, secrets, tokens } = seams
+  const accountId = account.id
+  tokens.drop(accountId)
+  const credential = account.source === GOOGLE_SOURCE ? credentialOf(secrets, accountId) : undefined
+  if (credential === undefined) return
+  const { revoke } = googleAddresses(seams.settings()["sources.endpoints"].google)
+  const ended = (outcome: string): void => logger.info("calendar", "revoke", { accountId, outcome })
+  // On a signal of its own that nothing aborts: nothing waits for the revocation, and the transport's limit ends one left unanswered.
+  void revokeGrant({ http, clock }, revoke, credential.refreshToken, new AbortController().signal).then(
+    () => ended("ok"),
+    (err: unknown) => ended(failureCode(err))
+  )
 }
 
 /** Reads the account's window unless something holds the read back, and writes how the run ended. */
@@ -203,8 +277,8 @@ function pruneCalendar(seams: { db: Db; clock: Clock; random: Random }): void {
   })
 }
 
-/** Erases the account's rows and read state, asking the log's emptying where a row went. */
-function eraseCalendar(seams: { db: Db; clock: Clock; random: Random }, accountId: string): void {
+/** Erases the account's rows and read state, asking the log's emptying where any row went. Called in the removal's transaction. */
+export function eraseCalendar(seams: { db: Db; clock: Clock; random: Random }, accountId: string): void {
   const { db } = seams
   db.transaction(() => {
     if (deleteCalendarOf(db, accountId) > 0) truncateLogSoon(seams)
@@ -215,6 +289,12 @@ function eraseCalendar(seams: { db: Db; clock: Clock; random: Random }, accountI
 function googleAccount(db: Db, accountId: string): GoogleAccount | undefined {
   const own = ownAccount(db, accountId)
   return own?.account.source === GOOGLE_SOURCE ? own : undefined
+}
+
+/** The ids of the Google accounts the core runs: the one named where it is one, or all of them when none is named. */
+function googleAccountIds(db: Db, accountId?: string): string[] {
+  const ids = accountId === undefined ? listAccounts(db).map((account) => account.id) : [accountId]
+  return ids.filter((id) => googleAccount(db, id) !== undefined)
 }
 
 /** The account's three secrets as the core holds them; undefined while any of them is not held. */

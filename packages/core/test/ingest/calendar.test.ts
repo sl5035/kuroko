@@ -1,7 +1,7 @@
 import { sourceSecretName, type Settings } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
-import { CALENDAR_SCOPE, createAccessTokens } from "../../src/connectors/google/token"
+import { CALENDAR_SCOPE, createAccessTokens, GOOGLE_HOSTS } from "../../src/connectors/google/token"
 import { allowSource, CONNECTORS } from "../../src/connectors/registry"
 import {
   CALENDAR_EVERY_MS,
@@ -10,13 +10,17 @@ import {
   calendarHandlers,
   calendarRequest,
   calendarWanted,
+  eraseCalendar,
+  releaseGoogleGrant,
+  requestCalendarRead,
+  settleCalendar,
   type CalendarSeams
 } from "../../src/ingest/calendar"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { isoTime } from "../../src/ingest/encoding"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { createAccountStops, type AccountStops } from "../../src/ingest/syncJob"
-import { createAllowList } from "../../src/platform/http"
+import { createAllowList, type AllowList } from "../../src/platform/http"
 import {
   insertAccount,
   insertManagedAccount,
@@ -36,8 +40,8 @@ import {
 import { createTestPlatform, FakeClock, type MemoryLogger, type RecordedHttp, type RecordedResponse } from "../../src/testing/index"
 import { openBench } from "./support"
 
-// Google's replies are written from its reference as of 2026-12-06, not recorded: a refresh and its refusal, `list_events`' pages,
-// an approval it waits for (-32021), a 401 that carries a tool's failure. Made up: the client, the grant, every event, person and word.
+// Google's replies are written from its reference as of 2026-12-06, not recorded: a refresh, its refusal and a revocation, `list_events`'
+// pages, an approval it waits for (-32021), a 401 carrying a tool's failure. Made up: the client, the grant, every event, person and word.
 
 /** Where the clock of every test starts. */
 const NOW = Date.parse("2026-12-07T15:00:00.000Z")
@@ -47,7 +51,12 @@ const DAY = 86_400_000
 /** An id of the form a core draws for an account it connects: a source's secret is named after such an id. */
 const OWN = "01JE0ACCT0000000000000000A"
 const OTHER = "01JE0ACCT0000000000000000B"
+/** A second Google account the core runs, which a test connects beside the desk's own. */
+const SECOND = "01JE0ACCT0000000000000000C"
+/** An account of Linear the core runs, which a test connects beside the desk's own. */
+const TRACKER = "made-up-tracker"
 const TOKEN_URL = "https://oauth2.googleapis.com/token"
+const REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 const CALENDAR_URL = "https://calendarmcp.googleapis.com/mcp/v1"
 /** An address on this Mac in place of Google's own. */
 const STAND_IN = "http://localhost:4010"
@@ -80,10 +89,12 @@ const CALL_SCHEMA = z.object({
   params: z.object({ arguments: z.record(z.string(), z.unknown()), _meta: z.record(z.string(), z.unknown()) })
 })
 
-/** Google as the HTTP double answers it: the token endpoint's reply, and the calendar server's to each call by the call's id. */
+/** Google as the HTTP double answers it: a refresh's reply and a revocation's, and the calendar server's to each call by the call's id. */
 interface StandIn {
   /** What every refresh is answered. */
   token: RecordedResponse
+  /** What every revocation is answered. */
+  revoke: RecordedResponse
   /** The events the calendar holds, which every call that `next` does not answer is given as one page. */
   events: unknown[]
   /** Replies to the calendar server's next calls, in order, each made for the id of the call it answers. */
@@ -96,6 +107,8 @@ interface Desk {
   clock: FakeClock
   logger: MemoryLogger
   http: RecordedHttp
+  /** The hosts the double lets through, as a core's: Google's own, and a stand-in's. */
+  allowList: AllowList
   stops: AccountStops
   seams: CalendarSeams
   /** The switches and where Google is reached, as each run asks for them: the brief is on. */
@@ -120,7 +133,7 @@ interface QueuedJob {
 function openDesk(): Desk {
   const bench = openBench(new FakeClock(NOW))
   const { db, clock, random, logger } = bench
-  const google: StandIn = { token: grant(), events: [meeting("made-up-review")], next: [] }
+  const google: StandIn = { token: grant(), revoke: { status: 200 }, events: [meeting("made-up-review")], next: [] }
   const allowList = createAllowList()
   allowSource(allowList, CONNECTORS.google, undefined)
   allowSource(allowList, CONNECTORS.google, STAND_IN)
@@ -155,13 +168,14 @@ function openDesk(): Desk {
       told.push(accountId)
     }
   }
-  return { db, clock, logger, http, stops, seams, settings, google, told }
+  return { db, clock, logger, http, allowList, stops, seams, settings, google, told }
 }
 
-/** What the stand-in answers a request: the token endpoint's reply, or the calendar server's to the call's id. */
+/** What the stand-in answers a request: a refresh's reply or a revocation's, or the calendar server's to the call's id. */
 function answer(google: StandIn, url: string, body: string): RecordedResponse | undefined {
   const { pathname } = new URL(url)
   if (pathname === "/token") return google.token
+  if (pathname === "/revoke") return google.revoke
   if (pathname !== "/mcp/v1") return undefined
   const { id } = CALL_SCHEMA.parse(JSON.parse(body))
   return (google.next.shift() ?? ((call: number) => page(call, { events: google.events })))(id)
@@ -283,6 +297,19 @@ function readRecord(
 /** How each run of the account that the log holds a record of ended, in order. */
 function outcomes({ logger }: Desk): unknown[] {
   return logger.records.flatMap((record) => (record.scope === "calendar" && record.event === "read" ? [record.fields.outcome] : []))
+}
+
+/** The record of how the revocation of the account's grant ended. */
+function revokeRecord(outcome: string) {
+  return { level: "info", scope: "calendar", event: "revoke", fields: { accountId: OWN, outcome } }
+}
+
+/** Stores an account the core connected an hour before NOW beside the desk's own, with its secrets held: of Google, or of Linear. */
+function connectBeside({ db, seams }: Desk, accountId: string, source: "google" | "linear"): void {
+  const config = { containers: [], since: null, options: {} }
+  insertManagedAccount(db, { id: accountId, source, label: source, config, status: "connected", createdAt: isoTime(NOW - HOUR) })
+  const held = source === "google" ? CREDENTIAL : { apiKey: "made-up-linear-key" }
+  for (const [slot, value] of Object.entries(held)) seams.secrets.set(`source.${accountId}.${slot}`, value)
 }
 
 describe("the calendar's job", () => {
@@ -745,5 +772,229 @@ describe("a run of the calendar's read", () => {
     expect([held(desk), readStates(desk)]).toEqual([[], []])
     expect(jobs(desk)).toEqual([{ ...nextRead(30_000), attempts: 1 }])
     expect(outcomes(desk)).toEqual([])
+  })
+})
+
+describe("settling the calendar at a start and after a setting changed", () => {
+  test("asks one read at once when a switch is turned on, and none while both are off", () => {
+    const desk = openDesk()
+    desk.settings["meeting.brief"] = false
+    settleCalendar(desk.seams)
+    const off = jobs(desk)
+    desk.settings["meeting.cue"] = true
+
+    settleCalendar(desk.seams)
+
+    expect(off).toEqual([])
+    expect(jobs(desk)).toEqual([nextRead(0)])
+  })
+
+  test("with a switch on, prunes, and leaves a read that waits at its time: a change of any other setting must not hurry it", async () => {
+    const desk = openDesk()
+    await read(desk)
+    desk.clock.advance(MINUTE)
+    // Confirmed by no read for 1 ms more than 7 days.
+    keep(desk, [row("made-up-unconfirmed", NOW - HOUR, NOW + DAY)], NOW + MINUTE - CALENDAR_KEPT_MS - 1)
+
+    settleCalendar(desk.seams)
+
+    expect(held(desk).map(({ eventId }) => eventId)).toEqual(["made-up-review"])
+    expect(jobs(desk)).toEqual([nextRead(300_000), emptying(MINUTE)])
+  })
+
+  test("with a switch on, leaves a read under way to ask its own next run", async () => {
+    const desk = openDesk()
+    desk.google.next.push((id) => page(id, { events: [meeting("made-up-review")] }, 1_000))
+    const running = read(desk)
+    await turns(desk)
+
+    settleCalendar(desk.seams)
+    desk.clock.advance(1_000)
+    await running
+
+    // Asked for again while it read, it would have read once more as it ended.
+    expect(asked(desk)).toEqual([`POST ${TOKEN_URL}`, `POST ${CALENDAR_URL}`])
+    expect(jobs(desk)).toEqual([nextRead(301_000)])
+  })
+
+  test("turned off, erases the rows, read state and queued read of every account, and asks the log's emptying once", async () => {
+    const desk = openDesk()
+    connectBeside(desk, SECOND, "google")
+    settleCalendar(desk.seams)
+    await due(desk)
+    const before = [readCalendarEvents(desk.db, WINDOW).map(({ accountId }) => accountId), jobs(desk)]
+    desk.settings["meeting.brief"] = false
+
+    settleCalendar(desk.seams)
+
+    expect(before).toEqual([
+      [OWN, SECOND],
+      [nextRead(300_000), { ...nextRead(300_000), key: SECOND }]
+    ])
+    expect([readCalendarEvents(desk.db, WINDOW), readStates(desk)]).toEqual([[], []])
+    expect(jobs(desk)).toEqual([emptying(0)])
+  })
+
+  test("turned off with no row kept, erases the read state and the read and asks no emptying", async () => {
+    const desk = openDesk()
+    desk.google.token = json({}, 503)
+    await read(desk)
+    const before = [readStates(desk), jobs(desk)]
+    desk.settings["meeting.brief"] = false
+
+    settleCalendar(desk.seams)
+
+    expect(before).toEqual([[{ accountId: OWN, lastOkAt: null, lastError: "unavailable" }], [nextRead(300_000)]])
+    expect([held(desk), readStates(desk), jobs(desk)]).toEqual([[], [], []])
+  })
+
+  test("a start with both switches off finds no row, read state or read left by a core that stopped before erasing them", () => {
+    const desk = openDesk()
+    keep(desk, [row("made-up-review", NOW + HOUR, NOW + 2 * HOUR)], NOW - MINUTE)
+    saveCalendarRead(desk.db, OWN, { at: isoTime(NOW - MINUTE), error: null, limitedUntil: null })
+    enqueue(desk.seams, { ...calendarRequest(OWN), delayMs: 4 * MINUTE })
+    desk.settings["meeting.brief"] = false
+
+    settleCalendar(desk.seams)
+
+    expect([readCalendarEvents(desk.db, WINDOW), readCalendarReads(desk.db)]).toEqual([[], []])
+    expect(jobs(desk)).toEqual([emptying(0)])
+  })
+})
+
+describe("asking for the calendar's read at once", () => {
+  test("asks nothing while both switches are off, of the account named or of every account", () => {
+    const desk = openDesk()
+    desk.settings["meeting.brief"] = false
+
+    requestCalendarRead(desk.seams, OWN)
+    requestCalendarRead(desk.seams)
+
+    expect(jobs(desk)).toEqual([])
+  })
+
+  test("with no account named, asks a read of each Google account the core runs, and of none it does not run or of another source", () => {
+    const desk = openDesk()
+    connectBeside(desk, SECOND, "google")
+    connectBeside(desk, TRACKER, "linear")
+    insertAccount(desk.db, { id: OTHER, source: "google", label: "google", config: {}, status: "connected", createdAt: isoTime(NOW) })
+
+    requestCalendarRead(desk.seams)
+
+    expect(jobs(desk)).toEqual([nextRead(0), { ...nextRead(0), key: SECOND }])
+  })
+
+  test("ends the wait of the named account's read alone, and asks nothing of an account of another source", async () => {
+    const desk = openDesk()
+    connectBeside(desk, SECOND, "google")
+    connectBeside(desk, TRACKER, "linear")
+    settleCalendar(desk.seams)
+    await due(desk)
+    desk.clock.advance(MINUTE)
+
+    requestCalendarRead(desk.seams, OWN)
+    requestCalendarRead(desk.seams, TRACKER)
+
+    expect(jobs(desk)).toEqual([nextRead(MINUTE), { ...nextRead(300_000), key: SECOND }])
+  })
+})
+
+describe("erasing an account's calendar", () => {
+  test("takes the account's rows and read state and no other's, asking the log's emptying only where a row went", async () => {
+    const desk = openDesk()
+    connectBeside(desk, SECOND, "google")
+    settleCalendar(desk.seams)
+    await due(desk)
+
+    eraseCalendar(desk.seams, OWN)
+    desk.clock.advance(1_000)
+    eraseCalendar(desk.seams, OWN)
+
+    expect(readCalendarEvents(desk.db, WINDOW).map(({ accountId }) => accountId)).toEqual([SECOND])
+    expect(readCalendarReads(desk.db).map(({ accountId }) => accountId)).toEqual([SECOND])
+    // Asked for again by the second erasure, the emptying would have been put off.
+    expect(jobs(desk).filter(({ kind }) => kind !== CALENDAR_JOB)).toEqual([emptying(0)])
+  })
+})
+
+describe("giving up the grant of a removed account", () => {
+  test("forgets the account's access token: the next one asked for is a new refresh", async () => {
+    const desk = openDesk()
+    await read(desk)
+
+    releaseGoogleGrant(desk.seams, { id: OWN, source: "google" })
+    await turns(desk)
+    await desk.seams.tokens.get(OWN, CREDENTIAL, TOKEN_URL, new AbortController().signal)
+
+    expect(asked(desk)).toEqual([`POST ${TOKEN_URL}`, `POST ${CALENDAR_URL}`, `POST ${REVOKE_URL}`, `POST ${TOKEN_URL}`])
+  })
+
+  test("hands the revocation to the HTTP seam before it returns, though Google's hosts leave the allow-list straight after", async () => {
+    const desk = openDesk()
+
+    releaseGoogleGrant(desk.seams, { id: OWN, source: "google" })
+    // As the removal does once it has handed the revocation on: the account's secrets are forgotten, and its hosts with them.
+    for (const host of GOOGLE_HOSTS) desk.allowList.revoke(host)
+    await turns(desk)
+
+    expect(asked(desk)).toEqual([`POST ${REVOKE_URL}`])
+    expect([...new URLSearchParams(desk.http.requests[0]?.body)]).toEqual([["token", CREDENTIAL.refreshToken]])
+    expect(desk.logger.records).toStrictEqual([revokeRecord("ok")])
+  })
+
+  test("revokes at a stand-in's address where the setting names one", async () => {
+    const desk = openDesk()
+    desk.settings["sources.endpoints"] = { google: STAND_IN }
+
+    releaseGoogleGrant(desk.seams, { id: OWN, source: "google" })
+    await turns(desk)
+
+    expect(asked(desk)).toEqual([`POST ${STAND_IN}/revoke`])
+    expect(desk.logger.records).toStrictEqual([revokeRecord("ok")])
+  })
+
+  test("answered 503, is logged once by its code and never with Google's words, and nothing throws", async () => {
+    const desk = openDesk()
+    desk.google.revoke = json({ error: "backend_error", error_description: PLANTED.google }, 503)
+
+    releaseGoogleGrant(desk.seams, { id: OWN, source: "google" })
+    await turns(desk)
+
+    expect(asked(desk)).toEqual([`POST ${REVOKE_URL}`])
+    expect(desk.logger.records).toStrictEqual([revokeRecord("unavailable")])
+    desk.logger.assertNoContent(Object.values(PLANTED))
+  })
+
+  test("never answered, is ended by the transport's limit at 30,000 ms, logged once by its code, and nothing throws", async () => {
+    const desk = openDesk()
+    desk.google.revoke = { status: 200, afterMs: DAY }
+
+    releaseGoogleGrant(desk.seams, { id: OWN, source: "google" })
+    await turns(desk)
+    desk.clock.advance(29_999)
+    await turns(desk)
+    const waiting = [...desk.logger.records]
+    desk.clock.advance(1)
+    await turns(desk)
+    desk.clock.advance(DAY)
+    await turns(desk)
+
+    expect(waiting).toEqual([])
+    expect(desk.logger.records).toStrictEqual([revokeRecord("unavailable")])
+  })
+
+  test("asks Google nothing for an account of another source, or for a Google account missing any one of its three secrets", async () => {
+    const desk = openDesk()
+    connectBeside(desk, TRACKER, "linear")
+
+    releaseGoogleGrant(desk.seams, { id: TRACKER, source: "linear" })
+    for (const [slot, value] of Object.entries(CREDENTIAL)) {
+      desk.seams.secrets.set(`source.${OWN}.${slot}`, null)
+      releaseGoogleGrant(desk.seams, { id: OWN, source: "google" })
+      desk.seams.secrets.set(`source.${OWN}.${slot}`, value)
+    }
+    await turns(desk)
+
+    expect([asked(desk), desk.logger.records]).toEqual([[], []])
   })
 })
