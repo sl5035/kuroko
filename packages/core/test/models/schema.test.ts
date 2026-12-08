@@ -86,9 +86,11 @@ describe("providerSchema", () => {
       line: z.int(),
       minutes: z.number().multipleOf(5),
       tags: z.array(z.string()).max(8),
-      kind: z.string().default("x")
+      kind: z.string().default("x"),
+      weight: z.number().positive(),
+      score: z.number().lt(10)
     })
-    const replyWith = (summary: string): unknown => ({ summary, line: 1, minutes: 5, tags: [], kind: "x" })
+    const replyWith = (summary: string): unknown => ({ summary, line: 1, minutes: 5, tags: [], kind: "x", weight: 1, score: 1 })
 
     expect(providerSchema(reply)).toEqual({
       type: "object",
@@ -97,9 +99,11 @@ describe("providerSchema", () => {
         line: { type: "integer" },
         minutes: { type: "number" },
         tags: { type: "array", items: { type: "string" } },
-        kind: { type: "string" }
+        kind: { type: "string" },
+        weight: { type: "number" },
+        score: { type: "number" }
       },
-      required: ["summary", "line", "minutes", "tags", "kind"],
+      required: ["summary", "line", "minutes", "tags", "kind", "weight", "score"],
       additionalProperties: false
     })
     expect(reply.safeParse(replyWith("a".repeat(200))).success).toBe(true)
@@ -125,13 +129,17 @@ describe("providerSchema", () => {
   })
 
   test("takes the forms a reply is made of", () => {
-    const schema = providerSchema(z.strictObject({ kind: z.literal("x"), done: z.boolean(), none: z.null(), share: z.number() }))
+    const schema = providerSchema(
+      z.strictObject({ kind: z.literal("x"), done: z.boolean(), none: z.null(), share: z.number(), mark: z.literal(["a", 1]) })
+    )
 
     expect(schema.properties).toEqual({
       kind: { type: "string", const: "x" },
       done: { type: "boolean" },
       none: { type: "null" },
-      share: { type: "number" }
+      share: { type: "number" },
+      // Values of two kinds name no type beside their enum.
+      mark: { enum: ["a", 1] }
     })
   })
 

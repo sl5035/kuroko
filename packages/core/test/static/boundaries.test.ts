@@ -1011,7 +1011,10 @@ describe("the date library", () => {
     "packages/core/src/ledger/fold.ts",
     "packages/core/src/answer/engine.ts",
     "packages/core/src/platform/clock.ts",
-    "packages/core/src/main.ts"
+    "packages/core/src/main.ts",
+    // The model SDKs' adapters, whose rules come from blocks of their own.
+    "packages/core/src/models/openai.ts",
+    "packages/core/src/models/anthropic.ts"
   ])("may be imported by no other file of the core: %s", async (file) => {
     expect(await lint(UNTYPED, file, 'import { parse as _parse } from "chrono-node/en"')).toEqual([REFUSAL])
     expect(await lint(UNTYPED, file, 'await import("chrono-node")')).toContainEqual(REFUSAL)
