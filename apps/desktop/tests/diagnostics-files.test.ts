@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
 import type { DoctorCheck, MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
@@ -9,8 +11,10 @@ import {
   type ExportedLog,
   type ExportInput
 } from "../src/main/diagnostics/files"
-import type { Identity } from "../src/main/diagnostics/scrub"
+import { endpointHosts, type Identity } from "../src/main/diagnostics/scrub"
+import { Logger } from "../src/main/services/logger"
 import { DEFAULT_SHORTCUTS, type SettingsView } from "../src/shared/types"
+import { ownTestCore } from "./ownTestCore"
 
 /** What the shell knows of itself and this Mac, made up. */
 const APP: AppFacts = {
@@ -77,17 +81,67 @@ const REPORT: MethodResult<"diagnostics.report"> = {
   otherHosts: 1
 }
 const CREATED_AT = "2026-12-08T14:03:22.123Z"
-/** A user, a Mac and an address set in place of a provider's, made up. */
-const IDENTITY: Identity = { home: "/Users/canary-user", user: "canary-user", host: "canary-host.local", endpoints: ["proxy.example"] }
+/** A user, a Mac, the microphone the settings above chose and an address set in place of a provider's, made up. */
+const IDENTITY: Identity = {
+  home: "/Users/canary-user",
+  user: "canary-user",
+  host: "canary-host.local",
+  microphoneId: "abc123def",
+  endpoints: ["proxy.example"]
+}
 /** A record of the core's log, as its logger writes one and as an export holds it. */
 const CORE_LINE = JSON.stringify({ t: CREATED_AT, level: "info", scope: "http", event: "request", status: 200, durationMs: 41 })
-/** The core's logs as an export holds them, made up: the newest with a line, and lines left out of two. */
+/** A line of the shell's log, as its logger writes one and as an export holds it. */
+const SHELL_LINE = `${CREATED_AT} INFO  [app] starting`
+/** The core's logs and the shell's as an export holds them, made up: the core's newest with a line, and lines left out of two. */
 const LOGS: ExportedLog[] = [
   { name: "core.log", text: `${CORE_LINE}\n`, leftOut: 1 },
   { name: "core.log.1", text: "", leftOut: 0 },
   { name: "core.log.2", text: `${CORE_LINE}\n${CORE_LINE}\n`, leftOut: 2 },
-  { name: "core.log.3", text: `${CORE_LINE}\n`, leftOut: 0 }
+  { name: "core.log.3", text: `${CORE_LINE}\n`, leftOut: 0 },
+  { name: "shell.log", text: `${SHELL_LINE}\n`, leftOut: 0 },
+  { name: "shell.log.1", text: "", leftOut: 0 },
+  { name: "shell.log.2", text: `${SHELL_LINE}\n${SHELL_LINE}\n`, leftOut: 0 },
+  { name: "shell.log.3", text: `${SHELL_LINE}\n`, leftOut: 0 }
 ]
+/** Every file an export may hold, by its path inside its folder. */
+const EXPORTED_NAMES = [
+  "README.txt",
+  "app.json",
+  "checks.json",
+  "core-report.json",
+  "logs/core.log",
+  "logs/core.log.1",
+  "logs/core.log.2",
+  "logs/core.log.3",
+  "logs/shell.log",
+  "logs/shell.log.1",
+  "logs/shell.log.2",
+  "logs/shell.log.3",
+  "manifest.json",
+  "shell-settings.json"
+]
+
+/** A made-up word for each thing an export must never hold, none a word of Kuroko's; the user and the Mac are IDENTITY's. */
+const PLANTED = {
+  endpoint: "stintharbour",
+  coreKey: "godwitsands",
+  key: "dunlinmarsh",
+  token: "whimbrelquay",
+  microphone: "wagtailmoor",
+  window: "kestrelfen",
+  ui: "ploverbank",
+  console: "sanderlingcove",
+  coreTail: "turnstonebay",
+  shellTail: "knotwillow",
+  user: "canary-user",
+  mac: "canary-host"
+} as const
+/** The host of the address the canary sweep sets in place of OpenAI's. */
+const ENDPOINT_HOST = `${PLANTED.endpoint}.example`
+// Key-shaped values are assembled here, so that no file in the repository holds anything a secret scanner would flag.
+const KEY = `sk-Fixture0${PLANTED.key.repeat(2)}`
+const TOKEN = `ghp_Fixt${PLANTED.token.repeat(2)}`
 
 /** The files of an export made at CREATED_AT of the facts above, or of those the test changes, by their paths. */
 function filesOf(changed: Partial<Omit<ExportInput, "createdAt">> = {}): Map<string, string> {
@@ -110,6 +164,21 @@ function textOf(files: Map<string, string>, path: string): string {
   return text
 }
 
+/** A log's text once its logger's stream has written `last`: the loop turns until then, and no look waits on a clock. */
+async function loggedUpTo(file: string, last: string): Promise<string> {
+  const text = (): string => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "")
+  while (!text().includes(last)) await new Promise((resolve) => setImmediate(resolve))
+  return text()
+}
+
+/** Fails when a file is not on the closed list, or holds a planted word in any letter case, naming the word's kind and the file. */
+function expectNothingPlantedIn(files: Map<string, string>): void {
+  for (const [name, text] of files) {
+    expect(EXPORTED_NAMES).toContain(name)
+    for (const [kind, word] of Object.entries(PLANTED)) expect(text.toLowerCase(), `${name} holds the ${kind}`).not.toContain(word)
+  }
+}
+
 /** A file as a manifest lists it: its path, its size in bytes, and the SHA-256 of those bytes in hexadecimal. */
 function listed(files: Map<string, string>, path: string): { path: string; bytes: number; sha256: string } {
   const bytes = Buffer.from(textOf(files, path))
@@ -118,19 +187,8 @@ function listed(files: Map<string, string>, path: string): { path: string; bytes
 
 describe("the files of a diagnostics export", () => {
   // Built from a list of allowed facts: a file that is not on it is something nobody decided to put in.
-  it("are the README, the manifest, the app's facts, the shell's settings, its checks, the core's report and its logs, and no other", () => {
-    expect([...filesOf().keys()].sort()).toEqual([
-      "README.txt",
-      "app.json",
-      "checks.json",
-      "core-report.json",
-      "logs/core.log",
-      "logs/core.log.1",
-      "logs/core.log.2",
-      "logs/core.log.3",
-      "manifest.json",
-      "shell-settings.json"
-    ])
+  it("are the README, the manifest, the app's facts, the shell's settings and checks, the core's report and both logs, and no other", () => {
+    expect([...filesOf().keys()].sort()).toEqual(EXPORTED_NAMES)
   })
 
   it("have a manifest that names its rules, when they were written and by which version, and each other file with its size and SHA-256", () => {
@@ -149,6 +207,10 @@ describe("the files of a diagnostics export", () => {
         listed(files, "logs/core.log.1"),
         listed(files, "logs/core.log.2"),
         listed(files, "logs/core.log.3"),
+        listed(files, "logs/shell.log"),
+        listed(files, "logs/shell.log.1"),
+        listed(files, "logs/shell.log.2"),
+        listed(files, "logs/shell.log.3"),
         listed(files, "shell-settings.json")
       ],
       linesLeftOut: { core: 3, shell: 0 }
@@ -257,6 +319,11 @@ describe("the logs of a diagnostics export", () => {
     ).join("")
   }
 
+  /** A log of as many lines of the shell's log as the test asks for, each numbered. */
+  function shellLines(count: number): string {
+    return Array.from({ length: count }, (_, line) => `${SHELL_LINE} ${line}\n`).join("")
+  }
+
   it("are each of the core's logs with every record rebuilt, and each line that is none left out and counted, log by log", async () => {
     const record = JSON.stringify({
       t: CREATED_AT,
@@ -309,5 +376,162 @@ describe("the logs of a diagnostics export", () => {
       turn
     )
     expect(turns).toBe(1)
+  })
+
+  it("are each of the shell's logs with its own scopes' lines scrubbed, any other's cut to its length, and the rest left out", async () => {
+    const logs = await exportedLogs(
+      [
+        {
+          name: "shell.log",
+          text: `${SHELL_LINE} in /Users/canary-user\n${CREATED_AT} WARN  [renderer:chat] said made-up words\nnot a line\n`
+        },
+        // Written before the shell named the microphone as chosen or not.
+        { name: "shell.log.1", text: `${CREATED_AT} INFO  [settings] changed {"device":"abc123def"}\n${CREATED_AT} INFO  [app` }
+      ],
+      IDENTITY,
+      async () => {}
+    )
+
+    expect(logs).toEqual([
+      { name: "shell.log", text: `${SHELL_LINE} in ~\n${CREATED_AT} WARN  [renderer:chat] [18 characters left out]\n`, leftOut: 1 },
+      { name: "shell.log.1", text: `${CREATED_AT} INFO  [settings] changed {"device":"<microphone>"}\n`, leftOut: 1 }
+    ])
+  })
+
+  it("count the shell's lines with the core's between two turns of the event loop: none for 4,999, one for 5,000", async () => {
+    let turns = 0
+    const turn = async (): Promise<void> => void (turns += 1)
+
+    await exportedLogs(
+      [
+        { name: "core.log", text: coreLines(2_500) },
+        { name: "shell.log", text: shellLines(2_499) }
+      ],
+      IDENTITY,
+      turn
+    )
+    expect(turns).toBe(0)
+
+    await exportedLogs(
+      [
+        { name: "core.log", text: coreLines(2_500) },
+        { name: "shell.log", text: shellLines(2_500) }
+      ],
+      IDENTITY,
+      turn
+    )
+    expect(turns).toBe(1)
+  })
+})
+
+describe("the shell half of the canary sweep", () => {
+  it("leaves nothing planted in any file of the zip, with the hosts the core set in providers' stead known and with none", async () => {
+    const { client, home } = await ownTestCore()
+    await client.call("settings.set", { changes: { "models.endpoints": { openai: `https://${ENDPOINT_HOST}/v1` } } })
+    await client.call("secrets.set", { name: "openai.apiKey", value: `sk-Fixture0${PLANTED.coreKey.repeat(2)}` })
+    // The core builds a client for the address, and puts its host on the allow-list, once the provider is asked for.
+    await client.call("models.list", { provider: "openai" })
+    const [health, report, { settings }] = await Promise.all([
+      client.call("health", {}),
+      client.call("diagnostics.report", {}),
+      client.call("settings.get", {})
+    ])
+
+    // The core's lines as its logger writes them, where it names the address's host, an error's message, a long string and keys.
+    const coreText = [
+      {
+        t: CREATED_AT,
+        level: "info",
+        scope: "models",
+        event: "provider_built",
+        provider: "openai",
+        hosts: ENDPOINT_HOST,
+        ownAddress: false
+      },
+      { t: CREATED_AT, level: "info", scope: "http", event: "request", host: ENDPOINT_HOST, method: "POST", status: 200, durationMs: 412 },
+      {
+        t: CREATED_AT,
+        level: "error",
+        scope: "rpc",
+        event: "handler_failed",
+        method: "models.list",
+        error: "RpcError",
+        message: `the endpoint the settings give openai may not be used: ${ENDPOINT_HOST.toUpperCase()} is not allowed`
+      },
+      {
+        t: CREATED_AT,
+        level: "warn",
+        scope: "store",
+        event: "backup_file_not_removed",
+        file: "/Users/canary-user/Library/Application Support/Kuroko/backups/kuroko.db",
+        account: "canary-user",
+        machine: "canary-host.local"
+      },
+      { t: CREATED_AT, level: "warn", scope: "models", event: "call_failed", error: "ProviderError", detail: `key ${KEY}, token ${TOKEN}` },
+      { t: CREATED_AT, level: "error", scope: "jobs", event: "job_failed", kind: "embed", reason: `${"a".repeat(200)} ${PLANTED.coreTail}` }
+    ]
+      .map((record) => `${JSON.stringify(record)}\n`)
+      .join("")
+      // Cut short as the core stopped.
+      .concat(`{"t":"2026-12-08T14:03\n`)
+
+    // The shell's lines through its own logger, in the forms its code writes them.
+    const file = path.join(home, "logs", "shell.log")
+    const logger = new Logger(file, "info", false)
+    logger.info("app", "starting", { version: "0.1.0", electron: "44.12.1", packaged: true })
+    // As the shell wrote a change of settings before it named the microphone as chosen or not.
+    logger.info("settings", "changed", { source: "both", device: PLANTED.microphone, stealth: true })
+    logger.warn("renderer:chat", `Uncaught Error: ${PLANTED.window}\n${CREATED_AT} INFO  [app] ${PLANTED.window} (index.js:12)`)
+    logger.error("ui:settings", "diagnostics not exported", { name: "Error", message: `${PLANTED.ui} refused` })
+    logger.error("console:main", `uncaught: Error: ${PLANTED.console}`)
+    logger.error(
+      "app",
+      "start-up failed",
+      new Error(`EACCES: /Users/canary-user/Library/Kuroko on canary-host.local as canary-user, key ${KEY}, token ${TOKEN}`)
+    )
+    logger.error("core", `start failed: KurokoError: ${"a".repeat(500)} ${PLANTED.shellTail}`)
+    logger.info("app", "quitting")
+    const logged = await loggedUpTo(file, "[app] quitting")
+    // A line of a stack the shell's logger once wrote as it came, and one cut short as the app stopped.
+    const shellText = `${logged}    at quokka (/Users/canary-user/index.js:12:5)\n${CREATED_AT.slice(0, 15)}`
+
+    /** The files of an export of the two logs and of what the core answered, with the hosts it set in providers' stead or none. */
+    const exported = async (endpoints: string[] | null): Promise<Map<string, string>> => {
+      const identity: Identity = { ...IDENTITY, microphoneId: PLANTED.microphone, endpoints }
+      const logs = await exportedLogs(
+        [
+          { name: "core.log", text: coreText },
+          { name: "shell.log", text: shellText }
+        ],
+        identity,
+        async () => {}
+      )
+      const settingsView = { ...SETTINGS, audioDeviceId: PLANTED.microphone }
+      return exportFiles({
+        createdAt: CREATED_AT,
+        identity,
+        app: APP,
+        settings: settingsView,
+        checks: CHECKS,
+        core: { answered: true, health, report },
+        logs
+      })
+    }
+    const known = await exported(endpointHosts(settings))
+    const unknown = await exported(null)
+
+    // What says the sweep looked where the lines were: the core had the address's host on its allow-list, and each line was kept.
+    expect({ endpoints: endpointHosts(settings), otherHosts: report.otherHosts }).toEqual({ endpoints: [ENDPOINT_HOST], otherHosts: 1 })
+    expect(textOf(known, "logs/core.log")).toContain('"hosts":"<endpoint>"')
+    expect(textOf(unknown, "logs/core.log")).toContain('"hosts":"[20 characters left out]"')
+    for (const files of [known, unknown]) {
+      expect(textOf(files, "logs/core.log").split("\n")).toHaveLength(7)
+      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(9)
+      expect(textOf(files, "logs/shell.log")).toContain(
+        'INFO  [settings] changed {"source":"both","device":"<microphone>","stealth":true}\n'
+      )
+      expect(JSON.parse(textOf(files, "manifest.json"))).toMatchObject({ linesLeftOut: { core: 1, shell: 2 } })
+      expectNothingPlantedIn(files)
+    }
   })
 })

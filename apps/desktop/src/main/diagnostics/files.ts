@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import type { DoctorCheck, MethodResult } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
 import type { CoreState, SettingsView } from "../../shared/types"
-import { exportedCoreLine, scrub, type Identity } from "./scrub"
+import { exportedCoreLine, exportedShellLine, scrub, type Identity } from "./scrub"
 
 /** The version of the rules of what an export may hold, which its manifest names: a change to them raises it. */
 const RULES = 1
@@ -30,7 +30,7 @@ export type CoreReportFile =
 
 /** A log as an export holds it: each line rewritten by its log's rule, and how many lines were left out. */
 export interface ExportedLog {
-  /** core.log, core.log.1 … core.log.3. */
+  /** core.log, core.log.1 … core.log.3, shell.log, shell.log.1 … shell.log.3. */
   name: string
   text: string
   leftOut: number
@@ -78,8 +78,8 @@ export function linesLeftOut(logs: readonly ExportedLog[]): { core: number; shel
 }
 
 /**
- * Rewrites each of the core's logs line by line by `exportedCoreLine`, and lets the event loop turn after every 5,000
- * lines, counted across the logs, so that an export never holds the shell for long.
+ * Rewrites each log line by line, a core log's by `exportedCoreLine` and the shell's by `exportedShellLine`, and lets the
+ * event loop turn after every 5,000 lines, counted across the logs, so that an export never holds the shell for long.
  */
 export async function exportedLogs(
   logs: ReadonlyArray<{ name: string; text: string }>,
@@ -89,10 +89,11 @@ export async function exportedLogs(
   const exported: ExportedLog[] = []
   let read = 0
   for (const { name, text } of logs) {
+    const exportedLine = name.startsWith("shell.log") ? exportedShellLine : exportedCoreLine
     const kept: string[] = []
     let leftOut = 0
     for (const line of linesOf(text)) {
-      const rewritten = exportedCoreLine(line, identity)
+      const rewritten = exportedLine(line, identity)
       if (rewritten === null) leftOut += 1
       else kept.push(`${rewritten}\n`)
       read += 1

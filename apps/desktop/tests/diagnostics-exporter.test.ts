@@ -129,27 +129,35 @@ function coreLine(members: Record<string, unknown> = {}): string {
   return JSON.stringify({ t: "2026-12-08T14:03:22.123Z", level: "info", scope: "http", event: "request", status: 200, ...members })
 }
 
+/** A line of the shell's log as its logger writes one, made at the time of the export. */
+function shellLine(scope: string, rest: string, level = "INFO "): string {
+  return `2026-12-08T14:03:22.123Z ${level} [${scope}] ${rest}`
+}
+
 /** An error as Node's file system gives one: its code is what Kuroko names it by. */
 function failure(code: string): Error {
   return Object.assign(new Error(`${code}: made-up failure of a quokka-word file`), { code })
 }
 
 /**
- * An exporter on a data folder of the test's own, with a clock and timers the test sets, a made-up user on a made-up Mac, a
- * core that answers at once with an address set in a provider's stead, and an archive that keeps what it was handed and
- * writes the zip as ditto does, for every user of the Mac to read; what was shown in Finder, and what was logged.
+ * An exporter on a data folder of the test's own, its shell's log beside the core's, with a clock and timers the test sets, a
+ * made-up user on a made-up Mac with a microphone chosen, a core that answers at once with an address set in a provider's
+ * stead, and an archive that keeps what it was handed and writes the zip as ditto does, for every user of the Mac to read;
+ * what was shown in Finder, and what was logged.
  */
 function exporterOn(overrides: Partial<ExporterDeps> = {}) {
   const { home, paths } = ownTempHome()
+  const shellLog = path.join(paths.logsDir, "shell.log")
   const clock = { now: NOW }
   const timers = manualTimers()
   const archived: Archived[] = []
   const logged: unknown[][] = []
   const deps: ExporterDeps = {
     home,
+    shellLog,
     now: () => clock.now,
     setTimer: timers.setTimer,
-    identity: () => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local" }),
+    identity: () => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local", microphoneId: "abc123def" }),
     turn,
     facts: async () => ({ app: APP, settings: { ...DEFAULT_SETTINGS, shortcutConflicts: [] }, checks: [] }),
     askCore: async () => ({ health: HEALTH, report: REPORT, endpoints: ["proxy.example"] }),
@@ -174,7 +182,7 @@ function exporterOn(overrides: Partial<ExporterDeps> = {}) {
     ...overrides
   }
   const folder = path.join(home, "diagnostics")
-  return { folder, coreLog: paths.coreLog, clock, timers, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
+  return { folder, coreLog: paths.coreLog, shellLog, clock, timers, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
 }
 
 describe("a diagnostics export", () => {
@@ -377,10 +385,10 @@ describe("a diagnostics export", () => {
 })
 
 describe("the core's logs in a diagnostics export", () => {
-  it("are the core's log and the three before it, those that are there, in a folder only this user may open", async () => {
-    const { coreLog, archived, exportDiagnostics } = exporterOn()
+  it("are the core's log and the shell's, each with the three before it that are there, in a folder only this user may open", async () => {
+    const { coreLog, shellLog, archived, exportDiagnostics } = exporterOn()
     for (const file of [coreLog, `${coreLog}.1`, `${coreLog}.3`, `${coreLog}.4`]) fs.writeFileSync(file, `${coreLine()}\n`)
-    fs.writeFileSync(path.join(path.dirname(coreLog), "shell.log"), "2026-12-08T14:03:22.123Z INFO  [app] starting\n")
+    for (const file of [shellLog, `${shellLog}.2`, `${shellLog}.4`]) fs.writeFileSync(file, `${shellLine("app", "starting")}\n`)
 
     await exportDiagnostics()
 
@@ -388,7 +396,9 @@ describe("the core's logs in a diagnostics export", () => {
     expect(archived[0].files.filter(({ name }) => name.startsWith("logs")).map(({ name, mode }) => [name, mode])).toEqual([
       ["logs/core.log", 0o600],
       ["logs/core.log.1", 0o600],
-      ["logs/core.log.3", 0o600]
+      ["logs/core.log.3", 0o600],
+      ["logs/shell.log", 0o600],
+      ["logs/shell.log.2", 0o600]
     ])
   })
 
@@ -402,7 +412,7 @@ describe("the core's logs in a diagnostics export", () => {
   })
 
   it("say ~, <user> and <mac> in place of the home folder, the user and the Mac the shell read for this export", async () => {
-    const identity = vi.fn(() => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local" }))
+    const identity = vi.fn(() => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local", microphoneId: null }))
     const { coreLog, archived, exportDiagnostics } = exporterOn({ identity })
     fs.writeFileSync(coreLog, `${coreLine({ file: "/Users/canary-user/x", account: "canary-user", machine: "canary-host.local" })}\n`)
 
@@ -431,6 +441,42 @@ describe("the core's logs in a diagnostics export", () => {
     expect(fileIn(archived[0], "logs/core.log")).toBe(
       `${coreLine({ host: "[18 characters left out]", hosts: "[13 characters left out]", message: "[13 characters left out]" })}\n`
     )
+  })
+})
+
+describe("the shell's logs in a diagnostics export", () => {
+  it("hold the shell's own scopes' lines scrubbed, only the length of any other scope's, and no line not of the log's form", async () => {
+    const { shellLog, archived, exportDiagnostics } = exporterOn()
+    const lines = [
+      shellLine("app", "starting in /Users/canary-user on canary-host.local"),
+      shellLine("renderer:chat", "Uncaught Error: a quokka-word (index.js:12)", "WARN "),
+      "    at quokka (/Users/canary-user/index.js:12:5)"
+    ]
+    fs.writeFileSync(shellLog, `${lines.join("\n")}\n`)
+    // Written before the shell named the microphone as chosen or not.
+    fs.writeFileSync(`${shellLog}.1`, `${shellLine("settings", 'changed {"source":"both","device":"abc123def","stealth":true}')}\n`)
+
+    await exportDiagnostics()
+
+    expect(fileIn(archived[0], "logs/shell.log")).toBe(
+      `${shellLine("app", "starting in ~ on <mac>")}\n${shellLine("renderer:chat", "[43 characters left out]", "WARN ")}\n`
+    )
+    expect(fileIn(archived[0], "logs/shell.log.1")).toBe(
+      `${shellLine("settings", 'changed {"source":"both","device":"<microphone>","stealth":true}')}\n`
+    )
+  })
+
+  it("logs how many lines of the shell's logs were not of its form, across the logs, apart from the core's", async () => {
+    const { coreLog, shellLog, logged, exportDiagnostics } = exporterOn()
+    fs.writeFileSync(coreLog, "not a record of the core's\n")
+    fs.writeFileSync(shellLog, `${shellLine("app", "starting")}\n    at quokka (index.js:12:5)\n`)
+    fs.writeFileSync(`${shellLog}.3`, "    at quokka (index.js:12:5)\n2026-12-08T14:0")
+
+    await exportDiagnostics()
+
+    expect(logged).toEqual([
+      ["info", "diagnostics", "exported", { files: 9, bytes: ZIP_TEXT.length, coreLinesLeftOut: 1, shellLinesLeftOut: 3 }]
+    ])
   })
 })
 

@@ -22,7 +22,9 @@ export interface CoreAnswers {
 export interface ExporterDeps {
   /** The data folder: an export is written under its `diagnostics/`, and the core's logs are read from its `logs/`. */
   home: string
-  /** What names this Mac and its user, read afresh for each export; the endpoints come from the core. */
+  /** The shell's log file (`logger.file`): the three its logger keeps lie beside it. */
+  shellLog: string
+  /** What names this Mac, its user and the chosen microphone, read afresh for each export; the endpoints come from the core. */
   identity(): Omit<Identity, "endpoints">
   now(): number
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
@@ -85,7 +87,7 @@ async function exportOnce(deps: ExporterDeps): Promise<DiagnosticsExportReply> {
     const { core, endpoints } = await coreReport(deps)
     const identity = { ...deps.identity(), endpoints }
     const facts = await deps.facts()
-    const logs = await exportedLogs(logsBeside(homePaths(deps.home).coreLog), identity, deps.turn)
+    const logs = await exportedLogs([...logsBeside(homePaths(deps.home).coreLog), ...logsBeside(deps.shellLog)], identity, deps.turn)
     const files = exportFiles({ createdAt, identity, ...facts, core, logs })
     stageFiles(folder, staged, files)
     stage = "archive"
@@ -134,7 +136,7 @@ function logsBeside(file: string): Array<{ name: string; text: string }> {
     try {
       logs.push({ name: path.basename(name), text: fs.readFileSync(name, "utf8") })
     } catch (err) {
-      // A log the core has not written yet, or not put aside that often, is not there.
+      // A log not written yet, or not put aside that often, is not there.
       if (errorLabel(err) !== "ENOENT") throw err
     }
   }

@@ -207,4 +207,45 @@ describe("logger", () => {
     await written(() => holds(file, "after the rotation"))
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   })
+
+  // A window's text is written as it came: a line break in it would begin a line that reads as one of the shell's own.
+  it("writes each call as one line, a line break in its scope, its message or its data written as \\r or \\n", async () => {
+    const { Logger } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+    const forged = "\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word"
+
+    logger.warn("renderer:chat", `Uncaught Error: made up${forged} (index.js:12)`)
+    logger.info("ui:settings", "said", `made up\r${forged}`)
+    logger.error("app", "start-up failed", new Error(`made up${forged}`))
+    logger.info(`ui:settings${forged}`, "said")
+    logger.info("app", "written")
+    await written(() => holds(file, "[app] written"))
+
+    const lines = fs.readFileSync(file, "utf8").split("\n")
+    expect(lines.map((line) => line.replace(/^\S+ /, ""))).toEqual([
+      "WARN  [renderer:chat] Uncaught Error: made up\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word (index.js:12)",
+      "INFO  [ui:settings] said made up\\r\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word",
+      "ERROR [app] start-up failed Error: made up\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word",
+      "INFO  [ui:settings\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word] said",
+      "INFO  [app] written",
+      ""
+    ])
+  })
+
+  // Read before the break is escaped: a token after "Bearer" and a line break is still a token.
+  it("cuts short a token that follows Bearer and a line break", async () => {
+    const { Logger } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+
+    logger.info("app", "header", "Authorization: Bearer\nFixtureFixtureFixtureFixtureTail0")
+    await written(() => holds(file, "[app] header"))
+
+    expect(fs.readFileSync(file, "utf8")).toMatch(/\[app\] header Authorization: Bearer\\nFixtur…\n$/)
+  })
 })

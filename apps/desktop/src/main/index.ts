@@ -105,7 +105,13 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.
   const exportDiagnostics = diagnosticsExporter({
     home: paths.home,
-    identity: () => ({ home: os.homedir(), user: os.userInfo().username, host: os.hostname() }),
+    shellLog: logger.file,
+    identity: () => ({
+      home: os.homedir(),
+      user: os.userInfo().username,
+      host: os.hostname(),
+      microphoneId: settings.get().audioDeviceId || null
+    }),
     now: () => Date.now(),
     setTimer,
     turn: () => new Promise((resolve) => setImmediate(resolve)),
@@ -314,7 +320,8 @@ function captureConsole(logger: Logger): void {
     const original = console[level].bind(console)
     console[level] = (...args: unknown[]) => {
       const { scope, message } = scopeOf(args)
-      logger[level === "log" ? "info" : level](scope, message)
+      // A scope of its own: one read from the text itself could pass for a scope of the shell's own code.
+      logger[level === "log" ? "info" : level](`console:${scope}`, message)
       original(...args)
     }
   }
@@ -328,10 +335,11 @@ interface InstrumentDeps {
 
 /** Log the lifecycle events that matter when diagnosing a meeting afterwards. */
 function instrument({ logger, settings, windows }: InstrumentDeps): void {
+  // Whether a microphone was chosen, never which: a device's id marks this Mac wherever the log goes.
   settings.onChange((s) =>
     logger.info("settings", "changed", {
       source: s.audioSource,
-      device: s.audioDeviceId || "default",
+      microphone: s.audioDeviceId === "" ? "default" : "chosen",
       stealth: s.stealth
     })
   )

@@ -52,8 +52,10 @@ export class Logger {
 
   private write(level: LogLevel, scope: string, message: string, data?: unknown): void {
     if (LEVELS[level] < this.minLevel) return
-    const line = `${new Date().toISOString()} ${level.toUpperCase().padEnd(5)} [${scope}] ${message}${data === undefined ? "" : ` ${format(data)}`}\n`
-    const safe = redact(line)
+    const line = `${new Date().toISOString()} ${level.toUpperCase().padEnd(5)} [${scope}] ${message}${data === undefined ? "" : ` ${format(data)}`}`
+    // One call is one line: a break in a window's text would begin a line that reads as the shell's own. Escaped after
+    // redact, which reads a token past a break.
+    const safe = `${redact(line).replaceAll("\r", "\\r").replaceAll("\n", "\\n")}\n`
     if (this.mirrorToConsole) process.stdout.write(safe)
     try {
       this.stream?.write(safe)

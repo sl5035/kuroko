@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { endpointHosts, exportedCoreLine, scrub, type Identity } from "../src/main/diagnostics/scrub"
+import { endpointHosts, exportedCoreLine, exportedShellLine, scrub, type Identity } from "../src/main/diagnostics/scrub"
 
-/** A user, a Mac and an address set in place of a provider's, made up. */
+/** A user, a Mac, a microphone chosen by its id and an address set in place of a provider's, made up. */
 const IDENTITY: Identity = {
   home: "/Users/canary-user",
   user: "canary-user",
   host: "canary-host.local",
+  microphoneId: "abc123def",
   endpoints: ["proxy.example"]
 }
 // Key-shaped values are assembled here, so that no file in the repository holds anything a secret scanner would flag.
@@ -16,6 +17,11 @@ const AT = "2026-12-08T14:03:22.123Z"
 /** A line of the core's log as its logger writes one: time, level, scope and event, then the record's own members. */
 function coreLine(members: Record<string, unknown> = {}, scope = "http", event = "request"): string {
   return JSON.stringify({ t: AT, level: "info", scope, event, ...members })
+}
+
+/** A line of the shell's log as its logger writes one: time, level padded to five characters, scope in brackets, then the rest. */
+function shellLine(scope: string, rest: string, level = "INFO "): string {
+  return `${AT} ${level} [${scope}] ${rest}`
 }
 
 describe("what an export writes in place of what names this Mac, its user and the addresses set in providers' stead", () => {
@@ -60,7 +66,28 @@ describe("what an export writes in place of what names this Mac, its user and th
 
   // A name the system gave as nothing would be found between every two letters.
   it("is nothing for a name that is empty", () => {
-    expect(scrub("a line of made-up words", { home: "", user: "", host: "", endpoints: [""] })).toBe("a line of made-up words")
+    expect(scrub("a line of made-up words", { home: "", user: "", host: "", microphoneId: "", endpoints: [""] })).toBe(
+      "a line of made-up words"
+    )
+  })
+
+  // A settings line the shell wrote before it named the microphone as chosen or not holds the id.
+  it("is <microphone> for the id of the microphone chosen, wherever it stands", () => {
+    expect(scrub('changed {"source":"both","device":"abc123def","stealth":true}', IDENTITY)).toBe(
+      'changed {"source":"both","device":"<microphone>","stealth":true}'
+    )
+    expect(scrub("xabc123defx", IDENTITY)).toBe("x<microphone>x")
+  })
+
+  it("is nothing for a microphone while the default one is used", () => {
+    expect(scrub("abc123def", { ...IDENTITY, microphoneId: null })).toBe("abc123def")
+  })
+
+  // Taken after the host, the id would keep every letter around the host's.
+  it("takes the microphone's id whole, before the host of an address that its letters hold", () => {
+    expect(scrub("device cafe0123cafe4567", { ...IDENTITY, microphoneId: "cafe0123cafe4567", endpoints: ["cafe"] })).toBe(
+      "device <microphone>"
+    )
   })
 
   it("cuts keys and tokens to the stub the core's log keeps of them", () => {
@@ -161,5 +188,65 @@ describe("a line of the core's log as an export holds it", () => {
         status: 403
       })
     )
+  })
+})
+
+describe("a line of the shell's log as an export holds it", () => {
+  it("is a line of one of the shell's own scopes with its time, level and scope, and the rest scrubbed", () => {
+    const line = shellLine("app", `start-up failed Error: EACCES /Users/canary-user/x on canary-host.local, token ghp_${TAIL}`, "ERROR")
+
+    expect(exportedShellLine(line, IDENTITY)).toBe(shellLine("app", "start-up failed Error: EACCES ~/x on <mac>, token ghp_Fixt…", "ERROR"))
+  })
+
+  // Any other scope keeps only its time, level and scope until it joins the list: these are every one the shell's code logs under.
+  it.each([
+    "answers",
+    "app",
+    "bridge",
+    "capture",
+    "core",
+    "diagnostics",
+    "doctor",
+    "meeting",
+    "permissions",
+    "settings",
+    "sources",
+    "vault"
+  ])("keeps the rest of a line of %s, a scope the shell's own code logs under", (scope) => {
+    expect(exportedShellLine(shellLine(scope, 'said {"count":2}', "WARN "), IDENTITY)).toBe(shellLine(scope, 'said {"count":2}', "WARN "))
+  })
+
+  it("keeps a rest of 500 characters whole, and cuts one of 501 to its first 500 with a mark", () => {
+    expect(exportedShellLine(shellLine("app", "a".repeat(500)), IDENTITY)).toBe(shellLine("app", "a".repeat(500)))
+    expect(exportedShellLine(shellLine("app", "a".repeat(501)), IDENTITY)).toBe(shellLine("app", `${"a".repeat(500)}…[cut]`))
+  })
+
+  // Cut first, a token could be left too short for its shape to be known, and keep more of itself than its stub does.
+  it("scrubs the rest before it cuts it", () => {
+    const rest = `${"a".repeat(481)} ghp_${TAIL}`
+
+    expect(exportedShellLine(shellLine("app", rest), IDENTITY)).toBe(shellLine("app", `${"a".repeat(481)} ghp_Fixt…`))
+  })
+
+  // A window's text and the console's are written as they came, and may quote anything a meeting or a source said.
+  it.each(["renderer:chat", "ui:settings", "console:main", "zebra"])("keeps only the length of the rest of a line of %s", (scope) => {
+    expect(exportedShellLine(shellLine(scope, "said made-up quokka-words", "ERROR"), IDENTITY)).toBe(
+      shellLine(scope, "[25 characters left out]", "ERROR")
+    )
+  })
+
+  it.each([
+    ["a line of the core's log", coreLine()],
+    ["a line of plain text", "not a line of the shell's"],
+    ["an empty line", ""],
+    ["a line whose level the shell's logger never writes", `${AT} FATAL [app] starting`],
+    ["a line whose level is not padded to five characters", `${AT} INFO [app] starting`],
+    ["a line whose time is no time the logger writes", "quokka-word INFO  [app] starting"],
+    ["a line with an empty scope", `${AT} INFO  [] starting`],
+    ["a line whose scope runs past 100 characters", `${AT} INFO  [${"a".repeat(101)}] starting`],
+    ["a line cut short in its scope", `${AT} INFO  [app`],
+    ["a line written before the logger escaped a carriage return", `${AT} INFO  [app] made up\rquokka-word`]
+  ])("is none for %s", (_what, line) => {
+    expect(exportedShellLine(line, IDENTITY)).toBeNull()
   })
 })
