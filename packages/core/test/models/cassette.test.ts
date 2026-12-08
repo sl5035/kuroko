@@ -1,7 +1,17 @@
 import { describe, expect, test } from "vitest"
 import { CassetteError, recording, replaying, requestKey } from "../../src/models/cassette"
-import { ProviderError, type EmbedRequest, type LlmEvent, type LlmRequest } from "../../src/models/types"
+import {
+  ProviderError,
+  type EmbedRequest,
+  type LlmEvent,
+  type LlmReplay,
+  type LlmRequest,
+  type LlmTool,
+  type LlmToolCall,
+  type LlmToolRound
+} from "../../src/models/types"
 import { FakeClock, hashEmbedding, ScriptedLlm } from "../../src/testing/index"
+import { thrownBy } from "./recordings"
 import { failureOf, reading, textOf } from "./support"
 
 const ASK: LlmRequest = {
@@ -23,6 +33,44 @@ const END: LlmEvent = {
   usage: { inputTokens: 120, cachedInputTokens: 100, cacheWriteTokens: 0, outputTokens: 9 },
   stop: "complete"
 }
+/** The tools a deep answer may offer the model; every word of them is made up. */
+const TOOLS: LlmTool[] = [
+  {
+    name: "search",
+    description: "Searches what the sources hold.",
+    inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+  },
+  {
+    name: "read",
+    description: "Reads an excerpt whole.",
+    inputSchema: { type: "object", properties: { excerpt: { type: "string" } }, required: ["excerpt"], additionalProperties: false }
+  }
+]
+/** The question with the tools, as the first turn of a run sends it. */
+const WITH_TOOLS: LlmRequest = { ...ASK, tools: TOOLS, cacheTurns: true }
+/** Two calls a turn may ask for side by side. */
+const SEARCH: LlmToolCall = { id: "call_1", name: "search", input: { query: "rollout start" } }
+const READ: LlmToolCall = { id: "call_2", name: "read", input: { excerpt: "E2" } }
+/** Sealed reasoning as a provider writes it, its members in the provider's order rather than any a reader would sort them in. */
+const REASONING = { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "bWFkZS11cA==" }
+/** What the provider needs back from a turn of those two calls, as it wrote it. */
+const SEALED: LlmReplay = {
+  provider: "openai",
+  items: [
+    REASONING,
+    { id: "fc_1", type: "function_call", status: "completed", arguments: '{"query":"rollout start"}', call_id: "call_1", name: "search" },
+    { id: "fc_2", type: "function_call", status: "completed", arguments: '{"excerpt":"E2"}', call_id: "call_2", name: "read" }
+  ]
+}
+/** That turn as the next one sends it back, with what each call came to. */
+const ROUND: LlmToolRound = {
+  replay: SEALED,
+  results: [
+    { callId: "call_1", text: "<excerpts></excerpts>" },
+    { callId: "call_2", text: "<excerpts></excerpts>" }
+  ],
+  note: "Two rounds are left."
+}
 
 /** A scripted provider behind a recorder, and the lines the recorder has written. */
 function setup() {
@@ -37,6 +85,14 @@ async function eventsOf(reply: AsyncIterable<LlmEvent>): Promise<LlmEvent[]> {
   const events: LlmEvent[] = []
   for await (const event of reply) events.push(event)
   return events
+}
+
+/** The last turn's request after a turn that asked for calls: that turn as its end carried it, and a result for each of its calls. */
+function turnAfter(events: LlmEvent[]): LlmRequest {
+  const end = events.at(-1)
+  if (end?.type !== "end" || end.replay === undefined) throw new Error("the turn did not end asking for calls")
+  const results = events.flatMap((event) => (event.type === "tool_call" ? [{ callId: event.call.id, text: "<excerpts></excerpts>" }] : []))
+  return { ...WITH_TOOLS, toolRounds: [{ replay: end.replay, results, note: "One round is left." }], cacheTurns: false }
 }
 
 describe("requestKey", () => {
@@ -99,6 +155,29 @@ describe("requestKey", () => {
     expect(requestKey({ ...ASK, ...change })).not.toBe(requestKey(ASK))
   })
 
+  test.each<[string, Partial<LlmRequest>]>([
+    ["list of tools", { tools: TOOLS.slice(0, 1) }],
+    ["choice of tool", { toolChoice: "none" }],
+    [
+      "item that goes back in a round",
+      {
+        toolRounds: [
+          { ...ROUND, replay: { ...SEALED, items: [{ ...REASONING, encrypted_content: "b3RoZXI=" }, ...SEALED.items.slice(1)] } }
+        ]
+      }
+    ],
+    [
+      "result of a call in a round",
+      { toolRounds: [{ ...ROUND, results: [...ROUND.results.slice(0, 1), { callId: "call_2", text: "<excerpts>[E2]</excerpts>" }] }] }
+    ],
+    ["note after a round", { toolRounds: [{ ...ROUND, note: "One round is left." }] }],
+    ["mark for caching the turn", { cacheTurns: false }]
+  ])("holds a request's %s: a change of it changes the key", (_label, change) => {
+    const later: LlmRequest = { ...WITH_TOOLS, toolChoice: "auto", toolRounds: [ROUND] }
+
+    expect(requestKey({ ...later, ...change })).not.toBe(requestKey(later))
+  })
+
   test("keeps the order of a list, which says something", () => {
     const [first, second] = EMBED.texts
 
@@ -141,6 +220,30 @@ describe("recording", () => {
       key: requestKey(ASK),
       model: "made-up-wombat-2",
       events: [{ type: "text", text: "On " }, { type: "text", text: "Monday." }, END]
+    })
+  })
+
+  test("keeps a turn of calls in its line: each call, and the end with what goes back", async () => {
+    const { provider, recorded, lines } = setup()
+    provider.reply(["Let me look.", { call: SEARCH }, { call: READ }, { end: { inputTokens: 900, outputTokens: 60, replay: SEALED } }])
+
+    await eventsOf(recorded.stream(WITH_TOOLS))
+
+    expect(JSON.parse(lines[0] ?? "")).toEqual({
+      kind: "stream",
+      key: requestKey(WITH_TOOLS),
+      model: "made-up-wombat-2",
+      events: [
+        { type: "text", text: "Let me look." },
+        { type: "tool_call", call: SEARCH },
+        { type: "tool_call", call: READ },
+        {
+          type: "end",
+          usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 },
+          stop: "tool_calls",
+          replay: SEALED
+        }
+      ]
     })
   })
 
@@ -421,6 +524,36 @@ describe("replaying", () => {
     expect(await eventsOf(replaying(lines, "openai").stream(ASK))).toEqual([{ type: "text", text: "On " }])
   })
 
+  test("replays a recorded turn of calls to the same events, a call whose arguments were not JSON among them", async () => {
+    const { provider, recorded, lines } = setup()
+    provider.reply(["Let me look.", { call: SEARCH }, { call: { id: "call_3", name: "read" } }, { end: { inputTokens: 900 } }])
+    const live = await eventsOf(recorded.stream(WITH_TOOLS))
+
+    const replayed = await eventsOf(replaying(lines, "openai").stream(WITH_TOOLS))
+
+    expect(replayed).toStrictEqual(live)
+    expect(replayed[2]).toStrictEqual({ type: "tool_call", call: { id: "call_3", name: "read" } })
+  })
+
+  test("replays a run of two turns: the request made from the first turn's replayed end finds the line recorded for the second", async () => {
+    const { provider, recorded, lines } = setup()
+    provider.reply(["Let me look.", { call: SEARCH }, { call: READ }, { end: { inputTokens: 900, outputTokens: 60, replay: SEALED } }])
+    provider.reply(["On Monday.", { end: { inputTokens: 1_600, outputTokens: 20 } }])
+    const live = await eventsOf(recorded.stream(WITH_TOOLS))
+    const liveAnswer = await eventsOf(recorded.stream(turnAfter(live)))
+    const replayed = replaying(lines, "openai")
+
+    const first = await eventsOf(replayed.stream(WITH_TOOLS))
+    const answer = await eventsOf(replayed.stream(turnAfter(first)))
+
+    expect(first).toStrictEqual(live)
+    expect(answer).toStrictEqual(liveAnswer)
+    expect(textOf(answer)).toBe("On Monday.")
+    // What goes back is the provider's own to read: it comes out of the recording as it went in, the order of its members too.
+    const end = first.at(-1)
+    expect(end?.type === "end" ? JSON.stringify(end.replay?.items) : end).toBe(JSON.stringify(SEALED.items))
+  })
+
   test("takes the lines of a file as they are split, the empty one after the last line end included", async () => {
     const lines = await recordedLines()
     const file = `${lines.join("\n")}\n`
@@ -468,5 +601,47 @@ describe("replaying", () => {
     expect(failure).toMatchObject({ message })
     expect(failure).not.toHaveProperty("cause")
     expect(String(failure)).not.toContain("Monday")
+  })
+
+  test.each([
+    [
+      "an end that asks for calls with nothing to send back",
+      JSON.stringify({ kind: "stream", key: "0".repeat(64), model: "made-up-wombat-2", events: [{ ...END, stop: "tool_calls" }] }),
+      "line 2 of the cassette is not a recorded call: events.0.replay: custom"
+    ],
+    [
+      "a whole end that carries something to send back",
+      JSON.stringify({ kind: "stream", key: "0".repeat(64), model: "made-up-wombat-2", events: [{ ...END, replay: SEALED }] }),
+      "line 2 of the cassette is not a recorded call: events.0.replay: custom"
+    ],
+    [
+      "a call with no id",
+      JSON.stringify({
+        kind: "stream",
+        key: "0".repeat(64),
+        model: "made-up-wombat-2",
+        events: [{ type: "tool_call", call: { name: "search", input: { query: "rollout start" } } }]
+      }),
+      "line 2 of the cassette is not a recorded call: events.0.call.id: invalid_type"
+    ],
+    [
+      "what goes back from a provider of no known name",
+      JSON.stringify({
+        kind: "stream",
+        key: "0".repeat(64),
+        model: "made-up-wombat-2",
+        events: [{ ...END, stop: "tool_calls", replay: { ...SEALED, provider: "made-up-provider" } }]
+      }),
+      "line 2 of the cassette is not a recorded call: events.0.replay.provider: invalid_value"
+    ]
+  ])("refuses a cassette that holds %s, naming the line and nothing of what it says", async (_label, bad, message) => {
+    const [first] = await recordedLines()
+
+    const failure = thrownBy(() => replaying([first ?? "", bad], "openai"))
+
+    expect(failure).toBeInstanceOf(CassetteError)
+    expect(failure).toMatchObject({ message })
+    expect(failure).not.toHaveProperty("cause")
+    for (const said of ["Monday", "rollout", "made-up-provider"]) expect(String(failure)).not.toContain(said)
   })
 })
