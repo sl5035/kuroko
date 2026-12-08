@@ -1,0 +1,81 @@
+/** Where a quote stands in the text it was copied from: once, as a span of the text itself, twice or more, or nowhere. */
+export type QuoteSpan = { found: "once"; start: number; end: number } | { found: "twice" } | { found: "none" }
+
+// The kinds of quote marks, apostrophes, dashes and ellipses a model writes for one another.
+const FOLDS: readonly (readonly [RegExp, string])[] = [
+  [/[‘’‚′]/g, "'"],
+  [/[“”„″]/g, '"'],
+  [/[‐-―−]/g, "-"],
+  [/…/g, "..."]
+]
+// What takes no room on a line, as a line shown to a model loses it: a format character, and a control character that is no blank.
+const UNSEEN = /^(?:\p{Cf}|(?!\s)\p{Cc})$/u
+// What may stand around a quote without being part of it: quote marks, a final stop, spaces.
+const AROUND = /^["'.\s]+|["'.\s]+$/g
+const WORDLIKE = /^[\p{L}\p{N}\p{M}]$/u
+// Scripts written without spaces between words, where a quote may begin or end beside any letter.
+const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]$/u
+const DIGIT = /^\p{Nd}$/u
+
+/**
+ * Finds a model's quote in the text it was copied from. Both are folded alike (compatibility forms, case, quote marks and dashes,
+ * runs of white space, marks that take no room), and a quote stands only where it begins and ends a word or a number, so a quote
+ * found is a span of the text as it is, [start, end) in UTF-16 units.
+ */
+export function locateQuote(text: string, quote: string): QuoteSpan {
+  const source = folded(text)
+  const wanted = folded(quote).folded.replace(AROUND, "")
+  if (wanted.length === 0) return { found: "none" }
+  const found: number[] = []
+  for (let at = source.folded.indexOf(wanted); at !== -1 && found.length < 2; at = source.folded.indexOf(wanted, at + 1)) {
+    if (edge(source.folded, at) && edge(source.folded, at + wanted.length)) found.push(at)
+  }
+  const [at] = found
+  if (at === undefined) return { found: "none" }
+  if (found.length > 1) return { found: "twice" }
+  const start = source.origin[at] ?? 0
+  const last = source.origin[at + wanted.length - 1] ?? start
+  return { found: "once", start, end: last + String.fromCodePoint(text.codePointAt(last) ?? 0).length }
+}
+
+/** The text folded, with the place in the text that each unit of the folded one came from. */
+function folded(text: string): { folded: string; origin: number[] } {
+  let out = ""
+  const origin: number[] = []
+  let afterSpace = true
+  for (let index = 0; index < text.length;) {
+    const point = String.fromCodePoint(text.codePointAt(index) ?? 0)
+    index += point.length
+    if (UNSEEN.test(point)) continue
+    // Before NFKC, which splits a double prime into two primes, and after it, which makes a small em dash an em dash.
+    const piece = marks(marks(point).normalize("NFKC").toLowerCase())
+    if (/^\s+$/u.test(piece)) {
+      if (!afterSpace) {
+        out += " "
+        origin.push(index - point.length)
+      }
+      afterSpace = true
+    } else {
+      out += piece
+      for (let unit = 0; unit < piece.length; unit += 1) origin.push(index - point.length)
+      afterSpace = false
+    }
+  }
+  return { folded: out.trimEnd(), origin }
+}
+
+function marks(text: string): string {
+  return FOLDS.reduce((out, [from, to]) => out.replace(from, to), text)
+}
+
+/** Whether a match may begin or end at an index of the folded text: not inside a word, nor inside a number such as 3.5 or 1,500. */
+function edge(text: string, at: number): boolean {
+  const before = [...text.slice(Math.max(0, at - 2), at)].pop()
+  const after = at < text.length ? String.fromCodePoint(text.codePointAt(at) ?? 0) : undefined
+  if (before === undefined || after === undefined) return true
+  if (WORDLIKE.test(before) && WORDLIKE.test(after)) return UNSPACED.test(before) || UNSPACED.test(after)
+  // A point or a comma between two digits is inside a number.
+  if (DIGIT.test(before) && /^[.,]$/.test(after)) return !DIGIT.test(text[at + 1] ?? "")
+  if (/^[.,]$/.test(before) && DIGIT.test(after)) return !DIGIT.test(text[at - 2] ?? "")
+  return true
+}

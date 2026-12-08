@@ -1,0 +1,148 @@
+import { describe, expect, test } from "vitest"
+import { locateQuote, type QuoteSpan } from "../../src/ledger/quote"
+
+// A line as its source writes it: an em dash, a curly apostrophe, and two spaces after its first sentence.
+const LINE =
+  "Kicking off the billing migration.  Maya is leading it, tracked in ENG-101. The target is Nov 14 \u2014 ahead of the November invoice run. Let\u2019s cap retries at 3, not 5."
+
+const NONE: QuoteSpan = { found: "none" }
+const TWICE: QuoteSpan = { found: "twice" }
+
+/** The text's own words where a quote stands once in it, and what was found where it does not. */
+function readBack(text: string, quote: string): string | QuoteSpan {
+  const span = locateQuote(text, quote)
+  return span.found === "once" ? text.slice(span.start, span.end) : span
+}
+
+describe("locateQuote", () => {
+  test("finds a quote copied exactly", () => {
+    expect(locateQuote(LINE, "Maya is leading it, tracked in ENG-101")).toEqual({ found: "once", start: 36, end: 74 })
+    expect(readBack(LINE, "Maya is leading it, tracked in ENG-101")).toBe("Maya is leading it, tracked in ENG-101")
+  })
+
+  test("finds a quote with its case and spacing changed", () => {
+    expect(readBack(LINE, "maya is  leading it,   tracked in eng-101")).toBe("Maya is leading it, tracked in ENG-101")
+    expect(readBack(LINE, "billing migration. maya")).toBe("billing migration.  Maya")
+  })
+
+  test("finds a quote with a straight apostrophe for a curly one", () => {
+    expect(readBack(LINE, "Let's cap retries at 3, not 5")).toBe("Let\u2019s cap retries at 3, not 5")
+  })
+
+  test("finds a quote with a hyphen for a dash", () => {
+    expect(readBack(LINE, "The target is Nov 14 - ahead of the November invoice run")).toBe(
+      "The target is Nov 14 \u2014 ahead of the November invoice run"
+    )
+  })
+
+  test("finds a quote inside quote marks and with a final stop", () => {
+    expect(readBack(LINE, '"The target is Nov 14."')).toBe("The target is Nov 14")
+    expect(readBack(LINE, "\u2018Maya is leading it.\u2019")).toBe("Maya is leading it")
+    expect(readBack(LINE, '" Kicking off the billing migration. "')).toBe("Kicking off the billing migration")
+  })
+
+  test("folds primes as quote marks", () => {
+    expect(locateQuote("a 12\u2033 pipe", 'a 12" pipe')).toEqual({ found: "once", start: 0, end: 10 })
+    expect(locateQuote("a 12\u2032 pipe", "a 12' pipe")).toEqual({ found: "once", start: 0, end: 10 })
+  })
+
+  test("folds each quote mark, apostrophe, dash and ellipsis a model writes for another", () => {
+    for (const mark of ["\u2018", "\u2019", "\u201A", "\u2032"]) {
+      expect(locateQuote(`Maya${mark}s plan`, "Maya's plan"), mark).toEqual({ found: "once", start: 0, end: 11 })
+    }
+    for (const mark of ["\u201C", "\u201D", "\u201E", "\u2033"]) {
+      expect(locateQuote(`a 12${mark} pipe`, 'a 12" pipe'), mark).toEqual({ found: "once", start: 0, end: 10 })
+    }
+    for (const mark of ["\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212"]) {
+      expect(locateQuote(`Nov 14 ${mark} ahead`, "Nov 14 - ahead"), mark).toEqual({ found: "once", start: 0, end: 14 })
+    }
+    expect(locateQuote("wait\u2026 what", "wait... what")).toEqual({ found: "once", start: 0, end: 10 })
+  })
+
+  test("finds no paraphrase, no changed number and no quote stitched from two places", () => {
+    expect(locateQuote(LINE, "Maya leads the billing migration")).toEqual(NONE)
+    expect(locateQuote(LINE, "Let's cap retries at 5, not 3")).toEqual(NONE)
+    expect(locateQuote(LINE, "Maya is leading it. The target is Nov 14")).toEqual(NONE)
+  })
+
+  test("finds no quote cut short inside a word or a number", () => {
+    expect(locateQuote("Let\u2019s cap retries at 30, not 50.", "cap retries at 3")).toEqual(NONE)
+    expect(locateQuote("The target is Nov 14, ahead", "The target is Nov 1")).toEqual(NONE)
+    expect(locateQuote("Tracked in ENG-1012", "tracked in ENG-101")).toEqual(NONE)
+    expect(locateQuote("Maya is reassigning it", "Maya is re")).toEqual(NONE)
+    expect(locateQuote("retries at 3.5 now", "retries at 3")).toEqual(NONE)
+    expect(locateQuote("costs 1,500 a month", "costs 1")).toEqual(NONE)
+    expect(locateQuote("Maya is reassigning it", "assigning it")).toEqual(NONE)
+    expect(locateQuote("costs 1,500 a month", "500 a month")).toEqual(NONE)
+    expect(locateQuote("cafe\u0301 at noon", "cafe")).toEqual(NONE)
+  })
+
+  test("finds a quote that ends at a hyphen, an apostrophe or a stop", () => {
+    expect(locateQuote("Maya\u2019s plan", "Maya")).toEqual({ found: "once", start: 0, end: 4 })
+    expect(locateQuote("re-billing run", "billing run")).toEqual({ found: "once", start: 3, end: 14 })
+    expect(locateQuote("retries at 3. Then more", "retries at 3")).toEqual({ found: "once", start: 0, end: 12 })
+  })
+
+  test("finds a quote in a script written without spaces", () => {
+    const text = "\u4F1A\u8B70\u306F\u91D1\u66DC\u65E5\u3067\u3059"
+
+    expect(locateQuote(text, "\u91D1\u66DC\u65E5")).toEqual({ found: "once", start: 3, end: 6 })
+    expect(locateQuote("\u4F1A\u8B70\u306FENG-101\u3067\u3059", "ENG-101")).toEqual({ found: "once", start: 3, end: 10 })
+  })
+
+  test("tells a quote that stands twice", () => {
+    expect(locateQuote("the cap is three. later: the cap is three.", "the cap is three")).toEqual(TWICE)
+    expect(locateQuote("ha ha ha", "ha ha")).toEqual(TWICE)
+    expect(locateQuote("ship it, ship it, ship it", "ship it")).toEqual(TWICE)
+    expect(locateQuote("aaa", "aa")).toEqual(NONE)
+  })
+
+  test("finds a quote across the marks that take no room", () => {
+    const text = "Ines \u{1F469}\u200D\u{1F4BB} takes ENG-101, due Friday"
+    const quote = "Ines \u{1F469}\u{1F4BB} takes ENG-101, due Friday"
+
+    expect(locateQuote(text, quote)).toEqual({ found: "once", start: 0, end: 36 })
+    expect(readBack(text, quote)).toBe("Ines \u{1F469}\u200D\u{1F4BB} takes ENG-101, due Friday")
+    expect(locateQuote("due on Fri\u00ADday", "due on Friday")).toEqual({ found: "once", start: 0, end: 14 })
+    expect(locateQuote("due\u200B on Friday", "due on Friday")).toEqual({ found: "once", start: 0, end: 14 })
+    expect(locateQuote("due\u0007 on Friday", "due on Friday")).toEqual({ found: "once", start: 0, end: 14 })
+  })
+
+  test("gives offsets of the text itself after a character outside the basic plane", () => {
+    const text = "Ship it \u{1F680} by Friday, says Ines Calder"
+
+    expect(locateQuote(text, "by friday, says ines calder")).toEqual({ found: "once", start: 11, end: 38 })
+    expect(readBack(text, "by friday, says ines calder")).toBe("by Friday, says Ines Calder")
+    expect(locateQuote(text, "ship it \u{1F680}")).toEqual({ found: "once", start: 0, end: 10 })
+  })
+
+  test("folds a compatibility form", () => {
+    expect(locateQuote("the \uFB01nal call", "final call")).toEqual({ found: "once", start: 4, end: 13 })
+    expect(locateQuote("a \uFE58 b c", "a - b c")).toEqual({ found: "once", start: 0, end: 7 })
+  })
+
+  test("folds a no-break space, a tab and a line break as a space", () => {
+    expect(locateQuote("Due\u00A0on\tFriday,\nsays Theo", "due on friday, says theo")).toEqual({ found: "once", start: 0, end: 24 })
+  })
+
+  test("finds nothing for a quote that folds to nothing", () => {
+    expect(locateQuote(LINE, "")).toEqual(NONE)
+    expect(locateQuote(LINE, " . ")).toEqual(NONE)
+    expect(locateQuote(LINE, '""')).toEqual(NONE)
+    expect(locateQuote(LINE, "\u200B\u00AD")).toEqual(NONE)
+    expect(locateQuote("at noon", "due Friday at noon")).toEqual(NONE)
+  })
+
+  test("does not join a letter to an accent written apart", () => {
+    const text = "cafe\u0301 at noon"
+    const quote = "caf\u00E9 at noon"
+
+    expect(text).not.toBe(quote)
+    expect(text.normalize("NFC")).toBe(quote)
+    expect(locateQuote(text, quote)).toEqual(NONE)
+  })
+
+  test("leaves the minimum length to its caller", () => {
+    expect(locateQuote(LINE, "at 3")).toEqual({ found: "once", start: 152, end: 156 })
+  })
+})
