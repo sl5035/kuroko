@@ -8,12 +8,19 @@ import { memorySecrets, type Secrets } from "../platform/secrets"
 import { FakeClock } from "./fakeClock"
 import { fakeLoopDelay } from "./fakeLoopDelay"
 import { MemoryLogger } from "./memoryLogger"
+import { MemoryTimeMachine } from "./memoryTimeMachine"
 import { RecordedHttp, type RecordedExchange, type StandIn } from "./recordedHttp"
 import { ScriptedSockets } from "./scriptedSockets"
 import { assertTemporaryHome } from "./tempHome"
 
 /** A platform whose seams are known to be the doubles, so a test can advance its clock, read its log and drive its network. */
-export type TestPlatform = Platform & { clock: FakeClock; logger: MemoryLogger; http: RecordedHttp; sockets: ScriptedSockets }
+export type TestPlatform = Platform & {
+  clock: FakeClock
+  logger: MemoryLogger
+  http: RecordedHttp
+  sockets: ScriptedSockets
+  timeMachine: MemoryTimeMachine
+}
 
 /**
  * The seams a test may bring. The two network doubles are always built here, on the platform's own allow-list and log,
@@ -26,6 +33,7 @@ export interface TestPlatformOptions {
   allowList?: AllowList
   secrets?: Secrets
   loopDelay?: LoopDelay
+  timeMachine?: MemoryTimeMachine
   /** What the HTTP double plays back; with none, and no stand-in, any request to an allowed host fails as unrecorded. */
   recordings?: RecordedExchange[]
   /** What answers the HTTP double's requests that no recording answers, as a stand-in server on this Mac would. */
@@ -52,6 +60,7 @@ export function createTestPlatform(options: TestPlatformOptions = {}): TestPlatf
     sockets: new ScriptedSockets({ allowList, logger }),
     secrets: options.secrets ?? memorySecrets(),
     loopDelay: options.loopDelay ?? fakeLoopDelay(),
+    timeMachine: options.timeMachine ?? new MemoryTimeMachine(),
     files: testFiles
   }
 }

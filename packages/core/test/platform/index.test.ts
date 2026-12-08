@@ -149,7 +149,7 @@ describe("createPlatform", () => {
 
     const platform = createPlatform({ paths, overrides })
 
-    for (const name of ["clock", "random", "logger", "allowList", "http", "sockets", "secrets", "loopDelay"] as const) {
+    for (const name of ["clock", "random", "logger", "allowList", "http", "sockets", "secrets", "loopDelay", "timeMachine"] as const) {
       expect(platform[name]).toBe(overrides[name])
     }
     expect(overrides.logger.records).toEqual([{ level: "info", scope: "platform", event: "random_seeded", fields: { seed: 1 } }])
