@@ -307,6 +307,7 @@
  "The model's provider is limiting requests. Ask again in a moment.",
  "The new credential acts as someone else than this account does, so Kuroko kept the old one.",
  "The new credential could not be checked ({code}), so Kuroko kept the old one. Try again in a moment.",
+ "The new credential has not been checked yet. Press Check the credential to check it now.",
  "The new credential is in use and saved.",
  "The new credential is in use until Kuroko next starts. {why}",
  "The new credential is saved. Kuroko's core was started again while it was being saved and may still use the old one: quit Kuroko and open it again.",

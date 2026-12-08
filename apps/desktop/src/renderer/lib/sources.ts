@@ -147,7 +147,13 @@ function expiryInWords(expiresAt: Date, now: Date): CredentialWords {
 /** What the account's check says of its credential that the user should know; null when it passed and nothing is to say. */
 export function credentialInWords(source: Source, now: Date): CredentialWords | null {
   const { managed, configured, checking, check, secrets, candidate } = source
-  if (candidate?.state === "checking") return { words: t("Checking the new credential…"), wrong: false }
+  if (candidate?.state === "checking") {
+    // The listing cannot tell a check that will be tried again from one that failed for good, and pressing the check is right in both.
+    // Not a warning: the account goes on working with the credential it had.
+    return checking
+      ? { words: t("Checking the new credential…"), wrong: false }
+      : { words: t("The new credential has not been checked yet. Press Check the credential to check it now."), wrong: false }
+  }
   if (checking) return { words: t("Checking the credential…"), wrong: false }
   if (secrets.some(({ held }) => !held)) {
     // An account that is being connected is listed before its credential is sealed: only one that was used before has lost it.

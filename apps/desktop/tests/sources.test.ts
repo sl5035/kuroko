@@ -122,6 +122,7 @@ const NOT_HELD = [{ slot: "token", held: false }]
 /** What the line of a credential says where no value is put into the sentence, each whole, in the order they are looked for. */
 const LINES = {
   offerChecked: { words: "Checking the new credential…", wrong: false },
+  offerNotChecked: { words: "The new credential has not been checked yet. Press Check the credential to check it now.", wrong: false },
   checked: { words: "Checking the credential…", wrong: false },
   notHeld: {
     words:
@@ -196,8 +197,8 @@ describe("the Sources section", () => {
 describe("the line of an account's credential", () => {
   const line = (more: Partial<Source>): CredentialWords | null => credentialInWords(account(more), NOW)
 
-  it("says that a credential offered in the account's place is being checked", () => {
-    expect(line({ candidate: OFFERED })).toEqual(LINES.offerChecked)
+  it("says that an offered credential has not been checked yet, and what to press, while no check is under way", () => {
+    expect(line({ candidate: OFFERED })).toEqual(LINES.offerNotChecked)
   })
 
   it("says that the account's own credential is being checked", () => {
