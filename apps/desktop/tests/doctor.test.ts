@@ -1,7 +1,7 @@
 import { DOCTOR_CHECK_SCHEMA, DOCTOR_CODES, type DoctorCheck } from "@kuroko/protocol"
 import ts from "typescript"
 import { describe, expect, it } from "vitest"
-import { checkInWords, checksFailureInWords, sizeInWords } from "../src/renderer/lib/doctor"
+import { checkInWords, checksFailureInWords, exportInWords, sizeInWords } from "../src/renderer/lib/doctor"
 import { interfaceSource, type SourceFile } from "./shellSource"
 
 const ACCOUNT = "01JE0ACCT00000000000000001"
@@ -174,6 +174,20 @@ describe("what Diagnostics says when the core's checks could not run", () => {
 
   it("is the code of what went wrong otherwise", () => {
     expect(checksFailureInWords({ code: "internal" })).toBe("The core's checks could not run (internal).")
+  })
+})
+
+describe("what Diagnostics says of an export", () => {
+  it("is the zip's name and where it is shown, once it is written", () => {
+    expect(exportInWords({ ok: true, name: "kuroko-diagnostics-2026-12-08T14-03-22Z.zip" })).toBe(
+      "Written: kuroko-diagnostics-2026-12-08T14-03-22Z.zip, shown in Finder."
+    )
+  })
+
+  it("is the shell's own words for why there is no zip", () => {
+    const message = "Kuroko couldn't write the diagnostics zip (ENOSPC). Try again."
+
+    expect(exportInWords({ ok: false, message })).toBe(message)
   })
 })
 

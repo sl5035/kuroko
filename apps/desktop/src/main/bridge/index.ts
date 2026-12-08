@@ -1,5 +1,5 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron"
-import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { DiagnosticsExportReply, InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
 import type { MicrophoneAccess, MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
@@ -63,6 +63,8 @@ export interface IpcDeps {
   shortcuts: Pick<ShortcutManager, "recording">
   /** The sign-in with Google in the system browser, which connects an account of the grant through the accounts. */
   signInToGoogle: Pick<GoogleSignIn, "connect">
+  /** Writes a diagnostics export into the data folder and shows it in Finder. */
+  diagnostics: { export(): Promise<DiagnosticsExportReply> }
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -118,7 +120,8 @@ export function registerIpc(deps: IpcDeps): void {
     loginItem,
     microphones,
     shortcuts,
-    signInToGoogle
+    signInToGoogle,
+    diagnostics
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
@@ -182,6 +185,11 @@ export function registerIpc(deps: IpcDeps): void {
   handle("windows:center-toolbar", () => windows.centerMain())
   handle("windows:show-settings", (_e, section) => windows.showSettings(settingsSection(section)))
   handle("logs:reveal", () => logs.reveal())
+  // An export brings Finder to the front, so it comes of a press in the window only the user opens.
+  handle("diagnostics:export", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "diagnostics:export")
+    return diagnostics.export()
+  })
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.
     logger[entry.level]?.(`ui:${entry.scope}`, entry.message, entry.data)

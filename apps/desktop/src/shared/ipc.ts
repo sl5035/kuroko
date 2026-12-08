@@ -54,6 +54,9 @@ export type MeetingReply = { ok: true } | { ok: false; error: CoreFailure }
 /** The answer to a key being saved or removed: done, or what went wrong, in words for the user. It never holds a key. */
 export type VaultReply = { ok: true } | { ok: false; message: string }
 
+/** What a diagnostics export came to: the zip's name, or why there is none, in words for the user. */
+export type DiagnosticsExportReply = { ok: true; name: string } | { ok: false; message: string }
+
 /**
  * The answer to a question about the screen: the id its answer has at the core, whose events a window then follows.
  * A screen that could not be captured is said in words for the user, and nothing was asked then. A question the core
@@ -149,6 +152,11 @@ export interface InvokeMap {
   "windows:show-settings": (section?: SettingsSectionName) => void
   /** Show the log folder in the file manager. */
   "logs:reveal": () => void
+  /**
+   * Writes a diagnostics export into the data folder and shows it in Finder. Nothing is sent anywhere. The settings window
+   * alone is answered.
+   */
+  "diagnostics:export": () => DiagnosticsExportReply
   /** Write a renderer diagnostic into the app log. */
   "app:log": (entry: { level: "debug" | "info" | "warn" | "error"; scope: string; message: string; data?: unknown }) => void
 
@@ -268,6 +276,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "windows:center-toolbar",
   "windows:show-settings",
   "logs:reveal",
+  "diagnostics:export",
   "app:log",
   "meeting:start",
   "meeting:pause",

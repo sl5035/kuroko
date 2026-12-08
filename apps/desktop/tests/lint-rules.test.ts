@@ -177,8 +177,8 @@ describe("what the lint refuses the shell to import", () => {
     }
   )
 
-  // The shell sends one request, the sign-in's to Google, and opens one listener, for Google's answer; the one program it runs
-  // through Node tells whether FileVault is on. Each is one file's alone, in every form the lint reads its name in.
+  // The shell sends one request, the sign-in's to Google, and opens one listener, for Google's answer; the programs it runs
+  // through Node tell whether FileVault is on and write a diagnostics zip. Each is one file's alone, in every form the lint reads.
   const BY_FETCH = [`void fetch("https://example.test")`, `void globalThis.fetch("https://example.test")`]
   const BY_HTTP = [`import { createServer } from "node:http"`, `void import("http")`]
   const BY_CHILD_PROCESS = [`import { execFile } from "node:child_process"`, `void import("child_process")`]
@@ -222,14 +222,15 @@ describe("what the lint refuses the shell to import", () => {
   it.each([
     ["src/main/google/oauth.ts", BY_FETCH],
     ["src/main/google/loopback.ts", BY_HTTP],
-    ["src/main/sources/fileVault.ts", BY_CHILD_PROCESS]
+    ["src/main/sources/fileVault.ts", BY_CHILD_PROCESS],
+    ["src/main/diagnostics/exporter.ts", BY_CHILD_PROCESS]
   ])("is every way out but the one the file is for (%s)", async (file, own) => {
     const others = WAYS_OUT.filter((line) => !own.includes(line))
     expect(await refused(file, [...own, ...others])).toEqual(others)
   })
 
   // A block of the lint that sets a rule again replaces what an earlier one set for the same files.
-  it.each(["src/main/google/oauth.ts", "src/main/google/loopback.ts", "src/main/sources/fileVault.ts"])(
+  it.each(["src/main/google/oauth.ts", "src/main/google/loopback.ts", "src/main/sources/fileVault.ts", "src/main/diagnostics/exporter.ts"])(
     "and in a file that is allowed a way out, everything the rest of the shell is refused (%s)",
     async (file) => {
       const own = [`import type { CaptureManager } from "../capture/manager"`, `void import("electron")`, `void import("node:fs")`]

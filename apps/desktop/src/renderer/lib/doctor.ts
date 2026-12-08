@@ -1,6 +1,6 @@
 import type { DoctorCheck, DoctorCodes, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { CoreFailure } from "@shared/ipc"
+import type { CoreFailure, DiagnosticsExportReply } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { sourceKind } from "./sources"
 import { durationInDigits } from "./usage"
@@ -178,4 +178,9 @@ export function checkInWords(check: DoctorCheck, accounts: ReadonlyMap<string, s
 export function checksFailureInWords(error: CoreFailure): string {
   if (error.code === "unavailable") return t("The core is not running, so its checks could not run.")
   return t("The core's checks could not run ({code}).", { code: error.code })
+}
+
+/** What came of a diagnostics export, in words: the zip that was written, or the shell's own words for why none was. */
+export function exportInWords(reply: DiagnosticsExportReply): string {
+  return reply.ok ? t("Written: {name}, shown in Finder.", { name: reply.name }) : reply.message
 }

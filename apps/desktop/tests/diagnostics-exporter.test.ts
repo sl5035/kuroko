@@ -1,0 +1,272 @@
+import { execFile, execFileSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { promisify } from "node:util"
+import { describe, expect, it, vi } from "vitest"
+import { diagnosticsExporter, dittoArchive, type ExporterDeps } from "../src/main/diagnostics/exporter"
+import type { AppFacts } from "../src/main/diagnostics/files"
+import { ownTempHome } from "./ownTestCore"
+
+/** What the shell knows of itself and this Mac, made up. */
+const APP: AppFacts = {
+  appVersion: "0.1.0",
+  packaged: true,
+  electron: "44.12.1",
+  chromium: "146.0.7680.80",
+  node: "24.11.1",
+  macos: "26.1.0",
+  arch: "arm64",
+  memoryBytes: 17_179_869_184,
+  uptimeSeconds: 93_784
+}
+/** 14:03:22.123 on 8 December 2026, UTC: an export made then is named to the second. */
+const NOW = Date.UTC(2026, 11, 8, 14, 3, 22, 123)
+const NAME = "kuroko-diagnostics-2026-12-08T14-03-22Z"
+/** What the stand-in for ditto writes as the zip. */
+const ZIP_TEXT = "made-up zip"
+
+/** A file's or a folder's permissions, as `ls -l` shows them in digits. */
+function modeOf(file: string): number {
+  return fs.statSync(file).mode & 0o777
+}
+
+/** What an archive was handed: the folder with its permissions and each of its files, as they were then, and the zip's path. */
+interface Archived {
+  folder: string
+  zip: string
+  folderMode: number
+  files: Array<{ name: string; mode: number; text: string }>
+}
+
+/** The files of a folder, by name, each with its permissions and its text. */
+function filesIn(folder: string): Archived["files"] {
+  return fs
+    .readdirSync(folder)
+    .sort()
+    .map((name) => ({ name, mode: modeOf(path.join(folder, name)), text: fs.readFileSync(path.join(folder, name), "utf8") }))
+}
+
+/** An error as Node's file system gives one: its code is what Kuroko names it by. */
+function failure(code: string): Error {
+  return Object.assign(new Error(`${code}: made-up failure of a quokka-word file`), { code })
+}
+
+/**
+ * An exporter on a data folder of the test's own, with a clock the test sets and an archive that keeps what it was handed
+ * and writes the zip as ditto does, for every user of the Mac to read; what was shown in Finder, and what was logged.
+ */
+function exporterOn(overrides: Partial<ExporterDeps> = {}) {
+  const { home } = ownTempHome()
+  const clock = { now: NOW }
+  const archived: Archived[] = []
+  const logged: unknown[][] = []
+  const deps: ExporterDeps = {
+    home,
+    now: () => clock.now,
+    facts: async () => ({ app: APP }),
+    archive: async (folder, zip) => {
+      archived.push({ folder, zip, folderMode: modeOf(folder), files: filesIn(folder) })
+      fs.writeFileSync(zip, ZIP_TEXT)
+      fs.chmodSync(zip, 0o644)
+    },
+    reveal: vi.fn(),
+    logger: {
+      info: (...line: unknown[]) => void logged.push(["info", ...line]),
+      warn: (...line: unknown[]) => void logged.push(["warn", ...line])
+    },
+    ...overrides
+  }
+  const folder = path.join(home, "diagnostics")
+  return { folder, clock, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
+}
+
+describe("a diagnostics export", () => {
+  it("is a zip in the data folder's diagnostics folder, named for the second it was made in, and shown in Finder", async () => {
+    const { folder, archived, deps, exportDiagnostics } = exporterOn()
+
+    expect(await exportDiagnostics()).toEqual({ ok: true, name: `${NAME}.zip` })
+
+    expect(archived.map((handed) => [handed.folder, handed.zip])).toEqual([[path.join(folder, NAME), path.join(folder, `${NAME}.zip`)]])
+    expect(fs.readFileSync(path.join(folder, `${NAME}.zip`), "utf8")).toBe(ZIP_TEXT)
+    expect(deps.reveal).toHaveBeenCalledExactlyOnceWith(path.join(folder, `${NAME}.zip`))
+  })
+
+  // Its files hold what the logs held: no other user of this Mac may read them while they are staged, or in the zip.
+  it("is staged in a folder only this user may open, each file of which only this user may read", async () => {
+    const { folder, archived, exportDiagnostics } = exporterOn()
+
+    await exportDiagnostics()
+
+    expect(modeOf(folder)).toBe(0o700)
+    expect(archived[0].folderMode).toBe(0o700)
+    expect(archived[0].files.map(({ name, mode }) => [name, mode])).toEqual([
+      ["README.txt", 0o600],
+      ["app.json", 0o600],
+      ["manifest.json", 0o600]
+    ])
+  })
+
+  it("is made this user's alone in a diagnostics folder that was there with wider permissions", async () => {
+    const { folder, exportDiagnostics } = exporterOn()
+    fs.mkdirSync(folder, { mode: 0o755 })
+    fs.chmodSync(folder, 0o755)
+
+    await exportDiagnostics()
+
+    expect(modeOf(folder)).toBe(0o700)
+  })
+
+  it("holds the facts read for it, and the time it was made in", async () => {
+    const { archived, exportDiagnostics } = exporterOn()
+
+    await exportDiagnostics()
+
+    const [readme, app] = archived[0].files
+    expect(JSON.parse(app.text)).toEqual(APP)
+    expect(readme.text).toContain("2026-12-08T14:03:22.123Z")
+  })
+
+  it("leaves no staged folder once its zip is written, and the zip readable by this user alone", async () => {
+    const { folder, exportDiagnostics } = exporterOn()
+
+    await exportDiagnostics()
+
+    expect(fs.readdirSync(folder)).toEqual([`${NAME}.zip`])
+    expect(modeOf(path.join(folder, `${NAME}.zip`))).toBe(0o600)
+  })
+
+  // A run that stopped half way, the app quitting or the Mac losing power, left its files out of any zip.
+  it("removes a folder an earlier export left staged, and leaves whatever else the diagnostics folder holds", async () => {
+    const { folder, exportDiagnostics } = exporterOn()
+    const left = path.join(folder, "kuroko-diagnostics-2026-12-07T09-00-00Z")
+    fs.mkdirSync(path.join(left, "logs"), { recursive: true })
+    fs.writeFileSync(path.join(left, "logs", "core.log"), "a line of a quokka-word log\n")
+    fs.mkdirSync(path.join(folder, "kept"))
+    fs.writeFileSync(path.join(folder, "kuroko-diagnostics-notes.txt"), "made up\n")
+
+    await exportDiagnostics()
+
+    expect(fs.readdirSync(folder).sort()).toEqual(["kept", `${NAME}.zip`, "kuroko-diagnostics-notes.txt"])
+  })
+
+  it("is written once for two presses at once, and both are answered with its zip", async () => {
+    const { archived, exportDiagnostics } = exporterOn()
+
+    const replies = await Promise.all([exportDiagnostics(), exportDiagnostics()])
+
+    expect(replies).toEqual([
+      { ok: true, name: `${NAME}.zip` },
+      { ok: true, name: `${NAME}.zip` }
+    ])
+    expect(archived).toHaveLength(1)
+  })
+
+  it("is written again for a press after the last one has ended", async () => {
+    const { folder, clock, exportDiagnostics } = exporterOn()
+
+    await exportDiagnostics()
+    clock.now = NOW + 1_000
+    expect(await exportDiagnostics()).toEqual({ ok: true, name: "kuroko-diagnostics-2026-12-08T14-03-23Z.zip" })
+
+    expect(fs.readdirSync(folder).sort()).toEqual([`${NAME}.zip`, "kuroko-diagnostics-2026-12-08T14-03-23Z.zip"])
+  })
+
+  it("logs how many files the zip holds and its size, and nothing else", async () => {
+    const { logged, exportDiagnostics } = exporterOn()
+
+    await exportDiagnostics()
+
+    expect(logged).toEqual([["info", "diagnostics", "exported", { files: 3, bytes: ZIP_TEXT.length }]])
+  })
+})
+
+describe("a diagnostics export that fails", () => {
+  it("is said to the window with the archive's code when the archive fails, and leaves no staged folder", async () => {
+    const { folder, deps, logged, exportDiagnostics } = exporterOn({ archive: () => Promise.reject(failure("ENOSPC")) })
+
+    expect(await exportDiagnostics()).toEqual({ ok: false, message: "Kuroko couldn't write the diagnostics zip (ENOSPC). Try again." })
+
+    expect(fs.readdirSync(folder)).toEqual([])
+    expect(deps.reveal).not.toHaveBeenCalled()
+    expect(logged).toEqual([["warn", "diagnostics", "export_failed", { stage: "archive", error: "ENOSPC" }]])
+  })
+
+  // ditto names its failure by its exit status alone, which is no code of Node's.
+  it("is said with the error's name when the error has no code", async () => {
+    const { exportDiagnostics } = exporterOn({ archive: () => Promise.reject(Object.assign(new Error("Command failed"), { code: 1 })) })
+
+    expect(await exportDiagnostics()).toEqual({ ok: false, message: "Kuroko couldn't write the diagnostics zip (Error). Try again." })
+  })
+
+  // A zip cut short by a full disk is none to share: only a zip that was shown in Finder stays.
+  it("leaves no zip that the archive began and did not finish", async () => {
+    const { folder, exportDiagnostics } = exporterOn({
+      archive: async (_folder, zip) => {
+        fs.writeFileSync(zip, "made-up zip cut sh")
+        throw failure("ENOSPC")
+      }
+    })
+
+    await exportDiagnostics()
+
+    expect(fs.readdirSync(folder)).toEqual([])
+  })
+
+  it("is said to the window with the file system's code when its files cannot be staged, and nothing is archived", async () => {
+    const { folder, archived, deps, logged, exportDiagnostics } = exporterOn()
+    fs.writeFileSync(folder, "a file where the diagnostics folder would be\n")
+
+    expect(await exportDiagnostics()).toEqual({ ok: false, message: "Kuroko couldn't write the diagnostics zip (EEXIST). Try again." })
+
+    expect(archived).toEqual([])
+    expect(deps.reveal).not.toHaveBeenCalled()
+    expect(logged).toEqual([["warn", "diagnostics", "export_failed", { stage: "write", error: "EEXIST" }]])
+  })
+})
+
+describe("ditto as the archive of an export", () => {
+  it("is run by its path with no shell and an empty environment, keeping the folder's name and nothing macOS keeps beside a file", async () => {
+    const calls: unknown[][] = []
+    const archive = dittoArchive(async (...call) => void calls.push(call))
+
+    await archive("/made/up/kuroko-diagnostics-2026-12-08T14-03-22Z", "/made/up/kuroko-diagnostics-2026-12-08T14-03-22Z.zip")
+
+    expect(calls).toEqual([
+      [
+        "/usr/bin/ditto",
+        [
+          "-c",
+          "-k",
+          "--keepParent",
+          "--norsrc",
+          "--noextattr",
+          "--noqtn",
+          "/made/up/kuroko-diagnostics-2026-12-08T14-03-22Z",
+          "/made/up/kuroko-diagnostics-2026-12-08T14-03-22Z.zip"
+        ],
+        { env: {} }
+      ]
+    ])
+  })
+
+  // Measured on 2026-12-08: without its flags, ditto writes a file beside each one in the zip, of the file's extended
+  // attributes, the quarantine of a downloaded file among them.
+  it.runIf(process.platform === "darwin")(
+    "makes a zip of the folder under its own name, with its files and nothing beside them",
+    async () => {
+      const { home } = ownTempHome()
+      const folder = path.join(home, NAME)
+      fs.mkdirSync(folder)
+      fs.writeFileSync(path.join(folder, "README.txt"), "made up\n")
+      fs.writeFileSync(path.join(folder, "app.json"), "{}\n")
+      execFileSync("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;Made up;", path.join(folder, "app.json")])
+
+      await dittoArchive(promisify(execFile))(folder, `${folder}.zip`)
+
+      const entries = execFileSync("/usr/bin/zipinfo", ["-1", `${folder}.zip`], { encoding: "utf8" })
+        .split("\n")
+        .filter(Boolean)
+      expect(entries.sort()).toEqual([`${NAME}/`, `${NAME}/README.txt`, `${NAME}/app.json`])
+    }
+  )
+})

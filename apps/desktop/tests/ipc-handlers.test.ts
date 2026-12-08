@@ -40,6 +40,7 @@ import {
   EVENT_CHANNELS,
   INVOKE_CHANNELS,
   SEND_CHANNELS,
+  type DiagnosticsExportReply,
   type GoogleConnectReply,
   type MeetingReply,
   type ScreenAskReply,
@@ -162,6 +163,11 @@ function bridge() {
     signedIn: { ok: true, accountId: ACCOUNT } as GoogleConnectReply,
     connect: vi.fn(async (_request: { clientId: string; clientSecret: string }) => signInToGoogle.signedIn)
   }
+  /** The shell's diagnostics export, as much as the bridge uses: each export counted, and answered as the test says. */
+  const diagnostics = {
+    reply: { ok: true, name: "kuroko-diagnostics-2026-12-08T14-03-22Z.zip" } as DiagnosticsExportReply,
+    export: vi.fn(async () => diagnostics.reply)
+  }
   const deps = {
     settings,
     windows,
@@ -179,7 +185,8 @@ function bridge() {
     loginItem,
     microphones,
     shortcuts,
-    signInToGoogle
+    signInToGoogle,
+    diagnostics
   }
   registerIpc(deps as never)
   const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -418,6 +425,25 @@ describe("what a window asks the shell to show", () => {
     const { logs, invoke } = bridge()
     expect(await invoke("logs:reveal", "/Users/someone/Documents")).toBeUndefined()
     expect(logs.reveal).toHaveBeenCalledExactlyOnceWith()
+  })
+})
+
+describe("a diagnostics export", () => {
+  it("is written for the settings window, which is answered what the exporter answers, whatever it sends", async () => {
+    const { diagnostics, invokeFrom } = bridge()
+    diagnostics.reply = { ok: false, message: "Kuroko couldn't write the diagnostics zip (ENOSPC). Try again." }
+
+    expect(await invokeFrom("settings", "diagnostics:export", "/Users/someone/Documents")).toEqual(diagnostics.reply)
+    expect(diagnostics.export).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  // It shows Finder over whatever is in front: that comes of a press in the window only the user opens, as macOS's prompts do.
+  it("is written for no other window, which is refused before anything is written", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { diagnostics, invoke } = bridge()
+
+    await expect(invoke("diagnostics:export")).rejects.toThrow("diagnostics:export answers the settings window alone")
+    expect(diagnostics.export).not.toHaveBeenCalled()
   })
 })
 

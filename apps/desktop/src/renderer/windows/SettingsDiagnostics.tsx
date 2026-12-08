@@ -3,12 +3,12 @@ import { FolderOpen } from "lucide-react"
 import type { DoctorCheck } from "@kuroko/protocol"
 import type { CaptureStage, CaptureState } from "@shared/capture"
 import { t } from "@shared/i18n"
-import type { CoreCallReply } from "@shared/ipc"
+import type { CoreCallReply, DiagnosticsExportReply } from "@shared/ipc"
 import type { CoreState, CoreStatus } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { core, useCoreCall, useCoreStatus } from "@/lib/core"
 import { captureStageInWords, channelCountsInWords, coreStateInWords, uptimeInWords } from "@/lib/diagnostics"
-import { checkInWords, checksFailureInWords } from "@/lib/doctor"
+import { checkInWords, checksFailureInWords, exportInWords } from "@/lib/doctor"
 import { plainError } from "@/lib/errors"
 import { useEvent, useRefreshWhileVisible } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
@@ -37,7 +37,7 @@ const CHECK_DOTS: Record<DoctorCheck["status"], string> = {
 
 /**
  * What the core is doing: its state in words and, while it runs, what it says of itself. Under it, the core's checks as
- * a press last ran them and, while audio is captured, what the capture has passed on.
+ * a press last ran them, the diagnostics export and, while audio is captured, what the capture has passed on.
  */
 export function SettingsDiagnostics() {
   const status = useCoreStatus()
@@ -63,6 +63,7 @@ export function SettingsDiagnostics() {
         {status?.state === "ready" && <Health />}
       </section>
       <Checks />
+      <Export />
       <Capture />
     </div>
   )
@@ -168,6 +169,51 @@ function CheckList({ checks, accounts }: { checks: DoctorCheck[]; accounts: Read
         )
       })}
     </ul>
+  )
+}
+
+/** The diagnostics export, which a press writes into the data folder and shows in Finder: nothing sends it anywhere. */
+function Export() {
+  const [exported, setExported] = useState<DiagnosticsExportReply | "writing" | null>(null)
+  const writing = exported === "writing"
+  const reply = writing ? null : exported
+  const exportDiagnostics = async (): Promise<void> => {
+    if (writing) return
+    setExported("writing")
+    setExported(
+      await api.invoke("diagnostics:export").catch((err: unknown): DiagnosticsExportReply => {
+        log("error", "settings", "diagnostics not exported", plainError(err))
+        return { ok: false, message: t("Kuroko couldn't write the diagnostics zip. Try again.") }
+      })
+    )
+  }
+
+  return (
+    <section aria-labelledby="diagnostics-export" className="space-y-4">
+      <div className="flex items-start gap-4">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <h2 id="diagnostics-export" className="text-ui font-medium text-fg-3">
+            {t("Export")}
+          </h2>
+          <p className="max-w-prose text-body text-fg-2">
+            {t(
+              "Writes a zip of facts about this Mac and Kuroko, and of both logs with keys, names and long texts taken out, into Kuroko's data folder, and shows it in Finder. It holds no meeting, answer, source text or key, and Kuroko sends it nowhere: read it before you share it."
+            )}
+          </p>
+        </div>
+        <Button variant="secondary" size="md" className="shrink-0" disabled={writing} onClick={() => void exportDiagnostics()}>
+          {t("Export diagnostics")}
+        </Button>
+      </div>
+      {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
+      <p
+        aria-live="polite"
+        className={cn("selectable max-w-prose text-body empty:!mt-0", reply?.ok === false ? "text-amber-200" : "text-fg-3")}
+      >
+        {writing && t("Writing the zip…")}
+        {reply && exportInWords(reply)}
+      </p>
+    </section>
   )
 }
 

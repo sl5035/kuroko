@@ -10,6 +10,7 @@ import {
   webContents
 } from "electron"
 import { randomBytes } from "node:crypto"
+import os from "node:os"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
@@ -20,6 +21,8 @@ import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
 import { microphoneLister } from "./capture/microphones"
 import { captureChannel, captureWindow } from "./capture/window"
+import { archiveWithDitto, diagnosticsExporter } from "./diagnostics/exporter"
+import type { AppFacts } from "./diagnostics/files"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { googleTokenFetch } from "./google/oauth"
 import { googleSignIn } from "./google/signIn"
@@ -98,6 +101,15 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const vault = new Vault(paths.vault, { box: keychainBox(safeStorage), logger })
   // The log folder in the file manager, with the shell's own log selected.
   const openLogs = (): void => shell.showItemInFolder(logger.file)
+  // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.
+  const exportDiagnostics = diagnosticsExporter({
+    home: paths.home,
+    now: () => Date.now(),
+    facts: async () => ({ app: appFacts() }),
+    archive: archiveWithDitto,
+    reveal: (file) => shell.showItemInFolder(file),
+    logger
+  })
   const pages = {
     app: appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl),
     capture: capturePage(path.join(__dirname, "../renderer/capture.html"), switches.rendererUrl)
@@ -216,7 +228,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       loginItem: login,
       microphones: { list: listMicrophones, allow: allowMicrophone },
       shortcuts,
-      signInToGoogle
+      signInToGoogle,
+      diagnostics: { export: exportDiagnostics }
     })
     instrument({ logger, settings, windows })
     applySettings()
@@ -256,6 +269,21 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     signInToGoogle.close()
   })
   finishBeforeQuit(app, { windows, relay, meeting, capture, core, setTimer, logger })
+}
+
+/** What the shell knows of itself and this Mac for a diagnostics export, read afresh for each. */
+function appFacts(): AppFacts {
+  return {
+    appVersion: app.getVersion(),
+    packaged: app.isPackaged,
+    electron: process.versions.electron,
+    chromium: process.versions.chrome,
+    node: process.versions.node,
+    macos: process.getSystemVersion(),
+    arch: process.arch,
+    memoryBytes: os.totalmem(),
+    uptimeSeconds: os.uptime()
+  }
 }
 
 /** Everything already written with console.* lands in the log file too. */
