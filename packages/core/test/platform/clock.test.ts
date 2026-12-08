@@ -213,6 +213,9 @@ describe("dayBounds", () => {
     ["America/New_York", "2026-11-01", "2026-11-01T04:00:00.000Z", "2026-11-02T05:00:00.000Z", "2026-10-31"],
     // The clocks go forward at midnight there, so the day begins at 01:00.
     ["America/Santiago", "2026-09-06", "2026-09-06T04:00:00.000Z", "2026-09-07T03:00:00.000Z", "2026-09-05"],
+    // The clocks go back from midnight to 23:00 there, so the day before lasts 25 hours and the day begins at 04:00 UTC, not 03:00.
+    ["America/Santiago", "2026-04-04", "2026-04-04T03:00:00.000Z", "2026-04-05T04:00:00.000Z", "2026-04-03"],
+    ["America/Santiago", "2026-04-05", "2026-04-05T04:00:00.000Z", "2026-04-06T04:00:00.000Z", "2026-04-04"],
     // Half an hour forward: a day of 23.5 hours.
     ["Australia/Lord_Howe", "2026-10-04", "2026-10-03T13:30:00.000Z", "2026-10-04T13:00:00.000Z", "2026-10-03"],
     ["Pacific/Pago_Pago", "2026-11-30", "2026-11-30T11:00:00.000Z", "2026-12-01T11:00:00.000Z", "2026-11-29"],
