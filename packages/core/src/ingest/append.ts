@@ -349,7 +349,7 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
  * The absence of each live comment on an object that `deletion` has just deleted. Each is timed at the deletion, or at the
  * comment's own newest version where that is later, and named after that version: so it is the comment's newest version.
  */
-export function commentAbsences(db: Db, parent: ObjectRef, deletion: Pick<SourceEvent, "occurredAt">): SourceEvent[] {
+function commentAbsences(db: Db, parent: ObjectRef, deletion: Pick<SourceEvent, "occurredAt">): SourceEvent[] {
   return liveCommentVersions(db, parent).map((comment) => ({
     source: parent.source,
     objectId: comment.objectId,
