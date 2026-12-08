@@ -161,6 +161,19 @@ function holding(client: Client, held: MethodName) {
   return { client: wrapped, release: (): void => release() }
 }
 
+/** A connection that keeps the signal each call was handed, by the call's method, and passes every call on. */
+function signalled(client: Client) {
+  const signals: Array<[MethodName, AbortSignal | undefined]> = []
+  const wrapped: Client = {
+    ...client,
+    call(method, params, options) {
+      signals.push([method, options?.signal])
+      return client.call(method, params, options)
+    }
+  }
+  return { client: wrapped, signals }
+}
+
 /** An account as a core lists one it runs that was never set up and of which it holds no secret. */
 function neverSetUp(accountId: string): Account {
   return {
@@ -460,6 +473,23 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
     ])
     // The call's own time is over, and what is left is the wait to ask for the accounts again.
     expect(timers.pending()).toBe(1)
+  })
+
+  // Left waiting there, the call would be held by the connection for as long as a core that says nothing stays connected.
+  it("has the connection give the call up too after 15,000 ms: not at 14,999", async () => {
+    const { ready, timers } = shell()
+    const connection = signalled(scriptedConnection().client)
+    ready(connection.client)
+    const [[method, signal]] = connection.signals
+
+    timers.advance(14_999)
+    await turn()
+    expect(method).toBe("sources.list")
+    expect(signal?.aborted).toBe(false)
+
+    timers.advance(1)
+    await turn()
+    expect(signal?.aborted).toBe(true)
   })
 
   // A supervisor that was asked to stop has let go of its connection, on which the core still answers until it has gone.
@@ -1059,6 +1089,23 @@ describe("an account of a source that the shell connects", () => {
     expect(logged.at(-1)).toEqual(["info", "sources", "account without a credential removed", { accountId }])
     expect(logged).toHaveLength(2)
     expect(timers.pending()).toBe(0)
+  })
+
+  // There the core answered at once and the answer was kept back on the way: here the core's answer itself comes late, which
+  // the connection is still waiting for.
+  it("is removed when the core's answer that it made the account comes after the 15,000 ms", async () => {
+    const { ready, accounts, timers } = shell()
+    const core = scriptedConnection()
+    ready(core.client)
+    core.listNone(1)
+    await turn()
+    const reply = accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+    timers.advance(15_000)
+    expect(await reply).toStrictEqual({ ok: false, error: { code: "unavailable" } })
+
+    core.answer(2, { accountId: GONE_ACCOUNT })
+    await turn()
+    expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.connect", "sources.remove"])
   })
 
   // The look that is owed to a new connection finds the account with a credential nowhere: not set up, not held, not sealed.

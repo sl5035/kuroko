@@ -1061,6 +1061,30 @@ describe("a core that answers nothing in a meeting", () => {
     expect(notices).toEqual([])
   })
 
+  // Left waiting there, the call would be held by the connection for as long as a core that says nothing stays connected.
+  it("has the connection give a pause up too after 15 seconds: not at 14,999 ms", async () => {
+    const { core, supervisor, controller, timers } = setup({ ready: false })
+    const signals: Array<AbortSignal | undefined> = []
+    const connection: MeetingConnection = {
+      ...core.client,
+      call(method, params, options) {
+        if (method === "session.pause") signals.push(options?.signal)
+        return core.client.call(method, params, options)
+      }
+    }
+    supervisor.becomes("ready", connection)
+    await controller.start({ keep: true })
+    core.mute()
+    void controller.pause()
+    await settle()
+
+    timers.advance(14_999)
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false])
+
+    timers.advance(1)
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true])
+  })
+
   it("is sent no frame while more than five seconds of audio wait to be written to it: the last five seconds are kept instead", async () => {
     const { core, controller } = setup()
     await controller.start({ keep: true })
