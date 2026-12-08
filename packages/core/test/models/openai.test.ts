@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
+import { z } from "zod"
+import { recording, replaying } from "../../src/models/cassette"
 import { CATALOG } from "../../src/models/catalog"
 import { createOpenAiProvider } from "../../src/models/openai"
 import { LONGEST_RETRY_MS } from "../../src/models/run"
-import type { Effort, EmbedRequest, LlmEvent, LlmReplay, LlmRequest, LlmToolRound, RoleRequest } from "../../src/models/types"
+import type { Effort, EmbedRequest, LlmEvent, LlmProvider, LlmReplay, LlmRequest, LlmToolRound, RoleRequest } from "../../src/models/types"
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
@@ -158,6 +160,24 @@ const THEIR_ROUND: LlmToolRound = {
   results: [{ callId: "toolu_01Kq7MadeUp", text: "<excerpts></excerpts>" }],
   note: "One round is left."
 }
+/** The model's reasoning and its answer on the turn after its last round, each as its item is finished. */
+const SEALED_LAST = { ...REASONING, id: "rs_a43d1ee61f5e", encrypted_content: "bWFkZS11cCByZWFzb25pbmcsIHRoaXJkIHR1cm4=" }
+const ANSWER = {
+  ...PREAMBLE,
+  id: "msg_84b990452706",
+  content: [{ type: "output_text", text: "The checkout rollout starts on Monday [E1].", annotations: [], logprobs: [] }],
+  phase: "final_answer"
+}
+/** What these tests read of a request's input: what each item is, and the parts of each message sent as a list of them. */
+const SENT_INPUT_SCHEMA = z.object({
+  input: z.array(
+    z.object({
+      type: z.string().optional(),
+      role: z.string().optional(),
+      content: z.union([z.string(), z.array(z.object({ prompt_cache_breakpoint: z.unknown().optional() }))]).optional()
+    })
+  )
+})
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -367,6 +387,58 @@ function marked(text: string | undefined): Record<string, unknown> {
 /** The outputs of a round's calls as the provider is sent them: one for each result, in their order, with its text alone. */
 function outputsOf({ results }: LlmToolRound): Record<string, unknown>[] {
   return results.map(({ callId, text }) => ({ type: "function_call_output", call_id: callId, output: text }))
+}
+
+/** What each item of a request's input is, in order: its type, or the role of a message sent without one. */
+function kindsOf(body: unknown): string[] {
+  return SENT_INPUT_SCHEMA.parse(body).input.map(({ type, role }) => type ?? role ?? "neither")
+}
+
+/** The places in a request's input of the items that carry a mark for the provider's cache. */
+function marksOf(body: unknown): number[] {
+  return SENT_INPUT_SCHEMA.parse(body).input.flatMap(({ content }, place) =>
+    Array.isArray(content) && content.some((part) => part.prompt_cache_breakpoint !== undefined) ? [place] : []
+  )
+}
+
+/**
+ * Asks `WITH_TOOLS`'s question in two rounds of calls and an answer, each request made from the ends before it as the
+ * slow path is to make them, and gives each turn's events.
+ */
+async function inTwoRounds(provider: LlmProvider): Promise<LlmEvent[][]> {
+  const notes = ["One round is left.", "No round is left: answer from what was found."]
+  const turns: LlmEvent[][] = []
+  const rounds: LlmToolRound[] = []
+  for (;;) {
+    // The same tools on every turn, and each turn's end marked for the next, but the last's: no turn comes after it.
+    const asked = { ...WITH_TOOLS, toolRounds: [...rounds], cacheTurns: rounds.length < notes.length }
+    const events = await eventsOf(provider.stream(asked))
+    turns.push(events)
+    const replay = replayOf(events.at(-1))
+    const note = notes[rounds.length]
+    if (replay === undefined || note === undefined) return turns
+    // A result for each call, in the order the calls were told.
+    const told = events.flatMap((event) => (event.type === "tool_call" ? [event.call] : []))
+    rounds.push({ replay, results: told.map(({ id }) => ({ callId: id, text: FOUND })), note })
+  }
+}
+
+/** Runs the two rounds on the network double, through a recording: what was sent, the lines written, and each turn's events. */
+async function twoRoundsRecorded() {
+  const { http, provider } = setup([
+    streamed(
+      RESPONSES,
+      turn([reasoningAt(0, SEALED), messageAt(1, PREAMBLE), callAt(2, SEARCH_CALL), callAt(3, READ_CALL)], completed(usage(900, 0, 60)))
+    ),
+    streamed(
+      RESPONSES,
+      turn([reasoningAt(0, SEALED_AGAIN), messageAt(1, PREAMBLE_AGAIN), callAt(2, RECHECK_CALL)], completed(usage(1420, 896, 40)))
+    ),
+    streamed(RESPONSES, turn([reasoningAt(0, SEALED_LAST), messageAt(1, ANSWER)], completed(usage(1610, 1408, 30))))
+  ])
+  const lines: string[] = []
+  const turns = await inTwoRounds(recording(provider, (line) => lines.push(line)))
+  return { http, lines, turns }
 }
 
 /** An error as the provider answers with one: its message quotes the request, as such messages can. */
@@ -1091,6 +1163,48 @@ describe("the request OpenAI is sent with tools", () => {
         errorCode: "bad_request"
       }
     ])
+  })
+})
+
+describe("two rounds of calls with OpenAI", () => {
+  test("sends the second and third requests with every earlier turn as it came, the message before its calls included", async () => {
+    const { http } = await twoRoundsRecorded()
+
+    const firstRound = ["reasoning", "message", "function_call", "function_call", "function_call_output", "function_call_output", "user"]
+    const secondRound = ["reasoning", "message", "function_call", "function_call_output", "user"]
+    expect(bodiesOf(http).map(kindsOf)).toEqual([
+      ["developer", "user"],
+      ["developer", "user", ...firstRound],
+      ["developer", "user", ...firstRound, ...secondRound]
+    ])
+    // Byte for byte, each reasoning item with the seal its own finished event gave it.
+    const [, second, third] = http.requests.map((request) => request.body)
+    for (const item of [SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]) {
+      expect(second).toContain(JSON.stringify(item))
+      expect(third).toContain(JSON.stringify(item))
+    }
+    for (const item of [SEALED_AGAIN, PREAMBLE_AGAIN, RECHECK_CALL]) expect(third).toContain(JSON.stringify(item))
+  })
+
+  test("keeps every earlier cache mark in the third request, and adds none at its end", async () => {
+    const { http } = await twoRoundsRecorded()
+
+    // The question is at place 1 and the first round's note at 8; the second round's note, at 13, ends the third request.
+    expect(bodiesOf(http).map(marksOf)).toEqual([[1], [1, 8], [1, 8]])
+  })
+
+  test("replays from its recording to the same events, each later request made from a replayed end finding its line", async () => {
+    const { lines, turns } = await twoRoundsRecorded()
+
+    const replayed = await inTwoRounds(replaying(lines, "openai"))
+
+    expect(lines).toHaveLength(3)
+    expect(turns.map((events) => events.map((event) => event.type))).toEqual([
+      ["text", "text", "tool_call", "tool_call", "end"],
+      ["text", "text", "tool_call", "end"],
+      ["text", "text", "end"]
+    ])
+    expect(replayed).toStrictEqual(turns)
   })
 })
 
