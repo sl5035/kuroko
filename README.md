@@ -12,7 +12,7 @@ What works today:
 - **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model then checks each line a model wrote from your sources, which reads Confirmed or Not confirmed; taking a line back is a setting that ships off. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. While Kuroko listens, the Answer button answers the last thing the other side said; a question about your screen, from a picture of it.
 - **Sources.** The meetings you keep; Linear and GitHub, connected in Settings, Sources, with a key or token that can only read; and, for development, a made-up sample workspace.
 
-Not built yet: the connectors to Slack and documents, facts from what people write and say, answers that take several searches, and noticing a question by itself.
+Not built yet: the connectors to Slack and documents, facts from what people write and say, answers that take several searches on an Anthropic key, and noticing a question by itself.
 
 Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to [Linear](docs/setup/linear.md) and [GitHub](docs/setup/github.md) are written from the services' documentation, and neither connector has read a real workspace or repository. No automated test uses a real key.
 
