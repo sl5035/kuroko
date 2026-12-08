@@ -33,6 +33,7 @@ import {
   countChunksNaming,
   endSweep,
   finishAnswer,
+  giveUpSweep,
   insertAccount,
   insertAnswer,
   insertManagedAccount,
@@ -225,16 +226,16 @@ function storeIn(bench: Bench, stream: string, events: SourceEvent[]): void {
 
 /**
  * Takes the stream's sweep through a listing that names `listed` and a comparison, by the store's own steps, and ends it held
- * back or handed to the re-read: each live issue the stream held that the listing did not name is missing.
+ * back or handed to the re-read, or leaves it comparing: each live issue the stream held that the listing did not name is missing.
  */
-function sweepTo(db: Db, ref: StreamRef, phase: "held" | "reading", listed: readonly string[] = []): void {
+function sweepTo(db: Db, ref: StreamRef, phase: "comparing" | "held" | "reading", listed: readonly string[] = []): void {
   planSweep(db, ref, { dueAt: after(0), at: after(0) })
   beginSweep(db, ref, after(0))
   beginListing(db, ref, after(0))
   storeListedPage(db, ref, { source: SOURCE, objectIds: listed, cursor: 1, at: after(0) })
   beginComparing(db, ref, after(0))
   compareStep(db, ref, { source: SOURCE, kinds: ["issue"], limit: 1_000, at: after(0) })
-  endSweep(db, ref, { phase, dueAt: after(DAY), at: after(0) })
+  if (phase !== "comparing") endSweep(db, ref, { phase, dueAt: after(DAY), at: after(0) })
 }
 
 /** Stores an answer whose model was sent the object, as an answer to a question typed on the bench. */
@@ -815,6 +816,31 @@ describe("an item set aside to be read again", () => {
     expect(failing(db)).toEqual([])
   })
 
+  test("a re-read that starts while its account is limited waits for the limit's end as a re-read, and reads then", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", issue("b"))
+    const desk = openDesk(tracker)
+    const { db, clock } = desk.bench
+    setAside(db, "b")
+    saveLimit(db, { accountId: OWN, resource: "requests", until: after(90_000), at: after(0) })
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+    const limited = { jobs: jobs(db), fetched: fetched(tracker), failures: failing(db) }
+    clock.advance(90_000)
+    await rereadDue(desk)
+
+    // The job its own request names, and no sweep: each kind of job asks for itself again.
+    expect(limited).toEqual({
+      jobs: [{ kind: "refetch", key: `${OWN}:issues`, status: "pending", runAt: after(90_000) }],
+      fetched: [],
+      failures: [failed("b", "item_unread", 1, after(0))]
+    })
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(failing(db)).toEqual([])
+    expect(rereads(db)).toEqual([])
+  })
+
   test("a read the source refuses for the stream changes no count, is recorded with its code, and waits to be asked for again", async () => {
     const tracker = new ScriptedSource({ source: SOURCE })
     tracker.stream("issues").fetches({ fail: new ForbiddenError() }, { fail: new StreamGoneError() }).answers("b", issue("b"))
@@ -1048,6 +1074,35 @@ describe("an item set aside to be read again", () => {
     expect(readSweep(db, ISSUES)?.phase).toBe("held")
   })
 
+  // A comparison can span two runs of the sweep, and a sweep given up keeps what it gathered until the next one empties it.
+  test.each([
+    ["is comparing", "comparing"],
+    ["was given up", "idle"]
+  ])("what a sweep that %s found missing is not read, and stays live", async (stands, phase) => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    const missing = ["missing-1", "missing-2", "missing-3"]
+    storeIn(
+      desk.bench,
+      "issues",
+      missing.map((id) => issue(id))
+    )
+    sweepTo(db, ISSUES, "comparing")
+    if (stands === "was given up") giveUpSweep(db, ISSUES, { error: "schema_drift", dueAt: after(DAY), at: after(0) })
+    setAside(db, "due-00")
+    tracker.stream("issues").answers("due-00", issue("due-00"))
+    for (const id of missing) tracker.stream("issues").answers(id, "deleted")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(fetched(tracker)).toEqual([["due-00"]])
+    expect(missing.map((id) => headOf(db, id)?.op)).toEqual(["upsert", "upsert", "upsert"])
+    expect(gathered(db)).toEqual(missing.map((objectId) => ({ stream: "issues", objectId, found: "missing" })))
+    expect(readSweep(db, ISSUES)?.phase).toBe(phase)
+  })
+
   test("an object a listing named while the store held it out of sight is read again in the stream, live, and no listing's miss", async () => {
     const tracker = new ScriptedSource({ source: SOURCE })
     tracker.stream("issues").answers("h", issue("h"))
@@ -1155,6 +1210,24 @@ describe("an item set aside to be read again", () => {
 
     expect(headOf(db, "b")).toMatchObject({ op: "upsert", stream: "issues:B" })
     expect(failing(db)).toEqual([failed("b", "unanswered", 2, after(3_600_000), { stream: "issues:A" })])
+  })
+
+  test("a set-aside item whose live version names no stream is not put out of sight by the stream's answer", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", "hidden")
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(desk.bench, "issues", [issue("b")])
+    // As a database written before the stream of an object's newest version was recorded holds it.
+    db.run("UPDATE object_head SET stream = NULL WHERE object_id = ?", "b")
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(headOf(db, "b")).toMatchObject({ op: "upsert", stream: null })
+    expect(failing(db)).toEqual([failed("b", "unanswered", 2, after(3_600_000))])
   })
 
   test("a deletion is stored whatever stream holds the item live", async () => {
