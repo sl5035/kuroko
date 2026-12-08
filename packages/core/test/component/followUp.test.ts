@@ -551,6 +551,8 @@ describe("a deeper search on the small workspace, through a whole core", () => {
 
     expect(stepsHeard(core, answerId).map(({ tool }) => tool)).toEqual(["search", "read", "search"])
     expect(core.platform.allowList.hosts()).toEqual(["api.openai.com"])
+    // Its provider is the test's stand-in, reached without the network: nothing at all may go through the core's network seam.
+    expect(core.platform.http.requests).toEqual([])
   })
 
   test("changes no table but those that keep the answer, its model calls and the read record", async () => {
