@@ -41,7 +41,7 @@ export const SECOND_FOLDER_NAME = "Kuroko backups"
 
 /** How the backups stand, as health reports it. */
 export interface BackupStanding {
-  /** When the newest backup in the data folder was taken; null while there is none. */
+  /** When the newest backup in the data folder named no later than the clock was taken; null while there is none. */
   newestAt: string | null
   /** Whether an erasure still waits for the file's rewrite, the log emptied after it, and a fresh backup. */
   owed: boolean
@@ -82,11 +82,16 @@ const FOLDER_MODE = 0o700
 
 /** When the next backup is due, in milliseconds since the epoch: a day after the newest, or sooner after an erasure. */
 export function backupDueAt(state: BackupState, newestAt: string | undefined, now: number): number {
-  // A backup named later than the clock reads counts as taken now: a clock set back must not put backups off for as long.
-  const newest = newestAt === undefined ? undefined : Math.min(Date.parse(newestAt), now)
-  const daily = (newest ?? Date.parse(state.startedAt)) + BACKUP_EVERY_MS
+  // A time later than the clock was written while it ran ahead: a backup named so counts as none, and a start or an erasure
+  // marked so makes its backup due now, so that a clock set back puts no backup off.
+  const ahead = (time: string): boolean => Date.parse(time) > now
+  const newest = newestAt === undefined || ahead(newestAt) ? undefined : Date.parse(newestAt)
+  const daily = newest === undefined && ahead(state.startedAt) ? now : (newest ?? Date.parse(state.startedAt)) + BACKUP_EVERY_MS
   if (state.owedSince === null || state.erasedAt === null) return daily
-  const afterErasure = Math.min(Date.parse(state.erasedAt) + ERASURE_QUIET_MS, Date.parse(state.owedSince) + ERASURE_BACKUP_WITHIN_MS)
+  const afterErasure =
+    ahead(state.erasedAt) || ahead(state.owedSince)
+      ? now
+      : Math.min(Date.parse(state.erasedAt) + ERASURE_QUIET_MS, Date.parse(state.owedSince) + ERASURE_BACKUP_WITHIN_MS)
   return Math.min(daily, newest === undefined ? afterErasure : Math.max(newest + ERASURE_BACKUP_SPACING_MS, afterErasure))
 }
 
@@ -175,7 +180,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
 
   /** How long to rest before the next look: until the next backup falls due, LOOK_EVERY_MS at most, and 0 or less once it is due. */
   function untilDue(state: BackupState, now: number): number {
-    return Math.min(backupDueAt(state, newestBackup(paths.backupsDir)?.takenAt, now) - now, LOOK_EVERY_MS)
+    return Math.min(backupDueAt(state, newestBackup(paths.backupsDir, now)?.takenAt, now) - now, LOOK_EVERY_MS)
   }
 
   /** Merges each full-text index whole and writes the file anew; false when that was given up or failed, which is logged. */
@@ -270,7 +275,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     // Pruned before the copy, so that a copy given up or failed leaves there no backup the data folder has pruned. Only this
     // store's go: another install's, or another data folder's that names the same folder, are not its to delete.
     if (fs.existsSync(folder)) keepOnlyOwn(folder, backupNamesIn(paths.backupsDir), stateOf().startedAt, logger)
-    const newest = newestBackup(paths.backupsDir)
+    const newest = newestBackup(paths.backupsDir, clock.now())
     // A backup taken while an erasure is owed can hold what it erased.
     if (newest === undefined || stateOf().owedSince !== null) return true
     if (fs.existsSync(path.join(folder, path.basename(newest.file)))) return true
@@ -318,7 +323,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     const named = secondFolder()
     if (named === null) return "none"
     if (named === failedInto || outOfReachOf(named, paths.home) !== undefined) return "unreachable"
-    const newest = newestBackup(paths.backupsDir)
+    const newest = newestBackup(paths.backupsDir, clock.now())
     const held = newest !== undefined && fs.existsSync(path.join(named, SECOND_FOLDER_NAME, path.basename(newest.file)))
     return held ? "current" : "behind"
   }
@@ -362,7 +367,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     },
     standing() {
       return {
-        newestAt: newestBackup(paths.backupsDir)?.takenAt ?? null,
+        newestAt: newestBackup(paths.backupsDir, clock.now())?.takenAt ?? null,
         owed: (readBackupState(db)?.owedSince ?? null) !== null,
         failed,
         secondFolder: secondFolderStanding()

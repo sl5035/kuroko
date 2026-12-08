@@ -102,8 +102,20 @@ describe("backupDueAt", () => {
     expect(backupDueAt(settled(newest - 600_000), at(newest), T)).toBe(T + newest + 86_400_000)
   })
 
-  test("counts a backup named later than the clock reads as taken now", () => {
-    expect(backupDueAt(nothingErased(), at(18_000_000), T)).toBe(T + 86_400_000)
+  test("counts a backup named later than the clock reads as none, which puts off no backup", () => {
+    expect(backupDueAt(nothingErased(), at(18_000_000), T)).toBe(T + LONG_AGO + 86_400_000)
+  })
+
+  test("with the store's start written while the clock read later, and no backup yet, is due at once", () => {
+    expect(backupDueAt(nothingErased(3_600_000), undefined, T)).toBe(T)
+  })
+
+  test("after an erasure marked while the clock read later, is due at once, but never sooner than an hour after the newest backup", () => {
+    const ahead = 86_400_000
+
+    expect(backupDueAt(owing({ owedSince: ahead, erasedAt: ahead }), at(-7_200_000), T)).toBe(T)
+    expect(backupDueAt(owing({ owedSince: -60_000, erasedAt: ahead }), at(-7_200_000), T)).toBe(T)
+    expect(backupDueAt(owing({ owedSince: ahead, erasedAt: ahead }), at(-600_000), T)).toBe(T + 3_000_000)
   })
 })
 
@@ -131,6 +143,12 @@ function backingUp(
   const backups = createBackups({ ...bench, paths, timeMachine, secondFolder, idle })
   onTestFinished(() => backups.stop())
   return { ...bench, paths, timeMachine, backups }
+}
+
+/** A backup in the data folder taken while the clock read `ms` later, and was set right since: its name is that far ahead of it. */
+function backupAhead(bench: BackingUp, ms: number): string {
+  const clock = new FakeClock(bench.clock.now() + ms)
+  return path.basename(backupDatabase(bench.db, { dir: bench.paths.backupsDir, clock, logger: new MemoryLogger() }))
 }
 
 /** Starts the backups of a store whose backups began two days ago and which has none: one is overdue. */
@@ -323,6 +341,65 @@ describe("createBackups", () => {
     expect(freePages(bench)).toBe(0)
     expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toEqual([])
     expect(filesHolding(bench.paths.home, phraseOf("rota-2"))).toEqual([path.join("backups", fresh), path.join("db", "kuroko.db")])
+  })
+
+  test("takes an overdue backup at the first look though one named a year later than the clock is there, and the next a day after it", async () => {
+    const bench = backingUp(openBench())
+    const ahead = backupAhead(bench, 365 * 86_400_000)
+    startOverdue(bench)
+    expect(bench.backups.standing().newestAt).toBeNull()
+
+    await after(bench, 60_000)
+    const first = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([first, ahead])
+    await after(bench, 86_399_999)
+    expect(backupsFolder(bench)).toEqual([first, ahead])
+    await after(bench, 1)
+
+    expect(backupsFolder(bench)).toEqual([first, backupAt(bench.clock.now()), ahead])
+    expect(bench.backups.standing().newestAt).toBe(new Date(bench.clock.now()).toISOString())
+  })
+
+  test("after an erasure, counts a backup named a day later than the clock as none: the run comes at the first look, and deletes it", async () => {
+    const bench = backingUp(openBench())
+    writeChunks(bench)
+    const ahead = backupAhead(bench, 86_400_000)
+    startOverdue(bench)
+    erase(bench, "rota-1")
+    expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toContain(path.join("backups", ahead))
+
+    await after(bench, 59_999)
+    expect(events(bench)).toEqual([])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing()).toMatchObject({ newestAt: new Date(bench.clock.now()).toISOString(), owed: false })
+    expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toEqual([])
+  })
+
+  test("takes the fresh backup after an erasure marked while the clock read a day later at the next look, not a day later", async () => {
+    const bench = backingUp(openBench())
+    writeChunks(bench)
+    startOverdue(bench)
+    await after(bench, 60_000)
+    await after(bench, 7_200_000)
+    const ahead = new FakeClock(bench.clock.now() + 86_400_000)
+    bench.db.transaction(() => {
+      expect(deleteChunksFrom(bench.db, { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:rota-1" }, 0)).toBe(1)
+      truncateLogSoon({ ...bench, clock: ahead })
+    })
+    expect(readBackupState(bench.db)).toMatchObject({
+      erasedAt: new Date(ahead.now()).toISOString(),
+      owedSince: new Date(ahead.now()).toISOString()
+    })
+
+    await after(bench, 300_000)
+
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing().owed).toBe(false)
+    expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toEqual([])
   })
 
   test("takes no backup that falls due while live work is under way, and looks again five minutes later", async () => {
@@ -821,6 +898,18 @@ describe("createBackups with a second folder", () => {
     expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
     expect(filesHolding(named, phraseOf("rota-2"))).toEqual([path.join(OWN_FOLDER, fresh)])
     expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+  })
+
+  test("copies there the newest backup named no later than the clock, and none named later", async () => {
+    const named = namedFolder()
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    backupAhead(bench, 365 * 86_400_000)
+    startOverdue(bench)
+
+    await after(bench, 60_000)
+
+    expect(ownFolder(named)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing()).toMatchObject({ newestAt: new Date(bench.clock.now()).toISOString(), secondFolder: "current" })
   })
 
   test("leaves there the backups of another store at a quiet look before it has taken any of its own", async () => {

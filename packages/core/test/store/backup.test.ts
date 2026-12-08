@@ -788,6 +788,19 @@ describe("newestBackup", () => {
   })
 })
 
+describe("newestBackup with a time to go by", () => {
+  test("passes over a backup named later than that time, as one taken while the clock ran ahead is", () => {
+    const dir = tempDir()
+    for (const hours of [0, 1, 3]) fs.writeFileSync(path.join(dir, copyName(hours)), "")
+    const second = { file: path.join(dir, copyName(1)), takenAt: "2026-12-04T13:00:00.000Z" }
+
+    expect(newestBackup(dir, Date.parse("2026-12-04T14:59:59.999Z"))).toEqual(second)
+    expect(newestBackup(dir, Date.parse("2026-12-04T13:00:00.000Z"))).toEqual(second)
+    expect(newestBackup(dir, Date.parse("2026-12-04T11:59:59.999Z"))).toBeUndefined()
+    expect(newestBackup(dir)?.file).toBe(path.join(dir, copyName(3)))
+  })
+})
+
 describe("backupTakenAt", () => {
   test("reads the time a backup's name says it was taken", () => {
     expect(backupTakenAt("kuroko-2026-12-04T09-05-07-042Z.db")).toBe("2026-12-04T09:05:07.042Z")

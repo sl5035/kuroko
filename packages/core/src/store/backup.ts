@@ -211,13 +211,17 @@ export function immutableUrl(file: string): URL {
   return url
 }
 
-/** The newest backup in a folder, by the time in its name; undefined for a folder that is missing or holds none. */
-export function newestBackup(dir: string): { file: string; takenAt: string } | undefined {
+/**
+ * The newest backup in a folder, by the time in its name, of those named no later than `notAfter` when it is given: one named
+ * later was taken while the clock ran ahead. Undefined for a folder that is missing or holds none.
+ */
+export function newestBackup(dir: string, notAfter?: number): { file: string; takenAt: string } | undefined {
   if (!fs.existsSync(dir)) return undefined
   let newest: { file: string; takenAt: string } | undefined
   for (const name of fs.readdirSync(dir)) {
     const takenAt = backupTakenAt(name)
-    if (takenAt !== undefined && (newest === undefined || takenAt > newest.takenAt)) newest = { file: path.join(dir, name), takenAt }
+    if (takenAt === undefined || (notAfter !== undefined && Date.parse(takenAt) > notAfter)) continue
+    if (newest === undefined || takenAt > newest.takenAt) newest = { file: path.join(dir, name), takenAt }
   }
   return newest
 }
