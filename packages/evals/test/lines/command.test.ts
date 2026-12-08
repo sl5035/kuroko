@@ -18,7 +18,7 @@ import { scoreLines, type LineOutcome } from "../../src/lines/score"
 import { SMALL_LINES, SMALL_PACKS } from "../../src/lines/small"
 import { RETRIEVAL_RESULT_DIR } from "../../src/retrieval/command"
 import { SMALL_WORLD } from "../../src/workspaces/small"
-import { fakeHost, only, ownTempFolder } from "../support"
+import { fakeHost, only, ownTempFolder, plainLists } from "../support"
 
 // A run starts a whole core, loads the workspace into it and puts 120 lines to its checker: seconds on a busy machine.
 vi.setConfig({ testTimeout: 120_000 })
@@ -220,13 +220,6 @@ async function replayKept({ recordingDir, resultDir }: Folders): Promise<string[
 /** Whether neither of a run's two folders was made. */
 function keptNothing({ recordingDir, resultDir }: Folders): boolean {
   return !fs.existsSync(recordingDir) && !fs.existsSync(resultDir)
-}
-
-/** Where a value holds a list with an item in it that is no object, by its path: the formatter wants such a list on one line. */
-function plainLists(value: unknown, at: string): string[] {
-  if (typeof value !== "object" || value === null) return []
-  const inside = Object.entries(value).flatMap(([name, member]) => plainLists(member, `${at}.${name}`))
-  return Array.isArray(value) && value.some((item) => typeof item !== "object" || item === null) ? [at, ...inside] : inside
 }
 
 /**
@@ -562,9 +555,12 @@ describe("a kept recording of the checker", () => {
     expect(await replayKept({ recordingDir: path.join(folder, "recordings"), resultDir: path.join(folder, "results") })).toEqual([])
   })
 
-  // None is kept until the owner has made the first with a key. Whatever is kept from then on is replayed here as it is.
-  test("in the repository replays to the result kept beside the retrieval suite's, and no recording there is left out", async () => {
-    const kept = fs.existsSync(RECORDINGS_DIR) ? fs.readdirSync(RECORDINGS_DIR).filter((name) => name.endsWith(".jsonl")) : []
+  // None is kept until the owner has made the first with a key. Whatever is kept from then on is replayed here as it is, but for
+  // the labelled meeting's: nothing replays those, and their own test holds each to the result kept for it.
+  test("in the repository replays to the result kept beside the retrieval suite's, and no recording there but the labelled meeting's is left out", async () => {
+    const kept = fs.existsSync(RECORDINGS_DIR)
+      ? fs.readdirSync(RECORDINGS_DIR).filter((name) => name.endsWith(".jsonl") && !name.startsWith("meeting-chips-"))
+      : []
 
     const replayed = await replayKept({ recordingDir: RECORDINGS_DIR, resultDir: RETRIEVAL_RESULT_DIR })
 
