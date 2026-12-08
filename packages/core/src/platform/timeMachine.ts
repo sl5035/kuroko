@@ -1,10 +1,14 @@
 import { execFile, type ExecFileException } from "node:child_process"
+import type { Clock } from "./clock"
 import { KurokoError } from "./errors"
 
 /** Keeps folders out of Time Machine. */
 export interface TimeMachine {
-  /** Sets on each folder the exclusion that stays with it, which needs no administrator; rejects when tmutil fails. */
-  exclude(folders: readonly string[]): Promise<void>
+  /**
+   * Sets on each folder the exclusion that stays with it, which needs no administrator; rejects when tmutil fails, and with the
+   * signal's reason once `signal` aborts, which ends tmutil.
+   */
+  exclude(folders: readonly string[], signal?: AbortSignal): Promise<void>
 }
 
 /** Raised when tmutil did not exclude the folders; its message names the exit code and never a folder. */
@@ -14,17 +18,29 @@ export class TimeMachineError extends KurokoError {}
 // does not index, as measured on a temporary one.
 const MS_PER_FOLDER = 20_000
 
-/** The real seam: `/usr/bin/tmutil addexclusion <folders…>`, with an empty environment; runs nothing for no folder. */
-export function tmutilTimeMachine(): TimeMachine {
+/**
+ * The real seam: `/usr/bin/tmutil addexclusion <folders…>`, with an empty environment, ended once it has run MS_PER_FOLDER a folder
+ * on `clock`; runs nothing for no folder.
+ */
+export function tmutilTimeMachine(clock: Clock): TimeMachine {
   return {
-    exclude(folders) {
+    exclude(folders, signal) {
       if (folders.length === 0) return Promise.resolve()
+      if (signal?.aborted === true) return Promise.reject(signal.reason)
       return new Promise((resolve, reject) => {
         // None of the core's environment, from which a core run without the app reads its keys.
-        execFile("/usr/bin/tmutil", ["addexclusion", ...folders], { env: {}, timeout: MS_PER_FOLDER * folders.length }, (err) => {
-          if (err === null) resolve()
+        const tmutil = execFile("/usr/bin/tmutil", ["addexclusion", ...folders], { env: {} }, (err) => {
+          cancelTimer()
+          signal?.removeEventListener("abort", end)
+          if (signal?.aborted === true) reject(signal.reason)
+          else if (err === null) resolve()
           else reject(failureOf(err))
         })
+        const end = (): void => {
+          tmutil.kill()
+        }
+        const cancelTimer = clock.setTimeout(end, MS_PER_FOLDER * folders.length)
+        signal?.addEventListener("abort", end, { once: true })
       })
     }
   }

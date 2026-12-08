@@ -40,6 +40,34 @@ describe("MemoryTimeMachine", () => {
     expect(timeMachine.calls).toEqual([["/made-up/home/db"], ["/made-up/home/backups"]])
   })
 
+  test("keeps each later call waiting once told to hold them, as tmutil waits for Spotlight, until its caller's signal ends it", async () => {
+    const timeMachine = new MemoryTimeMachine()
+    timeMachine.hold()
+    const stop = new AbortController()
+    const call = failureOf(timeMachine.exclude(["/made-up/home/db"], stop.signal))
+    void failureOf(timeMachine.exclude(["/made-up/home/backups"]))
+    expect(timeMachine.waiting).toBe(2)
+    const reason = new Error("made-up stop")
+
+    stop.abort(reason)
+
+    expect(await call).toBe(reason)
+    expect(timeMachine.waiting).toBe(1)
+    expect(timeMachine.calls).toEqual([["/made-up/home/db"], ["/made-up/home/backups"]])
+  })
+
+  test("rejects at once, with its reason, a call whose signal aborted before it was made, held or not", async () => {
+    const timeMachine = new MemoryTimeMachine()
+    const stop = new AbortController()
+    const reason = new Error("made-up stop")
+    stop.abort(reason)
+
+    expect(await failureOf(timeMachine.exclude(["/made-up/home/db"], stop.signal))).toBe(reason)
+    timeMachine.hold()
+    expect(await failureOf(timeMachine.exclude(["/made-up/home/db"], stop.signal))).toBe(reason)
+    expect(timeMachine.waiting).toBe(0)
+  })
+
   test("succeeds again once told to fail with nothing", async () => {
     const timeMachine = new MemoryTimeMachine()
     timeMachine.failWith(new Error("made-up failure"))

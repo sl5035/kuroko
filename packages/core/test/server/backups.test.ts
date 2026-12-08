@@ -681,6 +681,20 @@ describe("createBackups", () => {
     expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "check" }])
   })
 
+  test("a stop ends the exclusion the start asked Time Machine for while it is still under way, and says nothing of it", async () => {
+    const timeMachine = new MemoryTimeMachine()
+    timeMachine.hold()
+    const bench = backingUp(openBench(), undefined, timeMachine)
+    startOverdue(bench)
+    expect(timeMachine.waiting).toBe(1)
+
+    await bench.backups.stop()
+    await bench.clock.turn()
+
+    expect(timeMachine.waiting).toBe(0)
+    expect(events(bench)).toEqual([])
+  })
+
   test("a stop before the first look leaves no look and no timer", async () => {
     const clock = new CountingClock(START)
     const bench = backingUp(openBench(clock))
@@ -1045,6 +1059,31 @@ describe("createBackups with a second folder", () => {
       { folders: 1, error: "TimeMachineError", message: "tmutil addexclusion exited with 1" }
     ])
     expect(bench.backups.standing().secondFolder).toBe("current")
+  })
+
+  test("a stop while Time Machine is asked to exclude Kuroko's folder before a copy there ends that, and resolves without waiting for it", async () => {
+    const named = namedFolder()
+    const timeMachine = new MemoryTimeMachine()
+    const bench = backingUp(openBench(), undefined, timeMachine, () => named)
+    startOverdue(bench)
+    timeMachine.hold()
+    bench.clock.advance(60_000)
+    // The first look takes its backup, then waits on Time Machine before its copy into Kuroko's folder.
+    for (let turn = 0; turn < 1_000 && timeMachine.waiting === 0; turn += 1) await bench.clock.turn()
+    expect(timeMachine.calls).toEqual([[bench.paths.dbDir, bench.paths.backupsDir], [path.join(named, OWN_FOLDER)]])
+    let stopped = false
+
+    const stopping = bench.backups.stop().then(() => {
+      stopped = true
+    })
+    for (let turn = 0; turn < 100 && !stopped; turn += 1) await bench.clock.turn()
+
+    expect(stopped).toBe(true)
+    await stopping
+    expect(timeMachine.waiting).toBe(0)
+    expect(ownFolder(named)).toEqual([])
+    expect(events(bench)).toEqual(["backup_taken", "backup_abandoned"])
+    expect(fieldsOf(bench, "backup_abandoned")).toEqual([{ stage: "second_folder" }])
   })
 
   test("after an erasure, a copy into Kuroko's folder that fails takes the older backup there all the same, adds nothing, is said once, and stands unreachable until one passes", async () => {

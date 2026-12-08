@@ -298,8 +298,10 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
   /** Keeps Kuroko's folder in the second folder out of Time Machine; a refusal is logged once, and the copy goes on. */
   async function keepOutOfTimeMachine(folder: string): Promise<void> {
     try {
-      await timeMachine.exclude([folder])
+      await timeMachine.exclude([folder], stopping.signal)
     } catch (err) {
+      // The stop ended it, which is no refusal: the turn that follows gives the copy up.
+      if (stopping.signal.aborted) return
       if (!secondNotExcludedSaid) logger.warn(SCOPE, "time_machine_not_excluded", { folders: 1, ...errorFields(err) })
       secondNotExcludedSaid = true
     }
@@ -344,9 +346,9 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     start() {
       startBackupState(db, isoTime(clock.now()))
       const folders = [paths.dbDir, paths.backupsDir]
-      // Not awaited: tmutil can take seconds a folder, and neither the first look nor a stop waits for it.
-      void timeMachine.exclude(folders).catch((err: unknown) => {
-        logger.warn(SCOPE, "time_machine_not_excluded", { folders: folders.length, ...errorFields(err) })
+      // Not awaited: tmutil can take seconds a folder, and the first look does not wait for it; a stop ends it.
+      void timeMachine.exclude(folders, stopping.signal).catch((err: unknown) => {
+        if (!stopping.signal.aborted) logger.warn(SCOPE, "time_machine_not_excluded", { folders: folders.length, ...errorFields(err) })
       })
       finished = run()
     },

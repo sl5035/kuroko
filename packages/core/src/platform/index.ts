@@ -51,7 +51,7 @@ export function createPlatform(options: {
     sockets: overrides.sockets ?? createWebSockets({ allowList, clock, logger }),
     secrets,
     loopDelay,
-    timeMachine: overrides.timeMachine ?? tmutilTimeMachine(),
+    timeMachine: overrides.timeMachine ?? tmutilTimeMachine(clock),
     files: overrides.files ?? nodeFiles,
     async close() {
       loopDelay.stop()
