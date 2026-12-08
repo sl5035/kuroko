@@ -189,6 +189,20 @@ describe("one Notion page read into events", () => {
     expect(asked(platform)).toEqual([`GET ${markdownPath(RELEASE)}`])
   })
 
+  test("fails a page last edited before since whose child tag yields no id, as it fails one edited after", async () => {
+    // Stored as nothing, such a page is still read for what lies under it: taken for one with nothing under it, it would hide that.
+    const markdown = lines("Steps for a release.", "", '<page url="https://app.notion.com/p/no-id-here">', "Notes", "</page>")
+    const platform = platformOn([markdownOf(RELEASE, markdown)])
+
+    const outcome = await readPage(contextOn(platform, "2026-10-10T09:00:00.001Z"), page(RELEASE_PAGE), "backfill")
+
+    expect(outcome).toStrictEqual({
+      kind: "failed",
+      failure: { source: "notion", kind: "document", objectId: `page:${RELEASE}`, reason: "child_without_id" },
+      requests: 1
+    })
+  })
+
   test("fails a page whose Markdown is gone or does not fit, and one whose person's reply does not fit", async () => {
     const gone = json(404, errorReply(404, "object_not_found", `Could not find page with ID: ${dashed(RELEASE)}.`))
     const replies: RecordedExchange[][] = [

@@ -755,6 +755,24 @@ describe("the first read of a Notion stream", () => {
     expect(cursorOf(batches.at(-1)).todo).toEqual([])
   })
 
+  test("fails a page last edited before the account's since whose child tag yields no id, and keeps it out of the map", async () => {
+    // Stored as nothing, the broken notes are read for what lies under them alone: a tag that yields no id fails them all the same.
+    const platform = platformOn([
+      ...written(HANDBOOK, "Engineering handbook", AT_TOP, [BROKEN, "Broken notes"], [RELEASE, "Release process"]),
+      pageAt(BROKEN, "Broken notes", underPage(HANDBOOK)),
+      markdownOf(BROKEN, `Notes, and under them:\n\n<page url="https://app.notion.com/p/no-id-here">\nNotes\n</page>`),
+      ...written(RELEASE, "Release process", underPage(HANDBOOK))
+    ])
+
+    const batches = await readAll(seamsOn(platform, SINCE))
+
+    expect(batches.flatMap(({ failures }) => failures)).toEqual([
+      { source: "notion", kind: "document", objectId: `page:${BROKEN}`, reason: "child_without_id" }
+    ])
+    expect(objects(batches)).toEqual([])
+    expect(cursorOf(batches.at(-1)).known).toEqual({ [HANDBOOK]: [EDITED, null], [RELEASE]: [EDITED, HANDBOOK] })
+  })
+
   test("fails a page whose reply does not fit, or is of another page, and reads on", async () => {
     const { in_trash: _, ...untold } = pageReply(RELEASE, "Release process", underPage(HANDBOOK))
     const platform = platformOn([
