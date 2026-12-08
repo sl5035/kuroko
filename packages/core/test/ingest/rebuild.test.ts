@@ -117,6 +117,14 @@ function shuffled<T>(items: T[], seed: number): T[] {
     .map(({ item }) => item)
 }
 
+/** A clock on which each turn of the event loop takes a millisecond, so that a rebuild's logged duration counts the turns it gave. */
+class MillisecondTurnClock extends FakeClock {
+  override turn(): Promise<void> {
+    this.advance(1)
+    return super.turn()
+  }
+}
+
 describe("the chunks of a store", () => {
   const ORDERS: [string, (units: UnitRef[]) => UnitRef[]][] = [
     ["the order of their objects' ids", (units) => units],
@@ -364,13 +372,7 @@ describe("rebuildChunks", () => {
   test("logs what it rebuilt in counts and how long it took, never in content", async () => {
     const bench = await loaded()
     const logged = bench.logger.records.length
-    const clock = new (class extends FakeClock {
-      // Each turn of the event loop a rebuild waits for takes a millisecond here.
-      override turn(): Promise<void> {
-        this.advance(1)
-        return super.turn()
-      }
-    })(bench.clock.now())
+    const clock = new MillisecondTurnClock(bench.clock.now())
 
     await rebuildChunks({ ...bench, clock }, ACCOUNT)
 
@@ -561,13 +563,7 @@ describe("rebuildTimeline", () => {
   test("logs what it read and found in counts, and how long it took, never in content", async () => {
     const bench = await grownWorkspace()
     const logger = new MemoryLogger()
-    const clock = new (class extends FakeClock {
-      // Each turn of the event loop a rebuild gives takes a millisecond here.
-      override turn(): Promise<void> {
-        this.advance(1)
-        return super.turn()
-      }
-    })(bench.clock.now())
+    const clock = new MillisecondTurnClock(bench.clock.now())
     const subjects = bench.db.all<{ id: string }>("SELECT id FROM entity").map((entity) => entity.id)
 
     await rebuildTimeline({ ...bench, clock, logger })

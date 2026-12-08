@@ -134,6 +134,16 @@ function pullRequest(assignee: string | null, owners: string[], changes: Change[
   }
 }
 
+/** The pull request that Ana and Bo own, and that Cy joined and left in one moment. */
+function twoOwnersPullRequest(): SourceEvent {
+  // One change for each person who joins or leaves, as the code host's connector writes them.
+  const joins = (login: string, ref: string, minute: number): Change => {
+    return { field: "assignee", from: null, to: login, at: at(minute), actorRef: null, fromRef: null, toRef: ref }
+  }
+  const left: Change = { field: "assignee", from: "cy", to: null, at: at(2), actorRef: null, fromRef: CY, toRef: null }
+  return pullRequest("ana, bo", [ANA, BO], [joins("ana", ANA, 1), joins("cy", CY, 2), left, joins("bo", BO, 3)])
+}
+
 /** A removal of an object of the tracker that says a document went: it has no content, so no schema holds it to its object's kind. */
 function removalAsDocument(op: "tombstone" | "absent", objectId: string, minute: number): SourceEvent {
   return removal(op, document(objectId, {}, { source: "linear" }), at(minute))
@@ -554,12 +564,7 @@ describe("the facts job", () => {
 
   test("reads a pull request with two owners: both stand at once, and one who was assigned and unassigned within a second never does", async () => {
     const bench = openBench()
-    // One change for each person who joins or leaves, as the code host's connector writes them.
-    const joins = (login: string, ref: string, minute: number): Change => {
-      return { field: "assignee", from: null, to: login, at: at(minute), actorRef: null, fromRef: null, toRef: ref }
-    }
-    const left: Change = { field: "assignee", from: "cy", to: null, at: at(2), actorRef: null, fromRef: CY, toRef: null }
-    append(bench, [pullRequest("ana, bo", [ANA, BO], [joins("ana", ANA, 1), joins("cy", CY, 2), left, joins("bo", BO, 3)])])
+    append(bench, [twoOwnersPullRequest()])
 
     await reader(bench).read(PULL)
 
@@ -1261,11 +1266,7 @@ describe("rereadItemFacts", () => {
 
   test("finds the claims of a pull request with two owners, added and taken away, as the log gives them after its job", async () => {
     const bench = openBench()
-    const joins = (login: string, ref: string, minute: number): Change => {
-      return { field: "assignee", from: null, to: login, at: at(minute), actorRef: null, fromRef: null, toRef: ref }
-    }
-    const left: Change = { field: "assignee", from: "cy", to: null, at: at(2), actorRef: null, fromRef: CY, toRef: null }
-    append(bench, [pullRequest("ana, bo", [ANA, BO], [joins("ana", ANA, 1), joins("cy", CY, 2), left, joins("bo", BO, 3)])])
+    append(bench, [twoOwnersPullRequest()])
     await reader(bench).read(PULL)
     const before = written(bench.db)
 
