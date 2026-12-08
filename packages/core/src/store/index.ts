@@ -69,14 +69,18 @@ export {
 } from "./aliases"
 export {
   answersAskedIn,
+  deleteUnshownLeftovers,
   eraseAnswersFrom,
+  eraseUnshownAnswers,
   failRunningAnswers,
   finishAnswer,
   followUpsSince,
   insertAnswer,
+  isAnswerHidden,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
+  showAnswer,
   startFollowUp,
   type AnswerCitation,
   type AnswerEnd,
@@ -95,16 +99,22 @@ export {
   CANDIDATE_OUTCOMES,
   CANDIDATE_SHAPES,
   CANDIDATE_VERDICTS,
+  CHIP_OUTCOMES,
   insertCandidate,
   meetingCandidates,
+  meetingChips,
+  noteCandidateAnswer,
   settleCandidate,
   settleCandidatesLeftPending,
+  settleChip,
   type AskKind,
   type CandidateEnding,
   type CandidateOutcome,
   type CandidateRecord,
   type CandidateShape,
-  type CandidateVerdict
+  type CandidateVerdict,
+  type ChipOutcome,
+  type ChipRecord
 } from "./candidates"
 export {
   chunkedUnits,
