@@ -327,6 +327,7 @@ const SEAM_ONLY: [code: string, seam: string, rule: string][] = [
   ...["setFullYear", "setMonth", "setDate", "setHours", "setMinutes", "setSeconds", "setMilliseconds"].map(
     (name): [string, string, string] => [`new Date(0).${name}(1)`, "Clock seam", "no-restricted-properties"]
   ),
+  ["export const month = new Date(2026, 9)", "Clock seam", "no-restricted-syntax"],
   ["export const day = new Date(2026, 9, 5)", "Clock seam", "no-restricted-syntax"],
   ["setTimeout(() => {}, 1)", "Clock seam", "no-restricted-globals"],
   ["setInterval(() => {}, 1)", "Clock seam", "no-restricted-globals"],
