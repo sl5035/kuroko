@@ -402,8 +402,10 @@ describe("what Usage says of the cap on what Kuroko spends by itself", () => {
   it.each([
     [0, "$0.00"],
     [0.001, "$0.001"],
+    [0.0001, "$0.0001"],
+    [0.00001, "$0.00"],
     [1_000, "$1,000.00"]
-  ])("gives the cap to the cent, and finer where it was set finer: %s dollars is %s", (capUsd, words) => {
+  ])("gives the cap to the cent, and finer where it was set finer, to a hundredth of a cent at most: %s dollars is %s", (capUsd, words) => {
     // A cap of 0 is reached with nothing spent, and the core says so.
     const paused = capUsd === 0 ? "over_cap" : null
     expect(budgetWords(standing({ capUsd, paused })).cap).toBe(
