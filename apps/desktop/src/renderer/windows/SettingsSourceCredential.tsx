@@ -80,6 +80,8 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
   const [typed, setTyped] = useState<Typed>({})
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  // What the shell said of the account it made last, until another is added or another source chosen.
+  const [notice, setNotice] = useState<string | null>(null)
   const slots = Object.keys(sourceKind(source)?.secrets ?? {})
   const secrets = typedSecrets(slots, typed)
 
@@ -89,12 +91,14 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
     setSource(next)
     // A credential typed for one source is none for another.
     setTyped({})
+    setNotice(null)
   }
 
   const add = async (): Promise<void> => {
     if (secrets === null) return
     setBusy(true)
     setProblem(null)
+    setNotice(null)
     const reply = await api
       .invoke("sources:connect", { source, label: typedLabel(name, source), secrets })
       .catch((): SourceConnectReply => {
@@ -112,6 +116,7 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
       setProblem(connectFailureInWords(reply))
       return
     }
+    setNotice(reply.notice ?? null)
     // Asked and not waited for: the new account's row says how its check went.
     if (check) void core.call("sources.check", { accountId: reply.accountId })
     onAdded()
@@ -163,6 +168,11 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
       {problem && (
         <p role="alert" className="selectable max-w-prose text-body text-amber-200">
           {problem}
+        </p>
+      )}
+      {notice && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {notice}
         </p>
       )}
     </form>
