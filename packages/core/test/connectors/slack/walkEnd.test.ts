@@ -58,6 +58,11 @@ function firstTs(index: number): string {
   return `${1733400000 + index * 60}.000100`
 }
 
+/** The ts of a first message `index` remembered from before a poll's 72 hours: a minute apart from four days before END. */
+function olderTs(index: number): string {
+  return `${1733140800 + index * 60}.000100`
+}
+
 /** The first message `index`, written by Maya and Theo in turn. */
 function first(index: number, members: Partial<SlackMessage> = {}): SlackMessage {
   return { ts: firstTs(index), user: index % 2 === 0 ? MAYA : THEO, text: `Ledger note ${index}: the export moves to one.`, ...members }
@@ -236,12 +241,15 @@ function scenario({
   firsts,
   gone,
   repliesOfGone = 0,
-  repliesUnshown = 0
+  repliesUnshown = 0,
+  older = 0
 }: {
   firsts: number
   gone: number
   repliesOfGone?: number
   repliesUnshown?: number
+  /** Stored first messages remembered from before the poll's 72 hours, which it does not judge. */
+  older?: number
 }): Scenario {
   const newest = firsts - 1
   const newestFirst = Array.from({ length: firsts }, (_, place) => newest - place)
@@ -264,8 +272,12 @@ function scenario({
     ...replyTimes(0, repliesOfGone),
     ...replyTimes(newest, repliesUnshown)
   ]
+  const olderMemory = Array.from({ length: older }, (_, index) => [olderTs(index), storedAs(first(index, { ts: olderTs(index) }))])
   return {
-    cursor: polled(Object.fromEntries(newestFirst.map((index) => [firstTs(index), memoryOf(index)])), threads),
+    cursor: polled(
+      { ...Object.fromEntries(newestFirst.map((index) => [firstTs(index), memoryOf(index)])), ...Object.fromEntries(olderMemory) },
+      threads
+    ),
     exchanges: [get(POLL_PAGE, page(shown)), ...thread],
     newest,
     missed,
@@ -281,7 +293,9 @@ const DELETED_CASES = [
 ]
 const HELD_CASES = [
   { name: "21 missing of 104 judged", firsts: 104, gone: 21 },
-  { name: "15 first messages and 6 replies missing of 104 judged", firsts: 98, gone: 15, repliesOfGone: 3, repliesUnshown: 3 }
+  { name: "15 first messages and 6 replies missing of 104 judged", firsts: 98, gone: 15, repliesOfGone: 3, repliesUnshown: 3 },
+  // A fifth of all memory holds would let these 21 go: the share is of what the walk judged.
+  { name: "21 missing of 21 judged, with 100 more remembered from before the poll's 72 hours", firsts: 21, gone: 21, older: 100 }
 ]
 
 describe("the end of a walk of a Slack conversation", () => {
