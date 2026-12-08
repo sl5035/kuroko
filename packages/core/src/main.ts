@@ -24,7 +24,7 @@ import { resolveRole } from "./models/config"
 import { createOpenAiProvider } from "./models/openai"
 import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
 import { createModelRunner } from "./models/run"
-import { TAKES_TOOLS } from "./models/types"
+import { type ModelRunner, TAKES_TOOLS } from "./models/types"
 import { type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
@@ -38,6 +38,7 @@ import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
 import { createKeytermSource } from "./server/keyterms"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
+import { createCoreQuestionWatch, NO_CANDIDATE_LISTENER } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler } from "./server/scheduler"
 import { createSessionService } from "./server/session"
@@ -266,17 +267,30 @@ function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
 
 /**
  * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text
- * provider and the session. Before any of it is served, it settles what a process that died in the middle of a meeting left.
+ * provider, the watch for questions and the session. Before any of it is served, it settles what a process that died in the
+ * middle of a meeting left.
  */
 function prepareMeetings(
   { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
   meetingLog: MeetingLog,
-  publish: RpcServer["publish"]
+  publish: RpcServer["publish"],
+  models: ModelRunner
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
   const keyterms = createKeytermSource({ db, clock, logger })
-  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, keyterms, meetingLog, publish })
+  const questions = createCoreQuestionWatch({ db, clock, random, logger, runner: models, listener: NO_CANDIDATE_LISTENER })
+  const sessionService = createSessionService({
+    db,
+    clock,
+    random,
+    logger,
+    sttProvider: stt.provider,
+    keyterms,
+    meetingLog,
+    questions,
+    publish
+  })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
@@ -427,7 +441,7 @@ async function serve(parts: Parts): Promise<Core> {
   for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
   enqueueFactsOwed({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
-  const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
+  const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params), models)
   embedding.modelMayHaveChanged()
   const handlers = createHandlers({
     ...state,

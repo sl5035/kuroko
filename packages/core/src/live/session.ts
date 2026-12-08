@@ -3,6 +3,7 @@ import type { Cancel, Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { newId, type Random } from "../platform/random"
+import { settleCandidatesLeftPending } from "../store/candidates"
 import type { Db } from "../store/database"
 import {
   appendMeetingLine,
@@ -18,6 +19,7 @@ import {
 import { closeSttUsageLeftOpen } from "../store/sttUsage"
 import { ECHO_HOLD_MS, EchoFilter, type EchoLine } from "./echo"
 import type { KeytermSource } from "./keyterms"
+import type { QuestionWatch } from "./questions/watch"
 import { SttError, type SttListener, type SttProvider, type SttProviderName, type SttSegment, type SttStream } from "./stt/types"
 import { createSttMeter, type SttTally } from "./sttMeter"
 
@@ -191,6 +193,8 @@ export interface LiveSessionDeps {
    * they go: whoever took its lines removes what it kept of them, and returns the ids of the answers that go or lose their lines.
    */
   onMeetingErased(meetingId: string): string[]
+  /** Told what the meeting in session says while it is live, and to let go when it pauses or ends; what it throws is logged. */
+  questions: QuestionWatch
 }
 
 /** The one meeting session of a core. Every refusal is the RpcError `conflict`. */
@@ -214,8 +218,8 @@ export interface LiveSession {
   /** For a core that is stopping: the meeting is left interrupted, so that it can be continued. */
   stop(): void
   /**
-   * For a start: interrupts every meeting a process that died left live or paused, erases those that were not to be kept, and
-   * closes the row of every stream that process left open.
+   * For a start: interrupts every meeting a process that died left live or paused, erases those that were not to be kept,
+   * closes the row of every stream that process left open, and marks as stopped the candidates it left pending.
    */
   recover(): void
   /**
@@ -390,6 +394,21 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     }
   }
 
+  /** Tells the watch for questions what the meeting says, while the session is live: what a paused or ending one stores is not told. */
+  function tellWatch(call: (questions: QuestionWatch) => void): void {
+    if (state === "live") watching(call)
+  }
+
+  /** Has the watch for questions act, whatever state the session is in; what it throws is logged and changes nothing else. */
+  function watching(call: (questions: QuestionWatch) => void): void {
+    try {
+      call(deps.questions)
+    } catch (err) {
+      // An isolation boundary: noticing a question is never worth a line of the transcript.
+      logger.error(SCOPE, "questions_failed", errorFields(err))
+    }
+  }
+
   /**
    * Deletes a meeting with its lines, and has the rest of the core let go of what it holds of it: together or not at all.
    * Returns the ids of the answers that went with it or lost their lines to it.
@@ -459,6 +478,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       logger.info(SCOPE, "line_timing", { meetingId: live.meetingId, seq, channel, sttMs: Math.round(clock.monotonic() - line.heardAt) })
     }
     tell({ type: "transcript", meetingId: live.meetingId, seq, channel, text, final: true, startMs, endMs, echo })
+    tellWatch((questions) => questions.stored(stored))
     if (!live.keep || echo) return
     try {
       deps.onLineStored(stored)
@@ -574,6 +594,9 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
   function pauseSession(live: Session, reason: LiveReason): void {
     setMeetingStatus(db, live.meetingId, { status: "paused", endedAt: null })
     for (const channel of channelsOf(live)) quiet(live, channel)
+    // Only now: closing the streams can store words they owed while the session is still live, and nothing said before the
+    // pause may wait to be joined to what is said after it.
+    watching((questions) => questions.stop())
     logger.info(SCOPE, "paused", { meetingId: live.meetingId, reason })
     enter("paused", live.meetingId, reason)
   }
@@ -631,10 +654,12 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     return {
       partial: (segment) => contained(() => said(segment, false)),
       final: (segment) => contained(() => said(segment, true)),
-      turnEnd: () =>
+      turnEnd: (atMs) =>
         contained(() => {
           if (!counts()) return
           proven()
+          // First: nothing else the session does at a turn's end may hold back the request about a question.
+          tellWatch((questions) => questions.turnEnded(live.meetingId, channel.name, meetingMs(run, atMs, "end")))
           const open = channel.open
           if (open !== run) return
           // A stream that ends a turn with its key terms was not refused for them.
@@ -813,6 +838,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
     }
     for (const open of live.retired) cut(open)
     live.stopWaiting?.()
+    watching((questions) => questions.stop())
     session = null
     logger.info(SCOPE, "ended", { meetingId: live.meetingId, reason, kept: live.keep && reason !== "discard", ...live.counts })
     enter("idle", live.meetingId, reason)
@@ -834,6 +860,7 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
 
   async function wrapUp(live: Session): Promise<FinishResult> {
     enter("finishing", live.meetingId, "finish")
+    watching((questions) => questions.stop())
     for (const channel of channelsOf(live)) quiet(live, channel)
     await flushed(live)
     if (session !== live || state !== "finishing") {
@@ -931,8 +958,15 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       if (live.connectionId !== connectionId) {
         throw new RpcError("conflict", "only the connection that started the session may send it transcript events")
       }
-      // A turn's end matters to a stream that nears its provider's time limit, and this session has no stream.
-      if (event.type === "turnEnd") return
+      if (event.type === "turnEnd") {
+        const atMs = Math.round(live.offsetMs + event.atMs)
+        if (!Number.isSafeInteger(atMs)) {
+          throw new RpcError("invalid_params", `a turn cannot end ${atMs} ms into its meeting: no number holds that many exactly`)
+        }
+        // This session has no stream to replace at a turn's end: only the watch for questions hears of it.
+        tellWatch((questions) => questions.turnEnded(live.meetingId, event.channel, atMs))
+        return
+      }
       take(
         live,
         {
@@ -989,6 +1023,9 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       // No stream outlives its process, so a row that process left open counts a stream that is over.
       const rows = closeSttUsageLeftOpen(db)
       if (rows > 0) logger.info(SCOPE, "stt_usage_closed", { rows })
+      // Nor does a call to the classifier, or the work on its candidate.
+      const candidates = settleCandidatesLeftPending(db)
+      if (candidates > 0) logger.info(SCOPE, "candidates_settled", { rows: candidates })
     },
 
     saidTo: (meetingId) => (session?.meetingId === meetingId ? session.saidToMs : undefined)

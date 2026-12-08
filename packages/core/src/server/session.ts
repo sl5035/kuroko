@@ -1,5 +1,6 @@
 import type { EventName, EventParams, MethodResult, SecretName } from "@kuroko/protocol"
 import type { KeytermSource } from "../live/keyterms"
+import type { QuestionWatch } from "../live/questions/watch"
 import { createLiveSession, type LiveEvent, type LiveSession } from "../live/session"
 import type { SttProvider } from "../live/stt/types"
 import type { Clock } from "../platform/clock"
@@ -34,6 +35,8 @@ export interface SessionSeams {
   /** What a stream at a provider is to listen for now; none while the user has key terms switched off. */
   keyterms: KeytermSource
   meetingLog: MeetingLog
+  /** What watches the other side's lines for questions. */
+  questions: QuestionWatch
   /** Sends an event to every connection subscribed to it. */
   publish<E extends EventName>(event: E, params: EventParams<E>): void
 }
