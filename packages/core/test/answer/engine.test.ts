@@ -2114,7 +2114,7 @@ describe("the check of what a line claims", () => {
     expect(readAnswer(bench.db, stated)?.lines).toEqual([{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }])
   })
 
-  test("is stored under the name of the checker's instructions with every answer that showed a line, checked or not, and with no other", async () => {
+  test("is stored under the name of the checker's instructions with every answer that showed a line a model wrote, checked or not, and with no other", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
     runner.reply(said(`${OWNER_LINE}\n`), ended())
