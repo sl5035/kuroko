@@ -888,9 +888,9 @@ describe("an account of a source that the shell removes", () => {
     expect(JSON.stringify(logged)).not.toContain(TOKEN)
   })
 
-  it("is removed while the vault's file cannot be read, and that file is left as it was written", async () => {
+  it("is removed while the vault's file cannot be read, which keeps its credential, as the log says, until a look can read the file", async () => {
     const { client, home, accountId, name } = await withAccount()
-    const { ready, accounts, file, logged } = shell()
+    const { ready, accounts, vault, file, logged } = shell()
     // A file whose entry for the account is whole, beside a value of a later build's.
     const unreadable = JSON.stringify({ [name]: "enc:Z29uZQ==", "later.setting": 5 })
     fs.writeFileSync(file, unreadable)
@@ -903,9 +903,19 @@ describe("an account of a source that the shell removes", () => {
     await connection.quiet()
     expect(await accountsOf(client)).toEqual([])
     expect(fs.readFileSync(file, "utf8")).toBe(unreadable)
-    // Whoever asked the vault what its file holds was told that it cannot be read, and the accounts said nothing of a drop.
+    // The vault says that its file cannot be read, and the accounts say whose credential stays in it.
     expect(logged).toContainEqual(["warn", "vault", "file not read", { error: "not_a_vault" }])
-    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([["info", "sources", "account removed", { accountId }]])
+    expect(logged.filter(([, scope]) => scope === "sources")).toEqual([
+      ["warn", "sources", "credential left in a file not read", { accountId }],
+      ["info", "sources", "account removed", { accountId }]
+    ])
+
+    fs.writeFileSync(file, JSON.stringify({ [name]: "enc:Z29uZQ==" }))
+    // Any change the core tells of has its accounts looked at again, with a file that can be read by then.
+    await client.call("sources.connect", { source: "fixture" })
+    await connection.quiet()
+
+    expect(vault.held()).toEqual([])
   })
 })
 

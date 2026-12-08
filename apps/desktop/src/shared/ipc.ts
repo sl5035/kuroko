@@ -69,7 +69,10 @@ export type SourceCredentialReply =
   | { ok: false; message: string }
   | { ok: false; error: CoreFailure }
 
-/** The answer to an account's removal: done, with its credential dropped from the vault, or the core's code for why not. */
+/**
+ * The answer to an account's removal: done once the core removed it, or the core's code for why not. Its credential is dropped from the
+ * vault then, or at a later look where the vault's file could not be read or written.
+ */
 export type SourceRemoveReply = { ok: true } | { ok: false; error: CoreFailure }
 
 /** One of the core's events, as the shell passes it on to the windows. */

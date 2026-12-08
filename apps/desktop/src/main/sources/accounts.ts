@@ -375,7 +375,10 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
       const removed = await ask(client, "sources.remove", { accountId })
       if (!removed.ok) return removed
       // Dropped only once the account is gone: in the other order a failure would leave an account without its credential.
-      drop(secretsOf(accountId, vault.held() ?? []))
+      const held = vault.held()
+      // Nothing is dropped from a file that cannot be read: the first look that reads it drops what the account left there.
+      if (held === null) logger.warn(SCOPE, "credential left in a file not read", { accountId })
+      else drop(secretsOf(accountId, held))
       logger.info(SCOPE, "account removed", { accountId })
       return { ok: true }
     }
