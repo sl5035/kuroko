@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { resolveDatePhrase, type DateDirection, type DatePhraseContext, type DateReading } from "../../src/ledger/dates"
-import { FOURTH_PHRASES, REPORT_PHRASES, SECOND_PASS_PHRASES, THIRD_PHRASES, type PhraseGroup } from "./datePhrases"
+import { FIFTH_PHRASES, FOURTH_PHRASES, REPORT_PHRASES, SECOND_PASS_PHRASES, THIRD_PHRASES, type PhraseGroup } from "./datePhrases"
 
 /** When and where a phrase is said. */
 type Moment = Pick<DatePhraseContext, "at" | "timeZone">
@@ -409,6 +409,47 @@ describe("resolveDatePhrase, through chrono", () => {
         ["Wednesday, Dec 30", OTHER_SIDE]
       ])
     ],
+    bareNumbers: [
+      ahead(WEDNESDAY, [
+        // The number may be a day of the month, as 13 November is a Friday, or an hour.
+        ["Fri 13", UNCLEAR],
+        ["Friday 13", UNCLEAR],
+        ["Fri, 13", UNCLEAR],
+        ["13 Friday", UNCLEAR],
+        ["Thu 19", UNCLEAR],
+        ["Fri 09", UNCLEAR],
+        // Times, and a day of a month written whole.
+        ["Fri at 13", day("2026-11-06")],
+        ["at 13 Friday", day("2026-11-06")],
+        ["Friday from 10", day("2026-11-06")],
+        ["Fri 13:00", day("2026-11-06")],
+        ["Friday 13.00", day("2026-11-06")],
+        ["Friday 10 am", day("2026-11-06")],
+        ["10 p.m. Friday", day("2026-11-06")],
+        ["Friday 10 o'clock", day("2026-11-06")],
+        ["Friday 10 in the morning", day("2026-11-06")],
+        ["Friday 3 in the afternoon", day("2026-11-06")],
+        ["Friday 10 at night", day("2026-11-06")],
+        ["Fri 13 Nov", day("2026-11-13")]
+      ]),
+      back(WEDNESDAY, [
+        ["Mon 19", UNCLEAR],
+        ["19 Mon", UNCLEAR],
+        ["Monday at 10", day("2026-11-02")]
+      ])
+    ],
+    weekdayWord: [
+      ahead(WEDNESDAY, [
+        // chrono reads Thursday, the working day after, and "next weekday" a week after that.
+        ["weekday", UNREAD],
+        ["next weekday", UNREAD],
+        ["this weekday", UNREAD]
+      ]),
+      back(WEDNESDAY, [
+        ["weekday", UNREAD],
+        ["last weekday", UNREAD]
+      ])
+    ],
     bareWeekdays: [
       ahead(WEDNESDAY, [
         // chrono's closest Tuesday is the day before.
@@ -526,6 +567,14 @@ describe("resolveDatePhrase, through chrono", () => {
     expectReadings(READINGS.weekdaysBesideDates)
   })
 
+  test("reads a bare number beside a weekday as no day, since chrono reads an hour where a day of the month may be meant", () => {
+    expectReadings(READINGS.bareNumbers)
+  })
+
+  test("leaves the word weekday unread, which chrono reads as the working day next to today", () => {
+    expectReadings(READINGS.weekdayWord)
+  })
+
   test("moves a bare weekday a week to the side asked", () => {
     expectReadings(READINGS.bareWeekdays)
   })
@@ -559,12 +608,13 @@ describe("resolveDatePhrase, through chrono", () => {
   })
 })
 
-describe("resolveDatePhrase on four lists", () => {
+describe("resolveDatePhrase on five lists", () => {
   const LISTS = [
     ["the research's phrases", REPORT_PHRASES],
     ["the second reader's 240 and its seven nights", SECOND_PASS_PHRASES],
     ["the third list", THIRD_PHRASES],
-    ["the fourth list", FOURTH_PHRASES]
+    ["the fourth list", FOURTH_PHRASES],
+    ["the fifth list", FIFTH_PHRASES]
   ] as const
   const EVERY_GROUP = LISTS.flatMap(([, groups]) => groups)
   // chrono's arithmetic runs in the process's own zone: zones at both ends of the day, on half and quarter hours, north and south.
@@ -592,14 +642,15 @@ describe("resolveDatePhrase on four lists", () => {
     expect(wrongDates(groups)).toEqual([])
   })
 
-  // A resolver that gives no day passes the four tests above: exact counts hold it to the days it reads, and a change that reads
+  // A resolver that gives no day passes the five tests above: exact counts hold it to the days it reads, and a change that reads
   // more updates them on purpose.
-  test("gives the day wanted for 51, 113, 204 and 132 phrases, no day where none is meant for 10, 73, 71 and 36, and no day for each of the 2, 30, 26 and 39 that have two readings", () => {
+  test("gives the day wanted for 51, 113, 204, 132 and 12 phrases, no day where none is meant for 10, 73, 71, 36 and 2, and no day for each of the 2, 30, 26, 39 and 3 that have two readings", () => {
     expect(LISTS.map(([, groups]) => countsOf(groups))).toEqual([
       { dayWanted: 51, noDayMeant: 10, noDayForTwoReadings: 2 },
       { dayWanted: 113, noDayMeant: 73, noDayForTwoReadings: 30 },
       { dayWanted: 204, noDayMeant: 71, noDayForTwoReadings: 26 },
-      { dayWanted: 132, noDayMeant: 36, noDayForTwoReadings: 39 }
+      { dayWanted: 132, noDayMeant: 36, noDayForTwoReadings: 39 },
+      { dayWanted: 12, noDayMeant: 2, noDayForTwoReadings: 3 }
     ])
   })
 
@@ -614,7 +665,7 @@ describe("resolveDatePhrase on four lists", () => {
     for (const { zone, readings } of seen) expect(readings, zone).toEqual(seen[0]?.readings)
   })
 
-  test("never reads the clock over the four lists", () => {
+  test("never reads the clock over the five lists", () => {
     const readings = readList(EVERY_GROUP)
     vi.stubGlobal("Date", NoClock)
 

@@ -1269,3 +1269,92 @@ export const FOURTH_PHRASES: readonly PhraseGroup[] = [
     ]
   }
 ]
+
+/**
+ * Written before the rules they test first ran on them: a weekday's name beside a bare number, which chrono reads as an hour though it
+ * is as often a day of the month, beside times and dates that stay days, and the word "weekday".
+ */
+export const FIFTH_PHRASES: readonly PhraseGroup[] = [
+  {
+    label: "fifth list, Wednesday 2026-11-04 10:00 New York",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Fri 13", "2026-11-13"],
+      ["Friday 13", "2026-11-13"],
+      ["Fri, 13", "2026-11-13"],
+      ["Fri. 13", "2026-11-13"],
+      ["13 Friday", "2026-11-13"],
+      ["Tue 17", "2026-11-17"],
+      ["Tuesday 17", "2026-11-17"],
+      ["17 Tue", "2026-11-17"],
+      ["Thu 19", "2026-11-19"],
+      ["due Thu 19", "2026-11-19"],
+      ["Mon 16", "2026-11-16"],
+      ["Fri 20", "2026-11-20"],
+      ["Mon 09", "2026-11-09"],
+      ["Wed 18", "2026-11-18"],
+      ["Tue 12", "*"],
+      ["Thu 13", "*"],
+      ["Fri 09", "*"],
+      ["Fri at 13", "2026-11-06"],
+      ["Fri 13:00", "2026-11-06"],
+      ["Friday 13.00", "2026-11-06"],
+      ["Fri 1pm", "2026-11-06"],
+      ["Friday 10 am", "2026-11-06"],
+      ["Friday 10 o'clock", "2026-11-06"],
+      ["Friday 10 in the morning", "2026-11-06"],
+      ["Thursday at 10", "2026-11-05"],
+      ["Fri 13 Nov", "2026-11-13"],
+      ["Friday 13 November", "2026-11-13"],
+      ["Fri 13th", "2026-11-13"],
+      ["next weekday", "2026-11-05"],
+      ["the next weekday", "2026-11-05"],
+      ["weekdays", null],
+      ["every weekday", null]
+    ]
+  },
+  {
+    label: "fifth list, Wednesday 2026-11-04 10:00 New York, asked of the past",
+    at: "2026-11-04T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["Mon 19", "2026-10-19"],
+      ["19 Mon", "2026-10-19"],
+      ["Thu 15", "2026-10-15"],
+      ["Fri 16", "2026-10-16"],
+      ["Tue 27", "2026-10-27"],
+      ["Monday at 10", "2026-11-02"],
+      ["Fri 3pm", "2026-10-30"],
+      ["last weekday", "2026-11-03"],
+      ["the last weekday", "2026-11-03"]
+    ]
+  },
+  {
+    label: "fifth list, Tuesday 2026-12-01 12:00 London",
+    at: "2026-12-01T12:00:00.000Z",
+    timeZone: "Europe/London",
+    direction: "future",
+    cases: [
+      ["Thu 17", "2026-12-17"],
+      ["Fri 18", "2026-12-18"],
+      ["Mon 21", "2026-12-21"],
+      ["Thu 03", "2026-12-03"]
+    ]
+  },
+  {
+    label: "fifth list, Friday 2026-11-06 01:30 Kolkata",
+    at: "2026-11-05T20:00:00.000Z",
+    timeZone: "Asia/Kolkata",
+    direction: "future",
+    cases: [
+      ["Sat 14", "2026-11-14"],
+      ["Mon 16", "2026-11-16"],
+      ["Tue 17", "2026-11-17"],
+      ["Fri 20", "2026-11-20"],
+      ["next weekday", "2026-11-09"]
+    ]
+  }
+]

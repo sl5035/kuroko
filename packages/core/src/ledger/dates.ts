@@ -44,6 +44,8 @@ const UNITS = "seconds?|minutes?|hours?|days?|weeks?|fortnights?|months?|quarter
 const SPAN = new RegExp(`^(?:(?:${POINTERS}|${COUNT}) )*(?:${UNITS})(?: (?:ago|from now|from today|later|or so|or two))?$`)
 // A date in digits as chrono reads one: month and day split by a slash, or by dots or dashes before a year.
 const DIGITS = /(?<![\d/.-])(\d{1,2})(?:\/(\d{1,2})(?:\/\d{2}(?:\d{2})?)?|[.-](\d{1,2})[.-]\d{2}(?:\d{2})?)(?![\d/.-])/
+// A number of one or two digits with no mark of a time: no "at" or "from" before it, no minutes, am, pm, o'clock or part of the day after.
+const BARE_NUMBER = /(?<!\b(?:at|from) |[:.])\b\d{1,2}\b(?![:.]| ?(?:[ap]\.?m\b|o\W*clock|in the (?:morning|afternoon)|at night))/
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 const MONTH_OF = new Map<string, number>([
   ...MONTHS.flatMap((name, index): [string, number][] => [
@@ -77,6 +79,8 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
     return { kind: "no-day", why: "other-side" }
   }
   if (/\bweekends?\b/.test(lower)) return { kind: "no-day", why: "span" }
+  // chrono reads "weekday" as the working day next to today, which the rules for a weekday's name then move: "next weekday" a week on.
+  if (/\bweekday\b/.test(lower)) return { kind: "unread" }
   // Midnight ends one day and begins the next.
   if (/\bmidnight\b/.test(lower)) return { kind: "no-day", why: "unclear" }
   if (SPAN.test(lower) && !COUNTED.test(lower)) return { kind: "no-day", why: "span" }
@@ -102,6 +106,8 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
   if (digits !== null && !monthFirst(Number(digits[1]), Number(digits[2] ?? digits[3]))) return { kind: "no-day", why: "unclear" }
   let day = calendarDay(start.get("year") ?? 0, start.get("month") ?? 0, start.get("day") ?? 0)
   if (start.isCertain("weekday") && !start.isCertain("day")) {
+    // By the words: chrono reads a bare number beside a weekday as an hour, though "Fri 13" is as often Friday the 13th.
+    if (BARE_NUMBER.test(lower)) return { kind: "no-day", why: "unclear" }
     // A weekday said on that day, a "next" one still to come this week and a "last" one already past in it each name two days.
     const named = start.get("weekday") || 7
     const said = weekdayOf(today)
