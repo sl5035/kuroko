@@ -19,6 +19,7 @@ import { countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
 import type { Backups } from "./backups"
 import { type DevDependencies, devHandlers } from "./dev"
+import { doctorHandlers } from "./doctor"
 import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
 import type { MeetingLog } from "./meetingLog"
@@ -155,6 +156,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       dependencies.resumed()
       return {}
     },
+    ...doctorHandlers(dependencies),
     ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),
     ...settingsHandlers(dependencies),
     ...modelsHandlers(dependencies),

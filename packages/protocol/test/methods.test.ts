@@ -1,6 +1,16 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
 import type { EventName } from "../src/events"
-import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
+import {
+  type DoctorCheck,
+  type DoctorCodes,
+  isMethodName,
+  METHOD_NAMES,
+  type MethodName,
+  type MethodParams,
+  type MethodResult,
+  METHODS,
+  WINDOW_METHODS
+} from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
 import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
 import {
@@ -110,6 +120,15 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   },
   shutdown: { params: {}, result: {} },
   "system.resumed": { params: {}, result: {} },
+  "doctor.run": {
+    params: {},
+    result: {
+      checks: [
+        { id: "store", status: "ok", code: "store_ok", fields: { schemaVersion: 9, databaseBytes: 48_234_496, logBytes: 4_128_272 } },
+        { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} }
+      ]
+    }
+  },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
   "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
@@ -407,6 +426,7 @@ describe("the method table", () => {
       "health",
       "shutdown",
       "system.resumed",
+      "doctor.run",
       "events.subscribe",
       "events.unsubscribe",
       "secrets.set",
@@ -447,9 +467,10 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
+  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
     const forWindows = [
       "health",
+      "doctor.run",
       "secrets.status",
       "settings.get",
       "settings.update",
@@ -661,6 +682,51 @@ describe("the method table", () => {
       ["how long the Mac slept", { sleptMs: 28_800_000 }]
     ])("refuses any parameter: %s", (_label, value) => {
       expect(METHODS["system.resumed"].params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("doctor.run", () => {
+    const { result } = METHODS["doctor.run"]
+    const [STORE] = SAMPLES["doctor.run"].result.checks
+    /** An answer that holds the sample's check of the database alone, with members of it changed. */
+    const withCheck = (changed: object): object => ({ checks: [{ ...STORE, ...changed }] })
+
+    // The lists are what a core answers with, not what the schema takes: a window that knows fewer codes takes a newer core's checks.
+    it("takes a check whose kind and code no list here holds, with a string, a number, a flag and nothing among its fields", () => {
+      const newer = withCheck({
+        id: "source.01JE0ACCT00000000000000001",
+        status: "unknown",
+        code: "no_reply",
+        fields: { source: "github", missing: 0, customAddress: false, until: null }
+      })
+
+      expect(result.parse(newer)).toStrictEqual(newer)
+    })
+
+    it("takes an id of 32 letters before its dot and 64 after it, a code of 64 characters and a string field of 200", () => {
+      for (const changed of [
+        { id: `${"a".repeat(32)}.x` },
+        { id: `key.${"A".repeat(64)}` },
+        { code: `s${"1".repeat(63)}` },
+        { fields: { model: "m".repeat(200) } }
+      ]) {
+        expect(result.parse(withCheck(changed))).toStrictEqual(withCheck(changed))
+      }
+    })
+
+    it.each([
+      ["a status that is none of the four", withCheck({ status: "bad" })],
+      ["a code that begins with a capital", withCheck({ code: "Store_ok" })],
+      ["a code of 65 characters", withCheck({ code: `s${"1".repeat(64)}` })],
+      ["a field whose name begins with a digit", withCheck({ fields: { "1x": 1 } })],
+      ["a string field of 201 characters", withCheck({ fields: { model: "m".repeat(201) } })],
+      ["a field that holds a list: a check's fields are each one value", withCheck({ fields: { tables: ["chunk", "event"] } })],
+      ["an id with nothing after its dot", withCheck({ id: "store." })],
+      ["an id of 33 letters before its dot", withCheck({ id: `${"a".repeat(33)}.x` })],
+      ["an id of 65 characters after its dot", withCheck({ id: `key.${"A".repeat(65)}` })],
+      ["a check with no fields, which is an empty set of them when there are none", withCheck({ fields: undefined })]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
     })
   })
 
@@ -2406,6 +2472,7 @@ describe("the method table", () => {
       | "health"
       | "shutdown"
       | "system.resumed"
+      | "doctor.run"
       | "events.subscribe"
       | "events.unsubscribe"
       | "secrets.set"
@@ -2472,6 +2539,21 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"system.resumed">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
     expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
+  })
+
+  it("gives the doctor's method its own parameter and result types, and the codes of each kind of check as types of their own", () => {
+    expectTypeOf<MethodParams<"doctor.run">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"doctor.run">>().toEqualTypeOf<{ checks: DoctorCheck[] }>()
+    expectTypeOf<DoctorCheck>().toEqualTypeOf<{
+      id: string
+      status: "ok" | "warn" | "fail" | "unknown"
+      code: string
+      fields: Record<string, string | number | boolean | null>
+    }>()
+    expectTypeOf<DoctorCodes>().toEqualTypeOf<{
+      readonly store: "store_ok"
+      readonly vectors: "vectors_ok" | "vectors_off" | "no_embedding_model"
+    }>()
   })
 
   it("gives the secrets methods their own parameter and result types, none of which returns a key", () => {

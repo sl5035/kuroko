@@ -255,6 +255,36 @@ const LISTED_MODEL_SCHEMA = z.strictObject({
   priced: z.boolean()
 })
 
+/** How a check of the doctor came out: fine, worth a look, broken, or not known. */
+export const DOCTOR_STATUSES = ["ok", "warn", "fail", "unknown"] as const
+
+/**
+ * The codes each kind of the core's checks answers with, a closed list per kind, so that a window can have words for every
+ * one. A check's kind is its id up to the dot.
+ */
+export const DOCTOR_CODES = {
+  store: ["store_ok"],
+  vectors: ["vectors_ok", "vectors_off", "no_embedding_model"]
+} as const
+
+/** The codes of each kind of the core's checks, as types: the typecheck asks a table of words keyed by them for every code. */
+export type DoctorCodes = { [Kind in keyof typeof DOCTOR_CODES]: (typeof DOCTOR_CODES)[Kind][number] }
+
+/**
+ * What one check of the doctor found: a code from the check's own closed list, never prose, so that a window owns the words.
+ * Its fields are counts, sizes, times, codes and Kuroko's own names: nothing a source, a meeting or a person wrote.
+ */
+export const DOCTOR_CHECK_SCHEMA = z.strictObject({
+  // The kind of check, such as "store"; a kind that checks several things adds a dot and the one it checked.
+  id: z.string().regex(/^[a-z][a-z_]{0,31}(\.[A-Za-z0-9_-]{1,64})?$/),
+  status: z.enum(DOCTOR_STATUSES),
+  // Any code of this form, listed or not, so that a window can take the codes of a newer core than it knows.
+  code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  fields: z.record(z.string().regex(/^[a-z][A-Za-z0-9]{0,63}$/), z.union([z.string().max(200), z.number(), z.boolean(), z.null()]))
+})
+
+export type DoctorCheck = z.output<typeof DOCTOR_CHECK_SCHEMA>
+
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
   hello: {
@@ -303,6 +333,14 @@ export const METHODS = {
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
   "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Runs the core's checks and answers with each one's status and code, in a fixed order. The core runs them only when
+  // somebody asks, and stores nothing of what they found.
+  "doctor.run": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({ checks: z.array(DOCTOR_CHECK_SCHEMA) }),
+    window: true,
+    dev: false
+  },
   // Both answer with every topic the connection is subscribed to once the change is made.
   "events.subscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
   "events.unsubscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },

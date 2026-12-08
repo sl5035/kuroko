@@ -145,6 +145,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   health: () => HEALTH,
   shutdown: () => ({}),
   "system.resumed": () => ({}),
+  "doctor.run": () => ({ checks: [] }),
   "secrets.set": () => ({}),
   "secrets.status": () => ({ secrets: [] }),
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
