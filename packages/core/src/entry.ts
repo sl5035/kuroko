@@ -53,7 +53,7 @@ export function describeFailure(err: unknown): string {
 export async function runCore(args: EntryArgs, host: EntryHost, platform: Partial<Platform> = {}): Promise<number> {
   let core: Core
   try {
-    core = await startCore({ ...args, platform: { ...platform, secrets: memorySecrets(secretsFromEnv(host.env)) } })
+    core = await startCore({ ...args, backups: true, platform: { ...platform, secrets: memorySecrets(secretsFromEnv(host.env)) } })
   } catch (err) {
     host.stderr.write(`kuroko core: start failed: ${describeFailure(err)}\n`)
     return EXIT_FAILED

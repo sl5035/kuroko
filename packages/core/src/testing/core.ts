@@ -40,6 +40,8 @@ export interface TestCoreOptions extends TestPlatformOptions {
   cassette?: Cassette
   /** The connector of each source, in place of the real ones: `{ ...CONNECTORS, fixture: scripted.entry }` has a ScriptedSource read. */
   connectors?: ConnectorRegistry
+  /** Whether the core keeps its backups, as a core run until it is stopped does; when omitted it does not. */
+  backups?: boolean
 }
 
 const CLIENT_NAME = "test"
@@ -49,7 +51,7 @@ const CLIENT_NAME = "test"
  * a new temporary folder unless the test brings one; a folder outside the temporary directory is refused untouched.
  */
 export async function startTestCore(
-  { devMethods, stt, vecExtensionPath, cassette, connectors, ...seams }: TestCoreOptions = {},
+  { devMethods, stt, vecExtensionPath, cassette, connectors, backups, ...seams }: TestCoreOptions = {},
   temp: TempHome = tempHome()
 ): Promise<TestCore> {
   assertTemporaryHome(temp.home)
@@ -63,7 +65,17 @@ export async function startTestCore(
   const sttProviders = stt === undefined ? undefined : only(stt)
   let core: Core | undefined
   try {
-    core = await startCore({ home: temp.home, platform, devMethods, vecExtensionPath, sttProviders, adapters, cassette, connectors })
+    core = await startCore({
+      home: temp.home,
+      platform,
+      devMethods,
+      vecExtensionPath,
+      sttProviders,
+      adapters,
+      cassette,
+      connectors,
+      backups
+    })
     const client = await connectCore({ socketPath: core.socketPath, client: CLIENT_NAME })
     return { core, client, platform, providers, home: temp.home, stop: stopper(core, client, temp) }
   } catch (err) {

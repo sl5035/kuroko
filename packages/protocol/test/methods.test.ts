@@ -102,7 +102,8 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       sttProvider: "assemblyai",
       session: "live",
       models: { answer: true, embedding: false },
-      vectors: { embedded: 31, waiting: 2 }
+      vectors: { embedded: 31, waiting: 2 },
+      backups: { newestAt: TIME, owed: true, failed: false, secondFolder: "behind" }
     }
   },
   shutdown: { params: {}, result: {} },
@@ -363,6 +364,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   }
 }
 
+const BACKUPS = SAMPLES.health.result.backups
 const HIT = SAMPLES["search.query"].result.hits[0]
 const OPENED = SAMPLES["search.open"].result
 const ACCOUNT = SAMPLES["sources.list"].result.accounts[0]
@@ -603,7 +605,17 @@ describe("the method table", () => {
     ["no count of vectors", { ...SAMPLES.health.result, vectors: undefined }],
     ["vectors without the count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31 } }],
     ["a negative count of vectors", { ...SAMPLES.health.result, vectors: { embedded: -1, waiting: 2 } }],
-    ["a fractional count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31, waiting: 0.5 } }]
+    ["a fractional count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31, waiting: 0.5 } }],
+    ["no word on the backups", { ...SAMPLES.health.result, backups: undefined }],
+    ["a newest backup taken on a day with no time", { ...SAMPLES.health.result, backups: { ...BACKUPS, newestAt: "2026-03-02" } }],
+    ["no word on whether a fresh backup is owed", { ...SAMPLES.health.result, backups: { ...BACKUPS, owed: undefined } }],
+    ["a failure that is not a flag", { ...SAMPLES.health.result, backups: { ...BACKUPS, failed: "no" } }],
+    ["a second folder that stands in no way there is", { ...SAMPLES.health.result, backups: { ...BACKUPS, secondFolder: "mounted" } }],
+    [
+      "the second folder's name in place of how it stands",
+      { ...SAMPLES.health.result, backups: { ...BACKUPS, secondFolder: "/Volumes/Made-up Disk" } }
+    ],
+    ["an unknown key among the backups", { ...SAMPLES.health.result, backups: { ...BACKUPS, kept: 3 } }]
   ])("health's result rejects %s", (_label, result) => {
     expect(METHODS.health.result.safeParse(result).success).toBe(false)
   })
@@ -612,6 +624,18 @@ describe("the method table", () => {
     const quiet = { ...SAMPLES.health.result, sttProvider: null, session: "idle" }
 
     expect(METHODS.health.result.parse(quiet)).toStrictEqual(quiet)
+  })
+
+  it("health's result takes a core that has no backup yet and owes none, with no second folder named", () => {
+    const none = { ...SAMPLES.health.result, backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" } }
+
+    expect(METHODS.health.result.parse(none)).toStrictEqual(none)
+  })
+
+  it.each(["none", "current", "behind", "unreachable"])("health's result takes a second folder that stands as %s", (secondFolder) => {
+    const result = { ...SAMPLES.health.result, backups: { ...BACKUPS, secondFolder } }
+
+    expect(METHODS.health.result.parse(result)).toStrictEqual(result)
   })
 
   describe("system.resumed", () => {
@@ -2376,6 +2400,7 @@ describe("the method table", () => {
       session: SessionState
       models: { answer: boolean; embedding: boolean }
       vectors: { embedded: number; waiting: number }
+      backups: { newestAt: string | null; owed: boolean; failed: boolean; secondFolder: "none" | "current" | "behind" | "unreachable" }
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()

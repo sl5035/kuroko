@@ -104,7 +104,8 @@ const HEALTHY = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 // What `status --json` prints: the result of each of the two methods the command calls.
 const STATUS_SCHEMA = z.strictObject({ health: METHODS.health.result, sources: METHODS["sources.list"].result.shape.accounts })
@@ -588,6 +589,7 @@ describe("kuroko status", () => {
         "background jobs: 0 waiting, 0 running, 0 failed",
         "speech-to-text: not set up",
         "session: idle",
+        "backups: newest none, second folder none",
         "sources: none",
         ""
       ].join("\n")
@@ -637,6 +639,7 @@ describe("kuroko status", () => {
       "background jobs: 7 waiting, 1 running, 2 failed",
       "speech-to-text: not set up",
       "session: idle",
+      "backups: newest none, second folder none",
       "sources:",
       '  acct-work: slack "The \\"made-up\\" workspace", error, 1 event, 2 chunks, 1 failure',
       "    channel:launch: last read at 2026-03-02T09:00:00.000Z",
@@ -645,6 +648,30 @@ describe("kuroko status", () => {
       '  acct-side: linear "Tickets", paused, 0 events, 0 chunks, 0 failures',
       ""
     ])
+  })
+
+  test("prints when the newest backup was taken, and after it whether a fresh one is owed, whether the latest failed and how the second folder stands", async () => {
+    const printed = async (backups: MethodResult<"health">["backups"]) => {
+      const standIn = await answeringCore({ health: { ...HEALTHY, backups }, "sources.list": { accounts: [] } })
+      const host = ownHost()
+      const exit = await runCommand(["status", ...homeFlag(standIn.home)], host)
+      const printedLines = host.stdout().split("\n")
+      return { exit, line: printedLines.find((line) => line.startsWith("backups: ")) }
+    }
+    const newestAt = "2026-12-08T09:00:00.000Z"
+
+    expect(await printed({ newestAt, owed: false, failed: false, secondFolder: "current" })).toEqual({
+      exit: 0,
+      line: "backups: newest 2026-12-08T09:00:00.000Z, second folder current"
+    })
+    expect(await printed({ newestAt, owed: true, failed: true, secondFolder: "unreachable" })).toEqual({
+      exit: 0,
+      line: "backups: newest 2026-12-08T09:00:00.000Z, a fresh one owed after an erasure, the latest rewrite or copy failed, second folder unreachable"
+    })
+    expect(await printed({ newestAt: null, owed: true, failed: false, secondFolder: "behind" })).toEqual({
+      exit: 0,
+      line: "backups: newest none, a fresh one owed after an erasure, second folder behind"
+    })
   })
 
   test("closes its connection to the core it found running, so the command can end", async () => {
@@ -671,9 +698,10 @@ describe("kuroko status", () => {
     expect(await runCommand(["status", ...homeFlag(home), "--json"], host)).toBe(0)
 
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
-    // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load.
+    // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load. The
+    // deletion is an erasure, which a fresh backup is owed for: no core keeps the backups of this folder to take it.
     expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toEqual({
-      health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 } },
+      health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 }, backups: { ...HEALTHY.backups, owed: true } },
       sources: [expect.objectContaining({ accountId: "fixture-small", events: 70, chunks: 34 })]
     })
   })
@@ -2893,11 +2921,12 @@ describe("kuroko status on a core that holds a source", () => {
 
     expect(await runCommand(["status", ...homeFlag(home)], host)).toBe(0)
 
-    // The job that waits is the emptying of the log file, of what the workspace's one deletion erased.
+    // The job that waits is the emptying of the log file, of what the workspace's one deletion erased, after which a fresh backup is owed.
     expect(host.stdout().split("\n").slice(9)).toEqual([
       "background jobs: 1 waiting, 0 running, 0 failed",
       "speech-to-text: not set up",
       "session: idle",
+      "backups: newest none, a fresh one owed after an erasure, second folder none",
       "sources:",
       ...[SMALL_ACCOUNT, ...SMALL_STREAMS].map((line) => `  ${line}`),
       ""

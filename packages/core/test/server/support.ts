@@ -79,7 +79,8 @@ export const HEALTH: MethodResult<"health"> = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 
 /** How the legs of a search end in a core that holds no vectors: by key and by word they searched, by meaning there was nothing to. */

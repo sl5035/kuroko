@@ -10,7 +10,7 @@ import { KurokoError } from "../../src/platform/errors"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MIGRATIONS } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
-import { fakeProcess } from "../cli/support"
+import { fakeProcess, runCommand } from "../cli/support"
 import { ownTempHome, runProcess, temporary } from "../platform/support"
 import { ownTestCore } from "../server/support"
 
@@ -25,7 +25,8 @@ const HEALTHY = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 
 function ownHost(env?: Record<string, string | undefined>) {
@@ -219,6 +220,34 @@ describe("runEntry", () => {
 
     expect(host.stderr()).toBe("kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev]\n")
     expect(fs.existsSync(untouched)).toBe(false)
+  })
+})
+
+describe("the backups of a core", () => {
+  test("are kept by a core the entry runs, which keeps the database's folder and the backups' out of Time Machine as it starts", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost()
+    const platform = createTestPlatform()
+    const exit = runEntry(homeFlag(home), host.io, platform)
+    await Promise.race([host.listening, exit])
+    await platform.clock.turn()
+    const asked = [...platform.timeMachine.calls]
+    host.signal("SIGTERM")
+
+    expect(await exit).toBe(0)
+    expect(asked).toEqual([[paths.dbDir, paths.backupsDir]])
+  })
+
+  test("are not kept by a core started for a command, nor by one a test starts without asking for them", async () => {
+    const { home } = ownTempHome()
+    const forTheCommand = createTestPlatform()
+
+    expect(await runCommand(["status", ...homeFlag(home)], ownHost(), forTheCommand)).toBe(0)
+    const { platform } = await ownTestCore()
+    await platform.clock.turn()
+
+    expect(forTheCommand.timeMachine.calls).toEqual([])
+    expect(platform.timeMachine.calls).toEqual([])
   })
 })
 

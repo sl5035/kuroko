@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
@@ -6,10 +8,21 @@ import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
 import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
+import { homePaths } from "../../src/platform/paths"
+import { createBackups } from "../../src/server/backups"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { createCoreSuggestions } from "../../src/server/suggestions"
-import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
-import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
+import {
+  leaseJob,
+  markErased,
+  openJob,
+  queueUnit,
+  recordJobFailure,
+  startBackupState,
+  writeChunk,
+  writeSettings
+} from "../../src/store/index"
+import { createTestPlatform, fakeLoopDelay, MemoryTimeMachine } from "../../src/testing/index"
 import { upToDateOn } from "../answer/support"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { at, HOUR, openBench, type Bench } from "../ingest/support"
@@ -20,6 +33,7 @@ const NOT_GREETED = "hello must succeed on a connection before it calls any othe
 const NO_JOBS = { pending: 0, running: 0, failed: 0 }
 const NO_MODELS = { answer: false, embedding: false }
 const NO_VECTORS = { embedded: 0, waiting: 0 }
+const NO_BACKUPS = { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 
 /**
  * The core's own handlers on a socket, over a store and seams the test controls; the core is taken to have started 250 ms in.
@@ -38,6 +52,15 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     answers: standInAnswers(bench.db, bench.clock),
     publish: (event, params) => relay.publish(event, params),
     saidTo: (id) => sessionService.session.saidTo(id)
+  })
+  const paths = homePaths(path.dirname(path.dirname(bench.db.file)))
+  // Never started, as in a core started for a command: they say how the backups of the data folder stand all the same.
+  const backups = createBackups({
+    ...bench,
+    paths,
+    timeMachine: new MemoryTimeMachine(),
+    secondFolder: () => null,
+    idle: () => true
   })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
@@ -71,6 +94,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     devMethods: true,
     candidates: new Map(),
     startedAt: bench.clock.monotonic(),
+    backups,
     wake: () => {},
     configurationMayHaveChanged: () => {},
     secretSet: () => {},
@@ -83,7 +107,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   }
   const served = await serveRpc(createHandlers(dependencies), undefined, { devMethods: true })
   relay.publish = served.rpc.publish
-  return { ...served, bench, clock: bench.clock, loopDelay, secrets, stops }
+  return { ...served, bench, clock: bench.clock, loopDelay, secrets, stops, paths }
 }
 
 describe("hello", () => {
@@ -127,7 +151,8 @@ describe("health", () => {
       sttProvider: null,
       session: "idle",
       models: NO_MODELS,
-      vectors: NO_VECTORS
+      vectors: NO_VECTORS,
+      backups: NO_BACKUPS
     }
 
     expect(await peer.request(1, "health", {})).toEqual(successOf(1, { ...health, uptimeMs: 0 }))
@@ -161,6 +186,22 @@ describe("health", () => {
     recordJobFailure(bench.db, idOf("shed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
 
     expect(await peer.request(1, "health", {})).toMatchObject({ result: { jobs: { pending: 2, running: 1, failed: 1 } } })
+  })
+
+  test("says when the newest backup in the data folder was taken, and that a fresh one is owed once something was erased", async () => {
+    const { socketPath, bench, paths } = await serveHandlers()
+    const peer = await greetedPeer(socketPath)
+    for (const name of ["kuroko-2026-10-08T09-00-00-000Z.db", "kuroko-2026-10-09T09-00-00-000Z.db", "notes.txt"]) {
+      fs.writeFileSync(path.join(paths.backupsDir, name), "")
+    }
+    const taken = await peer.request(1, "health", {})
+    startBackupState(bench.db, at(0))
+    markErased(bench.db, at(5))
+
+    expect(taken).toMatchObject({ result: { status: "ok", backups: { ...NO_BACKUPS, newestAt: "2026-10-09T09:00:00.000Z" } } })
+    expect(await peer.request(2, "health", {})).toMatchObject({
+      result: { status: "ok", backups: { ...NO_BACKUPS, newestAt: "2026-10-09T09:00:00.000Z", owed: true } }
+    })
   })
 })
 

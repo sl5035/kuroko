@@ -14,6 +14,7 @@ import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
+import type { Backups } from "./backups"
 import { type DevDependencies, devHandlers } from "./dev"
 import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
@@ -60,6 +61,8 @@ export interface HandlerDependencies extends DevDependencies {
   suggestions: Suggestions
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
+  /** How the backups of the data folder stand, whether or not this core keeps them. */
+  backups: Pick<Backups, "standing">
   /** Told once a key or a setting has changed, either of which can change the models the core uses. */
   configurationMayHaveChanged(): void
   /** Calls off whatever reads the account now. */
@@ -82,7 +85,7 @@ const CAPABILITIES: readonly string[] = []
 export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
   const { coreVersion, pid, schemaVersion, vectorSearch, db, clock, logger, loopDelay, secrets, catalog, models, startedAt, stop } =
     dependencies
-  const { stt, sessionService, meetingLog } = dependencies
+  const { stt, sessionService, meetingLog, backups } = dependencies
 
   /** Whether a model answers: the settings name one whose key is set, or a key is set for a provider that has one. */
   function answerModelIsSetUp(): boolean {
@@ -112,9 +115,10 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       return { protocolVersion: PROTOCOL_VERSION, coreVersion, capabilities: [...CAPABILITIES], pid }
     },
     health() {
+      const backupStanding = backups.standing()
       return {
-        // Without vector search the core still answers, from keyword search alone.
-        status: vectorSearch ? "ok" : "degraded",
+        // Without vector search the core still answers, from keyword search alone, and a backup that failed left the older ones.
+        status: vectorSearch && !backupStanding.failed ? "ok" : "degraded",
         coreVersion,
         uptimeMs: Math.round(clock.monotonic() - startedAt),
         schemaVersion,
@@ -124,7 +128,8 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
         sttProvider: stt.configured(),
         session: sessionService.standing().state,
         models: { answer: answerModelIsSetUp(), embedding: models.embedding() !== null },
-        vectors: vectorCounts()
+        vectors: vectorCounts(),
+        backups: backupStanding
       }
     },
     shutdown(_params, { afterResponse }) {

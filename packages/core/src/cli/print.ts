@@ -94,6 +94,7 @@ export function describeStatus(health: Health, accounts: Account[]): string {
     `background jobs: ${pending} waiting, ${running} running, ${failed} failed`,
     `speech-to-text: ${health.sttProvider ?? "not set up"}`,
     `session: ${health.session}`,
+    backupsLine(health.backups),
     ...(accounts.length === 0 ? ["sources: none"] : ["sources:", ...accounts.flatMap(accountLines).map((line) => `  ${line}`)])
   ])
 }
@@ -319,6 +320,13 @@ function factLine({ status, valueKind, text, category, validFrom, validTo, basis
   const named = `${text === "" ? "no name on record" : printable(text)}${category === null ? "" : ` (${printable(category)})`}`
   const days = validTo === null ? `since ${validFrom.slice(0, 10)}` : `${validFrom.slice(0, 10)} to ${validTo.slice(0, 10)}`
   return `  ${valueKind === "none" ? "none" : named}: ${days}${BEGAN[basis]}${status === "asserted" ? "" : `, ${status}`}`
+}
+
+/** When the newest backup was taken; that an erasure waits for a fresh one, and that the latest failed, only when so; the second folder. */
+function backupsLine({ newestAt, owed, failed, secondFolder }: Health["backups"]): string {
+  const owing = owed ? ", a fresh one owed after an erasure" : ""
+  const failing = failed ? ", the latest rewrite or copy failed" : ""
+  return `backups: newest ${newestAt ?? "none"}${owing}${failing}, second folder ${secondFolder}`
 }
 
 function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Meeting): string {

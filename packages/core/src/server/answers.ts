@@ -30,6 +30,8 @@ import type { RpcServer, ServiceHandlers } from "./rpc"
 export interface Answers extends AnswerEngine, PreparedAnswers {
   /** Stops every answer that is being worked out; each ends as cancelled before this returns. */
   cancelAll(): void
+  /** Whether an answer is being worked out. */
+  answering(): boolean
 }
 
 type AnswerHandlers = Pick<ServiceHandlers, "answer.ask" | "answer.cancel" | "answer.feedback" | "answer.get">
@@ -97,7 +99,8 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
     },
     cancelAll() {
       for (const answerId of [...running]) engine.cancel(answerId)
-    }
+    },
+    answering: () => running.size > 0
   }
 }
 

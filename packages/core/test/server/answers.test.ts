@@ -625,6 +625,25 @@ describe("a core's answers", () => {
     answers.cancelAll()
     expect(await peer.request(9, "answer.cancel", { answerId: first })).toEqual(successOf(9, { cancelled: false }))
   })
+
+  test("say that one is being worked out from its ask until its end, and that none is once the one held up was cancelled", async () => {
+    const { answers, llm, peer } = await answering()
+    llm.reply(ownerReply)
+    llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
+    const before = answers.answering()
+
+    answers.ask({ question: QUESTION, trigger: "typed" })
+    const asked = answers.answering()
+    await toldUntilDone(peer)
+    const ended = answers.answering()
+    const held = answers.ask({ question: QUESTION, trigger: "typed" })
+    // Told of five times while its reply pauses: its two stages, its source, its first line and what that line's check came to.
+    for (let events = 0; events < 5; events++) await peer.nextJson()
+    const holding = answers.answering()
+    answers.cancel(held)
+
+    expect([before, asked, ended, holding, answers.answering()]).toEqual([false, true, false, true, false])
+  })
 })
 
 describe("answer.feedback", () => {

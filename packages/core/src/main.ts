@@ -34,6 +34,7 @@ import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { type Answers, createAnswers, tellAnswersChanged } from "./server/answers"
+import { createBackups } from "./server/backups"
 import { createEmbeddingWork, EMBED_JOB, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
@@ -86,6 +87,11 @@ export interface StartCoreOptions {
    * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
    */
   cassette?: Cassette
+  /**
+   * Whether the core keeps its backups, daily and after each erasure with the file rewritten first: a core that runs until it is
+   * stopped does, and one started for a command or a test does not unless told.
+   */
+  backups?: boolean
 }
 
 /** A running core. */
@@ -110,6 +116,7 @@ interface Parts {
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
   connectors: ConnectorRegistry
+  keepsBackups: boolean
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
@@ -235,7 +242,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       sttProviders = STT_PROVIDERS,
       adapters = ADAPTERS,
       connectors = CONNECTORS,
-      cassette
+      cassette,
+      backups = false
     } = options
     return await serve({
       paths,
@@ -247,7 +255,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       devMethods,
       sttProviders,
       adapters: withCassette(adapters, cassette),
-      connectors
+      connectors,
+      keepsBackups: backups
     })
   } catch (err) {
     db?.close()
@@ -318,7 +327,7 @@ function prepareMeetings(
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
 async function serve(parts: Parts): Promise<Core> {
-  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors } = parts
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors, keepsBackups } = parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -474,6 +483,16 @@ async function serve(parts: Parts): Promise<Core> {
     answers
   )
   embedding.modelMayHaveChanged()
+  const backups = createBackups({
+    db,
+    paths,
+    clock,
+    logger,
+    timeMachine: platform.timeMachine,
+    secondFolder: () => settings()["backups.secondFolder"],
+    // A rewrite or a check holds the loop: no meeting in session and no answer being worked out may wait for it.
+    idle: () => meetings.sessionService.standing().state === "idle" && !answers.answering()
+  })
   const handlers = createHandlers({
     ...state,
     ...seams,
@@ -488,6 +507,7 @@ async function serve(parts: Parts): Promise<Core> {
     ...accounts,
     devMethods,
     startedAt,
+    backups,
     wake() {
       embedding.chunksMayWait()
       scheduler.wake()
@@ -538,6 +558,7 @@ async function serve(parts: Parts): Promise<Core> {
     try {
       // The store stays open until the background work has let go of it.
       await scheduler.stop()
+      await backups.stop()
       db.close()
       logger.info(SCOPE, "stopped", { uptimeMs: uptimeMs() })
     } finally {
@@ -551,6 +572,8 @@ async function serve(parts: Parts): Promise<Core> {
 
   try {
     logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
+    // Within the guard: the backups write their record as they begin, and a start that cannot write it must not go on serving.
+    if (keepsBackups) backups.start()
   } catch (err) {
     // A start that fails this late must not leave the socket serving a core that reported it could not start.
     await closeSocket()

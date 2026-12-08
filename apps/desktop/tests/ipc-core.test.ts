@@ -51,7 +51,8 @@ const HEALTH: MethodResult<"health"> = {
   sttProvider: null,
   session: "idle",
   models: { answer: true, embedding: true },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 /** Every setting as a new core has it, read from the protocol's table: the app keeps no list of the settings. */
 const SETTINGS_AS_NEW = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
