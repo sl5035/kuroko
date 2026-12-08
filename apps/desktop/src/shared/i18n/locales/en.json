@@ -130,7 +130,7 @@
  "Keyword search only: search by meaning was too slow this time.",
  "Kuroko",
  "Kuroko Settings",
- "Kuroko can send the speech-to-text provider you chose a list of names to listen for, so that it writes them right: your own terms first, then the people your sources named in the last 30 days, the titles of your open projects, the names of your repositories and your issue prefixes, as many as the provider takes well.",
+ "Kuroko can send the speech-to-text provider you chose a list of names to listen for, so that it writes them right: your own terms first, then the people your sources named in the last 30 days (also in items deleted or hidden since), the titles of your open projects, the names of your repositories and your issue prefixes, as many as the provider takes well.",
  "Kuroko can't start",
  "Kuroko can't tell which key to remove. Close the settings window, open it again, then remove the key.",
  "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line.",

@@ -102,6 +102,18 @@ describe("what flipping the switch sends", () => {
   })
 })
 
+describe("the words of the Key terms section", () => {
+  // A deletion does not move back when a person was last named, so the people of an item deleted or hidden since are still sent.
+  it("say that the people named in the last 30 days include those named in items deleted or hidden since", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const listed = JSON.parse(fs.readFileSync(path.resolve(here, "../src/shared/i18n/locales/en.json"), "utf8")) as string[]
+
+    expect(listed.filter((text) => text.includes("named in the last 30 days"))).toEqual([
+      expect.stringContaining("the people your sources named in the last 30 days (also in items deleted or hidden since), ")
+    ])
+  })
+})
+
 describe("the page of the check of key terms", () => {
   // The page sends its reader to a section and a control by its name: each has to be a text the window writes.
   it("names the section and its controls as the window writes them", () => {
