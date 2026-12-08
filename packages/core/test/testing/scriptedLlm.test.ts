@@ -625,6 +625,17 @@ describe("ScriptedLlm, embedding", () => {
     expect(llm.requests).toEqual([])
   })
 
+  test("answers one call with the count it is scripted to report in place of the words it was sent, and counts the words of the next", async () => {
+    const { llm } = setup()
+    const texts = ["The rollout starts on Monday.", "Theo owns billing."]
+    llm.embedReply([{ inputTokens: 250_000_000 }])
+
+    const counted = await llm.embed({ ...EMBED, texts })
+
+    expect(counted).toEqual({ vectors: texts.map((text) => hashEmbedding(text, 16)), inputTokens: 250_000_000 })
+    expect(await llm.embed({ ...EMBED, texts })).toEqual({ vectors: texts.map((text) => hashEmbedding(text, 16)), inputTokens: 8 })
+  })
+
   test("fails one call with a scripted failure, and answers the next", async () => {
     const { llm } = setup()
     const down = new ProviderError("openai", "unavailable", 503)
