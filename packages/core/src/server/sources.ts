@@ -17,7 +17,7 @@ import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
 import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
-import { queueSweeps } from "../ingest/sweep"
+import { queueSweeps, SWEEP_EVERY_MS } from "../ingest/sweep"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -35,7 +35,7 @@ import {
 import type { Db } from "../store/database"
 import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
 import { limitedUntil, setAsideCounts } from "../store/streamRuns"
-import { sweepsShown } from "../store/sweeps"
+import { confirmSweep, sweepsShown } from "../store/sweeps"
 import type { CallContext, ServiceHandlers } from "./rpc"
 
 export interface SourcesDependencies extends ConnectorSeams {
@@ -67,6 +67,7 @@ type SourcesHandlers = Pick<
   | "sources.pause"
   | "sources.resume"
   | "sources.syncNow"
+  | "sources.confirmSweep"
   | "sources.remove"
   | "sources.replaceCredential"
 >
@@ -90,6 +91,7 @@ const UNMANAGED = {
 const ANOTHER_HELD =
   "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
 const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
+const PAUSED = "the account is paused: resume it first"
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
@@ -278,10 +280,27 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     "sources.syncNow"({ accountId }) {
       const { account, state } = own(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
-      if (account.status === "paused") throw new RpcError("conflict", "the account is paused: resume it first")
+      if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       // Nothing the listing says of the account changes by this, so nobody is told.
       db.transaction(() => queueStreams(seams, accountId, state.streams))
       wake()
+      return {}
+    },
+    "sources.confirmSweep"({ accountId, stream, at }, context) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status === "paused") throw new RpcError("conflict", PAUSED)
+      const now = clock.now()
+      db.transaction(() => {
+        // The time names the sweep the list showed, so that a later one that took its place is not let go on by it.
+        const confirmed = { heldAt: at, dueAt: isoTime(now + SWEEP_EVERY_MS), at: isoTime(now) }
+        if (!state.streams.includes(stream) || !confirmSweep(db, { accountId, stream }, confirmed)) {
+          throw new RpcError("conflict", "no sweep of that stream and time waits to be confirmed: list the sources again")
+        }
+        queueRefetches(seams, accountId, state.streams)
+      })
+      wake()
+      changed(context, accountId)
       return {}
     },
     "sources.remove"({ accountId }, context) {

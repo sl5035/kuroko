@@ -4,7 +4,7 @@ import type { EventKind, ItemRef, SourceEvent } from "../../src/connectors/contr
 import { StreamGoneError } from "../../src/connectors/errors"
 import { readHead, readSweep, type Db, type StreamRef } from "../../src/store/index"
 import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { comment, issue, MINUTE } from "../ingest/support"
+import { comment, HOUR, issue, MINUTE } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import {
   caughtUp,
@@ -23,6 +23,9 @@ import {
 } from "./support"
 
 const DAY = 86_400_000
+// Twenty-five issues, and the 21 of them that a listing of the first four leaves out.
+const TWENTY_FIVE = Array.from({ length: 25 }, (_, n) => issue(`issue-${String(n + 1).padStart(2, "0")}`))
+const UNLISTED = TWENTY_FIVE.slice(4).map(({ objectId }) => objectId)
 
 /** A tracker that goes by `linear` and lists the kinds given, for a core to be handed in the fixture's place. */
 function listingTracker(listed: EventKind[] = ["issue"]): ScriptedSource {
@@ -54,14 +57,17 @@ function pausedListing(): ScriptedSource {
   return tracker
 }
 
-/** Twenty-five issues, of which the tracker's listing names the first four: a sweep misses 21 of the 25, and is held back. */
+/**
+ * The twenty-five issues, of which the tracker's listing names the first four and its read by id answers each other as out of
+ * sight: a sweep misses 21 of the 25, and is held back.
+ */
 function mostlyUnlisted(): ScriptedSource {
   const tracker = listingTracker()
-  const events = Array.from({ length: 25 }, (_, n) => issue(`issue-${String(n + 1).padStart(2, "0")}`))
-  tracker
+  const script = tracker
     .stream("issues")
-    .yields(events)
-    .lists(page(events.slice(0, 4)))
+    .yields(TWENTY_FIVE)
+    .lists(page(TWENTY_FIVE.slice(0, 4)))
+  for (const objectId of UNLISTED) script.answers(objectId, "hidden")
   return tracker
 }
 
@@ -127,6 +133,13 @@ function streamJobs(db: Db) {
 /** How each run of a core's sweep that went past its secrets ended, in order. */
 function sweepOutcomes({ platform }: TestCore): unknown[] {
   return platform.logger.records.flatMap((record) => (record.event === "sweep_run" ? [record.fields.outcome] : []))
+}
+
+/** The objects whose newest version the store holds as out of sight, in the order of their ids. */
+function outOfSight(db: Db): string[] {
+  return db
+    .all<{ objectId: string }>("SELECT object_id AS objectId FROM object_head WHERE op = 'absent' ORDER BY object_id")
+    .map(({ objectId }) => objectId)
 }
 
 /** How many rows a table holds. */
@@ -286,5 +299,68 @@ describe("a core that sweeps the streams it reads", () => {
     expect(sweepOutcomes(testCore)).toEqual(["failed", "compared"])
     expect(listedFrom(tracker)).toEqual([null, null])
     expect((await listedIssues(client, accountId))?.sweepFailed).toBeNull()
+  })
+
+  test("a held sweep is read once it is confirmed, and a second confirmation is refused", async () => {
+    const tracker = mostlyUnlisted()
+    const { testCore, client, db, accountId, told } = await sweptApart(tracker)
+    const at = (await listedIssues(client, accountId))?.sweepHeld?.at ?? ""
+    const before = { fetched: fetched(tracker), hidden: outOfSight(db) }
+
+    await client.call("sources.confirmSweep", { accountId, stream: "issues", at })
+    await caughtUp(testCore, db)
+
+    expect(before).toEqual({ fetched: [], hidden: [] })
+    // Each of the 21 is asked for by id in one read, and the source's answer decides: here, each is out of sight.
+    expect(fetched(tracker)).toEqual([UNLISTED])
+    expect(outOfSight(db)).toEqual(UNLISTED)
+    expect(await listedIssues(client, accountId)).toMatchObject({ sweepHeld: null, setAside: 0 })
+    expect(told).toEqual([[accountId], [accountId]])
+    await expect(client.call("sources.confirmSweep", { accountId, stream: "issues", at })).rejects.toMatchObject({
+      code: "conflict",
+      message: "no sweep of that stream and time waits to be confirmed: list the sources again"
+    })
+    expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("a confirmation an hour later puts the next sweep a day after itself", async () => {
+    const tracker = mostlyUnlisted()
+    const { testCore, client, db, accountId, clock } = await sweptApart(tracker)
+    const at = (await listedIssues(client, accountId))?.sweepHeld?.at ?? ""
+    clock.advance(HOUR)
+    await caughtUp(testCore, db)
+    await client.call("sources.confirmSweep", { accountId, stream: "issues", at })
+    await caughtUp(testCore, db)
+
+    clock.advance(DAY - 1)
+    await caughtUp(testCore, db)
+    const nearly = listedFrom(tracker).length
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    // The job that waited a day from the held sweep found the next one not due yet, and waited for it.
+    expect([nearly, listedFrom(tracker).length]).toEqual([1, 2])
+    expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("a core started after the sweep was held takes the confirmation under the time the list names", async () => {
+    const tracker = mostlyUnlisted()
+    const temp = ownTempHome()
+    const first = await sweptApart(tracker, temp)
+    const { db, accountId, clock } = first
+    await stopped(first.testCore)
+    clock.advance(1_000)
+    const second = await coreOver(tracker, clock, temp)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
+    const at = (await listedIssues(second.client, accountId))?.sweepHeld?.at
+
+    await second.client.call("sources.confirmSweep", { accountId, stream: "issues", at: at ?? "" })
+    await caughtUp(second, db)
+
+    expect(at).toBe(sinceStart(DAY + MINUTE))
+    expect(fetched(tracker)).toEqual([UNLISTED])
+    expect(outOfSight(db)).toEqual(UNLISTED)
+    expect(failedJobs(second)).toEqual([])
   })
 })

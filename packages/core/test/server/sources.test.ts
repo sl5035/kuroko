@@ -1,4 +1,12 @@
-import { EVENTS, JSON_RPC_SUCCESS_RESPONSE_SCHEMA, JSON_RPC_VERSION, type MethodName, type MethodResult, METHODS } from "@kuroko/protocol"
+import {
+  type ErrorCode,
+  EVENTS,
+  JSON_RPC_SUCCESS_RESPONSE_SCHEMA,
+  JSON_RPC_VERSION,
+  type MethodName,
+  type MethodResult,
+  METHODS
+} from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import type { CheckResult } from "../../src/connectors/contract"
@@ -19,12 +27,14 @@ import {
   insertManagedAccount,
   leaseJob,
   listStreams,
+  markStreamBlocked,
   markStreamError,
   markStreamOk,
   openJob,
   planSweep,
   readAccount,
   readAccountState,
+  readSweep,
   saveAccountConfig,
   saveCheckAnswer,
   saveCheckError,
@@ -155,6 +165,7 @@ const ANOTHER_HELD =
 const NOT_CHECKED = "the account's credential has not passed a check: check it first"
 const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
 const RESTS = "the account is paused: resume it first"
+const NO_SWEEP_WAITS = "no sweep of that stream and time waits to be confirmed: list the sources again"
 // An event that says an account changed, as it travels to a connection that asked to hear of it.
 const CHANGED_SCHEMA = z.strictObject({
   jsonrpc: z.literal(JSON_RPC_VERSION),
@@ -396,6 +407,12 @@ const NAMING_AN_ACCOUNT: [method: MethodName, params: (accountId: string) => unk
   ["sources.pause", (accountId) => ({ accountId }), { refused: NOT_SET_UP, passed: NOT_SET_UP }],
   ["sources.resume", (accountId) => ({ accountId }), { refused: NOT_SET_UP, passed: NOT_SET_UP }],
   ["sources.syncNow", (accountId) => ({ accountId }), { refused: NOT_SET_UP, passed: NOT_SET_UP, paused: RESTS }],
+  // No way of standing holds a sweep back, so even an account that is read has none to confirm.
+  [
+    "sources.confirmSweep",
+    (accountId) => ({ accountId, stream: "issues", at: afterMs(0) }),
+    { refused: NOT_SET_UP, passed: NOT_SET_UP, connected: NO_SWEEP_WAITS, paused: RESTS }
+  ],
   ["sources.remove", (accountId) => ({ accountId }), {}],
   ["sources.replaceCredential", (accountId) => ({ accountId, secrets: { token: OTHER_TOKEN } }), {}]
 ]
@@ -2135,6 +2152,99 @@ describe("sources.syncNow", () => {
   })
 })
 
+describe("sources.confirmSweep", () => {
+  const ISSUES: StreamRef = { accountId: OWN, stream: "issues" }
+
+  /** Has the core's own account stand that way, with the sweep of its issues held back at the bench's start: its id. */
+  function heldAs(bench: Bench, standing: Standing): string {
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    STANDS[standing].stand(bench.db)
+    holdSweep(bench.db, ISSUES, 0)
+    return OWN
+  }
+
+  test.each<[code: ErrorCode, as: string, stand: (bench: Bench) => string, message: string]>([
+    ["not_found", "is unknown", () => OTHER, NOT_THE_CORES],
+    [
+      "not_found",
+      "is not the core's to change",
+      (bench) => {
+        holdSweep(bench.db, { accountId: ACCOUNT, stream: "issues" }, 0)
+        return ACCOUNT
+      },
+      NOT_THE_CORES
+    ],
+    ["conflict", "is not set up", (bench) => heldAs(bench, "passed"), NOT_SET_UP],
+    ["conflict", "is paused", (bench) => heldAs(bench, "paused"), RESTS]
+  ])("is refused as %s for an account that %s", async (code, _as, stand, message) => {
+    const bench = openBench()
+    const accountId = stand(bench)
+    const { peer, told, wakes } = await serving(bench)
+    const before = [rows(bench.db, "sweep"), rows(bench.db, "job")]
+
+    const refusal = await peer.request(1, "sources.confirmSweep", { accountId, stream: "issues", at: afterMs(0) })
+
+    expect(refusal).toEqual(errorOf(1, code, message))
+    // A sweep that waited still waits.
+    expect([rows(bench.db, "sweep"), rows(bench.db, "job")]).toEqual(before)
+    expect([await told(), wakes()]).toEqual([[], 0])
+  })
+
+  test("is refused when no sweep of that stream and time waits", async () => {
+    const bench = openBench()
+    heldAs(bench, "connected")
+    saveAccountConfig(bench.db, OWN, { containers: ["issues", "comments"], since: null, options: {} }, ["issues", "comments"])
+    planSweep(bench.db, { accountId: OWN, stream: "comments" }, { dueAt: afterMs(86_400_000), at: at(0) })
+    // A stream that is read no more keeps the row of its sweep, held back or not.
+    holdSweep(bench.db, { accountId: OWN, stream: "archive" }, 0)
+    const { peer, told, wakes } = await serving(bench)
+    const before = [rows(bench.db, "sweep"), rows(bench.db, "job")]
+    const confirm = (id: number, stream: string, heldAt: string): Promise<unknown> =>
+      peer.request(id, "sources.confirmSweep", { accountId: OWN, stream, at: heldAt })
+
+    const refusals = [
+      await confirm(1, "archive", afterMs(0)),
+      await confirm(2, "comments", afterMs(0)),
+      await confirm(3, "issues", afterMs(1)),
+      await confirm(4, "issues", afterMs(-1))
+    ]
+
+    expect(refusals).toEqual([1, 2, 3, 4].map((id) => errorOf(id, "conflict", NO_SWEEP_WAITS)))
+    expect([rows(bench.db, "sweep"), rows(bench.db, "job")]).toEqual(before)
+    expect([await told(), wakes()]).toEqual([[], 0])
+  })
+
+  test("releases the held sweep to the re-read, puts the next sweep a day on, and tells that the list changed", async () => {
+    const bench = openBench()
+    heldAs(bench, "connected")
+    const { peer, told, wakes, wiring } = await serving(bench)
+    const held = readSweep(bench.db, ISSUES)
+    bench.clock.advance(3_600_000)
+
+    const answer = await peer.request(1, "sources.confirmSweep", { accountId: OWN, stream: "issues", at: afterMs(0) })
+
+    expect(answer).toEqual(successOf(1, {}))
+    expect(held).toMatchObject({ phase: "held", heldAt: afterMs(0), dueAt: afterMs(86_400_000), judged: 25, missing: 21 })
+    expect(readSweep(bench.db, ISSUES)).toEqual({ ...held, phase: "reading", heldAt: null, dueAt: afterMs(3_600_000 + 86_400_000) })
+    expect(jobs(bench)).toEqual([{ kind: "refetch", key: `${OWN}:issues`, status: "pending", runAt: afterMs(3_600_000) }])
+    expect([await told(), wakes(), wiring()]).toEqual([[[OWN]], 1, []])
+  })
+
+  test("releases the held sweep of a stream whose own read the source refused, as of any other", async () => {
+    const bench = openBench()
+    heldAs(bench, "connected")
+    markStreamBlocked(bench.db, ISSUES, { code: "forbidden", at: at(1) })
+    const { peer, told } = await serving(bench)
+
+    const answer = await peer.request(1, "sources.confirmSweep", { accountId: OWN, stream: "issues", at: afterMs(0) })
+
+    // What was released waits, as what is set aside waits, for a read of the stream that reaches its window's end.
+    expect(answer).toEqual(successOf(1, {}))
+    expect(readSweep(bench.db, ISSUES)).toMatchObject({ phase: "reading", heldAt: null })
+    expect(await told()).toEqual([[OWN]])
+  })
+})
+
 describe("sources.remove", () => {
   const REMOVAL = { kind: "disconnect", key: OWN, status: "pending" }
 
@@ -2638,9 +2748,9 @@ describe("each method answers as the account stands", () => {
     return serving(bench)
   }
 
-  test("has a cell for each of the eight methods in each of the four ways, eight of them a conflict", () => {
-    expect(CELLS).toHaveLength(8 * 4)
-    expect(CELLS.filter((cell) => cell.conflict !== undefined)).toHaveLength(8)
+  test("has a cell for each of the nine methods in each of the four ways, twelve of them a conflict", () => {
+    expect(CELLS).toHaveLength(9 * 4)
+    expect(CELLS.filter((cell) => cell.conflict !== undefined)).toHaveLength(12)
   })
 
   test.each(CELLS.filter((cell) => cell.conflict === undefined))("$method is answered for an account that is $as", async (cell) => {

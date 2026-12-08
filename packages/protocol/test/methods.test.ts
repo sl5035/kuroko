@@ -195,6 +195,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "sources.pause": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.confirmSweep": { params: { accountId: "01JE0ACCT00000000000000001", stream: "channel:design", at: LATER }, result: {} },
   "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.replaceCredential": {
     params: { accountId: "01JE0ACCT00000000000000001", secrets: { token: "made-up-token-of-a-sample" } },
@@ -329,6 +330,7 @@ describe("the method table", () => {
       "sources.pause",
       "sources.resume",
       "sources.syncNow",
+      "sources.confirmSweep",
       "sources.remove",
       "sources.replaceCredential",
       "answer.ask",
@@ -344,7 +346,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -358,6 +360,7 @@ describe("the method table", () => {
       "sources.pause",
       "sources.resume",
       "sources.syncNow",
+      "sources.confirmSweep",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -1048,6 +1051,37 @@ describe("the method table", () => {
       expect(result.safeParse({ accountId }).success).toBe(false)
       expect(result.safeParse({ checking: true }).success).toBe(false)
       expect(result.safeParse({ status: "connected" }).success).toBe(false)
+    })
+  })
+
+  describe("sources.confirmSweep", () => {
+    const { params, result } = METHODS["sources.confirmSweep"]
+    const confirmed = { accountId: "01JE0ACCT00000000000000001", stream: "issues:team-quoll", at: TIME }
+
+    it("a stream's name of 1,000 characters is taken and one of 1,001 is not", () => {
+      const named = (length: number) => ({ ...confirmed, stream: "s".repeat(length) })
+
+      expect(params.parse(named(1))).toStrictEqual(named(1))
+      expect(params.parse(named(1_000))).toStrictEqual(named(1_000))
+      expect(params.safeParse(named(1_001)).success).toBe(false)
+    })
+
+    it.each([
+      ["no account", { stream: confirmed.stream, at: TIME }],
+      ["an empty account id", { ...confirmed, accountId: "" }],
+      ["no stream", { accountId: confirmed.accountId, at: TIME }],
+      ["a stream named by nothing", { ...confirmed, stream: "" }],
+      ["no time: it names the sweep that waits", { accountId: confirmed.accountId, stream: confirmed.stream }],
+      ["a time that is none", { ...confirmed, at: "yesterday" }],
+      ["a time as a number", { ...confirmed, at: 1_772_442_000_000 }],
+      ["a member more", { ...confirmed, missing: 21 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what came of it is in the list of accounts", () => {
+      expect(result.safeParse({ sweepHeld: null }).success).toBe(false)
+      expect(result.safeParse({ confirmed: true }).success).toBe(false)
     })
   })
 
@@ -1777,6 +1811,7 @@ describe("the method table", () => {
       | "sources.pause"
       | "sources.resume"
       | "sources.syncNow"
+      | "sources.confirmSweep"
       | "sources.remove"
       | "sources.replaceCredential"
       | "answer.ask"
@@ -1957,6 +1992,8 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<
       Record<string, never>
     >()
+    expectTypeOf<MethodParams<"sources.confirmSweep">>().toEqualTypeOf<{ accountId: string; stream: string; at: string }>()
+    expectTypeOf<MethodResult<"sources.confirmSweep">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.replaceCredential">>().toEqualTypeOf<{
       accountId: string
       secrets: Partial<Record<SourceSecretSlot, string>>

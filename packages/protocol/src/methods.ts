@@ -357,6 +357,14 @@ export const METHODS = {
   "sources.pause": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   "sources.resume": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   "sources.syncNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Lets the sweep of one stream that sources.list shows as held go on: each missing item is asked for by id, and the source's
+  // answer decides what becomes of it. `at` names the sweep as listed; `conflict` when no sweep of that time waits.
+  "sources.confirmSweep": {
+    params: z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, stream: z.string().min(1).max(1_000), at: TIME_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
   // Takes the account out of every listing at once, and everything read through it in the background. The shell drops
   // its credential from the vault, so this is kept from windows.
   "sources.remove": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
