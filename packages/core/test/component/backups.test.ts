@@ -4,10 +4,10 @@ import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
-import { MIGRATIONS, openStore, startBackupState } from "../../src/store/index"
-import { FakeClock, MemoryLogger, type TempHome, type TestCore, type TestCoreOptions } from "../../src/testing/index"
+import { backupDatabase, markErased, markRewritten, MIGRATIONS, openStore, startBackupState } from "../../src/store/index"
+import { FakeClock, MemoryLogger, ScriptedStt, type TempHome, type TestCore, type TestCoreOptions } from "../../src/testing/index"
 import { filesHolding, ownTempHome } from "../platform/support"
-import { eventLoopTurn, ownTestCore } from "../server/support"
+import { eventLoopTurn, ownTestCore, STT_KEYS } from "../server/support"
 import { tempDir } from "../store/support"
 
 type BackupStanding = MethodResult<"health">["backups"]
@@ -168,6 +168,27 @@ describe("the backups of a core that keeps them", () => {
     expect(backupEvents(testCore)).toEqual(["rewritten", "backup_taken"])
   })
 
+  test("keep owing, at a start that restores nothing, the fresh backup an erasure rewritten before the stop waits for, and take it alone at the first look", async () => {
+    const temp = ownTempHome()
+    const db = openStore({ paths: temp.paths, clock: new FakeClock(START), logger: new MemoryLogger(), vecExtensionPath: null })
+    // As a core that stopped after the rewrite and before the fresh copy leaves its store, with a backup from before the erasure.
+    const older = backupDatabase(db, { dir: temp.paths.backupsDir, clock: new FakeClock(START - 7_200_000), logger: new MemoryLogger() })
+    markErased(db, iso(START - 3_600_000))
+    markRewritten(db, 1)
+    db.close()
+
+    const testCore = await backingUpCore({}, temp)
+    expect(await backupsOf(testCore)).toEqual({ ...NONE_YET, newestAt: iso(START - 7_200_000), owed: true })
+    testCore.platform.clock.advance(60_000)
+    const fresh = await newBackup(testCore, iso(START - 7_200_000))
+
+    expect(path.basename(older)).toBe(backupAt(START - 7_200_000))
+    expect(fresh).toBe(iso(START + 60_000))
+    expect(backupsIn(testCore)).toEqual([backupAt(START + 60_000)])
+    expect(await backupsOf(testCore)).toEqual({ ...NONE_YET, newestAt: fresh })
+    expect(backupEvents(testCore)).toEqual(["backup_taken"])
+  })
+
   test("wait while a meeting is in session or paused, and take the backup that is due at the next look once it has finished", async () => {
     const testCore = await backingUpCore({}, overdueFolder())
     const { client, platform } = testCore
@@ -185,6 +206,32 @@ describe("the backups of a core that keeps them", () => {
 
     expect([live, paused, beforeTheNextLook]).toEqual([NONE_YET, NONE_YET, NONE_YET])
     expect(await newBackup(testCore)).toBe(iso(START + 660_000))
+  })
+
+  test("wait while a meeting is finishing, and take the backup that is due at the next look once it has ended", async () => {
+    // A stream asked to finish stays open until the test closes it, so the session stays finishing until then.
+    const stt = new ScriptedStt({ holdFinish: true })
+    const testCore = await backingUpCore({ stt, secrets: memorySecrets(STT_KEYS) }, overdueFolder())
+    const { client, platform } = testCore
+    await client.call("session.start", { source: "audio" })
+    client.sendAudio({ channel: 1, firstSample: 0, samples: new Int16Array(320) })
+    // A second before the first look: the session waits 2.5 s at most for its streams, and finishes by itself after that.
+    advanceTo(testCore, START + 59_000)
+
+    const finished = client.call("session.finish", {})
+    const finishing = await client.call("session.get", {})
+    platform.clock.advance(1_000)
+    const atTheLook = { session: await client.call("session.get", {}), backups: await backupsOf(testCore) }
+    stt.last().close()
+    await finished
+    platform.clock.advance(299_999)
+    const beforeTheNextLook = await backupsOf(testCore)
+    platform.clock.advance(1)
+
+    expect(finishing.state).toBe("finishing")
+    expect(atTheLook).toEqual({ session: finishing, backups: NONE_YET })
+    expect(beforeTheNextLook).toEqual(NONE_YET)
+    expect(await newBackup(testCore)).toBe(iso(START + 360_000))
   })
 
   test("wait while an answer is being worked out, and take the backup that is due at the next look once it has ended", async () => {
