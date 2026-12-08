@@ -35,13 +35,13 @@ The code is in `src/main/supervisor`.
 ## The bridge
 
 - **One typed contract.** `src/shared/ipc.ts` lists every channel, and a test fails when the interface does not use one. The preload forwards only those. Every handler rejects a sender that is not one of the app's own top-level frames (`src/main/bridge/guard.ts`).
-- **Windows hold no state.** Services in `src/main/services` take their collaborators in a `deps` object, so tests pass stand-ins.
+- **Windows hold no state.** Many of the shell's parts, such as the supervisor, the vault, the meeting's controller and the capture manager, take their collaborators in a `deps` object, so tests pass stand-ins. The three files in `src/main/services`, the logger, the shell's settings and the screen's capture, take none.
 - **A window reaches the core through the shell, and only for what the protocol marks for windows** (`src/main/bridge/core.ts`). `window.api.core.call(method, params)` asks on `core:call`. The shell refuses a method that is not in the protocol's `WINDOW_METHODS`, checks the parameters against that method's schema, and only then calls the core over the supervisor's connection.
 - A call resolves to `{ ok: true, result }` or `{ ok: false, error: { code, messageKey } }` and never rejects. The code is `unavailable` while the core is not ready, and when it has not answered within 15 seconds. A developer's message never reaches a window.
 - A call that is given up stays with the core. If the core then answers an `answer.ask` after all, the relay stops that answer (`answer.cancel`), so nothing is worked out or sent to a model unseen.
 - Each time the core becomes ready, the shell subscribes to the protocol's `WINDOW_EVENTS` and passes each event to every window on `core:event`. `core:state` tells a window the core's state and the reason for it. The interface's hooks (`useCoreStatus`, `useCoreCall`, `useCoreSettings`) are in `src/renderer/lib/core.ts`.
 - **A method or an event a window needs is marked in the protocol, and nowhere in the app:** give it `window: true` in the protocol's table, which the bridge, its types and its tests read. Mark a method only when a window is to call it itself. What the shell has a part in, as in running a meeting, connecting a source, replacing its credential or removing it, a window asks of the shell.
-- Of the shell's own settings a window can change only what to listen to and the microphone (`rendererSettingsPatch`), and the microphone only back to the default: no window on screen may use a device, so none can list the microphones by name.
+- Of the shell's own settings a window can change only what to listen to and the microphone (`rendererSettingsPatch`, which takes any device id of up to 256 characters). The panel offers the microphone only back to the default: no window on screen may use a device, so none can list the microphones by name.
 - **The shell and the interface share code only through `src/shared`,** which imports from neither. The interface (`src/renderer`, `src/capture`) and `src/shared` import no `electron` and no Node built-in, and take only types from the protocol, with `import type`: any other import puts the protocol's schemas and their library into every window's script. The lint enforces this (`eslint.config.js`), and refuses the worklet (`src/capture/worklet.ts`) every global the audio thread lacks.
 
 ## Windows and focus
@@ -178,8 +178,8 @@ In a live meeting:
 
 ## Logging
 
-- The shell's log is written by `src/main/services/logger.ts`. Anything shaped like a key or a token is cut short before a line is written (`redact`).
-- **Content stays out of the log.** Of an error the shell logs its code or its name and never its message, which could quote anything (`errorLabel`). Of a call it refused, the bridge logs the code, and the method only when it is a name from the protocol's table.
+- The shell's log is written by `src/main/services/logger.ts`. Only what is shaped like a model's key (`sk-`) or follows `Bearer` or `Token` is cut short before a line is written (`redact`).
+- **Content stays out of the log.** Of an error most of the shell logs its code or its name (`errorLabel`), never its message, which could quote anything. A bridge handler that throws, a start that fails, a settings file that cannot be read or written, a toolbar position that cannot be saved and an error nothing caught still log the message. Of a call it refused, the bridge logs the code, and the method only when it is a name from the protocol's table.
 - A window's console warnings and errors, and what it sends on `app:log`, go to the same file.
 - **Where a secret is typed, a window logs words alone.** A window's line is written with whatever it brings, and `redact` cuts short only what is shaped like a model's key or follows `Bearer` or `Token`. So a file of the interface in which a secret is typed or sent logs a level, a scope and a message that are each written out, and `tests/no-secret-logged.test.ts` fails when it logs anything else, on `app:log` or on its console.
 

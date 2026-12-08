@@ -19,7 +19,7 @@ Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run
 ## How it works
 
 - **One Mac, one user, your own keys.** Answers a model writes, embeddings and speech-to-text are cloud APIs you configure, and no AI model runs on your Mac. Everything Kuroko stores stays there, with no Kuroko server and no telemetry.
-- **Three parts.** The windows draw and capture audio; the app's main process keeps the windows, the macOS permissions and your keys, sealed with the Keychain; a separate process, the core, holds what Kuroko knows and answers. They talk over a private socket, with no network port.
+- **Three parts.** The windows draw and capture audio; the app's main process keeps the windows, the macOS permissions and your keys, sealed with the Keychain; a separate process, the core, holds what Kuroko knows and answers. The two processes talk over a private socket, with no network port.
 
 ## Run it
 
@@ -64,7 +64,7 @@ Work is branched from `dev` and merged back into it. `dev` goes to `main` only f
 
 ## The research question
 
-When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says: an answer reads it for a plain question about one issue, and the answer model gets it among the excerpts for up to three issues they name. Nothing yet compares the two; the evaluation measures search alone.
+When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says: an answer reads it for a plain question about one issue, and the answer model gets it among the excerpts for up to three issues they name. Nothing yet compares the two or scores answers.
 
 The work is a final project for COMS E6998-007 at Columbia University, Fall 2026.
 

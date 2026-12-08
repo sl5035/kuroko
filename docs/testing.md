@@ -20,7 +20,7 @@ Paths are from `apps/desktop`.
 - Every launch is given Chromium's `--use-mock-keychain`: the vault seals with a stand-in for the Keychain's key, and no test reads or writes a real keychain.
 - Most tests also connect to the app's core as a client of their own (`connectWhenServed`), to set it up and to check a window against what the core holds.
 - The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. It keeps each list of key terms a stream asks it to listen for, and answers each as Deepgram does. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key. It tells the check of a line from a question by the reply that is asked for: it says that its own line is supported, pointing at the segments, when the excerpts the line cites hold what the line says, and that a line is not stated in every other case. `requests()` lists such a request as a check, with the text of everything it brought (`sent`), where a test looks for what no check may carry. A test can have it find against every line put to it from then on (`findAgainstLines`): it then says that the first segment of an excerpt the line cites says otherwise. The stand-in for Linear (`e2e/support/linearServer.ts`) answers the core's requests from that made-up workspace as a first read finds it, with the answers the core's own tests use (`@kuroko/core/linear-stand-in`). It accepts any key, and notes the one each request carried.
-- 28 tests end by reading the app's two logs for what was said, asked or answered in them, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
+- 28 tests end by reading the app's two logs for what was said, asked or answered in them, typed into Notes, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
 - The helpers have unit tests of their own (`tests/e2e-support.test.ts`), which `pnpm check` runs.
 
 ### When a test skips itself or checks less
@@ -48,7 +48,7 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 
 ### What runs on CI
 
-- `.github/workflows/ci.yml` runs `pnpm check` (lint, format, typecheck and unit tests) on Linux, on every pull request and on every push to `dev`, where work is merged, and to `main`, where `dev` goes for a release. It runs none of these tests.
+- `.github/workflows/ci.yml` runs `pnpm check` (lint, format, typecheck, the check of the sample workspace's files and unit tests) on Linux, on every pull request and on every push to `dev`, where work is merged, and to `main`, where `dev` goes for a release. It runs none of these tests.
 - `.github/workflows/mac.yml` runs `pnpm e2e` on GitHub's `macos-latest` runner, on a pull request that changes `apps/desktop/**`, `packages/**`, `pnpm-lock.yaml` or that workflow file, and on the same pushes. `CI` is set there, so the test of the capture's frames never runs on it.
 
 ### What no test of the whole app covers
@@ -113,7 +113,7 @@ Four tests of what the toolbar, the Transcript tab and the Meetings section show
 
 ### e2e/citedAnswer.spec.ts
 
-Nine tests on the scripted model provider. `shell.openExternal` is replaced, so no browser starts.
+Nine tests on the scripted model provider. The three that open a source replace `shell.openExternal`, so no browser starts.
 
 - A key typed into Keys has the core embed the sample workspace and answer who owns the billing migration as `Cited`, with the tracker issue behind its chip, whose address Open hands the system. The answer's one line is put to the provider once to be checked, and the panel then shows it as Confirmed, with why as that word's title. A question that no source mentions ends as not recorded, with no text request and no check sent.
 - A plain question about one issue by its key, "Who owns ENG-101?", is answered from the issue's record: the line the core writes, with the day the issue changed hands and who had it before, cites the issue, and its chip says From the record, in the green of Confirmed, with the record's sentence as its title. No word of a model's check is in the answer, and the scripted provider gets no request for it: no question, no check and nothing to embed.
@@ -126,7 +126,7 @@ Nine tests on the scripted model provider. `shell.openExternal` is replaced, so 
 
 ### e2e/meetingAnswer.spec.ts
 
-Six tests on the scripted model provider. A client of the test's own runs the meeting in five. In the other it is started with Listen on the stand-in microphone, where only the user is heard.
+Six tests, five of them on the scripted model provider. A client of the test's own runs the meeting in five. In the other it is started with Listen on the stand-in microphone, where only the user is heard.
 
 - Nothing is answered before Answer is pressed. Pressed, the core takes the last thing the other side said, shown as Heard, and never the user's own line. In the meeting started with Listen it is refused in words, also once the provider has said a line of the user's, which is checked only where audio flows.
 - The model is sent the meeting's lines as the conversation so far and no excerpt of the meeting, also with a question typed while the meeting is live.
