@@ -864,6 +864,28 @@ describe("an item set aside to be read again", () => {
     expect(failing(db)).toEqual([])
   })
 
+  test("a credential the source refuses by id is the account's check problem, told once, and changes no count", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").fetches({ fail: new AuthFailedError() })
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    setAside(db, "b")
+    const before = failing(db)
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(readAccountState(db, OWN)?.check?.answer?.problem).toBe("auth_failed")
+    expect(desk.changed).toEqual([OWN])
+    // The check of a replaced credential asks for the re-read again, and nothing before it does.
+    expect({ jobs: rereads(db), failures: failing(db), events: storedEvents(db), records: runRecords(desk.bench) }).toEqual({
+      jobs: [],
+      failures: before,
+      events: [],
+      records: [runRecord(1, { outcome: "auth_failed" })]
+    })
+  })
+
   test("a read that was called off while it answered stores nothing", async () => {
     const tracker = new ScriptedSource({ source: SOURCE })
     tracker.stream("issues").fetches({ pauseMs: 5_000 }).answers("b", issue("b"))

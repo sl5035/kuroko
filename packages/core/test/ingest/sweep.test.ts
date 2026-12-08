@@ -2,10 +2,12 @@ import { sourceSecretName } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { sourceEventSchema, type Connector, type EventKind, type ItemRef, type SourceEvent } from "../../src/connectors/contract"
 import {
+  AuthFailedError,
   CursorExpiredError,
   ForbiddenError,
   RateLimitedError,
   SchemaDriftError,
+  SecretNotHeldError,
   StreamGoneError,
   UnavailableError
 } from "../../src/connectors/errors"
@@ -39,6 +41,7 @@ import {
   markStreamOk,
   openJob,
   planSweep,
+  readAccountState,
   readFailure,
   readHead,
   readStream,
@@ -1095,6 +1098,35 @@ describe("a sweep", () => {
       sweepRecord({ outcome: "compared", steps: 2, judged: 3, missing: 0 })
     ])
   })
+
+  test.each<[string, Error, { outcome: string; problem: string | null; changed: string[] }]>([
+    ["refused", new AuthFailedError(), { outcome: "auth_failed", problem: "auth_failed", changed: [OWN] }],
+    ["not held", new SecretNotHeldError("token"), { outcome: "secret_not_held", problem: null, changed: [] }]
+  ])(
+    "a credential %s while the listing is under way leaves the sweep where it stood, shows no failure and asks for no run",
+    async (_what, err, ended) => {
+      const desk = openDesk()
+      const { db, clock } = desk.bench
+      const ids = idsOf(3)
+      readThrough(desk, "issues", issuesOf(ids))
+      desk.tracker.stream("issues").lists(page(ids.slice(0, 2)), { fail: err }, page(ids.slice(2)))
+      clock.advance(DAY)
+
+      await jobsDue(desk)
+
+      expect(readSweep(db, ISSUES)).toMatchObject({ phase: "listing", cursor: 1, failed: null })
+      expect(sweepRecords(desk.bench)).toStrictEqual([sweepRecord({ outcome: ended.outcome })])
+      // A refusal is the account's check problem from here on, and is told; a secret that is not held writes nothing.
+      expect(readAccountState(db, OWN)?.check?.answer?.problem).toBe(ended.problem)
+      expect(desk.changed).toEqual(ended.changed)
+      // What sets a secret or checks the account asks for the sweep again: nothing is queued, asked by id or thrown on.
+      expect({ jobs: sweeps(db), fetched: fetched(desk.tracker), failures: jobFailures(desk.bench) }).toEqual({
+        jobs: [],
+        fetched: [],
+        failures: []
+      })
+    }
+  )
 
   test("a sweep whose job a core that died left held goes on from the stored cursor", async () => {
     const desk = openDesk()
