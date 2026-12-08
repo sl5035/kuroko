@@ -218,7 +218,6 @@ describe("the watch for questions, when the other side goes on at once", () => {
     await bench.clock.turn()
 
     const [first, second] = records(bench)
-    const read = { words: 4, shape: "yes_no", mark: false, names: 0, joined: false }
     expect(bench.told).toEqual([
       "nominated 1 at 1000",
       "asked 1 owner at 1300",
@@ -226,13 +225,23 @@ describe("the watch for questions, when the other side goes on at once", () => {
       "nominated 2 at 3000",
       "asked 2 date at 3000"
     ])
-    expect(first).toMatchObject({ outcome: "superseded", verdict: "ask", kind: "owner", classifyMs: 300, joined: false })
-    expect(second).toMatchObject({ firstSeq: 1, lastSeq: 2, joined: true, outcome: "judged", verdict: "ask", kind: "date" })
+    expect(first).toMatchObject({
+      outcome: "superseded",
+      verdict: "ask",
+      kind: "owner",
+      classifyMs: 300,
+      words: 4,
+      shape: "yes_no",
+      mark: false,
+      names: 0,
+      joined: false
+    })
+    expect(second).toMatchObject({ firstSeq: 1, lastSeq: 2, words: 8, joined: true, outcome: "judged", verdict: "ask", kind: "date" })
     expect(loggedFor(bench, first?.id)).toEqual([
-      { meetingId: MEETING, candidateId: first?.id, outcome: "judged", verdict: "ask", kind: "owner", classifyMs: 300, ...read },
-      { meetingId: MEETING, candidateId: first?.id, outcome: "superseded", verdict: "ask", kind: "owner", classifyMs: 300, ...read }
+      { meetingId: MEETING, candidateId: first?.id, outcome: "judged", classifyMs: 300 },
+      { meetingId: MEETING, candidateId: first?.id, outcome: "superseded", classifyMs: 300 }
     ])
-    expect(loggedFor(bench, second?.id)).toMatchObject([{ outcome: "judged", words: 8, joined: true }])
+    expect(loggedFor(bench, second?.id)).toMatchObject([{ outcome: "judged" }])
   })
 
   test("carries on the text of a turn whose classifier said no, and leaves its record as it was", async () => {
@@ -253,7 +262,7 @@ describe("the watch for questions, when the other side goes on at once", () => {
     expect(declined).toMatchObject({ outcome: "judged", verdict: "no", classifyMs: 300, joined: false })
     expect(joined).toMatchObject({ firstSeq: 1, lastSeq: 2, joined: true, outcome: "judged", verdict: "ask" })
     expect(heard(bench)).toEqual([BROKEN_OFF, WHOLE])
-    expect(loggedFor(bench, declined?.id)).toMatchObject([{ outcome: "judged", verdict: "no" }])
+    expect(loggedFor(bench, declined?.id)).toMatchObject([{ outcome: "judged" }])
   })
 
   test("carries on the text of a turn rationed for the calls of the last minute, and leaves its record as it was", async () => {

@@ -264,7 +264,7 @@ describe("the watch for questions, and the classifier", () => {
       { turnEndMs: 59_999, promptVersion: null, verdict: null, kind: null, outcome: "rationed", names: 0, classifyMs: null },
       { turnEndMs: 60_000, promptVersion: "trigger-1", verdict: "no", outcome: "judged", names: 1 }
     ])
-    expect(bench.logger.records.at(-2)?.fields).toMatchObject({ outcome: "rationed", names: 0, classifyMs: null })
+    expect(bench.logger.records.at(-2)?.fields).toMatchObject({ outcome: "rationed", classifyMs: null })
   })
 
   test("keeps the calls of the last minute through a stop and into another meeting", async () => {
@@ -594,7 +594,7 @@ describe("the watch for questions, what it keeps and logs", () => {
     expect(bench.told).toEqual(["nominated 1 at 0", "asked 1 owner at 300", "ended 1 deadline at 8000"])
     expect(bench.logger.records.map(({ level, event, fields }) => [level, event, fields])).toEqual([
       ["error", "candidate_lookup_failed", { meetingId: MEETING, candidateId, error: "TypeError", code: undefined }],
-      ["info", "candidate", expect.objectContaining({ candidateId, outcome: "judged", names: 0 })]
+      ["info", "candidate", expect.objectContaining({ candidateId, outcome: "judged" })]
     ])
     expect(bench.clock.pendingTimers).toBe(0)
   })
@@ -651,7 +651,7 @@ describe("the watch for questions, what it keeps and logs", () => {
     expect(() => assertNoContent(bench)).not.toThrow()
   })
 
-  test("logs each candidate once its outcome is set, with what the rules read and what came of it, and nothing else", async () => {
+  test("logs each candidate once its outcome is set, with what came of it and nothing the record says of its line", async () => {
     const bench = openWatchBench()
     bench.known.set("heron", [HERON])
     bench.models.openai
@@ -676,33 +676,20 @@ describe("the watch for questions, what it keeps and logs", () => {
       level: "info",
       scope: "live",
       event: "candidate",
-      fields: { meetingId: MEETING, candidateId: ids[index], joined: false, ...fields }
+      fields: { meetingId: MEETING, candidateId: ids[index], ...fields }
     })
     expect(bench.logger.records).toEqual([
-      line(0, { outcome: "judged", verdict: "ask", kind: "owner", words: 7, shape: "wh", mark: true, names: 1, classifyMs: 300 }),
-      line(1, {
-        outcome: "late",
-        verdict: null,
-        kind: null,
-        words: 8,
-        shape: "yes_no",
-        mark: true,
-        names: 0,
-        classifyMs: 2_500,
-        failure: "timeout"
-      }),
-      line(2, {
-        outcome: "failed",
-        verdict: null,
-        kind: null,
-        words: 7,
-        shape: "embedded",
-        mark: true,
-        names: 1,
-        classifyMs: 0,
-        failure: "unreadable"
-      }),
-      line(3, { outcome: "stopped", verdict: null, kind: null, words: 5, shape: "none", mark: true, names: 0, classifyMs: null })
+      line(0, { outcome: "judged", classifyMs: 300 }),
+      line(1, { outcome: "late", classifyMs: 2_500, failure: "timeout" }),
+      line(2, { outcome: "failed", classifyMs: 0, failure: "unreadable" }),
+      line(3, { outcome: "stopped", classifyMs: null })
+    ])
+    // What the rules read and the model found is the record's, which goes with its meeting.
+    expect(records(bench)).toMatchObject([
+      { verdict: "ask", kind: "owner", words: 7, shape: "wh", mark: true, names: 1, joined: false },
+      { verdict: null, kind: null, words: 8, shape: "yes_no", mark: true, names: 0, joined: false },
+      { verdict: null, kind: null, words: 7, shape: "embedded", mark: true, names: 1, joined: false },
+      { verdict: null, kind: null, words: 5, shape: "none", mark: true, names: 0, joined: false }
     ])
   })
 })

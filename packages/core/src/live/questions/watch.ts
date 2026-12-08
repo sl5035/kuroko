@@ -351,9 +351,10 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
     }
   }
 
+  // What the record says of the line stays out of the log: the record goes with its meeting, and the log outlives it.
   function logCandidate(record: CandidateRecord, failure?: string): void {
-    const { outcome, verdict, kind, words, shape, mark, names, joined, classifyMs } = record
-    logger.info(SCOPE, "candidate", { ...idsOf(record), outcome, verdict, kind, words, shape, mark, names, joined, classifyMs, failure })
+    const { outcome, classifyMs } = record
+    logger.info(SCOPE, "candidate", { ...idsOf(record), outcome, classifyMs, failure })
   }
 
   function tell(work: Work, call: () => void): void {
