@@ -459,6 +459,20 @@ describe("resolveDatePhrase, through chrono", () => {
         ["last weekday", UNREAD]
       ])
     ],
+    lastNight: [
+      back(WEDNESDAY, [
+        ["last night", day("2026-11-03")],
+        ["lastnight", day("2026-11-03")],
+        // An hour of the night may fall after midnight, and chrono merges a weekday into the night it reads.
+        ["last night at 11pm", UNREAD],
+        ["11pm last night", UNREAD],
+        ["Monday last night", UNREAD]
+      ]),
+      ahead(WEDNESDAY, [
+        ["last night", OTHER_SIDE],
+        ["lastnight", OTHER_SIDE]
+      ])
+    ],
     bareWeekdays: [
       ahead(WEDNESDAY, [
         // chrono's closest Tuesday is the day before.
@@ -519,7 +533,19 @@ describe("resolveDatePhrase, through chrono", () => {
       ahead(said("2028-03-01T14:00:00.000Z"), [["Feb 29", OTHER_SIDE]]),
       ahead(said("2028-02-28T14:00:00.000Z"), [["Feb 29", day("2028-02-29")]]),
       // 2027 has no 29 February.
-      back(said("2028-02-28T14:00:00.000Z"), [["Feb 29", UNCLEAR]])
+      back(said("2028-02-28T14:00:00.000Z"), [["Feb 29", UNCLEAR]]),
+      // Said on the 1st, which a process west of UTC reads as the day before: there chrono took this year's April, already past.
+      ahead(said("2026-11-01T15:00:00.000Z"), [
+        ["Apr 15", day("2027-04-15")],
+        ["4/15", day("2027-04-15")]
+      ]),
+      // A month's end moved a year back is the end of that year's month.
+      back(said("2028-11-04T16:00:00.000Z"), [
+        ["end of February", day("2028-02-29")],
+        ["the last day of February", day("2028-02-29")]
+      ]),
+      // Half a year either way: this year's, as chrono takes a tie.
+      ahead(said("2027-08-31T16:00:00.000Z"), [["Mar 1", OTHER_SIDE]])
     ],
     today: [
       ahead(NEW_YEARS_EVE, [
@@ -599,6 +625,10 @@ describe("resolveDatePhrase, through chrono", () => {
     expectReadings(READINGS.weekdayWord)
   })
 
+  test("reads last night as the day before, and leaves it unread beside an hour or a weekday, which chrono reads by the process's clock", () => {
+    expectReadings(READINGS.lastNight)
+  })
+
   test("moves a bare weekday a week to the side asked", () => {
     expectReadings(READINGS.bareWeekdays)
   })
@@ -672,13 +702,13 @@ describe("resolveDatePhrase on five lists", () => {
 
   // A resolver that gives no day passes the five tests above: exact counts hold it to the days it reads, and a change that reads
   // more updates them on purpose.
-  test("gives the day wanted for 51, 113, 204, 132 and 12 phrases, no day where none is meant for 10, 73, 71, 36 and 2, and no day for each of the 2, 30, 26, 39 and 3 that have two readings", () => {
+  test("gives the day wanted for 51, 113, 204, 132 and 34 phrases, no day where none is meant for 10, 73, 71, 36 and 8, and no day for each of the 2, 30, 26, 39 and 3 that have two readings", () => {
     expect(LISTS.map(([, groups]) => countsOf(groups))).toEqual([
       { dayWanted: 51, noDayMeant: 10, noDayForTwoReadings: 2 },
       { dayWanted: 113, noDayMeant: 73, noDayForTwoReadings: 30 },
       { dayWanted: 204, noDayMeant: 71, noDayForTwoReadings: 26 },
       { dayWanted: 132, noDayMeant: 36, noDayForTwoReadings: 39 },
-      { dayWanted: 12, noDayMeant: 2, noDayForTwoReadings: 3 }
+      { dayWanted: 34, noDayMeant: 8, noDayForTwoReadings: 3 }
     ])
   })
 

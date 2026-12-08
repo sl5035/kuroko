@@ -50,6 +50,8 @@ const SPAN = new RegExp(`^(?:(?:${POINTERS}|${COUNT}) )*(?:${UNITS})(?: (?:ago|f
 const DIGITS = /(?<![\d/.-])(\d{1,2})(?:\/(\d{1,2})(?:\/\d{2}(?:\d{2})?)?|[.-](\d{1,2})[.-]\d{2}(?:\d{2})?)(?![\d/.-])/
 // A number of one or two digits with no mark of a time: no "at" or "from" before it, no minutes, am, pm, o'clock or part of the day after.
 const BARE_NUMBER = /(?<!\b(?:at|from) |[:.])\b\d{1,2}\b(?![:.]| ?(?:[ap]\.?m\b|o\W*clock|in the (?:morning|afternoon)|at night))/
+// A month's end, whose day chrono gives for the year it implies: February's is the 28th or the 29th.
+const MONTH_END = /\b(?:end|last day) of\b/
 const MONTHS: readonly string[] = [
   "january",
   "february",
@@ -97,11 +99,14 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
   if (/\bweekends?\b/.test(lower)) return { kind: "no-day", why: "span" }
   // chrono reads "weekday" as the working day next to today, which the rules for a weekday's name then move: "next weekday" a week on.
   if (/\bweekday\b/.test(lower)) return { kind: "unread" }
+  // chrono reads the night by the hour of the process's own clock, and an hour of it may fall either side of midnight: of the words
+  // that hold it, the table reads "last night" alone.
+  if (/\blast ?night\b/.test(lower)) return { kind: "unread" }
   // Midnight ends one day and begins the next.
   if (/\bmidnight\b/.test(lower)) return { kind: "no-day", why: "unclear" }
   if (SPAN.test(lower) && !COUNTED.test(lower)) return { kind: "no-day", why: "span" }
   // chrono counts from the day itself, as midnight in a zone of offset 0, and never with forwardDate, whose refiner compares instants
-  // in the process's own zone: no offset, no time of day and no zone of the process can move the day.
+  // in the process's own zone. What it still reads by that zone's calendar, last night and the year it implies, code reads itself.
   const results = parse(words, {
     instant: new Date(Date.parse(`${today}T00:00:00.000Z`)),
     timezone: 0
@@ -132,11 +137,13 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
     if (twoDays) return { kind: "no-day", why: "unclear" }
     // What chrono only implied moves to the side asked: a bare weekday by a week.
     if (!MODIFIERS.test(lower)) day = addDays(day, direction === "future" && day < today ? 7 : direction === "past" && day > today ? -7 : 0)
-  } else if (start.isCertain("month") && start.isCertain("day") && !start.isCertain("year") && direction === "past" && day > today) {
-    // A day of a month still to come this year, asked of the past, is last year's. One already past is no due date, not next year's.
-    const [year = 0, month = 0, date = 0] = day.split("-").map(Number)
-    if (date > lastDayOf(year - 1, month)) return { kind: "no-day", why: "unclear" }
-    day = calendarDay(year - 1, month, date)
+  } else if (start.isCertain("month") && start.isCertain("day") && !start.isCertain("year")) {
+    // chrono implies the year by the calendar of the process's own zone, where the day it counts from is the day before west of UTC.
+    // By that calendar it also drops a 29 February in a year without one, before any code here reads it.
+    const date = MONTH_END.test(lower) ? "end" : (start.get("day") ?? 0)
+    const read = dayOfMonth(start.get("month") ?? 0, date, today, direction)
+    if (read === "unclear") return { kind: "no-day", why: "unclear" }
+    day = read
   }
   if (start.isCertain("weekday") && start.isCertain("day") && weekdayOf(day) % 7 !== start.get("weekday"))
     return { kind: "no-day", why: "unclear" }
@@ -162,6 +169,7 @@ function fromTable(words: string, today: string, direction: DateDirection): stri
     return today
   if (/^(?:the )?day after tomorrow$/.test(words)) return addDays(today, 2)
   if (/^(?:the )?day before yesterday$/.test(words)) return addDays(today, -2)
+  if (/^last ?night$/.test(words)) return addDays(today, -1)
   const nth = /^(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)|first)$/.exec(words)
   if (nth) return nthOfMonth(nth[1] === undefined ? 1 : Number(nth[1]), today, direction)
   const quarter = /^(?:(?:the )?end of )?(?:q([1-4])|(?:the|this) quarter)(?: (\d{4}))?$/.exec(words)
@@ -190,6 +198,26 @@ function nthOfMonth(nth: number, today: string, direction: DateDirection): strin
   const inYear = year + Math.floor((month - 1 + shift) / 12)
   const inMonth = ((month - 1 + shift + 12) % 12) + 1
   return nth >= 1 && nth <= lastDayOf(inYear, inMonth) ? calendarDay(inYear, inMonth, nth) : "unclear"
+}
+
+/**
+ * A day of a month, or its end, with no year written, in whichever of this year and the two beside it puts it nearest today, as chrono
+ * means to, and asked of the past last year's for one still to come: one already past is no due date, so it never moves ahead.
+ */
+function dayOfMonth(month: number, date: number | "end", today: string, direction: DateDirection): string | "unclear" {
+  const [year = 0] = today.split("-").map(Number)
+  const inYear = (candidate: number): [number, string][] => {
+    const last = lastDayOf(candidate, month)
+    return date === "end" || date <= last ? [[candidate, calendarDay(candidate, month, date === "end" ? last : date)]] : []
+  }
+  const from = Date.parse(`${today}T00:00:00.000Z`)
+  const away = ([, day]: [number, string]): number => Math.abs(Date.parse(`${day}T00:00:00.000Z`) - from)
+  // A stable sort keeps this year's on a tie, as chrono does.
+  const [nearest] = [year, year + 1, year - 1].flatMap(inYear).sort((one, other) => away(one) - away(other))
+  if (nearest === undefined) return "unclear"
+  const [inNearest, day] = nearest
+  if (direction === "future" || day <= today) return day
+  return inYear(inNearest - 1)[0]?.[1] ?? "unclear"
 }
 
 /** A date in digits names one day only month first with a day above 12, or with day and month alike. */

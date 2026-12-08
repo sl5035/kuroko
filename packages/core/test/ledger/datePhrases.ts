@@ -1270,8 +1270,8 @@ export const FOURTH_PHRASES: readonly PhraseGroup[] = [
 ]
 
 /**
- * Written before the rules they test first ran on them: a weekday's name beside a bare number, which chrono reads as an hour though it
- * is as often a day of the month, beside times and dates that stay days, and the word "weekday".
+ * Written before the rules they test first ran on them: a weekday's name beside a bare number, the word "weekday", and days of a month
+ * said on a month's first day and last night, whose year and day chrono read from the calendar of the process's own zone.
  */
 export const FIFTH_PHRASES: readonly PhraseGroup[] = [
   {
@@ -1354,6 +1354,77 @@ export const FIFTH_PHRASES: readonly PhraseGroup[] = [
       ["Tue 17", "2026-11-17"],
       ["Fri 20", "2026-11-20"],
       ["next weekday", "2026-11-09"]
+    ]
+  },
+  {
+    label: "fifth list, Sunday 2026-11-01 10:00 New York",
+    at: "2026-11-01T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Apr 15", "2027-04-15"],
+      ["April 2", "2027-04-02"],
+      ["the 15th of April", "2027-04-15"],
+      ["4/15", "2027-04-15"],
+      ["end of March", "2027-03-31"],
+      ["Jan 20", "2027-01-20"],
+      ["Nov 1", "2026-11-01"],
+      ["Oct 30", null]
+    ]
+  },
+  {
+    label: "fifth list, Thursday 2026-01-01 10:00 New York",
+    at: "2026-01-01T15:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Jun 2", "2026-06-02"],
+      ["June 2nd", "2026-06-02"],
+      ["2 June", "2026-06-02"],
+      ["6/20", "2026-06-20"],
+      ["Mar 3", "2026-03-03"],
+      ["Jan 1", "2026-01-01"],
+      ["Dec 31", null]
+    ]
+  },
+  {
+    label: "fifth list, Tuesday 2026-09-01 10:00 New York",
+    at: "2026-09-01T14:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["Feb 10", "2027-02-10"],
+      ["the 10th of February", "2027-02-10"],
+      ["2/14", "2027-02-14"],
+      ["Oct 1", "2026-10-01"],
+      ["Aug 30", null]
+    ]
+  },
+  {
+    label: "fifth list, Thursday 2026-11-05 09:00 New York, asked of the past",
+    at: "2026-11-05T14:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "past",
+    cases: [
+      ["last night", "2026-11-04"],
+      ["Last Night", "2026-11-04"],
+      ["lastnight", "2026-11-04"],
+      ["since last night", "2026-11-04"],
+      ["last night at 11pm", "2026-11-04"],
+      ["11pm last night", "2026-11-04"],
+      ["last night at 2am", "2026-11-05"],
+      ["yesterday evening", "2026-11-04"]
+    ]
+  },
+  {
+    label: "fifth list, Thursday 2026-11-05 09:00 New York",
+    at: "2026-11-05T14:00:00.000Z",
+    timeZone: "America/New_York",
+    direction: "future",
+    cases: [
+      ["last night", null],
+      ["lastnight", null],
+      ["by last night", null]
     ]
   }
 ]
