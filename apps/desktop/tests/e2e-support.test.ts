@@ -302,6 +302,32 @@ describe("the scripted model provider", () => {
       "Theo Brandt (2026-10-12 09:40): Picking up the backfill."
     ]
   ]
+  const CARD_FORM = "Who has the card form retry?"
+  /** What the card form's line takes from a source: the issue's title, who has it, who had it, and the day it changed hands. */
+  const CARD_FORM_WORDS = ["Retry the card form once", "Bram Osei", "Ada Lindqvist", "2026-10-06"]
+  /** Excerpts such as a search of the made-up Linear workspace brings. Only the second, the issue's, holds all four. */
+  const CARD_FORM_EXCERPTS = [
+    [
+      "source: linear · title: Checkout rewrite · date: 2026-10-03 · visibility: public",
+      "One payment step in place of three.\nThe card form, the retry and the receipt move to one page.\nStatus: In Progress · Lead: Ada Lindqvist"
+    ],
+    [
+      "source: linear · title: ENG-2 Retry the card form once · date: 2026-10-06 · visibility: public",
+      [
+        "Retry the card form once",
+        "A second try with the same card, before the form says that it failed.",
+        "Status: In Progress · Assignee: Bram Osei · Due date: none · Priority: High",
+        "History:",
+        "2026-10-03: priority No priority → High",
+        "2026-10-06: assignee Ada Lindqvist → Bram Osei",
+        "2026-10-06: status Todo → In Progress"
+      ].join("\n")
+    ],
+    [
+      "source: linear · title: Comment on ENG-2 Retry the card form once · date: 2026-10-06 · visibility: public",
+      "Deploy Notes (2026-10-06 12:05): Deployed to staging in build 4410."
+    ]
+  ]
 
   /** A request for a reply as the core's adapter for OpenAI sends one: the instructions, then the answer engine's one message. */
   function asking(question: string, excerpts: string[][], said: string[] = []): Record<string, unknown> {
@@ -387,6 +413,42 @@ describe("the scripted model provider", () => {
 
     expect([unknown, unanswered, nothingSent]).toEqual(["NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED"])
     expect(models.requests().map((request) => (request.kind === "text" ? request.excerpts.length : null))).toEqual([3, 2, 0])
+  })
+
+  it("answers who has the card form retry from the excerpt that holds the issue's title, both names and the day", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(CARD_FORM, CARD_FORM_EXCERPTS)))
+
+    expect(reply).toBe("Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist) [E2]")
+  })
+
+  it("says that nothing is recorded of the card form retry when any one of those four is in no excerpt", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const replies: string[] = []
+    for (const word of CARD_FORM_WORDS) {
+      const without = CARD_FORM_EXCERPTS.map((excerpt) => excerpt.map((part) => part.replaceAll(word, "")))
+      replies.push(await replyOf(await post(`${models.url}/responses`, asking(CARD_FORM, without))))
+    }
+
+    expect(replies).toEqual(["NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED"])
+  })
+
+  it("answers each question from its own excerpts alone, the billing migration's as before", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const replies = [
+      await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS))),
+      await replyOf(await post(`${models.url}/responses`, asking(OWNER, CARD_FORM_EXCERPTS))),
+      await replyOf(await post(`${models.url}/responses`, asking(CARD_FORM, EXCERPTS)))
+    ]
+
+    expect(replies).toEqual([
+      "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E2]",
+      "NOT_RECORDED",
+      "NOT_RECORDED"
+    ])
   })
 
   it("refuses a request that comes without its key, and serves nothing of it", async () => {

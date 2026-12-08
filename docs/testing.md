@@ -19,7 +19,7 @@ Paths are from `apps/desktop`.
 - The app is the build `pnpm e2e` has just made in `out/`. It is not packaged, so its core serves the development methods, which is how a test loads the sample workspace.
 - Every launch is given Chromium's `--use-mock-keychain`: the vault seals with a stand-in for the Keychain's key, and no test reads or writes a real keychain.
 - Most tests also connect to the app's core as a client of their own (`connectWhenServed`), to set it up and to check a window against what the core holds.
-- The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration with a line that cites an excerpt and any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key.
+- The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key.
 - 24 tests end by reading the app's two logs for what was said, asked or answered in them (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Five tests that save a key through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
 - The helpers have unit tests of their own (`tests/e2e-support.test.ts`), which `pnpm check` runs.
 
