@@ -9,6 +9,7 @@ import {
   accountIsWell,
   accountStateInWords,
   candidateInWords,
+  CONTROL_METHODS,
   credentialInWords,
   credentialReplyInWords,
   failuresInWords,
@@ -73,15 +74,15 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const candidate = candidateInWords(source)
   const replacement = replaced && credentialReplyInWords(replaced)
   const failures = failuresInWords(source.failures)
-  const ask = (method: "sources.check" | "sources.pause" | "sources.resume" | "sources.syncNow", done?: string): void =>
-    void action.run(() => core.call(method, { accountId }), done)
+  const ask = (control: keyof typeof CONTROL_METHODS, done?: string): void =>
+    void action.run(() => core.call(CONTROL_METHODS[control], { accountId }), done)
   const toggle = (opened: Opened): void => setOpen(open === opened ? null : opened)
   // What pressing each control does. A read that was asked for changes nothing the core lists, so the row says that it was.
   const press: Record<AccountControl, () => void> = {
-    check: () => ask("sources.check"),
-    pause: () => ask("sources.pause"),
-    resume: () => ask("sources.resume"),
-    readAgain: () => ask("sources.syncNow", t("Asked to read again.")),
+    check: () => ask("check"),
+    pause: () => ask("pause"),
+    resume: () => ask("resume"),
+    readAgain: () => ask("readAgain", t("Asked to read again.")),
     choose: () => toggle("choose"),
     replace: () => toggle("replace"),
     remove: () => toggle("remove")

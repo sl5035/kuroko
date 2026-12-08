@@ -1,20 +1,12 @@
 import { RpcError } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
-import { accountControls } from "../src/renderer/lib/sources"
+import { accountControls, CONTROL_METHODS } from "../src/renderer/lib/sources"
 import { listed, withAccount } from "./vaultAndCore"
 
 const TOKEN = "made-up-token-of-a-source-account"
 
-/** The method of the core's that each control of the core's own asks for, as a row asks it. */
-const ASKED = {
-  check: "sources.check",
-  pause: "sources.pause",
-  resume: "sources.resume",
-  readAgain: "sources.syncNow"
-} as const
-
 /** A control that asks the core for something: one of the row's buttons, or the form that chooses what the account reads. */
-type Control = keyof typeof ASKED | "choose"
+type Control = keyof typeof CONTROL_METHODS | "choose"
 
 // A whole core that reads a scripted source in the fixture's place, with one account that is taken through every place an
 // account can stand in. There each control is asked of the core, whether or not a row has it.
@@ -34,7 +26,7 @@ describe("the controls of an account's row, asked of a core", () => {
     const ask = (control: Control): Promise<unknown> =>
       control === "choose"
         ? client.call("sources.configure", { accountId, containers: [], since: null })
-        : client.call(ASKED[control], { accountId })
+        : client.call(CONTROL_METHODS[control], { accountId })
     /** Whether the row has each control as the account stands when it is asked, and how the core answers it there. */
     const asked = async (...controls: Control[]): Promise<string[]> => {
       const said: string[] = []

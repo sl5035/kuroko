@@ -1,6 +1,6 @@
 import type { MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets } from "@shared/ipc"
+import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { failureInWords } from "./unread"
@@ -215,6 +215,14 @@ export function candidateInWords({ candidate }: Pick<Source, "candidate">): stri
 
 /** What a row can ask of its account. */
 export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose" | "replace" | "remove"
+
+/** The core's method that each control of a row which asks the core sends, with the account's id and nothing more. */
+export const CONTROL_METHODS = {
+  check: "sources.check",
+  pause: "sources.pause",
+  resume: "sources.resume",
+  readAgain: "sources.syncNow"
+} as const satisfies Partial<Record<AccountControl, WindowMethod>>
 
 /** What a row draws for an account the core runs, beside its words. */
 export interface AccountControls {
