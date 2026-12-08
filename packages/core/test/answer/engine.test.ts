@@ -4105,4 +4105,25 @@ describe("an answer whose model was sent a tracker's record", () => {
       expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", state, reason: "superseded" }])
     }
   )
+
+  test("dates a record's line by the day its value began, not the item's last version: a mention in between is not replaced", async () => {
+    const bench = await trackedBench()
+    // Posted after the hand-over of 2026-12-01 that the record's second line dates, and before the ticket's version of 2026-12-03.
+    const text = "Maya Okafor is rotating the signing keys, tracked in ENG-142."
+    append(bench, [message("m-mention", { text, createdAt: "2026-12-02T09:00:00.000Z" })])
+    await deriveQueued(bench)
+    writeSetting(bench.db, "answer.withdraw", true)
+    const { engine, runner, told } = engineOver(bench, ["#launch, 2026-12-02 09:00"])
+    runner.reply(said(`${MENTION_LINE}\n`), ended())
+    runner.check(said(verdict("SUPERSEDED", ["E1.1"], ["E2.2"])), ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    const end = await told.end(id)
+
+    const evidence = runner.callsTo("classify")[0]?.request.cachedContext?.split("\n")
+    expect(evidence).toContain("[E1.1] Maya Okafor (2026-12-02 09:00): Maya Okafor is rotating the signing keys, tracked in ENG-142.")
+    expect(evidence).toContain("[E2.2] owner: Theo Brandt, from 2026-12-01, holds today")
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(checksTold(told, id)).toEqual([{ n: 1, state: "not_confirmed", reason: "unordered" }])
+  })
 })
