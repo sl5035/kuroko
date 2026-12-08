@@ -62,7 +62,7 @@ export interface AnswerEnd {
   text: string | null
   /** Every line that was shown, in the order of their numbers, a withdrawn one too, which `text` no longer holds; null when none was. */
   lines: readonly LineCheck[] | null
-  /** The version of the instructions the lines are checked under; null when no line was shown. */
+  /** The version of the instructions the lines are checked under; null when no line was shown, or code composed every one. */
   checkVersion: string | null
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
@@ -87,7 +87,7 @@ export interface StoredAnswer {
   promptVersion: string | null
   /**
    * The version of the instructions its lines were checked under. It says nothing of the lines, and stays when they are
-   * erased. Null for an answer with no line, and for one stored before lines were checked.
+   * erased. Null for an answer with no line, for one whose every line code composed, and for one stored before lines were checked.
    */
   checkVersion: string | null
   /** Null while the answer is running, and for one that the core working it out died in the middle of. */

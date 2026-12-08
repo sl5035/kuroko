@@ -180,12 +180,21 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         reason,
         text,
         lines: checks,
-        checkVersion: checks === null ? null : CHECK_PROMPT.version,
+        // A line that code composed was put to no checker: an answer of nothing else was checked under no instructions.
+        checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
         citations: citedExcerpts(standing, pack),
         objects: sentObjects(pack)
       })
-      logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run, checks ?? []) })
+      logger.info(SCOPE, "timing", {
+        answerId,
+        trigger: run.trigger,
+        outcome: state,
+        reason,
+        factsMs: progress.factsMs,
+        ...timings,
+        ...counts(run, checks ?? [])
+      })
     } finally {
       // No line is left as checking: one whose check the end cut short is told as it is kept, as one nothing checked.
       for (const line of lines) if (line.state === "checking") sink({ type: "check", answerId, n: line.n, ...CLAIM_UNAVAILABLE })
