@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { chunksHolding } from "../../src/store/chunks"
+import { chunksHolding, unitWindow } from "../../src/store/chunks"
 import {
   chunkedUnits,
   countChunksNaming,
@@ -18,7 +18,8 @@ import {
   type ChunkRow,
   type ChunkSpan,
   type Db,
-  type ObjectRef
+  type ObjectRef,
+  type UnitRef
 } from "../../src/store/index"
 import { chunkOf, embedded, embeddings, fullVectorRows, openVectorBench, queued, rowidOf, storedVectors, wordIndex } from "../index/support"
 import {
@@ -358,6 +359,65 @@ describe("ownUnitChunks", () => {
     const steps = planOf(openBench().db, (noting) => ownUnitChunks(noting, TICKET))
 
     expect(steps).toMatch(/^SEARCH chunk USING INDEX sqlite_autoindex_chunk_2 \(account_id=\? AND source=\? AND unit_key=\?\)/)
+    expect(steps).not.toMatch(/\bSCAN chunk\b/)
+    expect(steps).not.toContain("TEMP B-TREE")
+  })
+})
+
+describe("unitWindow", () => {
+  const UNIT: UnitRef = { accountId: ACCOUNT, source: CHUNK.source, unitKey: CHUNK.unitKey }
+  /** The made-up chunk at a place of its unit, or of another unit the change names. */
+  const placed = (ordinal: number, change: Partial<ChunkRow> = {}): ChunkRow => ({ ...CHUNK, id: `place ${ordinal}`, ordinal, ...change })
+  const ordinalsOf = (chunks: readonly ChunkRow[]): number[] => chunks.map((chunk) => chunk.ordinal)
+
+  test("gives the chunks of a unit whose places lie within the reach of a place, whole, in their order", () => {
+    const { db } = openBench()
+    for (const ordinal of [9, 4, 0, 7, 2, 5, 1, 8, 3, 6]) writeChunk(db, placed(ordinal))
+
+    expect(unitWindow(db, UNIT, 5, 2)).toEqual([3, 4, 5, 6, 7].map((ordinal) => placed(ordinal)))
+    expect(ordinalsOf(unitWindow(db, UNIT, 0, 2))).toEqual([0, 1, 2])
+    expect(ordinalsOf(unitWindow(db, UNIT, 9, 2))).toEqual([7, 8, 9])
+  })
+
+  test("gives no chunk of another unit at those places: a longer key's, another key's, or one under another source or account", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const others: [id: string, change: Partial<ChunkRow>][] = [
+      ["a longer key", { unitKey: `${CHUNK.unitKey}0` }],
+      ["another source", { source: "github" }],
+      ["another account", { accountId: OTHER_ACCOUNT }],
+      ["another key", { unitKey: "thread:m2" }]
+    ]
+    for (const [id, change] of others) {
+      for (const ordinal of [4, 5, 6]) writeChunk(db, placed(ordinal, { id: `${id} ${ordinal}`, ...change }))
+    }
+    writeChunk(db, placed(5))
+
+    expect(unitWindow(db, UNIT, 5, 2)).toEqual([placed(5)])
+  })
+
+  test("gives none for an account whose removal was asked for, though the chunks are still there", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const elsewhere = placed(5, { id: "elsewhere", accountId: OTHER_ACCOUNT })
+    for (const ordinal of [4, 5, 6]) writeChunk(db, placed(ordinal))
+    writeChunk(db, elsewhere)
+    const before = unitWindow(db, UNIT, 5, 2)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(ordinalsOf(before)).toEqual([4, 5, 6])
+    expect(unitWindow(db, UNIT, 5, 2)).toEqual([])
+    expect(db.get("SELECT count(*) AS chunks FROM chunk")).toEqual({ chunks: 4 })
+    expect(unitWindow(db, { ...UNIT, accountId: OTHER_ACCOUNT }, 5, 2)).toEqual([elsewhere])
+  })
+
+  test("reads the places through the index the table keeps of each unit's chunks in order: it scans no chunk and sorts nothing", () => {
+    const steps = planOf(openBench().db, (noting) => unitWindow(noting, UNIT, 5, 2))
+
+    expect(steps).toMatch(
+      /^SEARCH chunk USING INDEX sqlite_autoindex_chunk_2 \(account_id=\? AND source=\? AND unit_key=\? AND ordinal>\? AND ordinal<\?\)/
+    )
     expect(steps).not.toMatch(/\bSCAN chunk\b/)
     expect(steps).not.toContain("TEMP B-TREE")
   })
