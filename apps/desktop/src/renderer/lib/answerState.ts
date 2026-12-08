@@ -254,6 +254,11 @@ export function namesSources({ lines }: Pick<AnswerView, "lines">): boolean {
   return lines.length > 0
 }
 
+/** What a window keeps of what `search.open` says a cited piece is: whether it has an address, and not the address. */
+export function openedFacts({ title, ts, url, visibility }: MethodResult<"search.open">): SourceFacts {
+  return { title, ts, linked: url !== null, visibility }
+}
+
 /**
  * The sources an answer shows. Once a line of it was withdrawn they are the ones a line that stands cites: the core
  * tells an answer's sources once, and what only a withdrawn line rested on is no source of what is left.

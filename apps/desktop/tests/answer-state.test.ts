@@ -7,6 +7,7 @@ import {
   MOST_QUESTION_CHARACTERS,
   namesSources,
   NO_ANSWERS,
+  openedFacts,
   shownAnswers,
   standingSources,
   unsettled,
@@ -867,6 +868,35 @@ describe("what the core says a cited piece of text is", () => {
     const [answer] = shown({ type: "listed", ids: ["a1"] }, stored("a1"), described)
 
     expect(answer.sources).toEqual([TICKET_STORED, MEETING_KEPT])
+  })
+
+  it("is taken from search.open's reply: where the piece was said, and whether it has an address", () => {
+    const link = "https://tallybrook.slack.com/archives/C0123ABCD/p1733400000000100"
+    const opened = (chunkId: string, title: string, url: string | null, visibility: MethodResult<"search.open">["visibility"]) => {
+      const reply = { text: "Budget agreed at five.", title, url, source: "slack", ts: MEETING.ts, visibility, spans: [] }
+      return { type: "described", answerId: "a1", chunkId, facts: openedFacts(reply) } as const
+    }
+    const slack = stored("a1", {
+      citations: [
+        { n: 1, chunkId: "c1", source: "slack" },
+        { n: 2, chunkId: "c2", source: "slack" }
+      ]
+    })
+
+    const [marked] = shown(
+      { type: "listed", ids: ["a1"] },
+      slack,
+      opened("c1", "ledger", link, "private"),
+      opened("c2", "Maya Okafor", null, "dm")
+    )
+    const [unmarked] = shown({ type: "listed", ids: ["a1"] }, slack, opened("c1", "pier-notes", link, "public"))
+
+    expect(marked.sources).toEqual([
+      { n: 1, chunkId: "c1", source: "slack", title: "ledger", ts: MEETING.ts, linked: true, visibility: "private" },
+      { n: 2, chunkId: "c2", source: "slack", title: "Maya Okafor", ts: MEETING.ts, linked: false, visibility: "dm" }
+    ])
+    // The second source is not opened there, and stays as the core's store names it.
+    expect(unmarked.sources.map(({ visibility }) => visibility)).toEqual(["public", null])
   })
 
   it("changes no source of that answer that is another piece of text", () => {
