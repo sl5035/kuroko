@@ -1,9 +1,19 @@
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
-import { canonicalPath, FileOutsideRootError, type Files, isInside, nodeFiles, realPathOf } from "../../src/platform/files"
+import {
+  canonicalPath,
+  type FileEntry,
+  FileOutsideRootError,
+  type Files,
+  isInside,
+  nodeFiles,
+  NotAFileError,
+  realPathOf
+} from "../../src/platform/files"
 import { createPlatform } from "../../src/platform/index"
 import { errorFields } from "../../src/platform/logger"
 import { createTestPlatform, MemoryLogger } from "../../src/testing/index"
@@ -42,6 +52,15 @@ async function expectRefused(files: Files, way: string): Promise<void> {
 function expectUntouched(outside: string): void {
   expect(fs.readdirSync(outside)).toEqual(["secret.txt"])
   expect(fs.readFileSync(path.join(outside, "secret.txt"), "utf8")).toBe(SECRET)
+}
+
+// A made-up moment in 2026 for a file's last change: a quarter of a second, which a Mac and Linux both keep exactly.
+const CHANGED_AT = new Date("2026-04-14T09:30:00.250Z")
+
+/** What lstat says of a path that a Mac and Linux, or two runs, give otherwise: the test reads it from lstat itself. */
+function asTheSystemKeepsIt(file: string): Pick<FileEntry, "createdAt" | "inode" | "device" | "blocks"> {
+  const { birthtimeMs, ino, dev, blocks } = fs.lstatSync(file)
+  return { createdAt: birthtimeMs, inode: ino, device: dev, blocks }
 }
 
 describe("nodeFiles", () => {
@@ -312,6 +331,191 @@ describe("nodeFiles", () => {
       message: "a path leads outside the folder its files are confined to"
     })
     expect(JSON.stringify(errorFields(refusal))).not.toContain(path.basename(path.dirname(root)))
+  })
+})
+
+describe("nodeFiles, for what lstat says of a name and a file's first bytes", () => {
+  test("lists each name of a folder with its kind, size and times, by name", async () => {
+    const { root } = folders()
+    const at = (name: string): string => path.join(root, name)
+    fs.writeFileSync(at("plan.md"), "# Plan\n")
+    fs.writeFileSync(at("Notes.txt"), "héllo")
+    fs.mkdirSync(at("archive"))
+    for (const name of ["plan.md", "Notes.txt", "archive"]) fs.utimesSync(at(name), CHANGED_AT, CHANGED_AT)
+    const files = nodeFiles(root)
+
+    const listed = await files.entries(".")
+
+    expect(listed).toEqual([
+      { name: "Notes.txt", kind: "file", size: 6, modifiedAt: CHANGED_AT.getTime(), ...asTheSystemKeepsIt(at("Notes.txt")) },
+      {
+        name: "archive",
+        kind: "directory",
+        size: fs.lstatSync(at("archive")).size,
+        modifiedAt: CHANGED_AT.getTime(),
+        ...asTheSystemKeepsIt(at("archive"))
+      },
+      { name: "plan.md", kind: "file", size: 7, modifiedAt: CHANGED_AT.getTime(), ...asTheSystemKeepsIt(at("plan.md")) }
+    ])
+    expect(await files.entries(root)).toEqual(listed)
+    expect(await files.entry("plan.md")).toEqual(listed[2])
+    expect(await files.entry(".")).toEqual({
+      name: "root",
+      kind: "directory",
+      size: fs.lstatSync(root).size,
+      modifiedAt: fs.lstatSync(root).mtimeMs,
+      ...asTheSystemKeepsIt(root)
+    })
+  })
+
+  test("reports a symbolic link as one and lists nothing behind it", async () => {
+    const { root, outside } = folders()
+    fs.mkdirSync(path.join(root, "notes"))
+    fs.writeFileSync(path.join(root, "notes", "plan.md"), "the plan")
+    fs.symlinkSync(path.join(root, "notes"), path.join(root, "notes-link"))
+    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(root, "secret-link"))
+    fs.symlinkSync(path.join(root, "gone.txt"), path.join(root, "dangling"))
+    const files = nodeFiles(root)
+
+    const listed = await files.entries(".")
+
+    expect(listed.map(({ name, kind }) => [name, kind])).toEqual([
+      ["dangling", "symlink"],
+      ["notes", "directory"],
+      ["notes-link", "symlink"],
+      ["secret-link", "symlink"]
+    ])
+    // The link's own size and inode, never those of what it leads to.
+    const link = fs.lstatSync(path.join(root, "secret-link"))
+    expect(listed[3]).toMatchObject({ size: link.size, inode: link.ino })
+    expect(await files.entry("secret-link")).toEqual(listed[3])
+    expect(await files.entry("dangling")).toMatchObject({ kind: "symlink" })
+    expectUntouched(outside)
+  })
+
+  test("keeps a file's inode when it is renamed or moved, and gives a file saved through a temporary file another", async () => {
+    const { root } = folders()
+    const at = (name: string): string => path.join(root, name)
+    fs.mkdirSync(at("notes"))
+    fs.mkdirSync(at("archive"))
+    fs.writeFileSync(at("notes/plan.md"), "the plan")
+    const files = nodeFiles(root)
+    const first = await files.entry("notes/plan.md")
+
+    fs.renameSync(at("notes/plan.md"), at("notes/plan-v2.md"))
+    const renamed = await files.entry("notes/plan-v2.md")
+    fs.renameSync(at("notes/plan-v2.md"), at("archive/plan-v2.md"))
+    const moved = await files.entry("archive/plan-v2.md")
+    // As an editor saves: the new text is written beside the file, then moved over it.
+    fs.writeFileSync(at("archive/.plan-v2.md.tmp"), "the plan, saved again")
+    fs.renameSync(at("archive/.plan-v2.md.tmp"), at("archive/plan-v2.md"))
+    const saved = await files.entry("archive/plan-v2.md")
+
+    expect(first?.inode).toBeTypeOf("number")
+    expect([renamed?.inode, moved?.inode]).toEqual([first?.inode, first?.inode])
+    expect(saved?.inode).not.toBe(first?.inode)
+  })
+
+  test("keeps a file's inode and birth time for each of its two links", async () => {
+    const { root } = folders()
+    fs.writeFileSync(path.join(root, "plan.md"), "the plan")
+    fs.linkSync(path.join(root, "plan.md"), path.join(root, "same-plan.md"))
+
+    const listed = await nodeFiles(root).entries(".")
+
+    expect(listed.map(({ name }) => name)).toEqual(["plan.md", "same-plan.md"])
+    expect(listed[1]).toMatchObject({ inode: listed[0]?.inode, createdAt: listed[0]?.createdAt })
+  })
+
+  // A file whose content iCloud Drive took off the Mac looks the same: a size, and no block on disk.
+  test("reports a file of 10,240 bytes made by truncation with no block on disk", async () => {
+    const { root } = folders()
+    fs.writeFileSync(path.join(root, "sparse.bin"), "")
+    fs.truncateSync(path.join(root, "sparse.bin"), 10_240)
+
+    expect(await nodeFiles(root).entry("sparse.bin")).toMatchObject({ kind: "file", size: 10_240, blocks: 0 })
+  })
+
+  test("reads at most the limit of a file's bytes, in an array that owns its whole buffer", async () => {
+    const { root } = folders()
+    fs.writeFileSync(path.join(root, "ten.txt"), "0123456789")
+    const files = nodeFiles(root)
+
+    const four = await files.readBytes("ten.txt", 4)
+    const all = await files.readBytes("ten.txt", 100)
+
+    expect(new TextDecoder().decode(four)).toBe("0123")
+    expect(new TextDecoder().decode(all)).toBe("0123456789")
+    for (const bytes of [four, all]) expect([bytes.byteOffset, bytes.buffer.byteLength]).toEqual([0, bytes.byteLength])
+  })
+
+  // A plain open of a FIFO waits for a writer for ever, and holds one of the threads Node runs file calls on all the while.
+  test("refuses a FIFO in place of a file, and returns", async () => {
+    const { root } = folders()
+    execFileSync("mkfifo", [path.join(root, "plan.md")])
+    const files = nodeFiles(root)
+
+    await expect(files.readBytes("plan.md", 100)).rejects.toThrow(NotAFileError)
+    expect(await files.entry("plan.md")).toMatchObject({ kind: "other" })
+  })
+
+  test("refuses a folder in place of a file, the folder itself among them", async () => {
+    const { root } = folders()
+    fs.mkdirSync(path.join(root, "plan.md"))
+    const files = nodeFiles(root)
+
+    for (const way of ["plan.md", ".", root]) await expect(files.readBytes(way, 100), way).rejects.toThrow(NotAFileError)
+  })
+
+  test("does not follow a link in place of a file", async () => {
+    const { root } = folders()
+    fs.writeFileSync(path.join(root, "plan.md"), "the plan")
+    fs.symlinkSync(path.join(root, "plan.md"), path.join(root, "plan-link.md"))
+
+    await expect(nodeFiles(root).readBytes("plan-link.md", 100)).rejects.toMatchObject({ code: "ELOOP" })
+  })
+
+  // A process run as root may list any folder, and CI runs the tests as another user.
+  test.skipIf(process.getuid?.() === 0)("throws EACCES with its code for a folder it may not list", async () => {
+    const { root } = folders()
+    const locked = path.join(root, "locked")
+    fs.mkdirSync(locked)
+    onTestFinished(() => fs.chmodSync(locked, 0o700))
+    fs.chmodSync(locked, 0o000)
+
+    await expect(nodeFiles(root).entries("locked")).rejects.toMatchObject({ code: "EACCES" })
+  })
+
+  test("refuses a path that leads out of the folder, as written and through a link", async () => {
+    const { root, outside } = folders()
+    fs.symlinkSync(outside, path.join(root, "folder-link"))
+    const files = nodeFiles(root)
+
+    for (const way of ["../root-outside", "folder-link", outside, ".."]) {
+      await expect(files.entries(way), `listing ${way}`).rejects.toThrow(FileOutsideRootError)
+    }
+    const ways = [
+      "../root-outside/secret.txt",
+      "folder-link/secret.txt",
+      path.join(outside, "secret.txt"),
+      "folder-link/absent/deeper.txt",
+      ".."
+    ]
+    for (const way of ways) {
+      await expect(files.entry(way), `entry of ${way}`).rejects.toThrow(FileOutsideRootError)
+      await expect(files.readBytes(way, 100), `reading ${way}`).rejects.toThrow(FileOutsideRootError)
+    }
+    expectUntouched(outside)
+  })
+
+  test("answers null for a path where nothing is", async () => {
+    const { root } = folders()
+    fs.writeFileSync(path.join(root, "note.txt"), "text")
+    const files = nodeFiles(root)
+
+    expect(await files.entry("absent.txt")).toBeNull()
+    expect(await files.entry("absent/deeper.txt")).toBeNull()
+    expect(await files.entry("note.txt/under")).toBeNull()
   })
 })
 
