@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { recordedLine, type BringUpToDate, type RecordSeams } from "../../src/answer/entityRoute"
+import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "../../src/answer/entityRoute"
 import type { FactQuestion } from "../../src/answer/factQuestion"
 import { personRef, type SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount } from "../../src/ingest/disconnect"
@@ -58,6 +58,27 @@ function ownerHistory(db: Db): [string, string, string | null][] {
     .filter(({ predicate }) => predicate === "owner")
     .map(({ status, valueText, validTo }) => [status, valueText, validTo])
 }
+
+describe("itemRecord", () => {
+  test("gives the item a key names, the key it is named by now, and its believed stretches by predicate and within one newest first", () => {
+    const bench = benchOf([trackedTicket(0, { key: "OPS-7" }), trackedTicket(1), trackedTicket(3)])
+    const { seams, broughtUpToDate } = reading(bench)
+    const made = "2026-11-20T09:00:00.000Z"
+
+    const record = itemRecord(seams, "OPS-7")
+
+    expect(record?.object).toEqual(TICKET)
+    expect(record?.label).toBe("ENG-142")
+    expect(record?.facts.map(({ predicate, valueText, validFrom }) => [predicate, valueText, validFrom])).toEqual([
+      ["due_date", "2026-12-18", made],
+      ["owner", "Theo Brandt", HANDED_OVER],
+      ["owner", "Maya Okafor", made],
+      ["status", "In Review", "2026-12-03T09:00:00.000Z"],
+      ["status", "In Progress", made]
+    ])
+    expect(broughtUpToDate).toEqual([SUBJECT])
+  })
+})
 
 describe("recordedLine", () => {
   test("says what the record holds of the issue a key names, read from versions no job has read yet", () => {
