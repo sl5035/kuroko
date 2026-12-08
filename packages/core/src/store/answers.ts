@@ -184,7 +184,7 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
       id
     )
     if (ended.changes === 0) return
-    // A trail holds words its model wrote after it read the excerpts, so it names their objects as a text does.
+    // A trail holds the title of each excerpt it read around and the words its model searched for: it names their objects as a text does.
     for (const { accountId, source, objectId } of text === null && trail === null ? [] : end.objects) {
       db.run(
         "INSERT OR IGNORE INTO answer_object (answer_id, account_id, source, object_id) VALUES (?, ?, ?, ?)",
