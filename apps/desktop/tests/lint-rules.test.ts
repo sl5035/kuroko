@@ -197,6 +197,8 @@ describe("what the lint refuses the shell to import", () => {
     // What loads a module by a string that no import names.
     `import { createRequire } from "node:module"`,
     `void process.getBuiltinModule("node:https")`,
+    `void module.require("node:https")`,
+    `void process.mainModule?.require("node:https")`,
     `import { net } from "electron"`,
     `import { app, net as electronNet } from "electron"`,
     `export { net } from "electron"`,

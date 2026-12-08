@@ -589,6 +589,8 @@ describe("loading a module the import rules cannot read", () => {
   it.each([
     ['process.getBuiltinModule("node:https")', "no-restricted-properties"],
     ["export const { getBuiltinModule } = process", "no-restricted-properties"],
+    ['module.require("node:https")', "no-restricted-properties"],
+    ['process.mainModule?.require("node:https")', "no-restricted-properties"],
     ['import * as modules from "./modules"\nmodules.createRequire(import.meta.url)("got")', "no-restricted-properties"],
     ['import { createRequire as _createRequire } from "./modules"', "no-restricted-syntax"],
     ['export { createRequire } from "./modules"', "no-restricted-syntax"]

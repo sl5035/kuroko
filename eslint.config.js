@@ -248,7 +248,7 @@ const REAL_SEAMS = [
 const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
 const WIRING = [...REAL_SEAMS, ...FOLDER_AND_SOCKET]
 // What loads a module from a string the import rules never see.
-const LOADERS = ["createRequire", "getBuiltinModule"]
+const LOADERS = ["createRequire", "getBuiltinModule", "require"]
 
 const GLOBAL_OBJECT = "/^(globalThis|global)$/"
 
