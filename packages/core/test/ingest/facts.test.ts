@@ -1157,6 +1157,27 @@ describe("rereadItemFacts", () => {
     loggedDifference(bench, 4, 4)
   })
 
+  test.each([
+    ["its text", "value_text = value_text || ' (older)'"],
+    ["the kind of its value", "value_kind = 'text'"],
+    ["its category", "value_category = 'older'"],
+    ["what its time rests on", "effective_basis = 'stated'"],
+    ["when it was asserted", "asserted_at = '2020-01-01T00:00:00.000Z'"],
+    ["who made the change", "actor_identity_id = 'identity-older'"],
+    ["its tier", "tier = 3"],
+    ["how it was read", "method = 'user'"],
+    ["the version it was read from", "event_seq = event_seq + 100"]
+  ])("replaces claims whose ids are as the record gives them but %s is not, which changes no fact", async (_column, damage) => {
+    const bench = await readInThreeVersions()
+    const rows = timelineRows(bench.db)
+    bench.db.run(`UPDATE claim SET ${damage}`)
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "replaced", changed: [] })
+
+    expect(timelineRows(bench.db)).toEqual(rows)
+    loggedDifference(bench, 4, 4)
+  })
+
   test("stores again under its id a claim that was deleted, and the links it took with it: every version of a fact keeps its row", async () => {
     const bench = await readInThreeVersions()
     const rows = timelineRows(bench.db)
@@ -1205,12 +1226,14 @@ describe("rereadItemFacts", () => {
     loggedDifference(bench, 1, 0)
   })
 
-  test("reads nothing of an item of an account on its way out, of a message, or of an object the log holds nothing of", async () => {
+  test("reads nothing of an item of an account on its way out, even one whose reading waits, of a message, or of an object the log holds nothing of", async () => {
     const bench = await readInThreeVersions()
     const leaving = { ...ITEM, accountId: OTHER_ACCOUNT }
     connect(bench.db, OTHER_ACCOUNT)
     append(bench, [version(0)], { accountId: OTHER_ACCOUNT })
     await reader(bench).read(leaving)
+    // A newer version whose reading still waits when the removal is asked for: the account's leaving is what is answered, not the wait.
+    append(bench, [version(5, [handOver(5)])], { accountId: OTHER_ACCOUNT })
     const note = message("m1")
     append(bench, [note])
     const noted = { accountId: ACCOUNT, source: note.source, objectId: note.objectId }
@@ -1218,11 +1241,28 @@ describe("rereadItemFacts", () => {
     bench.db.run("UPDATE claim SET derivation_id = 'read-under-older-rules' WHERE account_id = ?", OTHER_ACCOUNT)
     insertClaim(bench.db, said({ value: "sam", text: "Sam Whitlock", at: at(1), tier: 2, key: OWNER, object: noted }))
     disconnectAccount(bench, OTHER_ACCOUNT)
+    expect(queued(bench.db).map((job) => job.payload)).toEqual([leaving])
     const before = written(bench.db)
 
     expect(rereadItemFacts(bench, leaving)).toBeUndefined()
     expect(rereadItemFacts(bench, noted)).toBeUndefined()
     expect(rereadItemFacts(bench, { ...ITEM, objectId: "issue-9" })).toBeUndefined()
+
+    expect(written(bench.db) - before).toBe(0)
+    expect(bench.logger.records).toEqual([])
+  })
+
+  test("finds the claims of an item that was deleted as its record gives them: none, as its deletion left it, and writes nothing", async () => {
+    const bench = openBench()
+    const { read } = reader(bench)
+    append(bench, [version(0)])
+    await read()
+    append(bench, [removal("tombstone", version(0), at(3))])
+    await read()
+    expect([readHead(bench.db, ITEM)?.op, count(bench.db, "claim")]).toEqual(["tombstone", 0])
+    const before = written(bench.db)
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "same" })
 
     expect(written(bench.db) - before).toBe(0)
     expect(bench.logger.records).toEqual([])
