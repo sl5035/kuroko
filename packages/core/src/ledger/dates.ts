@@ -1,0 +1,144 @@
+import { localDay } from "../platform/clock"
+
+/** Which side of the day it was said on a phrase's day may lie: a commitment's, or a question's about what was. */
+export type DateDirection = "future" | "past"
+
+/** Why the words name no day that may stand: two or more days, a day on the other side, or more than one reading. */
+export type NoDayReason = "span" | "other-side" | "unclear"
+
+/**
+ * What code made of a date phrase: one calendar day, YYYY-MM-DD, in the zone it was read in; no day, which no other reading may give
+ * either; or words that neither the table nor chrono reads whole, which another reading may still give, under its own checks.
+ */
+export type DateReading = { kind: "day"; day: string } | { kind: "no-day"; why: NoDayReason } | { kind: "unread" }
+
+/** When a phrase was said, the time zone whose calendar its day is read on, and the side its day may lie on. */
+export interface DatePhraseContext {
+  /** Epoch milliseconds: the line's own time, never now. */
+  at: number
+  /** An IANA name: the Mac's, `clock.timeZone()`. An unknown zone throws the RangeError of Intl. */
+  timeZone: string
+  direction: DateDirection
+}
+
+/** The longest phrase that is read at all, once its white space is collapsed: a date is said in a few words. */
+export const LONGEST_PHRASE = 80
+
+const DAY_MS = 86_400_000
+// Words before the date itself. "in" stays for chrono, for which "in two weeks" and "two weeks" differ, and is left out for the table.
+const LEAD = /^(?:(?:due|by|on|before|until|till|from|since|as of|starting|no later than)\s+)+/i
+// "Past" tells the time in "half past nine", and points back in "the past week".
+const PAST = "\\bpast\\b(?! (?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)\\b)"
+const PAST_WORDS = new RegExp(`\\b(?:last|ago|yesterday|previous|earlier)\\b|${PAST}`)
+const FUTURE_WORDS = /\b(?:next|tomorrow|coming|from now|later)\b|^in \S+ (?:days?|weeks?|months?|years?)$/
+// chrono's exact counts: digits, "a" and "an", and its number words. "A few", "several", "a couple" and "half" name no count.
+const COUNT = "(?:\\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+const COUNTED = new RegExp(`^in ${COUNT} (?:days?|weeks?)$|^${COUNT} (?:days?|weeks?) (?:ago|from now|from today)$`)
+// Words that count or point, and a unit of time, with nothing that names a day: "30 days", "next week", "in a few days", "a day or two".
+const POINTERS = "in|within|for|over|the|this|next|last|coming|past|previous|few|several|couple|of|half|some|many"
+const UNITS = "seconds?|minutes?|hours?|days?|weeks?|fortnights?|months?|quarters?|years?"
+const SPAN = new RegExp(`^(?:(?:${POINTERS}|${COUNT}) )*(?:${UNITS})(?: (?:ago|from now|from today|later|or so|or two))?$`)
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+const MONTH_OF = new Map<string, number>([
+  ...MONTHS.flatMap((name, index): [string, number][] => [
+    [name, index + 1],
+    [name.slice(0, 3), index + 1]
+  ]),
+  ["sept", 9]
+])
+
+/**
+ * A phrase as one calendar day of the zone, counted from the day it was said, by the table of what teams say first: the day lies on
+ * the side asked. Words that point to the other side, a weekend, midnight and a count of time that names no day give no day; the rest
+ * is unread.
+ */
+export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: DatePhraseContext): DateReading {
+  const collapsed = phrase
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.,!?;:]+$/, "")
+  if (collapsed.length > LONGEST_PHRASE) return { kind: "unread" }
+  const words = collapsed.replace(LEAD, "")
+  const lower = words.toLowerCase()
+  const today = localDay(at, timeZone)
+  const onSide = (day: string): DateReading =>
+    (direction === "future" ? day >= today : day <= today) ? { kind: "day", day } : { kind: "no-day", why: "other-side" }
+  const tabled = fromTable(lower.replace(/^in /, ""), today, direction)
+  if (tabled === "unclear") return { kind: "no-day", why: "unclear" }
+  if (tabled !== undefined) return onSide(tabled)
+  // Words that point to one side name no day on the other, whatever a parser makes of them.
+  if ((direction === "future" && PAST_WORDS.test(lower)) || (direction === "past" && FUTURE_WORDS.test(lower))) {
+    return { kind: "no-day", why: "other-side" }
+  }
+  if (/\bweekends?\b/.test(lower)) return { kind: "no-day", why: "span" }
+  // Midnight ends one day and begins the next.
+  if (/\bmidnight\b/.test(lower)) return { kind: "no-day", why: "unclear" }
+  if (SPAN.test(lower) && !COUNTED.test(lower)) return { kind: "no-day", why: "span" }
+  return { kind: "unread" }
+}
+
+/**
+ * What the table reads, "unclear" for words it knows that name no one day, and undefined for words it does not know. A week starts on
+ * Monday and a year in January.
+ */
+function fromTable(words: string, today: string, direction: DateDirection): string | "unclear" | undefined {
+  const weekday = weekdayOf(today)
+  const [year, month] = today.split("-").map(Number) as [number, number]
+  if (/^(?:eow|(?:the )?end of (?:the |this )?week)$/.test(words)) return weekday <= 5 ? addDays(today, 5 - weekday) : "unclear"
+  if (/^(?:the )?end of next week$/.test(words)) return addDays(today, 12 - weekday)
+  if (/^(?:early|(?:the )?start of|(?:the )?beginning of) next week$/.test(words)) return addDays(today, 8 - weekday)
+  if (/^(?:eom|(?:the )?(?:end|last day) of (?:the |this )?month|month[- ]end)$/.test(words))
+    return calendarDay(year, month, lastDayOf(year, month))
+  if (/^(?:the )?end of next month$/.test(words))
+    return month === 12 ? calendarDay(year + 1, 1, 31) : calendarDay(year, month + 1, lastDayOf(year, month + 1))
+  if (/^(?:eoy|(?:the )?end of (?:the |this )?year|year[- ]end)$/.test(words)) return calendarDay(year, 12, 31)
+  if (/^(?:eod|cob|(?:the )?end of (?:the )?day|close of business|later today|this (?:morning|afternoon|evening))$/.test(words))
+    return today
+  if (/^(?:the )?day after tomorrow$/.test(words)) return addDays(today, 2)
+  if (/^(?:the )?day before yesterday$/.test(words)) return addDays(today, -2)
+  const nth = /^(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)|first)$/.exec(words)
+  if (nth) return nthOfMonth(nth[1] === undefined ? 1 : Number(nth[1]), today, direction)
+  const quarter = /^(?:(?:the )?end of )?(?:q([1-4])|(?:the|this) quarter)(?: (\d{4}))?$/.exec(words)
+  if (quarter) {
+    const current = Math.ceil(month / 3)
+    const asked = quarter[1] === undefined ? current : Number(quarter[1])
+    let inYear = year
+    if (quarter[2] !== undefined) inYear = Number(quarter[2])
+    else if (direction === "future" && asked < current) inYear += 1
+    else if (direction === "past" && asked > current) inYear -= 1
+    return calendarDay(inYear, asked * 3, lastDayOf(inYear, asked * 3))
+  }
+  const mid = /^mid[- ]?([a-z]+)$/.exec(words)
+  const midMonth = mid?.[1] === undefined ? undefined : MONTH_OF.get(mid[1])
+  if (midMonth !== undefined) {
+    const inYear = direction === "future" && midMonth < month ? year + 1 : direction === "past" && midMonth > month ? year - 1 : year
+    return calendarDay(inYear, midMonth, 15)
+  }
+  return undefined
+}
+
+/** "The 21st": this month's, or the next month's when the day has passed and the phrase looks ahead, or the last's when it looks back. */
+function nthOfMonth(nth: number, today: string, direction: DateDirection): string | "unclear" {
+  const [year, month, date] = today.split("-").map(Number) as [number, number, number]
+  const shift = direction === "future" && nth < date ? 1 : direction === "past" && nth > date ? -1 : 0
+  const inYear = year + Math.floor((month - 1 + shift) / 12)
+  const inMonth = ((month - 1 + shift + 12) % 12) + 1
+  return nth >= 1 && nth <= lastDayOf(inYear, inMonth) ? calendarDay(inYear, inMonth, nth) : "unclear"
+}
+
+function calendarDay(year: number, month: number, date: number): string {
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(date).padStart(2, "0")}`
+}
+
+function addDays(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) + days * DAY_MS).toISOString().slice(0, 10)
+}
+
+/** Monday 1 to Sunday 7. */
+function weekdayOf(day: string): number {
+  return ((new Date(Date.parse(`${day}T00:00:00.000Z`)).getUTCDay() + 6) % 7) + 1
+}
+
+function lastDayOf(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
