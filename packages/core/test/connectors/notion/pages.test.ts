@@ -13,6 +13,8 @@ import {
   get,
   HANDBOOK,
   json,
+  markdownOf,
+  markdownPath,
   markdownReply,
   MAYA,
   NEVER,
@@ -69,16 +71,6 @@ const AGENT = "93d6ab2bfe524578a5a28c967ebdb25f"
 /** A block as Notion writes it: each tag, and each line of text between them, on a line of its own. */
 function lines(...written: string[]): string {
   return written.join("\n")
-}
-
-/** The path of a page's Markdown, and the version of it asked for. */
-function markdownPath(id: string): string {
-  return `/v1/pages/${id}/markdown?markdown_version=v2`
-}
-
-/** A page's Markdown, as Notion answers for it whole. */
-function markdownOf(id: string, markdown: string): RecordedExchange {
-  return get(markdownPath(id), json(200, markdownReply(id, markdown)))
 }
 
 /** A page as a reply showed it, read by its schema. */

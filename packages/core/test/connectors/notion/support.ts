@@ -47,6 +47,9 @@ export function richText(text: string): Record<string, unknown>[] {
   return [{ type: "text", text: { content: text, link: null }, annotations, plain_text: text, href: null }]
 }
 
+/** The parent of a page at the top of the workspace, as Notion writes it. */
+export const AT_TOP = { type: "workspace", workspace: true }
+
 /** The parent of what lies in a page. */
 export function underPage(id: string): Record<string, unknown> {
   return { type: "page_id", page_id: dashed(id) }
@@ -219,6 +222,32 @@ export function get(path: string, response: RecordedResponse): RecordedExchange 
 /** A POST to a path at Notion's own address, whatever its body, and the reply played back for it. */
 export function post(path: string, response: RecordedResponse): RecordedExchange {
   return { request: { method: "POST", url: `${API}${path}` }, response }
+}
+
+/** A page as Notion answers for it by its id. */
+export function pageAt(id: string, title: string, parent: Record<string, unknown>): RecordedExchange {
+  return get(`/v1/pages/${id}`, json(200, pageReply(id, title, parent)))
+}
+
+/** The path of a page's Markdown, and the version of it asked for. */
+export function markdownPath(id: string): string {
+  return `/v1/pages/${id}/markdown?markdown_version=v2`
+}
+
+/** A page's Markdown, as Notion answers for it whole. */
+export function markdownOf(id: string, markdown: string): RecordedExchange {
+  return get(markdownPath(id), json(200, markdownReply(id, markdown)))
+}
+
+/** A block as Notion answers for it by its id. */
+export function blockAt(id: string, parent: Record<string, unknown>, type?: "toggle" | "column_list" | "column"): RecordedExchange {
+  return get(`/v1/blocks/${id}`, json(200, blockReply(id, parent, type)))
+}
+
+/** What Notion answers for something deleted, or closed to the token: it does not tell which. */
+export function notFound(path: string, kind: "block" | "data source" | "page", id: string): RecordedExchange {
+  const shared = "Make sure the relevant pages and databases are shared with your connection."
+  return get(path, json(404, errorReply(404, "object_not_found", `Could not find ${kind} with ID: ${dashed(id)}. ${shared}`)))
 }
 
 /**

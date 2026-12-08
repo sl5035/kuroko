@@ -16,6 +16,9 @@ export function notionId(text: string): string | null {
   return NOTION_ID.test(text) ? text.replaceAll("-", "").toLowerCase() : null
 }
 
+/** A Notion id in the one form Kuroko keeps: 32 lower-case hexadecimal digits. */
+export const notionIdSchema = z.string().regex(/^[0-9a-f]{32}$/)
+
 /** The object id of a page, and of a database's row, which is a page. */
 export function pageObjectId(id: string): string {
   return `${PAGE}${id}`

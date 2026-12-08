@@ -4,6 +4,8 @@ import { liesUnder, pageAbove, SCOPE_DEPTH, type Scope } from "../../../src/conn
 import type { RecordedExchange, TestPlatform } from "../../../src/testing/index"
 import {
   asked,
+  AT_TOP,
+  blockAt,
   blockReply,
   clientOf,
   dashed,
@@ -14,7 +16,9 @@ import {
   HANDBOOK,
   json,
   NEVER,
+  notFound,
   ON_CALL,
+  pageAt,
   pageReply,
   platformOn,
   RELEASE,
@@ -45,8 +49,6 @@ const HIRING = "11c3ffb3da7b4abc9a800c8b22d68103"
 const DEEP = "5b1627b8d9e74b789e92683959713515"
 /** A custom agent, whose pages of instructions and their blocks lie in the agent. */
 const AGENT = "6e368c8bc5f54be081f34fa70b28de5c"
-/** The parent of a page at the top of the workspace, as Notion writes it. */
-const AT_TOP = { type: "workspace", workspace: true }
 
 type Link = "block" | "page"
 
@@ -60,25 +62,9 @@ function scopeOn(platform: TestPlatform, placed: [string, string | null | "trash
   return { client: clientOf(platform), signal: NEVER, above: new Map(placed) }
 }
 
-/** A block as Notion answers for it by its id. */
-function blockAt(id: string, parent: Record<string, unknown>, type?: "toggle" | "column_list" | "column"): RecordedExchange {
-  return get(`/v1/blocks/${id}`, json(200, blockReply(id, parent, type)))
-}
-
 /** The roadmap's data source as Notion answers for it by its id, its database lying in `databaseParent`. */
 function roadmapIn(databaseParent: Record<string, unknown>): RecordedExchange {
   return get(`/v1/data_sources/${ROADMAP_ROWS}`, json(200, dataSourceReply(ROADMAP_ROWS, ROADMAP, databaseParent)))
-}
-
-/** A page as Notion answers for it by its id. */
-function pageAt(id: string, title: string, parent: Record<string, unknown>): RecordedExchange {
-  return get(`/v1/pages/${id}`, json(200, pageReply(id, title, parent)))
-}
-
-/** What Notion answers for something deleted, or closed to the token: it does not tell which. */
-function notFound(path: string, kind: "block" | "data source" | "page", id: string): RecordedExchange {
-  const shared = "Make sure the relevant pages and databases are shared with your connection."
-  return get(path, json(404, errorReply(404, "object_not_found", `Could not find ${kind} with ID: ${dashed(id)}. ${shared}`)))
 }
 
 /** The made-up id of a link of a chain, by its kind and its place counted from the page at the foot. */
