@@ -18,6 +18,7 @@ import { createAccountStops, syncHandlers, type SyncJobSeams } from "./ingest/sy
 import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
+import { createBudget } from "./models/budget"
 import { withCassette, type Cassette } from "./models/cassette"
 import { CATALOG, costOf } from "./models/catalog"
 import { resolveRole } from "./models/config"
@@ -33,14 +34,14 @@ import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { type Answers, createAnswers, tellAnswersChanged } from "./server/answers"
-import { createEmbeddingWork, followedBy } from "./server/embedding"
+import { createEmbeddingWork, EMBED_JOB, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
 import { createKeytermSource } from "./server/keyterms"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createCoreQuestionWatch } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
-import { createScheduler } from "./server/scheduler"
+import { createScheduler, NOTHING_HELD } from "./server/scheduler"
 import { createSessionService } from "./server/session"
 import { chooseStt, type SttProviderTable } from "./server/stt"
 import { createCoreSuggestions } from "./server/suggestions"
@@ -343,6 +344,7 @@ async function serve(parts: Parts): Promise<Core> {
     logger
   })
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
+  const budget = createBudget({ db, clock, secrets, settings, catalog: CATALOG, costOf })
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const meetingLog = createMeetingLog({
@@ -394,6 +396,11 @@ async function serve(parts: Parts): Promise<Core> {
     first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
     // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
     inMeeting: () => meetings.sessionService.standing().state === "live",
+    // The embedding of chunks is the one kind of job that calls a model unasked: it waits while the cap holds such work.
+    held() {
+      const { paused, nextLookAt } = budget.standing("embed")
+      return paused === null ? NOTHING_HELD : { kinds: [EMBED_JOB], until: nextLookAt }
+    },
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),

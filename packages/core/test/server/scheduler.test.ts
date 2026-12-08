@@ -1,10 +1,19 @@
 import { describe, expect, onTestFinished, test } from "vitest"
 import { enqueue, type JobHandlers } from "../../src/ingest/jobs"
-import { createScheduler, MEETING_REST_MS, type Scheduler, type SchedulerOptions } from "../../src/server/scheduler"
+import {
+  createScheduler,
+  type Held,
+  MEETING_REST_MS,
+  NOTHING_HELD,
+  type Scheduler,
+  type SchedulerOptions
+} from "../../src/server/scheduler"
 import { leaseJob, openJob } from "../../src/store/index"
 import { FakeClock } from "../../src/testing/index"
 import { at, HOUR, MINUTE, openBench, SECOND, type Bench } from "../ingest/support"
 import { aborted, eventLoopTurn } from "./support"
+
+const DAY = 86_400_000
 
 interface JobSnapshot {
   key: string
@@ -29,7 +38,7 @@ function ask(bench: Bench, key: string, delayMs?: number, kind = "tidy"): void {
 function scheduling(
   bench: Bench,
   handler?: (key: string) => void | Promise<void>,
-  options: Pick<SchedulerOptions, "first" | "inMeeting"> = {}
+  options: Pick<SchedulerOptions, "first" | "inMeeting" | "held"> = {}
 ) {
   const ran: string[] = []
   const work = async (payload: unknown): Promise<void> => {
@@ -93,6 +102,11 @@ class TickingClock extends FakeClock {
 function benchCountingTimers(): { bench: Bench; clock: CountingClock } {
   const clock = new CountingClock(Date.parse(at(0)))
   return { bench: { ...openBench(), clock }, clock }
+}
+
+/** Holds the kind "mend" until `end` on the bench's clock, and nothing from then on, as a hold that ends at a known moment does. */
+function mendHeldUntil(bench: Bench, end: number): () => Held {
+  return () => (bench.clock.now() < end ? { kinds: ["mend"], until: end } : NOTHING_HELD)
 }
 
 /** A promise and the function that settles it, for a handler the test holds back. */
@@ -696,6 +710,197 @@ describe("a scheduler that is told which kinds go first", () => {
 
     expect(ran).toEqual([])
     expect(jobs(bench)).toMatchObject([{ key: "attic", status: "pending" }])
+  })
+})
+
+describe("a scheduler that is told which kinds to leave untaken", () => {
+  test("leaves a held kind's due job pending while it runs another kind's, and takes it when the hold ends and not a moment before", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { held: mendHeldUntil(bench, bench.clock.now() + DAY) })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+    const whileHeld = { ran: [...ran], jobs: jobs(bench) }
+    bench.clock.advance(DAY - 1)
+    await eventLoopTurn()
+    const nearly = [...ran]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    // The held job is left as it was: pending, never tried, and held by no runner.
+    expect(whileHeld).toEqual({ ran: ["attic"], jobs: [{ key: "roof", status: "pending", attempts: 0, lockedUntil: null }] })
+    expect(nearly).toEqual(["attic"])
+    expect(ran).toEqual(["attic", "roof"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("sets no timer while a held job waits on a hold with no end, and takes it once a wake finds the hold gone", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "roof", 0, "mend")
+    let hold: Held = { kinds: ["mend"], until: null }
+    const { scheduler, ran } = scheduling(bench, undefined, { held: () => hold })
+
+    await started(scheduler)
+    await goOn(bench, 3)
+    const whileHeld = { ran: [...ran], set: clock.timersSet, pending: clock.pendingTimers }
+    hold = NOTHING_HELD
+    scheduler.wake()
+    await eventLoopTurn()
+
+    // Read as due now, the held job would have the scheduler rest for no time at every turn of the clock.
+    expect(whileHeld).toEqual({ ran: [], set: 0, pending: 0 })
+    expect(ran).toEqual(["roof"])
+  })
+
+  test("looks at a held job at its own time when that comes after the hold's end, with one timer", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "roof", HOUR, "mend")
+    const { scheduler, ran } = scheduling(bench, undefined, { held: mendHeldUntil(bench, clock.now() + MINUTE) })
+
+    await started(scheduler)
+    clock.advance(HOUR - 1)
+    await eventLoopTurn()
+    const nearly = { ran: [...ran], set: clock.timersSet, pending: clock.pendingTimers }
+    clock.advance(1)
+    await eventLoopTurn()
+
+    expect(nearly).toEqual({ ran: [], set: 1, pending: 1 })
+    expect(ran).toEqual(["roof"])
+  })
+
+  test("sets no timer for a hold's end when no job of a held kind waits", async () => {
+    const { bench, clock } = benchCountingTimers()
+    const { scheduler } = scheduling(bench, undefined, { held: mendHeldUntil(bench, clock.now() + MINUTE) })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+
+    expect([clock.timersSet, clock.pendingTimers]).toEqual([0, 0])
+  })
+
+  test("does not take a held kind that goes first, and takes the other kinds' jobs meanwhile", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"], held: () => ({ kinds: ["mend"], until: null }) })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toEqual([{ key: "roof", status: "pending", attempts: 0, lockedUntil: null }])
+  })
+
+  test("lets a job that began before the hold finish, and holds the next of its kind", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    bench.clock.advance(SECOND)
+    ask(bench, "porch", 0, "mend")
+    let hold = NOTHING_HELD
+    const inFlight = gate()
+    const { scheduler, ran } = scheduling(bench, (key) => (key === "roof" ? inFlight.opened : undefined), { held: () => hold })
+    await started(scheduler)
+
+    hold = { kinds: ["mend"], until: null }
+    inFlight.open()
+    await eventLoopTurn()
+    await goOn(bench, 3)
+
+    expect(ran).toEqual(["roof"])
+    expect(jobs(bench)).toEqual([{ key: "porch", status: "pending", attempts: 0, lockedUntil: null }])
+  })
+
+  test("asks before each job: a hold that ends while another kind's job runs lets the held job be taken next", async () => {
+    const bench = openBench()
+    // The held job is the older one: with nothing held it would be taken first.
+    ask(bench, "roof", 0, "mend")
+    bench.clock.advance(SECOND)
+    ask(bench, "attic")
+    let hold: Held = { kinds: ["mend"], until: null }
+    const { scheduler, ran } = scheduling(
+      bench,
+      (key) => {
+        if (key === "attic") hold = NOTHING_HELD
+      },
+      { held: () => hold }
+    )
+
+    await started(scheduler)
+    await goOn(bench, 1)
+
+    expect(ran).toEqual(["attic", "roof"])
+  })
+
+  test("logs a hold once as it begins, with the kinds it takes and the hold's end, once as it ends, and nothing at the passes between", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    const end = bench.clock.now() + DAY
+    // A kind the scheduler has no handler for is one it never takes, held or not.
+    const held = (): Held => (bench.clock.now() < end ? { kinds: ["polish", "mend"], until: end } : NOTHING_HELD)
+    const { scheduler, ran } = scheduling(bench, undefined, { held })
+
+    await started(scheduler)
+    await goOn(bench, 3)
+    bench.clock.advance(DAY)
+    await eventLoopTurn()
+    await goOn(bench, 2)
+
+    expect(ran).toEqual(["attic", "cellar", "shed", "roof"])
+    expect(bench.logger.records).toEqual([
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: "mend", until: at(24 * 60) } },
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "mend" } }
+    ])
+  })
+
+  test("logs a hold again when the kinds it holds change, and not when only its end moves", async () => {
+    const bench = openBench()
+    let hold: Held = { kinds: ["mend"], until: bench.clock.now() + HOUR }
+    const { scheduler } = scheduling(bench, undefined, { held: () => hold })
+    await started(scheduler)
+
+    for (const next of [{ kinds: ["mend"], until: bench.clock.now() + 2 * HOUR }, { kinds: ["tidy", "mend"], until: null }, NOTHING_HELD]) {
+      hold = next
+      scheduler.wake()
+      await eventLoopTurn()
+    }
+
+    expect(bench.logger.records).toEqual([
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: "mend", until: at(60) } },
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: "tidy,mend", until: null } },
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "tidy,mend" } }
+    ])
+  })
+
+  test("aims each look at the end the hold gives at that look: one that moves on is looked at again at its new end, and not before", async () => {
+    const { bench, clock } = benchCountingTimers()
+    const firstEnd = clock.now() + DAY
+    const secondEnd = firstEnd + HOUR
+    ask(bench, "roof", 0, "mend")
+    // As the cap's hold does when a later call keeps the cap reached: at its first end the hold goes on, to an end an hour later.
+    const held = (): Held => {
+      if (clock.now() < firstEnd) return { kinds: ["mend"], until: firstEnd }
+      return clock.now() < secondEnd ? { kinds: ["mend"], until: secondEnd } : NOTHING_HELD
+    }
+    const { scheduler, ran } = scheduling(bench, undefined, { held })
+
+    await started(scheduler)
+    clock.advance(DAY)
+    await eventLoopTurn()
+    await goOn(bench, 5)
+    const atTheFirstEnd = [...ran]
+    clock.advance(HOUR - 1)
+    await eventLoopTurn()
+    const nearly = { ran: [...ran], set: clock.timersSet }
+    clock.advance(1)
+    await eventLoopTurn()
+
+    // One timer for each end: an end kept from the hold's beginning would lie in the past and be looked at again at every turn.
+    expect(atTheFirstEnd).toEqual([])
+    expect(nearly).toEqual({ ran: [], set: 2 })
+    expect(ran).toEqual(["roof"])
   })
 })
 

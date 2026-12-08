@@ -28,15 +28,37 @@ export interface SchedulerOptions {
   first?: readonly string[]
   /** Whether a meeting is live: the scheduler then rests after each job, so that the meeting's own work is not kept waiting. */
   inMeeting?(): boolean
+  /** Asked before each job is taken: the kinds to leave untaken for now. Nothing is held when omitted. */
+  held?(): Held
 }
+
+/** What the scheduler leaves untaken for now. */
+export interface Held {
+  /** The kinds whose jobs stay pending, however due they are. A job of one of them that has begun finishes. */
+  kinds: readonly string[]
+  /** When to look again though nothing wakes the scheduler, in epoch milliseconds: the soonest the hold can end; null waits for a wake. */
+  until: number | null
+}
+
+/** Nothing held: every kind is taken as its jobs fall due. */
+export const NOTHING_HELD: Held = { kinds: [], until: null }
 
 /** How long the scheduler rests after each job while a meeting is live, in milliseconds. */
 export const MEETING_REST_MS = 200
 
 /** Builds the scheduler of a core; it does nothing until `start`. */
-export function createScheduler({ db, clock, logger, handlers, first = [], inMeeting = () => false }: SchedulerOptions): Scheduler {
+export function createScheduler({
+  db,
+  clock,
+  logger,
+  handlers,
+  first = [],
+  inMeeting = () => false,
+  held = () => NOTHING_HELD
+}: SchedulerOptions): Scheduler {
   const kinds = Object.keys(handlers)
-  const firstHandlers: JobHandlers = Object.fromEntries(Object.entries(handlers).filter(([kind]) => first.includes(kind)))
+  // The kinds of the hold the log was last told of, joined: empty while nothing is held.
+  let loggedHold = ""
   let stopped = false
   // Aborts at a stop. The job in flight holds its signal, so one that waits on a provider ends then, not when the provider lets it.
   const stopping = new AbortController()
@@ -61,23 +83,45 @@ export function createScheduler({ db, clock, logger, handlers, first = [], inMee
     })
   }
 
-  /** Runs one job that is due and says whether there was one: of the kinds that go first if one of those is due, else of any kind. */
-  async function runOne(): Promise<boolean> {
+  /**
+   * Runs one job that is due of a kind not held, and says whether there was one: of the kinds that go first if one of those is
+   * due, else of any kind.
+   */
+  async function runOne(hold: Held): Promise<boolean> {
     const one = { limit: 1, signal: stopping.signal }
+    const takable = handlersOf(handlers, (kind) => !hold.kinds.includes(kind))
     if (first.length > 0) {
+      const firstHandlers = handlersOf(takable, (kind) => first.includes(kind))
       // Found by kind: a look by time for kinds of which none is due would read every due job of every other kind.
       const taken = await runDue({ db, clock, logger }, firstHandlers, { ...one, byKind: true })
       // A stop that came during that look is obeyed before the next: no job is taken after it.
       if (tookAJob(taken) || stopped) return tookAJob(taken)
     }
-    return tookAJob(await runDue({ db, clock, logger }, handlers, one))
+    return tookAJob(await runDue({ db, clock, logger }, takable, one))
   }
 
-  /** How long until the first pending job may run, none at all when its time has come; undefined when no job is pending. */
-  function untilNextJob(): number | undefined {
+  /** How long until the first pending job may run, none at all when its time has come; undefined when none may run before a wake. */
+  function untilNextJob(hold: Held): number | undefined {
+    const takableKinds = kinds.filter((kind) => !hold.kinds.includes(kind))
+    const heldKinds = kinds.filter((kind) => hold.kinds.includes(kind))
     // Asked whatever the clock reads: a job whose time came since the queue was last read must not be left without a waking.
-    const runAt = nextRunAt(db, kinds)
-    return runAt === undefined ? undefined : Math.max(0, Date.parse(runAt) - clock.now())
+    const runAt = nextRunAt(db, takableKinds)
+    const times = runAt === undefined ? [] : [Date.parse(runAt)]
+    // Read apart, since a held job that is due would read as due now: it is looked at once the hold may end, and not before its time.
+    if (hold.until !== null) {
+      const heldRunAt = nextRunAt(db, heldKinds)
+      if (heldRunAt !== undefined) times.push(Math.max(Date.parse(heldRunAt), hold.until))
+    }
+    return times.length === 0 ? undefined : Math.max(0, Math.min(...times) - clock.now())
+  }
+
+  /** Logs a hold of kinds the scheduler takes as it begins, changes and ends, and nothing at the passes between. */
+  function logHold(hold: Held): void {
+    const heldKinds = kinds.filter((kind) => hold.kinds.includes(kind)).join(",")
+    if (heldKinds === loggedHold) return
+    if (heldKinds === "") logger.info("jobs", "hold_ended", { kinds: loggedHold })
+    else logger.info("jobs", "held", { kinds: heldKinds, until: hold.until === null ? null : isoTime(hold.until) })
+    loggedHold = heldKinds
   }
 
   async function run(): Promise<void> {
@@ -85,8 +129,11 @@ export function createScheduler({ db, clock, logger, handlers, first = [], inMee
     if (released > 0) logger.info("jobs", "released", { jobs: released })
     while (!stopped) {
       woken = false
+      // Asked at every pass, and its end with it: one kept from when the hold began would lie in the past once it was reached.
+      const hold = held()
+      logHold(hold)
       // One job, then the event loop gets its turn: live work never waits for more than a single job of background work.
-      const took = await runOne()
+      const took = await runOne(hold)
       if (stopped) break
       if (took) {
         // In a meeting the turn is a rest, and no wake cuts it: jobs that are queued in a burst would otherwise run back to back.
@@ -95,7 +142,7 @@ export function createScheduler({ db, clock, logger, handlers, first = [], inMee
         resting = false
       } else if (!woken) {
         // A wake that came while the queue was being read may be about a job the reading missed: then it is read again at once.
-        await rest(untilNextJob())
+        await rest(untilNextJob(hold))
       }
     }
   }
@@ -116,6 +163,11 @@ export function createScheduler({ db, clock, logger, handlers, first = [], inMee
       return finished
     }
   }
+}
+
+/** The handlers of the kinds `keep` says yes to. */
+function handlersOf(handlers: JobHandlers, keep: (kind: string) => boolean): JobHandlers {
+  return Object.fromEntries(Object.entries(handlers).filter(([kind]) => keep(kind)))
 }
 
 /** Whether a run of the queue took a job, whether its handler finished or threw. */
