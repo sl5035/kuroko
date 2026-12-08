@@ -8,13 +8,14 @@ export type MessageKind = { kind: "kept" } | { kind: "left"; reason: LeftReason 
 
 /** The names a read found for the ids a message's text holds, each found before the text is made. */
 export interface Names {
-  /** A person's name, written after `@`; null where the read found none. Asked only of an id that `mentionedUsers` gives. */
+  /** A person's name, written after `@`; null where the read found none. Asked only of an author and of an id `mentionedUsers` gives. */
   user(id: string): string | null
   /** A channel's name, written after `#`; null where the read knows none. */
   conversation(id: string): string | null
 }
 
-const SLACKBOT = "USLACKBOT"
+/** Slackbot's id, the same in every workspace: Slack does not mark Slackbot as a bot. */
+export const SLACKBOT = "USLACKBOT"
 // The subtypes that hold a person's words: a `/me` message, a file shared with a comment, a reply also sent to the channel.
 const KEPT_SUBTYPES: readonly string[] = ["me_message", "file_share", "thread_broadcast"]
 // Slack escapes every `<` a person types, so each `<…>` of a text is one of its tokens.
