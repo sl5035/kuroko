@@ -2270,6 +2270,28 @@ describe("the record of an item a packed excerpt names by key", () => {
     expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
   })
 
+  test("drops as stale a line that cites the record when the item changes while the model replies", async () => {
+    const bench = await mentionBench()
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    const whileAsked = pause()
+    plan.runner.reply(whileAsked.step, said(`${RECORD_HEADLINE} [E2]\n`), ended())
+
+    const run = plan.start({ question: ROTATION })
+    await whileAsked.reached
+    append(bench, [trackedTicket(4)])
+    whileAsked.resume()
+    const ending = await run
+
+    // The record is the one excerpt cut from the ticket: only its own chunk, read again, can tell that the ticket changed.
+    expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+      [1, undefined],
+      [2, [1]]
+    ])
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedStale).toBe(1)
+    expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
+  })
+
   test("ends as not recorded because its source changed while a named item's text is behind: nothing is asked or read", async () => {
     const bench = await mentionBench()
     append(bench, [trackedTicket(4)])
@@ -2441,6 +2463,29 @@ describe("the record of an item a packed excerpt names by key", () => {
         { state: "cited", reason: null },
         { state: "not_recorded", reason: "unsupported" }
       ])
+    })
+
+    test("drops as stale a held line that cites the record when the item changes during its check, though the check confirms it", async () => {
+      const plan = await withdrawing([MENTION_TITLE, KICKOFF_TITLE], [["vector"], ["keyword"]])
+      const whileHeld = pause()
+      plan.runner.reply(said(`${RECORD_HEADLINE} [E3]\n`), ended())
+      plan.runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E3.1", "E3.2"])), ended())
+
+      const run = plan.start({ question: ROTATION })
+      await whileHeld.reached
+      append(plan.bench, [trackedTicket(4)])
+      whileHeld.resume()
+      const ending = await run
+
+      expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+        [1, undefined],
+        [2, undefined],
+        [3, [1]]
+      ])
+      expect(plan.runner.callsTo("classify")).toHaveLength(1)
+      expect(plan.handed).toEqual([])
+      expect(plan.progress).toMatchObject({ droppedHeld: 0, droppedStale: 1 })
+      expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
     })
 
     test("hands on at once a line that cites the record when an excerpt found by word names its item", async () => {
