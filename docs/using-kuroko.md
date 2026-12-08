@@ -98,7 +98,7 @@ A meeting is live while Kuroko listens, not while it is paused.
 - **A suggestion never takes the keyboard, opens a window or makes a sound.** You see it only while the panel is on screen, which Listen shows.
 - **When one shows, and when not.** Only while the meeting listens, one at a time, and only once the answer's first line has been confirmed. Never while you speak: a second and a half after your last word at the earliest. None within 30 seconds of the one before. None about the same thing within ten minutes of the one before about it, and none about it again once you dismissed one, until the core next starts. One you leave alone goes after 45 seconds. Three in a row dismissed or left to go pause suggestions for ten minutes, and the toolbar says Suggestions paused meanwhile. At most twelve answers are prepared in an hour.
 - **Answer for that line** shows the prepared answer, if you have not opened it already, and asks nothing again.
-- **A suggestion whose source was deleted meanwhile** does not open, and goes.
+- **A suggestion whose source was deleted meanwhile** does not open, and goes. If its answer is still being written when you open it, it opens as it stands, and loses its lines when it ends: the panel then says why.
 - **An answer you never open is erased** when the meeting ends. Its calls still count in Usage.
 
 ### About your screen
