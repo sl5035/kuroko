@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { EVENT_KINDS, type EventKind, type GoneItem, type ItemFailure, type ItemRef, type Reading } from "../connectors/contract"
+import { EVENT_KINDS, ITEM_KINDS, type GoneItem, type ItemFailure, type ItemRef, type Reading } from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import type { Random } from "../platform/random"
 import {
@@ -64,8 +64,6 @@ interface Answer {
 
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string(), stream: z.string() })
 const KIND_SCHEMA = z.enum(EVENT_KINDS)
-// The two kinds one item can pass between under one id: GitHub turns an issue into a pull request under its number.
-const OTHER_KIND: Readonly<Partial<Record<EventKind, EventKind>>> = { issue: "pull_request", pull_request: "issue" }
 
 /**
  * Looks at a stream's account as a job about the stream starts. Undefined when the source is not to be asked: the account is
@@ -297,11 +295,11 @@ function answerOf(db: Db, ref: StreamRef, source: string, reading: Reading, aske
     ({ objectId, how }) => ids.has(objectId) && !(how === "hidden" && isLiveElsewhere(db, ref, source, objectId))
   )
   const named = namesIn(source, { ...reading, gone })
-  const answers = (kind: EventKind | undefined, objectId: string): boolean =>
+  const answers = (kind: string | undefined, objectId: string): boolean =>
     kind !== undefined && named.has(itemKey({ source, kind, objectId }))
-  const otherKind = asked.filter(({ kind, objectId }) => answers(OTHER_KIND[kind], objectId))
+  const otherKind = asked.filter(({ kind, objectId }) => answers(otherItemKind(kind), objectId))
   const unanswered: ItemFailure[] = asked
-    .filter(({ kind, objectId }) => !answers(kind, objectId) && !answers(OTHER_KIND[kind], objectId))
+    .filter(({ kind, objectId }) => !answers(kind, objectId) && !answers(otherItemKind(kind), objectId))
     .map(({ kind, objectId }) => ({ source, kind, objectId, reason: UNANSWERED }))
   const events = reading.events.map((event) => (swept.has(event.objectId) ? { ...event, via: "reconcile" as const } : event))
   const handedOver = asked.flatMap((item) => (swept.has(item.objectId) ? [item.objectId] : []))
@@ -322,6 +320,11 @@ function namesIn(source: string, { events, gone, failures }: Reading): Set<strin
     ...gone.map(({ kind, objectId }) => itemKey({ source, kind, objectId })),
     ...failures.map((failure) => itemKey(failure))
   ])
+}
+
+/** The other of an item's two kinds, given one of them; none for any other kind, which no kind but its own answers. */
+function otherItemKind(kind: string): string | undefined {
+  return ITEM_KINDS.includes(kind) ? ITEM_KINDS.find((own) => own !== kind) : undefined
 }
 
 /**
@@ -351,7 +354,7 @@ function removalsPart(source: string, { reading, otherKind, handedOver }: Answer
 function namedAsOtherKind(source: string, reading: Reading, items: readonly ItemRef[]): ItemRef[] {
   const named = namesIn(source, reading)
   return items.filter(({ kind, objectId }) => {
-    const other = OTHER_KIND[kind]
+    const other = otherItemKind(kind)
     return other !== undefined && named.has(itemKey({ source, kind: other, objectId }))
   })
 }
