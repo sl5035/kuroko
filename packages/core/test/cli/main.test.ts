@@ -1675,7 +1675,7 @@ describe("kuroko settings", () => {
 
     expect(setting.stdout()).toBe(NOTES_PRINTED)
     expect(reading.stdout()).toBe(NOTES_PRINTED)
-    expect(setting.stderr() + reading.stderr()).toBe("")
+    expect(`${setting.stderr()}${reading.stderr()}`).toBe("")
     expect(fs.existsSync(paths.socket)).toBe(false)
     platform.logger.assertNoContent(["okapi", "ledger"])
   })
@@ -1766,7 +1766,7 @@ describe("kuroko secrets", () => {
     expect(await runCommand(["secrets", ...homeFlag(home)], host, platform)).toBe(0)
 
     expect(host.stdout()).toBe("openai.apiKey: not set\nanthropic.apiKey: set\nassemblyai.apiKey: not set\ndeepgram.apiKey: set\n")
-    expect(host.stdout() + host.stderr()).not.toMatch(/quoll|numbat|made-up/)
+    expect(`${host.stdout()}${host.stderr()}`).not.toMatch(/quoll|numbat|made-up/)
     platform.logger.assertNoContent(["quoll", "numbat", "made-up"])
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -1824,7 +1824,7 @@ describe("kuroko secrets", () => {
     for (const argv of tries) {
       const host = ownHost()
       expect(await runCommand([...argv, ...homeFlag(standIn.home)], host)).toBe(2)
-      expect(host.stdout() + host.stderr()).not.toContain("quoll")
+      expect(`${host.stdout()}${host.stderr()}`).not.toContain("quoll")
     }
 
     expect(standIn.calls()).toEqual([])
@@ -2018,7 +2018,7 @@ describe("kuroko meetings", () => {
       "kuroko: RpcError: no meeting has that id\n",
       "kuroko: RpcError: no meeting has that id\n"
     ])
-    expect(showing.stdout() + deleting.stdout()).toBe("")
+    expect(`${showing.stdout()}${deleting.stdout()}`).toBe("")
   })
 
   test("asks for one meeting by its id, and erases one through meetings.delete, printing what the core answers with --json", async () => {
@@ -2099,7 +2099,7 @@ describe("a command that meets a core in the middle of starting or stopping", ()
       for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
       clock.advance(100)
     }
-    const waiting = host.stdout() + host.stderr()
+    const waiting = `${host.stdout()}${host.stderr()}`
     // The core that held the folder lets go of it without ever serving: the command then starts one of its own.
     lock.release()
 
@@ -2226,7 +2226,7 @@ describe("a command that is told to end by a signal", () => {
     expect(await ending).toBe(exit)
     await standIn.connectionClosed
     expect(standIn.requests.map((request) => request.method)).toEqual(["hello", "health"])
-    expect(host.stdout() + host.stderr()).toBe("")
+    expect(`${host.stdout()}${host.stderr()}`).toBe("")
   })
 
   test("gives up waiting for a core that is still starting on the folder, without starting one of its own", async () => {
@@ -2244,7 +2244,7 @@ describe("a command that is told to end by a signal", () => {
     host.signal("SIGINT")
 
     expect(await ending).toBe(130)
-    expect(host.stdout() + host.stderr()).toBe("")
+    expect(`${host.stdout()}${host.stderr()}`).toBe("")
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
 
@@ -2393,7 +2393,7 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(listing.stdout()).toBe(`${listed}\n`)
     expect(showing.stdout()).toBe(`${listed}\n   0:05  them: The plan ${SHOWN} plan\\u000astatus: FAKE LINE \\u007f\\u009b31m\n`)
     expect(deleting.stdout()).toBe(`erased meeting meeting-${SHOWN}\n`)
-    expect(controls(listing.stdout() + showing.stdout() + deleting.stdout())).toEqual(["\n", "\n", "\n", "\n"])
+    expect(controls(`${listing.stdout()}${showing.stdout()}${deleting.stdout()}`)).toEqual(["\n", "\n", "\n", "\n"])
   })
 
   test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {

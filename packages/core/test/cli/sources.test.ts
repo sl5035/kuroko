@@ -304,7 +304,7 @@ describe("kuroko sources connect", () => {
     expect(others).toEqual([])
     expect(account).toMatchObject({ source: "fixture", label: "fixture", managed: true, secrets: [{ slot: "token", held: true }] })
     expect(platform.secrets.get(`source.${accountId}.token`)).toBe(TOKEN)
-    expect(connected.stdout + connected.stderr).not.toContain(TOKEN)
+    expect(`${connected.stdout}${connected.stderr}`).not.toContain(TOKEN)
     platform.logger.assertNoContent([TOKEN])
     // The source was asked nothing: a check is the next command's.
     expect(tracker.calls).toEqual([])
@@ -646,7 +646,7 @@ describe("kuroko sources configure, pause, resume, sync, sweep and remove", () =
     expect(chosen.stdout).toBe(`account acct-${SHOWN} reads 0 containers\n`)
     expect(paused.stdout).toBe(`paused account acct-${SHOWN}\n`)
     expect(lost.stderr).toContain(`after account acct-${SHOWN} was connected`)
-    const written = [connected, chosen, paused, lost].map(({ stdout, stderr }) => stdout + stderr).join("")
+    const written = [connected, chosen, paused, lost].map(({ stdout, stderr }) => `${stdout}${stderr}`).join("")
     expect(written.match(/\p{Cc}/gu)).toEqual(["\n", "\n", "\n", "\n", "\n"])
   })
 })
@@ -667,7 +667,7 @@ describe("kuroko sources check", () => {
     await asked(tracker, 2)
     platform.clock.advance(2_999)
     for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
-    const written = host.stdout() + host.stderr()
+    const written = `${host.stdout()}${host.stderr()}`
     platform.clock.advance(1)
 
     expect(written).toBe("")
@@ -697,7 +697,7 @@ describe("kuroko sources check", () => {
     await asked(tracker, 3)
     platform.clock.advance(2_999)
     for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
-    const written = host.stdout() + host.stderr()
+    const written = `${host.stdout()}${host.stderr()}`
     platform.clock.advance(1)
 
     expect(written).toBe("")
@@ -836,7 +836,7 @@ describe("kuroko sources check", () => {
     host.signal("SIGINT")
 
     expect(await exit).toBe(130)
-    expect(host.stdout() + host.stderr()).toBe("")
+    expect(`${host.stdout()}${host.stderr()}`).toBe("")
     const ended = checkEnded(client, accountId)
     platform.clock.advance(3_000)
     expect((await ended).check).toMatchObject({ at: "2026-12-01T09:00:03.000Z", error: null })
@@ -977,7 +977,7 @@ describe("kuroko sources check", () => {
       ""
     ])
     expect(checked.stderr).toBe(`kuroko: the credential lacks a permission: read:${SHOWN}, teams\\u000akuroko: all is well\n`)
-    expect((checked.stdout + checked.stderr).match(/\p{Cc}/gu)).toEqual(["\n", "\n", "\n", "\n"])
+    expect(`${checked.stdout}${checked.stderr}`.match(/\p{Cc}/gu)).toEqual(["\n", "\n", "\n", "\n"])
   })
 
   test("prints an account id, a slot and a code of the core the same way", async () => {

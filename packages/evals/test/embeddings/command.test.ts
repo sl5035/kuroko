@@ -181,7 +181,7 @@ describe("pnpm eval time-embeddings", () => {
       "  warm, back to back    12 calls   median 0.00 ms   95th percentile 0.00 ms   slowest 0.00 ms",
       ""
     ])
-    for (const said of [...QUESTIONS, KEY]) expect(stdout() + stderr()).not.toContain(said)
+    for (const said of [...QUESTIONS, KEY]) expect(`${stdout()}${stderr()}`).not.toContain(said)
   })
 
   test("hands its core the key without the white space around it, and the model it names at 512 dimensions", async () => {
