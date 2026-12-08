@@ -174,6 +174,7 @@ function coreImports(adapter) {
 }
 
 const USE_CLOCK = "Only platform/ may read the clock or set a timer: use the Clock seam."
+const USE_ZONE = "Only platform/ may read the Mac's time zone, or a time in it: use the Clock seam."
 const USE_RANDOM = "Only platform/ may draw random numbers: use the Random seam."
 const USE_HTTP = "Only platform/ may reach the network: use the Http seam."
 const USE_WEBSOCKETS = "Only platform/ may open a socket: use the WebSockets seam."
@@ -186,6 +187,14 @@ const USE_RECORDER =
   "Only the recorder, the testing entry, and the recorder's and platform/'s tests may import what opens a session with a real source."
 
 const TIMERS = ["setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate"]
+// What reads the time zone the process runs in, or a time in it: a day is read in the Mac's zone by its name, through the clock.
+const LOCAL_TIME = [
+  "getTimezoneOffset",
+  ...["FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds"].map((part) => `get${part}`),
+  ...["FullYear", "Month", "Date", "Hours", "Minutes", "Seconds", "Milliseconds"].map((part) => `set${part}`),
+  ...["toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toDateString", "toTimeString"],
+  "resolvedOptions"
+]
 const CRYPTO_RANDOM = ["randomUUID", "getRandomValues", "randomBytes", "randomInt", "randomFill", "randomFillSync"]
 // What the recorder wraps the real HTTP seam in: each reaches the network as createHttp does, and is kept as closely.
 const RECORDER_NETWORK = ["liveNetwork", "recordingHttp"]
@@ -246,6 +255,8 @@ const SEAM_PROPERTIES = [
   { object: "process", property: "hrtime", message: USE_CLOCK },
   { object: "process", property: "uptime", message: USE_CLOCK },
   { object: "AbortSignal", property: "timeout", message: USE_CLOCK },
+  { object: "Intl", property: "DateTimeFormat", message: USE_ZONE },
+  ...LOCAL_TIME.map((property) => ({ property, message: USE_ZONE })),
   { object: "Math", property: "random", message: USE_RANDOM },
   ...CRYPTO_RANDOM.map((property) => ({ property, message: USE_RANDOM }))
 ]
@@ -253,8 +264,12 @@ const SEAM_PROPERTIES = [
 const SEAM_SYNTAX = [
   { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: `'new Date()' reads the clock. ${USE_CLOCK}` },
   { selector: "CallExpression[callee.name='Date']", message: `'Date()' reads the clock. ${USE_CLOCK}` },
+  {
+    selector: "NewExpression[callee.name='Date'][arguments.length>1]",
+    message: `'new Date(year, month, …)' reads a time in the Mac's zone. ${USE_ZONE}`
+  },
   // The rules above know these objects by name, so each has to be named where it is used.
-  { selector: viaGlobalObject(["Date", "Math", "crypto", "process", "AbortSignal"]), message: USE_NAMES },
+  { selector: viaGlobalObject(["Date", "Math", "crypto", "process", "AbortSignal", "Intl"]), message: USE_NAMES },
   {
     selector: `VariableDeclarator[init.name=${GLOBAL_OBJECT}], AssignmentExpression[right.name=${GLOBAL_OBJECT}]`,
     message: `The global object may not be copied or taken apart. ${USE_NAMES}`

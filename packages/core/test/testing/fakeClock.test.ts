@@ -14,6 +14,15 @@ describe("FakeClock", () => {
     expect(new FakeClock(1_700_000_000_000).monotonic()).toBe(0)
   })
 
+  test("reads the Mac's calendar in UTC, or in the time zone it is given, however far time has moved", () => {
+    const clock = new FakeClock(0, "Asia/Tokyo")
+    const before = clock.timeZone()
+    clock.advance(86_400_000)
+
+    expect(new FakeClock().timeZone()).toBe("UTC")
+    expect([before, clock.timeZone()]).toEqual(["Asia/Tokyo", "Asia/Tokyo"])
+  })
+
   test("turn gives the event loop a real turn without moving time: what waits on it goes on by itself", async () => {
     const clock = new FakeClock(1_000)
     const order: string[] = []
