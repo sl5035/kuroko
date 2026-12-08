@@ -12,7 +12,7 @@ What works today:
 - **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic). Each line shows the sources it rests on, or the answer says that it is not recorded. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it. Nothing is answered unless you ask.
 - **Sources.** The meetings you keep; Linear and GitHub, which you connect in Settings, Sources, with a key or token that can only read; and, for development, a made-up sample workspace.
 
-Not built yet: the connectors to Slack and documents, answers from the timeline of facts, answers that take several searches, and noticing a question by itself. Linear's connector and GitHub's are written from the services' documentation, and neither has read a real workspace or repository ([docs/setup/linear.md](docs/setup/linear.md), [docs/setup/github.md](docs/setup/github.md)).
+Not built yet: the connectors to Slack and documents, answers from the timeline of facts beyond a plain question about one issue, answers that take several searches, and noticing a question by itself. Linear's connector and GitHub's are written from the services' documentation, and neither has read a real workspace or repository ([docs/setup/linear.md](docs/setup/linear.md), [docs/setup/github.md](docs/setup/github.md)).
 
 The OpenAI and Deepgram paths have been run by hand against the real services. The Anthropic and AssemblyAI paths have not: they are written from the providers' documentation. No automated test uses a real key.
 
@@ -41,7 +41,7 @@ pnpm kuroko seed fixtures/workspaces/small
 pnpm kuroko ask "what is the status of ENG-101"
 ```
 
-These use the development data folder, which is the one `pnpm dev` uses, and `ask` needs a model key: it has one while the app is running, or when `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is set. The installed app keeps a data folder of its own: to load the sample workspace there, quit the app first and add `--home "$HOME/Library/Application Support/Kuroko"`.
+These use the development data folder, which is the one `pnpm dev` uses. `ask` answers this question from the issue's own record, with no model key; a question the record does not answer needs one, which it has while the app is running, or when `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is set. The installed app keeps a data folder of its own: to load the sample workspace there, quit the app first and add `--home "$HOME/Library/Application Support/Kuroko"`.
 
 ## Development
 
@@ -65,7 +65,7 @@ Work is branched from `dev` and merged back into `dev`. `dev` goes to `main` onl
 
 ## The research question
 
-When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? This is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's own record says and no answer reads it yet, so there is nothing to compare, and the evaluation measures search alone.
+When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? This is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's own record says, and an answer reads it only for a plain question about one issue's owner, state or due date; nothing yet compares the two, and the evaluation measures search alone.
 
 The work is a final project for COMS E6998-007 at Columbia University, Fall 2026.
 

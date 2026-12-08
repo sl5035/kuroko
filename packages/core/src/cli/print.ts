@@ -45,7 +45,8 @@ const ENDED_AS: Readonly<Partial<Record<AnswerEnd["outcome"], string>>> = {
   conflicting: "conflicting: the sources disagree, and nothing says which of them holds",
   cancelled: "cancelled"
 }
-// A line's state as it is printed. `confirmed` is what a second model found, and is called nothing more than that.
+// A line's state as it is printed: `confirmed` is what a second model found, or the record for a line code composed, and the
+// reason says which.
 const CHECKED_AS: Readonly<Record<AnswerLine["state"], string>> = {
   checking: "checking",
   confirmed: "confirmed",
