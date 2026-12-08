@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest"
-import { plainText } from "../../../src/connectors/notion/markdown"
+import { childrenOf, mentionedUsers, plainText } from "../../../src/connectors/notion/markdown"
 import { chunkUnit } from "../../../src/ingest/chunker"
 import type { Unit } from "../../../src/ingest/units"
-import { dashed, HANDBOOK, MAYA, PRIYA, RELEASE, ROADMAP, ROADMAP_ROWS, UNNAMED } from "./support"
+import { dashed, HANDBOOK, MAYA, ON_CALL, PRIYA, RELEASE, ROADMAP, ROADMAP_ROWS, UNNAMED } from "./support"
 
 // Each rule is held twice: once as one line, and once as Notion writes a block, its tags and its text each on a line of its
 // own and its children after a blank line. The addresses are made up; a file's carries a signature, as Notion's do.
@@ -655,5 +655,218 @@ describe("the text kept of a page's Markdown", () => {
     expect(kept).not.toContain("files.example.test")
     expect(kept).toContain("Release handbook")
     expect(kept).toContain("@Maya Okafor")
+  })
+})
+
+const ON_CALL_LINK = `https://app.notion.com/p/On-call-rota-${ON_CALL}`
+/** The roadmap's opening tag as Notion writes it, its title still to come. */
+const ROADMAP_TAG = `<database url="${ROADMAP_LINK}" data-source-url="collection://${dashed(ROADMAP_ROWS)}" inline="true">`
+const NO_CHILDREN = { pages: [], dataSources: [] }
+
+describe("what a page's Markdown shows lying under it", () => {
+  test("finds the subpages and the databases a page shows, and no page it mentions", () => {
+    const handbook = lines(
+      `Read <mention url="${RELEASE_LINK}" /> first, and <mention url="${ON_CALL_LINK}">On-call rota</mention> when on call.`,
+      "",
+      `<page url="${RELEASE_LINK}">`,
+      "Release process",
+      "</page>",
+      "",
+      "<toggle>",
+      "On call",
+      "",
+      `<page url="${ON_CALL_LINK}">`,
+      "On-call rota",
+      "</page>",
+      "</toggle>",
+      "",
+      ROADMAP_TAG,
+      "Roadmap",
+      "</database>"
+    )
+
+    expect(childrenOf(handbook)).toEqual({ pages: [RELEASE, ON_CALL], dataSources: [ROADMAP_ROWS] })
+    expect(childrenOf(EVERY_TAG)).toEqual({ pages: [RELEASE], dataSources: [ROADMAP_ROWS] })
+  })
+
+  test("takes a page's id from the end of its link, after a title or alone, dashed or not", () => {
+    const links = [
+      RELEASE_LINK,
+      `https://www.notion.so/${dashed(RELEASE)}?pvs=4`,
+      `https://app.notion.com/p/Release-process-${RELEASE.toUpperCase()}#steps`,
+      `https://www.notion.so/tallybrook/Bad-face-${RELEASE}?pvs=4#steps`,
+      RELEASE,
+      dashed(RELEASE)
+    ]
+
+    expect(links.map((link) => childrenOf(`<page url="${link}">Release process</page>`))).toEqual(
+      links.map(() => ({ pages: [RELEASE], dataSources: [] }))
+    )
+  })
+
+  test("takes a database's data source from its collection address, dashed or not", () => {
+    const addresses = [
+      `collection://${dashed(ROADMAP_ROWS)}`,
+      `collection://${ROADMAP_ROWS}`,
+      `collection://${dashed(ROADMAP_ROWS).toUpperCase()}`
+    ]
+
+    expect(
+      addresses.map((address) => childrenOf(`<database url="${ROADMAP_LINK}" data-source-url="${address}">Roadmap</database>`))
+    ).toEqual(addresses.map(() => ({ pages: [], dataSources: [ROADMAP_ROWS] })))
+  })
+
+  test("fails a page whose subpage's or database's tag names no id, rather than find nothing under it", () => {
+    const unread = [
+      '<page url="https://app.notion.com/p/no-id-here">Notes</page>',
+      '<page url="">Notes</page>',
+      "<page>Notes</page>",
+      `<page url="https://app.notion.com/p/Release-process-${RELEASE.slice(1)}">Release process</page>`,
+      `<page url="${RELEASE_LINK}/">Release process</page>`,
+      `<page url="https://app.notion.com/p/${RELEASE}/notes">Notes</page>`,
+      `<database url="${ROADMAP_LINK}" data-source-url="https://example.test/x">Roadmap</database>`,
+      `<database url="${ROADMAP_LINK}" data-source-url="collection://not-an-id">Roadmap</database>`,
+      `<database url="${ROADMAP_LINK}" data-source-url="collection://${ROADMAP_ROWS}?v=1">Roadmap</database>`,
+      `<database url="${ROADMAP_LINK}" data-source-url="datasource://${ROADMAP_ROWS}">Roadmap</database>`,
+      `<database url="${ROADMAP_LINK}">Roadmap</database>`
+    ]
+    const among = lines(
+      `<page url="${RELEASE_LINK}">Release process</page>`,
+      "",
+      "<page>Notes</page>",
+      "",
+      ROADMAP_TAG,
+      "Roadmap",
+      "</database>"
+    )
+
+    expect(unread.map(childrenOf)).toEqual(unread.map(() => null))
+    expect(childrenOf(among)).toBeNull()
+  })
+
+  test("names a page or a database shown twice once", () => {
+    const twice = lines(
+      `<page url="${RELEASE_LINK}">Release process</page>`,
+      `${ROADMAP_TAG}Roadmap</database>`,
+      `<page url="https://www.notion.so/${dashed(RELEASE)}">Release process</page>`,
+      `<database url="${ROADMAP_LINK}" data-source-url="collection://${ROADMAP_ROWS}">Roadmap</database>`
+    )
+
+    expect(childrenOf(twice)).toEqual({ pages: [RELEASE], dataSources: [ROADMAP_ROWS] })
+  })
+
+  test("finds nothing in code, in a mention's label, in an escaped tag, or in what a synced block shows from elsewhere", () => {
+    const elsewhere = [
+      lines("```html", `<page url="${RELEASE_LINK}">Release process</page>`, '<page url="">Notes</page>', "```"),
+      `Write <code><page url="${RELEASE_LINK}">Release process</page></code> to link it`,
+      `<mention url="${RELEASE_LINK}"><page url="">Notes</page></mention>`,
+      `\\<page url="${RELEASE_LINK}">Release process\\</page>`,
+      lines(
+        '<synced-block-reference url="https://app.notion.com/p/Synced#original">',
+        `<page url="${RELEASE_LINK}">`,
+        "Release process",
+        "</page>",
+        '<page url="">Notes</page>',
+        ROADMAP_TAG,
+        "Roadmap",
+        "</database>",
+        "</synced-block-reference>"
+      )
+    ]
+
+    expect(elsewhere.map(childrenOf)).toEqual(elsewhere.map(() => NO_CHILDREN))
+  })
+
+  test("finds what the original of a synced block holds, which is the page's own", () => {
+    const original = lines(
+      '<synced-block url="https://app.notion.com/p/Synced#original">',
+      `<page url="${RELEASE_LINK}">`,
+      "Release process",
+      "</page>",
+      "</synced-block>"
+    )
+
+    expect(childrenOf(original)).toEqual({ pages: [RELEASE], dataSources: [] })
+  })
+
+  test("finds no page in a folder, a link's preview, a link, or a tag it does not know", () => {
+    const others = [
+      `<folder url="https://app.notion.com/p/Designs-${ON_CALL}">Designs</folder>`,
+      `<link-preview url="${RELEASE_LINK}" />`,
+      `[Release process](${RELEASE_LINK})`,
+      `<sidebar url="${RELEASE_LINK}">Release process</sidebar>`,
+      `<unknown url="${RELEASE_LINK}" alt="child_page"/>`
+    ]
+
+    expect(others.map(childrenOf)).toEqual(others.map(() => NO_CHILDREN))
+  })
+
+  test("reads a subpage's tag that is never closed, or that lies deeper than any page is written", () => {
+    const unclosed = lines(`<page url="${RELEASE_LINK}">`, "Release process", "", "after")
+    const deep = `${"<toggle>".repeat(300)}<page url="${RELEASE_LINK}">Release process</page>${"</toggle>".repeat(300)}`
+    // A reference never closed holds the rest of the page, which is no copy of an original kept elsewhere.
+    const openReference = lines(
+      '<synced-block-reference url="https://app.notion.com/p/Synced#original">',
+      "Shown",
+      "",
+      `<page url="${RELEASE_LINK}">Release process</page>`
+    )
+
+    expect([unclosed, deep, openReference].map(childrenOf)).toEqual(
+      [unclosed, deep, openReference].map(() => ({ pages: [RELEASE], dataSources: [] }))
+    )
+    expect(childrenOf(lines('<page url="">', "Notes"))).toBeNull()
+    expect(text(deep)).toBe("Release process")
+  })
+})
+
+describe("the people a page's Markdown mentions", () => {
+  test("gives a person mentioned twice once, by the id Kuroko keeps, and nobody mentioned in code", () => {
+    const markdown = lines(
+      `<mention url="user://${dashed(MAYA)}" /> wrote this.`,
+      "",
+      `Ask <mention url="user://${MAYA}" /> again, as <code><mention url="user://${dashed(PRIYA)}" /></code> says.`,
+      "",
+      "```",
+      `<mention url="user://${dashed(PRIYA)}" />`,
+      "```"
+    )
+
+    expect(mentionedUsers(markdown)).toEqual([MAYA])
+  })
+
+  test("gives the people mentioned in the order mentioned, labelled or not, in a synced block too", () => {
+    const markdown = lines(
+      `<mention url="user://${dashed(PRIYA)}">Priya at the desk</mention> and <mention url="user://${dashed(MAYA).toUpperCase()}" />`,
+      "",
+      '<synced-block-reference url="https://app.notion.com/p/Synced#original">',
+      `Shown from elsewhere, by <mention url="user://${dashed(UNNAMED)}" />`,
+      "</synced-block-reference>"
+    )
+
+    expect(mentionedUsers(markdown)).toEqual([PRIYA, MAYA, UNNAMED])
+  })
+
+  test("passes over a mention of anything but a person, an address that names nobody, and a mention never closed", () => {
+    const markdown = [
+      `<mention url="${RELEASE_LINK}" />`,
+      `<mention url="collection://${dashed(ROADMAP_ROWS)}">Roadmap rows</mention>`,
+      '<mention url="group://4c3d2b1a-0f9e-4d8c-8b7a-6f5e4d3c2b1a">Platform team</mention>',
+      '<mention url="user://me" />',
+      `<mention url="user://${MAYA.slice(1)}" />`,
+      `<mention url="user://${dashed(PRIYA)}">Priya, and on`
+    ].join(" ")
+
+    expect(mentionedUsers(markdown)).toEqual([])
+  })
+
+  test("names everyone whose name the page's text asks for", () => {
+    const asked: string[] = []
+    plainText(EVERY_TAG, (id) => {
+      asked.push(id)
+      return null
+    })
+
+    expect(mentionedUsers(EVERY_TAG)).toEqual(asked)
   })
 })

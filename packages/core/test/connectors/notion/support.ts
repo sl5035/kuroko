@@ -17,12 +17,15 @@ export const HANDBOOK = "e3106e0ddc3545649d25c065d4914efb"
 export const RELEASE = "cc779203dfbb4f9091973e6246c7f87e"
 /** A toggle in the handbook: a page in it lies in a block. */
 export const TOGGLE = "4f97f29cecc24238b59dda369752181e"
+/** The on-call rota: a page in the handbook's toggle. */
+export const ON_CALL = "f8a550bf6d3d45b9996530c6b0add844"
 /** The roadmap: a database in the handbook, and the one data source whose rows are its pages. */
 export const ROADMAP = "8f143f7e30bd4528bd72325133840c7d"
 export const ROADMAP_ROWS = "b3f40058809841bc81178d8b853a9135"
 export const ROW = "d0a16ed6fdc84369bc981d1fea4b487d"
 export const MAYA = "0e886fac773847c6a745cd5d006355d2"
 export const PRIYA = "0984d025652a4bddab740e9187dadc33"
+export const TOMAS = "633bddfdc3a64e60999bb905de4ca241"
 /** A person who has no name: since its version of 2026-12-01, Notion gives theirs as null. */
 export const UNNAMED = "cf1642d44d524d7ba335c6575ed008cf"
 /** The bot a token acts through. */
@@ -84,6 +87,22 @@ export function rowReply(id: string, title: string, properties: Record<string, u
     ...pageReply(id, title, UNDER_ROADMAP),
     properties: { ...properties, Name: { id: "title", type: "title", title: richText(title) } }
   }
+}
+
+/** What a roadmap row holds besides its title, as Notion answers for it: a status, two owners, a range of days, a box and an id. */
+export const ROW_PROPERTIES: Record<string, unknown> = {
+  Status: { id: "stat", type: "status", status: { id: "68885ab9-743c-4d1b-849a-ae29b6ea5759", name: "In progress", color: "blue" } },
+  Owner: {
+    id: "ownR",
+    type: "people",
+    people: [
+      { object: "user", id: dashed(PRIYA) },
+      { object: "user", id: dashed(TOMAS) }
+    ]
+  },
+  "Due date": { id: "dueD", type: "date", date: { start: "2026-12-16", end: "2026-12-18", time_zone: null } },
+  Done: { id: "done", type: "checkbox", checkbox: false },
+  ID: { id: "uniq", type: "unique_id", unique_id: { number: 42, prefix: "ENG" } }
 }
 
 /** A person as Notion answers for them. It gives an email only to a connection that may read one. */

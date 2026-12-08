@@ -28,6 +28,10 @@ const PIPE_ROW = /[ \t]*\|/
 const LITERAL: ReadonlySet<string> = new Set(["code", "mention"])
 // What the address of a mentioned person begins with; their id follows, dashed.
 const PERSON = "user://"
+// What the address of a database's data source begins with; its id follows, dashed.
+const DATA_SOURCE = "collection://"
+// A synced block shown from its original elsewhere: nothing in it lies under the page that shows it.
+const REFERENCE = "synced-block-reference"
 // Deeper than any page is written, and shallow enough that its text is never read past the end of the stack.
 const DEEPEST = 256
 // The containers whose tags go, while their title and children stay.
@@ -79,6 +83,33 @@ export function plainText(markdown: string, nameOf: NameOf): string {
     .trim()
 }
 
+/** What a page shows lying under it: its subpages, and the data sources of its databases, each by its id once in the order shown. */
+export interface PageChildren {
+  pages: string[]
+  dataSources: string[]
+}
+
+/**
+ * What lies under a page by its Markdown; null where the tag of a subpage or a database names no id, so that the page
+ * fails rather than seem to hold nothing.
+ */
+export function childrenOf(markdown: string): PageChildren | null {
+  const elements = elementsOf(parse(markdown), REFERENCE)
+  const pages = idsOf(elements, "page", (attributes) => linkedPage(attributes.get("url") ?? ""))
+  const dataSources = idsOf(elements, "database", (attributes) => dataSourceOf(attributes.get("data-source-url") ?? ""))
+  return pages === null || dataSources === null ? null : { pages, dataSources }
+}
+
+/** The people a page's Markdown mentions, each by their id once in the order mentioned. */
+export function mentionedUsers(markdown: string): string[] {
+  // A mention never closed is no tag, and the text names nobody by it.
+  const ids = elementsOf(parse(markdown), null)
+    .filter((element) => element.closed && element.name === "mention")
+    .map(({ attributes }) => attributes.get("url") ?? "")
+    .map((url) => (url.startsWith(PERSON) ? notionId(url.slice(PERSON.length)) : null))
+  return [...new Set(ids.filter((id) => id !== null))]
+}
+
 /** The text's elements, and the text around them as it is to be kept. */
 function parse(markdown: string): Node[] {
   const root: Element = { name: "", attributes: new Map(), children: [], closed: true }
@@ -124,9 +155,9 @@ function parse(markdown: string): Node[] {
         element.closed = true
         at = end + `</${name}>`.length
       }
-      if (!element.closed && open.length > DEEPEST) continue
       top.children.push(element)
-      if (!element.closed) open.push(element)
+      // Past the deepest, a tag opens nothing: its text stays where it was, and a subpage's address is still read.
+      if (!element.closed && open.length <= DEEPEST) open.push(element)
     } else if (image !== null) {
       top.children.push({ name: "image", attributes: new Map(), children: parse(image[1] ?? ""), closed: true })
       at = start + image[0].length
@@ -136,6 +167,38 @@ function parse(markdown: string): Node[] {
     }
   }
   return root.children
+}
+
+/** The elements of a tree in the order written; what a closed element named `passOver` holds is passed over. */
+function elementsOf(nodes: readonly Node[], passOver: string | null, found: Element[] = []): Element[] {
+  for (const node of nodes) {
+    if (typeof node === "string") continue
+    found.push(node)
+    if (!node.closed || node.name !== passOver) elementsOf(node.children, passOver, found)
+  }
+  return found
+}
+
+/** The ids the elements of one name give, each once in the order written; null where one of them gives none. */
+function idsOf(
+  elements: readonly Element[],
+  name: string,
+  idOf: (attributes: ReadonlyMap<string, string>) => string | null
+): string[] | null {
+  const ids = elements.filter((element) => element.name === name).map((element) => idOf(element.attributes))
+  return ids.every((id) => id !== null) ? [...new Set(ids)] : null
+}
+
+/** The page a link leads to: Notion's links end in its id, after its title (`/p/Release-process-<id>`), and a bare id is one too. */
+function linkedPage(link: string): string | null {
+  const [address = ""] = link.split(/[?#]/, 1)
+  // No `/` is a digit, so 32 digits that end the address, its dashes gone, lie in its last segment.
+  return notionId(address.replaceAll("-", "").slice(-32))
+}
+
+/** The data source a database's tag names by its address. */
+function dataSourceOf(address: string): string | null {
+  return address.startsWith(DATA_SOURCE) ? notionId(address.slice(DATA_SOURCE.length)) : null
 }
 
 /** The match of a pattern that begins exactly at `index`; null where none does. */
