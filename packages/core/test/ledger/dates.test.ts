@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { resolveDatePhrase, type DateDirection, type DatePhraseContext, type DateReading } from "../../src/ledger/dates"
+import { FOURTH_PHRASES, REPORT_PHRASES, SECOND_PASS_PHRASES, THIRD_PHRASES, type PhraseGroup } from "./datePhrases"
 
 /** When and where a phrase is said. */
 type Moment = Pick<DatePhraseContext, "at" | "timeZone">
@@ -75,6 +76,53 @@ class NoClock extends Date {
 
   static override now(): number {
     throw new Error("read the clock")
+  }
+}
+
+/** What a phrase of the lists wants: a day, null where it names none, "*" where it has two readings, or answers each right. */
+type Want = PhraseGroup["cases"][number][1]
+
+/** A phrase of the lists beside its group's label, what it wants, and what the resolver makes of it. */
+interface ListReading {
+  phrase: string
+  label: string
+  want: Want
+  reading: DateReading
+}
+
+/** Each phrase of a list read at its group's moment, in its zone and looking its way. */
+function readList(groups: readonly PhraseGroup[]): ListReading[] {
+  return groups.flatMap(({ label, at, timeZone, direction, cases }) =>
+    cases.map(([phrase, want]) => ({
+      phrase,
+      label,
+      want,
+      reading: resolveDatePhrase(phrase, { at: Date.parse(at), timeZone, direction })
+    }))
+  )
+}
+
+/** The answers that are each right for a want: none where the words have two readings, so that any day given them is wrong. */
+function rightAnswers(want: Want): readonly (string | null)[] {
+  if (want === "*") return []
+  return typeof want === "string" || want === null ? [want] : want
+}
+
+/** Each phrase of a list given a day it does not want, with its group and that day. */
+function wrongDates(groups: readonly PhraseGroup[]): string[] {
+  return readList(groups).flatMap(({ phrase, label, want, reading }) =>
+    reading.kind === "day" && !rightAnswers(want).includes(reading.day) ? [`${phrase} (${label}): ${reading.day}`] : []
+  )
+}
+
+/** How many phrases of a list get a day they want, no day where none is meant, and no day where the words have two readings. */
+function countsOf(groups: readonly PhraseGroup[]): { dayWanted: number; noDayMeant: number; noDayForTwoReadings: number } {
+  const readings = readList(groups)
+  const noDay = readings.filter(({ reading }) => reading.kind !== "day")
+  return {
+    dayWanted: readings.filter(({ want, reading }) => reading.kind === "day" && rightAnswers(want).includes(reading.day)).length,
+    noDayMeant: noDay.filter(({ want }) => rightAnswers(want).includes(null)).length,
+    noDayForTwoReadings: noDay.filter(({ want }) => want === "*").length
   }
 }
 
@@ -508,5 +556,68 @@ describe("resolveDatePhrase, through chrono", () => {
     vi.stubGlobal("Date", NoClock)
 
     expect(readingsOf(every)).toEqual(readings)
+  })
+})
+
+describe("resolveDatePhrase on four lists", () => {
+  const LISTS = [
+    ["the research's phrases", REPORT_PHRASES],
+    ["the second reader's 240 and its seven nights", SECOND_PASS_PHRASES],
+    ["the third list", THIRD_PHRASES],
+    ["the fourth list", FOURTH_PHRASES]
+  ] as const
+  const EVERY_GROUP = LISTS.flatMap(([, groups]) => groups)
+  // chrono's arithmetic runs in the process's own zone: zones at both ends of the day, on half and quarter hours, north and south.
+  const PROCESS_ZONES = [
+    "UTC",
+    "America/New_York",
+    "Asia/Kolkata",
+    "Pacific/Chatham",
+    "America/Santiago",
+    "Asia/Beirut",
+    "Australia/Lord_Howe",
+    "Pacific/Kiritimati",
+    "Pacific/Pago_Pago",
+    "America/St_Johns",
+    "Europe/London",
+    "Pacific/Auckland"
+  ]
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  test.each(LISTS)("gives no wrong date on %s", (_, groups) => {
+    expect(wrongDates(groups)).toEqual([])
+  })
+
+  // A resolver that gives no day passes the four tests above: exact counts hold it to the days it reads, and a change that reads
+  // more updates them on purpose.
+  test("gives the day wanted for 51, 113, 204 and 132 phrases, no day where none is meant for 10, 73, 71 and 36, and no day for each of the 2, 30, 26 and 39 that have two readings", () => {
+    expect(LISTS.map(([, groups]) => countsOf(groups))).toEqual([
+      { dayWanted: 51, noDayMeant: 10, noDayForTwoReadings: 2 },
+      { dayWanted: 113, noDayMeant: 73, noDayForTwoReadings: 30 },
+      { dayWanted: 204, noDayMeant: 71, noDayForTwoReadings: 26 },
+      { dayWanted: 132, noDayMeant: 36, noDayForTwoReadings: 39 }
+    ])
+  })
+
+  test("reads every phrase the same whatever zone the process runs in", () => {
+    const seen = PROCESS_ZONES.map((zone) => {
+      vi.stubEnv("TZ", zone)
+      return { zone, local: Date.parse("2026-11-04T12:00:00"), readings: readList(EVERY_GROUP) }
+    })
+
+    // A local time with no offset is read in the process's zone, and London shares UTC's in November: eleven values prove it moved.
+    expect(new Set(seen.map(({ local }) => local)).size).toBe(11)
+    for (const { zone, readings } of seen) expect(readings, zone).toEqual(seen[0]?.readings)
+  })
+
+  test("never reads the clock over the four lists", () => {
+    const readings = readList(EVERY_GROUP)
+    vi.stubGlobal("Date", NoClock)
+
+    expect(readList(EVERY_GROUP)).toEqual(readings)
   })
 })
