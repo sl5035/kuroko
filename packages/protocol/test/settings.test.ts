@@ -34,12 +34,13 @@ describe("the settings table", () => {
       "models.roles",
       "models.embedding",
       "models.endpoints",
-      "sources.endpoints"
+      "sources.endpoints",
+      "meeting.suggestions"
     ])
   })
 
   // The addresses decide where a meeting's audio is sent, so they are the shell's and the command line's to set.
-  it("lets a window change the notes for answers, the speech-to-text provider, the key terms and which models are used, and nothing else", () => {
+  it("lets a window change the notes for answers, the speech-to-text provider, the key terms, which models are used and whether questions are noticed, and nothing else", () => {
     const changeable = [
       "answer.notes",
       "stt.provider",
@@ -47,7 +48,8 @@ describe("the settings table", () => {
       "stt.ownTerms",
       "stt.blockedTerms",
       "models.roles",
-      "models.embedding"
+      "models.embedding",
+      "meeting.suggestions"
     ]
 
     expect(WINDOW_SETTING_KEYS).toEqual(changeable)
@@ -514,6 +516,32 @@ describe("the sources' endpoints", () => {
   })
 })
 
+describe("the switch for noticing questions in a meeting", () => {
+  const { schema } = SETTINGS["meeting.suggestions"]
+
+  it("starts off, until the user turns it on", () => {
+    expect(SETTINGS["meeting.suggestions"].default).toBe("off")
+  })
+
+  it("takes off and chips", () => {
+    expect(["off", "chips"].map((value) => schema.parse(value))).toEqual(["off", "chips"])
+  })
+
+  it.each([
+    ["a level it does not have", "auto"],
+    ["true, as if it were a switch of on and off", true],
+    ["chips in other letter case", "Chips"],
+    ["null", null],
+    ["no value at all", undefined]
+  ])("refuses %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+
+  it("lets a window change it", () => {
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.parse({ "meeting.suggestions": "chips" })).toStrictEqual({ "meeting.suggestions": "chips" })
+  })
+})
+
 describe("the schema of every setting with its value", () => {
   it("takes the defaults, which are every setting", () => {
     expect(SETTINGS_SCHEMA.parse(DEFAULTS)).toStrictEqual(DEFAULTS)
@@ -587,11 +615,19 @@ it("gives the settings, the changes to them and their keys their types", () => {
     "models.embedding": { provider: Provider; model: string; dimensions: number } | null
     "models.endpoints": { openai?: string; anthropic?: string }
     "sources.endpoints": Partial<Record<SourceName, string>>
+    "meeting.suggestions": "off" | "chips"
   }
 
   expectTypeOf<SettingKey>().toEqualTypeOf<keyof Expected>()
   expectTypeOf<WindowSettingKey>().toEqualTypeOf<
-    "answer.notes" | "stt.provider" | "stt.keyterms" | "stt.ownTerms" | "stt.blockedTerms" | "models.roles" | "models.embedding"
+    | "answer.notes"
+    | "stt.provider"
+    | "stt.keyterms"
+    | "stt.ownTerms"
+    | "stt.blockedTerms"
+    | "models.roles"
+    | "models.embedding"
+    | "meeting.suggestions"
   >()
   expectTypeOf<Settings>().toEqualTypeOf<Expected>()
   expectTypeOf<SettingChanges>().toEqualTypeOf<Partial<Expected>>()

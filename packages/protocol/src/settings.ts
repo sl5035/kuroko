@@ -110,7 +110,10 @@ export const SETTINGS = {
     schema: z.partialRecord(SOURCE_NAME_SCHEMA, LOCAL_ENDPOINT_SCHEMA),
     default: {},
     window: false
-  }
+  },
+  // Whether the core watches what the other side says in a meeting for questions its records could answer: "off" until the
+  // user turns it on. With "chips" each line the rules take for a question is put to the model of the classify role.
+  "meeting.suggestions": { schema: z.enum(["off", "chips"]), default: "off", window: true }
 } as const satisfies Record<string, SettingDefinition>
 
 export type SettingKey = keyof typeof SETTINGS

@@ -23,7 +23,7 @@ function holding(providers: ProviderName[]): Secrets {
 
 /** The settings of a new core, with one role given to a provider's made-up model. */
 function withRole(role: TextRole, provider: ProviderName): Settings {
-  const settings = {
+  const settings: Settings = {
     "answer.notes": "",
     "answer.withdraw": false,
     "stt.provider": null,
@@ -32,6 +32,7 @@ function withRole(role: TextRole, provider: ProviderName): Settings {
     "stt.ownTerms": [],
     "stt.blockedTerms": [],
     "sources.endpoints": {},
+    "meeting.suggestions": "off",
     ...settingsAsNew()
   }
   settings["models.roles"][role] = { provider, model: `made-up-${provider}-numbat`, effort: "high" }
@@ -48,6 +49,7 @@ function withEmbedding(provider: ProviderName): Settings {
     "stt.ownTerms": [],
     "stt.blockedTerms": [],
     "sources.endpoints": {},
+    "meeting.suggestions": "off",
     ...settingsAsNew(),
     "models.embedding": { provider, model: `made-up-${provider}-embedding`, dimensions: 256 }
   }
