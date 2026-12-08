@@ -174,7 +174,6 @@
  "No model was called.",
  "No sound is coming from this Mac's audio. If the call is playing, check where its sound goes.",
  "No source is connected yet. Add one below.",
- "No source is connected yet. For now a source is connected from the command line: pnpm kuroko seed <folder> loads a workspace folder, such as the sample one in fixtures/workspaces/small, into the development data folder, which is the one Kuroko uses when it runs from the source tree. For the installed app, quit Kuroko first and name its data folder with --home.",
  "No speech-to-text stream was opened in the last seven days.",
  "No stream was opened.",
  "No thinking",
