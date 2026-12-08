@@ -1004,6 +1004,34 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     for (const log of logs) log.assertNoContent(ITEM_WORDS)
   })
 
+  // The objects an answer was sent are stored only at its end, so until then nothing tells whether an erasure took what it said.
+  test.each([
+    [
+      "its source deleted the item its line cites",
+      (bench: Bench) => void append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T14:59:00.000Z")])
+    ],
+    ["the user removed the account it copied from", (bench: Bench) => disconnectAccount(bench, ACCOUNT)]
+  ])(
+    "shows a prepared answer still worked out as it stands, as a typed one, after an erasure took what it drew on; its end keeps no line: %s",
+    async (_erasure, erase) => {
+      const { bench, answers, llm, peer } = await preparing()
+      llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 1_000 }, ...ownerReply(request).slice(1)])
+      const { answerId, observed } = prepared(answers)
+      await until(observed, (event) => event.type === "line")
+
+      erase(bench)
+      const shown = answers.reveal(answerId)
+      bench.clock.advance(1_000)
+      const told = await toldUntilDone(peer)
+      const read = await peer.request(2, "answer.get", { answerId })
+
+      expect(shown).toBe(true)
+      expect(told.find(({ method }) => method === "answer.line")?.params).toMatchObject({ answerId, line: { n: 1, text: HEADLINE } })
+      expect(told.at(-1)).toMatchObject({ method: "answer.done", params: { answerId, outcome: "cited" } })
+      expect(read).toMatchObject({ result: { answerId, state: "cited", lines: [] } })
+    }
+  )
+
   test("erases a meeting's unshown answers, stopping first one still worked out, and asks for the log file to be emptied; an erasure of none asks for nothing", async () => {
     const { bench, answers, llm, peer, published } = await preparing()
     llm.replyAlways(ownerReply)
