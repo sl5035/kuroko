@@ -8,13 +8,14 @@ import { recordReads } from "../store/answers"
 import { ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { eventTimes, readHead, type ObjectRef } from "../store/events"
+import type { DatedFact } from "../store/facts"
 import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
 import { failedCheck, valuesAppear, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
 import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord } from "./evidence"
-import { recordLines, type FactLine } from "./factLine"
+import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
@@ -254,23 +255,39 @@ export function chunkSays(chunk: ChunkRow, { text, values }: Pick<FactLine, "tex
   return failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
 }
 
+/** The tracker's record of the one item a key names, as `packedRecord` reads it, each line the chunk says beside its stretch. */
+export interface SaidRecord {
+  /** The chunk of the item's own text that says every line: the record is cited as it. */
+  chunk: ChunkRow
+  /** The item's key now. */
+  label: string
+  /** The lines the chunk says, in the record's order. */
+  lines: StretchLine[]
+  /** Every believed stretch of the item: what tells whether the change that ended one was recorded. */
+  facts: DatedFact[]
+}
+
+/** `packedRecord`'s reading, the item brought up to date first: "behind" and undefined exactly where it gives them. */
+export function saidRecord(seams: RecordSeams, key: string): SaidRecord | "behind" | undefined {
+  const record = itemRecord(seams, key)
+  if (record === undefined) return undefined
+  const lines = recordStretches(record.facts)
+  const holding = lines.filter(({ line }) => line.holds)
+  if (holding.length === 0) return undefined
+  const text = holding.map(({ line }) => line.text).join("\n")
+  const chunk = recordChunk(seams.db, record.object, { text, values: holding.flatMap(({ line }) => line.values) })
+  if (chunk === "behind" || chunk === undefined) return chunk
+  return { chunk, label: record.label, lines: lines.filter(({ line }) => line.holds || chunkSays(chunk, line)), facts: record.facts }
+}
+
 /**
  * The tracker's record of the one item a key names, cited as the last of its chunks that says every value holding today, with the lines
  * that chunk says. "behind" while the item has no chunk or one not cut from its live version; undefined where nothing holds or is said.
  */
 export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "behind" | undefined {
-  const record = itemRecord(seams, key)
-  if (record === undefined) return undefined
-  const lines = recordLines(record.facts)
-  const holding = lines.filter((line) => line.holds)
-  if (holding.length === 0) return undefined
-  const text = holding.map((line) => line.text).join("\n")
-  const chunk = recordChunk(seams.db, record.object, { text, values: holding.flatMap((line) => line.values) })
-  if (chunk === "behind" || chunk === undefined) return chunk
-  return {
-    chunk,
-    lines: lines.filter((line) => line.holds || chunkSays(chunk, line)).map(({ text, at, ownTime }) => ({ text, at, ownTime }))
-  }
+  const said = saidRecord(seams, key)
+  if (said === "behind" || said === undefined) return said
+  return { chunk: said.chunk, lines: said.lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime })) }
 }
 
 /** Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. */

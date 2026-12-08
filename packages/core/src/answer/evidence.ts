@@ -158,12 +158,16 @@ export function excerptOf(chunk: ChunkRow, n: number, room: number): Excerpt | u
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true }
 }
 
-/** A tracker's record as an excerpt that takes at most `room` characters, or undefined when it does not fit whole. */
-function recordExcerpt({ chunk, lines }: PackedRecord, n: number, room: number): Excerpt | undefined {
+/**
+ * A tracker's record as an excerpt that takes at most `room` characters, or undefined when it does not fit whole. With `on`, its label
+ * names the day the record was looked up for, a day in the user's time zone.
+ */
+export function recordExcerpt({ chunk, lines }: PackedRecord, n: number, room: number, on?: string): Excerpt | undefined {
   const { source, title, unitKind, visibility } = chunk
   const label = [
     `source: ${oneLine(source)}`,
     `record of the ${unitKind === "pull_request" ? "pull request" : "issue"}: ${oneLine(title)}`,
+    ...(on === undefined ? [] : [`looked up for: ${on} in the user's time zone`]),
     `visibility: ${VISIBILITY_WORDS[visibility]}`
   ].join(FIELD_SEPARATOR)
   const excerpt: Excerpt = { n, chunk, label, text: lines.map((line) => escapeWrapper(line.text)).join("\n"), cut: false, record: lines }
