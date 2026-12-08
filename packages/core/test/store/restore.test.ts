@@ -43,12 +43,12 @@ function write(db: Db, notes: readonly string[], erasedAt: readonly string[]): v
   for (const at of erasedAt) markErased(db, at)
 }
 
-/** A backup of a store of its own that holds the notes, with an erasure marked at each of the times. */
-function backupHolding(notes: readonly string[], erasedAt: readonly string[] = []): string {
+/** A backup of a store of its own that holds the notes, with an erasure marked at each of the times, in `dir` when one is named. */
+function backupHolding(notes: readonly string[], erasedAt: readonly string[] = [], dir?: string): string {
   const { paths } = ownTempHome()
   const db = openNotes(paths)
   write(db, notes, erasedAt)
-  return backupDatabase(db, { dir: paths.backupsDir, clock: new FakeClock(NOON), logger: new MemoryLogger() })
+  return backupDatabase(db, { dir: dir ?? paths.backupsDir, clock: new FakeClock(NOON), logger: new MemoryLogger() })
 }
 
 /** Leaves the store in a data folder as a core that stopped leaves it: the database file alone. */
@@ -393,18 +393,68 @@ describe("swapInBackup", () => {
     expect(notesIn(paths.dbFile)).toEqual(["backed up"])
   })
 
-  test("restores in place of a database that cannot be read, and says it could not be read", () => {
+  test("restores in place of a database that cannot be read a backup that counts the erasures of the data folder's, and says so", () => {
     const { paths } = ownTempHome()
+    backupHolding(["the data folder's newest"], [EARLIER], paths.backupsDir)
     fs.writeFileSync(paths.dbFile, "what was left of a database ".repeat(40))
     const logger = new MemoryLogger()
 
-    const replaced = swap(paths, backupHolding(["backed up"]), { logger })
+    const replaced = swap(paths, backupHolding(["backed up"], [EARLIER]), { logger })
 
     expect(notesIn(paths.dbFile)).toEqual(["backed up"])
     expect(fs.readdirSync(replaced)).toEqual(["kuroko.db"])
     expect(logger.records).toEqual([
       { level: "warn", scope: "core", event: "live_database_unreadable", fields: { error: "Error", code: "ERR_SQLITE_ERROR" } }
     ])
+  })
+
+  // A damaged or lost database is often why a backup is restored, and the backup taken after an erasure still counts it.
+  test.each<[string, (paths: HomePaths) => void]>([
+    ["cannot be read", (paths) => fs.writeFileSync(paths.dbFile, "what was left of a database ".repeat(40))],
+    ["is gone", () => {}],
+    ["is an empty file", (paths) => fs.writeFileSync(paths.dbFile, "")]
+  ])("refuses a backup older than an erasure a backup in the data folder counts where the database %s, unless forced", (_what, arrange) => {
+    const { home, paths } = ownTempHome()
+    backupHolding(["taken after the erasure"], [EARLIER, LATER], paths.backupsDir)
+    arrange(paths)
+    const backup = backupHolding(["backed up"], [EARLIER])
+    const before = contentsOf(home)
+
+    const refusal = thrownBy(() => swap(paths, backup))
+    const after = contentsOf(home)
+    swap(paths, backup, { force: true })
+
+    expect(refusal).toBeInstanceOf(RestoreRefusedError)
+    expect(refusal).toMatchObject({ message: expect.stringContaining(`erased on ${LATER};`) })
+    expect(after).toEqual(before)
+    expect(notesIn(paths.dbFile)).toEqual(["backed up"])
+  })
+
+  test("passes over a backup in the data folder that cannot be read, says so, and holds the restore to the others", () => {
+    const { home, paths } = ownTempHome()
+    backupHolding(["taken after the erasure"], [EARLIER, LATER], paths.backupsDir)
+    fs.writeFileSync(path.join(paths.backupsDir, "kuroko-2026-12-08T13-00-00-000Z.db"), "what was left of a backup ".repeat(40))
+    const before = contentsOf(home)
+    const logger = new MemoryLogger()
+
+    const refusal = thrownBy(() => swap(paths, backupHolding(["backed up"], [EARLIER]), { logger }))
+
+    expect(refusal).toMatchObject({ name: "RestoreRefusedError", message: expect.stringContaining(`erased on ${LATER};`) })
+    expect(contentsOf(home)).toEqual(before)
+    expect(logger.records).toEqual([
+      { level: "warn", scope: "core", event: "backup_unreadable", fields: { error: "Error", code: "ERR_SQLITE_ERROR" } }
+    ])
+  })
+
+  test("holds the restore to a database that can be read, though a backup in the data folder counts more erasures", () => {
+    const { paths } = ownTempHome()
+    // As after a forced restore: the backups taken before it count erasures that the database it put in place does not.
+    backupHolding(["taken before a forced restore"], [EARLIER, LATER], paths.backupsDir)
+    closedStore(paths, ["live"], [EARLIER])
+
+    swap(paths, backupHolding(["backed up"], [EARLIER]))
+
+    expect(notesIn(paths.dbFile)).toEqual(["backed up"])
   })
 
   test("restores a backup of the store as migrated, vectors and full-text indexes included, without the vector extension", () => {

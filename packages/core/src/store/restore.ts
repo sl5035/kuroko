@@ -8,7 +8,7 @@ import { KurokoError } from "../platform/errors"
 import { canonicalPath, isInside } from "../platform/files"
 import { errorFields, type Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
-import { immutableUrl } from "./backup"
+import { backupTakenAt, immutableUrl } from "./backup"
 
 /** Raised when a backup is not restored, with words that say why and what to do; nothing in the data folder changed. */
 export class RestoreRefusedError extends KurokoError {}
@@ -70,10 +70,10 @@ export function swapInBackup(
     writeThrough(restoring)
     // The copy is what is checked, so nothing that becomes of the backup after its check can reach the data folder.
     const restored = checkedRecord(restoring, options.newestVersion)
-    const live = liveRecord(paths, options.logger)
-    if (restored.erasures < live.erasures && !request.force) {
+    const known = liveRecord(paths, options.logger) ?? mostErasuresIn(paths.backupsDir, options.logger)
+    if (restored.erasures < known.erasures && !request.force) {
       throw new RestoreRefusedError(
-        `this backup was taken before something was erased on ${live.erasedAt}; restoring it would bring that back until its source deletes it again, and a deleted meeting would stay. Add --force to restore it anyway.`
+        `this backup was taken before something was erased on ${known.erasedAt}; restoring it would bring that back until its source deletes it again, and a deleted meeting would stay. Add --force to restore it anyway.`
       )
     }
   } catch (err) {
@@ -157,22 +157,48 @@ function passesWholeCheck(copy: DatabaseSync): boolean {
 }
 
 /**
- * The record of erasures of the database a restore would replace, read without writing anything beside it; none when there
- * is no database. One that cannot be read counts none, and is logged: it may be why a backup is restored.
+ * The record of erasures of the database a restore would replace, read without writing anything beside it; undefined where no
+ * database of Kuroko's is there, and where it cannot be read, which is logged: either may be why a backup is restored.
  */
-function liveRecord(paths: HomePaths, logger: Logger): ErasureRecord {
-  if (!fs.existsSync(paths.dbFile)) return NO_ERASURES
+function liveRecord(paths: HomePaths, logger: Logger): ErasureRecord | undefined {
+  if (!fs.existsSync(paths.dbFile)) return undefined
   try {
     const live = new DatabaseSync(readOnlyAddress(paths.dbFile), { readOnly: true })
     try {
-      return recordIn(live)
+      // An empty file opens as a database with no schema, which is what is left of one that is gone.
+      const version = live.prepare("PRAGMA user_version").get()?.user_version
+      return typeof version === "number" && version > 0 ? recordIn(live) : undefined
     } finally {
       live.close()
     }
   } catch (err) {
     logger.warn(SCOPE, "live_database_unreadable", errorFields(err))
-    return NO_ERASURES
+    return undefined
   }
+}
+
+/**
+ * The record that counts the most erasures among the backups in a folder, read as `checkedRecord` reads a copy: the backup taken
+ * after an erasure still counts it once the database is lost. One that cannot be read is logged and passed over.
+ */
+function mostErasuresIn(dir: string, logger: Logger): ErasureRecord {
+  if (!fs.existsSync(dir)) return NO_ERASURES
+  let most = NO_ERASURES
+  for (const name of fs.readdirSync(dir).filter((entry) => backupTakenAt(entry) !== undefined)) {
+    try {
+      const backup = new DatabaseSync(immutableUrl(path.join(dir, name)), { readOnly: true })
+      try {
+        const record = recordIn(backup)
+        if (record.erasures > most.erasures) most = record
+      } finally {
+        backup.close()
+      }
+    } catch (err) {
+      // One damaged backup must not stop the restore of another: the rest still count.
+      logger.warn(SCOPE, "backup_unreadable", errorFields(err))
+    }
+  }
+  return most
 }
 
 /**
