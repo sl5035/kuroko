@@ -352,6 +352,7 @@ async function serve(parts: Parts): Promise<Core> {
     random,
     stops,
     onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+    onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds),
     onChanged: tellSourcesChanged
   }
   const scheduler = createScheduler({

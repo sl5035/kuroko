@@ -125,6 +125,8 @@ export interface SyncJobSeams extends ConnectorSeams {
   stops: AccountStops
   /** Told the ids of the answers that lost what they said to a deletion, once the batch that brought it is stored; never of none. */
   onAnswersErased(answerIds: string[]): void
+  /** Told the ids of the subjects whose facts a deletion changed, once the batch or the part that brought it is stored; never of none. */
+  onFactsChanged(subjectIds: string[]): void
   /** Told the id of an account whose listing a run changed beyond its streams' own fields. */
   onChanged(accountId: string): void
 }
@@ -231,6 +233,7 @@ async function read(seams: SyncJobSeams, connector: Connector, ref: StreamRef, s
       stored.inserted += appended.inserted
       stored.failures += appended.failures
       if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+      if (appended.changedSubjects.length > 0) seams.onFactsChanged(appended.changedSubjects)
       // Asked for at once, as a request with a delay would put off a re-read that waits for an earlier item: it waits by itself.
       if (readsById && appended.failures > 0) enqueue(seams, refetchRequest(ref.accountId, ref.stream))
       if (pausedUntil !== undefined) return ended({ kind: "paced", until: pausedUntil })

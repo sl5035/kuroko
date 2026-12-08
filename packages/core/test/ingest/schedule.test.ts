@@ -286,7 +286,7 @@ describe("queueReads", () => {
     tracker.stream("issues").yields({ pauseMs: 5_000 }, { fail: new UnavailableError(), times: 2 })
     const bench = openTrackerBench(tracker)
     const { db, clock } = bench
-    const reading = syncHandlers({ ...bench.seams, stops: createAccountStops(), onAnswersErased() {}, onChanged() {} })
+    const reading = syncHandlers({ ...bench.seams, stops: createAccountStops(), onAnswersErased() {}, onFactsChanged() {}, onChanged() {} })
     queueStreams(bench, OWN, ["issues"])
 
     const running = runDue(bench, reading, { limit: 1 })

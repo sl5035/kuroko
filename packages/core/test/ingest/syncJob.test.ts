@@ -18,7 +18,8 @@ import type { ConnectorEntry } from "../../src/connectors/registry"
 import { queueStreams, SYNC_JOB, syncRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { failureCode } from "../../src/ingest/encoding"
-import { enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
+import { factDerivationHandlers } from "../../src/ingest/facts"
+import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import {
   createAccountStops,
   InvalidBatchError,
@@ -35,6 +36,7 @@ import {
   type RunOutcome,
   type SyncJobSeams
 } from "../../src/ingest/syncJob"
+import { entityIdOf } from "../../src/ledger/ids"
 import { KurokoError } from "../../src/platform/errors"
 import { HostNotAllowedError } from "../../src/platform/http"
 import {
@@ -168,6 +170,8 @@ interface Desk {
   seams: SyncJobSeams
   /** The ids of the answers the job told of as having lost what they said, batch by batch. */
   erased: string[][]
+  /** The ids of the subjects the job told of as having changed facts, batch by batch. */
+  factsChanged: string[][]
   /** The ids of the accounts the job told of, in order. */
   changed: string[]
 }
@@ -183,6 +187,7 @@ interface QueuedRead {
 function deskOver(bench: TrackerBench): Desk {
   const stops = createAccountStops()
   const erased: string[][] = []
+  const factsChanged: string[][] = []
   const changed: string[] = []
   const seams: SyncJobSeams = {
     ...bench.seams,
@@ -190,11 +195,14 @@ function deskOver(bench: TrackerBench): Desk {
     onAnswersErased(answerIds) {
       erased.push(answerIds)
     },
+    onFactsChanged(subjectIds) {
+      factsChanged.push(subjectIds)
+    },
     onChanged(accountId) {
       changed.push(accountId)
     }
   }
-  return { bench, tracker: bench.tracker, stops, seams, erased, changed }
+  return { bench, tracker: bench.tracker, stops, seams, erased, factsChanged, changed }
 }
 
 /** A bench whose account reads the named streams of the tracker, each queued as setting an account up queues it, and the job over it. */
@@ -1421,7 +1429,7 @@ describe("the job that reads a stream", () => {
     ["asks for a pause", [{ events: [removal("tombstone", issue("a"), at(1))], resumeAt: after(150_000) }, [issue("b")]], 0, "paced"],
     ["is the fifth of its run", [...batchesOf(4), [removal("tombstone", issue("a"), at(1))], [issue("b")]], 0, "more"],
     ["is stored 20,000 ms into its run", [{ pauseMs: 20_000 }, [removal("tombstone", issue("a"), at(1))], [issue("b")]], 20_000, "more"]
-  ])("tells of the answers erased by a batch that %s", async (_what, steps, waitMs, ended) => {
+  ])("tells of the answers erased and the facts changed by a batch that %s", async (_what, steps, waitMs, ended) => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")])
     const desk = reading(tracker)
@@ -1458,6 +1466,44 @@ describe("the job that reads a stream", () => {
     expect(storedEvents(db).map((event) => event.objectId)).not.toContain("b")
     expect(desk.erased).toEqual([["answer-1"]])
     expect(readAnswer(db, "answer-1")?.text).toBeNull()
+    expect(desk.factsChanged).toEqual([[entityIdOf({ accountId: OWN, source: "linear", objectId: "a" })]])
+  })
+
+  test("a run tells whose facts a deletion changed after the batch that stored it, and nothing for a batch that changed none", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    const claimed = db.all("SELECT DISTINCT object_id AS objectId FROM claim WHERE predicate = 'status'")
+    const before = [...desk.factsChanged]
+    tracker.stream("issues").yields([removal("tombstone", issue("a"), at(1))])
+    clock.advance(60_000)
+
+    await run(desk)
+
+    expect(claimed).toEqual([{ objectId: "a" }])
+    expect(before).toEqual([])
+    expect(desk.factsChanged).toEqual([[entityIdOf({ accountId: OWN, source: "linear", objectId: "a" })]])
+  })
+
+  test("a batch that deletes two items tells once, with the subjects of both in order", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a"), issue("b")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    await run(desk)
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    const claimed = db.all("SELECT DISTINCT object_id AS objectId FROM claim WHERE predicate = 'status' ORDER BY object_id")
+    tracker.stream("issues").yields([removal("tombstone", issue("b"), at(1)), removal("tombstone", issue("a"), at(1))])
+    clock.advance(60_000)
+
+    await run(desk)
+
+    const subjects = ["a", "b"].map((objectId) => entityIdOf({ accountId: OWN, source: "linear", objectId }))
+    expect(claimed).toEqual([{ objectId: "a" }, { objectId: "b" }])
+    expect(desk.factsChanged).toEqual([subjects.toSorted()])
   })
 
   test("a read that is called off ends with no failure recorded and nothing queued", async () => {

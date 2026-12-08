@@ -15,7 +15,8 @@ import {
 import type { ConnectorEntry } from "../../src/connectors/registry"
 import { queueStreams, refetchRequest, sweepRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
+import { factDerivationHandlers } from "../../src/ingest/facts"
+import { drain, enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { failedAskFields, queueRefetches, refetchHandlers, settleFailedAsk, startStreamJob } from "../../src/ingest/refetch"
 import {
   createAccountStops,
@@ -25,6 +26,7 @@ import {
   type RunOutcome,
   type SyncJobSeams
 } from "../../src/ingest/syncJob"
+import { entityIdOf } from "../../src/ledger/ids"
 import {
   beginComparing,
   beginListing,
@@ -104,6 +106,8 @@ interface Desk {
   seams: SyncJobSeams
   /** The ids of the answers a job told of as having lost what they said, reading by reading. */
   erased: string[][]
+  /** What a job told of answers and of facts, in the order it told it: which of the two, and the ids. */
+  told: [about: "answers" | "facts", ids: string[]][]
   /** The ids of the accounts a job told of, in order. */
   changed: string[]
 }
@@ -113,18 +117,23 @@ function openDesk(tracker = new ScriptedSource({ source: SOURCE }), streams: rea
   const bench = openTrackerBench(tracker, streams)
   const stops = createAccountStops()
   const erased: string[][] = []
+  const told: Desk["told"] = []
   const changed: string[] = []
   const seams: SyncJobSeams = {
     ...bench.seams,
     stops,
     onAnswersErased(answerIds) {
       erased.push(answerIds)
+      told.push(["answers", answerIds])
+    },
+    onFactsChanged(subjectIds) {
+      told.push(["facts", subjectIds])
     },
     onChanged(accountId) {
       changed.push(accountId)
     }
   }
-  return { bench, stops, seams, erased, changed }
+  return { bench, stops, seams, erased, told, changed }
 }
 
 /** The time so many milliseconds after a tracker bench's clock started. */
@@ -995,6 +1004,44 @@ describe("an item set aside to be read again", () => {
     expect(readAnswer(db, "answer-1")?.text).toBeNull()
     expect(headOf(db, "b")).toMatchObject({ op: "tombstone" })
     expect(failing(db)).toEqual([])
+  })
+
+  test("a deletion a read by id brings tells whose facts it changed, once its part is stored, after the answers it erased", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", "deleted")
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(desk.bench, "issues", [issue("b")])
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    const claimed = db.all("SELECT DISTINCT object_id AS objectId FROM claim WHERE predicate = 'status'")
+    answeredFrom(db, "b")
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(claimed).toEqual([{ objectId: "b" }])
+    expect(desk.told).toEqual([
+      ["answers", ["answer-1"]],
+      ["facts", [entityIdOf({ accountId: OWN, source: SOURCE, objectId: "b" })]]
+    ])
+  })
+
+  // What a new version says is the facts job's to read, and that job tells once it has.
+  test("a new version a read by id brings of an item whose facts were read tells nothing of them", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", issue("b", { fields: { status: "Done", assignee: "Theo Brandt" } }, { occurredAt: at(5) }))
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(desk.bench, "issues", [issue("b")])
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(vias(db, "b")).toEqual(["poll", "poll"])
+    expect(desk.told).toEqual([])
   })
 
   test.each([

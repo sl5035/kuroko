@@ -2,6 +2,7 @@ import type { Client } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { EventKind, ItemRef, SourceEvent } from "../../src/connectors/contract"
 import { StreamGoneError } from "../../src/connectors/errors"
+import { entityIdOf } from "../../src/ledger/ids"
 import { readHead, readSweep, type Db, type StreamRef } from "../../src/store/index"
 import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { comment, HOUR, issue, MINUTE } from "../ingest/support"
@@ -383,6 +384,33 @@ describe("a core that sweeps the streams it reads", () => {
     expect(readHead(db, { accountId, source: "linear", objectId: "issue-3" })?.op).toBe("tombstone")
     expect(streamJobs(db).filter(({ kind }) => kind === "sweep")).toEqual([waiting("sweep", `${accountId}:issues`, HOUR + DAY)])
     expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("a deletion a sweep finds and the read by id stores tells whoever listens whose facts changed", async () => {
+    const tracker = listingTracker()
+    // The issue the listing leaves out has a key of its own: the other two share theirs, and a key of two names neither.
+    const events = [...threeIssues().slice(0, 2), issue("issue-3", { key: "ENG-143" })]
+    tracker
+      .stream("issues")
+      .yields(events)
+      .lists(page(events.slice(0, 2)))
+      .answers("issue-3", "deleted")
+    const { testCore, client, db, accountId } = await issuesRead(tracker)
+    const before = await client.call("facts.get", { key: "ENG-143" })
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+
+    await client.call("sources.sweepNow", { accountId })
+    await caughtUp(testCore, db)
+    // A core answers a connection in order: by this answer the client has heard what the read by id told.
+    await client.call("health", {})
+
+    const subjectId = entityIdOf({ accountId, source: "linear", objectId: "issue-3" })
+    expect(before).toMatchObject({ subject: { id: subjectId }, facts: [{ predicate: "status", current: [{ text: "In Progress" }] }] })
+    expect(fetched(tracker)).toEqual([["issue-3"]])
+    expect(told).toEqual([[subjectId]])
+    expect(await client.call("facts.get", { key: "ENG-143" })).toEqual({ subject: null, facts: [] })
   })
 
   test("asked for on a core that holds no credential, the sweeps stay due and run when a core holds one", async () => {

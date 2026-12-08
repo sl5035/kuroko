@@ -188,6 +188,7 @@ async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobSt
     const store = (part: Answer): void => {
       const appended = storePart(seams, ref, source, part)
       if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+      if (appended.changedSubjects.length > 0) seams.onFactsChanged(appended.changedSubjects)
       stored.inserted += appended.inserted
       stored.failures += appended.failures
       parts += 1
