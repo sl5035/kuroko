@@ -6,6 +6,7 @@ import type { Candidates } from "../ingest/accounts"
 import type { Suggestions } from "../live/questions/suggestions"
 import type { Budget } from "../models/budget"
 import { type ModelCatalog, resolveRole } from "../models/config"
+import type { ProviderRegistry } from "../models/registry"
 import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
 import type { Secrets } from "../platform/secrets"
@@ -20,6 +21,7 @@ import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
 import type { MeetingLog } from "./meetingLog"
 import { meetingsHandlers } from "./meetings"
+import { modelsHandlers } from "./models"
 import type { ServiceHandlers } from "./rpc"
 import { searchHandlers } from "./search"
 import { secretsHandlers } from "./secrets"
@@ -56,6 +58,8 @@ export interface HandlerDependencies extends DevDependencies {
   catalog: ModelCatalog
   /** Where the cap on what Kuroko spends by itself stands. */
   budget: Budget
+  /** What builds each provider's client with its key and allows its hosts. */
+  providers: Pick<ProviderRegistry, "get">
   retrieve: Retrieve
   answers: AnswerEngine
   suggestions: Suggestions
@@ -142,6 +146,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     },
     ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),
     ...settingsHandlers(dependencies),
+    ...modelsHandlers(dependencies),
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
     ...factsHandlers(dependencies),

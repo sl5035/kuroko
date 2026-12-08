@@ -128,6 +128,17 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     result: { settings: { ...SETTINGS_AS_NEW, "answer.notes": CHANGED["answer.notes"], "stt.provider": "deepgram" } }
   },
   "settings.set": { params: { changes: { "answer.notes": "", "stt.endpoints": CHANGED["stt.endpoints"] } }, result: { settings: CHANGED } },
+  "models.list": {
+    params: { provider: "anthropic" },
+    result: {
+      models: [
+        { id: "made-up-quoll-1", name: "Made-up Quoll 1", kind: "answer", deprecated: false, priced: true },
+        { id: "made-up-quoll-0", name: "Made-up Quoll 0", kind: "answer", deprecated: true, priced: false },
+        { id: "made-up-numbat-embedding", name: "made-up-numbat-embedding", kind: "embedding", deprecated: false, priced: false },
+        { id: "made-up-wombat-tts", name: "made-up-wombat-tts", kind: "other", deprecated: false, priced: false }
+      ]
+    }
+  },
   "search.query": {
     params: { query: "when does the rollout start", limit: 5, sources: ["slack", "linear"], since: TIME, until: LATER, legs: ["keyword"] },
     result: {
@@ -401,6 +412,7 @@ describe("the method table", () => {
       "settings.get",
       "settings.update",
       "settings.set",
+      "models.list",
       "search.query",
       "search.open",
       "sources.list",
@@ -433,12 +445,13 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
     const forWindows = [
       "health",
       "secrets.status",
       "settings.get",
       "settings.update",
+      "models.list",
       "search.query",
       "search.open",
       "sources.list",
@@ -803,6 +816,54 @@ describe("the method table", () => {
     it.each(SETTING_KEYS)("%s is taken by settings.set, and by settings.update only if a window may change it", (key) => {
       expect(takes("settings.set", key)).toBe(true)
       expect(takes("settings.update", key)).toBe(SETTINGS[key].window)
+    })
+  })
+
+  describe("models.list", () => {
+    const { params, result } = METHODS["models.list"]
+    const [LISTED] = SAMPLES["models.list"].result.models
+    /** An answer that lists the sample's first model alone, with members of it changed. */
+    const withModel = (changed: object): object => ({ models: [{ ...LISTED, ...changed }] })
+    /** An answer that lists so many models, each under an id of its own. */
+    const listing = (count: number): object => ({
+      models: Array.from({ length: count }, (_, n) => ({ ...LISTED, id: `made-up-quoll-${n}` }))
+    })
+
+    it.each(["openai", "anthropic"])("takes the provider %s, as a setting names it", (provider) => {
+      expect(params.parse({ provider })).toStrictEqual({ provider })
+    })
+
+    it.each([
+      ["no provider", {}],
+      ["a provider no setting can name", { provider: "mistral" }],
+      ["a number in place of the provider", { provider: 7 }],
+      ["a key beside the provider: the core lists with the key it holds", { provider: "openai", apiKey: "made-up-key" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it("answers with no model at all, and with 1,000", () => {
+      expect(result.parse({ models: [] })).toStrictEqual({ models: [] })
+      expect(result.parse(listing(1_000))).toStrictEqual(listing(1_000))
+    })
+
+    it("takes an id of 100 characters, and a name of 1 or 100", () => {
+      for (const changed of [{ id: `m${"1".repeat(99)}` }, { name: "M" }, { name: "n".repeat(100) }]) {
+        expect(result.parse(withModel(changed))).toStrictEqual(withModel(changed))
+      }
+    })
+
+    it.each([
+      ["1,001 models", listing(1_001)],
+      ["an id of 101 characters", withModel({ id: `m${"1".repeat(100)}` })],
+      ["an id with a space in it, which no setting can hold", withModel({ id: "made-up quoll-1" })],
+      ["a name of 101 characters", withModel({ name: "n".repeat(101) })],
+      ["an empty name: a model the provider names nothing is named by its id", withModel({ name: "" })],
+      ["a kind that is none of the three, answers, vectors and other", withModel({ kind: "vision" })],
+      ["a model that does not say whether Kuroko can price it", withModel({ priced: undefined })],
+      ["a model with a member no listing has", withModel({ efforts: ["low", "high"] })]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
     })
   })
 
@@ -2350,6 +2411,7 @@ describe("the method table", () => {
       | "settings.get"
       | "settings.update"
       | "settings.set"
+      | "models.list"
       | "search.query"
       | "search.open"
       | "sources.list"
@@ -2424,6 +2486,13 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"settings.update">>().toEqualTypeOf<{ settings: Settings }>()
     expectTypeOf<MethodParams<"settings.set">>().toEqualTypeOf<{ changes: SettingChanges }>()
     expectTypeOf<MethodResult<"settings.set">>().toEqualTypeOf<{ settings: Settings }>()
+  })
+
+  it("gives the method that lists a provider's models its own parameter and result types", () => {
+    expectTypeOf<MethodParams<"models.list">>().toEqualTypeOf<{ provider: "openai" | "anthropic" }>()
+    expectTypeOf<MethodResult<"models.list">>().toEqualTypeOf<{
+      models: { id: string; name: string; kind: "answer" | "embedding" | "other"; deprecated: boolean; priced: boolean }[]
+    }>()
   })
 
   it("gives the session and meetings methods their own parameter and result types", () => {

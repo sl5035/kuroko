@@ -55,6 +55,12 @@ export type ErrorObject = z.infer<typeof ERROR_OBJECT_SCHEMA>
  */
 export const NO_QUESTION_HEARD = "answer.noQuestionHeard"
 
+/**
+ * The message key of a `models.list` that the provider refused for the key the core holds: the key may lack the permission to
+ * list models, which says nothing of whether it can be used for answers.
+ */
+export const MODELS_NOT_LISTED = "models.notListedForKey"
+
 export interface RpcErrorOptions {
   /** What an interface turns into words for the user. */
   messageKey?: string

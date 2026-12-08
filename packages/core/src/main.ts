@@ -582,6 +582,7 @@ async function serve(parts: Parts): Promise<Core> {
     pid: process.pid,
     loopDelay: platform.loopDelay,
     catalog: CATALOG,
+    providers,
     models,
     budget,
     retrieve,

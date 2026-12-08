@@ -21,7 +21,7 @@ import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
 import { CATALOG, costOf } from "../../src/models/catalog"
 import { keyNameOf } from "../../src/models/config"
-import { createProviderRegistry } from "../../src/models/registry"
+import { createProviderRegistry, type ProviderRegistry } from "../../src/models/registry"
 import { createModelRunner } from "../../src/models/run"
 import type { LlmRequest, ModelRunner, ProviderName } from "../../src/models/types"
 import { createAllowList } from "../../src/platform/http"
@@ -149,6 +149,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
   "settings.update": () => ({ settings: SETTINGS_AS_NEW }),
   "settings.set": () => ({ settings: SETTINGS_AS_NEW }),
+  "models.list": () => ({ models: [] }),
   "search.query": () => ({ hits: [], legs: KEYWORD_LEGS }),
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),
@@ -211,6 +212,8 @@ export interface BenchModels {
   models: ModelRunner
   secrets: Secrets
   providers: Readonly<Record<ProviderName, ScriptedLlm>>
+  /** What hands the runner each provider's stand-in while the provider's key is held, as a core's registry hands its clients. */
+  registry: ProviderRegistry
 }
 
 /**
@@ -233,7 +236,7 @@ export function modelsOver(bench: Bench, keys: readonly ProviderName[] = [], sec
     logger
   })
   const models = createModelRunner({ ...bench, secrets, settings, catalog: CATALOG, costOf, providers: registry })
-  return { models, secrets, providers }
+  return { models, secrets, providers, registry }
 }
 
 /** The small made-up workspace kept in the repository, found from this file's own place. */

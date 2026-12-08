@@ -4,7 +4,7 @@ import { connectCore } from "../../src/client/index"
 import { startCore } from "../../src/main"
 import { memorySecrets } from "../../src/platform/secrets"
 import { createTestPlatform, type RecordedExchange, type TestPlatform } from "../../src/testing/index"
-import { answered, streamed } from "../models/recordings"
+import { answered, answeredGet, streamed } from "../models/recordings"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, SMALL_WORKSPACE } from "../server/support"
 
@@ -20,7 +20,10 @@ const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
 const REPLY = `${HEADLINE} [E1]\n`
 const OPENAI_REPLIES = "https://api.openai.com/v1/responses"
 const OPENAI_EMBEDDINGS = "https://api.openai.com/v1/embeddings"
+const OPENAI_MODELS = "https://api.openai.com/v1/models"
 const ANTHROPIC_REPLIES = "https://api.anthropic.com/v1/messages"
+// The most models Anthropic lists on one page, which is the one page the adapter asks for.
+const ANTHROPIC_MODELS = "https://api.anthropic.com/v1/models?limit=1000"
 // What the checker replies of the answer's line. A verdict that pointed at segments would hold the tests to the workspace's text.
 const NOT_STATED = JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })
 
@@ -91,15 +94,21 @@ function anthropicVerdict(): RecordedExchange {
 }
 
 /**
- * A core as it ships: started with no adapters of the test's own, so the ones its own table names are built. Its
- * network is the double that plays the recordings back, and it has loaded the small workspace.
+ * A core as it ships, holding the one key: started with no adapters of the test's own, so the ones its own table names are
+ * built. Its network is the double that plays the recordings back.
  */
-async function shippedCore(key: "openai.apiKey" | "anthropic.apiKey", recordings: RecordedExchange[]) {
+async function startedCore(key: "openai.apiKey" | "anthropic.apiKey", recordings: RecordedExchange[]) {
   const platform = createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE), secrets: memorySecrets({ [key]: KEY }), recordings })
   const core = await startCore({ home: ownTempHome().home, platform, devMethods: true })
   onTestFinished(() => core.stop())
   const client = await connectCore({ socketPath: core.socketPath, client: "test" })
   onTestFinished(() => client.close())
+  return { client, platform }
+}
+
+/** A core as it ships, which has loaded the small workspace. */
+async function shippedCore(key: "openai.apiKey" | "anthropic.apiKey", recordings: RecordedExchange[]) {
+  const { client, platform } = await startedCore(key, recordings)
   const lines: Line[] = []
   const done: EventParams<"answer.done">[] = []
   client.on("answer.line", ({ line }) => void lines.push(line))
@@ -226,5 +235,53 @@ describe("a core started with the adapters it ships with", () => {
       ]
     })
     platform.logger.assertNoContent([KEY, QUESTION, HEADLINE])
+  })
+})
+
+describe("a core started with the adapters it ships with, asked for a provider's models", () => {
+  /** What the core asked of the network: each request's method and address, and the key it carried. */
+  const sent = (platform: TestPlatform): unknown[][] =>
+    platform.http.requests.map(({ method, url, headers }) => [method, url, headers.authorization])
+
+  test("holding an OpenAI key, lists OpenAI's from one GET through OpenAI's own adapter, at OpenAI's host alone", async () => {
+    const listed = (id: string, fields: object = {}) => ({ id, object: "model", created: 1796374800, owned_by: "system", ...fields })
+    const page = { object: "list", data: [listed("gpt-6.2-sol"), listed("made-up-wombat-2", { shutdown_date: "2027-01-15" })] }
+    const { client, platform } = await startedCore("openai.apiKey", [answeredGet(OPENAI_MODELS, 200, page)])
+
+    const { models } = await client.call("models.list", { provider: "openai" })
+
+    expect(models).toEqual([
+      { id: "gpt-6.2-sol", name: "gpt-6.2-sol", kind: "answer", deprecated: false, priced: true },
+      { id: "made-up-wombat-2", name: "made-up-wombat-2", kind: "other", deprecated: true, priced: false }
+    ])
+    expect(sent(platform)).toEqual([["GET", OPENAI_MODELS, `Bearer ${KEY}`]])
+    expect(platform.allowList.hosts()).toEqual(["api.openai.com"])
+    platform.http.assertAllUsed()
+    expect(platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
+
+  test("holding an Anthropic key, lists Anthropic's from one GET through Anthropic's own adapter, at Anthropic's host alone", async () => {
+    const listed = (id: string, displayName: string, lifecycle: string) => ({
+      type: "model",
+      id,
+      display_name: displayName,
+      created_at: "2026-10-01T00:00:00Z",
+      lifecycle,
+      capabilities: null
+    })
+    const data = [listed("claude-sonnet-5-5", "Made-up Sonnet", "active"), listed("made-up-potoroo-5", "Made-up Potoroo 5", "deprecated")]
+    const page = { data, has_more: false, first_id: "claude-sonnet-5-5", last_id: "made-up-potoroo-5" }
+    const { client, platform } = await startedCore("anthropic.apiKey", [answeredGet(ANTHROPIC_MODELS, 200, page)])
+
+    const { models } = await client.call("models.list", { provider: "anthropic" })
+
+    expect(models).toEqual([
+      { id: "claude-sonnet-5-5", name: "Made-up Sonnet", kind: "answer", deprecated: false, priced: true },
+      { id: "made-up-potoroo-5", name: "Made-up Potoroo 5", kind: "answer", deprecated: true, priced: false }
+    ])
+    expect(sent(platform)).toEqual([["GET", ANTHROPIC_MODELS, `Bearer ${KEY}`]])
+    expect(platform.allowList.hosts()).toEqual(["api.anthropic.com"])
+    platform.http.assertAllUsed()
+    expect(platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
   })
 })
