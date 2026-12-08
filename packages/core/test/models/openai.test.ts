@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { CATALOG } from "../../src/models/catalog"
 import { createOpenAiProvider } from "../../src/models/openai"
-import type { Effort, EmbedRequest, LlmEvent, LlmRequest } from "../../src/models/types"
+import type { Effort, EmbedRequest, LlmEvent, LlmReplay, LlmRequest } from "../../src/models/types"
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
@@ -48,6 +48,58 @@ const EMBED: EmbedRequest = { model: "text-embedding-3-small", dimensions: 4, te
 const GARBLED = 'event: response.output_text.delta\ndata: {"delta": "starts on\n\n'
 /** What must never be found in a failure or in the log: the key, and something of everything that was sent or said. */
 const CONTENT = [API_KEY, "numbered excerpts", "checkout rollout", "weekly release review", "Monday [E1]", "drafting that message"]
+/** The question with two tools the model may call, as a deep answer would send it. */
+const WITH_TOOLS: LlmRequest = {
+  ...ASK,
+  tools: [
+    {
+      name: "search",
+      description: "Searches what the sources hold.",
+      inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+    },
+    {
+      name: "read",
+      description: "Reads an excerpt whole.",
+      inputSchema: { type: "object", properties: { excerpt: { type: "string" } }, required: ["excerpt"], additionalProperties: false }
+    }
+  ]
+}
+/** The model's reasoning as its item is finished: sealed, since the provider keeps nothing of a reply to go on from. */
+const SEALED = { ...REASONING, encrypted_content: "bWFkZS11cCByZWFzb25pbmc=" }
+/** What the model writes to itself before its calls, as its item is finished. */
+const PREAMBLE = {
+  id: "msg_9c4e21f7b38a",
+  status: "completed",
+  type: "message",
+  role: "assistant",
+  content: [{ type: "output_text", text: "Searching the release notes.", annotations: [], logprobs: [] }],
+  phase: "commentary"
+}
+/** Two calls the model asks for side by side, each as its item is finished, its members in the provider's order. */
+const SEARCH_CALL = {
+  id: "fc_3b9e05d1c7a2",
+  type: "function_call",
+  status: "completed",
+  arguments: '{"query":"checkout rollout start"}',
+  call_id: "call_8f41c2e6d0b7",
+  name: "search"
+}
+const READ_CALL = {
+  id: "fc_c62a7f09e1d4",
+  type: "function_call",
+  status: "completed",
+  arguments: '{"excerpt":"E1"}',
+  call_id: "call_1d7b3e9a5c20",
+  name: "read"
+}
+/** Finished items no turn of calls can be read from, each at its place: what is wrong with each, and the item. */
+const UNREADABLE_ITEMS: [told: string, place: number, item: unknown][] = [
+  ["of no type", 1, without(SEARCH_CALL, "type")],
+  ["at a place that is no whole number", 1.5, SEARCH_CALL],
+  ["at a place below 0", -1, SEARCH_CALL],
+  ["a call with no call_id", 1, without(SEARCH_CALL, "call_id")],
+  ["a call whose arguments are not a string", 1, { ...SEARCH_CALL, arguments: { query: "checkout rollout start" } }]
+]
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -173,6 +225,82 @@ function refusal(): WireEvent[] {
   return stream(deltas, { type: "refusal", refusal: REFUSAL }, completed(usage(64, 0, 11)))
 }
 
+/**
+ * A turn as the provider streams one, written by hand from the SDK's event types, since no keyed run has recorded one: begun,
+ * then each item's events in the order given, then `ending`, whose response lists the finished items with every seal changed.
+ */
+function turn(items: WireEvent[][], ending: Ending): WireEvent[] {
+  const events = items.flat()
+  // The ending's list differs from the finished items in each seal, so that an adapter that read the items there is found out.
+  const output = events.flatMap((event) => (event.type === "response.output_item.done" ? [resealed(event.item)] : []))
+  const numbered: WireEvent[] = [
+    { type: "response.created", response: response() },
+    { type: "response.in_progress", response: response() },
+    ...events,
+    { type: ending.type, response: response({ output, ...ending.fields }) }
+  ]
+  return numbered.map((event, position) => ({ ...event, sequence_number: position }))
+}
+
+function resealed(item: unknown): unknown {
+  if (typeof item !== "object" || item === null || !("encrypted_content" in item)) return item
+  return { ...item, encrypted_content: "b3RoZXJ3aXNlIHNlYWxlZA==" }
+}
+
+/** The events of the model's reasoning at its place: added with nothing sealed in it yet, then finished as `item`. */
+function reasoningAt(place: number, item: { encrypted_content: string }): WireEvent[] {
+  const { encrypted_content: _sealed, ...begun } = item
+  return [
+    { type: "response.output_item.added", output_index: place, item: begun },
+    { type: "response.output_item.done", output_index: place, item }
+  ]
+}
+
+/** The events of a message at its place: added empty, each of its parts written in two pieces, then finished as `item`. */
+function messageAt(place: number, item: { id: string; content: { text: string }[] }): WireEvent[] {
+  const parts = item.content.flatMap((part, index) => {
+    const at = { item_id: item.id, output_index: place, content_index: index }
+    return [
+      { type: "response.content_part.added", ...at, part: { ...part, text: "" } },
+      ...halves(part.text).map((delta) => ({ type: "response.output_text.delta", ...at, delta, logprobs: [] })),
+      { type: "response.output_text.done", ...at, text: part.text, logprobs: [] },
+      { type: "response.content_part.done", ...at, part }
+    ]
+  })
+  return [
+    { type: "response.output_item.added", output_index: place, item: { ...item, status: "in_progress", content: [] } },
+    ...parts,
+    { type: "response.output_item.done", output_index: place, item }
+  ]
+}
+
+/** The events of a call at its place: added with no arguments, its arguments written in two pieces, then finished as `item`. */
+function callAt(place: number, item: { id: string; arguments: string }): WireEvent[] {
+  const at = { item_id: item.id, output_index: place }
+  return [
+    { type: "response.output_item.added", output_index: place, item: { ...item, arguments: "", status: "in_progress" } },
+    ...halves(item.arguments).map((delta) => ({ type: "response.function_call_arguments.delta", ...at, delta })),
+    { type: "response.function_call_arguments.done", ...at, arguments: item.arguments },
+    { type: "response.output_item.done", output_index: place, item }
+  ]
+}
+
+/** A text cut in two at its middle: the arguments of each call here are then two pieces neither of which is JSON. */
+function halves(text: string): string[] {
+  const middle = Math.floor(text.length / 2)
+  return [text.slice(0, middle), text.slice(middle)]
+}
+
+/** The item without one of its members, the others in their order. */
+function without(item: Record<string, unknown>, member: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(item).filter(([name]) => name !== member))
+}
+
+/** What goes back to the provider from a reply whose last event is `last`, when that is an end that carries it. */
+function replayOf(last: LlmEvent | undefined): LlmReplay | undefined {
+  return last?.type === "end" ? last.replay : undefined
+}
+
 /** An error as the provider answers with one: its message quotes the request, as such messages can. */
 function errorBody(code: string, type = "invalid_request_error"): unknown {
   return { error: { message: `Could not process "When does the checkout rollout start?"`, type, param: null, code } }
@@ -287,6 +415,149 @@ describe("a reply from OpenAI", () => {
         reasoning: { effort: "none" },
         text: { format: { type: "json_schema", name: "question_check", schema, strict: true } }
       })
+    ])
+  })
+})
+
+describe("a turn of calls from OpenAI", () => {
+  test("tells two calls side by side as two events, in their order, each once its item is finished", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events).toHaveLength(3)
+    expect(events[0]).toStrictEqual({
+      type: "tool_call",
+      call: { id: "call_8f41c2e6d0b7", name: "search", input: { query: "checkout rollout start" } }
+    })
+    expect(events[1]).toStrictEqual({ type: "tool_call", call: { id: "call_1d7b3e9a5c20", name: "read", input: { excerpt: "E1" } } })
+    expect(events[2]).toMatchObject({ type: "end", stop: "tool_calls" })
+  })
+
+  test("ends the turn as asking for calls, with every item of its output in order, each as it came", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const end = (await eventsOf(provider.stream(WITH_TOOLS))).at(-1)
+
+    expect(end).toStrictEqual({
+      type: "end",
+      usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 },
+      stop: "tool_calls",
+      replay: { provider: "openai", items: [SEALED, SEARCH_CALL, READ_CALL] }
+    })
+    // Member for member, as each item's own event finished it: not as it was added, nor as the ending lists it.
+    expect(JSON.stringify(replayOf(end)?.items)).toBe(JSON.stringify([SEALED, SEARCH_CALL, READ_CALL]))
+  })
+
+  test("keeps the message the model wrote before its calls in its place, and hands on its text", async () => {
+    const wire = turn(
+      [reasoningAt(0, SEALED), messageAt(1, PREAMBLE), callAt(2, SEARCH_CALL), callAt(3, READ_CALL)],
+      completed(usage(900, 0, 60))
+    )
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events.map((event) => event.type)).toEqual(["text", "text", "tool_call", "tool_call", "end"])
+    expect(events.slice(0, 2)).toEqual([
+      { type: "text", text: "Searching the " },
+      { type: "text", text: "release notes." }
+    ])
+    expect(JSON.stringify(replayOf(events.at(-1))?.items)).toBe(JSON.stringify([SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]))
+  })
+
+  test("tells a call whose arguments are not JSON with no input, so that its caller can answer it as failed", async () => {
+    const unfinished = { ...SEARCH_CALL, arguments: '{"query":"checkout rollout' }
+    const { provider } = setup([streamed(RESPONSES, turn([reasoningAt(0, SEALED), callAt(1, unfinished)], completed(usage(900, 0, 60))))])
+
+    const [told, end] = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(told).toStrictEqual({ type: "tool_call", call: { id: "call_8f41c2e6d0b7", name: "search" } })
+    expect(replayOf(end)?.items).toEqual([SEALED, unfinished])
+  })
+
+  test("ends a turn cut at its length as length, after the calls that came, with nothing to send back", async () => {
+    const cutOff = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL)], incomplete("max_output_tokens", usage(900, 0, 300)))
+    const { provider } = setup([streamed(RESPONSES, cutOff)])
+
+    expect(await eventsOf(provider.stream(WITH_TOOLS))).toStrictEqual([
+      { type: "tool_call", call: { id: "call_8f41c2e6d0b7", name: "search", input: { query: "checkout rollout start" } } },
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 300 }, stop: "length" }
+    ])
+  })
+
+  test("takes the finished items in the order of their places, and tells the calls in the order they finished", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(2, READ_CALL), callAt(1, SEARCH_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events.flatMap((event) => (event.type === "tool_call" ? [event.call.id] : []))).toEqual([
+      "call_1d7b3e9a5c20",
+      "call_8f41c2e6d0b7"
+    ])
+    expect(replayOf(events.at(-1))?.items).toEqual([SEALED, SEARCH_CALL, READ_CALL])
+  })
+
+  test("reads a reply to a request without tools as it always did: a finished call in it is no event, and the reply ends complete with nothing to send back", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    expect(await eventsOf(provider.stream(ASK))).toStrictEqual([
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
+    ])
+  })
+
+  test.each(UNREADABLE_ITEMS)(
+    "reads a reply to a request without tools as it always did, though its finished item is %s",
+    async (_told, place, item) => {
+      const odd: WireEvent = { type: "response.output_item.done", output_index: place, item }
+      const { provider } = setup([streamed(RESPONSES, turn([reasoningAt(0, SEALED), [odd]], completed(usage(900, 0, 60))))])
+
+      expect(await eventsOf(provider.stream(ASK))).toStrictEqual([
+        { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
+      ])
+    }
+  )
+
+  test("fails a turn of calls whose finished items leave a place empty, or name one place twice, as unavailable", async () => {
+    const ending = completed(usage(900, 0, 60))
+    const unwhole = [
+      turn([reasoningAt(0, SEALED), callAt(2, SEARCH_CALL)], ending),
+      // A place far out of range leaves places empty like any other, and must make nothing as long as itself.
+      turn([reasoningAt(0, SEALED), callAt(2 ** 31, SEARCH_CALL)], ending),
+      turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(1, READ_CALL)], ending)
+    ]
+
+    for (const wire of unwhole) {
+      const { provider } = setup([streamed(RESPONSES, wire)])
+      const { error } = await failedReply(provider.stream(WITH_TOOLS))
+
+      expectProviderError(error, { provider: "openai", failure: "unavailable" })
+      expect(error).toMatchObject({
+        spent: { usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, billed: true }
+      })
+    }
+  })
+
+  test.each(UNREADABLE_ITEMS)("fails a reply whose finished item is %s, as unavailable", async (_told, place, item) => {
+    const odd: WireEvent = { type: "response.output_item.done", output_index: place, item }
+    const { provider } = setup([streamed(RESPONSES, turn([reasoningAt(0, SEALED), [odd]], completed(usage(900, 0, 60))))])
+
+    const { events, error } = await failedReply(provider.stream(WITH_TOOLS))
+
+    expect(events).toEqual([])
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+  })
+
+  test("keeps nothing to send back from a reply that asked for no call", async () => {
+    const { provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 60))))])
+
+    expect(await eventsOf(provider.stream(WITH_TOOLS))).toStrictEqual([
+      ...PIECES.map((text) => ({ type: "text", text })),
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
     ])
   })
 })

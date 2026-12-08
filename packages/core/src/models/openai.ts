@@ -1,5 +1,5 @@
 // Shapes checked on 2026-12-04 against OpenAI's API documentation, and again on 2026-12-06 against the types of the
-// openai SDK, version 7.71.0.
+// openai SDK, version 7.71.0; those of a turn of calls were written from the same types on 2026-12-08.
 import { APIError, APIUserAbortError, OpenAI } from "openai"
 import { z } from "zod"
 import type { Fetch } from "../platform/http"
@@ -11,6 +11,7 @@ import {
   type LlmMessage,
   type LlmProvider,
   type LlmRequest,
+  type LlmToolCall,
   ProviderError,
   type ProviderFailure
 } from "./types"
@@ -25,6 +26,13 @@ export interface OpenAiProviderOptions {
 
 type InputMessage = OpenAI.Responses.EasyInputMessage
 type FinalEventType = "response.completed" | "response.incomplete" | "response.failed"
+
+/** An item of a reply's output once it is finished: its place, the item as it came, and the call it is, when it is one. */
+interface Finished {
+  place: number
+  item: unknown
+  call?: LlmToolCall
+}
 
 const NAME = "openai"
 const DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -60,6 +68,9 @@ const REQUEST_CODES: ReadonlySet<string> = new Set([
 ])
 
 const TEXT_SCHEMA = z.string()
+// Only the place and the type of a finished item are read: the item itself is kept whole, to go back as it came.
+const OUTPUT_ITEM_SCHEMA = z.object({ output_index: z.int().nonnegative(), item: z.object({ type: z.string() }) })
+const FUNCTION_CALL_SCHEMA = z.object({ call_id: z.string(), name: z.string(), arguments: z.string() })
 const COUNT_SCHEMA = z.int().nonnegative()
 // What is read of the response an ending event carries. Its count may be missing: the provider's example of an unfinished reply has none.
 const FINAL_RESPONSE_SCHEMA = z.object({
@@ -114,6 +125,8 @@ export function createOpenAiProvider({
 
 async function* streamReply(client: OpenAI, request: LlmRequest): AsyncGenerator<LlmEvent> {
   const { signal } = request
+  // A reply to a request without tools can hold no call, so its finished items are not read: none of them can then fail it.
+  const finished: Finished[] | undefined = request.tools === undefined ? undefined : []
   let end: LlmEvent | undefined
   try {
     for await (const event of await client.responses.create(responsesBody(request), { signal })) {
@@ -122,10 +135,14 @@ async function* streamReply(client: OpenAI, request: LlmRequest): AsyncGenerator
       if (signal?.aborted) throw new ProviderError(NAME, "cancelled")
       if (event.type === "response.output_text.delta") {
         yield { type: "text", text: TEXT_SCHEMA.parse(event.delta) }
+      } else if (event.type === "response.output_item.done" && finished !== undefined) {
+        const item = finishedItem(event)
+        finished.push(item)
+        if (item.call !== undefined) yield { type: "tool_call", call: item.call }
       } else if (event.type === "response.refusal.delta" || event.type === "response.refusal.done") {
         throw new ProviderError(NAME, "refused")
       } else if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") {
-        end = endOf(event.type, event.response)
+        end = endOf(event.type, event.response, finished)
       }
     }
   } catch (err) {
@@ -185,8 +202,31 @@ function inputMessage({ role, text, images = [] }: LlmMessage): InputMessage {
   }
 }
 
-/** The end event for a stream's last response; throws for a reply that failed, was refused, or was cut short for no known reason. */
-function endOf(type: FinalEventType, response: unknown): LlmEvent {
+/** A finished item of a reply's output, kept as it came at its place, and the call it is when the model asked for one. */
+function finishedItem(event: OpenAI.Responses.ResponseOutputItemDoneEvent): Finished {
+  const { output_index: place, item } = OUTPUT_ITEM_SCHEMA.parse(event)
+  // The event's own item is what goes back to the provider: zod's copy leaves out every member the schema does not name.
+  if (item.type !== "function_call") return { place, item: event.item }
+  const { call_id: id, name, arguments: text } = FUNCTION_CALL_SCHEMA.parse(event.item)
+  const input = inputOf(text)
+  return { place, item: event.item, call: input === undefined ? { id, name } : { id, name, input } }
+}
+
+/** A call's input: its arguments as JSON, or undefined, which no JSON text gives, when they are not JSON. */
+function inputOf(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // The call is still told, without an input: the provider wants an answer to every call it made, a failed one's too.
+    return undefined
+  }
+}
+
+/**
+ * The end event for a stream's last response, with every finished item of a turn that asked for calls; throws for a reply that
+ * failed, was refused, or was cut short for no known reason, and for a turn whose items leave a place empty or fill one twice.
+ */
+function endOf(type: FinalEventType, response: unknown, finished: Finished[] | undefined): LlmEvent {
   const { usage: counted, incomplete_details: incomplete, error } = FINAL_RESPONSE_SCHEMA.parse(response)
   // No count is not a count of nothing: a reply the provider did not count is told as such, and its cost is then not known.
   const usage =
@@ -204,6 +244,12 @@ function endOf(type: FinalEventType, response: unknown): LlmEvent {
   if (type === "response.failed") throw failed(failureOf(undefined, error?.code))
   if (type === "response.incomplete" && incomplete?.reason === "content_filter") throw failed("refused")
   if (type === "response.incomplete" && incomplete?.reason !== "max_output_tokens") throw failed("unavailable")
+  if (type === "response.completed" && finished?.some(({ call }) => call !== undefined)) {
+    const items = finished.toSorted((first, second) => first.place - second.place)
+    // A turn goes back whole or not at all: with a place left empty or filled twice, no later request could go on from it.
+    if (items.some(({ place }, position) => place !== position)) throw failed("unavailable")
+    return { type: "end", usage, stop: "tool_calls", replay: { provider: NAME, items: items.map(({ item }) => item) } }
+  }
   return { type: "end", usage, stop: type === "response.completed" ? "complete" : "length" }
 }
 
