@@ -494,7 +494,7 @@ describe("suggestions, the chip", () => {
     expect(states(bench)).toEqual([{ at: 0, chip: "answer-1", paused: false }])
   })
 
-  test("takes away a chip whose first line, once confirmed, is withdrawn with another line: not_confirmed, counting toward no pause", async () => {
+  test("takes away a chip whose first line, once confirmed, is withdrawn with another line: not_confirmed with the time its chip appeared, counting toward no pause", async () => {
     const bench = openSuggestionsBench()
     for (const n of [1, 2]) {
       await reach(bench, (n - 1) * 30_000)
@@ -520,7 +520,14 @@ describe("suggestions, the chip", () => {
 
     expect(offered.chip?.answerId).toBe("answer-3")
     expect(opened).toBe(false)
-    expect(codes(bench)).toEqual(["dismissed", "dismissed", "not_confirmed", "dismissed"])
+    expect(records(bench)).toEqual(
+      [1, 2, 3, 4].map((n) => ({
+        candidateId: `candidate-${n}`,
+        answerId: `answer-${n}`,
+        chip: n === 3 ? "not_confirmed" : "dismissed",
+        chipMs: 0
+      }))
+    )
     expect(states(bench).slice(4)).toEqual([
       { at: 60_000, chip: "answer-3", paused: false },
       { at: 60_000, chip: null, paused: false },
@@ -529,6 +536,37 @@ describe("suggestions, the chip", () => {
     ])
     expect(beforeFourth.paused).toBe(false)
     expect(bench.answers.calls.filter((call) => call.startsWith("reveal"))).toEqual([])
+  })
+
+  test("records the time its chip appeared, 2,000 ms, for a first line withdrawn with another after the chip showed, and none for an offer waiting for quiet", async () => {
+    const bench = openSuggestionsBench()
+    ask(bench, 1)
+    bench.answers.tell(citationsOf("answer-1", "issue-1", "issue-2"))
+    bench.answers.tell(lineOf("answer-1", 1, "checking", [1]))
+    bench.answers.tell(lineOf("answer-1", 2, "checking", [2]))
+    await reach(bench, 2_000)
+    bench.answers.tell(checkOf("answer-1", 1, "confirmed"))
+    bench.answers.tell(checkOf("answer-1", 2, "withdrawn"))
+    bench.answers.tell(checkOf("answer-1", 1, "withdrawn", "other_withdrawn"))
+    await reach(bench, 40_000)
+    ask(bench, 2)
+    bench.suggestions.userSpoke(MEETING)
+    bench.answers.tell(citationsOf("answer-2", "issue-3", "issue-4"))
+    bench.answers.tell(lineOf("answer-2", 1, "checking", [1]))
+    bench.answers.tell(lineOf("answer-2", 2, "checking", [2]))
+    bench.answers.tell(checkOf("answer-2", 1, "confirmed"))
+    bench.answers.tell(checkOf("answer-2", 2, "withdrawn"))
+    bench.answers.tell(checkOf("answer-2", 1, "withdrawn", "other_withdrawn"))
+
+    expect(records(bench)).toEqual([
+      { candidateId: "candidate-1", answerId: "answer-1", chip: "not_confirmed", chipMs: 2_000 },
+      { candidateId: "candidate-2", answerId: "answer-2", chip: "not_confirmed", chipMs: null }
+    ])
+    expect(states(bench)).toEqual([
+      { at: 2_000, chip: "answer-1", paused: false },
+      { at: 2_000, chip: null, paused: false }
+    ])
+    expect(bench.clock.pendingTimers).toBe(0)
   })
 })
 

@@ -173,9 +173,10 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
   function notConfirmed(entry: Entry, answerId: string): void {
     const { offered } = entry
     entry.offered = false
-    settle(entry, "not_confirmed", null)
     // A first line confirmed can still be withdrawn with another, as a side of a conflict is: its chip promised a confirmed line.
-    if (offered) chips.withdrawn(answerId)
+    // The chips settle it first, with the time its chip appeared.
+    if (offered) chips.withdrawn(answerId, "not_confirmed")
+    settle(entry, "not_confirmed", null)
   }
 
   /** The candidate's work ended before the answer was ready: its code is set first, and then the answer is let go. */
@@ -199,7 +200,7 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
   function show(entry: Entry, answerId: string): boolean {
     if (!answers.reveal(answerId)) {
       // Its chip goes, counting toward no pause.
-      chips.withdrawn(answerId)
+      chips.withdrawn(answerId, "erased")
       settle(entry, "erased", null)
       return false
     }

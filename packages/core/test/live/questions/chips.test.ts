@@ -417,7 +417,7 @@ describe("chips, paused", () => {
 
     await reach(bench, 100_000)
     offer(bench, 3)
-    bench.chips.withdrawn("answer-3")
+    bench.chips.withdrawn("answer-3", "erased")
     const afterErased = bench.chips.state()
     await unopened(bench, 4, 130_000, "expired")
 
@@ -703,7 +703,7 @@ describe("chips, and the answers behind them", () => {
     await reach(bench, 31_000)
     offer(bench, 2)
     bench.chips.dismissed("answer-9")
-    bench.chips.withdrawn("answer-9")
+    bench.chips.withdrawn("answer-9", "erased")
     bench.chips.dismissed("answer-2")
     const untouched = { settled: bench.settled.length, chip: showing(bench), timers: bench.clock.pendingTimers }
     bench.chips.dismissed("answer-1")
@@ -719,16 +719,16 @@ describe("chips, and the answers behind them", () => {
 
     offer(bench, 1)
     await reach(bench, 1_000)
-    bench.chips.withdrawn("answer-1")
+    bench.chips.withdrawn("answer-1", "erased")
     const withdrawn = { told: states(bench), state: bench.chips.state() }
     await reach(bench, 30_500)
     bench.chips.userSpoke()
     await reach(bench, 31_000)
     offer(bench, 2)
-    bench.chips.withdrawn("answer-2")
+    bench.chips.withdrawn("answer-2", "erased")
     const timers = bench.clock.pendingTimers
     await reach(bench, 35_000)
-    bench.chips.withdrawn("answer-9")
+    bench.chips.withdrawn("answer-9", "erased")
 
     expect(bench.settled).toEqual([
       { at: 1_000, answerId: "answer-1", chip: "erased", chipMs: 0 },
@@ -762,7 +762,7 @@ describe("chips, settled once", () => {
     offer(bench, 5)
     bench.chips.opened("answer-5")
     offer(bench, 6)
-    bench.chips.withdrawn("answer-6")
+    bench.chips.withdrawn("answer-6", "erased")
     offer(bench, 7)
     await reach(bench, 62_000)
     bench.chips.opened("answer-7")
@@ -770,7 +770,7 @@ describe("chips, settled once", () => {
     offer(bench, 8)
     await reach(bench, 150_000)
     offer(bench, 9)
-    bench.chips.withdrawn("answer-9")
+    bench.chips.withdrawn("answer-9", "erased")
     await reach(bench, 190_000)
     offer(bench, 10)
     bench.chips.dismissed("answer-10")
@@ -799,7 +799,7 @@ describe("chips, settled once", () => {
     for (let n = 1; n <= 15; n += 1) {
       expect(bench.chips.opened(`answer-${n}`)).toBe(false)
       bench.chips.dismissed(`answer-${n}`)
-      bench.chips.withdrawn(`answer-${n}`)
+      bench.chips.withdrawn(`answer-${n}`, "erased")
     }
     bench.chips.left(MEETING)
     await reach(bench, 1_000_000)

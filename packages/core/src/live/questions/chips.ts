@@ -50,8 +50,11 @@ export interface Chips {
   opened(answerId: string): boolean
   /** The user took the chip of this answer away; nothing for a chip that is not showing. */
   dismissed(answerId: string): void
-  /** The answer of this chip, or of a waiting offer, can no longer be shown: it goes, counting toward no pause. */
-  withdrawn(answerId: string): void
+  /**
+   * The answer of this chip, or of a waiting offer, can no longer be shown, or its first line was found against after all: it goes,
+   * settled with the code the caller names and its chip's time, counting toward no pause.
+   */
+  withdrawn(answerId: string, chip: "erased" | "not_confirmed"): void
   state(): ChipState
 }
 
@@ -204,9 +207,9 @@ export function createChips(deps: ChipsDeps): Chips {
       dismissedTopics.add(shown.offer.topic)
       end("dismissed")
     },
-    withdrawn(answerId) {
-      if (shown?.offer.answerId === answerId) end("erased")
-      else letGo((offer) => offer.answerId === answerId, "erased")
+    withdrawn(answerId, chip) {
+      if (shown?.offer.answerId === answerId) end(chip)
+      else letGo((offer) => offer.answerId === answerId, chip)
     },
     state
   }
