@@ -18,20 +18,23 @@ import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "
 import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { writeSetting } from "../../src/store/settings"
-import { MemoryLogger } from "../../src/testing/index"
-import { append, deriveQueued, document, type Bench } from "../ingest/support"
+import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { append, deriveQueued, document, openBench, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   askedFor,
   called,
   chunkRow,
   chunkTitled,
+  DESIGN_DOCUMENT,
   DESIGN_TITLE,
   embedderOf,
   ended,
   endedUsing,
+  KICKOFF_MESSAGE,
   KICKOFF_TITLE,
   NOW,
+  OWNER_ISSUE,
   OWNER_TITLE,
   pause,
   QUESTION,
@@ -202,6 +205,19 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   return { runner, logger, asked, requests, told, handed, steps, first, progress, slow, controller, start, turns }
 }
 
+/** The first line of a deeper search's message, asked at a moment on a Mac whose calendar is read in this zone. */
+async function dateToldAt(now: number, zone: string): Promise<string | undefined> {
+  const bench = openBench(new FakeClock(now, zone))
+  append(bench, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
+  await deriveQueued(bench)
+  const run = followUpOver(bench)
+  run.runner.reply(...replyOf("NOT_RECORDED"))
+
+  await run.start()
+
+  return run.turns()[0]?.messages[0]?.text.split("\n")[0]
+}
+
 describe("the turns of a deeper search", () => {
   test("are each sent once with the two tools and the role's effort: the first with the first search's excerpts, the question and no round, each later one with every round so far, the answer turn offering no call", async () => {
     const bench = await seededBench()
@@ -292,6 +308,21 @@ describe("the turns of a deeper search", () => {
     ])
     // A search leaves out the lines of the meeting the question was asked in.
     expect(run.asked.map(({ filters }) => filters)).toEqual([{ exceptMeeting: "meeting-1" }])
+  })
+})
+
+describe("the date a deeper search tells its model", () => {
+  test.each([
+    ["Pacific/Kiritimati", "2026-12-05"],
+    ["Pacific/Pago_Pago", "2026-12-04"]
+  ])("is today as the Mac's calendar has it: at 2026-12-04T15:00:00.000Z, in %s, %s", async (zone, today) => {
+    expect(new Date(NOW).toISOString()).toBe("2026-12-04T15:00:00.000Z")
+    expect(await dateToldAt(NOW, zone)).toBe(`Today's date: ${today}`)
+  })
+
+  test("turns to the next day at that day's first instant on the Mac's calendar, and not a millisecond before", async () => {
+    expect(await dateToldAt(Date.parse("2026-12-04T09:59:59.999Z"), "Pacific/Kiritimati")).toBe("Today's date: 2026-12-04")
+    expect(await dateToldAt(Date.parse("2026-12-04T10:00:00.000Z"), "Pacific/Kiritimati")).toBe("Today's date: 2026-12-05")
   })
 })
 

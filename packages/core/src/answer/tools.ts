@@ -1,7 +1,7 @@
 import { z } from "zod"
 import type { EmbedQueries, QueryVector, RetrievalFilters, Retrieve } from "../index/types"
 import type { LlmTool, LlmToolCall, LlmToolResult } from "../models/types"
-import type { Clock } from "../platform/clock"
+import { dayBounds, type Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { recordReads, type TrailStep } from "../store/answers"
 import { readChunk, unitWindow, type ChunkRow } from "../store/chunks"
@@ -77,12 +77,18 @@ const DAY = z
     { when: ({ issues }) => issues.length === 0 }
   )
 
+// The first and the last day dayBounds reads in every zone: a search of a day outside them would fail the answer, so it does not fit.
+const FIRST_DAY = "0001-01-01"
+const LAST_DAY = "9999-12-29"
+
+const SEARCH_DAY = DAY.refine((day) => day >= FIRST_DAY && day <= LAST_DAY)
+
 const SEARCH_INPUT = z
   .strictObject({
     query: z.string().trim().min(1).max(MAX_QUERY_CHARS),
     sources: z.array(z.string().min(1)).min(1).nullable(),
-    since: DAY.nullable(),
-    until: DAY.nullable()
+    since: SEARCH_DAY.nullable(),
+    until: SEARCH_DAY.nullable()
   })
   .refine(({ since, until }) => since === null || until === null || since <= until)
 
@@ -204,12 +210,13 @@ function prepareCall(call: LlmToolCall, place: number, tried: ReadonlySet<string
 
 /** Searches the store for a call's words in its sources and days, and shows what it finds. */
 async function search(context: ToolContext, { query, sources, since, until }: SearchInput): Promise<ToolRun> {
-  const { db, retrieve, meetingId, signal } = context
+  const { db, clock, retrieve, meetingId, signal } = context
+  const zone = clock.timeZone()
   const filters: RetrievalFilters = {
     ...(sources === null ? {} : { sources }),
-    // The store's times are instants in UTC, so a day the model names is read as a day in UTC.
-    ...(since === null ? {} : { since: `${since}T00:00:00.000Z` }),
-    ...(until === null ? {} : { until: `${until}T23:59:59.999Z` }),
+    // A day the model names is the user's, as its today is: it runs from its first instant on the Mac's calendar to its last.
+    ...(since === null ? {} : { since: new Date(dayBounds(since, zone).from).toISOString() }),
+    ...(until === null ? {} : { until: new Date(dayBounds(until, zone).to - 1).toISOString() }),
     ...(meetingId === undefined ? {} : { exceptMeeting: meetingId })
   }
   const { hits, legs } = await retrieve({ query, limit: SEARCH_LIMIT, filters, vector: context.vectorOf(query), signal })

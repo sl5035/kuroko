@@ -16,6 +16,7 @@ import {
 import type { SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
+import { FakeClock } from "../../src/testing/index"
 import { append, at, deriveQueued, document, issue, line, message, NEVER, removal, type Bench } from "../ingest/support"
 import { chunkRow, chunkTitled, DESIGN_DOCUMENT, DESIGN_TITLE, KICKOFF_TITLE, NOW, OWNER_TITLE, retrieverOf, seededBench } from "./support"
 
@@ -167,6 +168,10 @@ describe("the input of a search", () => {
     ["the 29th of February of a year that has none", { ...ASKED, since: "2026-02-29" }],
     ["a day written as a time", { ...ASKED, until: "2026-10-31T00:00:00.000Z" }],
     ["a first day after the last", { ...ASKED, since: "2026-11-01" }],
+    ["a first day before the year 1", { ...ASKED, since: "0000-12-31" }],
+    ["a last day before the year 1", { ...ASKED, since: null, until: "0000-12-31" }],
+    ["a first day after 9999-12-29", { ...ASKED, since: "9999-12-30", until: null }],
+    ["a last day after 9999-12-29", { ...ASKED, until: "9999-12-30" }],
     ["a missing member", { query: "billing cutover", sources: null, since: null }],
     ["a member no search has", { ...ASKED, limit: 50 }],
     ["arguments that were not JSON", undefined]
@@ -186,6 +191,10 @@ describe("the input of a search", () => {
 
     expect(MAX_QUERY_CHARS).toBe(200)
     expect(calls.map((call) => call?.query)).toEqual(["q".repeat(200), "billing cutover", "billing cutover", "billing cutover"])
+  })
+
+  test("takes 0001-01-01 and 9999-12-29, the first and the last day the Mac's calendar is read on", () => {
+    expect(toolNamed("search").prepare({ ...ASKED, since: "0001-01-01", until: "9999-12-29" })?.query).toBe("billing cutover")
   })
 
   test("is the same call whatever the order of its members or the blanks around its words, and sends those words to be embedded", () => {
@@ -237,6 +246,27 @@ describe("a search", () => {
       }
     ])
   })
+
+  test.each([
+    ["Pacific/Pago_Pago", "2026-10-01", "2026-10-31", "2026-10-01T11:00:00.000Z", "2026-11-01T10:59:59.999Z"],
+    ["Pacific/Kiritimati", "2026-10-01", "2026-10-31", "2026-09-30T10:00:00.000Z", "2026-10-31T09:59:59.999Z"],
+    // Pago Pago kept its clocks east of the date line until 1892, so its year 1 began on the last day of the year 0 in UTC.
+    ["Pacific/Pago_Pago", "0001-01-01", "9999-12-29", "0000-12-31T11:22:48.000Z", "9999-12-30T10:59:59.999Z"],
+    ["Pacific/Kiritimati", "0001-01-01", "9999-12-29", "0001-01-01T10:29:20.000Z", "9999-12-29T09:59:59.999Z"],
+    // The day Kiritimati skipped as it moved across the date line holds no instant: its last comes before its first.
+    ["Pacific/Kiritimati", "1994-12-31", "1994-12-31", "1994-12-31T10:00:00.000Z", "1994-12-31T09:59:59.999Z"]
+  ])(
+    "in %s, reads %s to %s on the Mac's calendar: from %s, the first day's first instant there, to %s, the last day's last",
+    async (zone, first, last, since, until) => {
+      const bench = await seededBench()
+      const { retrieve, asked } = retrieverOf(bench, [])
+      const input = { query: "cutover date", sources: null, since: first, until: last }
+
+      await callOf("search", input).run(contextOf(bench, registryOf([]), { retrieve, clock: new FakeClock(NOW, zone) }))
+
+      expect(asked.map(({ filters }) => filters)).toStrictEqual([{ since, until }])
+    }
+  )
 
   test("leaves out the lines of the meeting it was asked in, and only then, and names no source or day it was not given", async () => {
     const bench = await seededBench()
