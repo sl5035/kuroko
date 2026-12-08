@@ -19,7 +19,7 @@ import { plainError } from "./errors"
 import { useEvent } from "./hooks"
 import { boxQuestion } from "./panel"
 import { NO_REFUSAL, refusalReducer } from "./refusal"
-import { chipAnswer, type SuggestionView } from "./suggestions"
+import { openedChip, type SuggestionView } from "./suggestions"
 import { failureInWords } from "./unread"
 
 /** What is said of a request the bridge could not carry at all. */
@@ -182,8 +182,9 @@ export function useAnswers(meetingId: string | null): AnswersView {
   const openSuggestion = useCallback((chip: { answerId: string; heard: string }) => {
     tell({ type: "asked" })
     return core.call("suggestion.open", { answerId: chip.answerId }).then((reply) => {
+      const opened = openedChip(reply, chip)
       // Nothing is said of a chip that did not open: the core takes away one whose answer went, and one of a core that went goes too.
-      if (reply.ok) dispatch(chipAnswer(chip))
+      if (opened !== null) dispatch(opened)
       return reply.ok
     })
   }, [])

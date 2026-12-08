@@ -15,7 +15,7 @@ import {
   type AnswerLine,
   type AnswerView
 } from "../src/renderer/lib/answerState"
-import { chipAnswer } from "../src/renderer/lib/suggestions"
+import { chipAnswer, openedChip } from "../src/renderer/lib/suggestions"
 import type { CoreEvent } from "../src/shared/ipc"
 import type { CoreState } from "../src/shared/types"
 
@@ -533,6 +533,13 @@ describe("the answer of a chip the user opened", () => {
 
   it("is the user's own, as a press of Answer is: about no screen, heard, its question the line the chip showed", () => {
     expect(chipAnswer(CHIP)).toStrictEqual({ type: "asked", answerId: "a1", question: HEARD, aboutScreen: false, heard: true })
+  })
+
+  // The core tells nothing of a chip it did not open: an answer held for it would wait under the line for good.
+  it("is held only once the core opened it: an open the core refused holds nothing", () => {
+    expect(openedChip({ ok: true, result: {} }, CHIP)).toStrictEqual(chipAnswer(CHIP))
+    expect(openedChip({ ok: false, error: { code: "not_found" } }, CHIP)).toBeNull()
+    expect(openedChip({ ok: false, error: { code: "unavailable" } }, CHIP)).toBeNull()
   })
 
   it("takes what the core tells of it after the reply, as any answer's", () => {
