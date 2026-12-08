@@ -1073,6 +1073,12 @@ describe("what a stream's row says beside when it was last read", () => {
     expect(facts({ limitedUntil: at(2026, 12, 7, 0, 0) })).toEqual(["Reading is limited until December 7, 12:00 AM"])
   })
 
+  // A listing read before midnight holds a limit of the day before until the section asks again.
+  it("takes this day to begin at 00:00, and gives the date up to 23:59 of the day before", () => {
+    expect(facts({ limitedUntil: at(2026, 12, 6, 0, 0) })).toEqual(["Reading is limited until 12:00 AM"])
+    expect(facts({ limitedUntil: at(2026, 12, 5, 23, 59) })).toEqual(["Reading is limited until December 5, 11:59 PM"])
+  })
+
   it("says the limit of an account that is paused as of any other", () => {
     expect(facts({ limitedUntil: at(2026, 12, 6, 15, 55) }, "paused")).toEqual(["Reading is limited until 3:55 PM"])
   })
