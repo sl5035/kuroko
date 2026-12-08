@@ -13,12 +13,14 @@ import { beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { bundleCoreProcess, coreProcessPlugin, type CoreBundle } from "../coreBundle"
 import { CORE_PROCESS_FILE } from "../src/main/supervisor/coreProcess"
 import { ownTempHome } from "./ownTestCore"
+import { type Account, listed } from "./vaultAndCore"
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const REPO_ROOT = path.resolve(APP_ROOT, "../..")
 /** What the core's worker seam hands each thread it starts: only a thread that holds it serves tasks. */
 const WORKER_MARKER = "kuroko-worker-tasks"
-const TEXT = "Weekly plan QRT-5010"
+/** The text of the one-page PDF: enough of it that the page is not taken for a scanned image, whose text Kuroko cannot read. */
+const TEXT = "The weekly plan waits on QRT-5010 until the review."
 
 /** The bundle written as the app's build writes it, as core.js in a folder of the test's own, removed when the test finishes. */
 function written(bundle: CoreBundle): string {
@@ -62,6 +64,18 @@ async function connectOnceServed(core: ChildProcess, socketPath: string): Promis
       if (code !== "ENOENT" && code !== "ECONNREFUSED") throw err
     }
     if (core.exitCode !== null || core.signalCode !== null) throw new Error(`the core's process ended before it served: ${core.exitCode}`)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+}
+
+/**
+ * The account as the core lists it once its stream has been read to an end, well or not, asked again at each turn of the event
+ * loop: the end of a read is told to no client.
+ */
+async function readToAnEnd(client: CoreConnection, accountId: string): Promise<Account> {
+  for (;;) {
+    const account = (await client.call("sources.list", {})).accounts.find((one) => one.accountId === accountId)
+    if (account !== undefined && account.streams.some(({ lastOkAt, lastError }) => lastOkAt !== null || lastError !== null)) return account
     await new Promise((resolve) => setImmediate(resolve))
   }
 }
@@ -170,8 +184,11 @@ describe("the core's process as the app's build bundles it", () => {
   })
 
   // Starting a process takes a moment, and on a busy machine longer than a test usually gets.
-  it("started as the app starts it, the bundled core names its own script for its worker threads", { timeout: 60_000 }, async () => {
+  it("started as the app starts it, the bundled core reads a PDF in a thread run from its own script", { timeout: 60_000 }, async () => {
     const { home, paths } = ownTempHome()
+    const folder = path.join(home, "notes")
+    fs.mkdirSync(folder)
+    fs.writeFileSync(path.join(folder, "plan.pdf"), onePagePdf())
     const core = spawn(process.execPath, [written(bundle), "--home", home, "--vec-extension", getLoadablePath()], {
       env: { TMPDIR: os.tmpdir(), ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
       stdio: ["ignore", "ignore", "pipe"]
@@ -183,12 +200,22 @@ describe("the core's process as the app's build bundles it", () => {
 
     const client = await connectOnceServed(core, paths.socket)
     onTestFinished(() => client.close())
+    await client.subscribe(["sources.changed"])
+    const { accountId } = await client.call("sources.connect", { source: "localfs", label: "Notes", options: { path: folder } })
+    await client.call("sources.check", { accountId })
+    await listed(client, (accounts) =>
+      accounts.some((account) => account.accountId === accountId && account.check !== null && !account.checking)
+    )
+    await client.call("sources.configure", { accountId, containers: ["."], since: null })
+    const read = await readToAnEnd(client, accountId)
     await client.call("shutdown", {})
 
     expect(client.hello.pid).toBe(core.pid)
     expect(await exited).toEqual([0, null])
     expect(printed).toEqual([])
     expect(logRecords(paths.coreLog)).toContainEqual(expect.objectContaining({ scope: "core", event: "ready", workerScript: true }))
+    // A thread started from any other file serves no task, and the PDF would wait as no_worker.
+    expect(read).toMatchObject({ streams: [{ stream: ".", lastError: null }], events: 1, failures: 0 })
   })
 
   it("goes into the shell's build under the name the shell starts the core from, with its files watched for changes", async () => {
