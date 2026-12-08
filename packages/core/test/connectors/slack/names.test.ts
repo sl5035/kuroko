@@ -7,9 +7,8 @@ import { KurokoError } from "../../../src/platform/errors"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
 import { askedOf, clientOf, failureOf, get, json, NEVER, platformOn, turns, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the page of users.info (its
-// person, and its two errors for one it does not show) and the page on people. Made up: the people of the workspace at
-// tallybrook.slack.com, and its private channel `ledger`, where the messages are read.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: users.info and the page on people.
+// Made up: the people of the workspace at tallybrook.slack.com, and its private channel `ledger`, where the messages are read.
 
 const MAYA = "U0123ABCD"
 const THEO = "W0456EFGH"

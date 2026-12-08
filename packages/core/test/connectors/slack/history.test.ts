@@ -10,10 +10,8 @@ import type { Names } from "../../../src/connectors/slack/text"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
 import { askedOf, clientOf, failureOf, get, json, NEVER, platformOn, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the page of
-// conversations.history (its reply, its paging by `has_more` and `next_cursor`, its errors), the pages of the event
-// `message` and of `thread_broadcast`, and the page of users.info. Made up: Maya Okafor and Theo Brandt of the workspace at
-// tallybrook.slack.com, and its private channel `ledger`, walked in a run whose window ends at noon on 2024-12-06.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: conversations.history, the events
+// `message` and `thread_broadcast`, and users.info. Made up: Maya and Theo of tallybrook.slack.com, and its private channel `ledger`.
 
 /** The window's end every walk here was planned at, and 5,000 ms before it, where each walk stops. */
 const END = "2024-12-06T12:00:00.000Z"

@@ -6,9 +6,8 @@ import type { SlackMessage } from "./schemas"
 const ACTIVE_MS = 259_200_000
 
 /**
- * Whether a walk reads the thread of a first message of its page of history: a backfill reads every thread with a reply; a
- * later walk, each whose count or last reply moved since memory took them, or whose last read was not whole; and a look-back
- * also each whose last reply lies 72 hours or less before its window's end. A message memory does not hold has no reply.
+ * Whether a walk reads a first message's thread: a backfill each with a reply; a later walk each whose count or last reply is not memory's
+ * (none if not held) or whose last read was not whole; a look-back also each whose last reply is 72 hours or less before its window's end.
  */
 export function threadDue(message: SlackMessage, memory: Remembered | null, kind: Walk["kind"], windowEnd: string): boolean {
   // A reply also sent to the channel shows in history with its thread's ts, and its thread is its first message's.

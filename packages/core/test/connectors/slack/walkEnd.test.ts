@@ -12,10 +12,8 @@ import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../
 import { ACCOUNT, NOTHING_TO_CHECK, openBench, storedEvents } from "../../ingest/support"
 import { authTest, clientOf, get, json, NEVER, platformOn, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the pages of auth.test,
-// conversations.info, conversations.history and conversations.replies (their replies and paging) and users.info, each reply
-// with the `date` an HTTP reply carries. Made up: Maya Okafor and Theo Brandt of the workspace at tallybrook.slack.com and
-// its private channel `ledger`, read in runs whose window ends at noon on 2024-12-06 or later.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded, each with the `date` an HTTP reply
+// carries. Made up: Maya Okafor and Theo Brandt of the workspace at tallybrook.slack.com, and its private channel `ledger`.
 
 /** The window's end of a run that starts where every test's clock stands, and 5,000 ms before it, where its walks stop. */
 const END = "2024-12-06T12:00:00.000Z"
@@ -231,9 +229,8 @@ interface Scenario {
 }
 
 /**
- * A poll at END whose memory holds `firsts` first messages of its range, of which history no longer shows the oldest `gone`:
- * the second oldest a bot's post that was left out, the third a deletion that was yielded already, the others stored. Memory
- * also holds `repliesOfGone` replies of the oldest, and `repliesUnshown` of the newest, whose thread no longer shows them.
+ * A poll at END whose memory holds `firsts` first messages (the second oldest a bot's left out, the third a deletion yielded, the rest
+ * stored), the oldest `gone` not in history, `repliesOfGone` replies of the oldest, and `repliesUnshown` gone from the newest's thread.
  */
 function scenario({
   firsts,

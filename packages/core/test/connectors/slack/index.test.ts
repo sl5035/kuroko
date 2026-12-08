@@ -10,9 +10,8 @@ import { userSchema } from "../../../src/connectors/slack/schemas"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
 import { askedOf, authTest, failureOf, get, json, NEVER, platformOn, TOKEN, turns, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the pages of auth.test,
-// users.conversations, conversations.info, conversations.history and users.list, in the forms this connector's other tests
-// copy from them. Made up: Maya Okafor of the workspace at tallybrook.slack.com, its channels, and a direct message with Theo.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded, as this connector's other tests copy
+// them. Made up: Maya Okafor of the workspace at tallybrook.slack.com, its channels, and a direct message with Theo.
 
 /** The window's end of every read here, where the tests' clock stands, and the second 5,000 ms before it, where walks stop. */
 const END = "2024-12-06T12:00:00.000Z"

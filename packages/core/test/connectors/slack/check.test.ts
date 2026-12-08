@@ -7,10 +7,8 @@ import { CHANNEL_SCOPES, DIRECT_MESSAGE_SCOPES } from "../../../src/connectors/s
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
 import { askedOf, authTest, clientOf, failureOf, get, json, NEVER, NOW, platformOn, turns, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the pages of auth.test,
-// users.conversations and users.info (their examples and error lists), the page on installing with OAuth (the header
-// x-oauth-scopes) and the guide to paging. Made up: Maya Okafor of the workspace at tallybrook.slack.com, its people and its
-// conversations.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: auth.test and its x-oauth-scopes,
+// users.conversations, users.info and paging. Made up: Maya Okafor of tallybrook.slack.com, its people and its conversations.
 
 /** The scopes an app made from the manifest without direct messages holds, as Slack's header lists them. */
 const CHANNEL_GRANTS = "channels:history,groups:history,channels:read,groups:read,users:read"

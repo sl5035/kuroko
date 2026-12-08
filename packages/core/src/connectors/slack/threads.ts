@@ -51,9 +51,8 @@ export interface ThreadRead {
 }
 
 /**
- * Reads the thread of the first message `parent` whole, every page up to the walk's `latest`, each request counted by
- * `countRequest` as it goes, and judges each reply as a page of history judges a message: it deletes nothing, and leaves the
- * remembered replies it no longer shows to the walk's end.
+ * Reads the thread of the first message `parent` whole up to the walk's `latest`, counting each request, and judges each reply as a
+ * page of history judges a message: it deletes nothing, and leaves the remembered replies it no longer shows to the walk's end.
  */
 export async function readThread(
   client: SlackClient,

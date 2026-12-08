@@ -11,11 +11,8 @@ import { readThread, type ThreadRead } from "../../../src/connectors/slack/threa
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
 import { askedOf, clientOf, failureOf, get, json, NEVER, platformOn, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the page of
-// conversations.replies (its reply, the first message first and then the replies oldest first, its paging by `next_cursor`,
-// its errors), the pages of the event `thread_broadcast` and of conversations.history, and the page of users.info. Made up:
-// Maya Okafor and Theo Brandt of the workspace at tallybrook.slack.com, and a thread of its private channel `ledger`, walked
-// in a run whose window ends at noon on 2024-12-06.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: conversations.replies and history,
+// the event `thread_broadcast` and users.info. Made up: Maya and Theo of tallybrook.slack.com, and a thread of its channel `ledger`.
 
 /** The window's end every walk here was planned at unless said otherwise, and 5,000 ms before it, where each walk stops. */
 const END = "2024-12-06T12:00:00.000Z"

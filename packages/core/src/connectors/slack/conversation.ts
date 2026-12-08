@@ -77,9 +77,8 @@ export interface ConversationSeams {
 }
 
 /**
- * Reads a conversation from its cursor: the walk under way, else the one due at the window's end, a page at a time with the
- * threads each page made due, at the account's pace. A batch is a page with its threads; where the pace asks for a wait, the
- * batch says until when, and the read ends there.
+ * Reads a conversation from its cursor (the walk under way, else the one due at the window's end) in batches of a page and the threads
+ * it made due; where the account's pace asks for a wait, the batch says until when, and the read ends there.
  */
 export async function* syncConversation(
   { client: slack, clock, logger, since, directMessages, pace, pageSize = PAGE_SIZE }: ConversationSeams,
@@ -175,9 +174,8 @@ export async function* syncConversation(
 }
 
 /**
- * Asks Slack what a conversation is as a walk begins: the workspace's address its links open at, who may read it, and its
- * name, each request counted as it goes. One shared with another company, and a direct message the account does not read,
- * are refused.
+ * Asks Slack, counting each request, what a conversation is as a walk begins: its name, who may read it, and the workspace's address
+ * its links open at; it refuses one shared with another company, and a direct message the account does not read.
  */
 async function lookUp(
   client: SlackClient,
@@ -226,10 +224,8 @@ function placed(state: ConversationCursor, place: LookedUp): ConversationCursor 
 }
 
 /**
- * What memory holds in the range of a walk that read it whole and the walk did not find: the first messages it did not meet with
- * every reply of theirs, and the replies its threads no longer show. Each is deleted, unless more than 20 are missing and more
- * than a fifth of all it judged: then each is held back, a failure where it was stored, until a walk a day after the first that
- * missed it misses it still.
+ * What a walk that read its range whole no longer finds there, the first messages with every reply of theirs and the replies their
+ * threads no longer show: each is deleted, unless the brake holds it back, as a failure where it was stored.
  */
 function judgeAbsence(state: ConversationCursor, walk: Walk, place: Place, sentAt: () => string): Absence {
   const unchanged = { cursor: state, events: [], failures: [], deletions: 0, held: 0 }

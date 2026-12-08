@@ -231,9 +231,8 @@ function partOf(url: string): Part {
 }
 
 /**
- * An HTTP seam that answers whatever the double behind it holds no response for: with the reply learnt for that request
- * before, else with what the stand-in answers at the platform's moment, which it keeps. The double still sees every request,
- * and answers the ones a check stages.
+ * An HTTP seam that answers what the double behind it, which sees every request, holds no response for: with the reply learnt for
+ * that request before, else with what the stand-in answers at the platform's moment, which it keeps.
  */
 function learning({ http, clock }: TestPlatform, learnt: Map<string, Learnt>): Http {
   return {

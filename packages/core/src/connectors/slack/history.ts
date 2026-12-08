@@ -187,9 +187,8 @@ export async function readPage(
 }
 
 /**
- * Judges a message a person wrote, first in its thread or a reply, against what memory holds of it: its content is yielded
- * where memory holds no version of it, or where a failure stored for it waits for a good read to end it. Null where its edit
- * lies after the walk's `latest`, which leaves it to a later walk with nothing yielded and memory as it was.
+ * Judges a person's message, first or reply, against its memory: its content is yielded where memory holds no version of it or a
+ * stored failure waits for a good read; null, with nothing yielded and memory as it was, where its edit lies after the walk's `latest`.
  */
 export async function judgeKept(
   message: SlackMessage,

@@ -20,10 +20,8 @@ import {
 import type { RecordedResponse } from "../../../src/testing/index"
 import { API, authTest, clientOf, failureOf, get, json, NEVER, NOW, platformOn, TOKEN, turns, wordOf } from "./scripted"
 
-// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the pages of the seven methods
-// (their addresses, verbs, examples and error lists), the Web API's page (every answer is a 200 with `ok`, and `error` when it
-// failed) and the page on rate limits (a 429 with `retry-after` in seconds). Made up: Maya Okafor of the workspace at
-// tallybrook.slack.com, and its private channel `ledger`.
+// Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the seven methods, the Web API's
+// answers and its rate limits. Made up: Maya Okafor of the workspace at tallybrook.slack.com, and its private channel `ledger`.
 
 /** The address of a stand-in for Slack on this Mac, as the setting that puts one in Slack's place holds it. */
 const STAND_IN = "http://localhost:4010"

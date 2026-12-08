@@ -66,11 +66,17 @@ export type SourceSecrets = Partial<Record<SourceSecretSlot, string>>
 
 /**
  * The answer to a source being connected: the id of the account the core made for it, or why there is none. A credential
- * the vault could not seal is said in words for the user, and no account is left then. It never holds a credential. `notice`
- * is the shell's words for what the user should know of an account that was made: that FileVault is off, or not known to be on.
+ * the vault could not seal is said in words for the user, and no account is left then. It never holds a credential.
  */
 export type SourceConnectReply =
-  { ok: true; accountId: string; notice?: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
+  | {
+      ok: true
+      accountId: string
+      /** The shell's words for what the user should know of the account made: that FileVault is off, or not known to be on. */
+      notice?: string
+    }
+  | { ok: false; message: string }
+  | { ok: false; error: CoreFailure }
 
 /**
  * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold
