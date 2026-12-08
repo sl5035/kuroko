@@ -11,6 +11,8 @@ export interface EntryArgs {
   vecExtensionPath?: string
   /** Whether the core serves the development methods; when omitted it does not. */
   devMethods?: boolean
+  /** Whether the core has tmutil keep its folders out of Time Machine; when omitted it does. */
+  tmutil?: boolean
 }
 
 /** What a core's process needs from the process it runs in; Node's `process` is one. */
@@ -20,7 +22,7 @@ export interface EntryHost {
   once(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown
 }
 
-const USAGE = "usage: --home <dir> [--vec-extension <path>] [--dev]"
+const USAGE = "usage: --home <dir> [--vec-extension <path>] [--dev] [--no-tmutil]"
 const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const
 const EXIT_OK = 0
 const EXIT_FAILED = 1
@@ -28,11 +30,16 @@ const EXIT_USAGE = 2
 
 /** Reads the entry's arguments, or throws UsageError. */
 export function parseEntryArgs(args: string[]): EntryArgs {
-  const flags = parseFlags(args, { home: { type: "string" }, "vec-extension": { type: "string" }, dev: { type: "boolean" } })
+  const flags = parseFlags(args, {
+    home: { type: "string" },
+    "vec-extension": { type: "string" },
+    dev: { type: "boolean" },
+    "no-tmutil": { type: "boolean" }
+  })
   if (flags.home === undefined) throw new UsageError("--home is required")
   const vecExtensionPath = flags["vec-extension"]
   if (vecExtensionPath === "") throw new UsageError("--vec-extension needs a path")
-  const parsed: EntryArgs = { home: homeFlag(flags.home), devMethods: flags.dev ?? false }
+  const parsed: EntryArgs = { home: homeFlag(flags.home), devMethods: flags.dev ?? false, tmutil: flags["no-tmutil"] !== true }
   return vecExtensionPath === undefined ? parsed : { ...parsed, vecExtensionPath }
 }
 

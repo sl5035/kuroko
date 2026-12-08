@@ -30,6 +30,11 @@ export function tmutilTimeMachine(): TimeMachine {
   }
 }
 
+/** A Time Machine that runs nothing and leaves every folder as it is: for a core of a run from the source tree told to run no tmutil. */
+export function inertTimeMachine(): TimeMachine {
+  return { exclude: () => Promise.resolve() }
+}
+
 // Node's own error is not handed on: its message and members repeat the command line, and so name every folder.
 function failureOf(err: ExecFileException): TimeMachineError {
   if (typeof err.code === "number") return new TimeMachineError(`tmutil addexclusion exited with ${err.code}`)

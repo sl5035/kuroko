@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
-import { TimeMachineError, tmutilTimeMachine } from "../../src/platform/timeMachine"
+import { inertTimeMachine, TimeMachineError, tmutilTimeMachine } from "../../src/platform/timeMachine"
 import { ownTempHome } from "./support"
 
 // After it sets each folder's exclusion, tmutil waits about 10 s for Spotlight, which indexes no temporary folder.
@@ -58,5 +58,13 @@ describe("tmutilTimeMachine", () => {
   test("runs nothing for no folder", async () => {
     // tmutil asked for no folder exits 64, and where there is none it cannot start: either would reject.
     await expect(tmutilTimeMachine().exclude([])).resolves.toBeUndefined()
+  })
+})
+
+describe("inertTimeMachine", () => {
+  test("resolves for any folder, one that is not there too, which tmutil would refuse", async () => {
+    const missing = path.join(ownTempHome().home, "missing")
+
+    await expect(inertTimeMachine().exclude([missing])).resolves.toBeUndefined()
   })
 })

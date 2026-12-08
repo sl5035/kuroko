@@ -10,7 +10,7 @@ import { SETTINGS } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
 import { openedWithStandInKey, sealedWithStandInKey } from "../e2e/support/keychain"
-import { launches } from "../e2e/support/launches"
+import { launchEnvironment, launches } from "../e2e/support/launches"
 import { linearStandInServer } from "../e2e/support/linearServer"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
 import { scriptedModelServer } from "../e2e/support/modelServer"
@@ -1197,6 +1197,15 @@ describe("the apps a test of the whole app launches", () => {
     const quit: string[] = []
     return { quit, launched: launches(async (app: string) => void quit.push(app)) }
   }
+
+  // No test of any kind runs tmutil, so the core of an app a test launches leaves the test's folders as they are.
+  it("start on the test's own variables, its data folder and a core that runs no tmutil", () => {
+    expect(launchEnvironment({ PATH: "/usr/bin:/bin", KUROKO_HOME: "/tmp/elsewhere", KUROKO_TMUTIL: "on" }, "/tmp/kk-e2e-own")).toEqual({
+      PATH: "/usr/bin:/bin",
+      KUROKO_HOME: "/tmp/kk-e2e-own",
+      KUROKO_TMUTIL: "off"
+    })
+  })
 
   // A test whose time runs out while its app launches ends as this one does: with the launch still going on.
   it("are each quit when the test is over, in the order they were launched, also one that is still starting then", async () => {

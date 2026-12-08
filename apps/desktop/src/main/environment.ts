@@ -13,14 +13,20 @@ export interface DevelopmentSwitches {
    * must never be given a page that is not its own.
    */
   rendererUrl: string | null
+  /**
+   * Whether the core has tmutil keep the data folder out of Time Machine, as an installed app's does. KUROKO_TMUTIL=off has it
+   * run none, for the tests of the whole app: no test of any kind runs tmutil.
+   */
+  tmutil: boolean
 }
 
 export function developmentSwitches(packaged: boolean, env: NodeJS.ProcessEnv): DevelopmentSwitches {
-  if (packaged) return { logLevel: "info", listenAtStart: false, rendererUrl: null }
+  if (packaged) return { logLevel: "info", listenAtStart: false, rendererUrl: null, tmutil: true }
   return {
     logLevel: isLogLevel(env.KUROKO_LOG_LEVEL) ? env.KUROKO_LOG_LEVEL : "info",
     listenAtStart: env.KUROKO_AUTOSTART === "listen",
-    rendererUrl: env.ELECTRON_RENDERER_URL || null
+    rendererUrl: env.ELECTRON_RENDERER_URL || null,
+    tmutil: env.KUROKO_TMUTIL !== "off"
   }
 }
 

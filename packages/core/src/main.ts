@@ -32,6 +32,7 @@ import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
 import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
+import { inertTimeMachine } from "./platform/timeMachine"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { type Answers, createAnswers, tellAnswersChanged } from "./server/answers"
 import { createBackups } from "./server/backups"
@@ -102,6 +103,11 @@ export interface StartCoreOptions {
   backups?: boolean
   /** A backup to put in place of the database before the store opens; refused, with nothing changed, unless it passes its checks. */
   restore?: RestoreRequest
+  /**
+   * Whether the core has tmutil keep its folders out of Time Machine, as it does when this is omitted: false hands it a Time Machine
+   * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
+   */
+  tmutil?: boolean
 }
 
 /** A running core. */
@@ -251,7 +257,8 @@ export async function startCore(options: StartCoreOptions): Promise<Core> {
 
 /** Opens the log and the store of a folder whose lock is held, and serves them. */
 async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions): Promise<Core> {
-  const platform = createPlatform({ paths, overrides: options.platform })
+  const overrides = options.tmutil === false ? { ...options.platform, timeMachine: inertTimeMachine() } : options.platform
+  const platform = createPlatform({ paths, overrides })
   const { clock, logger } = platform
   const startedAt = clock.monotonic()
   let db: Db | undefined

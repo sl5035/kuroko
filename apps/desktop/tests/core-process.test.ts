@@ -43,7 +43,13 @@ const USER_ENVIRONMENT = {
 
 /** Where the system says the user's folder and temporary files are, whatever the app's environment holds. */
 const SYSTEM = { homedir: () => "/Users/as-the-system-says", tmpdir: () => "/tmp/as-the-system-says" }
-const STARTED_ON = { file: "/app/out/main/core.js", home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib", packaged: true }
+const STARTED_ON = {
+  file: "/app/out/main/core.js",
+  home: "/data/kuroko",
+  vecExtension: "/app/Resources/vec0.dylib",
+  packaged: true,
+  tmutil: true
+}
 
 function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve))
@@ -102,7 +108,7 @@ describe("where the sqlite-vec library is", () => {
 })
 
 describe("the arguments of the core's process", () => {
-  const ON = { home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib" }
+  const ON = { home: "/data/kuroko", vecExtension: "/app/Resources/vec0.dylib", tmutil: true }
 
   // A development method loads made-up data into the core, which nothing in an installed app may do.
   it("never ask a packaged app's core for its development methods", () => {
@@ -117,6 +123,19 @@ describe("the arguments of the core's process", () => {
       "/app/Resources/vec0.dylib",
       "--dev"
     ])
+  })
+
+  // The tests of the whole app run no tmutil: a run from the source tree may say so, and a packaged app's core always runs it.
+  it("ask the core of a run from the source tree to run no tmutil when it was told so, and never a packaged app's", () => {
+    expect(coreArguments({ ...ON, packaged: false, tmutil: false })).toEqual([
+      "--home",
+      "/data/kuroko",
+      "--vec-extension",
+      "/app/Resources/vec0.dylib",
+      "--dev",
+      "--no-tmutil"
+    ])
+    expect(coreArguments({ ...ON, packaged: true, tmutil: false })).toEqual(coreArguments({ ...ON, packaged: true }))
   })
 
   it("are what the process is started with, in a packaged app and in a run from the source tree", () => {

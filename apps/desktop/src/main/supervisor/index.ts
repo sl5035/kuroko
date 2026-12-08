@@ -17,6 +17,8 @@ export interface CoreSupervisorOptions {
   /** The folder of the shell's own built file. */
   mainFolder: string
   packaged: boolean
+  /** Whether the core has tmutil keep the data folder out of Time Machine: a run from the source tree may be told it does not. */
+  tmutil: boolean
   resourcesPath: string
   appPath: string
   env: NodeJS.ProcessEnv
@@ -27,7 +29,7 @@ export interface CoreSupervisorOptions {
 
 /** The supervisor of the app's own core: a utility process of Electron's, reached over the data folder's socket. */
 export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
-  const { home, packaged, env, kill, logger } = options
+  const { home, packaged, tmutil, env, kill, logger } = options
   const file = path.join(options.mainFolder, CORE_PROCESS_FILE)
   const vecExtension = vecExtensionPath(options)
   const socketPath = homePaths(home).socket
@@ -37,7 +39,7 @@ export function coreSupervisor(options: CoreSupervisorOptions): Supervisor {
     fork: () => {
       isFromBefore = socketFromBefore(socketPath)
       return startCoreProcess(
-        { file, home, vecExtension, packaged, env },
+        { file, home, vecExtension, packaged, tmutil, env },
         {
           fork: (...args) => utilityProcess.fork(...args),
           readFile: (asked) => fs.readFileSync(asked),

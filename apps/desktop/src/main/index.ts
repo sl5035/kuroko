@@ -91,6 +91,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     home: paths.home,
     mainFolder: __dirname,
     packaged: app.isPackaged,
+    tmutil: switches.tmutil,
     resourcesPath: process.resourcesPath,
     appPath: app.getAppPath(),
     env: process.env,
