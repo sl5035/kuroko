@@ -46,6 +46,15 @@ describe("dev.embedQuestion", () => {
     expect(await timed(testCore)).toEqual(successOf(1, { model: "text-embedding-3-small", dimensions: 512, ms: 0 }))
   })
 
+  test("answers the length of the vector the provider gave, though the model is set to another", async () => {
+    const testCore = await timingCore()
+    const { openai } = testCore.providers
+    openai.embedReply([{ dimensions: 256 }])
+
+    expect(await timed(testCore)).toEqual(successOf(1, { model: "text-embedding-3-small", dimensions: 256, ms: 0 }))
+    expect(openai.embedRequests).toMatchObject([{ model: "text-embedding-3-small", dimensions: 512 }])
+  })
+
   test.each<[ProviderFailure, number | undefined, ErrorCode, string]>([
     ["rate_limited", 429, "rate_limited", "openai call failed: rate_limited (HTTP 429)"],
     ["auth", 401, "not_configured", "openai call failed: auth (HTTP 401)"],

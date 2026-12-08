@@ -200,6 +200,19 @@ describe("pnpm eval time-embeddings", () => {
     expect(stdout().split("\n")[0]).toBe("text-embedding-3-large at 512 dimensions, 10 made-up questions; no reply is kept")
   })
 
+  test("names the length of the vectors the core answered with, and not the 512 it asked for", async () => {
+    const testCore = await ownTestCore()
+    const { openai } = testCore.providers
+    // The opening call, then the one warm call.
+    openai.embedReply([{ dimensions: 256 }]).embedReply([{ dimensions: 256 }])
+    const { host, stdout } = keyedHost()
+
+    expect(await timeEmbeddings([MODEL, "--cold", "0", "--warm", "1"], host, lentCore(testCore).seams)).toBe(0)
+
+    expect(openai.embedRequests.map(({ dimensions }) => dimensions)).toEqual([512, 512])
+    expect(stdout().split("\n")[0]).toBe("text-embedding-3-small at 256 dimensions, 10 made-up questions; no reply is kept")
+  })
+
   test("ends at once when its core refuses a call, in the core's code and words, and stops the core", async () => {
     const testCore = await ownTestCore()
     const { clock } = testCore.platform
