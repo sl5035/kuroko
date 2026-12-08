@@ -855,13 +855,18 @@ describe("a scheduler that is told which kinds to leave untaken", () => {
     ])
   })
 
-  test("logs a hold again when the kinds it holds change, and not when only its end moves", async () => {
+  test("logs a hold again when the kinds it holds change, in the order of its handlers, and not when only its end or their order moves", async () => {
     const bench = openBench()
     let hold: Held = { kinds: ["mend"], until: bench.clock.now() + HOUR }
     const { scheduler } = scheduling(bench, undefined, { held: () => hold })
     await started(scheduler)
 
-    for (const next of [{ kinds: ["mend"], until: bench.clock.now() + 2 * HOUR }, { kinds: ["tidy", "mend"], until: null }, NOTHING_HELD]) {
+    for (const next of [
+      { kinds: ["mend"], until: bench.clock.now() + 2 * HOUR },
+      { kinds: ["mend", "tidy"], until: null },
+      { kinds: ["tidy", "mend"], until: null },
+      NOTHING_HELD
+    ]) {
       hold = next
       scheduler.wake()
       await eventLoopTurn()
