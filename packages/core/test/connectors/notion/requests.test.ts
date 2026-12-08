@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { rowsBody, searchBody } from "../../../src/connectors/notion/bodies"
+import { editedRowsBody, rowsBody, searchBody } from "../../../src/connectors/notion/bodies"
 
 // What each kind of POST the connector sends asks Notion for, set down by hand from Notion's reference on searching and on
 // querying a data source. The written file plays the connector's own bodies back, so it cannot tell a body that asks for the wrong thing.
@@ -24,6 +24,8 @@ interface Asked {
 interface SearchAsked {
   /** The kind of object taken: a search shows data sources beside pages unless it is asked for one kind. */
   objects: "page" | "data_source"
+  /** Whether what is taken is in the trash: a search shows what is out of it unless it is asked for the trash. */
+  inTrash: boolean
   /** A search is ordered by last edit alone, one way or the other. */
   orderBy: "last_edited_time"
   direction: "ascending" | "descending"
@@ -63,6 +65,32 @@ const POSTS: ReadonlyArray<{ what: string; built: Record<string, unknown>; asked
       pageSize: 2,
       startCursor: CURSOR
     }
+  },
+  {
+    what: "the poll's query of a data source's rows, the newest edit first, from its start",
+    built: editedRowsBody({ pageSize: 100, startCursor: null }),
+    asked: {
+      filter: null,
+      orderBy: "last_edited_time",
+      direction: "descending",
+      archiveStatus: "all",
+      resultType: "page",
+      pageSize: 100,
+      startCursor: null
+    }
+  },
+  {
+    what: "the poll's query of a data source's rows, the newest edit first, on a page after its first",
+    built: editedRowsBody({ pageSize: 2, startCursor: CURSOR }),
+    asked: {
+      filter: null,
+      orderBy: "last_edited_time",
+      direction: "descending",
+      archiveStatus: "all",
+      resultType: "page",
+      pageSize: 2,
+      startCursor: CURSOR
+    }
   }
 ]
 
@@ -70,13 +98,23 @@ const POSTS: ReadonlyArray<{ what: string; built: Record<string, unknown>; asked
 const SEARCHES: ReadonlyArray<{ what: string; built: Record<string, unknown>; asked: SearchAsked }> = [
   {
     what: "the poll's search of pages, the newest edit first, from its start",
-    built: searchBody({ pageSize: 100, startCursor: null }),
-    asked: { objects: "page", orderBy: "last_edited_time", direction: "descending", pageSize: 100, startCursor: null }
+    built: searchBody({ trash: false, pageSize: 100, startCursor: null }),
+    asked: { objects: "page", inTrash: false, orderBy: "last_edited_time", direction: "descending", pageSize: 100, startCursor: null }
   },
   {
     what: "the poll's search of pages, the newest edit first, on a page after its first",
-    built: searchBody({ pageSize: 2, startCursor: CURSOR }),
-    asked: { objects: "page", orderBy: "last_edited_time", direction: "descending", pageSize: 2, startCursor: CURSOR }
+    built: searchBody({ trash: false, pageSize: 2, startCursor: CURSOR }),
+    asked: { objects: "page", inTrash: false, orderBy: "last_edited_time", direction: "descending", pageSize: 2, startCursor: CURSOR }
+  },
+  {
+    what: "the poll's search of the pages in the trash, the newest edit first, from its start",
+    built: searchBody({ trash: true, pageSize: 100, startCursor: null }),
+    asked: { objects: "page", inTrash: true, orderBy: "last_edited_time", direction: "descending", pageSize: 100, startCursor: null }
+  },
+  {
+    what: "the poll's search of the pages in the trash, the newest edit first, on a page after its first",
+    built: searchBody({ trash: true, pageSize: 2, startCursor: CURSOR }),
+    asked: { objects: "page", inTrash: true, orderBy: "last_edited_time", direction: "descending", pageSize: 2, startCursor: CURSOR }
   }
 ]
 
@@ -92,10 +130,13 @@ function queryBody({ filter, orderBy, direction, archiveStatus, resultType, page
   }
 }
 
-/** The body the reference has a search send for what it asks: its order is one object, and its filter names the kind of object. */
-function searchedBody({ objects, orderBy, direction, pageSize, startCursor }: SearchAsked): Record<string, unknown> {
+/**
+ * The body the reference has a search send for what it asks: its order is one object, and its filter names the kind of object
+ * and, where it is asked for, the trash.
+ */
+function searchedBody({ objects, inTrash, orderBy, direction, pageSize, startCursor }: SearchAsked): Record<string, unknown> {
   return {
-    filter: { property: "object", value: objects },
+    filter: { property: "object", value: objects, ...(inTrash ? { in_trash: true } : {}) },
     sort: { timestamp: orderBy, direction },
     page_size: pageSize,
     ...(startCursor === null ? {} : { start_cursor: startCursor })

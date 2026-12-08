@@ -11,8 +11,11 @@ import {
   cappedReply,
   clientOf,
   cursorOf,
+  dashed,
   databaseTag,
+  dataSourceReply,
   documents,
+  editedRowsAt,
   failureOf,
   firstBatches,
   get,
@@ -24,6 +27,7 @@ import {
   MAYA,
   NEVER,
   notFound,
+  notFoundReply,
   NOW,
   objects,
   ON_CALL,
@@ -47,6 +51,7 @@ import {
   textOf,
   TOGGLE,
   TOMAS,
+  TRASH_SEARCH,
   underBlock,
   underPage,
   wordOf
@@ -74,6 +79,12 @@ const AGENDA = "70d3018352f1edaa54c355a7b6e76cec"
 const SHELF = "4226007a2a14e7a69c7a85480cd1a872"
 /** A page that the first of a run of notes shows, and that search does not. */
 const APPENDIX = "7ba9f86bdb32c649b19c3d9d92b25f42"
+/** Two rows of the roadmap made since the first read: the exporter's and the dashboard's. */
+const EXPORTER = "c96bc0ef419ef3bf30f90f2e0497c52f"
+const DASHBOARD = "ea30dd1a0ae6eeff6a65b37a49e3b125"
+/** A board, a database kept in the planning page, and its data source. */
+const BOARD = "4afa53125314f0c0a7fc6d07b52a0ffb"
+const BOARD_ROWS = "94f4d00710dd9fa3bb8861781365a1b1"
 
 /** When the made-up pages were last edited, as the first read read them. */
 const EDITED = "2026-10-10T09:00:00.000Z"
@@ -97,12 +108,33 @@ const READ: StreamCursor = {
   through: THROUGH,
   began: THROUGH
 }
+/** The cursor a first read leaves that also read the roadmap, a database in the handbook, and the importer's row, its one row. */
+const FOLLOWING: StreamCursor = {
+  ...READ,
+  known: { ...READ.known, [ROW]: [EDITED, HANDBOOK] },
+  sources: { [ROADMAP_ROWS]: { page: HANDBOOK, reading: null } }
+}
 /** The chosen page as Notion answers for it, unchanged since the first read. */
 const HANDBOOK_PAGE = pageAt(HANDBOOK, "Engineering handbook", AT_TOP)
 
 /** A made-up page as Notion answers for it, last edited at `time`. */
 function editedAt(id: string, title: string, parent: Record<string, unknown>, time: string): Record<string, unknown> {
   return { ...pageReply(id, title, parent), last_edited_time: time }
+}
+
+/** A made-up page as Notion answers for it from the trash, where it was put at `time`, which moved its last edit. */
+function inTrash(id: string, title: string, parent: Record<string, unknown>, time: string): Record<string, unknown> {
+  return { ...editedAt(id, title, parent, time), in_trash: true }
+}
+
+/** A row of the roadmap as a query or search shows it, with its title alone, last edited at `time`. */
+function rowAt(id: string, title: string, time: string): Record<string, unknown> {
+  return { ...rowReply(id, title, {}), last_edited_time: time }
+}
+
+/** The trash's only reply, newest edit first: `trashed`, and nothing older. */
+function trashShowing(...trashed: Record<string, unknown>[]): RecordedExchange {
+  return searchAt(json(200, listReply(trashed)), { trash: true })
 }
 
 /** A page of the planning page last edited at `time`: search shows it, and it lies outside the stream. */
@@ -138,11 +170,11 @@ async function pollAll(seams: StreamSeams, cursor: StreamCursor = READ, end = EN
 }
 
 /** The batches of such a poll until it ended, and what it ended as: a failure in a word, or undefined when it ended well. */
-async function ended(seams: StreamSeams): Promise<{ batches: Batch[]; failure: unknown }> {
+async function ended(seams: StreamSeams, cursor: StreamCursor = READ): Promise<{ batches: Batch[]; failure: unknown }> {
   const batches: Batch[] = []
   const failure = await failureOf(
     (async () => {
-      for await (const batch of pollStream(seams, HANDBOOK, READ, { end: END }, NEVER)) batches.push(batch)
+      for await (const batch of pollStream(seams, HANDBOOK, cursor, { end: END }, NEVER)) batches.push(batch)
     })()
   )
   return { batches, failure: wordOf(failure) }
@@ -155,7 +187,7 @@ function orders<T>(items: readonly T[]): T[][] {
 }
 
 describe("a poll of a Notion stream", () => {
-  test("finds nothing after a first read: one batch with no event, the chosen page and search alone asked, the map as it was", async () => {
+  test("finds nothing after a first read: one empty batch, the chosen page, search and the trash asked, the map as it was", async () => {
     const reading = platformOn([
       HANDBOOK_PAGE,
       markdownOf(HANDBOOK, subpage(RELEASE, "Release process")),
@@ -168,19 +200,20 @@ describe("a poll of a Notion stream", () => {
       read.push(batch)
     }
     const cursor = cursorOf(read.at(-1))
-    const platform = platformOn([HANDBOOK_PAGE, searchShowing(pageReply(RELEASE, "Release process", underPage(HANDBOOK)))])
+    const platform = platformOn([HANDBOOK_PAGE, searchShowing(pageReply(RELEASE, "Release process", underPage(HANDBOOK))), trashShowing()])
 
     const batches = await pollAll(seamsOn(platform), cursor)
 
     expect(cursor.through).toBe(THROUGH)
     expect(batches).toStrictEqual([{ events: [], cursor: { ...cursor, through: POLLED }, failures: [] }])
-    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search"])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
   test("reads a page edited since the stream was read through as its newer version, by the poll", async () => {
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)),
+      trashShowing(),
       markdownOf(RELEASE, "Steps for a release, and who signs it off."),
       ...PEOPLE
     ])
@@ -196,6 +229,7 @@ describe("a poll of a Notion stream", () => {
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${HANDBOOK}`,
       "POST /v1/search",
+      TRASH_SEARCH,
       `GET ${markdownPath(RELEASE)}`,
       `GET /v1/users/${MAYA}`,
       `GET /v1/users/${PRIYA}`
@@ -211,7 +245,8 @@ describe("a poll of a Notion stream", () => {
         searchAt(json(200, listReply([elsewhere(OFFSITE, beforeThrough(ms + 60_000))], THIRD_PAGE)), {
           pageSize: 2,
           startCursor: SECOND_PAGE
-        })
+        }),
+        searchAt(json(200, listReply([])), { trash: true, pageSize: 2 })
       ])
       await pollAll({ ...seamsOn(platform), pageSize: 2 })
       return asked(platform).filter((request) => request === "POST /v1/search").length
@@ -229,6 +264,7 @@ describe("a poll of a Notion stream", () => {
       HANDBOOK_PAGE,
       searchAt(json(200, cappedReply([editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)], SECOND_PAGE)), { pageSize: 1 }),
       searchAt(json(200, cappedReply([elsewhere(HIRING, beforeThrough(600_001))])), { pageSize: 1, startCursor: SECOND_PAGE }),
+      searchAt(json(200, listReply([])), { trash: true, pageSize: 1 }),
       markdownOf(RELEASE, "Steps for a release."),
       ...PEOPLE
     ])
@@ -250,6 +286,7 @@ describe("a poll of a Notion stream", () => {
         editedAt(NOTES, "Release notes", underPage(DRAFTS), "2026-10-10T09:58:00.000Z"),
         editedAt(DRAFTS, "Drafts", underPage(RELEASE), CHANGED)
       ),
+      trashShowing(),
       markdownOf(DRAFTS, subpage(NOTES, "Release notes")),
       ...PEOPLE,
       markdownOf(NOTES, "What goes out with the release.")
@@ -267,6 +304,7 @@ describe("a poll of a Notion stream", () => {
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${HANDBOOK}`,
       "POST /v1/search",
+      TRASH_SEARCH,
       `GET ${markdownPath(DRAFTS)}`,
       `GET /v1/users/${MAYA}`,
       `GET /v1/users/${PRIYA}`,
@@ -290,7 +328,8 @@ describe("a poll of a Notion stream", () => {
         editedAt(ROLLBACK, "Rollback steps", underPage(RELEASE), "2026-10-10T09:57:30.000Z"),
         { ...rowReply(ROW, "Ship the importer", {}), last_edited_time: CHANGED },
         editedAt(RELEASE, "Release process", underPage(PLANNING), CHANGED)
-      )
+      ),
+      trashShowing()
     ])
 
     const batches = await pollAll(seamsOn(platform), holding)
@@ -298,7 +337,7 @@ describe("a poll of a Notion stream", () => {
     expect(batches.flatMap(({ events }) => events)).toEqual([])
     expect(batches.flatMap(({ failures }) => failures)).toEqual([])
     expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, known: { [HANDBOOK]: [EDITED, null] }, through: POLLED })
-    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search"])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
   test("follows a database new in a page it reads, and reads that database's rows in the same poll", async () => {
@@ -306,6 +345,7 @@ describe("a poll of a Notion stream", () => {
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)),
+      trashShowing(),
       markdownOf(RELEASE, databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")),
       ...PEOPLE,
       roadmapIn(underPage(RELEASE)),
@@ -323,7 +363,8 @@ describe("a poll of a Notion stream", () => {
       sources: { [ROADMAP_ROWS]: { page: RELEASE, reading: null } },
       through: POLLED
     })
-    expect(asked(platform).slice(5)).toEqual([
+    // After the chosen page, search, the trash, the release process and its people: the database's first read, then its row.
+    expect(asked(platform).slice(6)).toEqual([
       `GET /v1/data_sources/${ROADMAP_ROWS}`,
       `POST ${queryPath(ROADMAP_ROWS)}`,
       `GET /v1/pages/${ROW}`,
@@ -336,6 +377,7 @@ describe("a poll of a Notion stream", () => {
       HANDBOOK_PAGE,
       searchShowing(editedAt(ON_CALL, "On-call rota", underBlock(TOGGLE), CHANGED)),
       blockAt(TOGGLE, underPage(HANDBOOK)),
+      trashShowing(),
       markdownOf(ON_CALL, "Who answers the pager this week."),
       ...PEOPLE
     ])
@@ -344,10 +386,11 @@ describe("a poll of a Notion stream", () => {
 
     expect(documents(batches)).toEqual([`page:${ON_CALL}`])
     expect(cursorOf(batches.at(-1)).known[ON_CALL]).toEqual([CHANGED, HANDBOOK])
-    expect(asked(platform).slice(0, 4)).toEqual([
+    expect(asked(platform).slice(0, 5)).toEqual([
       `GET /v1/pages/${HANDBOOK}`,
       "POST /v1/search",
       `GET /v1/blocks/${TOGGLE}`,
+      TRASH_SEARCH,
       `GET ${markdownPath(ON_CALL)}`
     ])
   })
@@ -360,8 +403,10 @@ describe("a poll of a Notion stream", () => {
     }
     const platform = platformOn([
       HANDBOOK_PAGE,
-      // Search shows a row with its title alone.
+      // Search shows a row with its title alone, and so does its database's query, which makes it one result.
       searchShowing({ ...rowReply(ROW, "Ship the importer", {}), last_edited_time: CHANGED }),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", CHANGED)]))),
+      trashShowing(),
       get(`/v1/pages/${ROW}`, json(200, { ...rowReply(ROW, "Ship the importer", ROW_PROPERTIES), last_edited_time: CHANGED })),
       markdownOf(ROW, "Import the old tracker's issues."),
       ...PEOPLE,
@@ -386,6 +431,8 @@ describe("a poll of a Notion stream", () => {
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${HANDBOOK}`,
       "POST /v1/search",
+      `POST ${queryPath(ROADMAP_ROWS)}`,
+      TRASH_SEARCH,
       `GET /v1/pages/${ROW}`,
       `GET ${markdownPath(ROW)}`,
       `GET /v1/users/${MAYA}`,
@@ -409,6 +456,8 @@ describe("a poll of a Notion stream", () => {
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(row),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([row]))),
+      trashShowing(),
       get(`/v1/pages/${ROW}`, json(200, row)),
       markdownOf(ROW, "Import the old tracker's issues."),
       ...PEOPLE,
@@ -439,13 +488,15 @@ describe("a poll of a Notion stream", () => {
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(editedAt(CHECKLIST, "Release checklist", underPage(RELEASE), editedThen)),
+      trashShowing(),
       markdownOf(CHECKLIST, "Tag the build."),
       ...PEOPLE
     ])
     // Edited again a minute before the poll's replies, the checklist is still too new.
     const stillNew = platformOn([
       HANDBOOK_PAGE,
-      searchShowing(editedAt(CHECKLIST, "Release checklist", underPage(RELEASE), new Date(NOW - 60_000).toISOString()))
+      searchShowing(editedAt(CHECKLIST, "Release checklist", underPage(RELEASE), new Date(NOW - 60_000).toISOString())),
+      trashShowing()
     ])
 
     const [batches, left] = [await pollAll(seamsOn(platform), waiting), await pollAll(seamsOn(stillNew), waiting)]
@@ -460,7 +511,7 @@ describe("a poll of a Notion stream", () => {
     expect(asked(platform).filter((request) => request.includes(CHECKLIST))).toEqual([`GET ${markdownPath(CHECKLIST)}`])
     // Tried once in the poll, from what search showed: it is not asked for by its id from what is to read as well.
     expect(left).toStrictEqual([{ events: [], cursor: { ...waiting, through: POLLED }, failures: [] }])
-    expect(asked(stillNew)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search"])
+    expect(asked(stillNew)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
   test("ends as stream_gone, yielding nothing, when the chosen page answers 404", async () => {
@@ -472,12 +523,12 @@ describe("a poll of a Notion stream", () => {
 
   test("reads nothing of the chosen page while Notion has it in the trash", async () => {
     const trashed = { ...editedAt(HANDBOOK, "Engineering handbook", AT_TOP, CHANGED), in_trash: true }
-    const platform = platformOn([get(`/v1/pages/${HANDBOOK}`, json(200, trashed)), searchShowing()])
+    const platform = platformOn([get(`/v1/pages/${HANDBOOK}`, json(200, trashed)), searchShowing(), trashShowing()])
 
     const batches = await pollAll(seamsOn(platform))
 
     expect(batches).toStrictEqual([{ events: [], cursor: { ...READ, through: POLLED }, failures: [] }])
-    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search"])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
   test("reads the chosen page from its own reply, once, whatever search shows of it, asking nothing of what lies above it", async () => {
@@ -495,6 +546,7 @@ describe("a poll of a Notion stream", () => {
           ])
         )
       ),
+      trashShowing(),
       markdownOf(HANDBOOK, "What the team keeps, revised."),
       ...PEOPLE
     ]
@@ -509,6 +561,7 @@ describe("a poll of a Notion stream", () => {
       expect(asked(platform)).toEqual([
         `GET /v1/pages/${HANDBOOK}`,
         "POST /v1/search",
+        TRASH_SEARCH,
         `GET ${markdownPath(HANDBOOK)}`,
         `GET /v1/users/${MAYA}`,
         `GET /v1/users/${PRIYA}`
@@ -521,6 +574,7 @@ describe("a poll of a Notion stream", () => {
     const platform = platformOn([
       get(`/v1/pages/${HANDBOOK}`, json(200, untold)),
       searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)),
+      trashShowing(),
       markdownOf(RELEASE, "Steps for a release."),
       ...PEOPLE
     ])
@@ -539,6 +593,7 @@ describe("a poll of a Notion stream", () => {
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(untold, editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)),
+      trashShowing(),
       markdownOf(RELEASE, "Steps for a release."),
       ...PEOPLE
     ])
@@ -556,7 +611,8 @@ describe("a poll of a Notion stream", () => {
     const newer: StreamCursor = { ...READ, known: { ...READ.known, [RELEASE]: [CHANGED, HANDBOOK] } }
     const platform = platformOn([
       HANDBOOK_PAGE,
-      searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), "2026-10-10T09:56:00.000Z"))
+      searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), "2026-10-10T09:56:00.000Z")),
+      trashShowing()
     ])
 
     const batches = await pollAll(seamsOn(platform), newer)
@@ -574,6 +630,7 @@ describe("a poll of a Notion stream", () => {
       const platform = platformOn([
         HANDBOOK_PAGE,
         searchAt(json(200, listReply(shown), { date: new Date(answeredAt).toUTCString() })),
+        trashShowing(),
         markdownOf(RELEASE, "Steps for a release."),
         ...PEOPLE
       ])
@@ -586,13 +643,17 @@ describe("a poll of a Notion stream", () => {
     // Through stays before the edit, so that the next poll's search shows it again; nothing asks for it before then.
     expect(cursorOf(early.batches.at(-1))).toStrictEqual({ ...READ, through: POLLED })
     expect(Date.parse(POLLED)).toBeLessThan(Date.parse(early.edited))
-    expect(asked(early.platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search"])
+    expect(asked(early.platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
     expect(documents(due.batches)).toEqual([`page:${RELEASE}`])
     expect(cursorOf(due.batches.at(-1)).known[RELEASE]).toEqual([due.edited, HANDBOOK])
   })
 
   test("stores nothing and throws nothing on a clock set back before through, which stays where it was", async () => {
-    const platform = platformOn([HANDBOOK_PAGE, searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED))])
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)),
+      trashShowing()
+    ])
 
     const batches = await pollAll(seamsOn(platform), READ, "2026-10-10T09:30:00.000Z")
 
@@ -601,7 +662,7 @@ describe("a poll of a Notion stream", () => {
 
   test("never moves through back, where the poll's first reply comes less than 90 seconds after it", async () => {
     const ahead: StreamCursor = { ...READ, through: "2026-10-10T09:59:00.000Z" }
-    const platform = platformOn([HANDBOOK_PAGE, searchShowing()])
+    const platform = platformOn([HANDBOOK_PAGE, searchShowing(), trashShowing()])
 
     const batches = await pollAll(seamsOn(platform), ahead)
 
@@ -619,11 +680,12 @@ describe("a poll of a Notion stream", () => {
   })
 
   test("yields as its last a batch whose last result takes it to 20 requests, asking for no pause", async () => {
-    // The chosen page, search, sixteen new notes and the two people the first note read names: twenty requests.
-    const notes = Array.from({ length: 16 }, (_, place) => editedAt(noteId(place), `Note ${place}`, underPage(HANDBOOK), CHANGED))
+    // The chosen page, search, the trash, fifteen new notes and the two people the first note read names: twenty requests.
+    const notes = Array.from({ length: 15 }, (_, place) => editedAt(noteId(place), `Note ${place}`, underPage(HANDBOOK), CHANGED))
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(...notes),
+      trashShowing(),
       ...notes.map((_, place) => markdownOf(noteId(place), `Note ${place}.`)),
       ...PEOPLE
     ])
@@ -637,8 +699,8 @@ describe("a poll of a Notion stream", () => {
   })
 
   test("ends, stopped after any batch and polled again from that batch's cursor, with the events and the cursor of one whole poll", async () => {
-    // Twenty-four notes new in the handbook, edited a second apart and shown newest first, and an appendix that the first note
-    // shows and search does not: a whole poll yields two batches, and reads the appendix last, from what is to read.
+    // Twenty-four notes new in the handbook, a second apart and shown newest first, an appendix the first note shows and search
+    // does not, and the release process in the trash: two batches, its deletion first, and the appendix last, from what is to read.
     const notes = Array.from({ length: 24 }, (_, place) =>
       editedAt(
         noteId(place),
@@ -647,7 +709,12 @@ describe("a poll of a Notion stream", () => {
         new Date(Date.parse("2026-10-10T09:56:00.000Z") + place * 1_000).toISOString()
       )
     )
-    const polled = (): RecordedExchange[] => [HANDBOOK_PAGE, searchShowing(...notes.toReversed()), ...PEOPLE]
+    const polled = (): RecordedExchange[] => [
+      HANDBOOK_PAGE,
+      searchShowing(...notes.toReversed()),
+      trashShowing(inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)),
+      ...PEOPLE
+    ]
     const pages = [
       markdownOf(noteId(0), subpage(APPENDIX, "Appendix")),
       ...notes.slice(1).map((_, place) => markdownOf(noteId(place + 1), `Note ${place + 1}.`)),
@@ -661,9 +728,10 @@ describe("a poll of a Notion stream", () => {
     expect(whole).toHaveLength(2)
     // Twenty requests from the clock's moment, two a second.
     expect(whole.map(({ resumeAt }) => resumeAt)).toEqual(["2026-10-10T10:00:10.000Z", undefined])
-    expect(documents(whole)).toEqual([...notes.map((_, place) => `page:${noteId(place)}`), `page:${APPENDIX}`])
+    expect(documents(whole)).toEqual([`page:${RELEASE}`, ...notes.map((_, place) => `page:${noteId(place)}`), `page:${APPENDIX}`])
+    expect(whole[0]?.events[0]).toMatchObject({ objectId: `page:${RELEASE}`, op: "tombstone" })
     for (let stopAfter = 1; stopAfter < whole.length; stopAfter++) {
-      // The poll taken up asks for the chosen page, search and the people again.
+      // The poll taken up asks for the chosen page, search, the trash and the people again.
       const platform = platformOn([...polled(), ...polled(), ...pages])
       const seams = seamsOn(platform)
       const stopped = await firstBatches(pollStream(seams, HANDBOOK, READ, { end: END }, NEVER), stopAfter)
@@ -674,6 +742,351 @@ describe("a poll of a Notion stream", () => {
       expect(resumed.at(-1)?.cursor).toStrictEqual(whole.at(-1)?.cursor)
       expect(platform.http.requests.every(({ method, url }) => readOf(method, new URL(url).pathname) !== null)).toBe(true)
     }
+  })
+})
+
+describe("the databases and the trash in a poll of a Notion stream", () => {
+  test("finds nothing after a first read of a page with a database, asking the chosen page, search, its query and the trash", async () => {
+    const row = rowReply(ROW, "Ship the importer", {})
+    const reading = platformOn([
+      HANDBOOK_PAGE,
+      markdownOf(HANDBOOK, databaseTag(ROADMAP, ROADMAP_ROWS, "Roadmap")),
+      ...PEOPLE,
+      roadmapIn(underPage(HANDBOOK)),
+      queryAt(ROADMAP_ROWS, json(200, listReply([row]))),
+      get(`/v1/pages/${ROW}`, json(200, row)),
+      markdownOf(ROW, "Import the old tracker's issues.")
+    ])
+    const read: Batch[] = []
+    for await (const batch of firstRead(seamsOn(reading), HANDBOOK, readStreamCursor(null, HANDBOOK), { end: THROUGH }, NEVER)) {
+      read.push(batch)
+    }
+    const cursor = cursorOf(read.at(-1))
+    const platform = platformOn([HANDBOOK_PAGE, searchShowing(), editedRowsAt(ROADMAP_ROWS, json(200, listReply([row]))), trashShowing()])
+
+    const batches = await pollAll(seamsOn(platform), cursor)
+
+    expect(cursor.sources).toEqual({ [ROADMAP_ROWS]: { page: HANDBOOK, reading: null } })
+    expect(batches).toStrictEqual([{ events: [], cursor: { ...cursor, through: POLLED }, failures: [] }])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", `POST ${queryPath(ROADMAP_ROWS)}`, TRASH_SEARCH])
+  })
+
+  test("reads a row its database's query shows edited since through, by its id, and asks the query no further than search", async () => {
+    const holding: StreamCursor = { ...FOLLOWING, known: { ...FOLLOWING.known, [DASHBOARD]: [EDITED, HANDBOOK] } }
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      // More rows follow, but the dashboard's was last edited ten minutes and more before through.
+      editedRowsAt(
+        ROADMAP_ROWS,
+        json(200, listReply([rowAt(ROW, "Ship the importer", CHANGED), rowAt(DASHBOARD, "Build the dashboard", EDITED)], SECOND_PAGE))
+      ),
+      trashShowing(),
+      get(`/v1/pages/${ROW}`, json(200, rowAt(ROW, "Ship the importer", CHANGED))),
+      markdownOf(ROW, "Import the old tracker's issues, and their comments."),
+      ...PEOPLE
+    ])
+
+    const batches = await pollAll(seamsOn(platform), holding)
+
+    expect(documents(batches)).toEqual([`page:${ROW}`])
+    expect(textOf(batches, ROW)).toBe("Import the old tracker's issues, and their comments.")
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...holding, known: { ...holding.known, [ROW]: [CHANGED, HANDBOOK] }, through: POLLED })
+    expect(asked(platform)).toEqual([
+      `GET /v1/pages/${HANDBOOK}`,
+      "POST /v1/search",
+      `POST ${queryPath(ROADMAP_ROWS)}`,
+      TRASH_SEARCH,
+      `GET /v1/pages/${ROW}`,
+      `GET ${markdownPath(ROW)}`,
+      `GET /v1/users/${MAYA}`,
+      `GET /v1/users/${PRIYA}`
+    ])
+  })
+
+  test("follows no more a database whose query answers 404, ending the poll with its batch, and asks it nothing next time", async () => {
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      editedRowsAt(ROADMAP_ROWS, notFoundReply("data source", ROADMAP_ROWS)),
+      trashShowing()
+    ])
+    const next = platformOn([HANDBOOK_PAGE, searchShowing(), trashShowing()])
+
+    const batches = await pollAll(seamsOn(platform), FOLLOWING)
+    const nextBatches = await pollAll(seamsOn(next), cursorOf(batches.at(-1)))
+
+    // The row read of it stays held until the sweep's read by id hides it.
+    const unfollowed: StreamCursor = { ...FOLLOWING, sources: {}, through: POLLED }
+    expect(batches).toStrictEqual([{ events: [], cursor: unfollowed, failures: [] }])
+    expect(nextBatches).toStrictEqual([{ events: [], cursor: unfollowed, failures: [] }])
+    expect(asked(next)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("asks nothing of a database whose page moved out of the stream, and reads no row of it that search shows", async () => {
+    // The release process, which holds the roadmap, moved to the planning page, and the exporter's row was added to the roadmap.
+    const holding: StreamCursor = { ...READ, sources: { [ROADMAP_ROWS]: { page: RELEASE, reading: null } } }
+    const exporter = rowAt(EXPORTER, "Ship the exporter", CHANGED)
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(exporter, editedAt(RELEASE, "Release process", underPage(PLANNING), CHANGED)),
+      // Were it asked, the roadmap's query would show the new row.
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([exporter]))),
+      trashShowing()
+    ])
+
+    const batches = await pollAll(seamsOn(platform), holding)
+
+    expect(batches).toStrictEqual([
+      { events: [], cursor: { ...READ, known: { [HANDBOOK]: [EDITED, null] }, through: POLLED }, failures: [] }
+    ])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("rejects a database's query cut short before ten minutes before through, and reads one whose rows reached past it", async () => {
+    // Notion marks every page of a result it cut short, not only the last.
+    const cut = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      editedRowsAt(ROADMAP_ROWS, json(200, cappedReply([rowAt(EXPORTER, "Ship the exporter", CHANGED)])))
+    ])
+    const dashboard = rowAt(DASHBOARD, "Build the dashboard", "2026-10-10T09:56:00.000Z")
+    const exporter = rowAt(EXPORTER, "Ship the exporter", CHANGED)
+    // Notion may give fewer results than a page holds: the dashboard's row comes on the second.
+    const reached = platformOn([
+      HANDBOOK_PAGE,
+      searchAt(json(200, listReply([pageReply(HANDBOOK, "Engineering handbook", AT_TOP)])), { pageSize: 2 }),
+      editedRowsAt(ROADMAP_ROWS, json(200, cappedReply([exporter], SECOND_PAGE)), { pageSize: 2 }),
+      editedRowsAt(ROADMAP_ROWS, json(200, cappedReply([dashboard, rowAt(ROW, "Ship the importer", EDITED)])), {
+        pageSize: 2,
+        startCursor: SECOND_PAGE
+      }),
+      searchAt(json(200, listReply([])), { trash: true, pageSize: 2 }),
+      get(`/v1/pages/${DASHBOARD}`, json(200, dashboard)),
+      markdownOf(DASHBOARD, "Charts of the release train."),
+      ...PEOPLE,
+      get(`/v1/pages/${EXPORTER}`, json(200, exporter)),
+      markdownOf(EXPORTER, "Export issues to the new tracker.")
+    ])
+
+    expect(await ended(seamsOn(cut), FOLLOWING)).toEqual({ batches: [], failure: "schema_drift at request_status" })
+    expect(documents(await pollAll({ ...seamsOn(reached), pageSize: 2 }, FOLLOWING))).toEqual([`page:${DASHBOARD}`, `page:${EXPORTER}`])
+  })
+
+  test("takes no row back that search shows moved out of the stream, though its old database's query still shows it", async () => {
+    // The importer's row moved to the board, kept in the planning page, and the roadmap's query still shows it.
+    const underBoard = { type: "data_source_id", data_source_id: dashed(BOARD_ROWS), database_id: dashed(BOARD) }
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(ROW, "Ship the importer", underBoard, CHANGED)),
+      get(`/v1/data_sources/${BOARD_ROWS}`, json(200, dataSourceReply(BOARD_ROWS, BOARD, underPage(PLANNING)))),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", CHANGED)]))),
+      trashShowing()
+    ])
+
+    const batches = await pollAll(seamsOn(platform), FOLLOWING)
+
+    expect(batches).toStrictEqual([{ events: [], cursor: { ...FOLLOWING, known: READ.known, through: POLLED }, failures: [] }])
+    expect(asked(platform)).toEqual([
+      `GET /v1/pages/${HANDBOOK}`,
+      "POST /v1/search",
+      `GET /v1/data_sources/${BOARD_ROWS}`,
+      `POST ${queryPath(ROADMAP_ROWS)}`,
+      TRASH_SEARCH
+    ])
+  })
+
+  test("reads a row edited since through whichever of search and its database's query shows that edit, the other lagging", async () => {
+    /** A poll in which search shows the importer's row last edited at `searched`, and the roadmap's query at `queried`. */
+    const pollShowing = async (searched: string, queried: string): Promise<Batch[]> => {
+      const platform = platformOn([
+        HANDBOOK_PAGE,
+        searchShowing(rowAt(ROW, "Ship the importer", searched)),
+        editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", queried)]))),
+        trashShowing(),
+        get(`/v1/pages/${ROW}`, json(200, rowAt(ROW, "Ship the importer", CHANGED))),
+        markdownOf(ROW, "Import the old tracker's issues, and their comments."),
+        ...PEOPLE
+      ])
+      return pollAll(seamsOn(platform), FOLLOWING)
+    }
+
+    // Each list shows the row once as the stream read it, and once as edited since.
+    for (const [searched, queried] of [
+      [EDITED, CHANGED],
+      [CHANGED, EDITED]
+    ] as const) {
+      const batches = await pollShowing(searched, queried)
+
+      expect(documents(batches)).toEqual([`page:${ROW}`])
+      expect(cursorOf(batches.at(-1)).known[ROW]).toEqual([CHANGED, HANDBOOK])
+    }
+  })
+
+  test("deletes a page it read that the trash shows, by a removal named after its last edit, and holds it no more", async () => {
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      trashShowing(inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED))
+    ])
+
+    const batches = await pollAll(seamsOn(platform))
+
+    // The checklist held under it waits for a poll that shows it, or for the sweep's read by id.
+    expect(batches).toStrictEqual([
+      {
+        events: [
+          {
+            source: "notion",
+            kind: "document",
+            objectId: `page:${RELEASE}`,
+            op: "tombstone",
+            sourceVersion: `${CHANGED}+trashed`,
+            via: "poll",
+            occurredAt: CHANGED,
+            actorRef: null,
+            visibility: "private",
+            payload: null
+          }
+        ],
+        cursor: { ...READ, known: { [HANDBOOK]: [EDITED, null], [CHECKLIST]: [EDITED, RELEASE] }, through: POLLED },
+        failures: []
+      }
+    ])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("takes a page the trash shows out of what is still to read, with the databases that lie in it", async () => {
+    // The release process holds the roadmap, whose first read was under way; the importer's row, read and edited since, was left
+    // to read. Both went to the trash.
+    const holding: StreamCursor = {
+      ...READ,
+      known: { ...READ.known, [ROW]: [EDITED, RELEASE] },
+      sources: { [ROADMAP_ROWS]: { page: RELEASE, reading: { next: SECOND_PAGE, from: null, newest: null } } },
+      todo: [[ROW, RELEASE]]
+    }
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      trashShowing(inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED), {
+        ...rowAt(ROW, "Ship the importer", "2026-10-10T09:56:00.000Z"),
+        in_trash: true
+      })
+    ])
+
+    const batches = await pollAll(seamsOn(platform), holding)
+
+    expect(objects(batches)).toEqual([`page:${RELEASE}`, `page:${ROW}`])
+    expect(cursorOf(batches.at(-1))).toStrictEqual({
+      ...READ,
+      known: { [HANDBOOK]: [EDITED, null], [CHECKLIST]: [EDITED, RELEASE] },
+      through: POLLED
+    })
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("deletes once a page that two replies of the trash's list show", async () => {
+    // A list that changes while it is read can show a page again on a later page of it.
+    const trashed = inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchAt(json(200, listReply([pageReply(HANDBOOK, "Engineering handbook", AT_TOP)])), { pageSize: 1 }),
+      searchAt(json(200, listReply([trashed], SECOND_PAGE)), { trash: true, pageSize: 1 }),
+      searchAt(json(200, listReply([trashed])), { trash: true, pageSize: 1, startCursor: SECOND_PAGE })
+    ])
+
+    expect(objects(await pollAll({ ...seamsOn(platform), pageSize: 1 }))).toEqual([`page:${RELEASE}`])
+  })
+
+  test("writes nothing for a page of the trash the stream never read", async () => {
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      trashShowing(inTrash(HIRING, "Hiring plan", underPage(PLANNING), CHANGED))
+    ])
+
+    expect(await pollAll(seamsOn(platform))).toStrictEqual([{ events: [], cursor: { ...READ, through: POLLED }, failures: [] }])
+  })
+
+  test("reads nothing of a page the trash shows, though search shows it edited before it went there", async () => {
+    // Search's index lags: it shows the release process edited, and the trash shows it put there a minute after.
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), "2026-10-10T09:56:00.000Z")),
+      trashShowing(inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED))
+    ])
+
+    const batches = await pollAll(seamsOn(platform))
+
+    expect(batches.flatMap(({ events }) => events.map(({ op, objectId }) => `${op} ${objectId}`))).toEqual([`tombstone page:${RELEASE}`])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("deletes nothing the trash's list shows out of the trash, taken back out after search's index saw it there", async () => {
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      trashShowing(editedAt(RELEASE, "Release process", underPage(HANDBOOK), CHANGED))
+    ])
+
+    expect(await pollAll(seamsOn(platform))).toStrictEqual([{ events: [], cursor: { ...READ, through: POLLED }, failures: [] }])
+  })
+
+  test("deletes a page put in the trash at the window's end, and leaves to a later poll one put there 1 ms after it", async () => {
+    const end = "2026-10-10T09:58:00.000Z"
+    /** A poll in a window that ends at `end`, of a trash that holds the release process since `time`. */
+    const pollTrashedAt = async (time: string): Promise<Batch[]> => {
+      const trashed = inTrash(RELEASE, "Release process", underPage(HANDBOOK), time)
+      return pollAll(seamsOn(platformOn([HANDBOOK_PAGE, searchShowing(), trashShowing(trashed)])), READ, end)
+    }
+
+    const [atEnd, after] = [await pollTrashedAt(end), await pollTrashedAt("2026-10-10T09:58:00.001Z")]
+
+    expect(objects(atEnd)).toEqual([`page:${RELEASE}`])
+    // Read through to the window's end alone, the next poll lists the trash back past the page again.
+    expect(after).toStrictEqual([{ events: [], cursor: { ...READ, through: end }, failures: [] }])
+  })
+
+  test("deletes the chosen page the trash shows, and keeps it the stream's page with the databases that lie in it", async () => {
+    const trashed = inTrash(HANDBOOK, "Engineering handbook", AT_TOP, CHANGED)
+    const platform = platformOn([
+      get(`/v1/pages/${HANDBOOK}`, json(200, trashed)),
+      searchAt(json(200, listReply([]))),
+      editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", EDITED)]))),
+      trashShowing(trashed)
+    ])
+
+    const batches = await pollAll(seamsOn(platform), FOLLOWING)
+
+    expect(batches.flatMap(({ events }) => events.map(({ op, objectId, sourceVersion }) => `${op} ${objectId} ${sourceVersion}`))).toEqual([
+      `tombstone page:${HANDBOOK} ${CHANGED}+trashed`
+    ])
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...FOLLOWING, through: POLLED })
+  })
+
+  test("rejects a list of the trash cut short before ten minutes before through, and takes one that reached past it", async () => {
+    const cut = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(),
+      searchAt(json(200, cappedReply([inTrash(HIRING, "Hiring plan", underPage(PLANNING), CHANGED)])), { trash: true })
+    ])
+    // More of the trash follows, but the hiring plan went there ten minutes and more before through.
+    const reached = platformOn([
+      HANDBOOK_PAGE,
+      searchAt(json(200, listReply([pageReply(HANDBOOK, "Engineering handbook", AT_TOP)])), { pageSize: 1 }),
+      searchAt(json(200, cappedReply([inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED)], SECOND_PAGE)), {
+        trash: true,
+        pageSize: 1
+      }),
+      searchAt(json(200, cappedReply([inTrash(HIRING, "Hiring plan", underPage(PLANNING), beforeThrough(600_001))], THIRD_PAGE)), {
+        trash: true,
+        pageSize: 1,
+        startCursor: SECOND_PAGE
+      })
+    ])
+
+    expect(await ended(seamsOn(cut))).toEqual({ batches: [], failure: "schema_drift at request_status" })
+    expect(objects(await pollAll({ ...seamsOn(reached), pageSize: 1 }))).toEqual([`page:${RELEASE}`])
   })
 })
 

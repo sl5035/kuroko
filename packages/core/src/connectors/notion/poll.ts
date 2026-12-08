@@ -1,8 +1,8 @@
 import type { Batch, SyncWindow } from "../contract"
 import { SchemaDriftError, StreamGoneError } from "../errors"
-import { readBody, readItems, serverDate } from "../transport"
-import { searchBody } from "./bodies"
-import { READ_AFTER_MS, readableAt } from "./pages"
+import { readBody, readItems, serverDate, type Reply } from "../transport"
+import { editedRowsBody, searchBody } from "./bodies"
+import { READ_AFTER_MS, readableAt, tombstoneOf } from "./pages"
 import { failuresOf } from "./rows"
 import { listSchema, pageSchema, type NotionPage } from "./schemas"
 import { pageAbove } from "./scope"
@@ -24,7 +24,7 @@ import {
   type StreamSeams
 } from "./stream"
 
-/** How far before `through` a poll's search reads back, in milliseconds: Notion's index shows an edit late, by a time it does not state. */
+/** How far before `through` a poll's lists go back, in milliseconds: search's index shows an edit late, by a time Notion does not state. */
 export const SEARCH_OVERLAP_MS = 600_000
 
 const SCHEMA_DRIFT = "schema_drift"
@@ -93,9 +93,8 @@ function takenOf(
 }
 
 /**
- * A poll of a stream its first read has read through, by the poll: the chosen page, then search newest first back to ten
- * minutes before `through`. Each page shown that lies in the stream and was edited since it was read is read, oldest first,
- * then what `todo` holds; each page the stream held that lies outside it now is read no more, with all it held under it.
+ * A poll of a stream its first read has read through: the chosen page, search, each database's query and the trash, back to ten
+ * minutes before `through`. What changed is read oldest first, then `todo`; the trash's pages are deleted; what moved out is read no more.
  */
 export async function* pollStream(
   seams: StreamSeams,
@@ -111,15 +110,20 @@ export async function* pollStream(
     return
   }
   const call = startCall(seams, root, cursor, window, signal, "poll")
+  const stopAt = new Date(Date.parse(through) - SEARCH_OVERLAP_MS).toISOString()
   const chosen = await chosenPage(call)
-  const shown = await placed(call, [...chosen.shown, ...(await searched(call, through))])
+  const shown = await placed(call, [...chosen.shown, ...(await searched(call, stopAt, false))])
   const { taken, dropped } = pagesOfStream(
     root,
     call.cursor.known,
     shown.map(({ page, above }) => ({ id: page.id, above }))
   )
   leave(call.cursor, dropped)
-  const due = dueOf(call, shown, new Set(taken))
+  // Asked once the pages that moved out have left the stream: a database that lies in one of them is asked nothing.
+  const rows = await editedRows(call, stopAt, new Set(dropped))
+  const trashed = deleteTrashed(call, await searched(call, stopAt, true))
+  const results = joined(shown, rows).filter(({ page }) => !trashed.has(page.id))
+  const due = dueOf(call, results, new Set([...taken, ...rows.map(({ page }) => page.id)]))
   const left = (): boolean => due.length > 0 || readLeft(call)
   // The results first; then, as the first read reads them, `todo` before the rows a query has still to name.
   while (left()) {
@@ -129,7 +133,7 @@ export async function* pollStream(
     else await readRows(call)
     if (left() && batchFull(call)) yield cutBatch(call, false)
   }
-  // An edit less than 90 seconds old by the first reply's clock was not read: search shows it to the next poll again.
+  // An edit less than 90 seconds old by the first reply's clock was not read: the next poll's lists show it again.
   const looked = new Date(Date.parse(chosen.date) - READ_AFTER_MS).toISOString()
   const reached = looked < window.end ? looked : window.end
   call.cursor.through = reached > through ? reached : through
@@ -148,33 +152,55 @@ async function chosenPage(call: StreamCall): Promise<{ shown: Shown[]; date: str
   return { shown: page === undefined ? [] : [{ page, date }], date }
 }
 
-/**
- * The pages search shows, newest edit first, each as of its reply's `date`: reply after reply until one shows a page last
- * edited ten minutes before `through`, or the list ends. A list Notion cut short before then is no list a poll can trust.
- */
-async function searched(call: StreamCall, through: string): Promise<Shown[]> {
+/** The pages search shows newest edit first, back to `stopAt`: those in the trash where `trash` is set, else those out of it. */
+async function searched(call: StreamCall, stopAt: string, trash: boolean): Promise<Shown[]> {
   const { seams, scope } = call
-  const stopAt = new Date(Date.parse(through) - SEARCH_OVERLAP_MS).toISOString()
   const shown: Shown[] = []
   let startCursor: string | null = null
   for (;;) {
-    const body = searchBody({ pageSize: seams.pageSize ?? PAGE_SIZE, startCursor })
-    const reply = await seams.client.ask("POST", "/v1/search", scope.signal, { body })
-    const date = serverDate(reply)
-    const list = readBody(reply, listSchema)
-    const { items, misfits } = readItems(list.results, pageSchema)
-    call.batch.failures.push(...failuresOf(misfits))
-    shown.push(...items.map((page) => ({ page, date })))
-    if (items.some(({ last_edited_time: edited }) => edited < stopAt)) return shown
-    if (!list.has_more) {
-      // Notion stops a result at 10,000 and says so on each of its pages: the edits past its cap are not shown.
-      if (list.request_status?.type === INCOMPLETE) throw new SchemaDriftError("request_status")
-      return shown
-    }
-    // Asked again from its start, a list that goes on and names no cursor would show its first page without end.
-    if (list.next_cursor === null) throw new SchemaDriftError("next_cursor")
-    startCursor = list.next_cursor
+    const body = searchBody({ trash, pageSize: seams.pageSize ?? PAGE_SIZE, startCursor })
+    const { results, next } = listed(call, await seams.client.ask("POST", "/v1/search", scope.signal, { body }), stopAt)
+    shown.push(...results)
+    if (next === null) return shown
+    startCursor = next
   }
+}
+
+/** The rows a data source's query shows newest edit first, back to `stopAt`; null where Notion no longer finds the data source. */
+async function queried(call: StreamCall, dataSource: string, stopAt: string): Promise<Shown[] | null> {
+  const { seams, scope } = call
+  const shown: Shown[] = []
+  let startCursor: string | null = null
+  for (;;) {
+    const body = editedRowsBody({ pageSize: seams.pageSize ?? PAGE_SIZE, startCursor })
+    const reply = await seams.client.ask("POST", `/v1/data_sources/${dataSource}/query`, scope.signal, { body, reads: [404] })
+    if (reply.status === 404) return null
+    const { results, next } = listed(call, reply, stopAt)
+    shown.push(...results)
+    if (next === null) return shown
+    startCursor = next
+  }
+}
+
+/**
+ * What one reply of a list newest edit first shows, each page as of its `date`, and the cursor of the next reply: none after one
+ * that shows a page last edited before `stopAt`, or at the list's end. A list Notion cut short before then is no list to trust.
+ */
+function listed(call: StreamCall, reply: Reply, stopAt: string): { results: Shown[]; next: string | null } {
+  const date = serverDate(reply)
+  const list = readBody(reply, listSchema)
+  const { items, misfits } = readItems(list.results, pageSchema)
+  call.batch.failures.push(...failuresOf(misfits))
+  const results = items.map((page) => ({ page, date }))
+  if (items.some(({ last_edited_time: edited }) => edited < stopAt)) return { results, next: null }
+  if (!list.has_more) {
+    // Notion stops a result at 10,000 and says so on each of its pages: the edits past its cap are not shown.
+    if (list.request_status?.type === INCOMPLETE) throw new SchemaDriftError("request_status")
+    return { results, next: null }
+  }
+  // Asked again from its start, a list that goes on and names no cursor would show its first page without end.
+  if (list.next_cursor === null) throw new SchemaDriftError("next_cursor")
+  return { results, next: list.next_cursor }
 }
 
 /** Each page shown, once, as the first reply that showed it, with the page it lies in; the chosen page lies in none, unasked. */
@@ -199,6 +225,56 @@ function leave(cursor: StreamCursor, dropped: readonly string[]): void {
 }
 
 /**
+ * The rows that each database of the stream whose first read has ended shows newest edit first, back to `stopAt`, each lying in
+ * its database's page; a database Notion no longer finds is followed no more. A row that moved out of the stream is not taken back.
+ */
+async function editedRows(call: StreamCall, stopAt: string, dropped: ReadonlySet<string>): Promise<Placed[]> {
+  const { cursor } = call
+  const rows: Placed[] = []
+  for (const [dataSource, { page, reading }] of Object.entries(cursor.sources)) {
+    if (reading !== null) continue
+    const shown = await queried(call, dataSource, stopAt)
+    // Deleted, or closed to the token: what was read of its rows stays until the sweep's read by id hides it.
+    if (shown === null) delete cursor.sources[dataSource]
+    else rows.push(...shown.filter((row) => !dropped.has(row.page.id)).map((row) => ({ ...row, above: page })))
+  }
+  return rows
+}
+
+/**
+ * Writes the deletion of each page the stream holds that the trash shows by the window's end, and takes it out of the stream with
+ * the databases in it, but for the chosen page, which stays the stream's. Gives every page the trash shows: the poll reads none.
+ */
+function deleteTrashed(call: StreamCall, shown: readonly Shown[]): Set<string> {
+  const { root, cursor, window } = call
+  const trashed = new Set<string>()
+  const deleted: string[] = []
+  for (const { page } of shown) {
+    // One the list shows out of the trash was taken back out after search's index saw it there.
+    if (!page.in_trash || trashed.has(page.id)) continue
+    trashed.add(page.id)
+    // Put there after the window's end, a page is deleted by a later poll, whose list of the trash shows it again.
+    if (!Object.hasOwn(cursor.known, page.id) || page.last_edited_time > window.end) continue
+    call.batch.events.push(tombstoneOf(page, call.via))
+    // Out of `known`, the chosen page would leave unread each page found under it, and its databases unfollowed.
+    if (page.id !== root) deleted.push(page.id)
+  }
+  leave(cursor, deleted)
+  return trashed
+}
+
+/** The results of search and of the queries, each page once: a row both show is taken as the showing of its later edit. */
+function joined(shown: readonly Placed[], rows: readonly Placed[]): Placed[] {
+  const results = new Map(shown.map((result) => [result.page.id, result]))
+  for (const row of rows) {
+    // Search's index lags: a query can show an edit of a row that search does not show yet.
+    const before = results.get(row.page.id)
+    if (before === undefined || before.page.last_edited_time < row.page.last_edited_time) results.set(row.page.id, row)
+  }
+  return [...results.values()]
+}
+
+/**
  * The results the poll reads, oldest edit first: each in the stream and out of the trash, edited later than the stream read
  * it, within the window and 90 seconds before the reply that showed it.
  */
@@ -210,7 +286,7 @@ function dueOf(call: StreamCall, shown: readonly Placed[], taken: ReadonlySet<st
     const read = call.cursor.known[page.id]?.[0]
     if (read !== undefined && read >= page.last_edited_time) continue
     if (page.last_edited_time > call.window.end || !readableAt(page.last_edited_time, date)) {
-      // Left to the next poll's search, which shows it again: this call does not ask for it from `todo` either.
+      // Left to the next poll, whose lists show it again: this call does not ask for it from `todo` either.
       call.tooNew.add(page.id)
       continue
     }

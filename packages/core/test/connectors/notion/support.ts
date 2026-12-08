@@ -1,6 +1,6 @@
 import { PAYLOAD_SCHEMAS, type Batch } from "../../../src/connectors/contract"
 import { ConnectorError, SchemaDriftError } from "../../../src/connectors/errors"
-import { rowsBody, searchBody } from "../../../src/connectors/notion/bodies"
+import { editedRowsBody, rowsBody, searchBody } from "../../../src/connectors/notion/bodies"
 import {
   createNotionClient,
   NOTION_HOSTS,
@@ -294,14 +294,27 @@ export function queryAt(
 }
 
 /**
- * A page of a search for pages by their last edit, newest first, asked a hundred results a page from its start unless `asked`
+ * A page of a data source's rows by their last edit, newest first, asked a hundred rows a page from its start unless `asked`
  * says otherwise, and the reply played back for it: the request's body must be the one the connector builds for that page.
  */
-export function searchAt(
+export function editedRowsAt(
+  dataSource: string,
   response: RecordedResponse,
   { pageSize = PAGE_SIZE, startCursor = null }: { pageSize?: number; startCursor?: string | null } = {}
 ): RecordedExchange {
-  const body = JSON.stringify(searchBody({ pageSize, startCursor }))
+  const body = JSON.stringify(editedRowsBody({ pageSize, startCursor }))
+  return { request: { method: "POST", url: `${API}${queryPath(dataSource)}`, body }, response }
+}
+
+/**
+ * A page of a search for pages by their last edit, newest first, out of the trash unless `asked` says `trash`, a hundred results
+ * a page from its start unless it says otherwise, and the reply played back for it: the body must be the connector's for that page.
+ */
+export function searchAt(
+  response: RecordedResponse,
+  { trash = false, pageSize = PAGE_SIZE, startCursor = null }: { trash?: boolean; pageSize?: number; startCursor?: string | null } = {}
+): RecordedExchange {
+  const body = JSON.stringify(searchBody({ trash, pageSize, startCursor }))
   return { request: { method: "POST", url: `${API}/v1/search`, body }, response }
 }
 
@@ -326,9 +339,14 @@ export function platformOn(recordings: RecordedExchange[], endpoint?: string): T
   return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
 }
 
-/** Each request the seam saw, in order: its method, its path and what follows the path. */
+/** A search of the trash, as `asked` writes it: by its method and its path alone, it would read as search's own. */
+export const TRASH_SEARCH = "POST /v1/search of the trash"
+
+/** Each request the seam saw, in order: its method, its path and what follows the path, or `TRASH_SEARCH`. */
 export function asked(platform: TestPlatform): string[] {
-  return platform.http.requests.map(({ method, url }) => `${method} ${new URL(url).pathname}${new URL(url).search}`)
+  return platform.http.requests.map(({ method, url, body }) =>
+    body.includes('"in_trash":true') ? TRASH_SEARCH : `${method} ${new URL(url).pathname}${new URL(url).search}`
+  )
 }
 
 /** A client on a platform's seams that holds the made-up token, unless `rest` says otherwise. */
