@@ -58,7 +58,7 @@ Kuroko asks Google for your account's address (`openid` and `email`), which name
 - **A row goes 7 days after its event ended, or 7 days after the last read that returned it,** whichever comes first, checked every five minutes while Kuroko runs and a switch is on, and at its next start.
 - **Every row goes when both switches go off.**
 - **When Google refuses Kuroko's access,** as when you remove Kuroko under your Google Account's third-party access, or Google ends it, Kuroko erases the account's rows at its next read, and the account's row says that the credential was refused.
-- **Removing the account** erases its calendar rows at once, drops its credential from this Mac, and asks Google to end Kuroko's access. If that request fails, Kuroko stays listed under your Google Account's third-party access until you remove it there.
+- **Removing the account** erases its calendar rows at once, drops its credential from this Mac, and asks Google to end Kuroko's access. If that request fails, or Kuroko holds no credential for the account then, as its row says, Kuroko stays listed under your Google Account's third-party access until you remove it there.
 - **A backup of the database** that Kuroko made before an update can still hold calendar rows until newer backups replace it: delete the files in `backups/` in Kuroko's data folder to remove them there too.
 
 ## When it stops working
