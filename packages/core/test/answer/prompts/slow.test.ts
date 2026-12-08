@@ -123,7 +123,7 @@ function linkIn(text: string): CheckName | undefined {
 }
 
 describe("the deeper search's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, the words the user's notes come under and a looked-up record's label included", () => {
+  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names and a looked-up record's label included", () => {
     expect(SLOW_PROMPT.version).toBe("slow-2")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
     expect(createHash("sha256").update(everyText()).digest("hex")).toBe("ee880dd0e751e628c285a54dabfcfad4398a3ec5bacab0dc1139d02a3f7f20f4")

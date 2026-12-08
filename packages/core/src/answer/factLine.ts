@@ -93,8 +93,8 @@ export interface RecordLine extends DatedLine {
 
 /** The fields a record gives, in its order. */
 export const RECORD_FIELDS = ["owner", "status", "due_date"] as const satisfies readonly AskedPredicate[]
-// Each field under the name a record gives it.
-const FIELD_NAMES: Readonly<Record<AskedPredicate, string>> = { owner: "owner", status: "status", due_date: "due date" }
+/** Each field under the name a record gives it. */
+export const FIELD_NAMES: Readonly<Record<AskedPredicate, string>> = { owner: "owner", status: "status", due_date: "due date" }
 
 /** A line of an item's own record, with the field it is of and the believed stretch whose value it says. */
 export interface StretchLine {

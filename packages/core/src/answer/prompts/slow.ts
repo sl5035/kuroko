@@ -1,9 +1,10 @@
 import type { LlmTool } from "../../models/types"
+import { FIELD_NAMES } from "../factLine"
 import type { AskedPredicate } from "../factQuestion"
 
 /**
  * What a deeper search tells its model, under a version name stored with every answer that followed up. A change to any text here, to
- * the words the user's notes come under (`fastNotes`) or to those a look-up adds to a record's label (`recordExcerpt`), takes a new name.
+ * `fastNotes`, a record's field names (`FIELD_NAMES`) or the words a look-up adds to a record's label (`recordExcerpt`), takes a new name.
  */
 export const SLOW_PROMPT = {
   version: "slow-2",
@@ -183,9 +184,6 @@ export type TimelineSaid =
   | { shown: "none"; why: "no_record" }
   | { shown: "none"; why: "nothing"; on: string | null }
   | { shown: "none"; why: "not_come"; on: string }
-
-// Each field under the name a record gives it.
-const FIELD_NAMES: Readonly<Record<AskedPredicate, string>> = { owner: "owner", status: "status", due_date: "due date" }
 
 /** What a timeline call is answered after its excerpt, or in its place. */
 export function timelineSummary(said: TimelineSaid): string {
