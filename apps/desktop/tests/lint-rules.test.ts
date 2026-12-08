@@ -8,7 +8,13 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const eslint = new ESLint({ cwd: REPO_ROOT })
 // The lint reads the project's types before its first answer, which on a busy machine outlasts a test's usual time.
 vi.setConfig({ testTimeout: 30_000 })
-const BOUNDARY_RULES = ["no-restricted-imports", "no-restricted-syntax", "no-restricted-globals", "@typescript-eslint/ban-ts-comment"]
+const BOUNDARY_RULES = [
+  "no-restricted-imports",
+  "no-restricted-syntax",
+  "no-restricted-globals",
+  "no-restricted-properties",
+  "@typescript-eslint/ban-ts-comment"
+]
 
 /** The lines the lint refuses, by one of the rules given, when `lines` is the content of a file of the app. */
 async function refused(file: string, lines: string[], rules = BOUNDARY_RULES): Promise<string[]> {
@@ -140,6 +146,8 @@ describe("what the lint refuses the shell to import", () => {
   const OWN = [
     `void import("./paths")`,
     `void import("electron")`,
+    `import * as electron from "electron"`,
+    "void electron.app.getName()",
     `void import("node:fs")`,
     `void import("./services/capture")`,
     `void import("../services/capture")`
@@ -169,8 +177,8 @@ describe("what the lint refuses the shell to import", () => {
     }
   )
 
-  // The shell sends one request, the sign-in's to Google, and opens one listener, for Google's answer; the one other program
-  // it runs tells whether FileVault is on. Each is one file's alone, by whichever name it is reached.
+  // The shell sends one request, the sign-in's to Google, and opens one listener, for Google's answer; the one program it runs
+  // through Node tells whether FileVault is on. Each is one file's alone, in every form the lint reads its name in.
   const BY_FETCH = [`void fetch("https://example.test")`, `void globalThis.fetch("https://example.test")`]
   const BY_HTTP = [`import { createServer } from "node:http"`, `void import("http")`]
   const BY_CHILD_PROCESS = [`import { execFile } from "node:child_process"`, `void import("child_process")`]
@@ -184,9 +192,18 @@ describe("what the lint refuses the shell to import", () => {
     `void import("tls")`,
     `void import("node:dgram")`,
     `void import("dgram")`,
+    `import { lookup } from "node:dns"`,
+    `void import("dns/promises")`,
+    // What loads a module by a string that no import names.
+    `import { createRequire } from "node:module"`,
+    `void process.getBuiltinModule("node:https")`,
     `import { net } from "electron"`,
     `import { app, net as electronNet } from "electron"`,
     `export { net } from "electron"`,
+    // Electron's client read from the module, however the module was taken.
+    `void electron.net.fetch("https://example.test")`,
+    `const { net: client } = electron`,
+    `void import("electron").then(({ net }) => net.isOnline())`,
     `void new WebSocket("wss://example.test")`,
     `void new global.EventSource("https://example.test")`,
     `void new XMLHttpRequest()`
@@ -194,7 +211,7 @@ describe("what the lint refuses the shell to import", () => {
   const WAYS_OUT = [...BY_FETCH, ...BY_HTTP, ...BY_CHILD_PROCESS, ...BY_NO_FILE]
 
   it.each(["src/main/tray.ts", "src/preload/index.ts", "src/main/bridge/index.ts"])(
-    "is every way to the network or to another program, from any other file of the shell (%s)",
+    "is Node's ways to the network or to another program, Electron's client and the network's globals, in any other file of the shell (%s)",
     async (file) => {
       expect(await refused(file, [...OWN, ...WAYS_OUT])).toEqual(WAYS_OUT)
     }

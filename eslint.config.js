@@ -71,8 +71,8 @@ const PROGRAMS = {
   regex: "^(node:)?child_process$",
   message: "Only src/main/sources/fileVault.ts may run another program from the shell: fdesetup, which tells whether FileVault is on."
 }
-const WAYS_OUT = [LISTENER, { regex: "^(node:)?(https|http2|net|tls|dgram)$", message: ONLY_THE_SIGN_IN }, PROGRAMS]
-// Electron's own client is refused by its name: the rest of Electron is the shell's to import.
+const WAYS_OUT = [LISTENER, { regex: "^(node:)?(https|http2|net|tls|dgram|dns|dns/promises)$", message: ONLY_THE_SIGN_IN }, PROGRAMS]
+// Electron's own client is refused by its name, imported or read from the module: the rest of Electron is the shell's to import.
 const ELECTRON_NET = { selector: taken(["net"], "'electron'"), message: ONLY_THE_SIGN_IN }
 // What reaches the network with no import, in the main process or in a preload.
 const NETWORK_GLOBALS = ["fetch", "WebSocket", "EventSource", "XMLHttpRequest"]
@@ -123,13 +123,20 @@ function refuseImports(patterns, ...otherSyntax) {
 
 /** The shell's refusals of imports: the interface's code as `interfaceCode` finds it, the core's internals, every way out but `own`. */
 function shellImports(interfaceCode, own) {
-  return refuseImports([interfaceCode, SHELL_PACKAGES, ...WAYS_OUT.filter((pattern) => pattern !== own)], ELECTRON_NET)
+  const ways = [interfaceCode, SHELL_PACKAGES, ...WAYS_OUT.filter((pattern) => pattern !== own)]
+  return refuseImports(ways, ELECTRON_NET, { selector: taken(LOADERS), message: USE_IMPORT })
 }
 
 /** The globals that reach the network, refused to a file of the shell but `own`. */
 function shellGlobals(own) {
   const globals = NETWORK_GLOBALS.filter((name) => name !== own).map((name) => ({ name, message: ONLY_THE_SIGN_IN }))
   return { "no-restricted-globals": ["error", { checkGlobalObject: true, globalObjects: ["global"], globals }] }
+}
+
+/** What the shell may not read as a member: Electron's client, from the module however it was taken, and the loaders of modules. */
+function shellMembers() {
+  const loaders = LOADERS.map((property) => ({ property, message: USE_IMPORT }))
+  return { "no-restricted-properties": ["error", { property: "net", message: ONLY_THE_SIGN_IN }, ...loaders] }
 }
 
 /**
@@ -677,7 +684,7 @@ export default tseslint.config(
   },
   {
     files: SHELL,
-    rules: { ...shellImports(INTERFACE_CODE), ...shellGlobals() }
+    rules: { ...shellImports(INTERFACE_CODE), ...shellGlobals(), ...shellMembers() }
   },
   {
     files: SHELL_FOLDERS,
