@@ -15,6 +15,7 @@ import {
   restartUnavailableWaits,
   saveAccountConfig,
   saveCheckAnswer,
+  saveFailure,
   setAccountPaused,
   type AccountCheck,
   type SourceAccount
@@ -133,6 +134,13 @@ function queued({ db }: Bench): QueuedJob[] {
   return db.all<QueuedJob>(
     `SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt FROM job
      WHERE kind IN ('check', 'sync') ORDER BY kind, key, rowid`
+  )
+}
+
+/** The re-reads by id the queue holds, by key, in the shape `queued` gives. */
+function rereads({ db }: Bench): QueuedJob[] {
+  return db.all<QueuedJob>(
+    `SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt FROM job WHERE kind = 'refetch' ORDER BY key, rowid`
   )
 }
 
@@ -298,6 +306,29 @@ describe("queueReads", () => {
 
     expect(() => queueReads(bench)).toThrow("refused by the test")
     expect(queued(bench)).toEqual([])
+  })
+
+  test("asks at once for the re-read of a stream that has an item set aside for a time, and for none of a stream that has not", () => {
+    const bench = openTrackerBench(trackerOf(), ["issues", "comments"])
+    const { db } = bench
+    const failed = { reason: "item_unread", at: after(0) }
+    saveFailure(
+      db,
+      { accountId: OWN, stream: "issues", source: "linear", kind: "issue", objectId: "b" },
+      { ...failed, attempts: 1, nextAt: after(600_000) }
+    )
+    // Given up after its last try: nothing asks for it by id any more.
+    saveFailure(
+      db,
+      { accountId: OWN, stream: "comments", source: "linear", kind: "comment", objectId: "c" },
+      { ...failed, attempts: 5, nextAt: null }
+    )
+    bench.clock.advance(1_000)
+
+    queueReads(bench)
+
+    expect(queued(bench)).toEqual([readDue(OWN, "comments", 1_000), readDue(OWN, "issues", 1_000)])
+    expect(rereads(bench)).toEqual([{ ...readDue(OWN, "issues", 1_000), kind: "refetch" }])
   })
 })
 

@@ -36,7 +36,7 @@ import {
   readStreamRun,
   saveLimit
 } from "../store/streamRuns"
-import { connectorOf, SYNC_JOB, syncRequest, type ConnectorSeams } from "./accounts"
+import { connectorOf, refetchRequest, SYNC_JOB, syncRequest, type ConnectorSeams } from "./accounts"
 import { appendBatch } from "./append"
 import { OTHER_IDENTITY, storeCheckAnswer } from "./check"
 import { failureCode, isoTime } from "./encoding"
@@ -216,6 +216,8 @@ async function read(seams: SyncJobSeams, connector: Connector, ref: StreamRef, s
   const startedAt = clock.monotonic()
   // Fixed before the first request, so a source that never stops changing cannot keep the run going.
   const windowEnd = isoTime(clock.now())
+  // The cursor moves past an item that failed: only a read by id brings it back, so where there is one it is set aside at once.
+  const readsById = connector.fetch !== undefined
   const stored = { batches: 0, inserted: 0, failures: 0 }
   const ended = (outcome: RunOutcome): RunEnd => ({ outcome, ...stored })
   try {
@@ -223,11 +225,13 @@ async function read(seams: SyncJobSeams, connector: Connector, ref: StreamRef, s
       if (signal.aborted) return ended({ kind: "stopped" })
       const pausedUntil = pauseOf(batch)
       const marked = reconcile ? { ...batch, events: batch.events.map((event) => ({ ...event, via: "reconcile" as const })) } : batch
-      const appended = appendBatch({ db, clock, random }, { ...ref, batch: marked, windowEnd })
+      const appended = appendBatch({ db, clock, random }, { ...ref, batch: marked, windowEnd, holdAtFirstFailure: readsById })
       stored.batches += 1
       stored.inserted += appended.inserted
       stored.failures += appended.failures
       if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+      // Asked for at once, as a request with a delay would put off a re-read that waits for an earlier item: it waits by itself.
+      if (readsById && appended.failures > 0) enqueue(seams, refetchRequest(ref.accountId, ref.stream))
       if (pausedUntil !== undefined) return ended({ kind: "paced", until: pausedUntil })
       if (stored.batches === RUN_BATCHES || clock.monotonic() - startedAt >= RUN_LIMIT_MS) return ended({ kind: "more" })
       // One batch, then the event loop gets its turn: a source read without a pause keeps no live work waiting.

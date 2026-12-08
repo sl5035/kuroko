@@ -15,6 +15,7 @@ import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/ch
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
+import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
 import { newId, type Random } from "../platform/random"
 import {
@@ -228,7 +229,10 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         )
         // Every stream that was read before, chosen now or not: one that is chosen again later must not go on from where it was.
         if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
-        if (now.account.status !== "paused") queueStreams(seams, accountId, streams)
+        if (now.account.status !== "paused") {
+          queueStreams(seams, accountId, streams)
+          queueRefetches(seams, accountId, streams)
+        }
       })
       // Once the choice is stored: a read that is under way read by what was chosen before, and its stream is read anew if still chosen.
       stopReads(accountId)
@@ -257,6 +261,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       db.transaction(() => {
         setAccountPaused(db, accountId, false)
         queueStreams(seams, accountId, state.streams)
+        queueRefetches(seams, accountId, state.streams)
         queueDailyCheck(seams, accountId)
       })
       wake()

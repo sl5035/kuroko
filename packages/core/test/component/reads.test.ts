@@ -111,13 +111,18 @@ function jobs(db: Db): { kind: string; key: string; status: string; attempts: nu
 }
 
 /** A job of an account as the queue holds it while it waits, due so long after the test's start. */
-function waiting(kind: "check" | "sync", key: string, dueAfterMs: number) {
+function waiting(kind: "check" | "sync" | "refetch", key: string, dueAfterMs: number) {
   return { kind, key, status: "pending", attempts: 0, runAt: sinceStart(dueAfterMs) }
 }
 
 /** The reads the queue holds. Jobs of every other kind are left out: each item a read stores asks for one that cuts it. */
 function reads(db: Db) {
   return jobs(db).filter((job) => job.kind === "sync")
+}
+
+/** The re-reads by id the queue holds, as `reads` gives the reads. */
+function rereads(db: Db) {
+  return jobs(db).filter((job) => job.kind === "refetch")
 }
 
 /** So many batches of one issue each, the issues numbered from `first` on. */
@@ -128,6 +133,11 @@ function batchesOf(count: number, first = 1): SourceEvent[][] {
 /** The reads the tracker was asked for, in order: the stream of each, and the cursor it was handed. */
 function asked(tracker: ScriptedSource): [stream: string, cursor: unknown][] {
   return tracker.calls.flatMap((call) => (call.method === "sync" ? [[call.stream, call.cursor] satisfies [string, unknown]] : []))
+}
+
+/** The ids the tracker was asked for by id, call by call. */
+function fetched(tracker: ScriptedSource): string[][] {
+  return tracker.calls.flatMap((call) => (call.method === "fetch" ? [call.items.map((item) => item.objectId)] : []))
 }
 
 /** The object of each event the log holds, in the order they were stored. */
@@ -174,6 +184,27 @@ async function midRead(tracker: ScriptedSource, containers: string[] = ["issues"
 /** The records a core's log holds of jobs whose run failed. */
 function failedJobs({ platform }: TestCore) {
   return platform.logger.records.filter(({ event }) => event === "job_failed")
+}
+
+/** How each run of a core's re-read by id that asked its source ended, in order. */
+function rereadOutcomes({ platform }: TestCore): unknown[] {
+  return platform.logger.records.flatMap((record) => (record.event === "refetch_run" ? [record.fields.outcome] : []))
+}
+
+/**
+ * A core whose account was set to read a tracker's issues, once the read has stored `a` and could not read `b`: `b` is set
+ * aside, to be read again by id, and the tracker answers it with the issue.
+ */
+async function withOneSetAside(tracker: ScriptedSource, temp?: TempHome) {
+  tracker
+    .stream("issues")
+    .yields({ events: [issue("a")], failures: [{ source: "linear", kind: "issue", objectId: "b", reason: "item_unread" }] })
+    .answers("b", issue("b"))
+  const clock = clockAtStart()
+  const account = await withAccount(tracker, clock, temp)
+  await account.client.call("sources.configure", { accountId: account.accountId, containers: ["issues"], since: null })
+  await caughtUp(account.testCore, account.db)
+  return { ...account, clock }
 }
 
 /** What would show that a read ended as a failure: the queue's records of failed jobs, and the error each stream of the account lists. */
@@ -1123,6 +1154,112 @@ describe("a core whose account is paused, removed, set up anew or offered a cred
     expect(whenGone).toEqual({ asked: 0, stored: ["issue-1", "issue-2", "issue-3", "issue-4", "issue-5"], chunks: 0 })
     expect(storedObjects(db)).toEqual(Array.from({ length: 40 }, (_, index) => `issue-${index + 1}`))
     expect(chunks()).toBe(40)
+  })
+})
+
+describe("a core that reads again by id what a read could not read", () => {
+  test("an item a read set aside is read again by id 600,000 ms later, and the list counts it until then", async () => {
+    const tracker = trackerOf("issues")
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+    const setAside = await listed(client, accountId)
+    clock.advance(599_999)
+    await caughtUp(testCore, db)
+    const nearly = { fetched: fetched(tracker), account: await listed(client, accountId) }
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    const counted = { events: 1, failures: 1, streams: [{ stream: "issues", setAside: 1 }] }
+    expect(setAside).toMatchObject(counted)
+    expect(nearly).toMatchObject({ fetched: [], account: counted })
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(await listed(client, accountId)).toMatchObject({ events: 2, failures: 0, streams: [{ stream: "issues", setAside: 0 }] })
+    expect(storedObjects(db)).toEqual(["a", "b"])
+    expect(rereads(db)).toEqual([])
+  })
+
+  test("a core that is handed its secret reads again by id what fell due while it held none", async () => {
+    const tracker = trackerOf("issues")
+    const temp = ownTempHome()
+    const first = await withOneSetAside(tracker, temp)
+    const { db, accountId, clock } = first
+    await stopped(first.testCore)
+    const left = rereads(db)
+    clock.advance(600_000)
+
+    const second = await coreOver(tracker, clock, temp)
+    await caughtUp(second, db)
+    const withNoSecret = { fetched: fetched(tracker), stored: storedObjects(db), rereads: rereads(db), outcomes: rereadOutcomes(second) }
+    const listedWithNoSecret = await listed(second.client, accountId)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
+
+    expect(left).toEqual([waiting("refetch", `${accountId}:issues`, 600_000)])
+    // The re-read the start asked for was taken and went: the tracker's connector was called, and asked for a secret nobody holds.
+    expect(withNoSecret).toEqual({ fetched: [["b"]], stored: ["a"], rereads: [], outcomes: ["secret_not_held"] })
+    expect(listedWithNoSecret).toMatchObject({ failures: 1, streams: [{ stream: "issues", setAside: 1 }] })
+    expect(fetched(tracker)).toEqual([["b"], ["b"]])
+    expect(storedObjects(db)).toEqual(["a", "b"])
+    expect(rereadOutcomes(second)).toEqual(["secret_not_held", "read"])
+    expect(await listed(second.client, accountId)).toMatchObject({ failures: 0, streams: [{ stream: "issues", setAside: 0 }] })
+  })
+
+  test("choosing what to read again while a read by id is under way calls it off, and the item is asked for again", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").fetches({ pauseMs: 5_000 })
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+    clock.advance(600_000)
+    // The read by id waits on its source, and holds the core's one worker until the clock moves or something calls it off.
+    await until(testCore, () => fetched(tracker).length === 1)
+    await settled(testCore, 1)
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await until(testCore, () => fetched(tracker).length === 2)
+    await settled(testCore, 1)
+    clock.advance(5_000)
+    await caughtUp(testCore, db)
+
+    expect(fetched(tracker)).toEqual([["b"], ["b"]])
+    expect(rereadOutcomes(testCore)).toEqual(["stopped", "read"])
+    expect(failedJobs(testCore)).toEqual([])
+    expect(await listed(client, accountId)).toMatchObject({ events: 2, failures: 0, streams: [{ stream: "issues", setAside: 0 }] })
+  })
+
+  test("removing the account takes its re-read out of the queue", async () => {
+    const tracker = trackerOf("issues")
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+    const before = rereads(db)
+
+    await client.call("sources.remove", { accountId })
+    const atTheRemoval = rereads(db)
+    await caughtUp(testCore, db)
+    clock.advance(600_000)
+    await caughtUp(testCore, db)
+
+    expect(before).toEqual([waiting("refetch", `${accountId}:issues`, 600_000)])
+    expect(atTheRemoval).toEqual([])
+    expect(db.all("SELECT id FROM source_account")).toEqual([])
+    expect(fetched(tracker)).toEqual([])
+    expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("a pause takes the re-read out of the queue, and a resume asks for it again", async () => {
+    const tracker = trackerOf("issues")
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+
+    await client.call("sources.pause", { accountId })
+    const paused = rereads(db)
+    clock.advance(1_000)
+    await client.call("sources.resume", { accountId })
+    await caughtUp(testCore, db)
+    const resumed = rereads(db)
+    clock.advance(599_000)
+    await caughtUp(testCore, db)
+
+    expect(paused).toEqual([])
+    // Asked for at once by the resume, it found nothing due yet, and waits for the item's time.
+    expect(resumed).toEqual([waiting("refetch", `${accountId}:issues`, 600_000)])
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(storedObjects(db)).toEqual(["a", "b"])
   })
 })
 

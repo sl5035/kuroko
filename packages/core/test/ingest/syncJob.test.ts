@@ -229,9 +229,22 @@ function reads({ db }: Bench): QueuedRead[] {
   )
 }
 
+/** The re-reads by id the queue holds, by stream, as `reads` gives the reads. */
+function rereads({ db }: Bench): QueuedRead[] {
+  return db.all<QueuedRead>(
+    `SELECT json_extract(payload_json, '$.stream') AS stream, status, attempts, run_at AS runAt FROM job
+     WHERE kind = 'refetch' ORDER BY key`
+  )
+}
+
 /** A read as the queue holds it while it waits for its time, so many milliseconds after the bench's clock started. */
 function waiting(stream: string, dueAfterMs: number, attempts = 0): QueuedRead {
   return { stream, status: "pending", attempts, runAt: after(dueAfterMs) }
+}
+
+/** How each item the account's streams could not read stands: its failures counted, and when it is next asked for by id. */
+function setAside({ db }: Bench): unknown[] {
+  return db.all("SELECT stream, object_id AS objectId, attempts, next_at AS nextAt FROM sync_failure ORDER BY stream, object_id")
 }
 
 /** The reads the tracker was asked for, in order: the stream of each, and the cursor it was handed. */
@@ -1686,5 +1699,44 @@ describe("the job that reads a stream", () => {
       runRecord("current")
     ])
     logger.assertNoContent(["launch-codes", "channel:"])
+  })
+
+  test("a read of a connector that reads by id sets an item aside at its first failure for 600,000 ms, and asks at once for the stream's re-read", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { clock } = desk.bench
+    await run(desk)
+    const withNoFailure = rereads(desk.bench)
+    tracker
+      .stream("issues")
+      .yields({ events: [issue("c")], failures: [{ source: "linear", kind: "issue", objectId: "b", reason: "item_unread" }] })
+    clock.advance(60_000)
+
+    await run(desk)
+
+    expect(withNoFailure).toEqual([])
+    // Asked for at once and not for the item's time: a request with a delay would put off a re-read that waits for an earlier item.
+    expect(setAside(desk.bench)).toEqual([{ stream: "issues", objectId: "b", attempts: 1, nextAt: after(60_000 + 600_000) }])
+    expect(rereads(desk.bench)).toEqual([waiting("issues", 60_000)])
+  })
+
+  test("a read of a connector that cannot read by id sets nothing aside at a first failure, and asks for no re-read", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker
+      .stream("issues")
+      .yields({ events: [issue("a")], failures: [{ source: "linear", kind: "issue", objectId: "b", reason: "item_unread" }] })
+    const desk = reading(tracker)
+    const unable: ConnectorEntry<"fixture"> = {
+      ...tracker.entry,
+      build: (options) => ({ ...tracker.entry.build(options), fetch: undefined })
+    }
+
+    await runDue(desk.bench, syncHandlers({ ...desk.seams, connectors: { ...desk.seams.connectors, fixture: unable } }), { limit: 1 })
+
+    // Nothing can ask for it by id: the stream's next runs read it again, and it is set aside from its third failure.
+    expect(setAside(desk.bench)).toEqual([{ stream: "issues", objectId: "b", attempts: 1, nextAt: null }])
+    expect(rereads(desk.bench)).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["current"])
   })
 })

@@ -13,11 +13,18 @@ import {
   UnavailableError
 } from "../../src/connectors/errors"
 import type { ConnectorEntry } from "../../src/connectors/registry"
-import { refetchRequest, sweepRequest } from "../../src/ingest/accounts"
+import { queueStreams, refetchRequest, sweepRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { failedAskFields, queueRefetches, refetchHandlers, settleFailedAsk, startStreamJob } from "../../src/ingest/refetch"
-import { createAccountStops, outcomeOfFailure, type AccountStops, type RunOutcome, type SyncJobSeams } from "../../src/ingest/syncJob"
+import {
+  createAccountStops,
+  outcomeOfFailure,
+  syncHandlers,
+  type AccountStops,
+  type RunOutcome,
+  type SyncJobSeams
+} from "../../src/ingest/syncJob"
 import {
   beginComparing,
   beginListing,
@@ -337,6 +344,16 @@ async function rereadDue({ bench, seams }: Desk, entry?: ConnectorEntry<"fixture
     if (summary.done + summary.failed === 0) return
   }
   throw new Error(`a re-read was still due after ${MOST_RUNS} runs`)
+}
+
+/** Runs the reads of the account's streams and their re-reads that are due, one job at a time, until none is, as a core takes them. */
+async function readsDue({ bench, seams }: Desk): Promise<void> {
+  const handlers = { ...syncHandlers(seams), ...refetchHandlers(seams) }
+  for (let ran = 0; ran < MOST_RUNS; ran++) {
+    const summary = await runDue(bench, handlers, { limit: 1 })
+    if (summary.done + summary.failed === 0) return
+  }
+  throw new Error(`a read or a re-read was still due after ${MOST_RUNS} runs`)
 }
 
 /**
@@ -1756,5 +1773,34 @@ describe("queueRefetches", () => {
     queueRefetches(desk.bench, OWN, ["issues", "docs", "notes"])
 
     expect(rereads(db)).toEqual([waiting("docs", 0), waiting("issues", 0)])
+  })
+})
+
+describe("a stream's read and its re-read", () => {
+  test("an item that failed in a read is fetched again after 600,000 ms and not after 599,999, and is failing no longer once it was read", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker
+      .stream("issues")
+      .yields({ events: [issue("a")], failures: [{ source: SOURCE, kind: "issue", objectId: "b", reason: "item_unread" }] })
+      .answers("b", issue("b"))
+    const desk = openDesk(tracker)
+    const { db, clock } = desk.bench
+    queueStreams(desk.bench, OWN, ["issues"])
+
+    await readsDue(desk)
+    const read = { failures: failing(db), rereads: rereads(db), fetched: fetched(tracker) }
+    clock.advance(599_999)
+    await readsDue(desk)
+    const early = fetched(tracker)
+    clock.advance(1)
+    await readsDue(desk)
+
+    // Set aside at its first failure, as the cursor moved past it: the re-read looked at once, and waits for the item's time.
+    expect(read).toEqual({ failures: [failed("b", "item_unread", 1, after(600_000))], rereads: [waiting("issues", 600_000)], fetched: [] })
+    expect(early).toEqual([])
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(headOf(db, "b")).toMatchObject({ op: "upsert", stream: "issues" })
+    expect(failing(db)).toEqual([])
+    expect(rereads(db)).toEqual([])
   })
 })

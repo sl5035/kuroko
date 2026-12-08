@@ -8,14 +8,15 @@ import { queueStreams, SYNC_JOB, syncRequest } from "./accounts"
 import { CHECK_JOB, checkRequest, ownAccount } from "./check"
 import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
+import { queueRefetches } from "./refetch"
 import { isRead, type AccountStops } from "./syncJob"
 
 /** How long after one check of an account's credential the next falls due, in milliseconds. */
 export const CHECK_EVERY_MS = 86_400_000
 
 /**
- * Asks for a read, due at once, of every stream of the account that is read, or of every such account when none is named.
- * A read that is under way is left to end by itself.
+ * Asks for a read, due at once, of every stream of the account that is read, or of every such account when none is named, and
+ * for each such stream's re-read where one is owed. A read that is under way is left to end by itself.
  */
 export function queueReads(seams: { db: Db; clock: Clock; random: Random }, accountId?: string): void {
   const { db } = seams
@@ -27,6 +28,7 @@ export function queueReads(seams: { db: Db; clock: Clock; random: Random }, acco
       // A read under way that fails is counted once and waits its minute; asked for again, it would fail twice and wait five.
       const waiting = state.streams.filter((stream) => openJob(db, SYNC_JOB, syncRequest(id, stream).key)?.status !== "running")
       queueStreams(seams, id, waiting)
+      queueRefetches(seams, id, state.streams)
     }
   })
 }
