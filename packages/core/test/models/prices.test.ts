@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
 import { describe, expect, test } from "vitest"
 import { CATALOG } from "../../src/models/catalog"
 import { PRICE_LIST_SCHEMA, priceListOf, type PriceList } from "../../src/models/priceList"
 import { listedPrice, PRICE_LIST } from "../../src/models/prices"
 import { PROVIDER_NAMES, type ProviderName } from "../../src/models/types"
+import { runProcess } from "../platform/support"
 
 // What a made-up copy says of where and when it was read.
 const READ = { source: "https://example.com/made-up-prices.json", commit: "0123456789abcdef0123456789abcdef01234567", readOn: "2026-12-06" }
@@ -199,4 +202,24 @@ describe("listedPrice", () => {
     expect(listedPrice("anthropic", "claude-sonnet-5-5")).toBeDefined()
     expect(listedPrice("openai", "claude-sonnet-5-5")).toBeUndefined()
   })
+})
+
+describe("pnpm prices", () => {
+  const listFile = path.resolve(import.meta.dirname, "../../src/models/prices.generated.json")
+  const usage = `usage: pnpm prices <file> <commit> <day>
+
+  Writes packages/core/src/models/prices.generated.json from <file>, a copy of LiteLLM's model_prices_and_context_window.json
+  at <commit> of https://github.com/BerriAI/litellm, read on <day> (YYYY-MM-DD, in UTC). It fetches nothing. To download a copy:
+  curl -fsSL -o <file> https://raw.githubusercontent.com/BerriAI/litellm/<commit>/model_prices_and_context_window.json
+`
+
+  test.each([[[]], [["a-copy.json", "311ff90e", "2026-12-06", "more"]]])(
+    "given %j prints its usage, which ends a sentence before the command that downloads a copy, exits with 2 and writes nothing",
+    async (args) => {
+      const listed = fs.readFileSync(listFile, "utf8")
+
+      expect(await runProcess("scripts/prices.ts", args)).toEqual({ status: 2, stdout: "", stderr: usage })
+      expect(fs.readFileSync(listFile, "utf8")).toBe(listed)
+    }
+  )
 })

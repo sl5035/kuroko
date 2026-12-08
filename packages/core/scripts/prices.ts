@@ -6,7 +6,7 @@ const LIST_FILE = path.resolve(import.meta.dirname, "../src/models/prices.genera
 const USAGE = `usage: pnpm prices <file> <commit> <day>
 
   Writes packages/core/src/models/prices.generated.json from <file>, a copy of LiteLLM's model_prices_and_context_window.json
-  at <commit> of https://github.com/BerriAI/litellm, read on <day> (YYYY-MM-DD, in UTC). It fetches nothing; a copy is
+  at <commit> of https://github.com/BerriAI/litellm, read on <day> (YYYY-MM-DD, in UTC). It fetches nothing. To download a copy:
   curl -fsSL -o <file> https://raw.githubusercontent.com/BerriAI/litellm/<commit>/model_prices_and_context_window.json
 `
 
