@@ -64,6 +64,14 @@ export class RunAnswers {
     for (const n of answer.urls.keys()) if (!cited.has(n)) answer.urls.delete(n)
   }
 
+  /**
+   * Lets go of the address of every source the answers the core says changed cite, asked for or only heard of: the core
+   * names an answer as it loses its lines or as it goes. One the app asked for stays listed.
+   */
+  changed(answerIds: readonly string[]): void {
+    for (const answerId of answerIds) this.answers.get(answerId)?.urls.clear()
+  }
+
   /** Lets go of an answer the core no longer has: it is listed no more, and no source of it is opened. */
   forget(answerId: string): void {
     this.answers.delete(answerId)

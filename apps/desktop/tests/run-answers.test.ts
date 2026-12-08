@@ -122,13 +122,31 @@ describe("the answers of this run", () => {
     expect(keptOf(answers, "a1")).toEqual([TICKET, THREAD])
   })
 
-  it("take up no answer for being read back: one they hold nothing of takes the place of none they heard of", () => {
+  // The core names an answer as it loses its lines or as it goes, and never one that keeps them.
+  it("keep no address of an answer the core says changed, whether the app asked for it or only heard of it, and list it still", () => {
+    const answers = citingBoth("a1", "a2")
+    answers.cited("a3", [{ n: 1, url: TICKET }])
+
+    answers.changed(["a1", "a3"])
+    // An answer is heard of before the app is told its id, so one only heard of can turn out to be the app's own.
+    answers.asked("a3")
+
+    expect(keptOf(answers, "a1")).toEqual([null, null])
+    expect(keptOf(answers, "a2")).toEqual([TICKET, THREAD])
+    expect(answers.sourceOf("a3", 1)).toBeNull()
+    expect(answers.ids()).toEqual(["a1", "a2", "a3"])
+  })
+
+  it.each([
+    ["read back", (answers: RunAnswers) => answers.readBack({ answerId: "never-heard-of", state: "cited", lines: [{ citations: [1] }] })],
+    ["said to have changed", (answers: RunAnswers) => answers.changed(["never-heard-of"])]
+  ])("take up no answer for being %s: one they hold nothing of takes the place of none they heard of", (_how, tell) => {
     const answers = new RunAnswers()
     answers.cited("first", [{ n: 1, url: TICKET }])
     for (let heard = 1; heard <= 19; heard++) answers.cited(`elsewhere-${heard}`, [{ n: 1, url: THREAD }])
 
-    answers.readBack({ answerId: "never-heard-of", state: "cited", lines: [{ citations: [1] }] })
-    // The twentieth answer heard of is told of once more: were the one read back held too, the first would go for it.
+    tell(answers)
+    // The twentieth answer heard of is told of once more: were the one told of held too, the first would go for it.
     answers.cited("elsewhere-19", [{ n: 1, url: THREAD }])
     answers.asked("first")
 

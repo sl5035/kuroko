@@ -24,10 +24,10 @@ export interface CoreRelayDeps {
   /** The shell's meeting. Of what a core that stops under it leaves of it, the windows hear from the shell. */
   meeting: Pick<MeetingController, "interruptedBy">
   /**
-   * The answers of this run: told of each one the app asks for, of the sources one cites, of each one as it is read back,
-   * and of one the core has no more.
+   * The answers of this run: told of each one the app asks for, of the sources one cites, of those the core says changed,
+   * of each one as it is read back, and of one the core has no more.
    */
-  answers: Pick<RunAnswers, "asked" | "cited" | "readBack" | "askedAmong" | "forget">
+  answers: Pick<RunAnswers, "asked" | "cited" | "changed" | "readBack" | "askedAmong" | "forget">
   windows: Pick<WindowManager, "broadcast">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
@@ -171,8 +171,12 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
       const said = { event, params } as CoreEvent
       // Kept before any window hears of a source, so the one a window then asks to have opened is known here.
       if (said.event === "answer.citations") answers.cited(said.params.answerId, said.params.citations)
-      // The core names the answers that changed and not how: of each the app asked for, the shell asks whether it is still there.
-      if (said.event === "answers.changed") for (const answerId of answers.askedAmong(said.params.answerIds)) void read({ answerId })
+      if (said.event === "answers.changed") {
+        // Each lost its lines or went, by the protocol's word: a window that hears of it finds no address of it left to open.
+        answers.changed(said.params.answerIds)
+        // The core names the answers that changed and not how: of each the app asked for, the shell asks whether it is still there.
+        for (const answerId of answers.askedAmong(said.params.answerIds)) void read({ answerId })
+      }
       if (!withheld(said)) windows.broadcast("core:event", said)
     })
   }

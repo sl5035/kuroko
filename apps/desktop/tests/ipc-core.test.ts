@@ -167,6 +167,7 @@ function bridge(core = supervised(), interruptedBy: (said: unknown) => boolean =
     asked: vi.fn((_answerId: string) => {}),
     cited: vi.fn((_answerId: string, _citations: unknown) => {}),
     readBack: vi.fn((_answer: unknown) => {}),
+    changed: vi.fn((_answerIds: readonly string[]) => {}),
     askedAmong: vi.fn((_answerIds: readonly string[]): string[] => []),
     forget: vi.fn((_answerId: string) => {})
   }
@@ -858,6 +859,20 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(answers.forget).toHaveBeenCalledExactlyOnceWith("a2")
   })
 
+  // A window that hears that an answer changed is to find no address left of what it cited, whoever asked for it.
+  it("is every answer the core says changed, asked for or only heard of, noted before any window is told of the change", async () => {
+    const { client, answers, sent } = await readyBridge()
+    const toldBefore: number[] = []
+    answers.changed.mockImplementation(() => void toldBefore.push(sent("core:event").length))
+    const changed = { answerIds: ["a1", "elsewhere"] }
+
+    client.emit("answers.changed", changed)
+
+    expect(answers.changed).toHaveBeenCalledExactlyOnceWith(changed.answerIds)
+    expect(toldBefore).toEqual([0])
+    expect(sent("core:event")).toEqual([{ event: "answers.changed", params: changed }])
+  })
+
   it("is that a source of an answer which went with its meeting is opened no more, and that no window is listed that answer", async () => {
     const core = supervised()
     const answers = new RunAnswers()
@@ -877,15 +892,16 @@ describe("what the relay notes of the answers the app asks for", () => {
         if (method === "answer.get" && gone.has((params as { answerId: string }).answerId)) {
           throw new RpcError("not_found", "no answer has that id")
         }
-        return method === "answer.get" ? STORED : {}
+        return method === "answer.get" ? { ...STORED, lines: [] } : {}
       })
     )
     const opened: string[] = []
     const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
     await relay.call("answer.ask", QUESTION)
     client.emit("answer.citations", CITED)
+    const whileCited = await open({ answerId: "a1", n: 1 })
 
-    // Named while the core still has it with its lines, the answer stays, and so does the source a line of it cites.
+    // Named while the core still has it, the answer stays: what it lost is its lines, and with them every source it cited.
     client.emit("answers.changed", { answerIds: ["a1"] })
     await settle()
     const whileStored = { ids: answers.ids(), opened: await open({ answerId: "a1", n: 1 }) }
@@ -893,7 +909,8 @@ describe("what the relay notes of the answers the app asks for", () => {
     client.emit("answers.changed", { answerIds: ["a1"] })
     await settle()
 
-    expect(whileStored).toEqual({ ids: ["a1"], opened: true })
+    expect(whileCited).toBe(true)
+    expect(whileStored).toEqual({ ids: ["a1"], opened: false })
     expect(answers.ids()).toEqual([])
     expect(await open({ answerId: "a1", n: 1 })).toBe(false)
     expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
@@ -919,12 +936,14 @@ describe("what the relay notes of the answers the app asks for", () => {
   async function readingBack(stored: MethodResult<"answer.get">) {
     const core = supervised()
     const answers = new RunAnswers()
+    /** The deadlines of the calls that are with the core. */
+    const deadlines = heldTimers()
     const relay = relayCore({
       core: core.supervisor,
       meeting: NO_MEETING,
       answers,
       windows: { broadcast: () => {} },
-      setTimer: heldTimers().setTimer,
+      setTimer: deadlines.setTimer,
       logger: { warn: () => {}, error: () => {} }
     })
     core.supervisor.start()
@@ -939,7 +958,7 @@ describe("what the relay notes of the answers the app asks for", () => {
     const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn } })
     /** Whether each of the answer's two sources was opened when a window asked for it, the ticket first. */
     const openBoth = async (): Promise<boolean[]> => [await open({ answerId: "a1", n: 1 }), await open({ answerId: "a1", n: 2 })]
-    return { relay, client, answers, openBoth, opened, warn }
+    return { relay, client, answers, openBoth, opened, warn, deadlines: deadlines.waiting }
   }
 
   // A source the answer's model was sent is deleted: the core erases the answer's lines, keeps the answer and names it.
@@ -961,13 +980,32 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(answers.ids()).toEqual(["a1"])
   })
 
-  it("is that an answer which is read back with its lines keeps its sources, whether the shell or a window read it back", async () => {
+  // The core names an answer only as it loses its lines or as it goes, so its word is enough: no read of it is waited for.
+  it("is that no source of an answer the core says changed is opened from then on, whatever comes of the shell's read of it", async () => {
+    const { relay, client, answers, openBoth, opened, deadlines } = await readingBack(BOTH_STORED)
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+    // A core that is stuck says nothing more.
+    client.call.mockReturnValue(new Promise(() => {}))
+
+    client.emit("answers.changed", { answerIds: ["a1"] })
+    await settle()
+    const whileReading = await openBoth()
+    deadlines[0].fn()
+    await settle()
+
+    expect(whileReading).toEqual([false, false])
+    expect(await openBoth()).toEqual([false, false])
+    expect(opened).toEqual([])
+    expect(answers.ids()).toEqual(["a1"])
+  })
+
+  // The shell reads an answer back by itself only once the core has named it, which the core does as the answer loses its lines.
+  it("is that an answer which a window reads back with its lines keeps its sources", async () => {
     const { relay, client, openBoth, opened } = await readingBack(BOTH_STORED)
     await relay.call("answer.ask", QUESTION)
     client.emit("answer.citations", BOTH_LINKED)
 
-    client.emit("answers.changed", { answerIds: ["a1"] })
-    await settle()
     await relay.call("answer.get", { answerId: "a1" })
 
     expect(await openBoth()).toEqual([true, true])

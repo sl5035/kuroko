@@ -32,6 +32,7 @@ const DONE: MeetingReply = { ok: true }
 const NO_ANSWERS = {
   asked: (): void => {},
   cited: (): void => {},
+  changed: (): void => {},
   readBack: (): void => {},
   askedAmong: (): string[] => [],
   forget: (): void => {}
