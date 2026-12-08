@@ -410,6 +410,20 @@ describe("the labelled meeting, replayed with its times on a fake clock", () => 
     ])
   })
 
+  test("shows the classifier all the lines said before a turn when there are fewer than six, the other side's and the user's", async () => {
+    const replay = await replayed()
+    const [message] = replay.requests.filter(({ turn }) => turn === "migrationOwner").map((asked) => asked.message)
+
+    expect(replay.lines.filter(({ seq }) => seq < (recordOf(replay, "migrationOwner")?.firstSeq ?? 0))).toHaveLength(2)
+    expect(message?.split("\n")).toEqual([
+      "<before>",
+      "Them: Okay, can you all hear me?",
+      "You: Yes, loud and clear.",
+      "</before>",
+      "<heard>Who owns the billing migration now?</heard>"
+    ])
+  })
+
   test("takes only the other side's lines: none of the user's is heard, and every record runs from a line of the other side to another", async () => {
     const replay = await replayed()
     const usersLines = replay.lines.filter(({ channel }) => channel === "microphone").map(({ text }) => text)
