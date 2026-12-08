@@ -802,6 +802,35 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [], speech: [] })
   })
 
+  test("records an answer's reads as one entry with every excerpt and its question, and sends one call of the answer model, the checks of its line and the question's embedding", async () => {
+    const core = await answeringCore()
+    // The workspace's own embedding calls carry the moment the clock stood at: what the answer sent and read comes after it.
+    core.platform.clock.advance(1)
+    const since = new Date(core.platform.clock.now()).toISOString()
+    core.llm.reply(recordReply).checkReply(confirming)
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const read = ownConnection(core).all<{ source: string; title: string }>(
+      "SELECT c.source, c.title FROM read_audit r JOIN chunk c ON c.id = r.chunk_id WHERE r.purpose_ref = ? ORDER BY r.seq",
+      answer.answerId
+    )
+    const checks = core.llm.requests.filter(isLineCheck).length
+    expect(read.length).toBeGreaterThanOrEqual(2)
+    expect(checks).toBe(answer.lines.length)
+    expect(await core.client.call("audit.reads", { since })).toEqual({
+      reads: [{ at: since, actor: "answer", purposeRef: answer.answerId, question: OWNER_QUESTION, reads: read.length, excerpts: read }]
+    })
+    expect(await core.client.call("audit.sends", { since })).toEqual({
+      models: [
+        { provider: "openai", role: "answer.fast", calls: 1, failed: 0, lastAt: since },
+        { provider: "openai", role: "classify", calls: checks, failed: 0, lastAt: since },
+        { provider: "openai", role: "embed", calls: 1, failed: 0, lastAt: since }
+      ],
+      speech: []
+    })
+  })
+
   test("writes none of the questions, of the replies or of the workspace's text to its log", async () => {
     const core = await answeringCore()
     const db = ownConnection(core)

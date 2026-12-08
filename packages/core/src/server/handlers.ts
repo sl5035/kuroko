@@ -17,6 +17,7 @@ import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
+import { auditHandlers } from "./audit"
 import type { Backups } from "./backups"
 import { type DevDependencies, devHandlers } from "./dev"
 import { diagnosticsHandlers } from "./diagnostics"
@@ -175,6 +176,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...sessionHandlers(sessionService),
     ...meetingsHandlers({ db, meetingLog, logger, standing: sessionService.standing }),
     ...suggestionHandlers(dependencies),
+    ...auditHandlers(dependencies),
     ...devHandlers(dependencies)
   }
 }

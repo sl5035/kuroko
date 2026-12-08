@@ -90,6 +90,8 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   // The loaded core's answer was asked for, so it is shown already: opening it, or taking a chip of it away, changes nothing.
   "suggestion.open": ({ answerId }) => ({ answerId }),
   "suggestion.dismiss": ({ answerId }) => ({ answerId }),
+  "audit.sends": () => ({ since: "2026-10-01T00:00:00.000Z" }),
+  "audit.reads": () => ({ since: "2026-10-01T00:00:00.000Z", limit: 5 }),
   "dev.seed": () => ({ path: SMALL_WORKSPACE }),
   "dev.embedQuestion": () => ({ text: "How many quolls were counted?" }),
   // A line that cites an excerpt its pack lacks is dropped in code: the call is answered by a core that holds no key.

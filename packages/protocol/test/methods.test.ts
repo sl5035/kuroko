@@ -461,6 +461,35 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "suggestion.get": { params: {}, result: { chip: CHIP, paused: false } },
   "suggestion.open": { params: { answerId: "01JE0ANSWER" }, result: {} },
   "suggestion.dismiss": { params: { answerId: "01JE0ANSWER" }, result: {} },
+  "audit.sends": {
+    params: { since: TIME },
+    result: {
+      models: [
+        { provider: "openai", role: "answer.fast", calls: 12, failed: 1, lastAt: LATER },
+        { provider: "openai", role: "embed", calls: 13, failed: 0, lastAt: LATER }
+      ],
+      speech: [{ provider: "deepgram", channel: "system", streams: 2, audioMs: 1_830_000, keyterms: 1, lastAt: LATER }]
+    }
+  },
+  "audit.reads": {
+    params: { since: TIME, limit: 20 },
+    result: {
+      reads: [
+        {
+          at: LATER,
+          actor: "answer",
+          purposeRef: "made-up-answer",
+          question: "Who owns the billing migration now?",
+          reads: 3,
+          excerpts: [
+            { source: "linear", title: "ENG-101 Migrate billing to the new ledger service" },
+            { source: null, title: null }
+          ]
+        },
+        { at: TIME, actor: "dev.checkLine", purposeRef: null, question: null, reads: 1, excerpts: [{ source: "slack", title: "launch" }] }
+      ]
+    }
+  },
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
@@ -546,13 +575,15 @@ describe("the method table", () => {
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS,
+      "audit.sends",
+      "audit.reads",
       "dev.seed",
       "dev.embedQuestion",
       "dev.checkLine"
     ])
   })
 
-  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
+  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, and see what was sent from this Mac and what was read from the memory", () => {
     const forWindows = [
       "health",
       "doctor.run",
@@ -577,7 +608,9 @@ describe("the method table", () => {
       "usage.budget",
       "session.get",
       ...MEETINGS_METHODS,
-      ...SUGGESTION_METHODS
+      ...SUGGESTION_METHODS,
+      "audit.sends",
+      "audit.reads"
     ]
 
     expect(WINDOW_METHODS).toEqual(forWindows)
@@ -2627,6 +2660,82 @@ describe("the method table", () => {
     })
   })
 
+  describe("audit.sends", () => {
+    const { params, result } = METHODS["audit.sends"]
+    const SENT = SAMPLES["audit.sends"].result
+    const [CALLS] = SENT.models
+    const [STREAMS] = SENT.speech
+
+    it("takes a result of nothing sent", () => {
+      expect(result.parse({ models: [], speech: [] })).toStrictEqual({ models: [], speech: [] })
+    })
+
+    it.each([
+      ["no time to count from", {}],
+      ["a time without its milliseconds", { since: "2026-03-02T09:00:00Z" }],
+      ["a date alone", { since: "2026-03-02" }],
+      ["a limit, which only the reads take", { since: TIME, limit: 5 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["calls without their provider", { ...SENT, models: [{ ...CALLS, provider: undefined }] }],
+      ["calls without the count of those that failed", { ...SENT, models: [{ ...CALLS, failed: undefined }] }],
+      ["a fractional count of calls", { ...SENT, models: [{ ...CALLS, calls: 1.5 }] }],
+      ["calls with what they cost, which Usage says", { ...SENT, models: [{ ...CALLS, costUsd: 0.04 }] }],
+      ["calls whose last is not a time", { ...SENT, models: [{ ...CALLS, lastAt: "yesterday" }] }],
+      ["streams of a channel no meeting has", { ...SENT, speech: [{ ...STREAMS, channel: "both" }] }],
+      ["the terms a stream was sent in place of their count", { ...SENT, speech: [{ ...STREAMS, keyterms: ["Tallybrook"] }] }],
+      ["a negative length of audio", { ...SENT, speech: [{ ...STREAMS, audioMs: -1 }] }],
+      ["no streams, which are an empty list when none was opened", { models: SENT.models }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("audit.reads", () => {
+    const { params, result } = METHODS["audit.reads"]
+    const READS = SAMPLES["audit.reads"].result
+    const [READ] = READS.reads
+
+    it("takes no limit, which the core then chooses, and a limit of 1 to 200", () => {
+      for (const value of [{ since: TIME }, { since: TIME, limit: 1 }, { since: TIME, limit: 200 }]) {
+        expect(params.parse(value)).toStrictEqual(value)
+      }
+    })
+
+    it.each([
+      ["a limit of 0", { since: TIME, limit: 0 }],
+      ["a limit of 201", { since: TIME, limit: 201 }],
+      ["a fractional limit", { since: TIME, limit: 2.5 }],
+      ["a limit written as a string", { since: TIME, limit: "5" }],
+      ["no time to read from", { limit: 5 }],
+      ["a time without its milliseconds", { since: "2026-03-02T09:00:00Z" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("takes a result of no read, and a read whose every excerpt is gone", () => {
+      const gone = { reads: [{ ...READ, excerpts: [{ source: null, title: null }] }] }
+
+      expect(result.parse({ reads: [] })).toStrictEqual({ reads: [] })
+      expect(result.parse(gone)).toStrictEqual(gone)
+    })
+
+    it.each([
+      ["a read without who read", { reads: [{ ...READ, actor: undefined }] }],
+      ["a read without its question, which is null when no answer is kept for it", { reads: [{ ...READ, question: undefined }] }],
+      ["a read whose time is a date alone", { reads: [{ ...READ, at: "2026-03-02" }] }],
+      ["a negative count of reads", { reads: [{ ...READ, reads: -1 }] }],
+      ["an excerpt with its text", { reads: [{ ...READ, excerpts: [{ source: "linear", title: "ENG-101", text: "Theo owns it." }] }] }],
+      ["an excerpt without its title, which is null when it is gone", { reads: [{ ...READ, excerpts: [{ source: "linear" }] }] }],
+      ["an excerpt by its chunk's id in place of its source and title", { reads: [{ ...READ, excerpts: ["made-up-chunk"] }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   it.each(METHOD_NAMES)("isMethodName knows %s", (name) => {
     expect(isMethodName(name)).toBe(true)
   })
@@ -2690,6 +2799,8 @@ describe("the method table", () => {
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
       | (typeof SUGGESTION_METHODS)[number]
+      | "audit.sends"
+      | "audit.reads"
       | "dev.seed"
       | "dev.embedQuestion"
       | "dev.checkLine"
@@ -2883,6 +2994,22 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"meetings.delete">>().toEqualTypeOf<{ meetingId: string }>()
     expectTypeOf<MethodResult<"meetings.delete">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"audit.sends">>().toEqualTypeOf<{ since: string }>()
+    expectTypeOf<MethodResult<"audit.sends">>().toEqualTypeOf<{
+      models: { provider: string; role: string; calls: number; failed: number; lastAt: string }[]
+      speech: { provider: string; channel: MeetingChannel; streams: number; audioMs: number; keyterms: number; lastAt: string }[]
+    }>()
+    expectTypeOf<MethodParams<"audit.reads">>().toEqualTypeOf<{ since: string; limit?: number | undefined }>()
+    expectTypeOf<MethodResult<"audit.reads">>().toEqualTypeOf<{
+      reads: {
+        at: string
+        actor: string
+        purposeRef: string | null
+        question: string | null
+        reads: number
+        excerpts: { source: string | null; title: string | null }[]
+      }[]
+    }>()
   })
 
   it("gives the methods of the chip their own parameter and result types", () => {

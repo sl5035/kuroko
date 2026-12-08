@@ -299,6 +299,9 @@ export const DOCTOR_CHECK_SCHEMA = z.strictObject({
 
 export type DoctorCheck = z.output<typeof DOCTOR_CHECK_SCHEMA>
 
+/** The most reads `audit.reads` answers with. */
+export const MOST_AUDIT_READS = 200
+
 // A plain code as the core keeps one: a failure's code, a job's kind, a table's name.
 const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/)
 const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -857,6 +860,62 @@ export const METHODS = {
   // Takes the chip away: its topic gets no chip again, and three chips in a row dismissed or expired pause chips. Nothing for a
   // chip that has gone.
   "suggestion.dismiss": { params: ANSWER_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // What was sent from this Mac at `since` or later, by provider and kind, with no content: the model calls made or tried,
+  // by role (a call an open breaker turned away is none), and the speech-to-text streams, by channel.
+  "audit.sends": {
+    params: z.strictObject({ since: TIME_SCHEMA }),
+    result: z.strictObject({
+      models: z.array(
+        z.strictObject({
+          provider: z.string(),
+          role: z.string(),
+          calls: COUNT_SCHEMA,
+          // Of them, those that did not end well: refused, failed, cut off or called off.
+          failed: COUNT_SCHEMA,
+          lastAt: TIME_SCHEMA
+        })
+      ),
+      speech: z.array(
+        z.strictObject({
+          provider: z.string(),
+          channel: MEETING_CHANNEL_SCHEMA,
+          streams: COUNT_SCHEMA,
+          audioMs: COUNT_SCHEMA,
+          // Of them, those that were also sent names to listen for: the user's own terms and names from the sources.
+          keyterms: COUNT_SCHEMA,
+          lastAt: TIME_SCHEMA
+        })
+      )
+    }),
+    window: true,
+    dev: false
+  },
+  // What was read from the memory at `since` or later, newest first: an entry for each answer, or for each read that served
+  // none, with every excerpt read as it stands now, or as gone.
+  "audit.reads": {
+    params: z.strictObject({ since: TIME_SCHEMA, limit: z.int().min(1).max(MOST_AUDIT_READS).optional() }),
+    result: z.strictObject({
+      reads: z.array(
+        z.strictObject({
+          // When the first of its excerpts was read.
+          at: TIME_SCHEMA,
+          // Who read: "answer", "dev.checkLine", or another part of Kuroko by the name it records.
+          actor: z.string(),
+          // What the read was for, as the reader named it: an answer's id; null for a read that named nothing.
+          purposeRef: z.string().nullable(),
+          // The question of the answer it was for, while that answer is kept; null otherwise.
+          question: z.string().nullable(),
+          // How many excerpts were read, one read twice counted twice.
+          reads: COUNT_SCHEMA,
+          // Each excerpt once, in the order first read: its source and title now; both null for one that is gone, or whose
+          // account is being removed.
+          excerpts: z.array(z.strictObject({ source: z.string().nullable(), title: z.string().nullable() }))
+        })
+      )
+    }),
+    window: true,
+    dev: false
+  },
   // Loads a folder of made-up events as an account named after the folder, and answers once all of it can be searched.
   "dev.seed": {
     params: z.strictObject({ path: z.string().startsWith("/") }),
