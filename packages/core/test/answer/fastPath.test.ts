@@ -2129,6 +2129,35 @@ describe("packedRecord", () => {
     expect(unsaid).toBeUndefined()
   })
 
+  test("leaves out an earlier value its chunk does not say, written in small letters, which the check of names does not read", async () => {
+    // Made in the state backlog and in review a day later, with no change of state its tracker recorded: no text of it says backlog.
+    const backlog = trackedTicket(0, {
+      fields: { status: "backlog", assignee: "Maya Okafor", dueDate: "2026-12-18" },
+      refs: { assignee: [personRef("linear", "u-maya")], status: "s-backlog" }
+    })
+    const reviewed = trackedTicket(1, {
+      fields: { status: "In Review", assignee: "Theo Brandt", dueDate: "2026-12-18" },
+      refs: { assignee: [personRef("linear", "u-theo")], status: "s-review" }
+    })
+    const bench = await cutBench([backlog, reviewed])
+
+    const record = packedRecord(upToDateAfter(bench).seams, "ENG-142")
+
+    const chunks = ownUnitChunks(bench.db, TICKET)
+    const said = recordLines(subjectFacts(bench.db, SUBJECT)).map(({ text }) => text)
+    expect(said).toContain("status: backlog, from when it was made, until a later change")
+    expect(chunks.map(({ text }) => text.toLowerCase().includes("backlog"))).toEqual([false])
+    expect(record).toEqual({
+      chunk: chunks[0],
+      lines: [
+        { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+        { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true },
+        { text: "status: In Review, holds today", at: "2026-12-01", ownTime: false },
+        { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+      ]
+    })
+  })
+
   test("rests every line on a claim read from the item itself, in whatever role", async () => {
     const bench = await trackedBench()
     const { seams } = upToDateAfter(bench)
