@@ -45,6 +45,8 @@ import { createSessionService } from "./server/session"
 import { chooseStt, type SttProviderTable } from "./server/stt"
 import {
   correctVectorTimes,
+  deleteUnshownLeftovers,
+  eraseUnshownAnswers,
   failRunningAnswers,
   listAccounts,
   MIGRATIONS,
@@ -251,8 +253,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
 }
 
 /**
- * Erases what a process that died left of the meetings that were not to be kept, in a database that is about to be migrated.
- * A migration is run behind a copy of the database: erased only once the store is open, such a meeting would stay in the copy.
+ * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
+ * migrated. A migration is run behind a copy of the database: erased only once the store is open, either would stay in the copy.
  */
 function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
@@ -260,6 +262,8 @@ function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
     if (schemaVersion(db) >= MIGRATIONS.length) return
     const erased = deleteUnkeptLeftovers(db)
     if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
+    const answers = deleteUnshownLeftovers(db)
+    if (answers > 0) logger.info("answer", "unshown_erased", { answers })
   } finally {
     db.close()
   }
@@ -533,6 +537,13 @@ async function serve(parts: Parts): Promise<Core> {
 function settleWhatADeadCoreLeft({ db, clock, random, logger }: Pick<Platform, "clock" | "random" | "logger"> & { db: Db }): void {
   const answers = failRunningAnswers(db, INTERRUPTED)
   if (answers > 0) logger.info("answer", "interrupted", { answers })
+  // An answer prepared before anyone asked and never shown has nobody left to show it to: it goes, as at its meeting's end.
+  const unshown = db.transaction(() => {
+    const erased = eraseUnshownAnswers(db).length
+    if (erased > 0) truncateLogSoon({ db, clock, random })
+    return erased
+  })
+  if (unshown > 0) logger.info("answer", "unshown_erased", { answers: unshown })
   const vectors = db.transaction(() => {
     const removed = removeOrphanVectors(db)
     // A vector is made of what its chunk said, and the chunk may have gone with a deletion: the log file is emptied as after any erasure.

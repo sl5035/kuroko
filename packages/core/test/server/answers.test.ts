@@ -1,24 +1,50 @@
 import { NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import type { AnswerEvent } from "../../src/answer/engine"
 import { createQueryEmbedder, createRetriever } from "../../src/index/retrieval"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import type { LlmRequest, LlmToolCall, ProviderName } from "../../src/models/types"
-import { answerHandlers, createAnswers } from "../../src/server/answers"
+import { answerHandlers, type Answers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
 import { settingsHandlers } from "../../src/server/settings"
 import {
   appendMeetingLine,
+  deleteAccountRows,
   eraseAnswersFrom,
   finishAnswer,
   insertAnswer,
   insertMeeting,
+  isAnswerHidden,
   readAnswer,
   type Db,
   type MeetingChannel
 } from "../../src/store/index"
 import { confirming, isLineCheck } from "../../src/testing/index"
-import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, upToDateOn, verdict } from "../answer/support"
-import { ACCOUNT } from "../ingest/support"
-import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
+import {
+  chunkTitled,
+  DESIGN_TITLE,
+  KICKOFF_TITLE,
+  OWNER_ISSUE,
+  OWNER_TITLE,
+  QUESTION,
+  seededBench,
+  Told as Observed,
+  upToDateOn,
+  verdict
+} from "../answer/support"
+import { ACCOUNT, append, type Bench, removal } from "../ingest/support"
+import {
+  errorOf,
+  eventLoopTurn,
+  excerptTitled,
+  greetedPeer,
+  KEYWORD_LEGS,
+  modelsOver,
+  type Peer,
+  requestOf,
+  serveRpc,
+  successOf
+} from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
 const ANSWER_EVENTS = ["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"]
@@ -47,6 +73,8 @@ async function answering(keys: ProviderName[] = ["openai"], { followUp = false }
   const retrieve = createRetriever({ ...bench, models })
   // The server is made of the handlers, and the handlers of what publishes on the server.
   let publish: RpcServer["publish"] = () => {}
+  // What the answers publish, kept as it is published: the connection hears the same a moment later.
+  const published: { event: string; params: unknown }[] = []
   // No session runs here: a meeting these tests ask in holds the lines they store, and nothing was heard beyond them.
   const saidTo = (): undefined => undefined
   const answers = createAnswers({
@@ -55,7 +83,10 @@ async function answering(keys: ProviderName[] = ["openai"], { followUp = false }
     retrieve,
     bringUpToDate: upToDateOn(bench),
     saidTo,
-    publish: (event, params) => publish(event, params),
+    publish(event, params) {
+      published.push({ event, params })
+      publish(event, params)
+    },
     ...(followUp ? { followUp: { embedQueries: createQueryEmbedder({ ...bench, models }), deepTakesTools: () => true } } : {})
   })
   const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
@@ -63,7 +94,7 @@ async function answering(keys: ProviderName[] = ["openai"], { followUp = false }
   publish = rpc.publish
   const peer = await greetedPeer(socketPath)
   await peer.request("listen", "events.subscribe", { topics: ANSWER_EVENTS })
-  return { bench, answers, llm: providers.openai, peer, logs: [logger, bench.logger] }
+  return { bench, answers, llm: providers.openai, peer, published, logs: [logger, bench.logger] }
 }
 
 /** The number the one request the stand-in was sent gives to the excerpt with this title: the number a reply cites it by. */
@@ -701,5 +732,290 @@ describe("answer.get", () => {
     const { peer } = await answering()
 
     expect(await peer.request(2, "answer.get", { answerId: "wombat-value" })).toEqual(errorOf(2, "not_found", NO_ANSWER))
+  })
+})
+
+describe("createAnswers, for an answer prepared before anyone asked", () => {
+  const MEETING = "meeting-1"
+  // The issue the answers cite: once it is deleted, nothing it says may reach a connection or a log.
+  const ITEM_WORDS = [OWNER_TITLE, "Theo Brandt", "Maya Okafor", "invoice and payment writes", "In Review"]
+
+  /** The answer methods, over a store that also holds the meeting the answers are prepared in, where the other side asked the question. */
+  async function preparing() {
+    const answered = await answering()
+    const { db } = answered.bench
+    insertMeeting(db, { id: MEETING, title: "Billing sync", startedAt: ASKED_AT, keep: true })
+    appendMeetingLine(db, {
+      meetingId: MEETING,
+      seq: 1,
+      channel: "system",
+      startMs: 3_100,
+      endMs: 4_000,
+      text: QUESTION,
+      words: null,
+      echo: false,
+      createdAt: ASKED_AT
+    })
+    return answered
+  }
+
+  /** Prepares an answer to the question the other side asked, with an observer that keeps what it is told of it. */
+  function prepared(answers: Answers) {
+    const observed = new Observed()
+    return { answerId: answers.prepare(QUESTION, MEETING, observed.sink), observed }
+  }
+
+  /** Lets the answers be worked out until the observer has been told an event that `wanted` takes. */
+  async function until(observed: Observed, wanted: (event: AnswerEvent) => boolean): Promise<void> {
+    while (!observed.events.some(wanted)) await eventLoopTurn()
+  }
+
+  /** The outcomes of the calls to the answer model made for an answer, as the meter keeps them. */
+  function answerModelCalls(db: Db, answerId: string): unknown[] {
+    return db.all("SELECT outcome FROM model_call WHERE role = 'answer.fast' AND purpose_ref = ?", answerId)
+  }
+
+  test("stores a prepared answer as suggested and hidden, asks its model, and publishes nothing of it while it runs or after it ends", async () => {
+    const { bench, answers, llm, published } = await preparing()
+    llm.reply(ownerReply)
+
+    const { answerId, observed } = prepared(answers)
+    const whileRunning = { answer: readAnswer(bench.db, answerId), hidden: isAnswerHidden(bench.db, answerId) }
+    const end = await observed.end(answerId)
+
+    expect(whileRunning).toEqual({
+      answer: expect.objectContaining({ meetingId: MEETING, trigger: "suggested", question: QUESTION, state: "running" }),
+      hidden: true
+    })
+    expect(end).toMatchObject({ outcome: "cited" })
+    expect([readAnswer(bench.db, answerId)?.state, isAnswerHidden(bench.db, answerId)]).toEqual(["cited", true])
+    // The question was put to the answer model once, and each of the two lines to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
+    expect(observed.kinds(answerId)).toEqual(["state", "state", "citations", "line", "line", "state", "check", "check", "end"])
+    expect(published).toEqual([])
+  })
+
+  test("answers not_found for it to answer.get, answer.feedback and answer.ask again, keeping no verdict and asking nothing", async () => {
+    const { bench, answers, llm, peer } = await preparing()
+    llm.reply(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+
+    const refusals = [
+      await peer.request(2, "answer.get", { answerId }),
+      await peer.request(3, "answer.feedback", { answerId, verdict: "right" }),
+      await peer.request(4, "answer.ask", { again: answerId })
+    ]
+
+    expect(refusals).toEqual([2, 3, 4].map((id) => errorOf(id, "not_found", NO_ANSWER)))
+    expect(bench.db.all("SELECT * FROM answer_feedback")).toEqual([])
+    expect(bench.db.all("SELECT id FROM answer")).toEqual([{ id: answerId }])
+    expect(llm.requests.filter((request) => !isLineCheck(request))).toHaveLength(1)
+  })
+
+  test("shows a running prepared answer: what was told of it comes first, in order, from the stage that names its question, then the rest as it comes; answer.get then reads it", async () => {
+    const { bench, answers, llm, peer, published } = await preparing()
+    llm.reply(ownerReply).checkReplyAlways((request) => [{ pauseMs: 1_000 }, ...confirming(request)])
+    const { answerId, observed } = prepared(answers)
+    await until(observed, (event) => event.type === "state" && event.state === "checking")
+
+    const shown = answers.reveal(answerId)
+    const toldInside = published.map(({ event }) => event)
+    bench.clock.advance(1_000)
+    const told = await toldUntilDone(peer)
+    const read = await peer.request(2, "answer.get", { answerId })
+
+    const toldBefore = ["answer.state", "answer.state", "answer.citations", "answer.line", "answer.line", "answer.state"]
+    expect(shown).toBe(true)
+    expect(toldInside).toEqual(toldBefore)
+    expect(told[0]).toEqual({ method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } })
+    expect(told.map(({ method }) => method)).toEqual([...toldBefore, "answer.check", "answer.check", "answer.done"])
+    // Once it is shown, its observer is told nothing more of it.
+    expect(observed.kinds(answerId)).toEqual(["state", "state", "citations", "line", "line", "state"])
+    expect(read).toMatchObject({
+      result: {
+        answerId,
+        question: QUESTION,
+        state: "cited",
+        lines: [
+          { n: 1, confirmed: true },
+          { n: 2, confirmed: true }
+        ]
+      }
+    })
+  })
+
+  test("shows one that has ended with every event through its end, its sources with each excerpt's address", async () => {
+    const { bench, answers, llm, peer } = await preparing()
+    llm.reply(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+
+    const shown = answers.reveal(answerId)
+    const told = await toldUntilDone(peer)
+
+    const n = numberOf(llm, OWNER_TITLE)
+    const line = { citations: [n], screenOnly: false, ...CHECKING, confirmed: false }
+    expect(shown).toBe(true)
+    expect(told).toEqual([
+      { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },
+      { method: "answer.state", params: { answerId, state: "generating" } },
+      {
+        method: "answer.citations",
+        params: {
+          answerId,
+          citations: [
+            {
+              n,
+              chunkId: chunkTitled(bench.db, OWNER_TITLE),
+              source: "linear",
+              title: OWNER_TITLE,
+              url: "https://tracker.example.test/issue/issue-101",
+              ts: "2026-11-03T16:20:00.000Z"
+            }
+          ]
+        }
+      },
+      { method: "answer.line", params: { answerId, line: { n: 1, kind: "headline", text: HEADLINE, ...line } } },
+      { method: "answer.line", params: { answerId, line: { n: 2, kind: "bullet", text: BULLET, ...line } } },
+      { method: "answer.state", params: { answerId, state: "checking" } },
+      { method: "answer.check", params: { answerId, n: 1, ...NOT_STATED } },
+      { method: "answer.check", params: { answerId, n: 2, ...NOT_STATED } },
+      { method: "answer.done", params: { answerId, outcome: "cited", timings: NO_TIME, legs: KEYWORD_LEGS } }
+    ])
+    expect(isAnswerHidden(bench.db, answerId)).toBe(false)
+  })
+
+  test("shows nothing for a typed answer, an id no answer has, or a prepared answer that was erased", async () => {
+    const { answers, llm, peer, published } = await preparing()
+    llm.replyAlways(ownerReply)
+    const typed = answers.ask({ question: QUESTION, meetingId: MEETING, trigger: "typed" })
+    await toldUntilDone(peer)
+    const erased = prepared(answers)
+    await erased.observed.end(erased.answerId)
+    answers.eraseUnshown(MEETING)
+    const publishedBefore = published.length
+
+    const shown = [answers.reveal(typed), answers.reveal("wombat-value"), answers.reveal(erased.answerId)]
+
+    expect(shown).toEqual([false, false, false])
+    expect(published).toHaveLength(publishedBefore)
+  })
+
+  test.each([
+    [
+      "its source deleted the item its line cites",
+      (bench: Bench) => void append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:01:00.000Z")])
+    ],
+    [
+      "a step of its account's removal took what it copied",
+      (bench: Bench) => void deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 })
+    ]
+  ])("shows nothing of a prepared answer that ended once an erasure took its words, and lets it go: %s", async (_erasure, erase) => {
+    const { bench, answers, llm, published, logs } = await preparing()
+    llm.reply(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+
+    erase(bench)
+    const shown = answers.reveal(answerId)
+
+    expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(shown).toBe(false)
+    expect(answers.reveal(answerId)).toBe(false)
+    expect(published).toEqual([])
+    for (const log of logs) log.assertNoContent(ITEM_WORDS)
+  })
+
+  test("shows nothing of a prepared answer whose item was deleted while it was worked out, once it has ended", async () => {
+    const { bench, answers, llm, published, logs } = await preparing()
+    llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 1_000 }, ...ownerReply(request).slice(1)])
+    const { answerId, observed } = prepared(answers)
+    await until(observed, (event) => event.type === "line")
+
+    append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T14:59:00.000Z")])
+    bench.clock.advance(1_000)
+    await observed.end(answerId)
+    const shown = answers.reveal(answerId)
+
+    expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(shown).toBe(false)
+    expect(answers.reveal(answerId)).toBe(false)
+    expect(published).toEqual([])
+    for (const log of logs) log.assertNoContent(ITEM_WORDS)
+  })
+
+  test("erases a meeting's unshown answers, stopping first one still worked out, and asks for the log file to be emptied; an erasure of none asks for nothing", async () => {
+    const { bench, answers, llm, peer, published } = await preparing()
+    llm.replyAlways(ownerReply)
+    const shownOne = prepared(answers)
+    await shownOne.observed.end(shownOne.answerId)
+    answers.reveal(shownOne.answerId)
+    await toldUntilDone(peer)
+    const typed = answers.ask({ question: QUESTION, meetingId: MEETING, trigger: "typed" })
+    await toldUntilDone(peer)
+    // The seeded store already waits to read its issue's facts: only the jobs the erasures ask for are new.
+    const queued = bench.db.all("SELECT kind FROM job")
+    const erasedNone = answers.eraseUnshown(MEETING)
+    const jobsAfterNone = bench.db.all("SELECT kind FROM job")
+    const ended = prepared(answers)
+    await ended.observed.end(ended.answerId)
+    llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
+    const running = prepared(answers)
+    await until(running.observed, (event) => event.type === "line")
+    const publishedBefore = published.length
+
+    const erased = answers.eraseUnshown(MEETING)
+    const endOfRunning = running.observed.events.at(-1)
+    while (answerModelCalls(bench.db, running.answerId).length === 0) await eventLoopTurn()
+
+    expect([erasedNone, jobsAfterNone]).toEqual([0, queued])
+    expect(erased).toBe(2)
+    expect(endOfRunning).toMatchObject({ type: "end", answerId: running.answerId, outcome: "cancelled" })
+    expect(answerModelCalls(bench.db, running.answerId)).toEqual([{ outcome: "cancelled" }])
+    expect(published).toHaveLength(publishedBefore)
+    expect(
+      bench.db
+        .all<{ id: string }>("SELECT id FROM answer")
+        .map(({ id }) => id)
+        .sort()
+    ).toEqual([shownOne.answerId, typed].sort())
+    expect(bench.logger.records.filter(({ event }) => event === "unshown_erased")).toEqual([
+      { level: "info", scope: "answer", event: "unshown_erased", fields: { meetingId: MEETING, answers: 2 } }
+    ])
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([...queued, { kind: TRUNCATE_LOG_JOB }])
+  })
+
+  test("publishes nothing of a prepared answer whose meeting is erased, whether it had ended or is stopped by the erasure, then or later", async () => {
+    const { bench, answers, llm, published } = await preparing()
+    llm.reply(ownerReply).reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
+    const ended = prepared(answers)
+    await ended.observed.end(ended.answerId)
+    const running = prepared(answers)
+    await until(running.observed, (event) => event.type === "line")
+
+    answers.cancelAskedIn(MEETING)
+
+    expect(running.observed.events.at(-1)).toMatchObject({ type: "end", outcome: "cancelled" })
+    expect(readAnswer(bench.db, running.answerId)?.state).toBe("cancelled")
+    expect([answers.reveal(ended.answerId), answers.reveal(running.answerId)]).toEqual([false, false])
+    expect(published).toEqual([])
+  })
+
+  test("names its kind in its timing line, and tells its observer of a cancelled end inside cancel, publishing it to nobody", async () => {
+    const { bench, answers, llm, published } = await preparing()
+    llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
+    const { answerId, observed } = prepared(answers)
+    await until(observed, (event) => event.type === "line")
+
+    const cancelled = answers.cancel(answerId)
+    const endsWhenCancelReturned = observed.events.filter((event) => event.type === "end")
+
+    expect(cancelled).toBe(true)
+    expect(endsWhenCancelReturned).toMatchObject([{ answerId, outcome: "cancelled" }])
+    expect(published).toEqual([])
+    expect(bench.logger.records.filter(({ event }) => event === "timing")).toMatchObject([
+      { scope: "answer", fields: { answerId, trigger: "suggested", outcome: "cancelled" } }
+    ])
   })
 })
