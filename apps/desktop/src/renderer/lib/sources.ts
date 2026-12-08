@@ -561,17 +561,26 @@ export function leftOutInWords(): string {
 }
 
 /** That containers chosen earlier are offered no more, and that saving leaves them out; null when every one still is. */
-export function droppedInWords({ containers, check }: Pick<Source, "containers" | "check">): string | null {
+export function droppedInWords({ source, containers, check }: Pick<Source, "source" | "containers" | "check">): string | null {
   const offered = new Set((check?.answer?.containers ?? []).map(({ id }) => id))
   const count = containers.filter((id) => !offered.has(id)).length
   if (count === 0) return null
+  // What a folder offers follows what it holds: a part of it that is gone, or the whole of it once it grew past what is read whole.
+  if (isFolderSource(source)) {
+    return count === 1
+      ? t("1 chosen earlier is not offered for the folder as it is now. Saving leaves it out.")
+      : t("{count} chosen earlier are not offered for the folder as it is now. Saving leaves them out.", { count: counted(count) })
+  }
   return count === 1
     ? t("1 chosen earlier is not offered by the credential now. Saving leaves it out.")
     : t("{count} chosen earlier are not offered by the credential now. Saving leaves them out.", { count: counted(count) })
 }
 
-/** What stands in the form's place when the credential passed its check and can read nothing that could be chosen. */
+/** What stands in the form's place when the account's check passed and offered nothing that could be chosen. */
 export function nothingOfferedInWords(source: string): string {
+  if (isFolderSource(source)) {
+    return t("This folder holds nothing Kuroko reads yet. Put a Markdown, text or PDF file in it, then press Check the folder.")
+  }
   return t("This credential can read no {containers} yet. Give it access at the source, then check again.", {
     containers: sourceKind(source)?.containers ?? t("parts")
   })

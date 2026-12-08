@@ -1526,15 +1526,15 @@ describe("the containers chosen earlier that the credential is offered no more",
   it("says nothing while every chosen container is still offered, and counts those that are not: one, two, and 1,000 with its thousands set apart", () => {
     const thousand = Array.from({ length: 1_000 }, (_, index) => `gone-${index}`)
 
-    expect(droppedInWords({ containers: ["a", "b"], check: offering("b", "a", "c") })).toBeNull()
-    expect(droppedInWords({ containers: [], check: offering("a") })).toBeNull()
-    expect(droppedInWords({ containers: ["a", "b"], check: offering("a") })).toBe(
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: offering("b", "a", "c") })).toBeNull()
+    expect(droppedInWords({ source: "linear", containers: [], check: offering("a") })).toBeNull()
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: offering("a") })).toBe(
       "1 chosen earlier is not offered by the credential now. Saving leaves it out."
     )
-    expect(droppedInWords({ containers: ["a", "b", "c"], check: offering("a") })).toBe(
+    expect(droppedInWords({ source: "linear", containers: ["a", "b", "c"], check: offering("a") })).toBe(
       "2 chosen earlier are not offered by the credential now. Saving leaves them out."
     )
-    expect(droppedInWords({ containers: ["a", ...thousand], check: offering("a") })).toBe(
+    expect(droppedInWords({ source: "linear", containers: ["a", ...thousand], check: offering("a") })).toBe(
       "1,000 chosen earlier are not offered by the credential now. Saving leaves them out."
     )
   })
@@ -1542,9 +1542,20 @@ describe("the containers chosen earlier that the credential is offered no more",
   it("counts every chosen one when the last check offered nothing or there is none", () => {
     const two = "2 chosen earlier are not offered by the credential now. Saving leaves them out."
 
-    expect(droppedInWords({ containers: ["a", "b"], check: offering() })).toBe(two)
-    expect(droppedInWords({ containers: ["a", "b"], check: checked(null, "unavailable") })).toBe(two)
-    expect(droppedInWords({ containers: ["a", "b"], check: null })).toBe(two)
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: offering() })).toBe(two)
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: checked(null, "unavailable") })).toBe(two)
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: null })).toBe(two)
+  })
+
+  // A folder read whole that grew past what is read whole is offered as its parts, and a part that is gone is offered no more.
+  it("speaks of the folder as it is now, and not of a credential, for an account that reads a folder", () => {
+    expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering("dir-12", "top", "dir-13") })).toBeNull()
+    expect(droppedInWords({ source: "localfs", containers: ["."], check: offering("top", "dir-12") })).toBe(
+      "1 chosen earlier is not offered for the folder as it is now. Saving leaves it out."
+    )
+    expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12", "dir-13"], check: offering("top") })).toBe(
+      "2 chosen earlier are not offered for the folder as it is now. Saving leaves them out."
+    )
   })
 })
 
@@ -1561,6 +1572,13 @@ describe("what the form that chooses what an account reads says", () => {
     expect(nothingOfferedInWords("meeting")).toBe("This credential can read no parts yet. Give it access at the source, then check again.")
     expect(nothingOfferedInWords("constructor")).toBe(
       "This credential can read no parts yet. Give it access at the source, then check again."
+    )
+  })
+
+  // A folder past what is read whole offers its own files and the folders inside it: one with neither offers nothing.
+  it("says that a folder holds nothing Kuroko reads, and not that a credential can read nothing", () => {
+    expect(nothingOfferedInWords("localfs")).toBe(
+      "This folder holds nothing Kuroko reads yet. Put a Markdown, text or PDF file in it, then press Check the folder."
     )
   })
 })
@@ -1895,7 +1913,9 @@ describe("every one of the panel's texts", () => {
       ...sinceChoices({ source: "fixture", configured: false, since: null }, NOW).map(({ label }) => label),
       sinceChoices({ source: "fixture", configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
       leftOutInWords(),
-      droppedInWords({ containers: ["gone"], check: null }),
+      droppedInWords({ source: "linear", containers: ["gone"], check: null }),
+      droppedInWords({ source: "localfs", containers: ["gone"], check: null }),
+      nothingOfferedInWords("localfs"),
       lagInWords(86_400_000),
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
       SWEEP_HELD_IN_WORDS,
@@ -1974,6 +1994,7 @@ describe("every one of the panel's texts", () => {
       "The last look for deleted items failed ({code}): what was deleted at the source may still show here",
       "From {date}, as now",
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
+      "{count} chosen earlier are not offered for the folder as it is now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",
       "parts",
       "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source.",
