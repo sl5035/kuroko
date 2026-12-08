@@ -5,14 +5,15 @@ import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
-import { readChunk, type ChunkRow } from "../store/chunks"
+import { ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, readHead } from "../store/events"
+import { eventTimes, readHead, type ObjectRef } from "../store/events"
 import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
-import { failedCheck, type CheckName } from "./checks"
+import { failedCheck, valuesAppear, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
+import type { FactLine } from "./factLine"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
@@ -179,6 +180,23 @@ export async function runFastPath(
   const ending = await generate(seams, request, pack, checking, progress, hooks)
   // When the screen does not answer either, why nothing is recorded is still what the search came to.
   return nothing !== undefined && ending.state === "not_recorded" ? { state: "not_recorded", reason: nothing } : ending
+}
+
+/**
+ * The chunk a line composed from an item's record is cited as: the last of the item's chunks that holds each name, number, key and value
+ * of the line, as the fields and history end an item's text. "behind" while the item has no chunk, or one not cut from its live version.
+ */
+export function recordChunk(
+  db: Db,
+  object: ObjectRef,
+  { text, values }: Pick<FactLine, "text" | "values">
+): ChunkRow | "behind" | undefined {
+  const chunks = ownUnitChunks(db, object)
+  if (chunks.length === 0 || !chunks.every((chunk) => cutFromLive(db, chunk))) return "behind"
+  const line: ReplyLine = { kind: "headline", text, excerpts: [1], screen: false }
+  return chunks.findLast(
+    (chunk) => failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
+  )
 }
 
 /**

@@ -1,8 +1,11 @@
 import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
+import type { FactLine } from "../../src/answer/factLine"
 import {
+  cutFromLive,
   newProgress,
+  recordChunk,
   runFastPath,
   SearchFailedError,
   type FastPathHooks,
@@ -12,17 +15,34 @@ import {
 } from "../../src/answer/fastPath"
 import type { ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../src/answer/prompts/fast"
+import type { SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
 import { ProviderError, type LlmImage } from "../../src/models/types"
+import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
+import type { ObjectRef } from "../../src/store/events"
 import { writeSetting } from "../../src/store/settings"
-import { MemoryLogger } from "../../src/testing/index"
-import { append, at, deriveQueued, document, issue, message, removal, type Bench } from "../ingest/support"
+import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import {
+  ACCOUNT,
+  append,
+  at,
+  deriveQueued,
+  document,
+  issue,
+  message,
+  NUMBER_FOURTEEN,
+  numberFourteen,
+  openBench,
+  removal,
+  type Bench
+} from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   chunkTitled,
   DESIGN_TITLE,
   ended,
   KICKOFF_TITLE,
+  NOW,
   OWNER_ISSUE,
   OWNER_TITLE,
   pause,
@@ -32,6 +52,10 @@ import {
   ScriptedRunner,
   seededBench,
   threw,
+  TRACKED_LINE,
+  TRACKED_TITLE,
+  trackedBench,
+  trackedTicket,
   verdict,
   type ReplyStep,
   type SearchOptions
@@ -1370,5 +1394,158 @@ describe("a run of the fast path that cannot go on", () => {
 
     await expect(run).rejects.toMatchObject({ name: "AbortError" })
     expect(plan.lines).toEqual([HEADLINE_LINE])
+  })
+})
+
+describe("recordChunk", () => {
+  const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+  /** What the ticket's record says of who owns it once Maya Okafor has handed it to Theo Brandt. */
+  const OWNED: FactLine = { text: TRACKED_LINE, values: ["Theo Brandt", "Maya Okafor"] }
+  // A sentence of 58 characters 40 times over: with it the ticket's text is more than the 1,600 characters a chunk holds.
+  const FILLER = "The rotation needs the vault's new policy in place first. ".repeat(40)
+
+  /** A bench at the moment the questions are asked, holding these versions of the ticket cut into chunks. */
+  async function cutBench(versions: SourceEvent[]): Promise<Bench> {
+    const bench = openBench(new FakeClock(NOW))
+    append(bench, versions)
+    await deriveQueued(bench)
+    return bench
+  }
+
+  test("cites the ticket's own chunk for a line it holds", async () => {
+    const bench = await trackedBench()
+    const own = readChunk(bench.db, chunkTitled(bench.db, TRACKED_TITLE))
+
+    expect(ownUnitChunks(bench.db, TICKET)).toEqual([own])
+    expect(recordChunk(bench.db, TICKET, OWNED)).toEqual(own)
+  })
+
+  test("cites the last chunk that holds the line: an early one that happens to say the same is passed over", async () => {
+    const opening = "Maya Okafor asked on 2026-12-01 that Theo Brandt review the rotation plan of ENG-142 before the freeze."
+    const text = `${opening} ${FILLER}`
+    const bench = await cutBench([trackedTicket(0, { text }), trackedTicket(1, { text }), trackedTicket(3, { text })])
+    const chunks = ownUnitChunks(bench.db, TICKET)
+
+    const cited = recordChunk(bench.db, TICKET, OWNED)
+
+    expect(chunks.length).toBeGreaterThan(1)
+    // The first says every name, number, key and value of the line, and nothing of the ticket's fields.
+    expect(chunks[0]?.text).toContain(opening)
+    expect(chunks[0]?.text).not.toContain("Assignee:")
+    expect(cited).toEqual(chunks.at(-1))
+    expect(chunks.at(-1)?.ordinal).toBe(chunks.length - 1)
+    expect(chunks.at(-1)?.text).toContain("Assignee: Theo Brandt")
+  })
+
+  test("cites the chunk that holds the state, not one that only says its word", async () => {
+    const opening = "Nothing here is done until the old keys are revoked."
+    const fields = { status: "Done", assignee: "Theo Brandt", dueDate: "2026-12-18" }
+    const bench = await cutBench([trackedTicket(4, { text: `${opening} ${FILLER}`, fields })])
+    const chunks = ownUnitChunks(bench.db, TICKET)
+
+    const cited = recordChunk(bench.db, TICKET, { text: "ENG-142 is Done", values: ["Done"] })
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks[0]?.text).toContain(opening)
+    expect(chunks[0]?.text).not.toContain("Status: Done")
+    expect(cited).toEqual(chunks.at(-1))
+    expect(chunks.at(-1)?.text).toContain("Status: Done")
+  })
+
+  test("cites a chunk only for values it says itself: a later chunk of history alone that says none is passed over", async () => {
+    const object: ObjectRef = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+    // Renamed thirty times: its history runs past its first chunk, and no line of it says the state, which is in small letters.
+    const renames = Array.from({ length: 30 }, (_, n) => ({
+      field: "title",
+      from: `Move the writes, draft ${n}`,
+      to: `Move the writes, draft ${n + 1}`,
+      at: at(n),
+      actorRef: null
+    }))
+    const bench = await cutBench([numberFourteen("issue", 30, { changes: renames })])
+    const chunks = ownUnitChunks(bench.db, object)
+
+    const cited = recordChunk(bench.db, object, { text: "#14 is open", values: ["open"] })
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.at(-1)?.text).not.toContain("open")
+    expect(cited).toEqual(chunks[0])
+    expect(chunks[0]?.text).toContain("Status: open")
+  })
+
+  test("cites nothing for a value no chunk says in any letters: the values hold the line where the check of names does not", async () => {
+    const bench = await trackedBench()
+    const text = "tbrandt owns ENG-142 (since 2026-12-01; was Maya Okafor)"
+
+    expect(recordChunk(bench.db, TICKET, { text, values: ["tbrandt", "Maya Okafor"] })).toBeUndefined()
+    expect(recordChunk(bench.db, TICKET, { text, values: [] })).toEqual(readChunk(bench.db, chunkTitled(bench.db, TRACKED_TITLE)))
+  })
+
+  test("cites nothing for a line whose day or key no chunk holds, though the chunk says each of its values", async () => {
+    const bench = await trackedBench()
+    const anotherDay = "Theo Brandt owns ENG-142 (since 2026-12-02; was Maya Okafor)"
+    // The chunk holds 142 as a number, in the key ENG-142, and #142 as no key.
+    const anotherKey = "Theo Brandt owns #142 (since 2026-12-01; was Maya Okafor)"
+
+    expect(recordChunk(bench.db, TICKET, { ...OWNED, text: anotherDay })).toBeUndefined()
+    expect(recordChunk(bench.db, TICKET, { ...OWNED, text: anotherKey })).toBeUndefined()
+  })
+
+  test("holds the values to the chunk's own text, and the line's key and numbers to its label as well", async () => {
+    // Cut from a version of the 4th, the day its label carries: its text writes no such day, and its key is in its title alone.
+    const bench = await cutBench([trackedTicket(4)])
+    const [own] = ownUnitChunks(bench.db, TICKET)
+    const text = "ENG-142 is due 2026-12-04"
+
+    expect(own?.text).not.toContain("2026-12-04")
+    expect(recordChunk(bench.db, TICKET, { text, values: ["2026-12-04"] })).toBeUndefined()
+    expect(recordChunk(bench.db, TICKET, { text, values: [] })).toEqual(own)
+  })
+
+  test("cites nothing for a line with a link, though the chunk says every word of it", async () => {
+    const state = "see www.example.test"
+    const bench = await cutBench([trackedTicket(0, { fields: { status: state, assignee: "Maya Okafor", dueDate: "2026-12-18" } })])
+
+    expect(ownUnitChunks(bench.db, TICKET)[0]?.text).toContain(`Status: ${state}`)
+    expect(recordChunk(bench.db, TICKET, { text: `ENG-142 is ${state}`, values: [state] })).toBeUndefined()
+  })
+
+  test("is behind while a newer version has no chunk, and while the item has none at all", async () => {
+    const bench = await trackedBench()
+    const before = recordChunk(bench.db, TICKET, OWNED)
+    append(bench, [trackedTicket(4)])
+    const uncut = openBench(new FakeClock(NOW))
+    append(uncut, [trackedTicket(0), trackedTicket(1)])
+
+    expect(before).toEqual(readChunk(bench.db, chunkTitled(bench.db, TRACKED_TITLE)))
+    expect(recordChunk(bench.db, TICKET, OWNED)).toBe("behind")
+    expect(ownUnitChunks(uncut.db, TICKET)).toEqual([])
+    expect(recordChunk(uncut.db, TICKET, OWNED)).toBe("behind")
+  })
+
+  test("is behind for a state only a newer version says, before it looks for a chunk that holds the line", async () => {
+    const bench = await trackedBench()
+    append(bench, [trackedTicket(4, { fields: { status: "Done", assignee: "Theo Brandt", dueDate: "2026-12-18" } })])
+
+    expect(recordChunk(bench.db, TICKET, { text: "ENG-142 is Done", values: ["Done"] })).toBe("behind")
+  })
+
+  test("is behind while one of the item's chunks is not cut from its live version, though a later one is and holds the line", async () => {
+    const bench = await cutBench([trackedTicket(3, { text: FILLER })])
+    const [first] = ownUnitChunks(bench.db, TICKET)
+    if (first === undefined) throw new Error("the bench holds no chunk of the ticket")
+    append(bench, [trackedTicket(4, { text: FILLER })])
+    await deriveQueued(bench)
+    // The cutter renews every chunk of a unit at once: the first is put back by hand to name the version before.
+    writeChunkSpans(bench.db, first, first.ordinal, {
+      spans: first.spans,
+      titleObjectId: first.titleObjectId,
+      derivationId: first.derivationId
+    })
+    const chunks = ownUnitChunks(bench.db, TICKET)
+
+    expect(chunks.map((chunk) => cutFromLive(bench.db, chunk))).toEqual([false, true])
+    expect(chunks.at(-1)?.text).toContain("2026-12-01: assignee Maya Okafor → Theo Brandt")
+    expect(recordChunk(bench.db, TICKET, OWNED)).toBe("behind")
   })
 })
