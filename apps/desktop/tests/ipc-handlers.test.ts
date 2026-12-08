@@ -507,10 +507,15 @@ describe("the global shortcuts held back while a shortcut is recorded", () => {
     expect(shortcuts.recording).toHaveBeenCalledExactlyOnceWith(false)
   })
 
-  it("are not let go when the panel's page goes or loads again", () => {
+  // A capture window is made at each showing of General and at each meeting, while a row of General may be recording.
+  it.each([
+    ["the toolbar's", "main"],
+    ["the panel's", "chat"],
+    ["a capture window's", "capture"]
+  ])("are not let go when %s page goes or loads again", (_whose, kind) => {
     const { shortcuts, windows } = bridge()
     const contents = new EventEmitter()
-    windows.emit("created", "chat", contents)
+    windows.emit("created", kind, contents)
     for (const event of ["destroyed", "render-process-gone", "did-start-loading"]) contents.emit(event)
     expect(shortcuts.recording).not.toHaveBeenCalled()
   })
@@ -524,6 +529,14 @@ describe("starting at login", () => {
     const view = await invokeFrom("settings", "settings:update", { autoLaunch: true })
     expect(loginItem.set).toHaveBeenCalledExactlyOnceWith(true)
     expect(view).toMatchObject({ autoLaunch: true })
+  })
+
+  it("is asked of macOS for what the switch sends, not for what the store held: off over on, then on over off", async () => {
+    const { settings, loginItem, invokeFrom } = bridge()
+    settings.update({ autoLaunch: true })
+    await invokeFrom("settings", "settings:update", { autoLaunch: false })
+    await invokeFrom("settings", "settings:update", { autoLaunch: true })
+    expect(loginItem.set.mock.calls).toEqual([[false], [true]])
   })
 
   it("is asked of macOS for nothing the panel sends", async () => {
