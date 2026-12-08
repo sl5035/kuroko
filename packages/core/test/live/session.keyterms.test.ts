@@ -8,6 +8,7 @@ import { hear, logged, MINUTE, say, started, stateOf, type Bench } from "./suppo
 
 // Made-up names for a stream to listen for. The log may say how many a stream was given, and never which.
 const NAMES = ["Priya Raman", "Tomas Lindqvist"]
+// One term, the fewest a stream that holds key terms can hold: what holding them changes for a stream is tested with it.
 const OTHERS = ["Tallybrook"]
 
 /** A started session, at Deepgram unless the test names another provider, whose log is checked for the terms once the test ends. */
@@ -74,21 +75,21 @@ describe("the key terms of a session's streams", () => {
       const askedFor: SttProviderName[] = []
       bench.keyterms = (provider) => {
         askedFor.push(provider)
-        return [...NAMES]
+        return [...OTHERS]
       }
       hear(bench, "system", 0, 40)
       hear(bench, "microphone", 0, 40)
 
       expect(askedFor).toEqual([name, name])
-      expect(bench.provider.streams.map((stream) => stream.keyterms)).toEqual([NAMES, NAMES])
+      expect(bench.provider.streams.map((stream) => stream.keyterms)).toEqual([OTHERS, OTHERS])
       expect(rows(bench)).toMatchObject([
         { channel: "system", keyterms: 1 },
         { channel: "microphone", keyterms: 1 }
       ])
       // How many terms and never which: a key term is a name.
       expect(logged(bench, "keyterms_given").map(({ level, fields }): [LogLevel, LogFields] => [level, fields])).toEqual([
-        ["info", { meetingId: bench.meetingId, channel: "system", terms: 2 }],
-        ["info", { meetingId: bench.meetingId, channel: "microphone", terms: 2 }]
+        ["info", { meetingId: bench.meetingId, channel: "system", terms: 1 }],
+        ["info", { meetingId: bench.meetingId, channel: "microphone", terms: 1 }]
       ])
     }
   )
@@ -137,7 +138,7 @@ describe("the key terms of a session's streams", () => {
     const stream = bench.provider.stream(0)
     const atFirst = rows(bench)
     hear(bench, "system", 100, 45_000)
-    answering(bench, NAMES)
+    answering(bench, OTHERS)
     bench.clock.advance(60_000)
     stream.turnEnd(40)
     answering(bench, [])
@@ -149,7 +150,7 @@ describe("the key terms of a session's streams", () => {
     expect(stream.keyterms).toEqual([])
     // 45 s of audio at Deepgram's $0.288 an hour, and $0.078 an hour more for the key terms: 0.366 * 45 / 3600.
     expect(rows(bench)).toEqual([{ channel: "system", keyterms: 1, audio_ms: 45_000, cost_usd: expect.closeTo(0.004575, 12), closed: 1 }])
-    expect(given(bench).map((fields) => fields.terms)).toEqual([2, 0])
+    expect(given(bench).map((fields) => fields.terms)).toEqual([1, 0])
   })
 
   test("that cannot be read leave the stream as it is, opened with none and open, and are read again 60,000 ms after a failed read and not sooner", () => {
@@ -370,12 +371,12 @@ describe("a channel whose provider refuses the streams that hold key terms", () 
   })
 
   test("keeps them through a second refusal when a stream that held them ended a turn between the two", () => {
-    const bench = listening(NAMES, { name: "assemblyai" })
+    const bench = listening(OTHERS, { name: "assemblyai" })
     refuse(bench, 1)
     bench.provider.stream(1).turnEnd(40)
     refuse(bench, 2)
 
-    expect(held(bench)).toEqual([NAMES, NAMES, NAMES])
+    expect(held(bench)).toEqual([OTHERS, OTHERS, OTHERS])
     expect(logged(bench, "keyterms_dropped")).toEqual([])
   })
 
