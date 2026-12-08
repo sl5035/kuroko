@@ -15,13 +15,14 @@ const EARLIER_KEYS_FIELD = "previousKeys"
 const OWNER_FIELD = "assignee"
 
 /**
- * Records who and what an event names, in the transaction that stores it: an identity for each person's id it carries, a
- * person's own names, and the names its issue, pull request, repository or project goes by.
+ * Records who and what an event names, in the transaction that stores it: an identity for each person's id it carries unless it
+ * is a direct message, a person's own names, and the names its issue, pull request, repository or project goes by.
  */
 export function recordNames(db: Db, accountId: string, event: SourceEvent, { newest, kept, at }: StoredVersion): void {
-  const { source, objectId, payload, occurredAt } = event
-  // Seen at the event's own time, which the log keeps: a time that only its content states would outlive a deletion.
-  for (const ref of peopleNamed(event, kept)) seeIdentity(db, { accountId, source, ref }, occurredAt)
+  const { source, objectId, payload, occurredAt, visibility } = event
+  // Seen at the event's own time, which the log keeps: a time that only its content states would outlive a deletion. A direct
+  // message sees nobody, so that a person whom only direct messages name is never among the key terms a provider is sent.
+  if (visibility !== "dm") for (const ref of peopleNamed(event, kept)) seeIdentity(db, { accountId, source, ref }, occurredAt)
   // What a version says is read only where the log keeps it: one from before a deletion names nothing any more.
   if (payload === null || !kept) return
   const object = { accountId, source, objectId }

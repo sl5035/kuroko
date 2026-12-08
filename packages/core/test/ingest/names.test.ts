@@ -8,7 +8,7 @@ import { syncStream } from "../../src/ingest/sync"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { entityIdOf, identityIdOf, principalIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
-import { readEntity, readHead, readIdentity, readPrincipal, resolveName, type Db, type Identity } from "../../src/store"
+import { peopleNamedSince, readEntity, readHead, readIdentity, readPrincipal, resolveName, type Db, type Identity } from "../../src/store"
 import { createTestPlatform } from "../../src/testing/index"
 import { clockAfter, SMALL_WORKSPACE } from "../server/support"
 import { insert } from "../store/migrations/support"
@@ -301,6 +301,56 @@ describe("the people an event names", () => {
     expect(ofALine).toEqual([])
     // The same question does find what an event that names somebody runs.
     expect(ofAMessage).toEqual([IDENTITY_READ])
+  })
+})
+
+describe("a direct message", () => {
+  // Somebody of the chat whom nothing but a direct message names.
+  const STRANGER_CHAT = personRef("slack", "U02")
+
+  test("makes and moves no identity: a person whom only direct messages name is not among the people named since, of whom key terms are made", () => {
+    const bench = openBench()
+    append(bench, [person("U01", {}, { source: "slack" })])
+
+    append(bench, [
+      message("m-1", { createdAt: at(-5) }, { actorRef: MAYA_CHAT, visibility: "dm" }),
+      message("m-2", { createdAt: at(30) }, { actorRef: MAYA_CHAT, visibility: "dm" }),
+      message("m-3", { createdAt: at(30) }, { actorRef: STRANGER_CHAT, visibility: "dm" })
+    ])
+
+    // Her own entry, of minute 0, is all that saw her: neither a message from before it nor one after it moved her times.
+    expect(identities(bench.db)).toEqual(["slack:user:U01 person 09:00-09:00"])
+    expect(peopleNamedSince(bench.db, at(0), 100)).toEqual(["Maya Okafor"])
+    expect(peopleNamedSince(bench.db, at(1), 100)).toEqual([])
+  })
+
+  test("leaves a person at the time a channel last named them, a private one as a public one, though it named them later", () => {
+    const bench = openBench()
+    append(bench, [person("U01", {}, { source: "slack" })])
+
+    append(bench, [
+      message("m-1", { createdAt: at(10) }, { actorRef: MAYA_CHAT }),
+      message("m-2", { createdAt: at(20) }, { actorRef: MAYA_CHAT, visibility: "private" })
+    ])
+    append(bench, [message("m-3", { createdAt: at(30) }, { actorRef: MAYA_CHAT, visibility: "dm" })])
+
+    expect(identities(bench.db)).toEqual(["slack:user:U01 person 09:00-09:20"])
+    expect(peopleNamedSince(bench.db, at(20), 100)).toEqual(["Maya Okafor"])
+    expect(peopleNamedSince(bench.db, at(21), 100)).toEqual([])
+  })
+
+  test("costs the people's read nothing: on a log that holds direct messages the read still scans the identities alone, and no step of it reads the log", () => {
+    const bench = openBench()
+    append(bench, [
+      person("U01", {}, { source: "slack" }),
+      message("m-1", {}, { actorRef: MAYA_CHAT }),
+      message("m-2", {}, { actorRef: MAYA_CHAT, visibility: "dm" })
+    ])
+
+    const steps = planOf(bench.db, (db) => peopleNamedSince(db, at(0), 50))
+
+    expect(steps.match(/\bSCAN \S+/g)).toEqual(["SCAN i"])
+    expect(steps).not.toMatch(/source_event/)
   })
 })
 
