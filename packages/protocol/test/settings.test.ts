@@ -232,6 +232,15 @@ describe.each(["stt.ownTerms", "stt.blockedTerms"] as const)("a list of key term
     expect(schema.safeParse(["q".repeat(51)]).success).toBe(false)
   })
 
+  // The character is one code point and two UTF-16 units, so these terms are 2, 50 and 51 units long and 1, 49 and 50 code points.
+  it("counts a term's length in UTF-16 units, as the window and the choice of terms count it", () => {
+    const beyondTheBasicPlane = "\u{20BB7}"
+    const terms = [beyondTheBasicPlane, `${"q".repeat(48)}${beyondTheBasicPlane}`]
+
+    expect(schema.parse(terms)).toStrictEqual(terms)
+    expect(schema.safeParse([`${"q".repeat(49)}${beyondTheBasicPlane}`]).success).toBe(false)
+  })
+
   // The seven words are 33 characters, so it is their number that refuses the term and not its length.
   it("takes a term of six words and refuses one of seven", () => {
     expect(schema.parse(["one two three four five six"])).toStrictEqual(["one two three four five six"])

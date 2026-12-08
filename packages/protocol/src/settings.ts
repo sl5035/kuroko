@@ -29,11 +29,10 @@ function isSttEndpoint(address: string): boolean {
 const STT_ENDPOINT_SCHEMA = z.string().max(500).refine(isSttEndpoint)
 
 // A name or a word for the speech-to-text provider to listen for: 2 to 50 characters on one line, six words at the most,
-// with no space at either end. A provider ignores a longer one, and the settings hold none that would never be sent.
+// with no space at either end. A provider ignores a longer one. Characters are UTF-16 units, as the core and the window count them.
 const KEYTERM_SCHEMA = z
   .string()
-  .min(2)
-  .max(50)
+  .refine((term) => term.length >= 2 && term.length <= 50)
   .regex(/^\S+( \S+){0,5}$/)
 const KEYTERMS_SCHEMA = z.array(KEYTERM_SCHEMA).max(100)
 
