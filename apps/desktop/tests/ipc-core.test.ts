@@ -1012,6 +1012,22 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(opened).toEqual([TICKET, THREAD])
   })
 
+  // A window reads an answer back as it ends, and again each time a core is ready: no event names what was erased meanwhile.
+  it("is that an answer a window reads back with its lines, and later with none, has neither of its sources opened any more", async () => {
+    const { relay, client, openBoth, opened } = await readingBack(BOTH_STORED)
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+    await relay.call("answer.get", { answerId: "a1" })
+    const whileItHadLines = await openBoth()
+
+    client.call.mockResolvedValue({ ...BOTH_STORED, lines: [] })
+    await relay.call("answer.get", { answerId: "a1" })
+
+    expect(whileItHadLines).toEqual([true, true])
+    expect(await openBoth()).toEqual([false, false])
+    expect(opened).toEqual([TICKET, THREAD])
+  })
+
   // The core erases an answer's lines all at once. The shell holds itself to what an answer is read back as, a source at a time.
   it("is that an answer which is read back citing one of its two sources has that one opened, and the other no more", async () => {
     const { relay, client, openBoth, opened } = await readingBack({ ...BOTH_STORED, lines: [BOTH_STORED.lines[1]] })
