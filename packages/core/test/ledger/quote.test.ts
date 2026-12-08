@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest"
+import { UNSEEN } from "../../src/answer/parse"
 import { locateQuote, type QuoteSpan } from "../../src/ledger/quote"
 
 // A line as its source writes it: an em dash, a curly apostrophe, and two spaces after its first sentence.
@@ -39,6 +40,9 @@ describe("locateQuote", () => {
     expect(readBack(LINE, '"The target is Nov 14."')).toBe("The target is Nov 14")
     expect(readBack(LINE, "\u2018Maya is leading it.\u2019")).toBe("Maya is leading it")
     expect(readBack(LINE, '" Kicking off the billing migration. "')).toBe("Kicking off the billing migration")
+    // A model may mark where it cut a quote's start with stops or an ellipsis.
+    expect(locateQuote(LINE, "...tracked in ENG-101")).toEqual({ found: "once", start: 56, end: 74 })
+    expect(locateQuote(LINE, "\u2026tracked in ENG-101")).toEqual({ found: "once", start: 56, end: 74 })
   })
 
   test("folds primes as quote marks", () => {
@@ -75,6 +79,9 @@ describe("locateQuote", () => {
     expect(locateQuote("Maya is reassigning it", "assigning it")).toEqual(NONE)
     expect(locateQuote("costs 1,500 a month", "500 a month")).toEqual(NONE)
     expect(locateQuote("cafe\u0301 at noon", "cafe")).toEqual(NONE)
+    // Past the same letters cut short inside a number or a word, the quote that stands on its edges.
+    expect(locateQuote("retries at 30 for now, then at 3", "at 3")).toEqual({ found: "once", start: 28, end: 32 })
+    expect(locateQuote("the planning doc, then the plan", "the plan")).toEqual({ found: "once", start: 23, end: 31 })
   })
 
   test("finds a quote that ends at a hyphen, an apostrophe or a stop", () => {
@@ -130,6 +137,9 @@ describe("locateQuote", () => {
     expect(locateQuote("ha ha ha", "ha ha")).toEqual(TWICE)
     expect(locateQuote("ship it, ship it, ship it", "ship it")).toEqual(TWICE)
     expect(locateQuote("aaa", "aa")).toEqual(NONE)
+    // The same letters again inside a longer number or word make no second quote.
+    expect(locateQuote("cap retries at 3 now, at 30 later", "at 3")).toEqual({ found: "once", start: 12, end: 16 })
+    expect(locateQuote("the plan, then the planning doc", "the plan")).toEqual({ found: "once", start: 0, end: 8 })
   })
 
   test("finds a quote across the marks that take no room", () => {
@@ -141,6 +151,22 @@ describe("locateQuote", () => {
     expect(locateQuote("due on Fri\u00ADday", "due on Friday")).toEqual({ found: "once", start: 0, end: 14 })
     expect(locateQuote("due\u200B on Friday", "due on Friday")).toEqual({ found: "once", start: 0, end: 14 })
     expect(locateQuote("due\u0007 on Friday", "due on Friday")).toEqual({ found: "once", start: 0, end: 14 })
+  })
+
+  // The locator holds its own copy of the set, which its folder may not import: a quote copied from a line shown to a model is found
+  // only where both drop the same code points.
+  test("drops a code point exactly where a line shown to a model loses it", () => {
+    // Every control, format character, mark, separator and blank: the sets are drawn from these.
+    const near = /^[\p{Cc}\p{Cf}\p{M}\p{Z}\s]$/u
+    const apart: string[] = []
+    for (let code = 0; code <= 0x10ffff; code += 1) {
+      if (code >= 0xd800 && code <= 0xdfff) continue
+      const point = String.fromCodePoint(code)
+      if (!near.test(point)) continue
+      if ((locateQuote(`a${point}b`, "ab").found === "once") !== (point.replace(UNSEEN, "") === "")) apart.push(`U+${code.toString(16)}`)
+    }
+
+    expect(apart).toEqual([])
   })
 
   test("gives offsets of the text itself after a character outside the basic plane", () => {
