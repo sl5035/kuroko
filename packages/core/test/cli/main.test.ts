@@ -2454,6 +2454,14 @@ describe("kuroko rebuild facts", () => {
         "read the records of 1 item again: 0 held other claims than the log gives; 2 items waiting in the queue to be read were left to it",
         "folded 2 keys of the timeline again: 0 were not as believed"
       ]
+    ],
+    [
+      "one item read anew and two left to the queue, each verb agreeing with its own count",
+      { items: 3, itemsReplaced: 1, itemsOwed: 2, keysChangedByItems: 1, keys: 3 },
+      [
+        "read the records of 3 items again: 1 held other claims than the log gives, and was read anew, which changed the facts of 1 key; 2 items waiting in the queue to be read were left to it",
+        "folded 3 keys of the timeline again: 0 were not as believed"
+      ]
     ]
   ])(
     "asks for the rebuild with no parameters, and prints a line for the items and one for the keys: %s",
