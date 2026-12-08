@@ -63,6 +63,9 @@ export interface SettingsPatch {
   autoLaunch?: boolean
 }
 
+/** What macOS says of the app's login item; `not-packaged` for a run from the source tree, which never asks it. */
+export type LoginItemState = "enabled" | "not-registered" | "requires-approval" | "not-found" | "not-packaged"
+
 export const DEFAULT_SETTINGS: Settings = {
   audioSource: "both",
   audioDeviceId: "",

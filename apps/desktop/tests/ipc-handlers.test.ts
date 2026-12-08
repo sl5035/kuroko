@@ -33,6 +33,7 @@ import {
   type SourceSecrets
 } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
+import type { LoginItemState } from "../src/shared/types"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
@@ -117,6 +118,12 @@ function bridge() {
     removed: { ok: true } as SourceRemoveReply,
     remove: vi.fn(async (_request: { accountId: string }) => sources.removed)
   }
+  /** The app's login item, as much as the bridge uses: each ask of macOS kept, and what macOS says, which the test sets. */
+  const loginItem = {
+    status: "not-registered" as LoginItemState,
+    set: vi.fn((_openAtLogin: boolean): void => {}),
+    state: () => loginItem.status
+  }
   const deps = {
     settings,
     windows,
@@ -130,7 +137,8 @@ function bridge() {
     openSource,
     capture,
     vault,
-    sources
+    sources,
+    loginItem
   }
   registerIpc(deps as never)
   const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -418,6 +426,39 @@ describe("settings:update from a window", () => {
     const { settings, invokeFrom } = bridge()
     await expect(invokeFrom("settings", "settings:update", { stealth: "no" })).rejects.toThrow("Invalid stealth")
     expect(settings.get().stealth).toBe(true)
+  })
+})
+
+describe("starting at login", () => {
+  // The switch shows what macOS says, and a login item removed in System Settings leaves the store as it was.
+  it("is asked of macOS at the settings window's flip, though the store already holds what it asks", async () => {
+    const { settings, loginItem, invokeFrom } = bridge()
+    settings.update({ autoLaunch: true })
+    const view = await invokeFrom("settings", "settings:update", { autoLaunch: true })
+    expect(loginItem.set).toHaveBeenCalledExactlyOnceWith(true)
+    expect(view).toMatchObject({ autoLaunch: true })
+  })
+
+  it("is asked of macOS for nothing the panel sends", async () => {
+    const { settings, loginItem, invoke } = bridge()
+    await invoke("settings:update", { autoLaunch: true })
+    expect(loginItem.set).not.toHaveBeenCalled()
+    expect(settings.get().autoLaunch).toBe(false)
+  })
+
+  it("is asked of macOS for no change of another setting, and for no value the switch cannot hold", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { loginItem, invokeFrom } = bridge()
+    await invokeFrom("settings", "settings:update", { stealth: false })
+    await expect(invokeFrom("settings", "settings:update", { autoLaunch: 1 })).rejects.toThrow("Invalid autoLaunch")
+    expect(loginItem.set).not.toHaveBeenCalled()
+  })
+
+  // It reads, and says nothing of the user, so any window may ask.
+  it("is told a window as macOS says it", async () => {
+    const { loginItem, invoke } = bridge()
+    loginItem.status = "requires-approval"
+    expect(await invoke("login:state")).toBe("requires-approval")
   })
 })
 

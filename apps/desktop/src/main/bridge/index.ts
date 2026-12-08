@@ -4,6 +4,7 @@ import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
 import type { CaptureManager } from "../capture/manager"
+import type { LoginItem } from "../loginItem"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
@@ -46,6 +47,8 @@ export interface IpcDeps {
   vault: Pick<Vault, "set" | "remove">
   /** The accounts of sources: each one of the core's, with the credential the vault holds for it. */
   sources: SourceAccounts
+  /** The app's login item: macOS is asked to change it only at a flip of the settings window's switch. */
+  loginItem: LoginItem
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -97,17 +100,22 @@ export function registerIpc(deps: IpcDeps): void {
     openSource,
     capture,
     vault,
-    sources
+    sources,
+    loginItem
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
   // Settings
   handle("settings:get", () => settings.view())
-  handle("settings:update", (e, patch) => {
-    settings.update(rendererSettingsPatch(patch, windows.kindOf(e.sender)))
+  handle("settings:update", (e, input) => {
+    const patch = rendererSettingsPatch(input, windows.kindOf(e.sender))
+    // Asked at every flip, whatever the store holds: a login item removed in System Settings leaves the store as it was.
+    if (patch.autoLaunch !== undefined) loginItem.set(patch.autoLaunch)
+    settings.update(patch)
     return settings.view()
   })
+  handle("login:state", () => loginItem.state())
 
   // Windows
   handle("windows:state", () => windows.state())

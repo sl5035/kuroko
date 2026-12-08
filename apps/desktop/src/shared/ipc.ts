@@ -16,7 +16,17 @@ import type {
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
-import type { CoreStatus, SettingsPatch, SettingsSectionName, SettingsView, WindowKind, WindowsState, PanelTab, DragStep } from "./types"
+import type {
+  CoreStatus,
+  LoginItemState,
+  SettingsPatch,
+  SettingsSectionName,
+  SettingsView,
+  WindowKind,
+  WindowsState,
+  PanelTab,
+  DragStep
+} from "./types"
 
 /** The methods of the core's that a window may call: the ones the protocol marks for windows. */
 export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
@@ -83,6 +93,8 @@ export interface InvokeMap {
   "settings:get": () => SettingsView
   /** Changes what the sender may change (SettingsPatch), and drops the rest of what it sends. */
   "settings:update": (patch: SettingsPatch) => SettingsView
+  /** What macOS says of the app's login item now. */
+  "login:state": () => LoginItemState
 
   "windows:state": () => WindowsState
   "windows:hide": (kind: WindowKind) => void
@@ -195,6 +207,7 @@ export type EventChannel = keyof EventMap
 export const INVOKE_CHANNELS: InvokeChannel[] = [
   "settings:get",
   "settings:update",
+  "login:state",
   "windows:state",
   "windows:hide",
   "panel:show",

@@ -2,7 +2,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { CAPTURE_HIDING_SWITCH, captureHidingInWords } from "../src/renderer/lib/general"
+import { CAPTURE_HIDING_SWITCH, captureHidingInWords, LOGIN_SWITCH, loginItemInWords, loginSwitch } from "../src/renderer/lib/general"
+import type { LoginItemState } from "../src/shared/types"
 
 /** Words that promise what macOS does not give: that nobody can see Kuroko, or that it was made sure of. */
 const PROMISES = /invisib|undetect|verif|nobody can|no one can|can't be seen|cannot be seen/i
@@ -35,6 +36,36 @@ describe("the switch that asks macOS to leave Kuroko out of screen captures", ()
   })
 })
 
+/** Everything macOS can say of the login item, and what a run from the source tree says in its place. */
+const LOGIN_ITEM_STATES: LoginItemState[] = ["enabled", "not-registered", "requires-approval", "not-found", "not-packaged"]
+
+describe("the switch that asks macOS to start Kuroko at login", () => {
+  it("says where to allow Kuroko while macOS waits for the user", () => {
+    for (const place of ["System Settings", "General", "Login Items & Extensions"]) {
+      expect(loginItemInWords("requires-approval")).toContain(place)
+    }
+  })
+
+  it("says where to look when macOS could not find Kuroko's login item", () => {
+    for (const place of ["System Settings", "Login Items & Extensions"]) expect(loginItemInWords("not-found")).toContain(place)
+  })
+
+  // An item that waits for the user's approval is one the switch asked for: it shows on, and the words say where to allow it.
+  it("is on while macOS starts Kuroko at login or waits for the user to allow it, and can be flipped in the installed app alone", () => {
+    expect(Object.fromEntries(LOGIN_ITEM_STATES.map((state) => [state, loginSwitch(state)]))).toEqual({
+      enabled: { on: true, enabled: true },
+      "not-registered": { on: false, enabled: true },
+      "requires-approval": { on: true, enabled: true },
+      "not-found": { on: false, enabled: true },
+      "not-packaged": { on: false, enabled: false }
+    })
+  })
+
+  it("says something of its own for each state of the login item", () => {
+    expect(new Set(LOGIN_ITEM_STATES.map(loginItemInWords)).size).toBe(LOGIN_ITEM_STATES.length)
+  })
+})
+
 // scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
 describe("every one of General's texts", () => {
   it("is in the list the interface keeps for translation", () => {
@@ -44,9 +75,12 @@ describe("every one of General's texts", () => {
       CAPTURE_HIDING_SWITCH,
       captureHidingInWords(true),
       captureHidingInWords(false),
+      LOGIN_SWITCH,
+      ...LOGIN_ITEM_STATES.map(loginItemInWords),
       // Written in the section itself.
       "General",
       "Screen capture",
+      "Start at login",
       "Kuroko couldn't change that. Try again."
     ]
 

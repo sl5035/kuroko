@@ -9,6 +9,7 @@ import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
 import { captureChannel, captureWindow } from "./capture/window"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { loginItem } from "./loginItem"
 import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
@@ -134,11 +135,13 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
   const applier = settingsApplier({ windows, shortcuts, registered: settings.get().shortcuts })
-  const applySettings = () => {
-    const s = settings.get()
-    applier(s)
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: s.autoLaunch })
-  }
+  const applySettings = () => applier(settings.get())
+  // Asked of macOS only at a flip of General's switch, never as the app starts: a removal in System Settings stands.
+  const login = loginItem({
+    packaged: app.isPackaged,
+    set: (openAtLogin) => app.setLoginItemSettings({ openAtLogin }),
+    status: () => app.getLoginItemSettings().status
+  })
 
   const onReady = (): void => {
     app.dock?.hide()
@@ -166,7 +169,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       openSource,
       capture,
       vault,
-      sources
+      sources,
+      loginItem: login
     })
     instrument({ logger, settings, windows })
     applySettings()
