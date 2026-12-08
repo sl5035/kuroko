@@ -12,6 +12,7 @@ import {
   type Candidates,
   type ConnectorSeams
 } from "../ingest/accounts"
+import { CALENDAR_JOB, eraseCalendar } from "../ingest/calendar"
 import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/check"
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
@@ -56,6 +57,11 @@ export interface SourcesDependencies extends ConnectorSeams {
   secretSet(accountId: string): void
   /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
   credentialsMayHaveChanged(): void
+  /**
+   * Gives up at its source what the account's credential was granted, and forgets what the core keeps of it beside its secrets. Told once
+   * the account's removal is stored and while its secrets are still held; it hands any request to the HTTP seam before it returns.
+   */
+  releaseGrant(account: SourceAccount): void
 }
 
 type SourcesHandlers = Pick<
@@ -335,10 +341,14 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       const { account } = own(accountId)
       db.transaction(() => {
         disconnectAccount(seams, accountId)
-        deleteAccountJobs(db, [CHECK_JOB, ...STREAM_JOBS], accountId)
+        deleteAccountJobs(db, [CHECK_JOB, CALENDAR_JOB, ...STREAM_JOBS], accountId)
+        // With the call, not with the removal's steps: nothing Google gave is kept once its account is disconnected.
+        eraseCalendar(seams, accountId)
       })
       stopReads(accountId)
       stopChecks(accountId)
+      // While the account's secrets are still held: a revocation is asked with them, and their source's hosts leave the list with them.
+      dependencies.releaseGrant(account)
       // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
       takeCandidate(secrets, accountId)

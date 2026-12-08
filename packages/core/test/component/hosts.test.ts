@@ -1,4 +1,6 @@
+import { SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { GOOGLE_HOSTS, GOOGLE_RATE_PROFILE } from "../../src/connectors/google/token"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { CATALOG } from "../../src/models/catalog"
 import type { RateProfile } from "../../src/platform/http"
@@ -182,6 +184,27 @@ describe("the hosts the core may reach a source at", () => {
     expect(held).toEqual([[TRACKER_HOST], PROFILE])
     expect(atTheAddress).toEqual([["localhost:4010"], PROFILE])
     expect([atItsOwn, withOneLeft]).toEqual([[TRACKER_HOST], [TRACKER_HOST]])
+    expect(allowList.hosts()).toEqual([])
+  })
+
+  test("are Google's two once an account of Google holds all three of its secrets, and leave with it once the revocation of its grant went out", async () => {
+    const revocation = { request: { method: "POST", url: "https://oauth2.googleapis.com/revoke" }, response: { status: 200 } }
+    const { client, platform } = await ownTestCore({ clock: new FakeClock(START + HOUR), recordings: [revocation] })
+    const { allowList } = platform
+    const { accountId } = await client.call("sources.connect", { source: "google" })
+    const allowed: string[][] = []
+    for (const slot of SOURCE_SECRET_SLOTS.google) {
+      await client.call("sources.setSecret", { accountId, slot, value: `made-up-quoll-${slot}` })
+      allowed.push(allowList.hosts())
+    }
+    const profiles = GOOGLE_HOSTS.map((host) => allowList.profile(host))
+
+    await client.call("sources.remove", { accountId })
+
+    expect(allowed).toEqual([[], [], ["calendarmcp.googleapis.com", "oauth2.googleapis.com"]])
+    expect(profiles).toEqual([GOOGLE_RATE_PROFILE, GOOGLE_RATE_PROFILE])
+    // The removal's one request passed the list while the hosts were on it: they leave only with the account's secrets.
+    expect(platform.http.requests.map(({ method, url }) => `${method} ${url}`)).toEqual(["POST https://oauth2.googleapis.com/revoke"])
     expect(allowList.hosts()).toEqual([])
   })
 

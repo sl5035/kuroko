@@ -2,9 +2,11 @@ import path from "node:path"
 import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
+import { createAccessTokens } from "./connectors/google/token"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createQueryEmbedder, createRetriever } from "./index/retrieval"
 import type { Candidates } from "./ingest/accounts"
+import { calendarHandlers, releaseGoogleGrant, requestCalendarRead, settleCalendar } from "./ingest/calendar"
 import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
@@ -470,6 +472,8 @@ async function serve(parts: Parts): Promise<Core> {
   const stops = createAccountStops()
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
+  // One for the calendar's reads and the removals alike: the token a removal forgets is the one the reads would use.
+  const tokens = createAccessTokens({ http: platform.http, clock })
   const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
   // Shared by every job that asks a source about one of an account's streams, by its cursor, by its listing or by id:
   // stopping the account's reads calls off each of them.
@@ -520,6 +524,16 @@ async function serve(parts: Parts): Promise<Core> {
       ...syncHandlers(readSeams),
       ...refetchHandlers(readSeams),
       ...sweepHandlers(readSeams),
+      ...calendarHandlers({
+        ...seams,
+        http: platform.http,
+        secrets,
+        tokens,
+        stops,
+        settings,
+        version: coreVersion,
+        onChanged: tellSourcesChanged
+      }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
@@ -558,6 +572,8 @@ async function serve(parts: Parts): Promise<Core> {
   for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
   // A restored backup holds again what a source deleted after it was taken, until a sweep of the stream finds it gone.
   if (parts.restored) sweepEveryStreamRead({ db, clock, random })
+  // The calendar is read at a start too while a switch asks for it; with both off, whatever a core left of it goes.
+  settleCalendar({ db, clock, random, settings })
   enqueueFactsOwed({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
   const meetings = prepareMeetings(
@@ -602,15 +618,18 @@ async function serve(parts: Parts): Promise<Core> {
     stopReads: (accountId) => stops.stop(accountId),
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
+    releaseGrant: (account) => releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account),
     secretSet(accountId) {
       sourceHosts.mayHaveChanged()
       queueReads({ db, clock, random }, accountId)
       queueDailyCheck({ db, clock, random }, accountId)
+      requestCalendarRead({ db, clock, random, settings }, accountId)
     },
     resumed() {
       // A source that was away before the sleep is tried as after its first failure: the network the Mac wakes to is another.
       restartUnavailableWaits(db, isoTime(clock.now()))
       queueReads({ db, clock, random })
+      requestCalendarRead({ db, clock, random, settings })
       scheduler.wake()
     },
     configurationMayHaveChanged() {
@@ -618,6 +637,7 @@ async function serve(parts: Parts): Promise<Core> {
       sourceHosts.mayHaveChanged()
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
+      settleCalendar({ db, clock, random, settings })
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.

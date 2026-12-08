@@ -11,6 +11,7 @@ import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
 import type { Secrets } from "../platform/secrets"
 import type { WebSockets } from "../platform/websockets"
+import type { SourceAccount } from "../store/accounts"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
@@ -77,6 +78,11 @@ export interface HandlerDependencies extends DevDependencies {
   secretSet(accountId: string): void
   /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
   credentialsMayHaveChanged(): void
+  /**
+   * Gives up at its source what the account's credential was granted, and forgets what the core keeps of it beside its secrets. Told once
+   * the account's removal is stored and while its secrets are still held; it hands any request to the HTTP seam before it returns.
+   */
+  releaseGrant(account: SourceAccount): void
   /** Told that the Mac woke from sleep: what is read in the background is read again at once. */
   resumed(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */
