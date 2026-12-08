@@ -53,6 +53,7 @@ import {
   ended,
   KICKOFF_MESSAGE,
   KICKOFF_TITLE,
+  MENTION_MESSAGE,
   MENTION_TITLE,
   mentionBench,
   NOW,
@@ -2278,6 +2279,25 @@ describe("the record of an item a packed excerpt names by key", () => {
 
     expect(plan.handed).toEqual([])
     expect(plan.progress.dropped).toEqual({ citation: 0, number: 1, name: 0, link: 0 })
+    expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+  })
+
+  test.each([
+    ["a name", "Priya Raman asked for the rotation [E2]", { citation: 0, number: 0, name: 1, link: 0 }],
+    ["a number", "Theo Brandt is rotating all 12 keys [E2]", { citation: 0, number: 1, name: 0, link: 0 }]
+  ])("drops a line that cites the record for %s that the item's own text says and the record does not", async (_what, line, dropped) => {
+    // The model is sent the record's lines and not the text of the chunk the record is cited as.
+    const text = "Rotate all 12 keys before the audit; Priya Raman asked for it."
+    const bench = await cutBench([trackedTicket(0, { text }), trackedTicket(1, { text }), trackedTicket(3, { text }), MENTION_MESSAGE])
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    plan.runner.reply(said(`${line}\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts[1]).toMatchObject({ n: 2, record: TRACKED_RECORD })
+    expect(plan.progress.pack?.excerpts[1]?.chunk.text).toContain(text)
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.dropped).toEqual(dropped)
     expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
   })
 
