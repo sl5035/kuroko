@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen } from "lucide-react"
+import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen, SpellCheck } from "lucide-react"
 import { t } from "@shared/i18n"
 import type { SettingsSectionName } from "@shared/types"
 import { api, log } from "@/lib/api"
@@ -7,6 +7,7 @@ import { plainError } from "@/lib/errors"
 import { useEvent } from "@/lib/hooks"
 import { SettingsDiagnostics } from "./SettingsDiagnostics"
 import { SettingsKeys } from "./SettingsKeys"
+import { SettingsKeyterms } from "./SettingsKeyterms"
 import { SettingsMeetings } from "./SettingsMeetings"
 import { SettingsModels } from "./SettingsModels"
 import { SettingsNotes, TypedNotes, useTypedNotes } from "./SettingsNotes"
@@ -20,6 +21,7 @@ const SECTIONS: SettingsSection[] = [
   { id: "keys" satisfies SettingsSectionName, label: t("Keys"), icon: KeyRound, view: SettingsKeys },
   { id: "models", label: t("Models"), icon: Cpu, view: SettingsModels },
   { id: "notes", label: t("Notes"), icon: NotebookPen, view: SettingsNotes },
+  { id: "keyterms", label: t("Key terms"), icon: SpellCheck, view: SettingsKeyterms },
   { id: "sources", label: t("Sources"), icon: Cable, view: SettingsSources },
   { id: "meetings", label: t("Meetings"), icon: Captions, view: SettingsMeetings },
   { id: "usage", label: t("Usage"), icon: ChartColumn, view: SettingsUsage },

@@ -1,0 +1,78 @@
+import { SETTINGS } from "@kuroko/protocol"
+import { describe, expect, it } from "vitest"
+import {
+  LONGEST_TERM,
+  MOST_TERMS,
+  MOST_WORDS,
+  SHORTEST_TERM,
+  termsAsText,
+  termsProblemInWords,
+  termsTyped
+} from "../src/renderer/lib/keyterms"
+
+const listOf = (count: number): string[] => Array.from({ length: count }, (_value, index) => `made-up term ${index}`)
+const words = (count: number): string => Array.from({ length: count }, () => "wombat").join(" ")
+
+describe("the limits of a list of terms", () => {
+  // A window takes no schema from the protocol, so it has the numbers written out: this holds the two together.
+  it.each(["stt.ownTerms", "stt.blockedTerms"] as const)("are those of the protocol's %s", (key) => {
+    const takes = (terms: string[]): boolean => SETTINGS[key].schema.safeParse(terms).success
+
+    expect([takes(listOf(MOST_TERMS)), takes(listOf(MOST_TERMS + 1))]).toEqual([true, false])
+    expect([takes(["q".repeat(SHORTEST_TERM)]), takes(["q".repeat(SHORTEST_TERM - 1)])]).toEqual([true, false])
+    expect([takes(["q".repeat(LONGEST_TERM)]), takes(["q".repeat(LONGEST_TERM + 1)])]).toEqual([true, false])
+    expect([takes([words(MOST_WORDS)]), takes([words(MOST_WORDS + 1)])]).toEqual([true, false])
+  })
+
+  it("are met by whatever is typed and has no problem: the protocol takes it", () => {
+    const typed = termsTyped("  Maya   Okafor \n\n\tledger-service\nENG\n")
+
+    expect(typed).toEqual(["Maya Okafor", "ledger-service", "ENG"])
+    expect(termsProblemInWords(typed)).toBeNull()
+    expect(SETTINGS["stt.ownTerms"].schema.safeParse(typed).success).toBe(true)
+  })
+})
+
+describe("why a list of terms cannot be saved", () => {
+  it("is nothing for an empty list, a list of 100, a term of 2 or of 50 characters, and a term of six words", () => {
+    for (const terms of [[], listOf(100), ["QA"], ["q".repeat(50)], [words(6)]]) expect(termsProblemInWords(terms)).toBeNull()
+  })
+
+  it("says how many terms too many there are, with thousands set apart", () => {
+    expect(termsProblemInWords(listOf(101))).toBe("This list is 1 term too long to save: it holds 100 at the most. Take one out.")
+    expect(termsProblemInWords(listOf(102))).toBe("This list is 2 terms too long to save: it holds 100 at the most. Shorten it.")
+    expect(termsProblemInWords(listOf(125))).toBe("This list is 25 terms too long to save: it holds 100 at the most. Shorten it.")
+    expect(termsProblemInWords(listOf(1_100))).toBe("This list is 1,000 terms too long to save: it holds 100 at the most. Shorten it.")
+  })
+
+  it("names the term that is too short, too long or of too many words, and not one before it that fits", () => {
+    expect(termsProblemInWords(["Maya Okafor", "Q"])).toBe("“Q” is too short to save: a term has at least 2 characters.")
+    expect(termsProblemInWords(["Maya Okafor", `Tallybrook${"k".repeat(41)}`])).toBe(
+      "“Tallybrookkkkkkkkkkk…” is too long to save: a term has at most 50 characters."
+    )
+    expect(termsProblemInWords(["Maya Okafor", words(7)])).toBe(`“${words(7)}” is too many words to save: a term has at most six.`)
+  })
+})
+
+describe("a list of terms as its field shows it", () => {
+  it("is a term to a line, and reads back as the same list", () => {
+    expect(termsAsText(["Maya Okafor", "ENG"])).toBe("Maya Okafor\nENG")
+    expect(termsTyped(termsAsText(["Maya Okafor", "ENG"]))).toEqual(["Maya Okafor", "ENG"])
+    expect(termsAsText([])).toBe("")
+    expect(termsTyped(termsAsText([]))).toEqual([])
+  })
+})
+
+describe("the terms typed into a field", () => {
+  // A list is pasted as often as it is typed: from a page with a no-break space in a name, or from a table with a tab.
+  it("leave out a line of spaces, and make one space of the white space between two words, a tab or a no-break space among it", () => {
+    const typed = termsTyped("Maya\tOkafor\n   \nledger\u00a0 service\n")
+
+    expect(typed).toEqual(["Maya Okafor", "ledger service"])
+    expect(SETTINGS["stt.ownTerms"].schema.safeParse(typed).success).toBe(true)
+  })
+
+  it("keep a term typed on two lines twice, as the list is saved", () => {
+    expect(termsTyped("Tallybrook\nTallybrook")).toEqual(["Tallybrook", "Tallybrook"])
+  })
+})

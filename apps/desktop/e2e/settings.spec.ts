@@ -220,6 +220,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Keys",
     "Models",
     "Notes",
+    "Key terms",
     "Sources",
     "Meetings",
     "Usage",
