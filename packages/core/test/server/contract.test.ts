@@ -40,6 +40,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "system.resumed": () => ({}),
   "doctor.run": () => ({}),
   "doctor.checkStore": () => ({}),
+  "diagnostics.report": () => ({}),
   "events.subscribe": () => ({ topics: ["core.status"] }),
   "events.unsubscribe": () => ({ topics: ["core.status"] }),
   "secrets.set": () => ({ name: "openai.apiKey", value: "made-up-quoll-key" }),

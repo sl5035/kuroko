@@ -166,6 +166,6 @@ function databaseBytes(db: Db): number {
 }
 
 /** The size of the write-ahead log SQLite keeps beside the database's file: nothing while it keeps none. */
-function logBytes(db: Db): number {
+export function logBytes(db: Db): number {
   return fs.statSync(`${db.file}-wal`, { throwIfNoEntry: false })?.size ?? 0
 }

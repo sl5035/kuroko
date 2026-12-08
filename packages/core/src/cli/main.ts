@@ -67,6 +67,7 @@ export interface CliIo extends EntryHost {
 export type Command =
   | { name: "status" | "secrets" | "usage"; home: string; json: boolean }
   | { name: "doctor"; home: string; json: boolean; deep: boolean }
+  | { name: "diagnostics"; home: string }
   | { name: "sources"; home: string; json: boolean; action?: SourceAction }
   | { name: "settings"; home: string; json: boolean; changes?: SettingChanges }
   | { name: "serve"; home: string; dev: boolean }
@@ -119,6 +120,8 @@ const USAGE = `usage: kuroko <command> [options]
   doctor [--deep] [--home <dir>] [--json]
       run the core's checks: the database, search by meaning, the clock, the speech-to-text key, each source's credential;
       --deep also has SQLite check every table, which holds the core meanwhile and is not done during a meeting
+  diagnostics [--home <dir>]
+      print the core's part of a diagnostics export, as JSON: counts, sizes, codes and settings, nothing a source or a meeting said
   serve [--home <dir>] [--dev]
       run the core in the foreground until interrupted; --dev also serves the development methods
   seed <folder> [--home <dir>]
@@ -276,6 +279,10 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
     case "doctor": {
       const flags = parseFlags(rest, { home: TEXT, json: SWITCH, deep: SWITCH })
       return { name, home: homeOf(flags.home), json: flags.json ?? false, deep: flags.deep ?? false }
+    }
+    case "diagnostics": {
+      const flags = parseFlags(rest, { home: TEXT })
+      return { name, home: homeOf(flags.home) }
     }
     case "sources": {
       // Read once with every flag a verb takes, to find the verb, and then with that verb's own: another verb's flag is unknown.
@@ -460,6 +467,13 @@ async function answer(command: Question, client: Client, means: Means): Promise<
     }
     case "doctor":
       return doctor(command, client, means.ownCore)
+    case "diagnostics": {
+      const health = await client.call("health", {})
+      const report = await client.call("diagnostics.report", {})
+      // Each line is made printable apart: JSON writes a line break inside a string as \n, so every one left is the layout's.
+      const lines = JSON.stringify({ health, report }, null, 2).split("\n").map(printable)
+      return { text: `${lines.join("\n")}\n` }
+    }
     case "sources":
       return sources(command, client, means)
     case "seed":

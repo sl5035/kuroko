@@ -6,6 +6,7 @@ import {
   MODEL_NAME_SCHEMA,
   MODEL_PROVIDER_SCHEMA,
   SETTING_CHANGES_SCHEMA,
+  SETTINGS,
   SETTINGS_SCHEMA,
   STT_PROVIDER_NAME_SCHEMA,
   WINDOW_SETTING_CHANGES_SCHEMA
@@ -298,6 +299,12 @@ export const DOCTOR_CHECK_SCHEMA = z.strictObject({
 
 export type DoctorCheck = z.output<typeof DOCTOR_CHECK_SCHEMA>
 
+// A plain code as the core keeps one: a failure's code, a job's kind, a table's name.
+const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/)
+const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+// The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
+const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
+
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
   hello: {
@@ -359,6 +366,101 @@ export const METHODS = {
   "doctor.checkStore": {
     params: NOTHING_SCHEMA,
     result: z.strictObject({ check: DOCTOR_CHECK_SCHEMA }),
+    window: false,
+    dev: false
+  },
+  // What the core can say of itself for a diagnostics export: counts, sizes, times, codes and the settings of a fixed list,
+  // and nothing a source, a meeting or a person said. It runs no check and asks no host.
+  "diagnostics.report": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      store: z.strictObject({
+        schemaVersion: z.int(),
+        // The database's file as SQLite counts its pages, and the size of its log file (`-wal`) on disk.
+        databaseBytes: COUNT_SCHEMA,
+        logBytes: COUNT_SCHEMA,
+        freePages: COUNT_SCHEMA,
+        // How many rows each table holds, by the table's name; one whose name is of no plain form is counted under "other".
+        rows: z.record(PLAIN_CODE_SCHEMA, COUNT_SCHEMA)
+      }),
+      jobs: z.array(
+        z.strictObject({
+          kind: PLAIN_CODE_SCHEMA,
+          status: z.enum(["pending", "running", "failed"]),
+          count: COUNT_SCHEMA,
+          // When the pending one due first was due; null for running and failed jobs.
+          oldestRunAt: TIME_SCHEMA.nullable(),
+          // How many ended on each code, for failed jobs; empty for the others. A code of no plain form is counted as "other".
+          errors: z.record(PLAIN_CODE_SCHEMA, COUNT_SCHEMA)
+        })
+      ),
+      accounts: z.array(
+        z.strictObject({
+          // The source and the account's place among that source's accounts, oldest first: "github 1". Never its label.
+          name: z.string(),
+          source: z.string(),
+          status: z.enum(["connected", "paused", "error", "disconnected"]),
+          managed: z.boolean(),
+          configured: z.boolean(),
+          streams: COUNT_SCHEMA,
+          events: COUNT_SCHEMA,
+          chunks: COUNT_SCHEMA,
+          setAside: COUNT_SCHEMA,
+          lastOkAt: TIME_SCHEMA.nullable(),
+          lastError: PLAIN_CODE_SCHEMA.nullable(),
+          limitedUntil: TIME_SCHEMA.nullable(),
+          checkedAt: TIME_SCHEMA.nullable(),
+          checkProblem: z.enum(["auth_failed", "forbidden"]).nullable(),
+          checkError: PLAIN_CODE_SCHEMA.nullable()
+        })
+      ),
+      settings: z.strictObject({
+        roles: SETTINGS["models.roles"].schema,
+        embedding: SETTINGS["models.embedding"].schema,
+        sttProvider: STT_PROVIDER_NAME_SCHEMA.nullable(),
+        keyterms: z.boolean(),
+        ownTerms: COUNT_SCHEMA,
+        blockedTerms: COUNT_SCHEMA,
+        withdraw: z.boolean(),
+        notesLength: COUNT_SCHEMA,
+        // The providers and sources with an address set in place of their own: their names, never the address.
+        endpoints: z.strictObject({ models: z.array(z.string()), stt: z.array(z.string()), sources: z.array(z.string()) })
+      }),
+      // The last seven days of model calls, by day, role, provider, model, outcome and code.
+      modelCalls: z.array(
+        z.strictObject({
+          day: DAY_SCHEMA,
+          role: z.string(),
+          provider: z.string(),
+          model: z.string(),
+          outcome: z.enum(["ok", "error", "cancelled", "timeout", "stalled"]),
+          errorCode: PLAIN_CODE_SCHEMA.nullable(),
+          calls: COUNT_SCHEMA,
+          firstTokenMs: SPREAD_SCHEMA.nullable(),
+          totalMs: SPREAD_SCHEMA
+        })
+      ),
+      // The last seven days of speech-to-text streams, by day, provider and channel.
+      speech: z.array(
+        z.strictObject({
+          day: DAY_SCHEMA,
+          provider: z.string(),
+          channel: MEETING_CHANNEL_SCHEMA,
+          streams: COUNT_SCHEMA,
+          openMs: COUNT_SCHEMA,
+          audioMs: COUNT_SCHEMA,
+          // Of them, those opened with key terms.
+          keyterms: COUNT_SCHEMA
+        })
+      ),
+      vectors: z
+        .strictObject({ model: z.string(), dimensions: z.int().positive(), embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA })
+        .nullable(),
+      // The hosts the core may reach now that Kuroko's own tables name (the model providers', the speech-to-text
+      // providers' and the sources'), sorted; and how many others it may reach, never named: an address set in place of one.
+      hosts: z.array(z.string()),
+      otherHosts: COUNT_SCHEMA
+    }),
     window: false,
     dev: false
   },

@@ -1,53 +1,12 @@
+import type { MethodResult } from "@kuroko/protocol"
 import { KurokoError } from "../platform/errors"
-import { countAccountRows, type AccountStatus, type CheckAnswer } from "./accounts"
+import { countAccountRows } from "./accounts"
 import type { Db } from "./database"
-import type { JobStatus } from "./jobs"
-import type { MeetingChannel } from "./meetings"
 import { schemaVersion } from "./migrate"
-import type { ModelCallOutcome } from "./modelCalls"
 import { limitedUntil, setAsideCounts } from "./streamRuns"
 
-// The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
-interface Spread {
-  p50: number
-  p95: number
-}
-
-// The members of the core's diagnostics report that are read from the store: counts, sizes, times and codes, and nothing a
-// source, a meeting or a person said.
-interface Report {
-  store: { schemaVersion: number; databaseBytes: number; logBytes: number; freePages: number; rows: Record<string, number> }
-  jobs: { kind: string; status: Exclude<JobStatus, "done">; count: number; oldestRunAt: string | null; errors: Record<string, number> }[]
-  accounts: {
-    name: string
-    source: string
-    status: AccountStatus
-    managed: boolean
-    configured: boolean
-    streams: number
-    events: number
-    chunks: number
-    setAside: number
-    lastOkAt: string | null
-    lastError: string | null
-    limitedUntil: string | null
-    checkedAt: string | null
-    checkProblem: CheckAnswer["problem"]
-    checkError: string | null
-  }[]
-  modelCalls: {
-    day: string
-    role: string
-    provider: string
-    model: string
-    outcome: ModelCallOutcome
-    errorCode: string | null
-    calls: number
-    firstTokenMs: Spread | null
-    totalMs: Spread
-  }[]
-  speech: { day: string; provider: string; channel: MeetingChannel; streams: number; openMs: number; audioMs: number; keyterms: number }[]
-}
+type Report = MethodResult<"diagnostics.report">
+type Spread = Report["modelCalls"][number]["totalMs"]
 
 type ModelCallGroup = Omit<Report["modelCalls"][number], "calls" | "firstTokenMs" | "totalMs">
 

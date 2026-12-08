@@ -48,7 +48,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
   const { models, registry } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
-  const { files, http, sockets, workers } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
+  const { files, http, sockets, workers, allowList } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
   const budget = createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
   const suggestions = createCoreSuggestions({
     ...bench,
@@ -96,6 +96,8 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     http,
     sockets,
     workers,
+    allowList,
+    knownHosts: [],
     settings: () => ({ "sources.endpoints": {} }),
     devMethods: true,
     candidates: new Map(),

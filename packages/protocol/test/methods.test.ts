@@ -136,6 +136,82 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     params: {},
     result: { check: { id: "store", status: "fail", code: "store_damaged", fields: { table: "chunk" } } }
   },
+  "diagnostics.report": {
+    params: {},
+    result: {
+      store: {
+        schemaVersion: 9,
+        databaseBytes: 48_234_496,
+        logBytes: 4_128_272,
+        freePages: 3,
+        rows: { chunk: 1_204, event: 3_310, other: 2 }
+      },
+      jobs: [
+        { kind: "embed", status: "pending", count: 2, oldestRunAt: TIME, errors: {} },
+        { kind: "sync", status: "failed", count: 3, oldestRunAt: null, errors: { auth_failed: 2, other: 1 } }
+      ],
+      accounts: [
+        {
+          name: "github 1",
+          source: "github",
+          status: "connected",
+          managed: true,
+          configured: true,
+          streams: 2,
+          events: 410,
+          chunks: 388,
+          setAside: 1,
+          lastOkAt: TIME,
+          lastError: null,
+          limitedUntil: LATER,
+          checkedAt: TIME,
+          checkProblem: "forbidden",
+          checkError: null
+        }
+      ],
+      settings: {
+        roles: CHANGED["models.roles"],
+        embedding: CHANGED["models.embedding"],
+        sttProvider: "deepgram",
+        keyterms: true,
+        ownTerms: 2,
+        blockedTerms: 1,
+        withdraw: true,
+        notesLength: CHANGED["answer.notes"].length,
+        endpoints: { models: ["anthropic"], stt: ["deepgram"], sources: ["fixture"] }
+      },
+      modelCalls: [
+        {
+          day: "2026-03-02",
+          role: "answer.fast",
+          provider: "openai",
+          model: "made-up-wombat-2",
+          outcome: "ok",
+          errorCode: null,
+          calls: 4,
+          firstTokenMs: { p50: 610, p95: 1_420 },
+          totalMs: { p50: 1_900, p95: 3_050 }
+        },
+        {
+          day: "2026-03-02",
+          role: "classify",
+          provider: "openai",
+          model: "made-up-wombat-2",
+          outcome: "error",
+          errorCode: "rate_limited",
+          calls: 1,
+          firstTokenMs: null,
+          totalMs: { p50: 120, p95: 120 }
+        }
+      ],
+      speech: [
+        { day: "2026-03-02", provider: "deepgram", channel: "system", streams: 2, openMs: 1_800_000, audioMs: 1_750_000, keyterms: 1 }
+      ],
+      vectors: { model: "made-up-numbat-embedding", dimensions: 512, embedded: 1_180, waiting: 24 },
+      hosts: ["api.github.com", "api.openai.com"],
+      otherHosts: 2
+    }
+  },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
   "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
@@ -435,6 +511,7 @@ describe("the method table", () => {
       "system.resumed",
       "doctor.run",
       "doctor.checkStore",
+      "diagnostics.report",
       "events.subscribe",
       "events.unsubscribe",
       "secrets.set",
@@ -562,6 +639,11 @@ describe("the method table", () => {
   // SQLite reads each table whole for it and the core waits meanwhile: a window could hold the core longer than it waits for an answer.
   it("keeps the method that has SQLite check every table from windows", () => {
     expect(METHODS["doctor.checkStore"].window).toBe(false)
+  })
+
+  // SQLite counts the rows of every table for it and the core waits meanwhile: the shell asks for it as it writes an export.
+  it("keeps the method that reports on the core for a diagnostics export from windows", () => {
+    expect(METHODS["diagnostics.report"].window).toBe(false)
   })
 
   // No window shows the timeline, and a method no window needs is none it may call: the command line reads the facts.
@@ -751,6 +833,81 @@ describe("the method table", () => {
   describe("doctor.checkStore", () => {
     it("takes no parameter that asks for more or less: every table is checked, or none is", () => {
       expect(METHODS["doctor.checkStore"].params.safeParse({ deep: true }).success).toBe(false)
+    })
+  })
+
+  describe("diagnostics.report", () => {
+    const { params, result } = METHODS["diagnostics.report"]
+    const REPORT = SAMPLES["diagnostics.report"].result
+    const [PENDING] = REPORT.jobs
+    const [ACCOUNT_FACTS] = REPORT.accounts
+    const [CALLS] = REPORT.modelCalls
+    const [STREAMS] = REPORT.speech
+    /** The sample report with one of its members replaced. */
+    const withMember = (changed: object): object => ({ ...REPORT, ...changed })
+    const withStore = (changed: object): object => withMember({ store: { ...REPORT.store, ...changed } })
+    const withSettings = (changed: object): object => withMember({ settings: { ...REPORT.settings, ...changed } })
+
+    it.each([
+      ["a time to report from", { since: TIME }],
+      ["a number of days", { days: 30 }]
+    ])("takes no parameter: it reports the last seven days, and refuses %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("takes a report of a core that runs nothing: no job, account, call or stream, and no model that embeds", () => {
+      const quiet = withMember({ jobs: [], accounts: [], modelCalls: [], speech: [], vectors: null, hosts: [], otherHosts: 0 })
+
+      expect(result.parse(quiet)).toStrictEqual(quiet)
+    })
+
+    it("takes the rows of a table named with 64 characters", () => {
+      const named = withStore({ rows: { [`t${"1".repeat(63)}`]: 2 } })
+
+      expect(result.parse(named)).toStrictEqual(named)
+    })
+
+    // Each of these is a report the schema would take but for the one thing its name says.
+    it.each([
+      ["rows counted under a table's name of 65 characters", withStore({ rows: { [`t${"1".repeat(64)}`]: 2 } })],
+      ["rows counted under a table's name with a space in it", withStore({ rows: { "chunk copy": 2 } })],
+      ["a fraction of a row", withStore({ rows: { chunk: 1.5 } })],
+      ["a log file of a negative size", withStore({ logBytes: -1 })],
+      ["a fractional schema version", withStore({ schemaVersion: 9.5 })],
+      ["jobs that are done, which are not reported", withMember({ jobs: [{ ...PENDING, status: "done" }] })],
+      ["a job's kind of no plain form", withMember({ jobs: [{ ...PENDING, kind: "embed now" }] })],
+      ["a pending job due on a date with no time", withMember({ jobs: [{ ...PENDING, oldestRunAt: "2026-03-02" }] })],
+      ["a failed job's code of no plain form", withMember({ jobs: [{ ...PENDING, status: "failed", errors: { "no such table: x": 1 } }] })],
+      [
+        "an account with its label: one is named by its source and its place",
+        withMember({ accounts: [{ ...ACCOUNT_FACTS, label: "Work" }] })
+      ],
+      ["an account in a state no account has", withMember({ accounts: [{ ...ACCOUNT_FACTS, status: "removed" }] })],
+      ["an account whose check found a problem of another kind", withMember({ accounts: [{ ...ACCOUNT_FACTS, checkProblem: "missing" }] })],
+      ["an account's last error of no plain form", withMember({ accounts: [{ ...ACCOUNT_FACTS, lastError: "HTTP 500: busy" }] })],
+      ["a model call's day with its time", withMember({ modelCalls: [{ ...CALLS, day: TIME }] })],
+      ["a model call that ended in another way", withMember({ modelCalls: [{ ...CALLS, outcome: "refused" }] })],
+      ["a model call's code of no plain form", withMember({ modelCalls: [{ ...CALLS, errorCode: "HTTP 429" }] })],
+      [
+        "a time to the first token of a fraction of a millisecond",
+        withMember({ modelCalls: [{ ...CALLS, firstTokenMs: { p50: 610.5, p95: 1_420 } }] })
+      ],
+      ["a spread of times without its 95th percentile", withMember({ modelCalls: [{ ...CALLS, totalMs: { p50: 1_900 } }] })],
+      ["calls without the spread of their total times, which every call has", withMember({ modelCalls: [{ ...CALLS, totalMs: null }] })],
+      ["streams of a channel no meeting has", withMember({ speech: [{ ...STREAMS, channel: "both" }] })],
+      ["a negative count of streams given key terms", withMember({ speech: [{ ...STREAMS, keyterms: -1 }] })],
+      ["the notes in place of their length", withSettings({ notesLength: undefined, notes: "I lead the billing team." })],
+      ["the user's own terms in place of their count", withSettings({ ownTerms: ["Tallybrook"] })],
+      ["the terms never to send in place of their count", withSettings({ blockedTerms: ["Project Quoll"] })],
+      [
+        "the addresses set in place of the providers' own, in place of the providers' names",
+        withSettings({ endpoints: { models: { anthropic: "http://localhost:8787" }, stt: [], sources: [] } })
+      ],
+      ["vectors of no dimensions", withMember({ vectors: { ...REPORT.vectors, dimensions: 0 } })],
+      ["a negative count of the hosts it does not name", withMember({ otherHosts: -1 })],
+      ["no list of the hosts it names", withMember({ hosts: undefined })]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
     })
   })
 
@@ -2498,6 +2655,7 @@ describe("the method table", () => {
       | "system.resumed"
       | "doctor.run"
       | "doctor.checkStore"
+      | "diagnostics.report"
       | "events.subscribe"
       | "events.unsubscribe"
       | "secrets.set"
@@ -2593,6 +2751,73 @@ describe("the method table", () => {
         | "no_credential"
         | "other_identity"
         | "check_failed"
+    }>()
+  })
+
+  it("gives the diagnostics report no parameter, and a result of counts, sizes, times, codes and names: no setting's text", () => {
+    type Spread = { p50: number; p95: number }
+
+    expectTypeOf<MethodParams<"diagnostics.report">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"diagnostics.report">>().toEqualTypeOf<{
+      store: { schemaVersion: number; databaseBytes: number; logBytes: number; freePages: number; rows: Record<string, number> }
+      jobs: {
+        kind: string
+        status: "pending" | "running" | "failed"
+        count: number
+        oldestRunAt: string | null
+        errors: Record<string, number>
+      }[]
+      accounts: {
+        name: string
+        source: string
+        status: "connected" | "paused" | "error" | "disconnected"
+        managed: boolean
+        configured: boolean
+        streams: number
+        events: number
+        chunks: number
+        setAside: number
+        lastOkAt: string | null
+        lastError: string | null
+        limitedUntil: string | null
+        checkedAt: string | null
+        checkProblem: "auth_failed" | "forbidden" | null
+        checkError: string | null
+      }[]
+      settings: {
+        roles: Settings["models.roles"]
+        embedding: Settings["models.embedding"]
+        sttProvider: "assemblyai" | "deepgram" | null
+        keyterms: boolean
+        ownTerms: number
+        blockedTerms: number
+        withdraw: boolean
+        notesLength: number
+        endpoints: { models: string[]; stt: string[]; sources: string[] }
+      }
+      modelCalls: {
+        day: string
+        role: string
+        provider: string
+        model: string
+        outcome: "ok" | "error" | "cancelled" | "timeout" | "stalled"
+        errorCode: string | null
+        calls: number
+        firstTokenMs: Spread | null
+        totalMs: Spread
+      }[]
+      speech: {
+        day: string
+        provider: string
+        channel: MeetingChannel
+        streams: number
+        openMs: number
+        audioMs: number
+        keyterms: number
+      }[]
+      vectors: { model: string; dimensions: number; embedded: number; waiting: number } | null
+      hosts: string[]
+      otherHosts: number
     }>()
   })
 

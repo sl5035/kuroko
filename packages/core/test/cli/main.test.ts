@@ -38,7 +38,7 @@ import {
 } from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
-import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
+import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, REPORT, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
 import { tempDir } from "../store/support"
 import { answeringCore, homeFlag, ownHost, runCommand, settled, SOURCES_WHAT } from "./support"
 
@@ -49,6 +49,8 @@ const USAGE = `usage: kuroko <command> [options]
   doctor [--deep] [--home <dir>] [--json]
       run the core's checks: the database, search by meaning, the clock, the speech-to-text key, each source's credential;
       --deep also has SQLite check every table, which holds the core meanwhile and is not done during a meeting
+  diagnostics [--home <dir>]
+      print the core's part of a diagnostics export, as JSON: counts, sizes, codes and settings, nothing a source or a meeting said
   serve [--home <dir>] [--dev]
       run the core in the foreground until interrupted; --dev also serves the development methods
   seed <folder> [--home <dir>]
@@ -297,6 +299,11 @@ describe("parseCommand", () => {
     expect(parseCommand(["doctor", "--deep", "--json", "--home=/data/kuroko"], io)).toEqual({ ...doctor, json: true, deep: true })
   })
 
+  test("reads diagnostics with the folder it names", () => {
+    expect(parseCommand(["diagnostics", "--home", "/data/kuroko"], io)).toEqual({ name: "diagnostics", home: "/data/kuroko" })
+    expect(parseCommand(["diagnostics", "--home=/data/kuroko"], io)).toEqual({ name: "diagnostics", home: "/data/kuroko" })
+  })
+
   test("reads serve with the folder it names and whether the development methods were asked for", () => {
     expect(parseCommand(["serve", "--home", "relative/folder"], io)).toEqual({ name: "serve", home: "relative/folder", dev: false })
     expect(parseCommand(["serve", "--dev", "--home=/data/kuroko"], io)).toEqual({ name: "serve", home: "/data/kuroko", dev: true })
@@ -470,6 +477,7 @@ describe("parseCommand", () => {
     expect(parseCommand(["status"], io)).toEqual({ name: "status", home: development, json: false })
     expect(parseCommand(["serve"], io)).toEqual({ name: "serve", home: development, dev: false })
     expect(parseCommand(["doctor", "--deep"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["diagnostics"], io)).toEqual({ name: "diagnostics", home: development })
     expect(parseCommand(["sources"], io)).toMatchObject({ home: development })
     expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
@@ -508,6 +516,9 @@ describe("parseCommand", () => {
     [["doctor", "--dev"], "unknown option"],
     [["doctor", "--deep=wombat-value"], "an option is missing its value, or was given one it does not take"],
     [["doctor", "--home="], "--home needs a folder"],
+    [["diagnostics", "report"], "unexpected argument"],
+    [["diagnostics", "--json"], "unknown option"],
+    [["diagnostics", "--home="], "--home needs a folder"],
     [["sources", "wombat-value"], SOURCES_WHAT],
     [["sources", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
@@ -972,6 +983,37 @@ describe("kuroko doctor", () => {
       ""
     ])
     expect(host.stderr()).toBe("")
+  })
+})
+
+describe("kuroko diagnostics", () => {
+  // What the command prints: the results of the two methods it calls, each under a name of its own.
+  const PRINTED_SCHEMA = z.strictObject({ health: METHODS.health.result, report: METHODS["diagnostics.report"].result })
+
+  test("prints the core's health and then its report as JSON laid out over lines, exactly as the core answered", async () => {
+    const standIn = await answeringCore({ health: HEALTHY, "diagnostics.report": REPORT })
+    const host = ownHost()
+
+    expect(await runCommand(["diagnostics", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`${JSON.stringify({ health: HEALTHY, report: REPORT }, null, 2)}\n`)
+    expect(host.stderr()).toBe("")
+    expect(standIn.calls()).toEqual([
+      { method: "health", params: {} },
+      { method: "diagnostics.report", params: {} }
+    ])
+  })
+
+  test("on a core of its own prints JSON alone, whose report fits the method's schema and whose health fits health's", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["diagnostics", ...homeFlag(home)], host)).toBe(0)
+
+    const { health, report } = PRINTED_SCHEMA.parse(JSON.parse(host.stdout()))
+    expect([health.schemaVersion, report.store.schemaVersion]).toEqual([MIGRATIONS.length, MIGRATIONS.length])
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
   })
 })
 
@@ -3163,6 +3205,30 @@ describe("what the commands print of text that came from elsewhere", () => {
       `ok  vectors  vectors_ok  model=text-${SHOWN}plan\\u000astatus: FAKE LINE\\u007f\\u009b31m embedded=1 waiting=0\n`
     )
     expect(controls(host.stdout())).toEqual(["\n"])
+  })
+
+  test("diagnostics writes out what JSON leaves as it is the same way, so its only control characters are the line breaks of its layout", async () => {
+    const health = { ...HEALTHY, coreVersion: `1.0${UPPER}` }
+    const called = {
+      day: "2026-12-04",
+      role: "answer.fast",
+      provider: `open${ESCAPE}ai`,
+      model: `made-up-${FORGED}${UPPER}`,
+      outcome: "ok",
+      errorCode: null,
+      calls: 1,
+      firstTokenMs: null,
+      totalMs: { p50: 900, p95: 900 }
+    }
+    const report = { ...REPORT, modelCalls: [called] }
+    const standIn = await answeringCore({ health, "diagnostics.report": report })
+    const host = ownHost()
+
+    expect(await runCommand(["diagnostics", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toContain('"model": "made-up-plan\\nstatus: FAKE LINE\\u007f\\u009b31m"')
+    expect(controls(host.stdout().replaceAll("\n", ""))).toEqual([])
+    expect(JSON.parse(host.stdout())).toEqual({ health, report })
   })
 
   test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {
