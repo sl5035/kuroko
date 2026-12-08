@@ -27,6 +27,7 @@ describe("a type size among merged class names", () => {
     ["text-body", "text-ui"],
     ["text-content", "text-xs"],
     ["text-meta", "text-[13px]"],
+    ["text-ui", "text-base"],
     ["text-xs", "text-ui"],
     ["text-[13px]", "text-body"]
   ])("gives way to a size that follows it, the theme's or one of Tailwind's own (%s, then %s)", (earlier, later) => {
