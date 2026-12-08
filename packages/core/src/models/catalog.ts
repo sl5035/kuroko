@@ -1,16 +1,6 @@
+import type { ModelPrice } from "./priceList"
+import { listedPrice } from "./prices"
 import type { Effort, LlmUsage, ModelRole, ProviderName } from "./types"
-
-/** A model's prices in dollars per million tokens. */
-interface ModelPrice {
-  input: number
-  /** For input the provider read from its cache; the input price where the provider has no other. */
-  cachedInput?: number
-  /** For input the provider wrote to its cache, kept for as long as the adapter asks; the input price where the provider has no other. */
-  cacheWrite?: number
-  output: number
-  /** The longest prompt, in input tokens, that these prices hold for; a prompt of any length when omitted. */
-  upToInputTokens?: number
-}
 
 /** What is known of a provider before it is asked anything. */
 interface ProviderCatalog {
@@ -70,14 +60,19 @@ export const CATALOG: Readonly<Record<ProviderName, ProviderCatalog>> = {
   }
 }
 
+/** A model's prices: the catalog's, read from the providers' own pages, else the price list's; undefined where neither has one. */
+export function priceOf(provider: ProviderName, model: string): ModelPrice | undefined {
+  const { prices } = CATALOG[provider]
+  // A model is named by the settings, so the name can be one that every object has a member under.
+  return Object.hasOwn(prices, model) ? prices[model] : listedPrice(provider, model)
+}
+
 /**
- * What a call cost in dollars, or null where the catalog cannot say: a model it has no price for, or a prompt too long for its price.
+ * What a call cost in dollars, or null where Kuroko cannot say: a model with no price, or a prompt too long for its price.
  * What the provider read from its cache and what it wrote there each have a price of their own; the rest of the input has the plain one.
  */
 export function costOf(provider: ProviderName, model: string, usage: LlmUsage): number | null {
-  const { prices } = CATALOG[provider]
-  // A model is named by the settings, so the name can be one that every object has a member under.
-  const price = Object.hasOwn(prices, model) ? prices[model] : undefined
+  const price = priceOf(provider, model)
   if (price === undefined) return null
   if (price.upToInputTokens !== undefined && usage.inputTokens > price.upToInputTokens) return null
   const { inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens } = usage

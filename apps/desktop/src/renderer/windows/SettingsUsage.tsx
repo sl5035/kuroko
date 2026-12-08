@@ -63,7 +63,7 @@ export function SettingsUsage() {
     <div className="space-y-6">
       <p className="max-w-prose text-body text-fg-2">
         {t(
-          "What Kuroko's calls to your model providers used, by role, and what it sent your speech-to-text provider. Costs are Kuroko's own sums at the providers' list prices, not your bill."
+          "What Kuroko's calls to your model providers used, by role, and what it sent your speech-to-text provider. Costs are Kuroko's own sums at the providers' list prices, not your bill. For a model outside Kuroko's own table, the prices are LiteLLM's copy of those lists, which can be wrong."
         )}
       </p>
       <SettingsUnread unread={unread} retry={reload} />

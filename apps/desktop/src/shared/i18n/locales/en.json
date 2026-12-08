@@ -405,7 +405,7 @@
  "Version",
  "Version {version}",
  "What Kuroko has read from each source: the events it stored, and the chunks of text cut from them, which are what search and answers read.",
- "What Kuroko's calls to your model providers used, by role, and what it sent your speech-to-text provider. Costs are Kuroko's own sums at the providers' list prices, not your bill.",
+ "What Kuroko's calls to your model providers used, by role, and what it sent your speech-to-text provider. Costs are Kuroko's own sums at the providers' list prices, not your bill. For a model outside Kuroko's own table, the prices are LiteLLM's copy of those lists, which can be wrong.",
  "What a second model pointed at does not hold every name and number of this line, so its answer does not count.",
  "What helps to understand your questions: your role, your team, the names you use. Kuroko sends these notes to the answer model with every question.",
  "What is on my screen?",
