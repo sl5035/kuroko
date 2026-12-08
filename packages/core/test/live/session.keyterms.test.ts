@@ -1,10 +1,10 @@
 import { describe, expect, onTestFinished, test } from "vitest"
-import { KEYTERM_REFRESH_MS, reconnectDelayMs, type StartRequest } from "../../src/live/session"
+import { KEYTERM_REFRESH_MS, MAX_KEYTERM_REFUSALS, reconnectDelayMs, type StartRequest } from "../../src/live/session"
 import type { SttProviderName } from "../../src/live/stt/types"
 import { KurokoError } from "../../src/platform/errors"
 import type { LogFields, LogLevel } from "../../src/platform/logger"
 import type { ScriptedSttOptions } from "../../src/testing/index"
-import { hear, logged, MINUTE, say, started, type Bench } from "./support"
+import { hear, logged, MINUTE, say, started, stateOf, type Bench } from "./support"
 
 // Made-up names for a stream to listen for. The log may say how many a stream was given, and never which.
 const NAMES = ["Priya Raman", "Tomas Lindqvist"]
@@ -52,6 +52,18 @@ interface Row {
 /** The rows of the streams opened on a bench, in the order they were opened. */
 function rows(bench: Bench): Row[] {
   return bench.db.all<Row>("SELECT channel, keyterms, audio_ms, cost_usd, closed FROM stt_usage ORDER BY rowid")
+}
+
+/** The key terms each stream holds now, in the order the streams were opened. */
+function held(bench: Bench): (readonly string[])[] {
+  return bench.provider.streams.map((stream) => stream.keyterms)
+}
+
+/** Has the newest stream end as one its provider refused, and the stream in its place open after the wait for so many failures. */
+function refuse(bench: Bench, failures: number): void {
+  // AssemblyAI's code for a message it would not take, which its client reads as a refusal of what the stream was sent.
+  bench.provider.last().fail("bad_request", 3006)
+  bench.clock.advance(reconnectDelayMs(failures))
 }
 
 describe("the key terms of a session's streams", () => {
@@ -330,5 +342,117 @@ describe("the key terms of a session's streams", () => {
 
     expect(bench.logger.records.filter((record) => record.event.startsWith("keyterms_"))).toEqual([])
     expect(rows(bench)).toMatchObject([{ keyterms: 0 }, { keyterms: 0 }])
+  })
+})
+
+describe("a channel whose provider refuses the streams that hold key terms", () => {
+  test("goes on without them from the second refusal in a row, is asked for them no more, and gets none back by a resume", () => {
+    const bench = listening(NAMES, { name: "assemblyai" })
+    const asked = answering(bench, NAMES)
+    refuse(bench, 1)
+    refuse(bench, 2)
+    const afterTwo = stateOf(bench)
+    bench.clock.advance(60_000)
+    bench.provider.stream(2).turnEnd(40)
+    bench.session.pause()
+    bench.session.resume()
+    hear(bench, "system", 200, 300)
+
+    expect(MAX_KEYTERM_REFUSALS).toBe(2)
+    expect(held(bench)).toEqual([NAMES, NAMES, [], []])
+    // Once after the first stream: for the one opened in its place.
+    expect(asked).toEqual([reconnectDelayMs(1)])
+    expect(afterTwo).toBe("live")
+    expect(logged(bench, "keyterms_dropped").map(({ level, fields }): [LogLevel, LogFields] => [level, fields])).toEqual([
+      ["warn", { meetingId: bench.meetingId, channel: "system" }]
+    ])
+    expect(rows(bench)).toMatchObject([{ keyterms: 1 }, { keyterms: 1 }, { keyterms: 0 }, { keyterms: 0 }])
+  })
+
+  test("keeps them through a second refusal when a stream that held them ended a turn between the two", () => {
+    const bench = listening(NAMES, { name: "assemblyai" })
+    refuse(bench, 1)
+    bench.provider.stream(1).turnEnd(40)
+    refuse(bench, 2)
+
+    expect(held(bench)).toEqual([NAMES, NAMES, NAMES])
+    expect(logged(bench, "keyterms_dropped")).toEqual([])
+  })
+
+  test("goes on counting through words heard between two refusals: a turn's end sets the count back, and a word does not", () => {
+    const bench = listening(NAMES, { name: "assemblyai" })
+    refuse(bench, 1)
+    // The stream opened in place of the first is sent its audio again, and a word of it can come back before the refusal does.
+    bench.provider.stream(1).final("Thanks everyone.", 0, 40)
+    refuse(bench, 2)
+
+    expect(held(bench)).toEqual([NAMES, NAMES, []])
+    expect(logged(bench, "keyterms_dropped")).toHaveLength(1)
+  })
+
+  test.each(["unavailable", "rate_limited"] as const)("keeps them through failures that are no refusal, four in a row: %s", (failure) => {
+    const bench = listening(NAMES)
+    for (const failures of [1, 2, 3, 4]) {
+      bench.provider.last().fail(failure)
+      bench.clock.advance(reconnectDelayMs(failures))
+    }
+
+    expect(held(bench)).toEqual([NAMES, NAMES, NAMES, NAMES, NAMES])
+    expect(logged(bench, "keyterms_dropped")).toEqual([])
+  })
+
+  test("does not count the refusal of a stream that held none", () => {
+    const bench = listening([], { name: "assemblyai" })
+    refuse(bench, 1)
+    answering(bench, NAMES)
+    refuse(bench, 2)
+    refuse(bench, 3)
+
+    expect(held(bench)).toEqual([[], [], NAMES, NAMES])
+    expect(logged(bench, "keyterms_dropped")).toEqual([])
+  })
+
+  test("does not count a stream that could not be opened: its provider was never sent the terms", () => {
+    const bench = session({}, { name: "assemblyai" })
+    answering(bench, NAMES)
+    bench.provider.refuseWith(new KurokoError("made-up failure to open a stream"))
+    hear(bench, "system", 0, 100)
+    bench.clock.advance(reconnectDelayMs(1))
+    bench.provider.refuseWith(null)
+    bench.clock.advance(reconnectDelayMs(2))
+
+    expect(logged(bench, "stream_not_opened")).toHaveLength(2)
+    expect(held(bench)).toEqual([NAMES])
+    expect(logged(bench, "keyterms_dropped")).toEqual([])
+  })
+
+  test("counts a stream that is refused after its terms were replaced, and the one opened with the new terms after it", () => {
+    const bench = listening(NAMES, { name: "assemblyai" })
+    answering(bench, OTHERS)
+    bench.clock.advance(60_000)
+    bench.provider.stream(0).turnEnd(40)
+    refuse(bench, 1)
+    refuse(bench, 2)
+
+    expect(held(bench)).toEqual([OTHERS, OTHERS, []])
+    expect(logged(bench, "keyterms_dropped")).toHaveLength(1)
+  })
+
+  test("is counted by itself: the other channel keeps its key terms", () => {
+    const bench = listening(NAMES, { name: "assemblyai" })
+    hear(bench, "microphone", 0, 100)
+    // The system channel's first stream, the one opened in its place, and then the microphone's.
+    for (const [stream, failures] of [
+      [0, 1],
+      [2, 2],
+      [1, 1]
+    ] as const) {
+      bench.provider.stream(stream).fail("bad_request", 3006)
+      bench.clock.advance(reconnectDelayMs(failures))
+    }
+
+    // In the order they were opened: system, microphone, system, system, microphone.
+    expect(held(bench)).toEqual([NAMES, NAMES, NAMES, [], NAMES])
+    expect(logged(bench, "keyterms_dropped").map((record) => record.fields.channel)).toEqual(["system"])
   })
 })

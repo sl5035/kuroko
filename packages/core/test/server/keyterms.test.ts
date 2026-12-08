@@ -347,6 +347,41 @@ describe("a session at AssemblyAI", () => {
     expect(textsOf(socket).length).toBeGreaterThan(0)
     expect(addressOf(socket)).not.toMatch(/keyterm|tallybrook/i)
   })
+
+  test("goes on without key terms once the provider has twice ended a stream over what it was sent, and is not paused", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const parts = listening(bench, "assemblyai")
+    const toldTheRefused: unknown[][] = []
+    for (const failures of [1, 2]) {
+      const socket = parts.sockets.last()
+      if (socket.state === "connecting") socket.open()
+      begun(socket, "assemblyai")
+      toldTheRefused.push(told(socket))
+      // On a failure the provider sends an Error message and then closes the connection; 3006 is its code for a message it
+      // would not take.
+      socket.deliver(JSON.stringify({ type: "Error", error_code: 3006, error: "made-up refusal of the configuration" }))
+      bench.clock.advance(reconnectDelayMs(failures))
+    }
+    const third = parts.sockets.last()
+    third.open()
+    begun(third, "assemblyai")
+
+    const list = { type: "UpdateConfiguration", keyterms_prompt: ["Tallybrook", ...FROM_SAMPLE] }
+    expect(parts.sockets.sockets).toHaveLength(3)
+    expect([...toldTheRefused, told(third)]).toEqual([[list], [list], []])
+    expect(parts.sessionService.standing().state).toBe("live")
+    const failed = bench.logger.records.filter((record) => record.event === "stream_failed").map((record) => record.fields)
+    expect(failed).toMatchObject([
+      { failure: "bad_request", code: 3006, failures: 1 },
+      { failure: "bad_request", code: 3006, failures: 2 }
+    ])
+    const dropped = bench.logger.records.filter((record) => record.event === "keyterms_dropped")
+    expect(dropped.map(({ level, scope, fields }) => ({ level, scope, fields }))).toEqual([
+      { level: "warn", scope: "live", fields: { meetingId: parts.meetingId, channel: "system" } }
+    ])
+    bench.logger.assertNoContent(["Tallybrook", ...FROM_SAMPLE, "made-up refusal"])
+  })
 })
 
 describe("a stream opened in place of one that failed", () => {
