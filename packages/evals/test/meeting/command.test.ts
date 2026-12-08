@@ -38,7 +38,7 @@ interface StandIns {
 /** What a test watches of a run as it goes: the moments the clock is to stop at on its way, and what it sees at each. */
 interface Pace {
   stops?: readonly number[]
-  watch?(atMs: number): void
+  see?(atMs: number): void
 }
 
 // Made up, like every key in a test: it only makes the core take the stand-in for each model it asks.
@@ -181,10 +181,10 @@ function standIns(): StandIns {
 
 /**
  * Runs the command to its end on its core's clock: held until the session starts (loading takes no time on it), then moved 100 ms at a
- * time, or less to stop at each of `stops`, twenty event-loop turns before each; `watch` sees each moment from the start before it passes.
+ * time, or less to stop at each of `stops`, twenty event-loop turns before each; `see` gets each moment from the start before it passes.
  */
 async function paced(running: Promise<number>, { clock, log }: Pick<StandIns, "clock" | "log">, pace: Pace = {}): Promise<number> {
-  const { stops = [], watch = () => {} } = pace
+  const { stops = [], see = () => {} } = pace
   const state = { over: false, started: false }
   // Followed with both handlers, so that a run that fails is not left unhandled while the clock moves: the caller gets it whole.
   void running.then(
@@ -195,7 +195,7 @@ async function paced(running: Promise<number>, { clock, log }: Pick<StandIns, "c
     for (let turn = 0; turn < 20; turn++) await clock.turn()
     if (state.started) {
       const at = clock.monotonic()
-      watch(at)
+      see(at)
       clock.advance(Math.min(at - (at % 100) + 100, ...stops.filter((stop) => stop > at)) - at)
     }
     // Looked at after the move, so that the session's start has reached the command too before the clock first moves.
@@ -356,7 +356,7 @@ describe("recordMeeting", () => {
     })
     const overAt = new Map<number, boolean>()
 
-    const run = paced(running, watched, { stops: [20_099], watch: (at) => void overAt.set(at, state.over) })
+    const run = paced(running, watched, { stops: [20_099], see: (at) => void overAt.set(at, state.over) })
     await expect(run).rejects.toThrow("suggestion.open failed inside the core")
 
     expect(logged(watched.log, "rpc", "handler_failed").map(({ method }) => method)).toEqual(["suggestion.open"])
@@ -376,7 +376,7 @@ describe("recordMeeting", () => {
     }
     const stops = [2_099, 6_099, 10_099, 20_099]
 
-    expect(await paced(recordMeeting(fakeHost({ OPENAI_API_KEY: MADE_UP_KEY }).host, seams), watched, { stops, watch })).toBe(0)
+    expect(await paced(recordMeeting(fakeHost({ OPENAI_API_KEY: MADE_UP_KEY }).host, seams), watched, { stops, see: watch })).toBe(0)
 
     expect(SETTLE_MS).toBe(10_000)
     // Each turn's end is put to the classifier as it is sent, with its own line alone: that line had been sent, and no later one.

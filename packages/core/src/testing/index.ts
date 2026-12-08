@@ -48,6 +48,7 @@ export {
   type ReplyStep,
   type ScriptedReply
 } from "./scriptedLlm"
+export { ScriptedFolderWatch } from "./scriptedFolderWatch"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
   ScriptedSource,

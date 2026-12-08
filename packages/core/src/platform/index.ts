@@ -7,6 +7,7 @@ import type { HomePaths } from "./paths"
 import { entropySeed, seededRandom, type Random } from "./random"
 import { memorySecrets, type Secrets } from "./secrets"
 import { tmutilTimeMachine, type TimeMachine } from "./timeMachine"
+import { nodeFolderWatch, type FolderWatch } from "./watch"
 import { createWebSockets, type WebSockets } from "./websockets"
 
 /** Every contact the core has with the outside world. Tests replace these and mock nothing else. */
@@ -22,6 +23,7 @@ export interface Platform {
   timeMachine: TimeMachine
   /** Opens one folder for reading and writing. A factory, because the folder is chosen at each use. */
   files(root: string): Files
+  folderWatch: FolderWatch
 }
 
 /**
@@ -53,6 +55,7 @@ export function createPlatform(options: {
     loopDelay,
     timeMachine: overrides.timeMachine ?? tmutilTimeMachine(clock),
     files: overrides.files ?? nodeFiles,
+    folderWatch: overrides.folderWatch ?? nodeFolderWatch(),
     async close() {
       loopDelay.stop()
       await closeLog()

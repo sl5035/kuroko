@@ -43,7 +43,7 @@ export const OPEN_STANDING: Pick<Budget, "standing"> = {
 
 /** A watch over a meeting of a migrated store, with everything it asks of its seams and tells its listener written down. */
 export interface WatchBench {
-  watch: QuestionWatch
+  noticing: QuestionWatch
   /** The runner the watch asks, over a scripted model with an OpenAI key, with its store, its meter and its own log. */
   models: ModelBench
   /** Counts the timers that are set and have neither run nor been cancelled. */
@@ -90,7 +90,7 @@ export function openWatchBench(): WatchBench {
   const clock = new CountingClock(START)
   const models = openModelBench({ clock })
   insertMeeting(models.db, { id: MEETING, title: null, startedAt: new Date(START).toISOString(), keep: true })
-  const seams: Omit<WatchBench, "watch"> = {
+  const seams: Omit<WatchBench, "noticing"> = {
     models,
     clock,
     logger: new MemoryLogger(),
@@ -151,7 +151,7 @@ export function openWatchBench(): WatchBench {
       }
     }
   })
-  const bench: WatchBench = Object.assign(seams, { watch })
+  const bench: WatchBench = Object.assign(seams, { noticing: watch })
   onTestFinished(() => {
     for (const logger of [bench.logger, models.logger]) logger.assertNoContent(bench.said)
   })
@@ -189,13 +189,13 @@ export function say(bench: WatchBench, channel: MeetingChannel, text: string, op
   appendMeetingLine(bench.models.db, line)
   bench.nextSeq = Math.max(bench.nextSeq, seq + 1)
   bench.said.push(text)
-  bench.watch.stored(line)
+  bench.noticing.stored(line)
   return line
 }
 
 /** Tells the watch that a channel's turn ended in the bench's meeting: where the clock is, unless the test says where. */
 export function endTurn(bench: WatchBench, channel: MeetingChannel = "system", atMs = bench.clock.monotonic()): void {
-  bench.watch.turnEnded(bench.meetingId, channel, atMs)
+  bench.noticing.turnEnded(bench.meetingId, channel, atMs)
 }
 
 /** A turn of the other side: each text a line of the system channel, and then the turn's end. */

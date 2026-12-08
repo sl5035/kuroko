@@ -52,12 +52,13 @@ The core is a process of its own for four reasons:
 
 ### Seams
 
-The core reaches time, randomness, the network, its keys, its log, files outside the store and its backups, and Time Machine only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
+The core reaches time, randomness, the network, its keys, its log, files outside the store and its backups, Time Machine and the watch on a folder only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
 
-- **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch`, open a socket or start a process,** and only `main.ts` may build all the real seams. The lint enforces both rules, but it cannot see a date turned into text, or a date and time parsed with no offset, both of which read the Mac's zone. The one process is `tmutil`, which keeps the database and its backups out of Time Machine, and it runs with no shell and an empty environment.
+- **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch`, open a socket, start a process or watch a folder,** and only `main.ts` may build all the real seams. The lint enforces both rules, but it cannot see a date turned into text, or a date and time parsed with no offset, both of which read the Mac's zone. The one process is `tmutil`, which keeps the database and its backups out of Time Machine, and it runs with no shell and an empty environment.
 - **Outside `platform/` the core may import seven of Node's built-in modules and no other:** `crypto` without its random functions, `fs`, `os`, `path`, `sqlite`, `url` and `util`, which leave time, randomness, the network and other processes alone. Every other built-in is `platform/`'s, since a list of the dangerous ones would miss the next one Node adds.
 - **Besides `main.ts`, four files may each build one real seam,** whose builders the lint knows by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`): `client/index.ts` the connection to a core's socket; the evaluation's command line (`packages/evals/src/cli.ts`) the real clock, which a benchmark times its work on; the recorder's `testing/recorder/live.ts` the real HTTP seam, since a recording asks the source itself; and `testing/recorder/session.ts` what `live.ts` makes of it, to open a session with a source on an allow-list of its own. The evaluation's command line may also start the recorder's command, for `record` and `probe`.
 - **All outbound traffic passes the HTTP or WebSocket seam,** which refuses any host that is not on the allow-list and never follows a redirect.
+- **A folder is watched through the `FolderWatch` seam,** which looks at the folder asynchronously before Node's recursive `fs.watch` starts: that start reaches the disk on the core's own thread, so a folder that does not answer holds only the look. A watch says only that something under the folder may have changed: the type and the name of each event are dropped, and the folder is looked at again to learn what changed.
 
 ### Store
 

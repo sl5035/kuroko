@@ -514,7 +514,7 @@ describe("the watch for questions, when a turn breaks off", () => {
 
 describe("the watch for questions, forgetting what it would carry on", () => {
   test.each<[string, (bench: WatchBench) => void]>([
-    ["a stop", (bench) => bench.watch.stop()],
+    ["a stop", (bench) => bench.noticing.stop()],
     ["the start of another meeting", (bench) => openMeeting(bench, "meeting-2")],
     [
       "a line of the user's stored with the switch off",

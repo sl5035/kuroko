@@ -214,6 +214,7 @@ const USE_ZONE = "Only platform/ may read the Mac's time zone, or a time in it: 
 const USE_RANDOM = "Only platform/ may draw random numbers: use the Random seam."
 const USE_HTTP = "Only platform/ may reach the network: use the Http seam."
 const USE_WEBSOCKETS = "Only platform/ may open a socket: use the WebSockets seam."
+const USE_FOLDER_WATCH = "Only platform/ may watch a folder: use the FolderWatch seam."
 const USE_NAMES = "Reach it by its own name, not through the global object: the rules here read names."
 const USE_LOGGER = "Only the command line writes to its process's streams: everything else goes through the Logger seam."
 const USE_IMPORT = "Load modules with import and a plain string, so the import rules can judge what is loaded."
@@ -232,6 +233,8 @@ const LOCAL_TIME = [
   "resolvedOptions"
 ]
 const CRYPTO_RANDOM = ["randomUUID", "getRandomValues", "randomBytes", "randomInt", "randomFill", "randomFillSync"]
+// What watches a folder or a file. node:fs stays among the inert modules for all it does besides, so these are refused by name.
+const FOLDER_WATCHERS = ["watch", "watchFile", "unwatchFile"]
 // What the recorder wraps the real HTTP seam in: each reaches the network as createHttp does, and is kept as closely.
 const RECORDER_NETWORK = ["liveNetwork", "recordingHttp"]
 // What opens a session with a source on that network, and the command whose record and probe open one: each reaches the
@@ -242,6 +245,7 @@ const SESSION_FILES = { target: `^${CORE_SRC}/testing/recorder/(session|record|p
 const REAL_SEAMS = [
   ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
   "tmutilTimeMachine",
+  "nodeFolderWatch",
   ...RECORDER_NETWORK,
   ...SESSION_OPENERS
 ]
@@ -295,7 +299,8 @@ const SEAM_PROPERTIES = [
   { object: "Intl", property: "DateTimeFormat", message: USE_ZONE },
   ...LOCAL_TIME.map((property) => ({ property, message: USE_ZONE })),
   { object: "Math", property: "random", message: USE_RANDOM },
-  ...CRYPTO_RANDOM.map((property) => ({ property, message: USE_RANDOM }))
+  ...CRYPTO_RANDOM.map((property) => ({ property, message: USE_RANDOM })),
+  ...FOLDER_WATCHERS.map((property) => ({ property, message: USE_FOLDER_WATCH }))
 ]
 
 const SEAM_SYNTAX = [
@@ -318,7 +323,8 @@ const SEAM_SYNTAX = [
   {
     selector: "ExportAllDeclaration[source.value=/^(node:)?crypto$/]:not([exported])",
     message: `Re-exporting all of node:crypto passes its random functions on. ${USE_RANDOM}`
-  }
+  },
+  { selector: taken(FOLDER_WATCHERS, "/^(node:)?fs(\\/promises)?$/"), message: USE_FOLDER_WATCH }
 ]
 
 const STREAM_PROPERTIES = ["stdout", "stderr"].map((property) => ({ object: "process", property, message: USE_LOGGER }))

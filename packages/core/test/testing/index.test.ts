@@ -13,6 +13,7 @@ describe("the testing entry", () => {
         "MemoryLogger",
         "MemoryTimeMachine",
         "RecordedHttp",
+        "ScriptedFolderWatch",
         "ScriptedSocket",
         "ScriptedSockets",
         "UnrecordedRequestError",
