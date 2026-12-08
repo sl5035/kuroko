@@ -1,10 +1,31 @@
+import type { SettingChanges } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { createBudget } from "../../src/models/budget"
+import { CATALOG, costOf } from "../../src/models/catalog"
+import { memorySecrets } from "../../src/platform/secrets"
 import { usageHandlers } from "../../src/server/usage"
-import { insertMeeting, insertModelCall, insertSttUsage, type ModelCall, type SttUsage } from "../../src/store/index"
+import {
+  insertMeeting,
+  insertModelCall,
+  insertSttUsage,
+  type ModelCall,
+  readSettings,
+  type SttUsage,
+  writeSettings
+} from "../../src/store/index"
+import { FakeClock } from "../../src/testing/index"
 import { openBench } from "../ingest/support"
 import { greetedPeer, serveRpc, successOf } from "./support"
 
 const MEETING_ID = "okapi-meeting-id"
+// When the calls and the streams the builders below make began, unless a test says otherwise; the clock starts there.
+const T = Date.parse("2026-12-04T09:00:00.000Z")
+/** Where the cap stands on a core that holds a key for OpenAI and has spent nothing in the last 24 hours. */
+const NOTHING_SPENT = { capUsd: 5, unpromptedUsd: 0, unpricedCalls: 0, askedUsd: 0, speechUsd: 0, paused: null }
+// The embedding of chunks, the work Kuroko does by itself, on the model a key for OpenAI gives.
+const EMBEDDING = { role: "embed", model: "text-embedding-3-small", outputTokens: 0, firstTokenMs: null, budget: "unprompted" } as const
+// A made-up embedding model, which no catalog will ever price.
+const NUMBAT = { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 } as const
 
 /** A call as the meter keeps one, made up but for what a test says of it. */
 function call(id: string, change: Partial<ModelCall>): ModelCall {
@@ -46,15 +67,30 @@ function stream(id: string, change: Partial<SttUsage>): SttUsage {
   }
 }
 
-/** The usage method on a socket, over a store whose meters hold these calls and these streams of one meeting. */
+/**
+ * The usage methods on a socket, over a store whose meters hold these calls and these streams of one meeting, and the cap of
+ * a core that holds a key for OpenAI; the clock stands at T until a test moves it.
+ */
 async function metered(calls: ModelCall[], streams: SttUsage[] = []) {
-  const bench = openBench()
+  const bench = openBench(new FakeClock(T))
   for (const kept of calls) insertModelCall(bench.db, kept)
   insertMeeting(bench.db, { id: MEETING_ID, title: null, startedAt: "2026-12-04T09:00:00.000Z", keep: true })
   for (const kept of streams) insertSttUsage(bench.db, kept)
-  const { socketPath, logger } = await serveRpc(usageHandlers(bench))
+  const secrets = memorySecrets({ "openai.apiKey": "made-up-openai-key" })
+  const settings = (): ReturnType<typeof readSettings> => readSettings(bench.db, bench.logger)
+  const budget = createBudget({ ...bench, secrets, settings, catalog: CATALOG, costOf })
+  const { socketPath, logger } = await serveRpc(usageHandlers({ ...bench, budget }))
   const peer = await greetedPeer(socketPath)
-  return { logs: [logger, bench.logger], summary: (params: object = {}) => peer.request(1, "usage.summary", params) }
+  return {
+    clock: bench.clock,
+    logs: [logger, bench.logger],
+    /** Stores new values for some of the settings, which the cap reads at each call as a core's does. */
+    change(changes: SettingChanges): void {
+      writeSettings(bench.db, changes, bench.logger)
+    },
+    summary: (params: object = {}) => peer.request(1, "usage.summary", params),
+    standing: () => peer.request(2, "usage.budget", {})
+  }
 }
 
 describe("usage.summary", () => {
@@ -200,5 +236,69 @@ describe("usage.summary", () => {
     expect(answered).toMatchObject({ result: { usage: [{ calls: 1 }], speech: [{ streams: 1 }] } })
     expect(JSON.stringify(answered)).not.toMatch(/okapi|wombat|quokka|nova/)
     for (const log of logs) expect(log.records.filter((record) => record.scope !== "rpc")).toEqual([])
+  })
+})
+
+describe("usage.budget", () => {
+  test("answers for a core that has spent nothing with a cap of five dollars, nothing counted toward it or beside it, and nothing paused", async () => {
+    const { standing } = await metered([])
+
+    expect(await standing()).toEqual(successOf(2, NOTHING_SPENT))
+  })
+
+  test("gives an unprompted call, an asked one and a stream each its own member until 24 hours after they began, and none from then on", async () => {
+    const { clock, standing } = await metered(
+      [call("a", { ...EMBEDDING, costUsd: 1 }), call("b", { costUsd: 2 })],
+      [stream("a", { costUsd: 0.5 })]
+    )
+
+    clock.advance(86_399_999)
+    const lastMillisecond = await standing()
+    clock.advance(1)
+
+    expect(lastMillisecond).toEqual(successOf(2, { ...NOTHING_SPENT, unpromptedUsd: 1, askedUsd: 2, speechUsd: 0.5 }))
+    expect(await standing()).toEqual(successOf(2, NOTHING_SPENT))
+  })
+
+  test("says that the work the cap holds is paused once the unprompted calls of the last 24 hours come to the cap", async () => {
+    const { standing } = await metered([call("a", { ...EMBEDDING, costUsd: 5 })])
+
+    expect(await standing()).toEqual(successOf(2, { ...NOTHING_SPENT, unpromptedUsd: 5, paused: "over_cap" }))
+  })
+
+  test("counts an unprompted call whose cost is not known apart, and leaves out one an open breaker turned away", async () => {
+    const nothingKnown = { ...EMBEDDING, inputTokens: 0, costUsd: null } as const
+    const cutOff = await metered([call("a", { ...nothingKnown, outcome: "timeout", errorCode: "overall" })])
+    const turnedAway = await metered([call("a", { ...nothingKnown, outcome: "error", errorCode: "breaker_open" })])
+
+    expect(await cutOff.standing()).toEqual(successOf(2, { ...NOTHING_SPENT, unpricedCalls: 1 }))
+    expect(await turnedAway.standing()).toEqual(successOf(2, NOTHING_SPENT))
+  })
+
+  test("says that the work the cap holds is paused while the embedding model in use has no price", async () => {
+    const { change, standing } = await metered([])
+
+    change({ "models.embedding": NUMBAT })
+
+    expect(await standing()).toEqual(successOf(2, { ...NOTHING_SPENT, paused: "unpriced_model" }))
+  })
+
+  test("answers with no model's name, and writes neither an amount nor a model's name to a log", async () => {
+    const { change, standing, logs } = await metered(
+      [call("a", { ...EMBEDDING, costUsd: 1.2345 }), call("b", { costUsd: 2.3456 })],
+      [stream("quokka-stream-id", { costUsd: 0.6789 })]
+    )
+    change({ "models.embedding": NUMBAT })
+
+    const answered = await standing()
+
+    expect(answered).toEqual(
+      successOf(2, { ...NOTHING_SPENT, unpromptedUsd: 1.2345, askedUsd: 2.3456, speechUsd: 0.6789, paused: "unpriced_model" })
+    )
+    expect(JSON.stringify(answered)).not.toMatch(/numbat|wombat|embedding|nova|quokka/)
+    for (const log of logs) {
+      expect(log.records.filter((record) => record.scope !== "rpc")).toEqual([])
+      log.assertNoContent(["1.2345", "2.3456", "0.6789", "made-up-numbat-embedding", "text-embedding-3-small", "made-up-wombat-2"])
+    }
   })
 })

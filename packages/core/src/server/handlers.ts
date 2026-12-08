@@ -4,6 +4,7 @@ import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
 import type { Candidates } from "../ingest/accounts"
 import type { Suggestions } from "../live/questions/suggestions"
+import type { Budget } from "../models/budget"
 import { type ModelCatalog, resolveRole } from "../models/config"
 import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
@@ -52,6 +53,8 @@ export interface HandlerDependencies extends DevDependencies {
   meetingLog: MeetingLog
   /** The models each provider has: with the keys and the settings, it says whether a model answers. */
   catalog: ModelCatalog
+  /** Where the cap on what Kuroko spends by itself stands. */
+  budget: Budget
   retrieve: Retrieve
   answers: AnswerEngine
   suggestions: Suggestions

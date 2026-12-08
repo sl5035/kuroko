@@ -478,6 +478,7 @@ async function serve(parts: Parts): Promise<Core> {
     loopDelay: platform.loopDelay,
     catalog: CATALOG,
     models,
+    budget,
     retrieve,
     answers,
     ...accounts,

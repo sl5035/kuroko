@@ -545,6 +545,28 @@ export const METHODS = {
     window: true,
     dev: false
   },
+  // Where the cap on what Kuroko spends by itself stands over the last 24 hours: what counts toward it, what is shown beside
+  // it and never counts, and whether the work it holds is paused. A cost is of the calls and streams whose cost is known.
+  "usage.budget": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      // The most that work Kuroko starts by itself may cost in any 24 hours, in US dollars.
+      capUsd: z.number().nonnegative(),
+      // What that work's model calls that began in the last 24 hours cost: the sum the cap is held to.
+      unpromptedUsd: z.number().nonnegative(),
+      // Those of its calls whose cost is not known, which no sum holds: a model with no price, or a call cut off early.
+      unpricedCalls: COUNT_SCHEMA,
+      // What the model calls of answers and searches the user asked for cost in the same 24 hours, never counted.
+      askedUsd: z.number().nonnegative(),
+      // What the speech-to-text streams opened in the same 24 hours came to, never counted.
+      speechUsd: z.number().nonnegative(),
+      // Why the embedding of new and changed items is held: the cap is reached, or the embedding model has no price; null
+      // while nothing holds it.
+      paused: z.enum(["over_cap", "unpriced_model"]).nullable()
+    }),
+    window: true,
+    dev: false
+  },
   // Cuts every account's chunks again from the event log, in place, and answers once that is done.
   "index.rebuild": {
     params: NOTHING_SCHEMA,

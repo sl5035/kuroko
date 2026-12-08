@@ -298,6 +298,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "usage.budget": {
+    params: {},
+    result: { capUsd: 5, unpromptedUsd: 5.0123, unpricedCalls: 2, askedUsd: 0.4821, speechUsd: 0.2832, paused: "over_cap" }
+  },
   "index.rebuild": {
     params: {},
     result: {
@@ -414,6 +418,7 @@ describe("the method table", () => {
       "answer.feedback",
       "answer.get",
       "usage.summary",
+      "usage.budget",
       "index.rebuild",
       ...SESSION_METHODS,
       "session.transcriptEvent",
@@ -425,7 +430,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -445,6 +450,7 @@ describe("the method table", () => {
       "answer.feedback",
       "answer.get",
       "usage.summary",
+      "usage.budget",
       "session.get",
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS
@@ -1782,6 +1788,49 @@ describe("the method table", () => {
     })
   })
 
+  describe("usage.budget", () => {
+    const { params, result } = METHODS["usage.budget"]
+    const STANDING = SAMPLES["usage.budget"].result
+
+    // The cap counts the last 24 hours on the core's clock, for the work it holds: a caller chooses neither.
+    it.each([
+      ["a time to count from", { since: TIME }],
+      ["a role to ask about", { role: "embed" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    // Each of these is a result the schema would take but for the one thing its name says.
+    it.each([
+      ["a negative cap", { ...STANDING, capUsd: -5 }],
+      ["no cap, where there always is one", { ...STANDING, capUsd: null }],
+      ["a negative sum of the work Kuroko started by itself", { ...STANDING, unpromptedUsd: -0.01 }],
+      ["a negative sum of what the user asked for", { ...STANDING, askedUsd: -0.01 }],
+      ["a negative sum of speech-to-text", { ...STANDING, speechUsd: -0.01 }],
+      ["a negative count of calls whose cost is not known", { ...STANDING, unpricedCalls: -1 }],
+      ["a fraction of a call", { ...STANDING, unpricedCalls: 1.5 }],
+      ["a pause for a reason the cap never gives", { ...STANDING, paused: "background" }],
+      ["a pause left out, which is null while nothing is paused", { ...STANDING, paused: undefined }],
+      ["no word on speech-to-text", { ...STANDING, speechUsd: undefined }],
+      ["a member more: when the pause ends, which is the scheduler's to know", { ...STANDING, nextLookAt: 1_772_442_000_000 }],
+      ["a cost written as text", { ...STANDING, unpromptedUsd: "$5.0123" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+
+    it.each([null, "over_cap", "unpriced_model"] as const)("accepts a result whose pause is %s", (paused) => {
+      const standing = { ...STANDING, paused }
+
+      expect(result.parse(standing)).toStrictEqual(standing)
+    })
+
+    it("accepts the result of a core that spent nothing at a cap of 0, which holds the work all the same", () => {
+      const held = { capUsd: 0, unpromptedUsd: 0, unpricedCalls: 0, askedUsd: 0, speechUsd: 0, paused: "over_cap" }
+
+      expect(result.parse(held)).toStrictEqual(held)
+    })
+  })
+
   describe("index.rebuild", () => {
     const { result } = METHODS["index.rebuild"]
     const REBUILT = SAMPLES["index.rebuild"].result.accounts[0]
@@ -2296,6 +2345,7 @@ describe("the method table", () => {
       | "answer.feedback"
       | "answer.get"
       | "usage.summary"
+      | "usage.budget"
       | "index.rebuild"
       | (typeof SESSION_METHODS)[number]
       | "session.transcriptEvent"
@@ -2609,6 +2659,15 @@ describe("the method table", () => {
       openMs: number
       audioMs: number
       costUsd: number | null
+    }>()
+    expectTypeOf<MethodParams<"usage.budget">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"usage.budget">>().toEqualTypeOf<{
+      capUsd: number
+      unpromptedUsd: number
+      unpricedCalls: number
+      askedUsd: number
+      speechUsd: number
+      paused: "over_cap" | "unpriced_model" | null
     }>()
   })
 
