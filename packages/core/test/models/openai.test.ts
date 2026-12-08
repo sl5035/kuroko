@@ -575,6 +575,19 @@ describe("a turn of calls from OpenAI", () => {
     expect(events[2]).toMatchObject({ type: "end", stop: "tool_calls" })
   })
 
+  test("tells each call as soon as its item is finished, and not before: a turn cut off before its end has told the calls whose items finished", async () => {
+    // Cut off before its ending, with the second call's arguments whole and its item not yet finished.
+    const items = [reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL).slice(0, -1)]
+    const { provider } = setup([streamed(RESPONSES, turn(items, completed(usage(900, 0, 60))).slice(0, -1))])
+
+    const { events, error } = await failedReply(provider.stream(WITH_TOOLS))
+
+    expect(events).toStrictEqual([
+      { type: "tool_call", call: { id: "call_8f41c2e6d0b7", name: "search", input: { query: "checkout rollout start" } } }
+    ])
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+  })
+
   test("ends the turn as asking for calls, with every item of its output in order, each as it came", async () => {
     const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
     const { provider } = setup([streamed(RESPONSES, wire)])
@@ -606,6 +619,35 @@ describe("a turn of calls from OpenAI", () => {
       { type: "text", text: "release notes." }
     ])
     expect(JSON.stringify(replayOf(events.at(-1))?.items)).toBe(JSON.stringify([SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]))
+  })
+
+  test("keeps an item of a type it does not know in its place, tells nothing of it, and sends it back with the turn", async () => {
+    // A type the provider could begin to send after the SDK's types were read: the turn must not fail for it.
+    const unknown = { id: "mu_6b2f0d9e4a17", type: "made_up_item", status: "completed", detail: { origin: "made up" } }
+    const itsEvents: WireEvent[] = [
+      { type: "response.output_item.added", output_index: 1, item: { ...unknown, status: "in_progress" } },
+      { type: "response.output_item.done", output_index: 1, item: unknown }
+    ]
+    const wire = turn([reasoningAt(0, SEALED), itsEvents, callAt(2, SEARCH_CALL)], completed(usage(900, 0, 60)))
+    const { http, provider } = setup([streamed(RESPONSES, wire), streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events.map((event) => event.type)).toEqual(["tool_call", "end"])
+    const end = events.at(-1)
+    if (end?.type !== "end" || end.replay === undefined) throw new Error("the turn did not end asking for calls")
+    expect(JSON.stringify(end.replay.items)).toBe(JSON.stringify([SEALED, unknown, SEARCH_CALL]))
+
+    const round: LlmToolRound = {
+      replay: end.replay,
+      results: [{ callId: "call_8f41c2e6d0b7", text: FOUND }],
+      note: "Two rounds are left."
+    }
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [round] }))
+
+    const sentBack = ["reasoning", "made_up_item", "function_call", "function_call_output", "user"]
+    expect(kindsOf(bodiesOf(http)[1])).toEqual(["developer", "user", ...sentBack])
+    expect(http.requests[1]?.body).toContain(JSON.stringify(unknown))
   })
 
   test("tells a call whose arguments are not JSON with no input, so that its caller can answer it as failed", async () => {
