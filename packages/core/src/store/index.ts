@@ -91,6 +91,7 @@ export {
   hasLaterVersion,
   insertEvent,
   liveComments,
+  liveCommentVersions,
   liveMessagesCreated,
   liveName,
   liveObject,

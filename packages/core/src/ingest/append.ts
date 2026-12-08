@@ -20,6 +20,7 @@ import {
   hasLaterVersion,
   insertEvent,
   liveComments,
+  liveCommentVersions,
   liveName,
   newestVersion,
   readHead,
@@ -88,6 +89,8 @@ interface Appended {
   erased: boolean
   /** The ids of the answers that lost what they said for it. */
   erasedAnswers: string[]
+  /** Whether it is a deletion that became its object's newest version, of a kind comments are made on. */
+  deleted: boolean
 }
 
 /** How many of a stream's failures are looked at before the event loop gets its turn. */
@@ -207,16 +210,24 @@ function store(
       continue
     }
     const event = items.placed?.(parsed.data) ?? parsed.data
-    const { source, kind, objectId, op } = event
+    const { source, kind, objectId } = event
     read.set(itemKey(event), { source, kind, objectId })
     const appended = appendEvent(db, { accountId, stream }, event, receivedAt)
     if (appended === undefined) counts.duplicates += 1
     else counts.inserted += 1
     erased ||= appended?.erased === true
     erasedAnswers.push(...(appended?.erasedAnswers ?? []))
-    for (const unitKey of appended?.staleKeys ?? []) {
-      const key = JSON.stringify([source, unitKey])
-      stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
+    const written = appended === undefined ? [] : [{ op: event.op, staleKeys: appended.staleKeys }]
+    // What was made on a deleted object goes out of sight with it, in the same transaction: its own stream may never say so.
+    for (const absence of appended?.deleted === true ? commentAbsences(db, { accountId, source, objectId }, event) : []) {
+      const hidden = appendEvent(db, { accountId, stream }, absence, receivedAt)
+      if (hidden !== undefined) written.push({ op: absence.op, staleKeys: hidden.staleKeys })
+    }
+    for (const { op, staleKeys } of written) {
+      for (const unitKey of staleKeys) {
+        const key = JSON.stringify([source, unitKey])
+        stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
+      }
     }
   }
   const failures = distinctItems([...items.failures, ...invalid])
@@ -321,12 +332,36 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
   const removes = event.op === "tombstone" || (event.op === "absent" && newest)
   const taken = removes ? deleteChunksNaming(db, ref) : []
   const staleKeys = [...stale, ...taken]
-  if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [] }
+  if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [], deleted: false }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
   const erasedAnswers = eraseAnswersFrom(db, ref)
-  return { staleKeys, erased: payloads + erasedAnswers.length + taken.length > 0, erasedAnswers }
+  return {
+    staleKeys,
+    erased: payloads + erasedAnswers.length + taken.length > 0,
+    erasedAnswers,
+    deleted: newest && COMMENTED_KINDS.has(event.kind)
+  }
+}
+
+/**
+ * The absence of each live comment on an object that `deletion` has just deleted. Each is timed at the deletion, or at the
+ * comment's own newest version where that is later, and named after that version: so it is the comment's newest version.
+ */
+export function commentAbsences(db: Db, parent: ObjectRef, deletion: Pick<SourceEvent, "occurredAt">): SourceEvent[] {
+  return liveCommentVersions(db, parent).map((comment) => ({
+    source: parent.source,
+    objectId: comment.objectId,
+    kind: "comment",
+    op: "absent",
+    sourceVersion: `${comment.sourceVersion}+gone@${deletion.occurredAt}`,
+    via: "reconcile",
+    occurredAt: comment.occurredAt > deletion.occurredAt ? comment.occurredAt : deletion.occurredAt,
+    actorRef: null,
+    visibility: comment.visibility,
+    payload: null
+  }))
 }
 
 /** Takes in a version older than the head: it is kept in the log, moves no head and leaves no unit stale. */

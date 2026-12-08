@@ -46,6 +46,13 @@ const REPLY = message("m-reply", { text: "Monday works.", createdAt: at(2), pare
 const QUORUM = issue("issue-1", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
 const NOTE = comment("comment-1", { parentId: "issue-1", text: "The staging keys are done.", createdAt: at(1) }, { occurredAt: at(1) })
 const NOTE_TEXT = "Priya Raman (2026-10-10 09:01): The staging keys are done."
+// An edit of the comment after a deletion of the issue at minute 5, which took the comment out of sight with it: it is live again.
+const EDITED = comment(
+  "comment-1",
+  { parentId: "issue-1", text: "The staging keys are done and checked.", createdAt: at(1) },
+  { occurredAt: at(6) }
+)
+const EDITED_TEXT = "Priya Raman (2026-10-10 09:01): The staging keys are done and checked."
 const THREE_SECTIONS = "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n\n# Risks\n\nNone yet.\n"
 const NOTHING_TO_DO = { embedded: 0, more: false, retryAt: null }
 
@@ -413,27 +420,46 @@ describe("embedBatch", () => {
   })
 
   // A comment's title names what the comment was made on, and no span of its chunk does: the item's key and title are in it all the same.
-  test.each(["tombstone", "absent"] as const)(
-    "sends nothing under the key and title of an item whose newest version is %s, and a comment on it under no name once it is cut again",
-    async (op) => {
-      const { bench, models, deps } = await benchWith([QUORUM, NOTE])
-      const titles = storedChunks(bench.db).map((chunk) => chunk.title)
-      append(bench, [removal(op, QUORUM, at(5))])
+  test("sends nothing under the key and title of an item whose newest version is absent, and a comment on it under no name once it is cut again", async () => {
+    const { bench, models, deps } = await benchWith([QUORUM, NOTE])
+    const titles = storedChunks(bench.db).map((chunk) => chunk.title)
+    append(bench, [removal("absent", QUORUM, at(5))])
 
-      const before = await embedBatch(deps)
-      const waiting = queued(bench.db)
-      await derive(bench, models)
-      const after = await embedBatch(deps)
+    const before = await embedBatch(deps)
+    const waiting = queued(bench.db)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
 
-      expect(titles.toSorted()).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
-      expect([before, waiting]).toEqual([NOTHING_TO_DO, []])
-      // The comment is live, and is embedded as soon as its title names nothing: what it was made on stays removed.
-      expect(after).toEqual({ embedded: 1, more: false, retryAt: null })
-      expect(models.calls.map((call) => call.texts)).toEqual([[`Comment\n${NOTE_TEXT}`]])
-      expect(queued(bench.db)).toEqual([])
-      bench.logger.assertNoContent(["Zebrafinch", "OPS-7", "staging"])
-    }
-  )
+    expect(titles.toSorted()).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect([before, waiting]).toEqual([NOTHING_TO_DO, []])
+    // The comment is live, and is embedded as soon as its title names nothing: what it was made on stays removed.
+    expect(after).toEqual({ embedded: 1, more: false, retryAt: null })
+    expect(models.calls.map((call) => call.texts)).toEqual([[`Comment\n${NOTE_TEXT}`]])
+    expect(queued(bench.db)).toEqual([])
+    bench.logger.assertNoContent(["Zebrafinch", "OPS-7", "staging"])
+  })
+
+  // A deletion takes the comment out of sight with the item: what is sent of the comment is a version from after the deletion.
+  test("sends nothing of an item deleted since, nor of the comment that went with it, and a later version of the comment under no name once it is cut", async () => {
+    const { bench, models, deps } = await benchWith([QUORUM, NOTE])
+    const titles = storedChunks(bench.db).map((chunk) => chunk.title)
+    append(bench, [removal("tombstone", QUORUM, at(5))])
+
+    const before = await embedBatch(deps)
+    const waiting = queued(bench.db)
+    await derive(bench, models)
+    const afterTheCut = await embedBatch(deps)
+    append(bench, [EDITED])
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect(titles.toSorted()).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect([before, waiting, afterTheCut]).toEqual([NOTHING_TO_DO, [], NOTHING_TO_DO])
+    expect(after).toEqual({ embedded: 1, more: false, retryAt: null })
+    expect(models.calls.map((call) => call.texts)).toEqual([[`Comment\n${EDITED_TEXT}`]])
+    expect(queued(bench.db)).toEqual([])
+    bench.logger.assertNoContent(["Zebrafinch", "OPS-7", "staging"])
+  })
 
   // The comment's newest version says what it is made on now, and its chunk is titled after what an older version was made on.
   test("sends nothing under the key and title of an item deleted since, in the chunk of a comment moved to another item meanwhile", async () => {
@@ -794,7 +820,7 @@ describe("queueAllUnembedded", () => {
     expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Launch plan")])
   })
 
-  test("queues no comment's chunk that is titled after an item deleted since, and queues it once it is cut again and names nothing", async () => {
+  test("queues no comment's chunk that is titled after an item deleted since, nor the comment that went with it, and queues a later version once it is cut and names nothing", async () => {
     const bench = openVectorBench()
     const models = new WordModels()
     append(bench, [QUORUM, NOTE])
@@ -805,9 +831,13 @@ describe("queueAllUnembedded", () => {
     const titledAfterIt = await queueAllUnembedded({ ...bench, models })
     const waiting = queued(bench.db)
     await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+    const wentWithIt = { queued: await queueAllUnembedded({ ...bench, models }), chunks: storedChunks(bench.db).length }
+    append(bench, [EDITED])
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
     const namingNothing = await queueAllUnembedded({ ...bench, models })
 
     expect([titledAfterIt, waiting]).toEqual([0, []])
+    expect(wentWithIt).toEqual({ queued: 0, chunks: 0 })
     expect(namingNothing).toBe(1)
     expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Comment"])
     expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Comment")])

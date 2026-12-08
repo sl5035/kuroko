@@ -566,16 +566,21 @@ describe("deriving what was removed", () => {
     expect(search(bench.db, "hunter2")).toEqual([])
   })
 
-  test("a deleted issue's name leaves the titles of its comments", async () => {
+  test("a deleted issue takes its comments out of the index with it, and a later version of a comment is cut under no name of it", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1"), comment("c1", { parentId: "issue-1" })])
     await deriveQueued(bench)
     const before = search(bench.db, "signing").length
 
     append(bench, [removal("tombstone", issue("issue-1"), at(30))])
+    const straightAfter = storedChunks(bench.db)
+    await deriveQueued(bench)
+    const afterTheCut = storedChunks(bench.db)
+    append(bench, [comment("c1", { parentId: "issue-1", text: "The staging keys are done and checked." }, { occurredAt: at(31) })])
     await deriveQueued(bench)
 
     expect(before).toBe(2)
+    expect([straightAfter, afterTheCut]).toEqual([[], []])
     expect(storedChunks(bench.db).map((chunk) => [chunk.unitKey, chunk.title])).toEqual([["object:c1", "Comment"]])
     expect(search(bench.db, "signing")).toEqual([])
   })

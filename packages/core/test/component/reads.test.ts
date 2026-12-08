@@ -855,10 +855,12 @@ describe("a core that reads its accounts in the background", () => {
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 5, waiting: 0 })
   })
 
-  // A comment's chunk is titled after the item the comment was made on: it names the item, and goes with it.
-  test("a comment on an item whose deletion is read while the comment's chunk waits for its vector is sent under no name of the item", async () => {
+  // A comment's chunk is titled after the item the comment was made on: it names the item, and goes with it. So does the comment,
+  // out of sight: what is sent of it is a version from after the deletion, which a later poll reads.
+  test("a comment on an item whose deletion is read while the comment's chunk waits for its vector goes with it unsent, and a later version is sent under no name of the item", async () => {
     const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
     const note = comment("c", { parentId: "a", text: "The staging keys are done." })
+    const edited = comment("c", { parentId: "a", text: "The staging keys are done and checked." }, { occurredAt: at(31) })
     const tracker = trackerOf("issues")
     tracker.stream("issues").yields([issue("seed")])
     const clock = clockAtStart()
@@ -895,6 +897,12 @@ describe("a core that reads its accounts in the background", () => {
     await until(testCore, deleted)
     const whenDeleted = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled() }
     await caughtUp(testCore, db)
+    const beforeTheEdit = sent()
+    // The next poll, a minute after the run that brought the deletion, brings the comment's edit.
+    tracker.stream("issues").yields([edited])
+    clock.advance(60_000)
+    await until(testCore, () => db.get("SELECT 1 FROM source_event WHERE object_id = 'c' AND source_version = ?", at(31)) !== undefined)
+    await caughtUp(testCore, db)
 
     // Both chunks were cut before the deletion was stored, the comment's under the item's key and title, and neither had been sent.
     expect(whenCut).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"], deleted: false })
@@ -902,9 +910,11 @@ describe("a core that reads its accounts in the background", () => {
     expect(whenDeleted).toEqual({ sent: [], titled: [] })
     expect(titled()).toEqual([])
     expect(sent().filter((text) => /zebrafinch|OPS-7/i.test(text))).toEqual([])
-    // The comment is sent once it is cut again, with the seed and the four other items of the run.
-    expect(sent().filter((text) => text.includes("The staging keys are done."))).toEqual([
-      "Comment\nPriya Raman (2026-10-10 09:00): The staging keys are done."
+    // Cut again, the comment stays out of sight with the item: the seed and the four other items of the run were sent, and no more.
+    expect(beforeTheEdit).toHaveLength(5)
+    // The comment as it was is never sent; its edit is, once it is cut.
+    expect(sent().filter((text) => text.includes("The staging keys are done"))).toEqual([
+      "Comment\nPriya Raman (2026-10-10 09:00): The staging keys are done and checked."
     ])
     expect(sent()).toHaveLength(6)
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 6, waiting: 0 })
@@ -1444,6 +1454,8 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
   const QUESTION = "Is the wombat staging done?"
   const DOOMED = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
   const NOTE = comment("c", { parentId: "a", text: "Wombat staging is done." })
+  // An edit of the comment after the item's removal at minute 30, which a deletion took the comment out of sight with: it is live again.
+  const EDITED = comment("c", { parentId: "a", text: "Wombat staging is done and checked." }, { occurredAt: at(31) })
   // A thread the tracker holds itself, so that one read brings its first message's removal behind twenty new issues. It is
   // cut in three chunks: each of the later two holds one long reply, under a title that opens as the first message does.
   const ROOT = message("m-root", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { source: "linear" })
@@ -1493,6 +1505,13 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
         tracker.stream("issues").yields([...batchesOf(BACKLOG).flat(), removal(op, of, at(30))])
         clock.advance(50_000)
         await until(testCore, () => db.get("SELECT 1 FROM source_event WHERE object_id = ? AND op = ?", of.objectId, op) !== undefined)
+      },
+      /** Has a later poll bring the events, and resolves once they are stored: no cut that poll asked for has run. */
+      async laterPollStored(events: SourceEvent[]): Promise<void> {
+        const stored = storedObjects(db).length + events.length
+        tracker.stream("issues").yields(events)
+        clock.advance(60_000)
+        await until(testCore, () => storedObjects(db).length === stored)
       },
       /** Lets the queue take every cut it holds, each after the 200 ms a live meeting has it rest. */
       async cutsDone(): Promise<void> {
@@ -1565,28 +1584,50 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
     }
   )
 
-  test.each(REMOVALS)(
-    "a comment on an item a read stores as %s is found no more under the item's key and title, and is found again under its bare title once it is cut",
-    async (_how, op) => {
-      const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED, NOTE])
-      const before = await found(client, "wombat staging")
+  test("a comment on an item a read stores as absent is found no more under the item's key and title, and is found again under its bare title once it is cut", async () => {
+    const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED, NOTE])
+    const before = await found(client, "wombat staging")
 
-      await removalStored(op, DOOMED)
-      const atOnce = {
-        found: await found(client, "wombat staging"),
-        named: await found(client, "OPS-7"),
-        holding: holding(db),
-        cuts: cuts()
-      }
-      await cutsDone()
-
-      expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
-      // Two cuts more than the twenty: the item's own unit and the comment's.
-      expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
-      expect(await found(client, "wombat staging")).toEqual(["Comment"])
-      expect(holding(db)).toEqual([])
+    await removalStored("absent", DOOMED)
+    const atOnce = {
+      found: await found(client, "wombat staging"),
+      named: await found(client, "OPS-7"),
+      holding: holding(db),
+      cuts: cuts()
     }
-  )
+    await cutsDone()
+
+    expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
+    // Two cuts more than the twenty: the item's own unit and the comment's.
+    expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+    expect(holding(db)).toEqual([])
+  })
+
+  // A deletion takes the comment out of sight with the item: what is found under its bare title is a version read later.
+  test("a comment on an item a read stores as deleted goes out of sight with it and stays so once it is cut, and a later version is found under its bare title", async () => {
+    const { client, db, cuts, removalStored, cutsDone, laterPollStored } = await liveMeetingOver([DOOMED, NOTE])
+    const before = await found(client, "wombat staging")
+
+    await removalStored("tombstone", DOOMED)
+    const atOnce = {
+      found: await found(client, "wombat staging"),
+      named: await found(client, "OPS-7"),
+      holding: holding(db),
+      cuts: cuts()
+    }
+    await cutsDone()
+    const afterTheCuts = await found(client, "wombat staging")
+    await laterPollStored([EDITED])
+    await cutsDone()
+
+    expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
+    // Two cuts more than the twenty: the item's own unit and the comment's.
+    expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
+    expect(afterTheCuts).toEqual([])
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+    expect(holding(db)).toEqual([])
+  })
 
   test.each(REMOVALS)(
     "a later chunk of a thread whose first message a read stores as %s is found no more, and is found again under the oldest reply's words once the thread is cut",
@@ -1606,31 +1647,57 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
     }
   )
 
-  test.each(REMOVALS)(
-    "a question that a comment answers is not answered from it once a read stores the item it was made on as %s, and no request to the model names the item",
-    async (_how, op) => {
-      const { testCore, client, cuts, removalStored, cutsDone, ask } = await liveMeetingOver([DOOMED, NOTE], {
-        "openai.apiKey": "made-up-openai-key-0123456789"
-      })
-      const llm = testCore.providers.openai
-      llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
-      const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
-      const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+  test("a question that a comment answers is not answered from it once a read stores the item it was made on as absent, and no request to the model names the item", async () => {
+    const { testCore, client, cuts, removalStored, cutsDone, ask } = await liveMeetingOver([DOOMED, NOTE], {
+      "openai.apiKey": "made-up-openai-key-0123456789"
+    })
+    const llm = testCore.providers.openai
+    llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+    const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
+    const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
-      await removalStored(op, DOOMED)
-      const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
-      await cutsDone()
-      const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+    await removalStored("absent", DOOMED)
+    const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
+    await cutsDone()
+    const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
-      // Before, the comment's excerpt went to the model under the item's key and title.
-      expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
-      // With the removal stored the search finds nothing, so the model is asked nothing at all.
-      expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
-      // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
-      expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
-      expect(await found(client, "wombat staging")).toEqual(["Comment"])
-    }
-  )
+    // Before, the comment's excerpt went to the model under the item's key and title.
+    expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+    // With the removal stored the search finds nothing, so the model is asked nothing at all.
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+    // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
+    expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+  })
+
+  // A deletion takes the comment out of sight with the item: what answers under its bare title is a version read later.
+  test("a question that a comment answers is not answered from it once a read stores the item it was made on as deleted, also after the cuts, and a later version of the comment answers under no name of the item", async () => {
+    const { testCore, client, cuts, removalStored, cutsDone, laterPollStored, ask } = await liveMeetingOver([DOOMED, NOTE], {
+      "openai.apiKey": "made-up-openai-key-0123456789"
+    })
+    const llm = testCore.providers.openai
+    llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+    const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
+    const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+    await removalStored("tombstone", DOOMED)
+    const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
+    await cutsDone()
+    const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+    await laterPollStored([EDITED])
+    await cutsDone()
+    const afterTheEdit = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+    // Before, the comment's excerpt went to the model under the item's key and title.
+    expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+    // With the removal stored the search finds nothing, so the model is asked nothing at all.
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+    // Cut again, the comment is out of sight with the item: there is still nothing to ask the model about.
+    expect(afterTheCuts).toEqual({ answer: "nothing_found", requests: 1, naming: 1 })
+    // The edit answers under its bare title: the request that carries it names the item no more.
+    expect(afterTheEdit).toEqual({ answer: "cited", requests: 2, naming: 1 })
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+  })
 
   // The embedding provider is sent the title and text of chunks, by a job that is asked for as a chunk is cut. This core
   // embeds, and the item's chunk still waits for its vector as the read that follows stores the removal.

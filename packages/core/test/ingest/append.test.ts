@@ -1204,7 +1204,7 @@ describe("a removal and the chunks that name its object", () => {
   })
 
   // A comment's chunk is cut from the comment alone, and its title names what the comment was made on.
-  test.each(WAYS)(
+  test.each(["absent", "hidden"] as const)(
     "a comment on an item that is removed (%s) loses its chunk with the item's, and is cut again under the title that names nothing",
     async (way) => {
       const bench = await cut([QUORUM, PRINTER, NOTE, comment("comment-2", { parentId: "issue-2", text: "It ships on Tuesday." })])
@@ -1229,6 +1229,41 @@ describe("a removal and the chunks that name its object", () => {
       })
       expect(titles(bench)).toEqual(["Comment", "Comment on OPS-8 Order the badge printer", "OPS-8 Order the badge printer"])
       expect(search(bench.db, "zebrafinch OR staging")).toEqual([NOTE_TEXT])
+    }
+  )
+
+  // A deletion takes the comment out of sight with the item: what is cut under the title that names nothing is a later version.
+  test.each(["tombstone", "deleted"] as const)(
+    "a comment on an item that is deleted (%s) goes with it and stays out of the search after the cut, and a later version is cut under the title that names nothing",
+    async (way) => {
+      const bench = await cut([QUORUM, PRINTER, NOTE, comment("comment-2", { parentId: "issue-2", text: "It ships on Tuesday." })])
+      const edited = comment(
+        "comment-1",
+        { parentId: "issue-1", text: "The staging keys are done and checked.", createdAt: at(1) },
+        { occurredAt: at(6) }
+      )
+      const before = titles(bench)
+
+      remove(bench, way, QUORUM, 5)
+      const stored = { titles: titles(bench), found: search(bench.db, "zebrafinch OR staging"), queued: queuedUnits(bench.db) }
+      assertIndexInStep(bench.db)
+      await deriveQueued(bench)
+      const cutAgain = { titles: titles(bench), found: search(bench.db, "zebrafinch OR staging") }
+      append(bench, [edited])
+      await deriveQueued(bench)
+
+      expect(before).toEqual([
+        "Comment on OPS-7 Zebrafinch quorum",
+        "Comment on OPS-8 Order the badge printer",
+        "OPS-7 Zebrafinch quorum",
+        "OPS-8 Order the badge printer"
+      ])
+      // The other item and the comment on it stay as they are.
+      const others = ["Comment on OPS-8 Order the badge printer", "OPS-8 Order the badge printer"]
+      expect(stored).toEqual({ titles: others, found: [], queued: [due("object:comment-1"), due("object:issue-1")] })
+      expect(cutAgain).toEqual({ titles: others, found: [] })
+      expect(titles(bench)).toEqual(["Comment", ...others])
+      expect(search(bench.db, "zebrafinch OR staging")).toEqual(["Priya Raman (2026-10-10 09:01): The staging keys are done and checked."])
     }
   )
 
@@ -1499,6 +1534,136 @@ describe("a removal and the chunks that name its object", () => {
     expect(titles(bench)).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
     expect(search(bench.db, "zebrafinch")).toHaveLength(2)
     assertIndexInStep(bench.db)
+  })
+})
+
+describe("the comments of a deleted object", () => {
+  const FIRST = comment("comment-1", { createdAt: at(1) })
+  const SECOND = comment("comment-2", { createdAt: at(2) })
+
+  function isLive(bench: Bench, objectId: string, source = "linear"): boolean {
+    return readPlacement(bench.db, { accountId: ACCOUNT, source, objectId }) !== undefined
+  }
+
+  /** What the log holds of an object, oldest first: each version's change, name and way in, and its content or null. */
+  function versionsOf(bench: Bench, objectId: string) {
+    return bench.db
+      .all<{ op: string; sourceVersion: string; via: string; payloadJson: string | null }>(
+        "SELECT op, source_version AS sourceVersion, via, payload_json AS payloadJson FROM source_event WHERE object_id = ? ORDER BY seq",
+        objectId
+      )
+      .map(({ payloadJson, ...version }) => ({ ...version, payload: payloadJson === null ? null : (JSON.parse(payloadJson) as unknown) }))
+  }
+
+  function unitKeys(bench: Bench): string[] {
+    return storedChunks(bench.db).map((chunk) => chunk.unitKey)
+  }
+
+  test("a deletion puts each live comment on the object out of sight in its transaction, timed at the deletion", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), FIRST, SECOND, comment("comment-3", { parentId: "issue-2", createdAt: at(3) })])
+    await deriveQueued(bench)
+    const before = unitKeys(bench)
+
+    const stored = append(bench, [removal("tombstone", issue("issue-1"), at(5))])
+    const straightAfter = unitKeys(bench)
+    await deriveQueued(bench)
+
+    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    const name = `${at(1)}+gone@${at(5)}`
+    expect(head(bench, "linear", "comment-1")).toMatchObject({ op: "absent", occurredAt: at(5), sourceVersion: name, stream: STREAM })
+    expect(versionsOf(bench, "comment-1")).toEqual([
+      { op: "upsert", sourceVersion: at(1), via: "poll", payload: FIRST.payload },
+      { op: "absent", sourceVersion: name, via: "reconcile", payload: null }
+    ])
+    expect(["comment-1", "comment-2", "comment-3"].map((objectId) => isLive(bench, objectId))).toEqual([false, false, true])
+    // Their chunks went in the batch's transaction, and the cuts it made due bring none back.
+    expect(before).toEqual(["object:comment-1", "object:comment-2", "object:comment-3", "object:issue-1"])
+    expect(straightAfter).toEqual(["object:comment-3"])
+    expect(unitKeys(bench)).toEqual(["object:comment-3"])
+  })
+
+  test("a comment whose newest version is later than the deletion is put out of sight at its own time", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), comment("comment-1", { createdAt: at(1) }, { occurredAt: at(8) })])
+
+    append(bench, [removal("tombstone", issue("issue-1"), at(5))])
+
+    expect(head(bench, "linear", "comment-1")).toMatchObject({ op: "absent", occurredAt: at(8), sourceVersion: `${at(8)}+gone@${at(5)}` })
+    expect(isLive(bench, "comment-1")).toBe(false)
+  })
+
+  test("a deletion that lands behind a newer version of the object leaves its comments live", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1", {}, { occurredAt: at(9) }), FIRST])
+
+    expect(append(bench, [removal("tombstone", issue("issue-1"), at(5))])).toMatchObject({ inserted: 1 })
+
+    expect(head(bench, "linear", "issue-1")).toMatchObject({ op: "upsert", occurredAt: at(9) })
+    expect(isLive(bench, "comment-1")).toBe(true)
+    expect(versionsOf(bench, "comment-1")).toHaveLength(1)
+  })
+
+  test("a deletion of an object the store never held hides the comments it holds of it", () => {
+    const bench = openBench()
+    append(bench, [comment("comment-1", { parentId: "issue-7" })])
+
+    append(bench, [removal("tombstone", issue("issue-7"), at(5))])
+
+    expect(isLive(bench, "comment-1")).toBe(false)
+  })
+
+  test("a deleted message keeps its replies", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { parentId: "m1", createdAt: at(1) })])
+
+    append(bench, [removal("tombstone", message("m1"), at(5))])
+
+    expect(isLive(bench, "m2", "slack")).toBe(true)
+  })
+
+  test("a document's comments go with it, and the same deletion a second time writes nothing more", () => {
+    const bench = openBench()
+    const plan = document("doc-1")
+    append(bench, [plan, comment("comment-1", { parentId: "doc-1", createdAt: at(1) }, { source: "gdrive" })])
+    append(bench, [removal("tombstone", plan, at(5))])
+    const hidden = { live: isLive(bench, "comment-1", "gdrive"), versions: versionsOf(bench, "comment-1").length }
+
+    const again = append(bench, [removal("tombstone", plan, at(5)), removal("tombstone", plan, at(5, 1))])
+
+    expect(hidden).toEqual({ live: false, versions: 2 })
+    expect(again).toMatchObject({ inserted: 1, duplicates: 1 })
+    expect(versionsOf(bench, "comment-1")).toHaveLength(2)
+  })
+
+  test("a comment that is already out of sight, and one that was deleted, get no row more when the object they were made on is deleted", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), FIRST, SECOND])
+    append(bench, [removal("absent", FIRST, at(3)), removal("tombstone", SECOND, at(3))])
+    const before = [head(bench, "linear", "comment-1"), head(bench, "linear", "comment-2")]
+
+    append(bench, [removal("tombstone", issue("issue-1"), at(5))])
+
+    expect([versionsOf(bench, "comment-1"), versionsOf(bench, "comment-2")].map((versions) => versions.length)).toEqual([2, 2])
+    expect([head(bench, "linear", "comment-1"), head(bench, "linear", "comment-2")]).toEqual(before)
+  })
+
+  // The other tests here read the store once the batch has returned: this one fails where the absences have a transaction of their own.
+  test("a deletion whose comment cannot be put out of sight is not stored either", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), FIRST])
+    bench.db.exec(
+      `CREATE TRIGGER refuse_absence BEFORE INSERT ON source_event WHEN NEW.op = 'absent'
+       BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`
+    )
+
+    expect(() => append(bench, [removal("tombstone", issue("issue-1"), at(5))])).toThrow("refused by the test")
+
+    expect(head(bench, "linear", "issue-1")).toMatchObject({ op: "upsert" })
+    expect(storedEvents(bench.db).map((event) => [event.objectId, event.op, event.payload !== null])).toEqual([
+      ["issue-1", "upsert", true],
+      ["comment-1", "upsert", true]
+    ])
   })
 })
 

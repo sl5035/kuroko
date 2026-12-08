@@ -341,6 +341,19 @@ export function liveComments(db: Db, { accountId, source, objectId }: ObjectRef)
     .map(unflag)
 }
 
+/** The newest version of each live comment on an object, with the comment's id, in the order of the ids. */
+export function liveCommentVersions(db: Db, { accountId, source, objectId }: ObjectRef): (NewestVersion & Pick<ObjectRef, "objectId">)[] {
+  const comments = db.all<NewestVersion & Pick<ObjectRef, "objectId">>(
+    `SELECT h.object_id AS objectId, h.kind, h.op, h.occurred_at AS occurredAt, h.source_version AS sourceVersion, e.visibility
+     ${LIVE} AND h.parent_id = ? AND h.kind = 'comment'`,
+    accountId,
+    source,
+    objectId
+  )
+  // Sorted here: asked to sort by the id, the engine may walk every head of the source in that order to find the few.
+  return comments.sort((one, other) => (sortsAfter(one.objectId, other.objectId) ? 1 : -1))
+}
+
 // SQLite has no boolean: EXISTS answers 0 or 1.
 function unflag<T extends Placement>(row: Flagged<T>): Omit<T, "hasReplies"> & { hasReplies: boolean } {
   return { ...row, hasReplies: row.hasReplies === 1 }
