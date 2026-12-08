@@ -517,6 +517,23 @@ describe("takeBackup", () => {
     expect(readCopy(copy, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
   })
 
+  test("refuses to replace a backup taken at the same instant, and leaves that backup as it was", async () => {
+    const dir = tempDir()
+    const backups = path.join(dir, "backups")
+    const db = openWithNotes(dir)
+    const clock = new FakeClock(NOON)
+    const first = await takeBackup(db.file, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+    const bytes = fs.readFileSync(first)
+    db.run(INSERT, "third")
+
+    await expect(
+      takeBackup(db.file, { dir: backups, clock, logger: new MemoryLogger(), between: turnsUntil(clock).between })
+    ).rejects.toMatchObject({ code: "EEXIST" })
+
+    expect(fs.readdirSync(backups)).toEqual([copyName(0)])
+    expect(fs.readFileSync(first).equals(bytes)).toBe(true)
+  })
+
   test.each([
     ["before the check", 1],
     ["at its third table", 4]
@@ -655,6 +672,20 @@ describe("placeCopy", () => {
     expect([other, placed].map(fileMode)).toEqual(["700", "600"])
     expect(await checkCopy(placed, turnsUntil(clock).between)).toEqual([])
     expect(readCopy(placed, "SELECT body FROM note ORDER BY rowid")).toEqual([{ body: "first" }, { body: "second" }])
+  })
+
+  test("refuses to put a copy in place of a file already under the backup's name, and leaves that file as it was", async () => {
+    const { dir, backup, clock } = noonBackup()
+    const other = path.join(dir, "Kuroko backups")
+    fs.mkdirSync(other)
+    fs.writeFileSync(path.join(other, copyName(0)), "already here")
+
+    await expect(placeCopy(backup, other, { logger: new MemoryLogger(), between: turnsUntil(clock).between })).rejects.toMatchObject({
+      code: "EEXIST"
+    })
+
+    expect(fs.readdirSync(other)).toEqual([copyName(0)])
+    expect(fs.readFileSync(path.join(other, copyName(0)), "utf8")).toBe("already here")
   })
 
   test.each([
