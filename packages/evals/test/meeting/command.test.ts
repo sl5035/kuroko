@@ -405,8 +405,10 @@ describe("pnpm eval record-meeting", () => {
     const folder = ownTempFolder()
     const [recordingDir, resultDir] = [path.join(folder, "recordings"), path.join(folder, "results")]
     const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: " ", DEEPGRAM_API_KEY: MADE_UP_KEY })
+    // Read only by a run that took a key all the same, which the stand-ins then keep from reaching a provider.
+    const { core } = standIns().seams
 
-    expect(await run(["record-meeting"], host, SMALL_WORKSPACE_DIR, { recordingDir, resultDir })).toBe(1)
+    expect(await run(["record-meeting"], host, SMALL_WORKSPACE_DIR, { recordingDir, resultDir, core })).toBe(1)
 
     expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: "", stderr: NO_KEY })
     expect(fs.readdirSync(folder)).toEqual([])
