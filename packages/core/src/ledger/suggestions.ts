@@ -157,7 +157,8 @@ function namedByLogins(db: Db, person: Compared, index: Index): Set<string> {
   return new Set([...person.goesBy.handle].flatMap((login) => [...peopleWithAnyName(db, login), ...(index.byInitials.get(login) ?? [])]))
 }
 
-// The person with fewer identities moves, and of two with as many, the one whose id sorts later.
+// A merge pins each identity it moves, and the user undoes each on its own, so the person with fewer moves; the id settles a tie,
+// so that a pair reads the same at every call.
 function pairOf(one: Compared, other: Compared): Pair {
   const oneMoves = one.identities.size < other.identities.size || (one.identities.size === other.identities.size && one.id > other.id)
   const [moving, into] = oneMoves ? [one, other] : [other, one]
