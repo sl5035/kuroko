@@ -1896,6 +1896,12 @@ describe("the method table", () => {
       expect(result.parse(answered)).toStrictEqual(answered)
     })
 
+    it("accepts an identity whose id and source are of one character each", () => {
+      const answered = withIdentity({ identityId: "i", source: "s" })
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
     it.each([
       ["no merges beside the suggestions", { suggestions: LISTED.suggestions }],
       ["no suggestions beside the merges", { merges: LISTED.merges }],
@@ -1908,6 +1914,7 @@ describe("the method table", () => {
       ["a person who is not said to be called anything: one nobody named is called null", withPerson({ name: undefined })],
       ["a person with an address", withPerson({ email: "inez@example.test" })],
       ["an identity without its id", withIdentity({ identityId: undefined })],
+      ["an identity whose id is empty", withIdentity({ identityId: "" })],
       ["an identity of no source", withIdentity({ source: "" })],
       ["an identity that does not say its login: one with none says null", withIdentity({ handle: undefined })],
       ["an identity with the address it was joined by", withIdentity({ email: "inez@example.test" })],
