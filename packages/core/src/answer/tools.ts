@@ -1,14 +1,29 @@
 import { z } from "zod"
+import { namedKeys } from "../index/keyword"
 import type { EmbedQueries, QueryVector, RetrievalFilters, Retrieve } from "../index/types"
 import type { LlmTool, LlmToolCall, LlmToolResult } from "../models/types"
-import { dayBounds, type Clock } from "../platform/clock"
+import { dayBounds, localDay, type Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
+import { foldName } from "../store/aliases"
 import { recordReads, type TrailStep } from "../store/answers"
 import { readChunk, unitWindow, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
+import type { BringUpToDate } from "./entityRoute"
 import { wrapExcerpts, type Excerpt } from "./evidence"
-import { cutFromLive, looked, unchanged } from "./fastPath"
-import { NOT_RUN, READ_TOOL, readSummary, SEARCH_FAILED, SEARCH_TOOL, searchSummary } from "./prompts/slow"
+import { changedDuring, linesDuring, RECORD_FIELDS } from "./factLine"
+import type { AskedPredicate } from "./factQuestion"
+import { cutFromLive, looked, saidRecord, unchanged } from "./fastPath"
+import {
+  NOT_RUN,
+  READ_TOOL,
+  readSummary,
+  SEARCH_FAILED,
+  SEARCH_TOOL,
+  searchSummary,
+  TIMELINE_TOOL,
+  timelineSummary,
+  type TimelineSaid
+} from "./prompts/slow"
 import type { ExcerptRegistry, FoundBy, Shown } from "./registry"
 
 /** How many excerpts a search shows at most. */
@@ -17,6 +32,8 @@ export const SEARCH_LIMIT = 5
 export const MAX_QUERY_CHARS = 200
 /** How many chunks either side of an excerpt a read shows. */
 export const READ_REACH = 2
+/** The longest name of an item a timeline call takes. */
+export const MAX_ABOUT_CHARS = 200
 /** How many calls of one round run; the rest are answered as not run. */
 export const MAX_CALLS_A_ROUND = 8
 
@@ -38,6 +55,8 @@ export interface ToolContext {
   /** The excerpts issued before the round began, the only ones the model has seen: a read of a later number is not run. */
   shownBefore: number
   signal: AbortSignal
+  /** Brings an item's facts up to date before its record is read, as every reader of the record does. */
+  bringUpToDate: BringUpToDate
 }
 
 /**
@@ -65,8 +84,8 @@ export interface FollowUpTool {
 const READ_ACTOR = "answer"
 const STALE = "a chunk a tool would show is gone, or has changed at its source since it was cut"
 
-// A day that exists, as YYYY-MM-DD: 30 February has the form of one, so a day must also read back as it was written.
-const DAY = z
+/** A day that exists, as YYYY-MM-DD: 30 February has the form of one, so a day must also read back as it was written. */
+export const DAY = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine(
@@ -94,7 +113,15 @@ const SEARCH_INPUT = z
 
 const READ_INPUT = z.strictObject({ excerpt: z.int().positive() })
 
+// A day still to come is answered before its bounds are read, so a look-up's day is held to the first day alone.
+const TIMELINE_INPUT = z.strictObject({
+  about: z.string().trim().min(1).max(MAX_ABOUT_CHARS),
+  fact: z.enum(RECORD_FIELDS).nullable(),
+  on: DAY.refine((day) => day >= FIRST_DAY).nullable()
+})
+
 type SearchInput = z.infer<typeof SEARCH_INPUT>
+type TimelineInput = z.infer<typeof TIMELINE_INPUT>
 
 /** A chunk a call found, and how; undefined where the chunk a search found is no longer stored. */
 interface Found {
@@ -128,8 +155,19 @@ const readTool: FollowUpTool = {
   }
 }
 
+const timelineTool: FollowUpTool = {
+  definition: TIMELINE_TOOL,
+  prepare(input) {
+    const checked = TIMELINE_INPUT.safeParse(input)
+    if (!checked.success) return undefined
+    const asked = checked.data
+    const { about, fact, on } = asked
+    return { query: undefined, key: `timeline:${JSON.stringify([about, fact, on])}`, run: (context) => timeline(context, asked) }
+  }
+}
+
 /** The tools a deeper search offers, in the order they are sent: the same, in the same words, on every turn of every run. */
-export const FOLLOW_UP_TOOLS: readonly FollowUpTool[] = [searchTool, readTool]
+export const FOLLOW_UP_TOOLS: readonly FollowUpTool[] = [searchTool, readTool, timelineTool]
 
 /** What a round came to: a result for each call, in the order of its event, and its counts. */
 export interface RoundOutcome {
@@ -253,6 +291,36 @@ async function read(context: ToolContext, n: number): Promise<ToolRun> {
 }
 
 /**
+ * Shows the tracker's record of the one item a key names, brought up to date first: the lines of the fields asked, or those that held
+ * at some time of a day on the Mac's calendar, cited as the item's own chunk. Throws StaleExcerptError while the item's text is behind.
+ */
+async function timeline(context: ToolContext, { about, fact, on }: TimelineInput): Promise<ToolRun> {
+  const { db, clock, registry, answerId, bringUpToDate } = context
+  const zone = clock.timeZone()
+  // Nothing is recorded yet of a day still to come, and the last days the input takes have no bounds that could be read.
+  if (on !== null && on > localDay(clock.now(), zone)) return nothingShown(about, { shown: "none", why: "not_come", on })
+  const said = saidRecord({ db, bringUpToDate }, about)
+  if (said === "behind") throw new StaleExcerptError(STALE)
+  if (said === undefined) return nothingShown(about, { shown: "none", why: "no_record" })
+  const fields: readonly AskedPredicate[] = fact === null ? RECORD_FIELDS : [fact]
+  const span = on === null ? undefined : dayBounds(on, zone)
+  const lines =
+    span === undefined ? said.lines.filter(({ field }) => fields.includes(field)) : linesDuring(said.lines, said.facts, fields, span)
+  if (lines.length === 0) return nothingShown(about, { shown: "none", why: "nothing", on })
+  const record = { chunk: said.chunk, lines: lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime })) }
+  const shown = registry.showRecord({ record, on, namedBy: namedBy(context, [said.label, about]) })
+  if (shown.status === "full") return { text: NOT_RUN.full, notRun: true }
+  const fresh = shown.status === "new" ? registry.excerpt(shown.n) : undefined
+  // Written before any of it leaves the Mac, as what a search shows is.
+  if (fresh !== undefined) {
+    recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: answerId, chunkIds: [said.chunk.id] })
+  }
+  const changed = span === undefined ? [] : changedDuring(lines, span)
+  const summary = timelineSummary({ shown: fresh === undefined ? "again" : "new", n: shown.n, on, changed })
+  return { text: fresh === undefined ? summary : `${wrapExcerpts([fresh])}\n${summary}`, step: { tool: "timeline", say: about, found: 1 } }
+}
+
+/**
  * Shows what a call found in its order, but the meeting in session's lines, and records the chunks new to the answer. It throws
  * StaleExcerptError first, so that nothing is shown or recorded, for one that is gone or has changed as the model would read it.
  */
@@ -290,4 +358,21 @@ function excerptsSent(registry: ExcerptRegistry, showing: readonly Showing[]): E
 /** Whether a chunk holds lines of the meeting the question was asked in, whose units are keyed `meeting:<id>:<n>`. */
 function ofMeeting({ source, unitKey }: ChunkRow, meetingId: string | undefined): boolean {
   return meetingId !== undefined && source === "meeting" && unitKey.startsWith(`meeting:${meetingId}:`)
+}
+
+/** What a look-up that shows no excerpt is answered: the sentence in its place, under a step that found nothing. */
+function nothingShown(about: string, told: TimelineSaid): ToolRun {
+  return { text: timelineSummary(told), step: { tool: "timeline", say: about, found: 0 } }
+}
+
+/**
+ * The numbers of the chunk excerpts the model was shown before the round that name an item by one of its keys, compared as names
+ * are: a record it looked up was found as they were.
+ */
+function namedBy({ registry, shownBefore }: ToolContext, keys: readonly string[]): number[] {
+  const names = new Set(keys.map(foldName))
+  return registry
+    .pack()
+    .excerpts.filter(({ n, record }) => n <= shownBefore && record === undefined)
+    .flatMap(({ n, chunk, text }) => (namedKeys(`${chunk.title}\n${text}`).some((key) => names.has(foldName(key))) ? [n] : []))
 }

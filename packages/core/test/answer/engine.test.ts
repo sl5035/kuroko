@@ -4272,7 +4272,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         citations: [{ ...stored, n: 2 }],
         verdict: null
       })
-      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-1" })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-2" })
       expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice])).toEqual([
         ["answer.fast", id, undefined],
         ["answer.deep", id, undefined],
@@ -4371,10 +4371,10 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       ["answer.deep", fourth.answerId]
     ])
     expect([first, second.answerId, third.answerId, fourth.answerId].map((id) => followUpOf(bench, id))).toEqual([
-      { followUpAt: ASKED_AT, followUpVersion: "slow-1" },
+      { followUpAt: ASKED_AT, followUpVersion: "slow-2" },
       { followUpAt: null, followUpVersion: null },
       { followUpAt: null, followUpVersion: null },
-      { followUpAt: ASKED_AT, followUpVersion: "slow-1" }
+      { followUpAt: ASKED_AT, followUpVersion: "slow-2" }
     ])
   })
 
@@ -4398,7 +4398,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(justBefore).toMatchObject({ outcome: "not_recorded", reason: "needs_deep_search" })
     expect(followUpOf(bench, justBefore.answerId)).toEqual({ followUpAt: null, followUpVersion: null })
     expect(aDayLater).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-1" })
+    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-2" })
     expect(runner.callsTo("answer.deep")).toHaveLength(21)
   })
 
@@ -4514,7 +4514,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       trail: [{ round: 1, tool: "search", say: ISSUE_WORDS, found: 1 }]
     })
     expect(next).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-1" })
+    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-2" })
     expect(logger.records.map((record) => [record.level, record.event, record.fields.reason])).toEqual([
       ["warn", "failed", "provider_error"],
       ["info", "timing", "provider_error"],
@@ -4534,7 +4534,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up", "generating"])
     expect(readAnswer(bench.db, id)).toMatchObject({ text: null, trail: null })
     expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
-    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-1" })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-2" })
   })
 
   test("notes that it started before it tells so, and sends nothing for an answer that whoever is told cancels as it is told", async () => {
@@ -4557,7 +4557,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     const end = await told.end(id)
     await eventLoopTurn()
 
-    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-1" }])
+    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-2" }])
     expect(end).toMatchObject({ outcome: "cancelled", reason: null })
     expect(told.kinds(id).at(-1)).toBe("end")
     expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])

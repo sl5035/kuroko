@@ -90,7 +90,7 @@ export async function runSlowPath(
   slow: SlowPathProgress,
   hooks: SlowPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, logger, runner, retrieve, embedQueries } = seams
+  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate } = seams
   const { answerId, meetingId } = request
   const stop = new AbortController()
   const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
@@ -120,7 +120,7 @@ export async function runSlowPath(
     slow.trail.push(step)
     hooks.step(step)
   }
-  const context = { db, clock, retrieve, registry, answerId, meetingId, signal, embedQueries, onStep }
+  const context = { db, clock, retrieve, registry, answerId, meetingId, signal, embedQueries, onStep, bringUpToDate }
   const asked = { ...request, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
