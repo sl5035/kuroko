@@ -55,6 +55,8 @@ The core is a process of its own for four reasons:
 The core reaches time, randomness, the network, its keys, its log and files outside the store only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
 
 - **Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket,** and only `main.ts` may build all the real seams. The lint enforces both rules.
+- **Outside `platform/` the core imports seven of Node's built-in modules and no other:** `crypto` without its random functions, `fs`, `os`, `path`, `sqlite`, `url` and `util`, which leave time, randomness, the network and other processes alone. Every other built-in is `platform/`'s, since a list of the dangerous ones would miss the next one Node adds.
+- **Besides `main.ts`, four files may each build one real seam,** whose builders the lint knows by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`): `client/index.ts` the connection to a core's socket; the evaluation's command line (`packages/evals/src/cli.ts`) the real clock, which a benchmark times its work on; the recorder's `testing/recorder/live.ts` the real HTTP seam, since a recording asks the source itself; and `testing/recorder/session.ts` what `live.ts` makes of it, to open a session with a source on an allow-list of its own. The evaluation's command line may also start the recorder's command, for `record` and `probe`.
 - **All outbound traffic passes the HTTP or WebSocket seam,** which refuses any host that is not on the allow-list and never follows a redirect.
 
 ### Store
@@ -149,6 +151,8 @@ An item of a connected source is a chunk like any other: its title and text go t
 ## Testing
 
 Every layer has an input that can be replayed exactly, so a regression can be caught without a person at a microphone.
+
+The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds a platform of a `FakeClock`, a `MemoryLogger`, a `RecordedHttp` and `ScriptedSockets`, and `startTestCore()` starts a whole core on one, with a `ScriptedLlm` for each model provider, a `ScriptedStt` where the test hands one in, and a `ScriptedSource` where it hands in that source's entry.
 
 | Layer | What runs |
 |---|---|
