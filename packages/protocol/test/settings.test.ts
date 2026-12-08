@@ -35,7 +35,8 @@ describe("the settings table", () => {
       "models.embedding",
       "models.endpoints",
       "sources.endpoints",
-      "meeting.suggestions"
+      "meeting.suggestions",
+      "cost.dailyCapUsd"
     ])
   })
 
@@ -542,6 +543,37 @@ describe("the switch for noticing questions in a meeting", () => {
   })
 })
 
+describe("the cap on what Kuroko spends by itself in any 24 hours", () => {
+  const { schema } = SETTINGS["cost.dailyCapUsd"]
+
+  it("is five dollars until it is changed", () => {
+    expect(SETTINGS["cost.dailyCapUsd"].default).toBe(5)
+  })
+
+  // It decides what Kuroko spends and sends without being asked, so it is the command line's to change.
+  it("is kept from every window", () => {
+    expect(SETTINGS["cost.dailyCapUsd"].window).toBe(false)
+    expect(WINDOW_SETTING_KEYS).not.toContain("cost.dailyCapUsd")
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "cost.dailyCapUsd": 10 }).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.parse({ "cost.dailyCapUsd": 10 })).toStrictEqual({ "cost.dailyCapUsd": 10 })
+  })
+
+  it("takes nothing, which pauses all such work, five dollars and a thousand", () => {
+    expect([0, 5, 1_000].map((dollars) => schema.parse(dollars))).toEqual([0, 5, 1_000])
+  })
+
+  it.each([
+    ["a cap below nothing", -0.01],
+    ["a cap above a thousand dollars", 1_000.01],
+    ["no cap at all", null],
+    ["an amount written as text", "5"],
+    ["an endless amount", Infinity],
+    ["a number that is no number", NaN]
+  ])("refuses %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+})
+
 describe("the schema of every setting with its value", () => {
   it("takes the defaults, which are every setting", () => {
     expect(SETTINGS_SCHEMA.parse(DEFAULTS)).toStrictEqual(DEFAULTS)
@@ -616,6 +648,7 @@ it("gives the settings, the changes to them and their keys their types", () => {
     "models.endpoints": { openai?: string; anthropic?: string }
     "sources.endpoints": Partial<Record<SourceName, string>>
     "meeting.suggestions": "off" | "chips"
+    "cost.dailyCapUsd": number
   }
 
   expectTypeOf<SettingKey>().toEqualTypeOf<keyof Expected>()

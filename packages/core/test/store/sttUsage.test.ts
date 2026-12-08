@@ -8,13 +8,14 @@ import {
   migrate,
   MIGRATIONS,
   openDatabase,
+  sttSpendSince,
   sttUsageSummary,
   updateSttUsage,
   type Db,
   type SttUsage
 } from "../../src/store/index"
 import { MemoryLogger } from "../../src/testing/index"
-import { closing, tempDir } from "./support"
+import { closing, planOf, tempDir } from "./support"
 
 /** A database of this build's schema that holds the one meeting the streams below were opened for. */
 function openMigrated(): Db {
@@ -266,5 +267,46 @@ describe("sttUsageSummary", () => {
     const plan = db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT provider FROM stt_usage WHERE opened_at >= ?", SINCE)
 
     expect(plan.map((step) => step.detail)).toEqual([expect.stringMatching(/^SEARCH stt_usage USING INDEX stt_usage_opened_at /)])
+  })
+})
+
+describe("sttSpendSince", () => {
+  const SINCE = "2026-12-04T09:00:00.000Z"
+
+  test("is nothing while no stream has been kept", () => {
+    expect(sttSpendSince(openMigrated(), SINCE)).toBe(0)
+  })
+
+  test("sums the cost of the streams opened after `since`, and leaves out the one opened at that very moment", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { openedAt: "2026-12-04T08:59:59.999Z", costUsd: 4 },
+      { openedAt: SINCE, costUsd: 2 },
+      { openedAt: "2026-12-04T09:00:00.001Z", costUsd: 1 },
+      { openedAt: "2026-12-04T10:30:00.000Z", costUsd: 0.25, closed: false }
+    )
+
+    expect(sttSpendSince(db, SINCE)).toBe(1.25)
+  })
+
+  test("leaves out a stream whose cost is not known, and is nothing when none of them has one", () => {
+    const db = openMigrated()
+    const later = "2026-12-04T09:30:00.000Z"
+    keep(db, { openedAt: later, costUsd: null }, { openedAt: later, provider: "assemblyai", costUsd: null })
+    const unpricedAlone = sttSpendSince(db, SINCE)
+
+    keep(db, { id: "stream-priced", openedAt: later, costUsd: 0.5 })
+
+    expect(unpricedAlone).toBe(0)
+    expect(sttSpendSince(db, SINCE)).toBe(0.5)
+  })
+
+  test("finds the streams by the index on when each was opened", () => {
+    const db = openMigrated()
+
+    const plan = planOf(db, (noting) => sttSpendSince(noting, SINCE))
+
+    expect(plan).toBe("SEARCH stt_usage USING INDEX stt_usage_opened_at (opened_at>?)")
   })
 })

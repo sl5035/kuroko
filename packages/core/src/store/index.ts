@@ -254,9 +254,11 @@ export {
   BUDGET_CLASSES,
   callTimes,
   insertModelCall,
+  spendSince,
   usageSummary,
   type BudgetClass,
   type CallTime,
+  type ClassSpend,
   type ModelCall,
   type ModelCallOutcome,
   type UsageRow
@@ -305,6 +307,7 @@ export {
 export {
   closeSttUsageLeftOpen,
   insertSttUsage,
+  sttSpendSince,
   sttUsageSummary,
   updateSttUsage,
   type SttUsage,

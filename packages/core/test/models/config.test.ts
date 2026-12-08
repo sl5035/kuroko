@@ -33,6 +33,7 @@ function withRole(role: TextRole, provider: ProviderName): Settings {
     "stt.blockedTerms": [],
     "sources.endpoints": {},
     "meeting.suggestions": "off",
+    "cost.dailyCapUsd": 5,
     ...settingsAsNew()
   }
   settings["models.roles"][role] = { provider, model: `made-up-${provider}-numbat`, effort: "high" }
@@ -50,6 +51,7 @@ function withEmbedding(provider: ProviderName): Settings {
     "stt.blockedTerms": [],
     "sources.endpoints": {},
     "meeting.suggestions": "off",
+    "cost.dailyCapUsd": 5,
     ...settingsAsNew(),
     "models.embedding": { provider, model: `made-up-${provider}-embedding`, dimensions: 256 }
   }

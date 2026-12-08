@@ -46,7 +46,8 @@ const CHANGED: Settings = {
   "models.embedding": { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
   "models.endpoints": { anthropic: "http://localhost:8787" },
   "sources.endpoints": { fixture: "http://localhost:4010" },
-  "meeting.suggestions": "chips"
+  "meeting.suggestions": "chips",
+  "cost.dailyCapUsd": 10
 }
 // What a stream says of its reading while no job reads it.
 const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
