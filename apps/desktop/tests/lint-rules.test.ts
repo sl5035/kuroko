@@ -8,7 +8,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const eslint = new ESLint({ cwd: REPO_ROOT })
 // The lint reads the project's types before its first answer, which on a busy machine outlasts a test's usual time.
 vi.setConfig({ testTimeout: 30_000 })
-const BOUNDARY_RULES = ["no-restricted-imports", "no-restricted-syntax", "@typescript-eslint/ban-ts-comment"]
+const BOUNDARY_RULES = ["no-restricted-imports", "no-restricted-syntax", "no-restricted-globals", "@typescript-eslint/ban-ts-comment"]
 
 /** The lines the lint refuses, by one of the rules given, when `lines` is the content of a file of the app. */
 async function refused(file: string, lines: string[], rules = BOUNDARY_RULES): Promise<string[]> {
@@ -166,6 +166,64 @@ describe("what the lint refuses the shell to import", () => {
         `void import("@/lib/utils")`
       ]
       expect(await refused(file, [...OWN, ...own, ...crossing])).toEqual(crossing)
+    }
+  )
+
+  // The shell sends one request, the sign-in's to Google, and opens one listener, for Google's answer; the one other program
+  // it runs tells whether FileVault is on. Each is one file's alone, by whichever name it is reached.
+  const BY_FETCH = [`void fetch("https://example.test")`, `void globalThis.fetch("https://example.test")`]
+  const BY_HTTP = [`import { createServer } from "node:http"`, `void import("http")`]
+  const BY_CHILD_PROCESS = [`import { execFile } from "node:child_process"`, `void import("child_process")`]
+  const BY_NO_FILE = [
+    `import { request } from "node:https"`,
+    `void import("https")`,
+    `void import("node:http2")`,
+    `import { connect } from "net"`,
+    `void import("node:net")`,
+    `void import("node:tls")`,
+    `void import("tls")`,
+    `void import("node:dgram")`,
+    `void import("dgram")`,
+    `import { net } from "electron"`,
+    `import { app, net as electronNet } from "electron"`,
+    `export { net } from "electron"`,
+    `void new WebSocket("wss://example.test")`,
+    `void new global.EventSource("https://example.test")`,
+    `void new XMLHttpRequest()`
+  ]
+  const WAYS_OUT = [...BY_FETCH, ...BY_HTTP, ...BY_CHILD_PROCESS, ...BY_NO_FILE]
+
+  it.each(["src/main/tray.ts", "src/preload/index.ts", "src/main/bridge/index.ts"])(
+    "is every way to the network or to another program, from any other file of the shell (%s)",
+    async (file) => {
+      expect(await refused(file, [...OWN, ...WAYS_OUT])).toEqual(WAYS_OUT)
+    }
+  )
+
+  it.each([
+    ["src/main/google/oauth.ts", BY_FETCH],
+    ["src/main/google/loopback.ts", BY_HTTP],
+    ["src/main/sources/fileVault.ts", BY_CHILD_PROCESS]
+  ])("is every way out but the one the file is for (%s)", async (file, own) => {
+    const others = WAYS_OUT.filter((line) => !own.includes(line))
+    expect(await refused(file, [...own, ...others])).toEqual(others)
+  })
+
+  // A block of the lint that sets a rule again replaces what an earlier one set for the same files.
+  it.each(["src/main/google/oauth.ts", "src/main/google/loopback.ts", "src/main/sources/fileVault.ts"])(
+    "and in a file that is allowed a way out, everything the rest of the shell is refused (%s)",
+    async (file) => {
+      const own = [`import type { CaptureManager } from "../capture/manager"`, `void import("electron")`, `void import("node:fs")`]
+      const crossing = [
+        `void import("../../renderer/lib/utils")`,
+        `void import("@/lib/utils")`,
+        `void import("../../capture/devices")`,
+        // A path that reaches the core for real, from these files, leaves TypeScript's service failing on what it is given later.
+        `void import("@kuroko/core/src/main")`,
+        "void import(String(Date.now()))",
+        "export enum Planted { One }"
+      ]
+      expect(await refused(file, [...own, ...crossing])).toEqual(crossing)
     }
   )
 
