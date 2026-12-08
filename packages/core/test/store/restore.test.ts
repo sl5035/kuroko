@@ -333,6 +333,22 @@ describe("swapInBackup", () => {
     expect(fs.readdirSync(paths.dbDir)).toEqual(["kuroko.db"])
   })
 
+  test("refuses a backup older than the erasure in a database whose closing left its log without the log's index, and logs nothing", () => {
+    const { home, paths } = ownTempHome()
+    closedStore(paths, ["live"], [LATER])
+    // A closing connection deletes the log's index and then the log, which a truncating checkpoint had emptied into the file.
+    fs.writeFileSync(`${paths.dbFile}-wal`, "")
+    const before = contentsOf(home)
+    const logger = new MemoryLogger()
+
+    const refusal = thrownBy(() => swap(paths, backupHolding(["backed up"]), { logger }))
+
+    expect(refusal).toMatchObject({ name: "RestoreRefusedError", message: expect.stringContaining(`erased on ${LATER};`) })
+    expect(logger.records).toEqual([])
+    expect(contentsOf(home)).toEqual(before)
+    expect(fs.readdirSync(paths.dbDir).sort()).toEqual(["kuroko.db", "kuroko.db-wal"])
+  })
+
   test("puts in place a backup taken before the newest erasure when forced, with the backup's own record", () => {
     const { paths } = ownTempHome()
     closedStore(paths, ["live"], [EARLIER, LATER])
