@@ -29,14 +29,15 @@ const OVERLAY_OPTIONS: BrowserWindowConstructorOptions = {
 /**
  * Creates and positions the windows: the toolbar (main), the panel attached right under it (window kind "chat":
  * answers and live transcript as tabs), and the settings window, an ordinary window apart from those two. It also
- * makes the window audio is captured in, which is none of those kinds: it is never shown, and whoever asks for it
+ * makes the windows on the capture page, which are none of those kinds: none is ever shown, and whoever asks for one
  * destroys it.
  *
  * Events: "state" (WindowsState)
  */
 export class WindowManager extends EventEmitter {
   private windows = new Map<WindowKind, BrowserWindow>()
-  private capture: BrowserWindow | null = null
+  /** Every capture window that has not gone: a listing of the microphones makes one beside a meeting's. */
+  private readonly captures = new Set<BrowserWindow>()
   private stealth = true
   private quitting = false
   /** Visibility snapshot taken by hideAll so showAll can restore it. Non-null while everything is hidden. */
@@ -81,9 +82,10 @@ export class WindowManager extends EventEmitter {
     return null
   }
 
-  /** Whether these are the contents of the window audio is captured in, which `kindOf` knows as no window. */
+  /** Whether these are the contents of a capture window that has not gone, which `kindOf` knows as no window. */
   isCapture(contents: WebContents): boolean {
-    return this.capture !== null && !this.capture.isDestroyed() && this.capture.webContents === contents
+    for (const win of this.captures) if (!win.isDestroyed() && win.webContents === contents) return true
+    return false
   }
 
   isVisible(kind: WindowKind): boolean {
@@ -132,8 +134,8 @@ export class WindowManager extends EventEmitter {
   }
 
   /**
-   * Makes the window audio is captured in. Nothing ever shows it, so no window the user looks at can stop the audio,
-   * and it is told none of what the other windows are told. It lives until the caller destroys it.
+   * Makes a window on the capture page, beside any that lives. Nothing ever shows it, so no window the user looks at can
+   * stop the audio, and it is told none of what the other windows are told. It lives until the caller destroys it.
    */
   createCapture(): BrowserWindow {
     // Out of sight is where it always is, so it is never throttled there.
@@ -142,10 +144,8 @@ export class WindowManager extends EventEmitter {
     confine(win.webContents)
     if ("url" in this.capturePage) void win.loadURL(this.capturePage.url)
     else void win.loadFile(this.capturePage.file)
-    win.on("closed", () => {
-      if (this.capture === win) this.capture = null
-    })
-    this.capture = win
+    win.on("closed", () => this.captures.delete(win))
+    this.captures.add(win)
     return win
   }
 

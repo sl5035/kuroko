@@ -366,7 +366,7 @@ describe("the capture window", () => {
   })
 
   // A window that died is destroyed and another made in its place, and its going may be heard of only after that.
-  it("is the one made last: the closing of the one before it does not unmake it", () => {
+  it("is each one made until it has gone: the closing of the one before does not unmake the one after", () => {
     const { windows } = setup()
     const first = capturing(windows)
     const second = capturing(windows)
@@ -377,6 +377,22 @@ describe("the capture window", () => {
     second.emit("closed")
     expect(windows.isCapture(second.webContents as never)).toBe(false)
   })
+
+  // A listing of the microphones makes one beside a meeting's, which keeps the microphone it was granted.
+  it.each<["first" | "second"]>([["first"], ["second"]])(
+    "is each of two that live side by side, and the %s one's going leaves the other",
+    (goes) => {
+      const { windows } = setup()
+      const first = capturing(windows)
+      const second = capturing(windows)
+      expect([first, second].map((made) => windows.isCapture(made.webContents as never))).toEqual([true, true])
+      const [gone, left] = goes === "first" ? [first, second] : [second, first]
+      gone.destroy()
+      gone.emit("closed")
+      expect(windows.isCapture(left.webContents as never)).toBe(true)
+      expect(windows.isCapture(gone.webContents as never)).toBe(false)
+    }
+  )
 })
 
 describe("overlay windows", () => {

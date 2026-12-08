@@ -1,5 +1,5 @@
 import type { AudioFrame } from "@kuroko/protocol"
-import type { AudioSource } from "./types"
+import type { AudioSource, Microphone } from "./types"
 
 /** What the capture page's window is sent, with the port as its one transfer, to hand the page its port. */
 export const CAPTURE_PORT_MESSAGE = "kuroko:capture-port"
@@ -15,7 +15,17 @@ export const CAPTURE_SOURCES: Readonly<Record<AudioSource, readonly CaptureSourc
 }
 
 /** What the capture page is asked over its port. `deviceId` is the microphone that was picked, or "" for the default. */
-export type CaptureCommand = { type: "start"; source: AudioSource; deviceId: string } | { type: "stop" }
+export type CaptureCommand =
+  | { type: "start"; source: AudioSource; deviceId: string }
+  | { type: "stop" }
+  /** Lists the microphones from what the page can read, opening none. */
+  | { type: "list" }
+
+/** What the capture page answers a list with: the microphones it could name, and whether names were hidden from it. */
+export interface MicrophonesMessage {
+  microphones: Microphone[]
+  namesHidden: boolean
+}
 
 /**
  * Why a source could not be opened: access was refused, the device is not there, the device gave nothing,

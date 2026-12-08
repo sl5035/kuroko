@@ -15,13 +15,15 @@ import type { TapBlock } from "../src/capture/tap"
 import { captureMessage } from "../src/main/capture/messages"
 import { captureNotice } from "../src/main/meeting/notices"
 import { NO_NOTICES, noticeLine, noticesReducer } from "../src/renderer/lib/meetingNotices"
-import type { CaptureMessage, CaptureStatus } from "../src/shared/capture"
+import type { CaptureMessage, CaptureStatus, MicrophonesMessage } from "../src/shared/capture"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
 const builtIn: AudioDevice = { kind: "audioinput", deviceId: "mac", groupId: "g-mac", label: "MacBook Pro Microphone (Built-in)" }
 const airPods: AudioDevice = { kind: "audioinput", deviceId: "pods", groupId: "g-pods", label: "AirPods (Bluetooth)" }
 const usb: AudioDevice = { kind: "audioinput", deviceId: "usb", groupId: "g-usb", label: "Yeti Stereo Microphone (046d:0ab1)" }
 const defaultOf = (device: AudioDevice): AudioDevice => ({ ...device, deviceId: "default", label: `Default - ${device.label}` })
+/** The built-in microphone as a list names it, the default. */
+const builtInListed = { id: "mac", name: "MacBook Pro Microphone", transport: "built-in", isDefault: true } as const
 
 /** What Chromium throws when a device cannot be opened: the name says why. */
 function refusal(name: string): Error {
@@ -93,6 +95,8 @@ class FakeDevices implements CaptureDevices<FakeStream> {
   systemAnswers: Array<Error | "no audio"> = []
   /** The list as it reads once a microphone was opened: until then Chromium hides the labels. */
   listOncePermitted: AudioDevice[] | null = null
+  /** What the next listings are answered with, in turn, in place of the list. */
+  listRefusals: Error[] = []
   /** How loud the streams opened from now on are. */
   level = 0.1
   readonly asked: MicrophoneConstraints[] = []
@@ -101,7 +105,8 @@ class FakeDevices implements CaptureDevices<FakeStream> {
   readonly listeners = new Set<() => void>()
 
   enumerateDevices(): Promise<AudioDevice[]> {
-    return Promise.resolve(this.list)
+    const refusal = this.listRefusals.shift()
+    return refusal === undefined ? Promise.resolve(this.list) : Promise.reject(refusal)
   }
 
   async getUserMedia(constraints: MicrophoneConstraints): Promise<FakeStream> {
@@ -193,14 +198,18 @@ class FakeAudio implements CaptureAudio<FakeStream> {
 }
 
 class FakePort implements CapturePort {
-  readonly messages: CaptureMessage[] = []
+  readonly messages: Array<CaptureMessage | MicrophonesMessage> = []
 
-  postMessage(message: CaptureMessage): void {
+  postMessage(message: CaptureMessage | MicrophonesMessage): void {
     this.messages.push(message)
   }
 
   get statuses(): CaptureStatus[] {
     return this.messages.filter((message) => "status" in message)
+  }
+
+  get lists(): MicrophonesMessage[] {
+    return this.messages.filter((message) => "microphones" in message)
   }
 
   frames(channel: number): AudioFrame[] {
@@ -881,17 +890,123 @@ describe("stopping a capture", () => {
   })
 })
 
+describe("listing the microphones", () => {
+  it("posts the microphones the page can name, on a page with no capture, and asks for no stream", async () => {
+    const { devices, port, send } = page()
+    devices.list = [defaultOf(builtIn), builtIn, airPods, usb]
+    send({ type: "list" })
+    await settled()
+    expect(port.messages).toEqual([
+      {
+        microphones: [
+          builtInListed,
+          { id: "pods", name: "AirPods", transport: "bluetooth", isDefault: false },
+          { id: "usb", name: "Yeti Stereo Microphone (046d:0ab1)", transport: "other", isDefault: false }
+        ],
+        namesHidden: false
+      }
+    ])
+    expect(devices.asked).toEqual([])
+    expect(devices.systems).toEqual([])
+  })
+
+  // Opening a microphone would show the names, and drop what the user hears to phone quality on a Bluetooth headset.
+  it("posts no microphone it cannot name while the names are hidden, says so, and opens nothing to show them", async () => {
+    const { devices, port, send } = page()
+    const named = [defaultOf(airPods), builtIn, airPods]
+    devices.list = named.map((device) => ({ ...device, label: "" }))
+    devices.listOncePermitted = named
+    send({ type: "list" })
+    await settled()
+    expect(port.messages).toEqual([{ microphones: [], namesHidden: true }])
+    expect(devices.asked).toEqual([])
+    expect(devices.systems).toEqual([])
+  })
+
+  it("posts no microphone, with no name hidden, on a Mac with no audio input", async () => {
+    const { devices, port, send } = page()
+    devices.list = [{ kind: "audiooutput", deviceId: "speakers", groupId: "g-mac", label: "MacBook Pro Speakers (Built-in)" }]
+    send({ type: "list" })
+    await settled()
+    expect(port.messages).toEqual([{ microphones: [], namesHidden: false }])
+  })
+
+  it("leaves a capture that runs as it is: it says nothing of it, stops no track, and the frames go on", async () => {
+    const { devices, port, send, start } = page()
+    const audio = await start("both")
+    audio.run(1000)
+    const said = port.statuses
+    send({ type: "list" })
+    await settled()
+    audio.run(1000)
+    expect(port.lists).toEqual([{ microphones: [builtInListed], namesHidden: false }])
+    expect(port.statuses).toEqual(said)
+    expect([...devices.microphones, ...devices.systems].map((stream) => stream.audio.readyState)).toEqual(["live", "live"])
+    expect(audio.closed).toBe(false)
+    expect(port.frames(0)).toHaveLength(100)
+    expect(port.frames(1)).toHaveLength(100)
+  })
+
+  it("waits behind a start that came first, and hands the capture on to a stop that comes after", async () => {
+    const { devices, port, audios, send } = page()
+    let open = (): void => {}
+    devices.microphoneAnswers = [new Promise<void>((resolve) => (open = resolve))]
+    send({ type: "start", source: "microphone", deviceId: "" })
+    send({ type: "list" })
+    send({ type: "stop" })
+    await settled()
+    expect(port.messages).toEqual([])
+    open()
+    await settled()
+    expect(port.messages).toEqual([
+      { status: "opened", source: "microphone" },
+      { status: "started" },
+      { microphones: [builtInListed], namesHidden: false },
+      { status: "stopped" }
+    ])
+    expect(devices.microphones[0].audio.readyState).toBe("ended")
+    expect(audios[0].closed).toBe(true)
+  })
+
+  // The shell waits for a list only so long, which ends a listing that posts nothing.
+  it("posts nothing when the devices cannot be listed, and serves the next command as before", async () => {
+    const { devices, port, send, start } = page()
+    devices.listRefusals = [new Error("the stand-in devices are not listed")]
+    send({ type: "list" })
+    await settled()
+    expect(port.messages).toEqual([])
+    send({ type: "list" })
+    await start("microphone")
+    expect(port.messages).toEqual([
+      { microphones: [builtInListed], namesHidden: false },
+      { status: "opened", source: "microphone" },
+      { status: "started" }
+    ])
+  })
+})
+
 describe("what the port brings", () => {
   it.each([
     [null],
     ["start"],
     [{}],
     [{ type: "pause" }],
+    [{ type: "lists" }],
     [{ type: "start", source: "loud", deviceId: "" }],
     [{ type: "start", source: "both" }]
   ])("is refused when it is no command: %j", (message) => {
     const { send, port } = page()
     expect(() => send(message)).toThrow(/a capture command is/)
     expect(port.messages).toEqual([])
+  })
+
+  it("is taken when it asks for the list of microphones, and a refusal names that command with the others", async () => {
+    const { send, port } = page()
+    expect(() => send({ type: "list" })).not.toThrow()
+    await settled()
+    expect(port.lists).toHaveLength(1)
+    expect(() => send({ type: "lists" })).toThrow(
+      'a capture command is { type: "stop" }, { type: "list" } or { type: "start", source, deviceId }, and this message is none of them'
+    )
   })
 })

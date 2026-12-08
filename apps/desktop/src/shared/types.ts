@@ -66,6 +66,20 @@ export interface SettingsPatch {
 /** What macOS says of the app's login item; `not-packaged` for a run from the source tree, which never asks it. */
 export type LoginItemState = "enabled" | "not-registered" | "requires-approval" | "not-found" | "not-packaged"
 
+/** How a microphone connects, as far as the end of its name says. */
+export type MicrophoneTransport = "built-in" | "bluetooth" | "other"
+
+/** A microphone as the settings window is shown it. */
+export interface Microphone {
+  /** Its id on the capture page, which a capture is started with. */
+  id: string
+  /** Its name as macOS gives it, without how it connects. */
+  name: string
+  transport: MicrophoneTransport
+  /** Whether it is the Mac's default input now. */
+  isDefault: boolean
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   audioSource: "both",
   audioDeviceId: "",
