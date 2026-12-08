@@ -28,6 +28,7 @@ type Build = ConnectorEntry<"fixture">["build"]
 
 const AT = "2026-10-10T10:00:00.000Z"
 const DURING = "2026-10-10T09:04:00.000Z"
+const A_MINUTE_ON = "2026-10-10T10:01:00.000Z"
 const CHAT_PAGES = [0, 1, 2, 3].map((page) => `/v1/streams/chat/pages/${page}`)
 const TRACKER_PAGES = [0, 1].map((page) => `/v1/streams/tracker/pages/${page}`)
 // What a first pass asks the stand-in for itself: who the account is, then every page of the feed, once.
@@ -109,8 +110,11 @@ const M2 = { source: "slack", objectId: "m2" }
 
 /** What a test holds of an account of the example source, asked at a stand-in of the test's own. */
 interface Staged {
-  /** Makes a pass with `over` laid over what the account was staged with, at `now`: the first pass's moment when omitted. */
-  pass(over?: Partial<RecordingRequest>, now?: string): Promise<boolean>
+  /**
+   * Makes a pass with `over` laid over what the account was staged with, at `now`: the first pass's moment when omitted. Its
+   * own clock is `timers`, standing at `now`; one that nothing moves when omitted.
+   */
+  pass(over?: Partial<RecordingRequest>, now?: string, timers?: FakeClock): Promise<boolean>
   /** What the last pass said, in order. */
   said: string[]
   /** The path of every request the last pass sent the stand-in, in order. */
@@ -200,16 +204,28 @@ async function staged(own: Partial<RecordingRequest> = {}, now = AT): Promise<St
     afterRemovals: false,
     ...own
   }
-  const pass = async (over: Partial<RecordingRequest> = {}, madeAt = now): Promise<boolean> => {
+  const pass = async (over: Partial<RecordingRequest> = {}, madeAt = now, timers = new FakeClock(Date.parse(madeAt))): Promise<boolean> => {
     const before = server.asked.length
     said.length = 0
     try {
-      return await record({ ...request, ...over }, { clock: new FakeClock(Date.parse(madeAt)), say: (line) => void said.push(line) })
+      return await record({ ...request, ...over }, { clock: timers, say: (line) => void said.push(line) })
     } finally {
       asked.splice(0, asked.length, ...server.asked.slice(before))
     }
   }
   return { pass, said, asked, root, file: recordedSourcePath("example", "recorded", root) }
+}
+
+/**
+ * The example source with every batch of a read asking not to be read again before a minute after the pass's moment: what a
+ * connector that keeps a pace asks while it reads. A read made at an earlier moment is asked to wait for longer.
+ */
+function pacedToAMinuteOn(): ConnectorRegistry {
+  return withMember((_options, connector) => ({
+    async *sync(stream, cursor, window, signal) {
+      for await (const batch of connector.sync(stream, cursor, window, signal)) yield { ...batch, resumeAt: A_MINUTE_ON }
+    }
+  }))
 }
 
 /** The connector `build` makes with neither `fetch` nor `listIds`: one that can only be read, whose first pass is its recording. */
@@ -338,6 +354,34 @@ describe("record", () => {
     }
     expect(filesHolding(root, "Robin Example")).toEqual(["example/recorded.json"])
     expect(recordingFiles(root)).toEqual(BOTH_FILES)
+  })
+
+  // A pause asked for while the suite reads the tape is handed on: the suite's reads at the moment inside the scenario would else
+  // be asked to wait for nearly an hour, and stop the recording.
+  test("waits out the feed's pauses of a minute, and passes the suite, which reads the tape with every pause kept", async () => {
+    const { pass, said, asked, file } = await staged({ registry: pacedToAMinuteOn() })
+    const timers = new FakeClock(Date.parse(AT))
+    const ended = { over: false }
+
+    const passing = pass({}, AT, timers)
+    void passing.then(
+      () => (ended.over = true),
+      () => (ended.over = true)
+    )
+    // The recorder's own clock moves only here, a minute at each turn, which each wait of the pass's own read takes whole.
+    while (!ended.over) {
+      await timers.turn()
+      timers.advance(60_000)
+    }
+
+    expect(await passing).toBe(true)
+    expect(asked).toEqual(ONE_WHOLE_READ)
+    expect(said).toEqual([
+      ...PROPOSED,
+      "the shared suite: 16 of 16 checks pass on the source as it answers",
+      `asked the source 7 times, and wrote ${file}`,
+      NEXT
+    ])
   })
 
   test("its file replays on plain doubles, for a connector that shows neither fetch nor listIds", async () => {
