@@ -96,6 +96,22 @@ export async function folderItself(files: Files): Promise<FileEntry> {
   return root
 }
 
+/** What lies directly in a folder, by the walk's rules: the parts it is read in once it is too large to read whole. */
+export interface TopLevel {
+  root: FileEntry
+  /** Whether files to read lie directly in the folder. */
+  ownFiles: boolean
+  /** The folders directly in the folder that a walk enters, by name. */
+  folders: FileEntry[]
+}
+
+/** Looks at the folder's own names alone, with the errors a walk stops with. */
+export async function topLevelOf(files: Files): Promise<TopLevel> {
+  const root = await folderItself(files)
+  const names = await aboutTheFolder(() => files.entries("."))
+  return { root, ownFiles: names.some(isRead), folders: names.filter((entry) => entry.kind === "directory" && isEntered(entry, root)) }
+}
+
 /** What a call about the folder itself answers; a failure becomes the source's own error, since Node's names the folder's path. */
 async function aboutTheFolder<T>(call: () => Promise<T>): Promise<T> {
   try {

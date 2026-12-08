@@ -6,8 +6,9 @@ import { errorCode } from "../../platform/errors"
 import type { FileEntry, Files } from "../../platform/files"
 import type { Logger } from "../../platform/logger"
 import type { Workers } from "../../platform/workers"
-import type { Batch, Connector, Cursor, ItemFailure, SourceEvent, SyncWindow } from "../contract"
+import type { Batch, Connector, Container, Cursor, ItemFailure, SourceEvent, SyncWindow } from "../contract"
 import { ForbiddenError, StreamGoneError } from "../errors"
+import { FolderTooLargeError } from "./errors"
 import {
   afterRead,
   afterRemoval,
@@ -25,7 +26,7 @@ import {
 } from "./manifest"
 import { PDF_CAP_BYTES, pdfTextOf } from "./pdf"
 import { decodeText } from "./text"
-import { folderItself, walkFolder } from "./walk"
+import { folderItself, topLevelOf, walkFolder, type WalkScope } from "./walk"
 
 /** The source of every event a folder yields. */
 export const LOCALFS_SOURCE = "localfs"
@@ -45,7 +46,7 @@ export interface LocalFolderOptions {
   workers: Workers
   clock: Clock
   logger: Logger
-  /** The streams the account chose: "." for the whole folder. */
+  /** The streams the account chose: "." for the whole folder, or "top" and "dir-<inode>" for the parts of one too large for that. */
   containers: readonly string[]
   /** The events and failures a batch holds while the manifest holds fewer than LARGE_MANIFEST_ENTRIES files; BATCH_FILES when omitted. */
   batchSize?: number
@@ -65,6 +66,8 @@ export const BATCH_READ_MS = 10_000
 
 /** The whole folder, as a container and as a stream. */
 const WHOLE_FOLDER = "."
+/** The files directly in a folder too large to read whole, as a container and as a stream. */
+const OWN_FILES = "top"
 // A scan finds what changed whatever told it to look, and one that finds nothing changed writes nothing.
 const POLL_SECONDS = 600
 // What macOS calls the permission, under Privacy & Security, that lets an app read a folder the user chose.
@@ -81,7 +84,8 @@ interface FileRead {
 
 /**
  * Reads one folder on this Mac: its text, Markdown and PDF files, in it and in the folders inside it, each as a document. A
- * scan walks the folder whole and keeps in the stream's cursor what it saw of each file, so a moved file keeps its id.
+ * scan walks what its stream reads of the folder and keeps in the stream's cursor what it saw of each file, so a moved file
+ * keeps its id. A folder too large to read whole is read as its own files and each folder directly inside it, a stream each.
  */
 export function createLocalFolderConnector(options: LocalFolderOptions): Connector {
   const { files, containers } = options
@@ -91,14 +95,7 @@ export function createLocalFolderConnector(options: LocalFolderOptions): Connect
     // A folder holds no credential: what is asked is whether Kuroko may read it, and nobody is acted as.
     async check() {
       try {
-        const { root } = await walkFolder(files, { whole: true })
-        return {
-          problem: null,
-          identity: null,
-          missing: [],
-          containers: [{ id: WHOLE_FOLDER, name: root.name, visibility: "private" }],
-          expiresAt: null
-        }
+        return { problem: null, identity: null, missing: [], containers: await containersOf(files), expiresAt: null }
       } catch (err) {
         if (!(err instanceof ForbiddenError)) throw err
         return { problem: "forbidden", identity: null, missing: [FILES_AND_FOLDERS], containers: [], expiresAt: null }
@@ -112,8 +109,36 @@ export function createLocalFolderConnector(options: LocalFolderOptions): Connect
 }
 
 /**
- * One scan of a stream from its cursor: the folder is walked whole, the files gone that no file found can be are removed first,
- * each file that changed is read, and the files gone that a new file could have been are removed last, where none was.
+ * What a folder offers to read: the whole of it, or past the walk's limits its own files, where it holds any to read, and each
+ * folder directly inside it that a walk enters, found by its inode so that a rename keeps it.
+ */
+async function containersOf(files: Files): Promise<Container[]> {
+  try {
+    const { root } = await walkFolder(files, { whole: true })
+    return [{ id: WHOLE_FOLDER, name: root.name, visibility: "private" }]
+  } catch (err) {
+    if (!(err instanceof FolderTooLargeError)) throw err
+  }
+  const { root, ownFiles, folders } = await topLevelOf(files)
+  const own: Container[] = ownFiles ? [{ id: OWN_FILES, name: root.name, visibility: "private" }] : []
+  return [
+    ...own,
+    ...folders.map((folder): Container => ({ id: `dir-${folder.inode}`, name: `${root.name}/${folder.name}`, visibility: "private" }))
+  ]
+}
+
+/** What a stream reads of the folder, by its name; null for a name no check offers. */
+function scopeOf(stream: string): WalkScope | null {
+  if (stream === WHOLE_FOLDER) return { whole: true }
+  if (stream === OWN_FILES) return { top: true }
+  const inode = Number(/^dir-(\d+)$/.exec(stream)?.[1])
+  // Only as a check writes it: no leading zero, and a number held exactly.
+  return Number.isSafeInteger(inode) && stream === `dir-${inode}` ? { inode } : null
+}
+
+/**
+ * One scan of a stream from its cursor: its part of the folder is walked, the files gone that no file found can be are removed
+ * first, each file that changed is read, and the files gone that a new file could have been are removed last, where none was.
  */
 async function* scanFolder(
   options: LocalFolderOptions,
@@ -123,8 +148,8 @@ async function* scanFolder(
   signal: AbortSignal
 ): AsyncIterable<Batch> {
   const { files, clock, logger, batchSize = BATCH_FILES } = options
-  // Until a folder is read in parts, the whole of it is the only stream there is.
-  if (stream !== WHOLE_FOLDER) throw new StreamGoneError()
+  const scope = scopeOf(stream)
+  if (scope === null) throw new StreamGoneError()
   // The sync job parsed the stored cursor just now: a manifest of 50,000 files is not parsed again in the same turn.
   await clock.turn()
   const stored = readManifest(cursor)
@@ -134,7 +159,7 @@ async function* scanFolder(
   // after it, for one put there while the walk ran.
   const isAnother = (root: FileEntry): boolean => stored !== null && root.inode !== stored.root
   if (isAnother(await folderItself(files))) throw new StreamGoneError()
-  const walk = await walkFolder(files, { whole: true })
+  const walk = await walkFolder(files, scope)
   if (isAnother(walk.root)) throw new StreamGoneError()
   const manifest = stored ?? newManifest(walk.root.inode)
   // Taken once: a removal yielded here moves the cursor's own, and a file first seen would then be dated past the window.

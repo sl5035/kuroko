@@ -144,6 +144,13 @@ async function scanned(connector: Connector, cursor: Cursor | null = null, end =
   return batches
 }
 
+/** The batches of one whole scan of one stream of a folder read in parts, from `cursor`. */
+async function scannedPart(connector: Connector, stream: string, cursor: Cursor | null = null, end = END): Promise<Batch[]> {
+  const batches: Batch[] = []
+  for await (const batch of connector.sync(stream, cursor, { end }, NEVER)) batches.push(batch)
+  return batches
+}
+
 /** What a read yielded before it ended, and what it threw: null where it ended by itself. */
 async function endOf(read: AsyncIterable<Batch>): Promise<{ batches: Batch[]; thrown: unknown }> {
   const batches: Batch[] = []
@@ -188,16 +195,21 @@ function failureOf(objectId: string, reason: string): ItemFailure {
   return { source: "localfs", kind: "document", objectId, reason }
 }
 
-/** The id the whole folder's stream mints for a file on disk, from what lstat says of it. */
-function idOf(file: string): string {
+/** The id a stream mints for a file on disk, from what lstat says of it: the whole folder's stream unless another is named. */
+function idOf(file: string, stream = "."): string {
   const { ino, birthtimeMs } = fs.lstatSync(file)
-  return mintId(".", { inode: ino, createdAt: birthtimeMs })
+  return mintId(stream, { inode: ino, createdAt: birthtimeMs })
 }
 
-/** The id the whole folder's stream mints for a made-up file. */
-function madeUpIdOf(entry: MadeUpEntry | undefined): string {
+/** The id a stream mints for a made-up file: the whole folder's stream unless another is named. */
+function madeUpIdOf(entry: MadeUpEntry | undefined, stream = "."): string {
   if (entry?.inode === undefined || entry.createdAt === undefined) throw new Error("the made-up file has no inode or birth time of its own")
-  return mintId(".", { inode: entry.inode, createdAt: entry.createdAt })
+  return mintId(stream, { inode: entry.inode, createdAt: entry.createdAt })
+}
+
+/** The stream of the folder directly inside `folder` by that name, as a check of a folder too large to read whole offers it. */
+function partOf(folder: string, name: string): string {
+  return `dir-${fs.lstatSync(path.join(folder, name)).ino}`
 }
 
 describe("the connector of a folder on this Mac", () => {
@@ -267,10 +279,25 @@ describe("the connector of a folder on this Mac", () => {
     expect(await endOf(file.sync(".", null, { end: END }, NEVER))).toEqual({ batches: [], thrown: expect.any(StreamGoneError) })
   })
 
-  test("reads no stream but the whole folder's", async () => {
+  test("reads no stream of a name it never offers", async () => {
     const { connector } = connectorOf(folderOf({ "plan.md": "# Plan\n" }))
+    // A folder's own files are "top", and a folder inside it "dir-" and its inode as a number is written: nothing else.
+    const names = [
+      "notes",
+      "plan.md",
+      "..",
+      "/",
+      "Top",
+      "top/",
+      "dir-",
+      "dir-notes",
+      "dir-012",
+      "dir--1",
+      "dir-1.5",
+      "dir-99999999999999999999"
+    ]
 
-    for (const stream of ["notes", "plan.md", "..", "/"]) {
+    for (const stream of names) {
       expect(await endOf(connector.sync(stream, null, { end: END }, NEVER))).toEqual({ batches: [], thrown: expect.any(StreamGoneError) })
     }
   })
@@ -1078,5 +1105,162 @@ describe("a scan of a folder's PDFs, and why a file could not be read", () => {
     expect(firstBatch.done).toBe(false)
     // Called off between two batches, the scan reads no further file: the minutes are never yielded.
     await expect(reading.next()).rejects.toBe(paused)
+  })
+})
+
+describe("a folder too large to read whole, read as its own files and the folders inside it", () => {
+  test("offers the folder whole at 50,000 files, and its top-level folders and its own files at 50,001", async () => {
+    /** A made-up folder that holds so many notes in two folders inside it, the names given, and what a walk never enters or reads. */
+    const holding = (count: number, own: MadeUpEntry[]): MadeUpEntry[] => [
+      { path: "Archive", kind: "directory", inode: 900_001 },
+      { path: "Projects", kind: "directory", inode: 900_002 },
+      { path: ".obsidian", kind: "directory", inode: 900_003 },
+      { path: "node_modules", kind: "directory", inode: 900_004 },
+      { path: "Talk.key", kind: "directory", inode: 900_005 },
+      { path: "Disk", kind: "directory", inode: 900_006, device: 2 },
+      { path: "photo.png" },
+      ...own,
+      ...Array.from({ length: count }, (_, at) => ({ path: `${at % 2 === 0 ? "Archive" : "Projects"}/note-${at}.md` }))
+    ]
+    const top: MadeUpEntry = { path: "top.md" }
+    // The made-up folder's own name is empty, as a disk's is: the names of its parts are what a disk's would be.
+    const part = (id: string, name: string): { id: string; name: string; visibility: string } => ({ id, name, visibility: "private" })
+
+    const whole = await madeUp(holding(49_999, [top])).connector.check(NEVER)
+    const inParts = await madeUp(holding(50_000, [top])).connector.check(NEVER)
+    const noneOfItsOwn = await madeUp(holding(50_001, [])).connector.check(NEVER)
+
+    expect(whole.containers).toEqual([part(".", "")])
+    // A folder of a dot, node_modules, a package or another disk is never offered, as it is never entered.
+    expect(inParts).toEqual({
+      problem: null,
+      identity: null,
+      missing: [],
+      containers: [part("top", ""), part("dir-900001", "/Archive"), part("dir-900002", "/Projects")],
+      expiresAt: null
+    })
+    // With no file to read directly in it, the folder offers no stream of its own files.
+    expect(noneOfItsOwn.containers).toEqual([part("dir-900001", "/Archive"), part("dir-900002", "/Projects")])
+  })
+
+  test("reads a top-level folder's stream, also after the folder was renamed", async () => {
+    const folder = folderOf({
+      "Projects/plan.md": "# Plan\n",
+      "Projects/2026/q4.md": "# Q4\n",
+      "top.md": "# Top\n",
+      "Other/else.md": "# Else\n"
+    })
+    const projects = partOf(folder, "Projects")
+    const ids = ["Projects/2026/q4.md", "Projects/plan.md"].map((name) => idOf(path.join(folder, name), projects))
+    const { connector } = connectorOf(folder, { containers: [projects] })
+    const first = await scannedPart(connector, projects)
+    fs.renameSync(path.join(folder, "Projects"), path.join(folder, "Work"))
+
+    const second = await scannedPart(connector, projects, cursorAfter(first), LATER)
+
+    const addressed = (batches: Batch[]): Array<Array<string | null>> =>
+      eventsOf(batches).map((event) => [event.op, event.objectId, event.sourceVersion, documentOf(event).url])
+    expect(await connector.streams()).toEqual([projects])
+    // Its files are addressed from the folder chosen, as the whole folder's would be, under ids of the stream's own.
+    expect(addressed(first)).toEqual([
+      ["upsert", ids[0], WRITTEN, `${pathToFileURL(folder).href}/Projects/2026/q4.md`],
+      ["upsert", ids[1], WRITTEN, `${pathToFileURL(folder).href}/Projects/plan.md`]
+    ])
+    // Found again by its inode: each file keeps its id, and its next version carries the address it has now.
+    expect(addressed(second)).toEqual([
+      ["upsert", ids[0], plus(WRITTEN, 1), `${pathToFileURL(folder).href}/Work/2026/q4.md`],
+      ["upsert", ids[1], plus(WRITTEN, 1), `${pathToFileURL(folder).href}/Work/plan.md`]
+    ])
+    expect(Object.keys(manifestOf(second).files)).toEqual(["Work/2026/q4.md", "Work/plan.md"])
+  })
+
+  test("removes the files of a top-level folder that is gone, and hides 21 of them a day first", async () => {
+    const folder = folderOf({ "Projects/a.md": "a", "Projects/b.md": "b", "Projects/c.md": "c", "top.md": "# Top\n" })
+    const projects = partOf(folder, "Projects")
+    const ids = ["a", "b", "c"].map((name) => idOf(path.join(folder, `Projects/${name}.md`), projects))
+    const onDisk = connectorOf(folder, { containers: [projects] }).connector
+    const first = await scannedPart(onDisk, projects)
+    fs.rmSync(path.join(folder, "Projects"), { recursive: true })
+    const inside = notes(21).map((note) => ({ ...note, path: `Projects/${note.path}` }))
+    const kept: MadeUpEntry = { path: "top.md", bytes: Buffer.from("# Top\n") }
+    const madeUpFirst = await scannedPart(madeUp([{ path: "Projects", kind: "directory", inode: 40 }, ...inside, kept]).connector, "dir-40")
+    const { connector, platform } = madeUp([kept])
+
+    const removed = await scannedPart(onDisk, projects, cursorAfter(first), LATER)
+    const hidden = await scannedPart(connector, "dir-40", cursorAfter(madeUpFirst), LATER)
+    const waiting = await scannedPart(connector, "dir-40", cursorAfter(hidden), plus(LATER, HOLD_MS - 1))
+    const removedAfterADay = await scannedPart(connector, "dir-40", cursorAfter(hidden), plus(LATER, HOLD_MS))
+
+    // The folder chosen is still there: its folder gone, the stream's files are gone with it, as they would be from the whole.
+    expect(briefly(eventsOf(removed))).toEqual(ids.map((id) => ({ op: "tombstone", objectId: id, sourceVersion: LATER })))
+    expect(manifestOf(removed).files).toEqual({})
+    // More than 20 and more than a fifth of the stream's at once are hidden first, and removed a day on.
+    expect(briefly(eventsOf(hidden))).toEqual(
+      inside.map((file) => ({ op: "absent", objectId: madeUpIdOf(file, "dir-40"), sourceVersion: LATER }))
+    )
+    expect(waiting).toEqual([])
+    expect(briefly(eventsOf(removedAfterADay))).toEqual(
+      inside.map((file) => ({ op: "tombstone", objectId: madeUpIdOf(file, "dir-40"), sourceVersion: plus(LATER, HOLD_MS) }))
+    )
+    expect(platform.logger.records.map(({ fields }) => [fields.hidden, fields.removed])).toEqual([
+      [21, 0],
+      [0, 0],
+      [0, 21]
+    ])
+  })
+
+  test("takes a top-level folder renamed to a dot name as gone", async () => {
+    const folder = folderOf({ "Projects/plan.md": "# Plan\n", "top.md": "# Top\n" })
+    const projects = partOf(folder, "Projects")
+    const id = idOf(path.join(folder, "Projects/plan.md"), projects)
+    const { connector } = connectorOf(folder, { containers: [projects] })
+    const first = await scannedPart(connector, projects)
+    fs.renameSync(path.join(folder, "Projects"), path.join(folder, ".Projects"))
+
+    const second = await scannedPart(connector, projects, cursorAfter(first), LATER)
+
+    // A folder of a dot is one the walk never enters: what it holds is gone from the stream, as from the whole folder's.
+    expect(briefly(eventsOf(second))).toEqual([{ op: "tombstone", objectId: id, sourceVersion: LATER }])
+  })
+
+  test("reads only the files directly in the folder for top", async () => {
+    const folder = folderOf({ "top.md": "# Top\n", "notes.txt": "Notes\n", "photo.png": "", "Projects/plan.md": "# Plan\n" })
+    const { connector } = connectorOf(folder, { containers: ["top"] })
+    const first = await scannedPart(connector, "top")
+    write(folder, "Projects/later.md", "# Later\n", EDITED)
+
+    const second = await scannedPart(connector, "top", cursorAfter(first), LATER)
+
+    expect(briefly(eventsOf(first))).toEqual([
+      { op: "upsert", objectId: idOf(path.join(folder, "notes.txt"), "top"), sourceVersion: WRITTEN },
+      { op: "upsert", objectId: idOf(path.join(folder, "top.md"), "top"), sourceVersion: WRITTEN }
+    ])
+    expect(Object.keys(manifestOf(first).files)).toEqual(["notes.txt", "top.md"])
+    // A file written in a folder inside is no file of this stream: the scan finds nothing changed and writes nothing.
+    expect(second).toEqual([])
+  })
+
+  test("removes from one stream and reads in the other a file moved between two top-level folders, in either order", async () => {
+    const folder = folderOf({ "Projects/plan.md": "# Plan\n", "Archive/old.md": "# Old\n" })
+    const [archive, projects] = [partOf(folder, "Archive"), partOf(folder, "Projects")]
+    const left = idOf(path.join(folder, "Projects/plan.md"), projects)
+    const { connector } = connectorOf(folder, { containers: [archive, projects] })
+    const archiveFirst = await scannedPart(connector, archive)
+    const projectsFirst = await scannedPart(connector, projects)
+    fs.renameSync(path.join(folder, "Projects/plan.md"), path.join(folder, "Archive/plan.md"))
+    const reached = idOf(path.join(folder, "Archive/plan.md"), archive)
+
+    // From the same cursors: the stream it left read first, and then the stream it reached read first.
+    const leftOnce = await scannedPart(connector, projects, cursorAfter(projectsFirst), LATER)
+    const reachedOnce = await scannedPart(connector, archive, cursorAfter(archiveFirst), LATER)
+    const reachedAgain = await scannedPart(connector, archive, cursorAfter(archiveFirst), LATER)
+    const leftAgain = await scannedPart(connector, projects, cursorAfter(projectsFirst), LATER)
+
+    expect(reached).not.toBe(left)
+    expect(briefly(eventsOf(leftOnce))).toEqual([{ op: "tombstone", objectId: left, sourceVersion: LATER }])
+    expect(briefly(eventsOf(reachedOnce))).toEqual([{ op: "upsert", objectId: reached, sourceVersion: WRITTEN }])
+    expect([reachedAgain, leftAgain]).toEqual([reachedOnce, leftOnce])
+    // No event of the stream it left names the id it has now: its tombstone erases nothing of what the other stream read.
+    expect(eventsOf([...projectsFirst, ...leftOnce]).map(({ objectId }) => objectId)).not.toContain(reached)
   })
 })
