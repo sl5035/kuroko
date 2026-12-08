@@ -206,6 +206,10 @@ describe("resolveDatePhrase, by the table", () => {
     expect(read("by the end of the quarter", WEDNESDAY)).toEqual(day("2026-12-31"))
     expect(read("the quarter", NEW_YEARS_EVE)).toEqual(day("2026-12-31"))
     expect(read("Q2", EARLY_JANUARY, "past")).toEqual(day("2026-06-30"))
+    // The calendar's days begin in the year 1.
+    expect(read("Q1 0000", WEDNESDAY, "past")).toEqual(UNCLEAR)
+    expect(read("Q1 0001", WEDNESDAY, "past")).toEqual(day("0001-03-31"))
+    expect(read("Q4 9999", WEDNESDAY)).toEqual(day("9999-12-31"))
   })
 
   test("reads the middle of a month as its 15th", () => {
@@ -541,6 +545,21 @@ describe("resolveDatePhrase, through chrono", () => {
       ahead(said("2026-11-05T03:30:00.000Z", "UTC"), [["tomorrow", day("2026-11-06")]]),
       ahead(said("2026-11-05T03:30:00.000Z", "Asia/Kolkata"), [["tomorrow", day("2026-11-06")]]),
       ahead(said("2026-11-05T03:30:00.000Z", "Pacific/Chatham"), [["tomorrow", day("2026-11-06")]])
+    ],
+    farYears: [
+      back(WEDNESDAY, [
+        ["Jan 1 500 BC", UNCLEAR],
+        ["Jan 1 1 BC", UNCLEAR],
+        ["300000 weeks ago", UNCLEAR],
+        ["Jan 1 1 AD", day("0001-01-01")]
+      ]),
+      ahead(WEDNESDAY, [
+        ["in 3000000 weeks", UNCLEAR],
+        ["3000000 weeks from now", UNCLEAR],
+        // Its year, 11609, came before 2026 when the days were compared as text.
+        ["in 500000 weeks", UNCLEAR],
+        ["Dec 31, 9999", day("9999-12-31")]
+      ])
     ]
   } satisfies Record<string, readonly Readings[]>
 
@@ -602,6 +621,10 @@ describe("resolveDatePhrase, through chrono", () => {
 
   test("reads the same instant on each zone's own calendar", () => {
     expectReadings(READINGS.zones)
+  })
+
+  test("reads no day in a year before 1 or after 9999, which YYYY-MM-DD cannot write", () => {
+    expectReadings(READINGS.farYears)
   })
 
   test("never reads the clock", () => {
