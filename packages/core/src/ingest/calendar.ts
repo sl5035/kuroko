@@ -194,7 +194,7 @@ async function run(seams: CalendarSeams, own: GoogleAccount, jobSignal: AbortSig
   const accountId = own.account.id
   const { check } = own.state
   const unread = (outcome: string): RunEnd => ({ outcome, reading: null })
-  // A refused grant, perhaps revoked at Google by the user, keeps nothing it gave; it and one acting as somebody else ask nothing.
+  // A refused grant, perhaps revoked at Google by the user, keeps no row it read; it and one acting as somebody else ask nothing.
   if (check?.answer?.problem === AUTH_FAILED) return unread(settle(seams, accountId, AUTH_FAILED, (at) => refuse(seams, accountId, at)))
   if (check?.error === OTHER_IDENTITY) return unread(recordCode(seams, accountId, OTHER_IDENTITY, null))
   const now = clock.now()
