@@ -123,7 +123,7 @@ What each flag is for:
 
 - what Linear counted for each query, as `x-complexity=<n>` on the lines that begin `POST api.linear.app/graphql Issues 200`;
 - the size of the key's two budgets, as `x-ratelimit-requests-limit=<n>` and `x-ratelimit-complexity-limit=<n>` on every request's line;
-- whether Linear lists an issue that is in its trash: a line `issue tombstone: 1` under `read 1 of issues:<id>`, or none;
+- whether Linear lists an issue that is in its trash: a line `issue tombstone: 1` under `read 1 of issues:<id>`, or none; where there is one, `1 after <during>` on it says that trashing D moved its time, and `0 after` that it did not;
 - whether a comment moves its issue's time: `issue upsert: 6, 2 after <during>` if it does not, `3 after` if it does, since C was changed by its comment alone;
 - from the line that begins `shape`, how the shape of Linear's answers differs from that of the file written from Linear's documentation: the paths gone, of another type and new.
 
@@ -166,4 +166,6 @@ A pass whose checks do not all pass ends with exit status 1 and no line of `kuro
 
 Any other difference from what this page says the output must show, while every check passes: make no removal yet. Hand the lines on, and go on when whoever builds Kuroko with you says so.
 
-**Afterwards.** Run `unset KUROKO_RECORD_LINEAR_API_KEY`, and revoke the key in Linear. The two files lie in the working tree: whoever builds Kuroko with you runs the tests on them and commits them, and you commit nothing. Once they are committed, the workspace has served, and can be deleted.
+**Afterwards.** Once the second pass has ended well and its lines are handed on, the probe can answer one more question: whether restoring an issue from Linear's trash moves its time. Restoring changes the workspace, so it does not come before. Run the `date` command. Two minutes later, restore D from Linear's trash, and two minutes after that run the second probe with the line `date` printed as `<during>`. Under `read 1 of issues:<id>`, `issue upsert: …, 1 after <during>` says that restoring moved D's time, and `0 after` that it did not. Hand the lines on, whatever they end with.
+
+Then run `unset KUROKO_RECORD_LINEAR_API_KEY`, and revoke the key in Linear. The two files lie in the working tree: whoever builds Kuroko with you runs the tests on them and commits them, and you commit nothing. Once they are committed, the workspace has served, and can be deleted.
