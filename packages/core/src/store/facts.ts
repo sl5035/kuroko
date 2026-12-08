@@ -276,6 +276,19 @@ export function factEvidence(db: Db, episodeId: string): FactEvidence[] {
   )
 }
 
+/** Some of the keys the timeline holds a claim or a version of, at most `limit`, after `after` in the order of subject and predicate. */
+export function timelineKeys(db: Db, page: { after?: FactKey; limit: number }): FactKey[] {
+  return db.all<FactKey>(
+    `SELECT subject_id AS subjectId, predicate FROM claim WHERE (subject_id, predicate) > (?1, ?2)
+     UNION
+     SELECT subject_id, predicate FROM fact WHERE (subject_id, predicate) > (?1, ?2)
+     ORDER BY 1, 2 LIMIT ?3`,
+    page.after?.subjectId ?? "",
+    page.after?.predicate ?? "",
+    page.limit
+  )
+}
+
 function toFact(row: StoredFact): Fact {
   return { ...row, single: row.single === 1 }
 }

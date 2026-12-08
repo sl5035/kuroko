@@ -317,6 +317,23 @@ export function livePlacements(
     .map(unflag)
 }
 
+/**
+ * Some of the objects of the given kinds whose newest version the log holds, live, out of sight or deleted, at most `limit`, after
+ * `after` in the order of account, source and id: for a rebuild, which reads them a page at a time. No kind gives none.
+ */
+export function objectsOfKinds(db: Db, kinds: readonly string[], page: { after?: ObjectRef; limit: number }): ObjectRef[] {
+  return db.all<ObjectRef>(
+    `SELECT account_id AS accountId, source, object_id AS objectId FROM object_head
+     WHERE kind IN (${kinds.map(() => "?").join(", ")}) AND (account_id, source, object_id) > (?, ?, ?)
+     ORDER BY account_id, source, object_id LIMIT ?`,
+    ...kinds,
+    page.after?.accountId ?? "",
+    page.after?.source ?? "",
+    page.after?.objectId ?? "",
+    page.limit
+  )
+}
+
 /** What an object is called, or undefined when it is not live. */
 export function liveName(db: Db, { accountId, source, objectId }: ObjectRef): ObjectName | undefined {
   return db.get<ObjectName>(

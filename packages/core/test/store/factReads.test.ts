@@ -6,10 +6,11 @@ import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
-import { factEvidence, factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
+import { factEvidence, factsAsOf, subjectFacts, timelineKeys, type Fact } from "../../src/store/facts"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
+import { insert } from "./migrations/support"
 import { planOf } from "./support"
-import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
+import { ACCOUNT, believedOf, CHANGED, CREATED, insertFact, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
 
 /** When the store first took the issue in. */
 const FIRST = "2026-10-01T09:31:00.000Z"
@@ -415,6 +416,89 @@ describe("factEvidence", () => {
     expect(db.all("SELECT role FROM fact_claim JOIN fact ON fact.id = fact_id WHERE retract_reason = 'gone'")).toEqual([{ role: "basis" }])
     expect(factEvidence(db, episodeIdOf(OWNER, "theo", announced))).toEqual([])
     expect(factEvidence(db, "no such stretch")).toEqual([])
+  })
+})
+
+describe("timelineKeys", () => {
+  const DUE: FactKey = { subjectId: ISSUE, predicate: "due_date" }
+  /** The owner of a second issue, whose entity is stored by hand so that its id sorts after the first issue's. */
+  const SECOND_OWNER: FactKey = { subjectId: "entity-eng-102", predicate: "owner" }
+
+  /** Keys held each in another way: by claims and versions, by a claim alone, by a believed version alone, by a retracted one alone. */
+  function keysHeldEveryWay(db: Db): void {
+    changeOwner(db)
+    // A claim stored and not folded: no version rests on it.
+    insertClaim(db, said({ value: "state-2", at: CREATED, key: STATUS, kind: "category", text: "In Review", category: "started" }))
+    // A version written by hand with no claim under it.
+    insertFact(db, { episode: "due-1", value: "2026-11-14", from: CREATED, predicate: "due_date", kind: "date" })
+    const secondIssue: ObjectRef = { ...ISSUE_OBJECT, objectId: "issue:ENG-102" }
+    insert(db, "entity", {
+      id: SECOND_OWNER.subjectId,
+      type: "issue",
+      account_id: ACCOUNT,
+      source: "linear",
+      object_id: "issue:ENG-102",
+      label: "ENG-102",
+      created_at: CREATED
+    })
+    insertClaim(db, said({ value: "sam", at: CREATED, key: SECOND_OWNER, object: secondIssue }))
+    recomputeKey(db, SECOND_OWNER, FIRST)
+    // Read again with nothing: its one version stops being believed, and no claim is left of it.
+    replaceObjectClaims(db, secondIssue, [], RECORDED)
+  }
+
+  /** How many claims of a key there are, how many believed versions, and how many retracted. */
+  function heldBy(db: Db, { subjectId, predicate }: FactKey): unknown {
+    return db.get(
+      `SELECT (SELECT count(*) FROM claim WHERE subject_id = ?1 AND predicate = ?2) AS claims,
+         (SELECT count(*) FROM fact WHERE subject_id = ?1 AND predicate = ?2 AND retracted_at IS NULL) AS believed,
+         (SELECT count(*) FROM fact WHERE subject_id = ?1 AND predicate = ?2 AND retracted_at IS NOT NULL) AS retracted`,
+      subjectId,
+      predicate
+    )
+  }
+
+  test("gives each key once, whether claims, believed versions or retracted ones alone hold it, in the order of subject and predicate", () => {
+    const db = timelineDatabase()
+    keysHeldEveryWay(db)
+
+    expect([DUE, OWNER, STATUS, SECOND_OWNER].map((key) => heldBy(db, key))).toEqual([
+      { claims: 0, believed: 1, retracted: 0 },
+      { claims: 2, believed: 2, retracted: 1 },
+      { claims: 1, believed: 0, retracted: 0 },
+      { claims: 0, believed: 0, retracted: 1 }
+    ])
+    expect(timelineKeys(db, { limit: 10 })).toEqual([DUE, OWNER, STATUS, SECOND_OWNER])
+  })
+
+  test("gives at most as many as the limit, from the key after the one it is given, and none after the last", () => {
+    const db = timelineDatabase()
+    keysHeldEveryWay(db)
+
+    expect(timelineKeys(db, { limit: 2 })).toEqual([DUE, OWNER])
+    expect(timelineKeys(db, { after: OWNER, limit: 2 })).toEqual([STATUS, SECOND_OWNER])
+    expect(timelineKeys(db, { after: STATUS, limit: 2 })).toEqual([SECOND_OWNER])
+    expect(timelineKeys(db, { after: SECOND_OWNER, limit: 2 })).toEqual([])
+    expect(timelineKeys(timelineDatabase(), { limit: 2 })).toEqual([])
+  })
+
+  test("merges the keys of the claims and those of the versions as their two indexes give them, from where the page before ended", () => {
+    const db = timelineDatabase()
+    // Each side is read in the order of its index alone, and the two are merged: no row is sorted, and no table read whole.
+    const merged = [
+      "MERGE (UNION)",
+      "LEFT",
+      "SEARCH claim USING COVERING INDEX claim_key ((subject_id,predicate)>(?,?))",
+      "RIGHT",
+      "SEARCH fact USING COVERING INDEX fact_key ((subject_id,predicate)>(?,?))"
+    ].join(" | ")
+
+    const steps = [
+      planOf(db, (noting) => timelineKeys(noting, { limit: 200 })),
+      planOf(db, (noting) => timelineKeys(noting, { after: OWNER, limit: 200 }))
+    ]
+
+    expect(steps).toEqual([merged, merged])
   })
 })
 
