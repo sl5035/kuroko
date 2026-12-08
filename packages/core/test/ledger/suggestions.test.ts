@@ -125,13 +125,27 @@ describe("the suggestions", () => {
   test("join two people only when each is the other's one candidate, so a name alike two names that are not alike joins nobody", () => {
     const db = fiveAccounts()
     const between = person(db, CHAT_ROOM, "U01", "Maya Okafur")
-    const maia = person(db, DRIVE_FOLDER, "maia", "Maia Okafur")
+    const maia = person(db, DRIVE_FOLDER, "maia-okafur", "Maia Okafur")
     expect(suggestPeople(db)).toEqual([evenPair(between, maia)])
 
     // Alike Maya Okafur alone, as Maia Okafur is: taking both suggestions would join three people.
-    person(db, TRACKER, "u-maya", "Maya Okafor")
+    const okafor = person(db, TRACKER, "u-maya", "Maya Okafor")
+    // One id sorts before the middle one's and the other after, so that a pair taken from either side alone would show.
+    expect([maia, okafor].map((id) => id < between)).toEqual([true, false])
 
     expect(suggestPeople(db)).toEqual([])
+  })
+
+  test("compare each full name a person goes by on its own, never the letter triples of all their names together", () => {
+    const db = fiveAccounts()
+    // One person by the address both vouch for, called by the whole name in the tracker and in short in the chat.
+    const sam = person(db, TRACKER, "u-sam", "Sam Whitlock", { email: "sam@example.test" })
+    person(db, CHAT_ROOM, "U03", "Sam W.", { email: "sam@example.test" })
+    // Alike the whole name, 10 of 15; Sean Whitlock is alike neither name, 10 of 17 and 2 of 18.
+    const whitlok = person(db, DRIVE_FOLDER, "sam", "Sam Whitlok")
+    person(db, CODE_HOST, "github:user:sean", "Sean Whitlock")
+
+    expect(suggestPeople(db)).toEqual([{ principalId: whitlok, intoPrincipalId: sam }])
   })
 
   test("try the same full name before a name alike: the alike one is suggested once the two of one name are joined", () => {
@@ -157,6 +171,19 @@ describe("the suggestions", () => {
     person(db, TRACKER, "u-alex", "Alex Kim")
 
     expect(suggestPeople(db)).toEqual([])
+  })
+
+  // Ines Calder of the tracker and of the chat is one person, by the address both vouch for, and has the places of both.
+  test.each([
+    { place: DRIVE_FOLDER, ref: "ines", joined: true, other: "of the drive is joined to her" },
+    { place: CHAT_ROOM, ref: "U05", joined: false, other: "of the chat is not, since the chat tells the two apart" }
+  ])("compare every place a person has an identity in: another Ines Calder $other", ({ place, ref, joined }) => {
+    const db = fiveAccounts()
+    const ines = person(db, TRACKER, "u-ines", "Ines Calder", { email: "ines@example.test" })
+    person(db, CHAT_ROOM, "U04", "Ines Calder", { email: "ines@example.test" })
+    const other = person(db, place, ref, "Ines Calder")
+
+    expect(suggestPeople(db)).toEqual(joined ? [{ principalId: other, intoPrincipalId: ines }] : [])
   })
 
   test("count against a person the one their own source tells apart from them, so that a third alike them both stays apart", () => {
@@ -224,6 +251,29 @@ describe("the suggestions", () => {
     const whitlok = person(db, CHAT_ROOM, "U03", "Sam Whitlok", { at: CHANGED })
 
     expect(suggestPeople(db)).toEqual([evenPair(okafor, okafur), evenPair(whitlock, whitlok)])
+  })
+
+  test("count a person as seen when any identity of theirs was last seen, so one seen both first and last makes their pair the newest", () => {
+    const db = fiveAccounts()
+    // Ines of the tracker, seen before everyone else, and of the chat, seen after: one person by the address both vouch for.
+    const ines = person(db, TRACKER, "u-ines", "Ines Calder", { email: "ines@example.test", at: EARLIER })
+    person(db, CHAT_ROOM, "U04", "Ines Calder", { email: "ines@example.test", at: LATER })
+    const inez = person(db, DRIVE_FOLDER, "inez", "Inez Calder", { at: EARLIER })
+    // A pair seen in between.
+    const okafor = person(db, TRACKER, "u-maya", "Maya Okafor", { at: CHANGED })
+    const okafur = person(db, CHAT_ROOM, "U01", "Maya Okafur", { at: CHANGED })
+
+    expect(suggestPeople(db)).toEqual([{ principalId: inez, intoPrincipalId: ines }, evenPair(okafor, okafur)])
+  })
+
+  test("come by the id of the person who moves when two pairs were last seen at one moment", () => {
+    const db = fiveAccounts()
+    const pairs = [
+      evenPair(person(db, TRACKER, "u-maya", "Maya Okafor", { at: CHANGED }), person(db, CHAT_ROOM, "U01", "Maya Okafur", { at: CHANGED })),
+      evenPair(person(db, TRACKER, "u-theo", "Theo Brandt", { at: CHANGED }), person(db, CHAT_ROOM, "U02", "Theo Brant", { at: CHANGED }))
+    ]
+
+    expect(suggestPeople(db)).toEqual(pairs.toSorted((a, b) => (a.principalId < b.principalId ? -1 : 1)))
   })
 })
 
