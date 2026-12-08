@@ -1,10 +1,13 @@
 import type { Db } from "./database"
 
 const IN_USE = "status <> 'disconnected'"
-// A person goes by the name an account in use gives them, as readPrincipal works it out, and nobody by a login alone.
+// A person goes by the name an account in use gives them, as readPrincipal works it out, but never by a login alone or by an
+// identity whose own entry is out of sight: such an identity keeps its names, which only the entry's deletion erases.
 const PEOPLE = `
   SELECT (SELECT n.display_name FROM identity n JOIN source_account ns ON ns.id = n.account_id
           WHERE n.principal_id = i.principal_id AND ns.${IN_USE} AND n.display_name IS NOT NULL AND n.display_name IS NOT n.handle
+            AND NOT EXISTS (SELECT 1 FROM object_head h WHERE h.account_id = n.account_id AND h.source = n.source
+                            AND h.object_id = n.external_id AND h.op <> 'upsert')
           ORDER BY n.first_seen_at, n.id LIMIT 1) AS name
   FROM identity i JOIN source_account s ON s.id = i.account_id
   WHERE s.${IN_USE} AND i.kind = 'person' AND i.last_seen_at >= ?1
@@ -43,8 +46,8 @@ interface Named {
 const names = (rows: Named[]): string[] => rows.map((row) => row.name)
 
 /**
- * The names of the people an event named at `since` or later, whoever was named last first, each by the name an account in
- * use gives them. A name that is the handle beside it to the letter is a login, and a person whom only logins name is left out.
+ * The names of the people an event named at `since` or later, whoever was named last first, each by the name an account in use
+ * gives them and still shows. A name that is the handle beside it to the letter is a login, and a person only logins name is left out.
  */
 export function peopleNamedSince(db: Db, since: string, limit: number): string[] {
   return names(db.all<Named>(PEOPLE, since, limit))

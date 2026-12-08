@@ -50,12 +50,14 @@ interface Seen {
   handle?: string | null
   kind?: string
   first?: string
+  /** What the newest version of the person's own entry at the source is; left out, the source sent none. */
+  entry?: "upsert" | "absent"
 }
 
 /** One identity, of a person of its own unless it names one. */
 function identity(
   db: Db,
-  { id, name, seen, person = `person-${id}`, account = ACCOUNT, handle = id, kind = "person", first = CREATED }: Seen
+  { id, name, seen, person = `person-${id}`, account = ACCOUNT, handle = id, kind = "person", first = CREATED, entry }: Seen
 ): void {
   if (db.get("SELECT 1 AS found FROM principal WHERE id = ?", person) === undefined) {
     insert(db, "principal", { id: person, display_name: name, is_self: 0, created_at: CREATED })
@@ -74,6 +76,35 @@ function identity(
     pinned: 0,
     first_seen_at: first,
     last_seen_at: seen
+  })
+  if (entry === undefined) return
+  // A person's own entry is the object every event of the source names them by.
+  const { lastInsertRowid } = db.run(
+    `INSERT INTO source_event (event_id, account_id, source, kind, object_id, source_version, op, via, occurred_at, received_at,
+       actor_ref, content_hash, visibility, payload_json) VALUES (?, ?, ?, 'person', ?, '1', ?, 'poll', ?, ?, NULL, ?, 'public', ?)`,
+    `event-${account}-${id}`,
+    account,
+    sourceOf(account),
+    `external-${id}`,
+    entry,
+    CREATED,
+    CREATED,
+    `hash-${id}`,
+    entry === "upsert" ? JSON.stringify({ displayName: name }) : null
+  )
+  insert(db, "object_head", {
+    account_id: account,
+    source: sourceOf(account),
+    object_id: `external-${id}`,
+    kind: "person",
+    latest_seq: lastInsertRowid,
+    op: entry,
+    occurred_at: CREATED,
+    source_version: "1",
+    created_at: CREATED,
+    parent_id: null,
+    container_id: null,
+    key: null
   })
 }
 
@@ -255,13 +286,34 @@ describe("the people an event named", () => {
     expect(peopleNamedSince(db, SINCE, 100)).toEqual(["Maya Okafor"])
   })
 
-  test("are read from the identities through the index of their person, each account by its key, and nothing else is read whole", () => {
+  test("take no name from an identity whose own entry is out of sight: a person goes by the next one's, or is left out when there is none", () => {
+    const db = database()
+    const seen = "2026-11-08T10:00:00.000Z"
+    identity(db, { id: "priya", name: "Priya Raman", seen, entry: "absent" })
+    // Of Ines's two identities, the one seen first went out of sight with its entry.
+    identity(db, { id: "ines-linear", person: "ines", name: "Ines C.", seen, first: "2026-01-01T00:00:00.000Z", entry: "absent" })
+    identity(db, {
+      id: "ines-git",
+      person: "ines",
+      account: GIT,
+      name: "Ines Calder",
+      seen,
+      first: "2026-02-01T00:00:00.000Z",
+      entry: "upsert"
+    })
+    identity(db, { id: "sam", name: "Sam Whitlock", seen, entry: "upsert" })
+
+    expect(peopleNamedSince(db, SINCE, 100)).toEqual(["Ines Calder", "Sam Whitlock"])
+  })
+
+  test("are read from the identities through the index of their person, each account and own entry by its key, and nothing else is read whole", () => {
     const steps = planOf(database(), (noting) => peopleNamedSince(noting, SINCE, 50))
 
     expect(steps).toContain("SCAN i USING INDEX identity_principal")
     expect(steps).toContain("SEARCH n USING INDEX identity_principal (principal_id=?)")
     expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
     expect(steps).toContain("SEARCH ns USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+    expect(steps).toContain("SEARCH h USING INDEX sqlite_autoindex_object_head_1 (account_id=? AND source=? AND object_id=?)")
     expect(scans(steps)).toEqual(["SCAN i"])
     expect(steps).not.toContain("AUTOMATIC")
   })

@@ -1,6 +1,8 @@
 import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioChannel, type AudioFrame } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import type { Reading } from "../../src/connectors/contract"
 import { createFixtureConnector } from "../../src/connectors/fixture/index"
+import { appendReading } from "../../src/ingest/append"
 import { syncStream } from "../../src/ingest/sync"
 import { reconnectDelayMs } from "../../src/live/session"
 import type { SttProviderName } from "../../src/live/stt/types"
@@ -173,6 +175,26 @@ describe("the key terms for a provider", () => {
       "Billing migration",
       "ledger-service"
     ])
+  })
+
+  test("leave out a person whose own entry no source shows any more, and name one whom another source still shows", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true }, bench.logger)
+    const hide = (source: string, objectId: string): void => {
+      const reading: Reading = {
+        events: [],
+        gone: [{ objectId, kind: "person", how: "hidden" }],
+        failures: [],
+        at: "2026-11-07T00:00:00.000Z"
+      }
+      appendReading(bench, { accountId: ACCOUNT, stream: "people", source, reading })
+    }
+    // Both of Sam Whitlock's entries, and Maya Okafor's in Slack alone, while Linear and Google Drive still show hers.
+    hide("slack", "slack:user:U03")
+    hide("linear", "linear:user:00000000-0000-4000-8000-000000000103")
+    hide("slack", "slack:user:U01")
+
+    expect(createKeytermSource(bench)("deepgram")).toEqual(FROM_SAMPLE.filter((term) => term !== "Sam Whitlock"))
   })
 
   test("are read afresh at each call: a term stored between two calls is in the second list, and the switch turned off empties the third", async () => {
