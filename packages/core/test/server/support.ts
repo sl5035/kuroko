@@ -257,10 +257,13 @@ export function recordedSession(): RecordedEvent[] {
     .map((line) => RECORDED_EVENT_SCHEMA.parse(JSON.parse(line)))
 }
 
-/** A clock set just after the last moment of a workspace, as its workspace.json gives it: a seed then loads all of it. */
-export function clockAfter(workspace: string): FakeClock {
+/**
+ * A clock set just after the last moment of a workspace, as its workspace.json gives it, its calendar read in `zone`, UTC when
+ * omitted: a seed then loads all of it.
+ */
+export function clockAfter(workspace: string, zone?: string): FakeClock {
   const { end } = WORKSPACE_SCHEMA.parse(JSON.parse(fs.readFileSync(path.join(workspace, "workspace.json"), "utf8")))
-  return new FakeClock(Date.parse(end) + 1)
+  return new FakeClock(Date.parse(end) + 1, zone)
 }
 
 /** Lets everything that is ready to run do so: one turn of the event loop, taken without a timer. */
