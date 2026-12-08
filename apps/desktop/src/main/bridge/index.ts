@@ -104,8 +104,8 @@ export function registerIpc(deps: IpcDeps): void {
 
   // Settings
   handle("settings:get", () => settings.view())
-  handle("settings:update", (_e, patch) => {
-    settings.update(rendererSettingsPatch(patch))
+  handle("settings:update", (e, patch) => {
+    settings.update(rendererSettingsPatch(patch, windows.kindOf(e.sender)))
     return settings.view()
   })
 

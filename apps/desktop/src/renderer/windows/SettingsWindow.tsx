@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react"
-import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen, SpellCheck } from "lucide-react"
+import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen, SlidersHorizontal, SpellCheck } from "lucide-react"
 import { t } from "@shared/i18n"
 import type { SettingsSectionName } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { plainError } from "@/lib/errors"
 import { useEvent } from "@/lib/hooks"
 import { SettingsDiagnostics } from "./SettingsDiagnostics"
+import { SettingsGeneral } from "./SettingsGeneral"
 import { SettingsKeys } from "./SettingsKeys"
 import { SettingsKeyterms } from "./SettingsKeyterms"
 import { SettingsMeetings } from "./SettingsMeetings"
@@ -19,6 +20,7 @@ import { SettingsUsage } from "./SettingsUsage"
 const SECTIONS: SettingsSection[] = [
   // The one section another window asks for by name: its id is that name.
   { id: "keys" satisfies SettingsSectionName, label: t("Keys"), icon: KeyRound, view: SettingsKeys },
+  { id: "general", label: t("General"), icon: SlidersHorizontal, view: SettingsGeneral },
   { id: "models", label: t("Models"), icon: Cpu, view: SettingsModels },
   { id: "notes", label: t("Notes"), icon: NotebookPen, view: SettingsNotes },
   { id: "keyterms", label: t("Key terms"), icon: SpellCheck, view: SettingsKeyterms },

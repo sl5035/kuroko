@@ -3,6 +3,7 @@ import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
 import { sourceOpener } from "./answers/sources"
+import { settingsApplier } from "./applySettings"
 import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
@@ -132,16 +133,11 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const screenReplies = new ScreenReplies({ tellPanel: () => windows.send("chat", "answers:screen", undefined) })
   const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
-  let lastShortcuts = JSON.stringify(settings.get().shortcuts)
+  const applier = settingsApplier({ windows, shortcuts, registered: settings.get().shortcuts })
   const applySettings = () => {
     const s = settings.get()
-    windows.setStealth(s.stealth)
+    applier(s)
     if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: s.autoLaunch })
-    const serialized = JSON.stringify(s.shortcuts)
-    if (serialized !== lastShortcuts) {
-      lastShortcuts = serialized
-      shortcuts.register()
-    }
   }
 
   const onReady = (): void => {

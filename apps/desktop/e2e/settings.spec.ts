@@ -218,6 +218,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   // is for, and no key set.
   await expect(settings.getByRole("navigation", { name: "Settings" }).getByRole("button")).toHaveText([
     "Keys",
+    "General",
     "Models",
     "Notes",
     "Key terms",

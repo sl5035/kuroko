@@ -30,6 +30,8 @@ const fake = vi.hoisted(() => {
     minimized = false
     /** Whether the window was last hidden from screen capture; null until it has been told either way. */
     hiddenFromCapture: boolean | null = null
+    /** Whether the window was last left out of Mission Control; null until it has been told either way. */
+    hiddenInMissionControl: boolean | null = null
     calls: string[] = []
     levels: Array<string | undefined> = []
     resizable = true
@@ -130,7 +132,9 @@ const fake = vi.hoisted(() => {
     }
     setSkipTaskbar(): void {}
     setVisibleOnAllWorkspaces(): void {}
-    setHiddenInMissionControl(): void {}
+    setHiddenInMissionControl(on: boolean): void {
+      this.hiddenInMissionControl = on
+    }
     loadURL(url: string): Promise<void> {
       this.loaded.push({ url })
       return Promise.resolve()
@@ -395,6 +399,33 @@ describe("overlay windows", () => {
     const { toolbar } = setup()
     expect(toolbar.calls).toContain("showInactive")
     expect(toolbar.calls).not.toContain("focus")
+  })
+})
+
+describe("hiding from screen capture", () => {
+  // The switch in General changes the setting, and the setting reaches every window on screen.
+  it("is turned off and on again on the toolbar, the panel and the settings window, and Mission Control follows on the first two", () => {
+    const { windows, toolbar } = setup()
+    const onScreen = [toolbar, openPanel(windows), openSettings(windows)]
+    const fromCapture = () => onScreen.map((w) => w.hiddenFromCapture)
+    // The settings window is an ordinary one, which Mission Control shows whatever the setting says.
+    const fromMissionControl = () => onScreen.map((w) => w.hiddenInMissionControl)
+    expect([fromCapture(), fromMissionControl()]).toEqual([
+      [true, true, true],
+      [true, true, null]
+    ])
+
+    windows.setStealth(false)
+    expect([fromCapture(), fromMissionControl()]).toEqual([
+      [false, false, false],
+      [false, false, null]
+    ])
+
+    windows.setStealth(true)
+    expect([fromCapture(), fromMissionControl()]).toEqual([
+      [true, true, true],
+      [true, true, null]
+    ])
   })
 })
 

@@ -16,7 +16,7 @@ import type {
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
-import type { CoreStatus, SettingsSectionName, SettingsView, WindowKind, WindowSettings, WindowsState, PanelTab, DragStep } from "./types"
+import type { CoreStatus, SettingsPatch, SettingsSectionName, SettingsView, WindowKind, WindowsState, PanelTab, DragStep } from "./types"
 
 /** The methods of the core's that a window may call: the ones the protocol marks for windows. */
 export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
@@ -81,8 +81,8 @@ export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E>
 /** Renderer -> main request/response. */
 export interface InvokeMap {
   "settings:get": () => SettingsView
-  /** Changes the settings a window has a control for, and no others. */
-  "settings:update": (patch: Partial<WindowSettings>) => SettingsView
+  /** Changes what the sender may change (SettingsPatch), and drops the rest of what it sends. */
+  "settings:update": (patch: SettingsPatch) => SettingsView
 
   "windows:state": () => WindowsState
   "windows:hide": (kind: WindowKind) => void

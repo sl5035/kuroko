@@ -44,15 +44,24 @@ export interface Settings {
   audioSource: AudioSource
   /** Input device id for "microphone"; empty = system default. */
   audioDeviceId: string
-  // The next three have no control yet. Each keeps its default (hidden from screen capture, not started at
-  // login, no key bound) until a settings window can change it.
   stealth: boolean
   autoLaunch: boolean
   shortcuts: Shortcuts
 }
 
-/** The settings a window has a control for: what to listen to, and the microphone. */
+/** The settings every window may change: what to listen to, and the microphone. */
 export type WindowSettings = Pick<Settings, "audioSource" | "audioDeviceId">
+
+/**
+ * What a window may ask to change of the shell's settings: any window what to listen to and the microphone; the settings
+ * window, which only the user opens, also hiding from capture and starting at login.
+ */
+export interface SettingsPatch {
+  audioSource?: AudioSource
+  audioDeviceId?: string
+  stealth?: boolean
+  autoLaunch?: boolean
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   audioSource: "both",

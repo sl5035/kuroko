@@ -59,15 +59,19 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** The bridge's handlers over real settings, with `invoke` calling one as the panel's own top-level frame does. */
+/**
+ * The bridge's handlers over real settings, with `invoke` calling one as the panel's own top-level frame does, and `invokeFrom`
+ * as the top-level frame of the window it names does: the panel's, or the settings window's.
+ */
 function bridge() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-bridge-"))
   dirs.push(dir)
   const settings = new SettingsStore(path.join(dir, "settings.json"))
   const frame = {}
   const panel = { mainFrame: frame }
+  const settingsWindow = { mainFrame: {} }
   const windows = Object.assign(new EventEmitter(), {
-    kindOf: (contents: unknown) => (contents === panel ? "chat" : null),
+    kindOf: (contents: unknown) => (contents === panel ? "chat" : contents === settingsWindow ? "settings" : null),
     broadcast: vi.fn(),
     showSettings: vi.fn()
   })
@@ -129,12 +133,14 @@ function bridge() {
     sources
   }
   registerIpc(deps as never)
-  const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+  const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
-    return handler({ sender: panel, senderFrame: frame }, ...args)
+    const sender = kind === "chat" ? panel : settingsWindow
+    return handler({ sender, senderFrame: sender.mainFrame }, ...args)
   }
-  return { ...deps, vaultFile, keychain, invoke, frame }
+  const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => invokeFrom("chat", channel, ...args)
+  return { ...deps, vaultFile, keychain, invoke, invokeFrom, frame }
 }
 
 describe("what the bridge answers", () => {
@@ -397,6 +403,21 @@ describe("settings:update from a window", () => {
     await expect(invoke("settings:update", { audioSource: 42 })).rejects.toThrow("Invalid audioSource")
     await expect(invoke("settings:update", { audioDeviceId: 7 })).rejects.toThrow("Invalid audioDeviceId")
     expect(settings.get()).toMatchObject({ audioSource: "both", audioDeviceId: "" })
+  })
+
+  // Only the user opens the settings window, and it shows no model's output: the switches of General are there alone.
+  it("changes hiding from screen capture and starting at login when the settings window asks", async () => {
+    const { settings, invokeFrom } = bridge()
+    const view = await invokeFrom("settings", "settings:update", { stealth: false, autoLaunch: true })
+    expect(settings.get()).toMatchObject({ stealth: false, autoLaunch: true })
+    expect(view).toMatchObject({ stealth: false, autoLaunch: true })
+  })
+
+  it("refuses the settings window a value hiding from screen capture cannot hold, and keeps what was saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { settings, invokeFrom } = bridge()
+    await expect(invokeFrom("settings", "settings:update", { stealth: "no" })).rejects.toThrow("Invalid stealth")
+    expect(settings.get().stealth).toBe(true)
   })
 })
 

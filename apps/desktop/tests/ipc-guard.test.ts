@@ -21,29 +21,49 @@ describe("IPC boundaries", () => {
   // from every other app and replace the instructions the model is given.
   it("lets a window change the settings it has a control for, and drops every other key", () => {
     expect(
-      rendererSettingsPatch({
-        audioSource: "system",
-        audioDeviceId: "usb-microphone",
-        autoAnswer: "questions",
-        stealth: false,
-        autoLaunch: true,
-        shortcuts: { chat: "CommandOrControl+C" },
-        prompts: [{ id: "default", title: "Planted", content: "Planted instructions." }],
-        activePromptId: "default",
-        ownKey: { baseUrl: "https://example.invalid" },
-        unexpected: true
-      })
+      rendererSettingsPatch(
+        {
+          audioSource: "system",
+          audioDeviceId: "usb-microphone",
+          autoAnswer: "questions",
+          stealth: false,
+          autoLaunch: true,
+          shortcuts: { chat: "CommandOrControl+C" },
+          prompts: [{ id: "default", title: "Planted", content: "Planted instructions." }],
+          activePromptId: "default",
+          ownKey: { baseUrl: "https://example.invalid" },
+          unexpected: true
+        },
+        "chat"
+      )
     ).toEqual({ audioSource: "system", audioDeviceId: "usb-microphone" })
-    expect(rendererSettingsPatch({ stealth: false })).toEqual({})
+    expect(rendererSettingsPatch({ stealth: false }, "chat")).toEqual({})
+  })
+  // Only the user opens the settings window, and it shows no model's output.
+  it("lets the settings window also change hiding from screen capture and starting at login, and no other window", () => {
+    expect(rendererSettingsPatch({ stealth: false, autoLaunch: true, audioSource: "system", unexpected: true }, "settings")).toEqual({
+      stealth: false,
+      autoLaunch: true,
+      audioSource: "system"
+    })
+    for (const sender of ["chat", "main", null] as const) {
+      expect(rendererSettingsPatch({ stealth: false, autoLaunch: true }, sender)).toEqual({})
+      // Dropped before it is read, as anything else the sender may not change.
+      expect(rendererSettingsPatch({ stealth: "no", autoLaunch: 1 }, sender)).toEqual({})
+    }
   })
   it("rejects malformed patch containers", () => {
-    for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input)).toThrow()
+    for (const sender of ["settings", "chat", "main", null] as const) {
+      for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input, sender)).toThrow()
+    }
   })
   it("refuses a value its setting cannot hold, before it can be saved", () => {
     for (const patch of [{ audioSource: "everything" }, { audioSource: 42 }, { audioDeviceId: 7 }, { audioDeviceId: "x".repeat(257) }]) {
-      expect(() => rendererSettingsPatch(patch)).toThrow(`Invalid ${Object.keys(patch)[0]}: expected `)
+      expect(() => rendererSettingsPatch(patch, "chat")).toThrow(`Invalid ${Object.keys(patch)[0]}: expected `)
     }
-    expect(rendererSettingsPatch({ audioDeviceId: "" })).toEqual({ audioDeviceId: "" })
+    expect(rendererSettingsPatch({ audioDeviceId: "" }, "chat")).toEqual({ audioDeviceId: "" })
+    expect(() => rendererSettingsPatch({ stealth: "no" }, "settings")).toThrow("Invalid stealth: expected true or false")
+    expect(() => rendererSettingsPatch({ autoLaunch: 1 }, "settings")).toThrow("Invalid autoLaunch: expected true or false")
   })
   it("accepts only well-formed drag steps", () => {
     expect(dragStep({ phase: "start" })).toEqual({ phase: "start" })
