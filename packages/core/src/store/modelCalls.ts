@@ -17,7 +17,7 @@ export interface ModelCall {
   outputTokens: number
   /** In US dollars; null when the model's price is not known. */
   costUsd: number | null
-  /** Milliseconds until the first piece of text; null when none came. */
+  /** Milliseconds until the first piece of text or call; null when none came. */
   firstTokenMs: number | null
   totalMs: number
   outcome: ModelCallOutcome

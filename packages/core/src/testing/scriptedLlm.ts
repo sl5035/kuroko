@@ -5,7 +5,9 @@ import {
   type EmbedRequest,
   type LlmEvent,
   type LlmProvider,
+  type LlmReplay,
   type LlmRequest,
+  type LlmToolCall,
   type LlmUsage,
   type ProviderName
 } from "../models/types"
@@ -14,14 +16,14 @@ import { KurokoError } from "../platform/errors"
 import { HashEmbedder } from "./hashEmbedder"
 
 type EndEvent = Extract<LlmEvent, { type: "end" }>
-/** What a scripted end event reports: what the reply used, or `uncounted`, as an end comes whose provider gave no count. */
-type EndStep = (Partial<LlmUsage> | { uncounted: true }) & { stop?: EndEvent["stop"] }
+/** What a scripted end reports: what the reply used, or `uncounted`; why it stopped; what goes back from a turn that asked for calls. */
+type EndStep = (Partial<LlmUsage> | { uncounted: true }) & { stop?: EndEvent["stop"]; replay?: LlmReplay }
 
 /**
- * One step of a scripted reply: a piece of text, a wait that lasts until the test has moved the clock past it, a failure,
+ * One step of a scripted reply: a piece of text, a call, a wait that lasts until the test has moved the clock past it, a failure,
  * the end event with what it reports, or `cutOff`, which closes the stream with no end event as a lost connection can.
  */
-export type ReplyStep = string | { pauseMs: number } | { fail: Error } | { end: EndStep } | { cutOff: true }
+export type ReplyStep = string | { call: LlmToolCall } | { pauseMs: number } | { fail: Error } | { end: EndStep } | { cutOff: true }
 
 /** The steps of a reply, or what makes them from the request. Steps that run out without ending are followed by a plain end event. */
 export type ScriptedReply = ReplyStep[] | ((request: LlmRequest) => ReplyStep[])
@@ -140,17 +142,32 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private async *play(request: LlmRequest, call: number, scripted: ScriptedReply | undefined): AsyncGenerator<LlmEvent, void, void> {
     if (scripted === undefined) throw new UnscriptedCallError(`no reply is scripted for call ${call} to stream`)
     this.refuseIfCancelled(request.signal)
+    const told: LlmToolCall[] = []
     for (const step of typeof scripted === "function" ? scripted(request) : scripted) {
       if (typeof step === "string") yield { type: "text", text: step }
-      else if ("pauseMs" in step) await this.pause(step.pauseMs, request.signal)
+      else if ("call" in step) {
+        told.push(step.call)
+        yield { type: "tool_call", call: step.call }
+      } else if ("pauseMs" in step) await this.pause(step.pauseMs, request.signal)
       else if ("fail" in step) throw step.fail
       else if ("cutOff" in step) return
       else {
-        yield endEvent(step.end)
+        yield this.endEvent(step.end, told)
         return
       }
     }
-    yield endEvent({})
+    yield this.endEvent({}, told)
+  }
+
+  /**
+   * A turn's end, which by default asks for the calls it told of and sends back a copy of each, as a provider sends items of its own.
+   * Its usage is made of the step's counts alone: a replay in it would leave the turn's recording unreadable.
+   */
+  private endEvent({ stop, replay, ...used }: EndStep, told: readonly LlmToolCall[]): EndEvent {
+    const usage = "uncounted" in used ? null : { ...NO_USAGE, ...used }
+    const stopped = stop ?? (told.length === 0 ? "complete" : "tool_calls")
+    if (stopped !== "tool_calls") return { type: "end", usage, stop: stopped }
+    return { type: "end", usage, stop: stopped, replay: replay ?? { provider: this.name, items: told.map((call) => ({ ...call })) } }
   }
 
   private refuseIfCancelled(signal: AbortSignal | undefined): void {
@@ -166,8 +183,4 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
       throw err
     }
   }
-}
-
-function endEvent({ stop = "complete", ...used }: EndStep): EndEvent {
-  return { type: "end", usage: "uncounted" in used ? null : { ...NO_USAGE, ...used }, stop }
 }

@@ -3,7 +3,15 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 import type { ModelCatalog, TextRole } from "../../src/models/config"
 import type { ProviderClient } from "../../src/models/registry"
 import { EMBED_BATCH, EMBED_LIMIT_MS, FIRST_RETRY_MS, LONGEST_RETRY_MS, ROLE_LIMITS, STALL_MS } from "../../src/models/run"
-import { ProviderError, type LlmEvent, type ProviderFailure, type RoleRequest } from "../../src/models/types"
+import {
+  ProviderError,
+  type LlmEvent,
+  type LlmReplay,
+  type LlmToolCall,
+  type LlmToolRound,
+  type ProviderFailure,
+  type RoleRequest
+} from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { hashEmbedding, type ReplyStep, type ScriptedLlm } from "../../src/testing/index"
 import {
@@ -31,6 +39,25 @@ const PLAIN_END: LlmEvent = {
 }
 /** The question as a caller sends it that wants its call sent once. */
 const ONCE: RoleRequest = { ...ASK, once: true }
+/** The question with the tools a deep answer may call; every word of them is made up. */
+const WITH_TOOLS: RoleRequest = {
+  ...ASK,
+  tools: [
+    {
+      name: "search",
+      description: "Searches what the sources hold.",
+      inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+    },
+    {
+      name: "read",
+      description: "Reads an excerpt whole.",
+      inputSchema: { type: "object", properties: { excerpt: { type: "string" } }, required: ["excerpt"], additionalProperties: false }
+    }
+  ]
+}
+/** Two calls a turn may ask for side by side. */
+const SEARCH: LlmToolCall = { id: "call_1", name: "search", input: { query: "rollout start" } }
+const READ: LlmToolCall = { id: "call_2", name: "read", input: { excerpt: "E2" } }
 
 function down(): ProviderError {
   return new ProviderError("openai", "unavailable", 503)
@@ -83,6 +110,19 @@ async function breakTwice(bench: ModelBench, role: TextRole): Promise<void> {
     bench.openai.reply(["It ", { fail: down() }])
     await reading(bench.runner.stream(role, ASK)).ended
   }
+}
+
+/** What goes back from a turn that asked for calls, as its end carried it. */
+function replayOf(events: LlmEvent[]): LlmReplay {
+  const end = events.at(-1)
+  if (end?.type !== "end" || end.replay === undefined) throw new Error("the turn did not end asking for calls")
+  return end.replay
+}
+
+/** A turn's round as the next turn sends it: the turn as it came back, a result for each of its calls in their order, and a note. */
+function roundAfter(events: LlmEvent[], note: string): LlmToolRound {
+  const results = events.flatMap((event) => (event.type === "tool_call" ? [{ callId: event.call.id, text: "<excerpts></excerpts>" }] : []))
+  return { replay: replayOf(events), results, note }
 }
 
 describe("a reply", () => {
@@ -194,8 +234,8 @@ describe("a reply", () => {
   })
 
   // A provider tells a refusal as a failure it throws: an end event that could say so too would be a second way, which no adapter takes.
-  test("ends as whole or as cut at its length, and in no other way", () => {
-    expectTypeOf<Extract<LlmEvent, { type: "end" }>["stop"]>().toEqualTypeOf<"complete" | "length">()
+  test("ends as whole, as cut at its length, or as asking for calls, and in no other way", () => {
+    expectTypeOf<Extract<LlmEvent, { type: "end" }>["stop"]>().toEqualTypeOf<"complete" | "length" | "tool_calls">()
   })
 
   test("that the provider refuses after a piece of it came fails as refused, and is metered as a call that failed", async () => {
@@ -1727,6 +1767,159 @@ describe("the meter's row for a reply", () => {
     expect([first.value, ...rest.map((next) => next.value)]).toEqual([{ type: "text", text: "On Monday." }, PLAIN_END, undefined])
     expect(logger.records.filter((record) => record.level === "error")).toMatchObject([
       { scope: "models", event: "meter_failed", fields: { role: "answer.fast", provider: "openai", model: "made-up-wombat-2" } }
+    ])
+  })
+})
+
+describe("a reply that asks for calls", () => {
+  test("hands on each call as it comes, then the end with what goes back, and is metered once as a call that went through", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply([{ pauseMs: 1_500 }, { call: SEARCH }, { call: READ }, { end: { inputTokens: 900, outputTokens: 60 } }])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    await elapse(clock, 1_500)
+
+    expect(await reply.ended).toBeUndefined()
+    expect(reply.events).toEqual([
+      { type: "tool_call", call: SEARCH },
+      { type: "tool_call", call: READ },
+      {
+        type: "end",
+        usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 },
+        stop: "tool_calls",
+        replay: { provider: "openai", items: [SEARCH, READ] }
+      }
+    ])
+    expect(calls(db)).toMatchObject([
+      {
+        role: "answer.deep",
+        inputTokens: 900,
+        outputTokens: 60,
+        costUsd: 0.96,
+        firstTokenMs: 1_500,
+        totalMs: 1_500,
+        outcome: "ok",
+        errorCode: null
+      }
+    ])
+  })
+
+  test("takes a first call that comes at 19,999 ms, a millisecond before the first-token deadline", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply([{ pauseMs: 19_999 }, { call: SEARCH }])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    clock.advance(19_999)
+
+    expect(await reply.ended).toBeUndefined()
+    expect(reply.events.map((event) => event.type)).toEqual(["tool_call", "end"])
+    expect(calls(db)).toMatchObject([{ outcome: "ok", errorCode: null, firstTokenMs: 19_999, totalMs: 19_999 }])
+  })
+
+  test("cuts a reply whose first call has not come by 20,000 ms, to the millisecond", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.replyAlways([{ pauseMs: HOUR }, { call: SEARCH }])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    clock.advance(19_999)
+    await clock.turn()
+    const justBefore = calls(db)
+    clock.advance(1)
+    await clock.turn()
+
+    expect(justBefore).toEqual([])
+    expect(calls(db)).toMatchObject([
+      { role: "answer.deep", outcome: "timeout", errorCode: "first_token", firstTokenMs: null, totalMs: 20_000 }
+    ])
+    // Nothing had been handed on, so the call is tried once more, and ends the same way.
+    await elapse(clock, FIRST_RETRY_MS + 20_000)
+    expect(await reply.ended).toMatchObject({ provider: "openai", failure: "timeout" })
+    expect(reply.events).toEqual([])
+    expect(outcomes(db)).toEqual([
+      ["timeout", "first_token"],
+      ["timeout", "first_token"]
+    ])
+  })
+
+  test("counts the silence from the last call: a call 9,999 ms after a piece of text, and an end 9,999 ms after the call, is no stall", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply(["Let me look.", { pauseMs: 9_999 }, { call: SEARCH }, { pauseMs: 9_999 }, { end: {} }])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    clock.advance(9_999)
+    await clock.turn()
+    clock.advance(9_999)
+
+    expect(await reply.ended).toBeUndefined()
+    expect(reply.events.map((event) => event.type)).toEqual(["text", "tool_call", "end"])
+    expect(calls(db)).toMatchObject([{ outcome: "ok", errorCode: null, firstTokenMs: 0, totalMs: 19_998 }])
+  })
+
+  test("ends a reply as stalled 10,000 ms after its last call, to the millisecond", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply([{ call: SEARCH }, { pauseMs: HOUR }, "late"])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    clock.advance(9_999)
+    await clock.turn()
+    const justBefore = calls(db)
+    clock.advance(1)
+
+    expect(await reply.ended).toMatchObject({ provider: "openai", failure: "stalled" })
+    expect(justBefore).toEqual([])
+    expect(reply.events).toEqual([{ type: "tool_call", call: SEARCH }])
+    expect(calls(db)).toMatchObject([{ outcome: "stalled", errorCode: null, firstTokenMs: 0, totalMs: 10_000 }])
+    expect(openai.requests).toHaveLength(1)
+  })
+
+  test("does not try a turn again once a call was handed on: a failure after it is the caller's", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    const failed = new ProviderError("openai", "unavailable")
+    openai.reply([{ call: SEARCH }, { fail: failed }]).reply(["never asked for"])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    await elapse(clock, LONGEST_RETRY_MS)
+
+    expect(await reply.ended).toBe(failed)
+    expect(reply.events).toEqual([{ type: "tool_call", call: SEARCH }])
+    expect(openai.requests).toHaveLength(1)
+    expect(outcomes(db)).toEqual([["error", "unavailable"]])
+  })
+
+  test("runs two rounds of calls and an answer as three calls of the role, each sent with the rounds before it as they came back", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai
+      .reply([{ pauseMs: 1_000 }, "Let me look.", { call: SEARCH }, { call: READ }, { end: { inputTokens: 900, outputTokens: 60 } }])
+      .reply([{ pauseMs: 2_000 }, { call: { id: "call_3", name: "read", input: { excerpt: "E5" } } }])
+      .reply([{ pauseMs: 500 }, "On Monday.", { end: { inputTokens: 1_600, outputTokens: 20 } }])
+    const runTurn = async (request: RoleRequest, waitMs: number): Promise<LlmEvent[]> => {
+      const reply = reading(runner.stream("answer.deep", request))
+      await clock.turn()
+      await elapse(clock, waitMs)
+      expect(await reply.ended).toBeUndefined()
+      return reply.events
+    }
+
+    const first = await runTurn({ ...WITH_TOOLS, cacheTurns: true }, 1_000)
+    const roundOne = roundAfter(first, "Two rounds are left.")
+    const second = await runTurn({ ...WITH_TOOLS, toolRounds: [roundOne], cacheTurns: true }, 2_000)
+    const roundTwo = roundAfter(second, "One round is left.")
+    const third = await runTurn({ ...WITH_TOOLS, toolRounds: [roundOne, roundTwo], cacheTurns: false }, 500)
+
+    expect(openai.requests.map((request) => request.toolRounds)).toEqual([undefined, [roundOne], [roundOne, roundTwo]])
+    expect(openai.requests[1]?.toolRounds?.[0]?.replay).toEqual(replayOf(first))
+    expect(openai.requests[2]?.toolRounds?.[1]?.replay).toEqual(replayOf(second))
+    expect(textOf(third)).toBe("On Monday.")
+    expect(calls(db)).toMatchObject([
+      { role: "answer.deep", outcome: "ok", firstTokenMs: 1_000, totalMs: 1_000 },
+      { role: "answer.deep", outcome: "ok", firstTokenMs: 2_000, totalMs: 2_000 },
+      { role: "answer.deep", outcome: "ok", firstTokenMs: 500, totalMs: 500 }
     ])
   })
 })

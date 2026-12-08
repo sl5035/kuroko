@@ -20,7 +20,7 @@ export interface MeteredCall {
   cost: "priced" | "free" | "unknown"
   /** The wall-clock time the call began at, in epoch milliseconds. */
   startedAt: number
-  /** Milliseconds until the first piece of text; null when none came. */
+  /** Milliseconds until the first piece of text or call; null when none came. */
   firstTokenMs: number | null
   totalMs: number
   outcome: ModelCallOutcome
