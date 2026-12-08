@@ -50,8 +50,21 @@ const SPAN = new RegExp(`^(?:(?:${POINTERS}|${COUNT}) )*(?:${UNITS})(?: (?:ago|f
 const DIGITS = /(?<![\d/.-])(\d{1,2})(?:\/(\d{1,2})(?:\/\d{2}(?:\d{2})?)?|[.-](\d{1,2})[.-]\d{2}(?:\d{2})?)(?![\d/.-])/
 // A number of one or two digits with no mark of a time: no "at" or "from" before it, no minutes, am, pm, o'clock or part of the day after.
 const BARE_NUMBER = /(?<!\b(?:at|from) |[:.])\b\d{1,2}\b(?![:.]| ?(?:[ap]\.?m\b|o\W*clock|in the (?:morning|afternoon)|at night))/
-const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
-const MONTH_OF = new Map<string, number>([
+const MONTHS: readonly string[] = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december"
+]
+const MONTH_OF: ReadonlyMap<string, number> = new Map<string, number>([
   ...MONTHS.flatMap((name, index): [string, number][] => [
     [name, index + 1],
     [name.slice(0, 3), index + 1]
@@ -131,8 +144,8 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
 }
 
 /**
- * What the table reads, "unclear" for words it knows that name no one day, and undefined for words it does not know. A week starts on
- * Monday and a year in January.
+ * What the table reads, in weeks that start on Monday and years that start in January: "unclear" for words it knows that name no one
+ * day, and undefined for words it does not know.
  */
 function fromTable(words: string, today: string, direction: DateDirection): string | "unclear" | undefined {
   const weekday = weekdayOf(today)

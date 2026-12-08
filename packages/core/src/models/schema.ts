@@ -1,7 +1,7 @@
 import { z } from "zod"
 
 // What neither provider's strict structured output takes. The reply is still parsed by the zod schema, which keeps them.
-const STRIPPED = new Set([
+const STRIPPED: ReadonlySet<string> = new Set([
   "$schema",
   "default",
   "propertyNames",
@@ -16,7 +16,7 @@ const STRIPPED = new Set([
 ])
 
 // The keywords zod writes for the shapes a reply is made of, which neither provider is known to refuse once those above go.
-const TAKEN = new Set([
+const TAKEN: ReadonlySet<string> = new Set([
   "type",
   "properties",
   "required",
