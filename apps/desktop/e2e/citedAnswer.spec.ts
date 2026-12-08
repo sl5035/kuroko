@@ -28,6 +28,12 @@ const OWNER = "Who owns ENG-101, the billing migration?"
 const OWNER_LINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 /** The issue that says so, as the tracker titles it. */
 const ISSUE_TITLE = "ENG-101 Migrate billing to the new ledger service"
+/** A plain question about one issue by its key, which the core answers from the issue's record with no search and no model. */
+const RECORD_QUESTION = "Who owns ENG-101?"
+/** The line the core composes from that record: the owner, since the day the tracker recorded the change, and the owner before. */
+const RECORD_LINE = "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor)"
+/** The sample workspace's own question about the owner. It names no key, so the core searches it and puts it to the model. */
+const BY_NAME = "Who owns the billing migration now?"
 /** A question none of whose words is in the sample workspace, so the core finds nothing to put before a model. */
 const BUDGET = "What is the budget?"
 /** What is said in a meeting of the test's own, which by itself answers who owns the migration. */
@@ -46,6 +52,8 @@ const DESIGN_TITLE = "Billing migration design"
 const DOCUMENTS = "docs.jsonl"
 /** What the panel says behind a line whose check confirmed it, as the title of that word. */
 const CONFIRMED_WHY = "A second model found that this line's sources say it. That is its opinion, and no proof."
+/** What it says behind a line the core wrote from a tracker's record, as the title of the words that say where it came from. */
+const RECORD_WHY = "Kuroko wrote this line from the record its source keeps: no model wrote it, and none was asked to check it."
 /** What it says behind a line that stands though its check found against it, and under the lines of its answer. */
 const AGAINST_WHY = "A second model found that a source of this line says otherwise."
 const FOUND_AGAINST =
@@ -567,4 +575,92 @@ test("an answer is judged and stopped with its buttons, and a panel made again a
   core.close()
   // What was asked and answered, and what the source is called, are content: no log has a word of them.
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor", "ENG-101", "billing"])).toEqual([])
+})
+
+test("a plain question about who owns an issue is answered from its record, with when it changed hands and who had it before, marked as from the record, and no model is asked", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  const sent = models.requests().length
+
+  // The question asks who owns one issue and no more, so the core writes the line itself from the issue's record: the owner,
+  // since when, and the one before. It cites the issue's own text.
+  await ask(panel, RECORD_QUESTION)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answer.getByText(RECORD_LINE)).toBeVisible()
+  await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
+  // No model wrote the line or checked it: in place of a check's word the panel says where it came from, in the green of a
+  // line that is confirmed, since the record is its check. No word of a model's check is in the answer.
+  const recorded = answer.getByText("From the record", { exact: true })
+  await expect(recorded).toBeVisible()
+  await expect(recorded).toHaveAttribute("title", RECORD_WHY)
+  await expect(recorded).toContainClass("text-emerald-300")
+  await expect(answer.getByText("Confirmed", { exact: true })).toHaveCount(0)
+  await expect(answer).not.toContainText("Not confirmed")
+  await panel.screenshot({ path: test.info().outputPath("line-from-the-record.png"), animations: "disabled" })
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  expect(await core.call("answer.get", { answerId })).toMatchObject({
+    question: RECORD_QUESTION,
+    state: "cited",
+    lines: [{ n: 1, kind: "headline", text: RECORD_LINE, citations: [1], screenOnly: false, state: "confirmed", reason: "record" }],
+    citations: [{ n: 1, source: "linear" }]
+  })
+  // Nothing was searched, so the provider was sent nothing for it: no question, no check, and not the question to embed.
+  expect(models.requests()).toHaveLength(sent)
+  core.close()
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor", "ENG-101"])).toEqual([])
+})
+
+test("the owner question that names no key is answered with the issue's record among the excerpts, with when it changed hands and who had it before, and its line is confirmed", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  const sent = models.requests().length
+
+  // What the search finds names the issue, so the model is sent the issue's record with it. Of what it is sent, the record
+  // alone holds both owners and the day the issue changed hands: the provider's line cites it, and Sources names the issue.
+  await ask(panel, BY_NAME)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answer.getByText(OWNER_LINE)).toBeVisible()
+  await expect(answer.getByText("Confirmed", { exact: true })).toBeVisible()
+  await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
+
+  // The search by meaning ranks by the stand-in's own vectors, so the record's number is read from what the model was sent.
+  const since = models.requests().slice(sent)
+  const asked = since.flatMap((request) => (request.kind === "text" ? [request] : []))
+  expect(asked).toHaveLength(1)
+  const record = asked[0].excerpts.find(({ label }) => label.includes(`record of the issue: ${ISSUE_TITLE}`))
+  if (record === undefined) throw new Error("the model was sent no record of the issue")
+  expect(asked).toMatchObject([{ question: BY_NAME, reply: `${OWNER_LINE} [E${record.n}]` }])
+  // The line was put to the provider once, with the record it cites, which says what the line says.
+  const checks = since.flatMap((request) => (request.kind === "check" ? [request] : []))
+  expect(checks).toMatchObject([{ question: BY_NAME, line: OWNER_LINE, cites: [record.n] }])
+  expect(JSON.parse(checks[0].reply)).toMatchObject({ verdict: "SUPPORTED" })
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  expect(await core.call("answer.get", { answerId })).toMatchObject({
+    question: BY_NAME,
+    state: "cited",
+    lines: [
+      { n: 1, kind: "headline", text: OWNER_LINE, citations: [record.n], screenOnly: false, state: "confirmed", reason: "supported" }
+    ],
+    citations: [{ n: record.n, source: "linear" }]
+  })
+  core.close()
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })
