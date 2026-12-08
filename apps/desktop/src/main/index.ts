@@ -195,7 +195,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       vault,
       sources,
       loginItem: login,
-      microphones: { list: listMicrophones, allow: allowMicrophone }
+      microphones: { list: listMicrophones, allow: allowMicrophone },
+      shortcuts
     })
     instrument({ logger, settings, windows })
     applySettings()

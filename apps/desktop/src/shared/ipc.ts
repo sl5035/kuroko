@@ -104,6 +104,11 @@ export interface InvokeMap {
    * alone is answered.
    */
   "microphones:allow": () => MicrophoneAccess
+  /**
+   * Whether the settings window is recording a shortcut: every global shortcut is held back meanwhile. The settings window
+   * alone is heard.
+   */
+  "shortcuts:record": (recording: boolean) => void
 
   "windows:state": () => WindowsState
   "windows:hide": (kind: WindowKind) => void
@@ -219,6 +224,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "login:state",
   "microphones:list",
   "microphones:allow",
+  "shortcuts:record",
   "windows:state",
   "windows:hide",
   "panel:show",

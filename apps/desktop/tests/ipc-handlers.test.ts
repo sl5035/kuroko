@@ -134,6 +134,8 @@ function bridge() {
     access: "not-determined" as MicrophoneAccess,
     allow: vi.fn(async () => microphones.access)
   }
+  /** The shell's global shortcuts, as much as the bridge uses: each hold asked for or ended, kept. */
+  const shortcuts = { recording: vi.fn((_on: boolean): void => {}) }
   const deps = {
     settings,
     windows,
@@ -149,7 +151,8 @@ function bridge() {
     vault,
     sources,
     loginItem,
-    microphones
+    microphones,
+    shortcuts
   }
   registerIpc(deps as never)
   const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -465,6 +468,51 @@ describe("the shortcuts the settings window sets", () => {
       "Invalid shortcuts"
     )
     expect(settings.get().shortcuts).toEqual(DEFAULT_SHORTCUTS)
+  })
+})
+
+describe("the global shortcuts held back while a shortcut is recorded", () => {
+  it("are held back at the settings window's start of a recording, and let go at its end", async () => {
+    const { shortcuts, invokeFrom } = bridge()
+    await invokeFrom("settings", "shortcuts:record", true)
+    await invokeFrom("settings", "shortcuts:record", false)
+    expect(shortcuts.recording.mock.calls).toEqual([[true], [false]])
+  })
+
+  // A hold turns every shortcut off: that is for the window only the user opens, never the panel, which shows what a model wrote.
+  it("are held back for no other window, which is refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { shortcuts, invoke } = bridge()
+    await expect(invoke("shortcuts:record", true)).rejects.toThrow("shortcuts:record answers the settings window alone")
+    expect(shortcuts.recording).not.toHaveBeenCalled()
+  })
+
+  it("are held back for nothing but true or false", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { shortcuts, invokeFrom } = bridge()
+    await expect(invokeFrom("settings", "shortcuts:record", "yes")).rejects.toThrow("Invalid recording: expected true or false")
+    expect(shortcuts.recording).not.toHaveBeenCalled()
+  })
+
+  // Its page runs no cleanup when it goes, or when it loads again, as Reload in Electron's own menu has it do.
+  it.each([
+    ["goes", "destroyed"],
+    ["loses its process", "render-process-gone"],
+    ["loads again", "did-start-loading"]
+  ])("are let go when the settings window's page %s", (_what, event) => {
+    const { shortcuts, windows } = bridge()
+    const contents = new EventEmitter()
+    windows.emit("created", "settings", contents)
+    contents.emit(event)
+    expect(shortcuts.recording).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it("are not let go when the panel's page goes or loads again", () => {
+    const { shortcuts, windows } = bridge()
+    const contents = new EventEmitter()
+    windows.emit("created", "chat", contents)
+    for (const event of ["destroyed", "render-process-gone", "did-start-loading"]) contents.emit(event)
+    expect(shortcuts.recording).not.toHaveBeenCalled()
   })
 })
 

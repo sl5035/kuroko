@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react"
 import { t } from "@shared/i18n"
 import { shortcutLabel, shortcutOf } from "@shared/shortcuts"
 import type { SettingsPatch, ShortcutAction, Shortcuts } from "@shared/types"
+import { api, log } from "@/lib/api"
+import { plainError } from "@/lib/errors"
 import { SHORTCUT_ROWS, shortcutNoteInWords, shortcutProblemInWords, takenBy, type ShortcutProblem } from "@/lib/general"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -34,6 +36,14 @@ export function SettingsShortcuts({ shortcuts, conflicts, update }: SettingsShor
     [update]
   )
 
+  // Every global shortcut is held back while a row records, so that the keys pressed reach this window alone.
+  const holding = recording !== null
+  useEffect(() => {
+    if (!holding) return
+    holdShortcuts(true)
+    return () => holdShortcuts(false)
+  }, [holding])
+
   useEffect(() => {
     if (recording === null) return
     const take = (event: KeyboardEvent): void => {
@@ -47,6 +57,8 @@ export function SettingsShortcuts({ shortcuts, conflicts, update }: SettingsShor
         if (other !== null) setProblem({ refused: "taken", by: other, keys: pressed.shortcut })
         else {
           setRecording(null)
+          // Let go before the keys are sent: the shell registers the shortcuts again with them.
+          holdShortcuts(false)
           void save(recording, pressed.shortcut)
         }
       }
@@ -99,6 +111,13 @@ export function SettingsShortcuts({ shortcuts, conflicts, update }: SettingsShor
       </ul>
     </section>
   )
+}
+
+/** Asks the shell to hold every global shortcut back, or to let them go; it does each once, however often it is asked. */
+function holdShortcuts(on: boolean): void {
+  void api
+    .invoke("shortcuts:record", on)
+    .catch((err: unknown) => log("error", "settings", on ? "shortcuts not held back" : "shortcuts not let go", plainError(err)))
 }
 
 interface ShortcutRowProps {

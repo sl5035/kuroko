@@ -1,4 +1,4 @@
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron"
 import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
 import type { MicrophoneAccess, MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
@@ -9,6 +9,7 @@ import type { LoginItem } from "../loginItem"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
+import type { ShortcutManager } from "../shortcuts"
 import type { SourceAccounts } from "../sources/accounts"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { Vault } from "../vault/vault"
@@ -56,6 +57,8 @@ export interface IpcDeps {
    * microphone, which it shows once.
    */
   microphones: { list(): Promise<MicrophonesReply>; allow(): Promise<MicrophoneAccess> }
+  /** The global shortcuts, held back while the settings window records one. */
+  shortcuts: Pick<ShortcutManager, "recording">
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -109,7 +112,8 @@ export function registerIpc(deps: IpcDeps): void {
     vault,
     sources,
     loginItem,
-    microphones
+    microphones,
+    shortcuts
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
@@ -135,6 +139,21 @@ export function registerIpc(deps: IpcDeps): void {
   handle("microphones:allow", (e) => {
     settingsWindowOnly(windows.kindOf(e.sender), "microphones:allow")
     return microphones.allow()
+  })
+
+  // The global shortcuts, which the settings window alone holds back, while it records one. The hold also ends with its page,
+  // whose own cleanup does not run when the page goes or loads again.
+  handle("shortcuts:record", (e, recording) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "shortcuts:record")
+    if (typeof recording !== "boolean") throw new Error("Invalid recording: expected true or false")
+    shortcuts.recording(recording)
+  })
+  windows.on("created", (kind: string, contents: WebContents) => {
+    if (kind !== "settings") return
+    const end = (): void => shortcuts.recording(false)
+    contents.on("destroyed", end)
+    contents.on("render-process-gone", end)
+    contents.on("did-start-loading", end)
   })
 
   // Windows
