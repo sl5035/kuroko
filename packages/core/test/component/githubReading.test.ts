@@ -1,5 +1,6 @@
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { entityIdOf } from "../../src/ledger/ids"
 import { memorySecrets } from "../../src/platform/secrets"
 import {
   FakeClock,
@@ -18,6 +19,8 @@ const GITHUB = "https://api.github.com"
 const TOKEN = "made-up-token-for-the-written-responses"
 // The title of one of the file's issues, which a search finds only while the account is there.
 const ISSUE = "Rotate the ledger signing key"
+// The file's repository, by the whole name GitHub gives it.
+const REPOSITORY = "tallybrook/ledger-service"
 /** What GitHub answers a probe of a repository that holds no issue and no review comment: a check reads it as no refusal. */
 const NOTHING_LISTED: RecordedResponse = { status: 200, body: "[]" }
 
@@ -138,6 +141,22 @@ describe("a core that reads an account of GitHub from the responses written from
     )
     expect(account).toMatchObject({ status: "connected", configured: true, events: RECORDED.holds.length, failures: 0 })
     expect(stored.map(named).sort()).toEqual(RECORDED.holds.map(named).sort())
+  })
+
+  test("finds the repository by its whole name and by its own, an issue by its number, and nothing by a number no item has", async () => {
+    const { client, accountId } = await readingGithub()
+    const subjectOf = (objectId: string): string => entityIdOf({ accountId, source: "github", objectId })
+    const repository = { id: subjectOf(`repository:${REPOSITORY}`), type: "repository", label: REPOSITORY, source: "github" }
+
+    const byWholeName = await client.call("facts.get", { key: REPOSITORY })
+    const byOwnName = await client.call("facts.get", { key: "ledger-service" })
+    // The file holds the repository's numbers 1 to 6, of which 5 is an issue.
+    const byNumber = await client.call("facts.get", { key: "#5" })
+    const byNoNumber = await client.call("facts.get", { key: "#7" })
+
+    expect([byWholeName.subject, byOwnName.subject]).toEqual([repository, repository])
+    expect(byNumber.subject).toEqual({ id: subjectOf("7001#5"), type: "issue", label: "#5", source: "github" })
+    expect(byNoNumber).toEqual({ subject: null, facts: [] })
   })
 
   test("removes the account from the listing, the search and the core's keys at once, and its vectors in the background", async () => {
