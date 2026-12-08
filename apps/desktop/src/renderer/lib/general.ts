@@ -1,6 +1,6 @@
 import type { SecretName, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { LoginItemState, MicrophonesReply } from "@shared/types"
+import type { LoginItemState, Microphone, MicrophoneAccess, MicrophonesReply } from "@shared/types"
 
 /** The label of the switch that asks macOS to leave Kuroko's windows out of screen captures. */
 export const CAPTURE_HIDING_SWITCH = t("Ask macOS to leave Kuroko out of screen captures")
@@ -56,12 +56,49 @@ const DEFAULT_MICROPHONE = t(
  */
 export function microphoneChoices(reply: MicrophonesReply | null, saved: string): Array<{ id: string; label: string }> {
   const listed = reply?.ok ? reply.microphones : []
-  const choices = [{ id: "", label: DEFAULT_MICROPHONE }, ...listed.map(({ id, name }) => ({ id, label: name }))]
+  const choices = [
+    { id: "", label: DEFAULT_MICROPHONE },
+    ...listed.map((microphone) => ({ id: microphone.id, label: microphoneLabel(microphone) }))
+  ]
   if (saved === "" || listed.some(({ id }) => id === saved)) return choices
   // No list yet, a failed one or one without names says nothing of whether the microphone is connected.
   const whole = reply !== null && reply.ok && !reply.namesHidden
   const label = whole ? t("The microphone picked earlier, not connected now") : t("The microphone picked earlier")
   return [...choices, { id: saved, label }]
+}
+
+/** A microphone listed, by its name, marked when it is a Bluetooth headset's or the Mac's input now. */
+function microphoneLabel({ name, transport, isDefault }: Microphone): string {
+  if (transport !== "bluetooth") return isDefault ? t("{name} (the Mac's input)", { name }) : name
+  return isDefault ? t("{name} (Bluetooth, the Mac's input)", { name }) : t("{name} (Bluetooth)", { name })
+}
+
+/** What to say of whether macOS lets Kuroko use the microphone: nothing while it does, or while nothing is known of it. */
+export function microphoneAccessInWords(access: MicrophoneAccess): string | null {
+  switch (access) {
+    case "not-determined":
+      return t("macOS has not been asked yet whether Kuroko may use the microphone.")
+    case "denied":
+      return t(
+        "macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings → Privacy & Security → Microphone, then list again."
+      )
+    case "restricted":
+      return t("This Mac's settings do not let Kuroko use a microphone.")
+    case "granted":
+    case "unknown":
+      return null
+  }
+}
+
+/**
+ * What a Bluetooth headset's microphone does to what the user hears, said while the microphone picked is one a list holds;
+ * null for Default, which opens the built-in microphone in its place where the Mac has one.
+ */
+export function bluetoothNoteInWords(saved: string, reply: MicrophonesReply | null): string | null {
+  const picked = reply?.ok ? reply.microphones.find(({ id }) => id === saved) : undefined
+  return picked?.transport === "bluetooth"
+    ? t("While Kuroko listens on a Bluetooth headset's microphone, macOS drops what you hear, the call included, to phone quality.")
+    : null
 }
 
 /** What to say of the list of microphones: that it is being read, that it could not be, or why it offers none; null otherwise. */

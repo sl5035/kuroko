@@ -19,6 +19,7 @@ import type { MeetingNotice } from "./meeting"
 import type {
   CoreStatus,
   LoginItemState,
+  MicrophoneAccess,
   MicrophonesReply,
   SettingsPatch,
   SettingsSectionName,
@@ -98,6 +99,11 @@ export interface InvokeMap {
   "login:state": () => LoginItemState
   /** The microphones by name, read by a capture window that is never shown. The settings window alone is answered. */
   "microphones:list": () => MicrophonesReply
+  /**
+   * Has macOS ask the user for the microphone, which it does once, and answers with what macOS then says. The settings window
+   * alone is answered.
+   */
+  "microphones:allow": () => MicrophoneAccess
 
   "windows:state": () => WindowsState
   "windows:hide": (kind: WindowKind) => void
@@ -212,6 +218,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "settings:update",
   "login:state",
   "microphones:list",
+  "microphones:allow",
   "windows:state",
   "windows:hide",
   "panel:show",

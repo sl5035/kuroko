@@ -131,6 +131,11 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     access: () => systemPreferences.getMediaAccessStatus("microphone"),
     logger
   })
+  // The prompt shows only while macOS has not been asked, and its yes or no says no more: the window is told what macOS says.
+  const allowMicrophone = async () => {
+    await systemPreferences.askForMediaAccess("microphone")
+    return systemPreferences.getMediaAccessStatus("microphone")
+  }
   const meeting = new MeetingController({
     core,
     capture,
@@ -190,7 +195,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       vault,
       sources,
       loginItem: login,
-      microphones: { list: listMicrophones }
+      microphones: { list: listMicrophones, allow: allowMicrophone }
     })
     instrument({ logger, settings, windows })
     applySettings()

@@ -33,7 +33,7 @@ import {
   type SourceSecrets
 } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
-import type { LoginItemState, MicrophonesReply } from "../src/shared/types"
+import type { LoginItemState, MicrophoneAccess, MicrophonesReply } from "../src/shared/types"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
@@ -124,10 +124,15 @@ function bridge() {
     set: vi.fn((_openAtLogin: boolean): void => {}),
     state: () => loginItem.status
   }
-  /** The shell's lister of the microphones, as much as the bridge uses: each listing counted, and answered as the test says. */
+  /**
+   * The shell's lister of the microphones and its ask of macOS for one, as much as the bridge uses: each listing and each ask
+   * counted, and answered as the test says.
+   */
   const microphones = {
     reply: { ok: false, access: "unknown" } as MicrophonesReply,
-    list: vi.fn(async () => microphones.reply)
+    list: vi.fn(async () => microphones.reply),
+    access: "not-determined" as MicrophoneAccess,
+    allow: vi.fn(async () => microphones.access)
   }
   const deps = {
     settings,
@@ -487,6 +492,23 @@ describe("the microphones by name", () => {
     const { microphones, invoke } = bridge()
     await expect(invoke("microphones:list")).rejects.toThrow("microphones:list answers the settings window alone")
     expect(microphones.list).not.toHaveBeenCalled()
+  })
+})
+
+describe("macOS asked to let Kuroko use the microphone", () => {
+  it("is asked for the settings window, which is answered what macOS then says", async () => {
+    const { microphones, invokeFrom } = bridge()
+    microphones.access = "denied"
+    expect(await invokeFrom("settings", "microphones:allow")).toBe("denied")
+    expect(microphones.allow).toHaveBeenCalledOnce()
+  })
+
+  // macOS shows its prompt once, and the user's answer stands: it comes of a press in the window only the user opens.
+  it("is asked for no other window, which is refused before macOS is asked anything", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { microphones, invoke } = bridge()
+    await expect(invoke("microphones:allow")).rejects.toThrow("microphones:allow answers the settings window alone")
+    expect(microphones.allow).not.toHaveBeenCalled()
   })
 })
 

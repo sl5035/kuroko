@@ -3,7 +3,7 @@ import { t } from "@shared/i18n"
 import type { MicrophonesReply, SettingsPatch } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { plainError } from "@/lib/errors"
-import { microphoneChoices, microphoneListInWords } from "@/lib/general"
+import { bluetoothNoteInWords, microphoneAccessInWords, microphoneChoices, microphoneListInWords } from "@/lib/general"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { FIELD_LOOK } from "@/components/ui/fields"
@@ -19,11 +19,13 @@ interface SettingsMicrophoneProps {
 
 /**
  * The microphone a meeting hears the user on, chosen by name from a list the shell reads in a capture window that is never
- * shown. The listing opens no microphone, so where macOS hides the names, Default alone is offered.
+ * shown, with whether macOS lets Kuroko use one. The listing opens no microphone, so where macOS hides the names, Default
+ * alone is offered.
  */
 export function SettingsMicrophone({ saved, update }: SettingsMicrophoneProps) {
   // Null from the start of each listing until its answer is in.
   const [reply, setReply] = useState<MicrophonesReply | null>(null)
+  const [asking, setAsking] = useState(false)
   const [refused, setRefused] = useState(false)
   const list = useCallback((): void => {
     setReply(null)
@@ -34,12 +36,21 @@ export function SettingsMicrophone({ saved, update }: SettingsMicrophoneProps) {
   }, [])
   useEffect(list, [list])
 
+  // What macOS then says comes with the list read again: each listing reads it afresh.
+  const allow = async (): Promise<void> => {
+    setAsking(true)
+    await api.invoke("microphones:allow").catch((err: unknown) => log("error", "settings", "microphone not asked for", plainError(err)))
+    setAsking(false)
+    list()
+  }
+
   const choose = async (audioDeviceId: string): Promise<void> => {
     setRefused(false)
     // The shell logs why it refused a change, so the window only says that nothing changed.
     await update({ audioDeviceId }).catch(() => setRefused(true))
   }
 
+  const bluetooth = bluetoothNoteInWords(saved, reply)
   return (
     <section aria-labelledby="general-microphone" className="space-y-2">
       <h2 id="general-microphone" className="text-ui font-medium text-fg-3">
@@ -69,6 +80,16 @@ export function SettingsMicrophone({ saved, update }: SettingsMicrophoneProps) {
       >
         {microphoneListInWords(reply)}
       </p>
+      <p aria-live="polite" className="max-w-prose text-body text-fg-2 empty:!mt-0">
+        {reply && microphoneAccessInWords(reply.access)}
+      </p>
+      {/* macOS asks the user once, and after an answer only System Settings changes it. */}
+      {reply?.access === "not-determined" && (
+        <Button variant="secondary" size="sm" disabled={asking} onClick={() => void allow()}>
+          {t("Allow the microphone")}
+        </Button>
+      )}
+      {bluetooth && <p className="max-w-prose text-body text-fg-2">{bluetooth}</p>}
       <p className="max-w-prose text-body text-fg-2">{t("A change during a meeting starts its capture again on the microphone chosen.")}</p>
       {refused && (
         <p role="alert" className="selectable max-w-prose text-body text-amber-200">

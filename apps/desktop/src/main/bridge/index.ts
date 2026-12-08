@@ -1,6 +1,6 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
 import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
-import type { MicrophonesReply } from "../../shared/types"
+import type { MicrophoneAccess, MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
@@ -51,8 +51,11 @@ export interface IpcDeps {
   sources: SourceAccounts
   /** The app's login item: macOS is asked to change it only at a flip of the settings window's switch. */
   loginItem: LoginItem
-  /** The microphones by name, which a capture window made for each listing reads and opens none of. */
-  microphones: { list(): Promise<MicrophonesReply> }
+  /**
+   * The microphones by name, which a capture window made for each listing reads and opens none of; and macOS's prompt for the
+   * microphone, which it shows once.
+   */
+  microphones: { list(): Promise<MicrophonesReply>; allow(): Promise<MicrophoneAccess> }
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -122,10 +125,15 @@ export function registerIpc(deps: IpcDeps): void {
   })
   handle("login:state", () => loginItem.state())
 
-  // The microphones. A device's name is told the settings window alone, which only the user opens.
+  // The microphones. A device's name is told the settings window alone, which only the user opens, and macOS's prompt for the
+  // microphone, whose answer stands, comes of a press there alone.
   handle("microphones:list", (e) => {
     settingsWindowOnly(windows.kindOf(e.sender), "microphones:list")
     return microphones.list()
+  })
+  handle("microphones:allow", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "microphones:allow")
+    return microphones.allow()
   })
 
   // Windows
