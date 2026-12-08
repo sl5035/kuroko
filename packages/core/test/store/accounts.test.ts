@@ -106,7 +106,16 @@ describe("isBeingRemoved", () => {
 })
 
 describe("deleteAccountRows", () => {
-  const TABLES: AccountTable[] = ["chunk", "object_head", "source_event", "sync_failure", "sync_limit", "sync_stream"]
+  const TABLES: AccountTable[] = [
+    "chunk",
+    "object_head",
+    "source_event",
+    "sweep",
+    "sweep_item",
+    "sync_failure",
+    "sync_limit",
+    "sync_stream"
+  ]
 
   /** How many rows each of the tables holds for an account. */
   function held({ db }: Bench, accountId: string): number[] {
@@ -116,8 +125,8 @@ describe("deleteAccountRows", () => {
   }
 
   /**
-   * A bench whose two accounts each hold six short notes, their chunks, a cursor, two failures and two limits, the first
-   * marked for removal.
+   * A bench whose two accounts each hold six short notes, their chunks, a cursor, two failures, two limits, and two sweeps with
+   * three ids gathered, the first marked for removal.
    */
   async function twoAccounts(): Promise<Bench> {
     const bench = openBench()
@@ -127,6 +136,13 @@ describe("deleteAccountRows", () => {
       const failures = ["m8", "m9"].map((objectId) => ({ source: "slack", kind: "message", objectId, reason: "unreadable_item" }))
       append(bench, notes, { accountId, cursor: "page-2", failures })
       for (const resource of ["core", "search"]) saveLimit(bench.db, { accountId, resource, until: at(60), at: at(0) })
+      for (const stream of ["team-a", "team-b"]) {
+        const sweep = "INSERT INTO sweep (account_id, stream, phase, due_at, updated_at) VALUES (?, ?, 'idle', ?, ?)"
+        bench.db.run(sweep, accountId, stream, at(0), at(0))
+      }
+      for (const objectId of ["issue-1", "issue-2", "issue-3"]) {
+        bench.db.run("INSERT INTO sweep_item (account_id, stream, object_id, found) VALUES (?, 'team-a', ?, 'listed')", accountId, objectId)
+      }
     }
     await deriveQueued(bench)
     setAccountStatus(bench.db, ACCOUNT, "disconnected")
@@ -213,7 +229,7 @@ describe("deleteAccountRows", () => {
     expect(() => deleteAccountRows(bench.db, OTHER_ACCOUNT, "source_event", { rows: 50, bytes: 1_000_000 })).toThrow(
       "source_event is append-only: rows are removed only with a disconnected account"
     )
-    expect(held(bench, OTHER_ACCOUNT)).toEqual([6, 6, 6, 2, 2, 1])
+    expect(held(bench, OTHER_ACCOUNT)).toEqual([6, 6, 6, 2, 3, 2, 2, 1])
   })
 
   test("takes the notes of which objects answers were cut from, and with each what its answer said: another account's answer keeps it", async () => {

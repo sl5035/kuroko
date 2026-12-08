@@ -156,6 +156,8 @@ const CONTENT_OF = {
   answer_object: null,
   object_head: null,
   source_event: "payload_json",
+  sweep: null,
+  sweep_item: null,
   sync_failure: null,
   sync_limit: null,
   sync_stream: null

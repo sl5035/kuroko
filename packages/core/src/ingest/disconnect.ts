@@ -29,7 +29,9 @@ export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
   { table: "source_event", rows: 100, bytes: 1_000_000 },
   { table: "sync_failure", rows: 500 },
   { table: "sync_stream", rows: 500 },
-  { table: "sync_limit", rows: 500 }
+  { table: "sync_limit", rows: 500 },
+  { table: "sweep_item", rows: 500 },
+  { table: "sweep", rows: 500 }
 ]
 
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
