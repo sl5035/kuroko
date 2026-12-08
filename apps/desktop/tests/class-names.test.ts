@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { describe, expect, it } from "vitest"
 import { cn, TYPE_SIZES } from "../src/renderer/lib/utils"
 
-// The interface's type sizes are the font sizes its Tailwind config adds: text-meta, text-ui, text-body and text-content.
+// The theme's sizes and not TYPE_SIZES, so that the tests below also try a size the merge was never told of.
 const { theme } = createRequire(import.meta.url)("../tailwind.config.js") as { theme: { extend: { fontSize: Record<string, unknown> } } }
 const SIZES = Object.keys(theme.extend.fontSize)
 
