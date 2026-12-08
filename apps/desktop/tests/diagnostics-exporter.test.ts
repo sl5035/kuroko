@@ -2,9 +2,12 @@ import { execFile, execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { promisify } from "node:util"
+import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
 import { diagnosticsExporter, dittoArchive, type ExporterDeps } from "../src/main/diagnostics/exporter"
 import type { AppFacts } from "../src/main/diagnostics/files"
+import { DEFAULT_SETTINGS, type CoreState } from "../src/shared/types"
+import { manualTimers } from "./manualTimers"
 import { ownTempHome } from "./ownTestCore"
 
 /** What the shell knows of itself and this Mac, made up. */
@@ -19,11 +22,60 @@ const APP: AppFacts = {
   memoryBytes: 17_179_869_184,
   uptimeSeconds: 93_784
 }
+/** What the core says of its health, made up. */
+const HEALTH: MethodResult<"health"> = {
+  status: "ok",
+  coreVersion: "0.1.0",
+  uptimeMs: 93_784_000,
+  schemaVersion: 9,
+  vectorSearch: true,
+  eventLoopDelayMs: { p50: 0.4, p99: 7.9 },
+  jobs: { pending: 2, running: 0, failed: 1 },
+  sttProvider: "deepgram",
+  session: "idle",
+  models: { answer: true, embedding: true },
+  vectors: { embedded: 388, waiting: 2 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
+}
+/** What the core's report says, made up. */
+const REPORT: MethodResult<"diagnostics.report"> = {
+  store: { schemaVersion: 9, databaseBytes: 48_234_496, logBytes: 4_128_272, freePages: 3, rows: { chunk: 388, event: 410 } },
+  jobs: [{ kind: "sync", status: "failed", count: 1, oldestRunAt: null, errors: { auth_failed: 1 } }],
+  accounts: [],
+  settings: {
+    roles: {
+      "answer.fast": { provider: "openai", model: "made-up-wombat-2", effort: "low" },
+      "answer.deep": null,
+      classify: null,
+      extract: null
+    },
+    embedding: { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
+    sttProvider: "deepgram",
+    keyterms: false,
+    ownTerms: 0,
+    blockedTerms: 0,
+    withdraw: false,
+    notesLength: 0,
+    endpoints: { models: [], stt: [], sources: [] }
+  },
+  modelCalls: [],
+  speech: [],
+  vectors: { model: "made-up-numbat-embedding", dimensions: 512, embedded: 388, waiting: 2 },
+  hosts: ["api.deepgram.com", "api.openai.com"],
+  otherHosts: 0
+}
 /** 14:03:22.123 on 8 December 2026, UTC: an export made then is named to the second. */
 const NOW = Date.UTC(2026, 11, 8, 14, 3, 22, 123)
 const NAME = "kuroko-diagnostics-2026-12-08T14-03-22Z"
 /** What the stand-in for ditto writes as the zip. */
 const ZIP_TEXT = "made-up zip"
+/** The zips of four earlier exports, oldest first. */
+const EARLIER_ZIPS = [
+  "kuroko-diagnostics-2026-12-04T09-00-00Z.zip",
+  "kuroko-diagnostics-2026-12-05T09-00-00Z.zip",
+  "kuroko-diagnostics-2026-12-06T09-00-00Z.zip",
+  "kuroko-diagnostics-2026-12-07T09-00-00Z.zip"
+]
 
 /** A file's or a folder's permissions, as `ls -l` shows them in digits. */
 function modeOf(file: string): number {
@@ -46,24 +98,47 @@ function filesIn(folder: string): Archived["files"] {
     .map((name) => ({ name, mode: modeOf(path.join(folder, name)), text: fs.readFileSync(path.join(folder, name), "utf8") }))
 }
 
+/** The text of a file an archive was handed. */
+function fileIn(archived: Archived, name: string): string {
+  const file = archived.files.find((handed) => handed.name === name)
+  if (file === undefined) throw new Error(`The archive was handed no ${name}`)
+  return file.text
+}
+
+/** One turn of the event loop: what a timer that ran has set off is over by then, where no core is asked. */
+function turn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/** Zips as earlier exports left them in a diagnostics folder, made at the times their names say. */
+function zipsMadeBefore(folder: string, names: string[]): void {
+  fs.mkdirSync(folder, { recursive: true })
+  for (const name of names) fs.writeFileSync(path.join(folder, name), ZIP_TEXT, { mode: 0o600 })
+}
+
 /** An error as Node's file system gives one: its code is what Kuroko names it by. */
 function failure(code: string): Error {
   return Object.assign(new Error(`${code}: made-up failure of a quokka-word file`), { code })
 }
 
 /**
- * An exporter on a data folder of the test's own, with a clock the test sets and an archive that keeps what it was handed
- * and writes the zip as ditto does, for every user of the Mac to read; what was shown in Finder, and what was logged.
+ * An exporter on a data folder of the test's own, with a clock and timers the test sets, a core that answers at once, and
+ * an archive that keeps what it was handed and writes the zip as ditto does, for every user of the Mac to read; what was
+ * shown in Finder, and what was logged.
  */
 function exporterOn(overrides: Partial<ExporterDeps> = {}) {
   const { home } = ownTempHome()
   const clock = { now: NOW }
+  const timers = manualTimers()
   const archived: Archived[] = []
   const logged: unknown[][] = []
   const deps: ExporterDeps = {
     home,
     now: () => clock.now,
-    facts: async () => ({ app: APP }),
+    setTimer: timers.setTimer,
+    facts: async () => ({ app: APP, settings: { ...DEFAULT_SETTINGS, shortcutConflicts: [] }, checks: [] }),
+    askCore: async () => ({ health: HEALTH, report: REPORT }),
+    coreState: () => "ready",
     archive: async (folder, zip) => {
       archived.push({ folder, zip, folderMode: modeOf(folder), files: filesIn(folder) })
       fs.writeFileSync(zip, ZIP_TEXT)
@@ -77,7 +152,7 @@ function exporterOn(overrides: Partial<ExporterDeps> = {}) {
     ...overrides
   }
   const folder = path.join(home, "diagnostics")
-  return { folder, clock, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
+  return { folder, clock, timers, archived, logged, deps, exportDiagnostics: diagnosticsExporter(deps) }
 }
 
 describe("a diagnostics export", () => {
@@ -102,7 +177,10 @@ describe("a diagnostics export", () => {
     expect(archived[0].files.map(({ name, mode }) => [name, mode])).toEqual([
       ["README.txt", 0o600],
       ["app.json", 0o600],
-      ["manifest.json", 0o600]
+      ["checks.json", 0o600],
+      ["core-report.json", 0o600],
+      ["manifest.json", 0o600],
+      ["shell-settings.json", 0o600]
     ])
   })
 
@@ -126,6 +204,52 @@ describe("a diagnostics export", () => {
     expect(readme.text).toContain("2026-12-08T14:03:22.123Z")
   })
 
+  it("holds the core's health and its report as the core answered them, asked of it once", async () => {
+    const askCore = vi.fn(async () => ({ health: HEALTH, report: REPORT }))
+    const { archived, timers, exportDiagnostics } = exporterOn({ askCore })
+
+    await exportDiagnostics()
+
+    expect(JSON.parse(fileIn(archived[0], "core-report.json"))).toEqual({ answered: true, health: HEALTH, report: REPORT })
+    expect(askCore).toHaveBeenCalledOnce()
+    expect(timers.pending()).toBe(0)
+  })
+
+  // As long as a window waits for any answer of the core's: a core that is suspended or stuck answers nothing.
+  it("holds the core's state in place of its answers once the core has not answered in 15,000 ms: not at 14,999", async () => {
+    const core: { state: CoreState } = { state: "ready" }
+    const { folder, timers, archived, exportDiagnostics } = exporterOn({
+      askCore: () => new Promise(() => {}),
+      coreState: () => core.state
+    })
+    let reply: unknown
+    void exportDiagnostics().then((answered) => (reply = answered))
+
+    timers.advance(14_999)
+    await turn()
+    expect(reply).toBeUndefined()
+    // Nothing is staged while the core is waited on.
+    expect(fs.existsSync(folder)).toBe(false)
+
+    core.state = "restarting"
+    timers.advance(1)
+    await turn()
+    expect(reply).toEqual({ ok: true, name: `${NAME}.zip` })
+    expect(JSON.parse(fileIn(archived[0], "core-report.json"))).toEqual({ answered: false, state: "restarting" })
+  })
+
+  it("holds the core's state at once when the core refuses, or none is connected to ask", async () => {
+    const { timers, archived, exportDiagnostics } = exporterOn({
+      askCore: () => Promise.reject(new Error("no core is connected")),
+      coreState: () => "failed"
+    })
+
+    expect(await exportDiagnostics()).toEqual({ ok: true, name: `${NAME}.zip` })
+
+    expect(JSON.parse(fileIn(archived[0], "core-report.json"))).toEqual({ answered: false, state: "failed" })
+    expect(timers.pending()).toBe(0)
+  })
+
   it("leaves no staged folder once its zip is written, and the zip readable by this user alone", async () => {
     const { folder, exportDiagnostics } = exporterOn()
 
@@ -147,6 +271,42 @@ describe("a diagnostics export", () => {
     await exportDiagnostics()
 
     expect(fs.readdirSync(folder).sort()).toEqual(["kept", `${NAME}.zip`, "kuroko-diagnostics-notes.txt"])
+  })
+
+  // Each zip holds what the logs held: older ones go rather than pile up.
+  it("keeps the three newest zips, the one just written among them, and removes the older ones and nothing else", async () => {
+    const { folder, exportDiagnostics } = exporterOn()
+    zipsMadeBefore(folder, EARLIER_ZIPS)
+    fs.writeFileSync(path.join(folder, "kuroko-diagnostics-sent-to-support.zip"), "made up\n")
+
+    await exportDiagnostics()
+
+    expect(fs.readdirSync(folder).sort()).toEqual([
+      "kuroko-diagnostics-2026-12-06T09-00-00Z.zip",
+      "kuroko-diagnostics-2026-12-07T09-00-00Z.zip",
+      `${NAME}.zip`,
+      "kuroko-diagnostics-sent-to-support.zip"
+    ])
+  })
+
+  // A clock set back since the older ones were written names the new zip as older than they are.
+  it("keeps the zip just written whatever its name, and the two newest of the others", async () => {
+    const { folder, deps, exportDiagnostics } = exporterOn()
+    zipsMadeBefore(folder, [
+      "kuroko-diagnostics-2027-01-01T09-00-00Z.zip",
+      "kuroko-diagnostics-2027-01-02T09-00-00Z.zip",
+      "kuroko-diagnostics-2027-01-03T09-00-00Z.zip",
+      "kuroko-diagnostics-2027-01-04T09-00-00Z.zip"
+    ])
+
+    await exportDiagnostics()
+
+    expect(fs.readdirSync(folder).sort()).toEqual([
+      `${NAME}.zip`,
+      "kuroko-diagnostics-2027-01-03T09-00-00Z.zip",
+      "kuroko-diagnostics-2027-01-04T09-00-00Z.zip"
+    ])
+    expect(deps.reveal).toHaveBeenCalledExactlyOnceWith(path.join(folder, `${NAME}.zip`))
   })
 
   it("is written once for two presses at once, and both are answered with its zip", async () => {
@@ -176,7 +336,7 @@ describe("a diagnostics export", () => {
 
     await exportDiagnostics()
 
-    expect(logged).toEqual([["info", "diagnostics", "exported", { files: 3, bytes: ZIP_TEXT.length }]])
+    expect(logged).toEqual([["info", "diagnostics", "exported", { files: 6, bytes: ZIP_TEXT.length }]])
   })
 })
 
@@ -210,6 +370,42 @@ describe("a diagnostics export that fails", () => {
     await exportDiagnostics()
 
     expect(fs.readdirSync(folder)).toEqual([])
+  })
+
+  it("removes none of the zips before it when the archive fails", async () => {
+    const { folder, exportDiagnostics } = exporterOn({ archive: () => Promise.reject(failure("ENOSPC")) })
+    zipsMadeBefore(folder, EARLIER_ZIPS)
+
+    await exportDiagnostics()
+
+    expect(fs.readdirSync(folder).sort()).toEqual(EARLIER_ZIPS)
+  })
+
+  // Only the removal of older zips failed: the one just written is whole, and is what the user asked for.
+  it("stands, is shown in Finder and is answered with when the zips before it cannot be removed, and the log says so", async () => {
+    const { folder, deps, logged, exportDiagnostics } = exporterOn({
+      // The diagnostics folder can no longer be listed once the zip is in it.
+      archive: async (_folder, zip) => {
+        fs.writeFileSync(zip, ZIP_TEXT)
+        fs.chmodSync(path.dirname(zip), 0o300)
+      }
+    })
+    zipsMadeBefore(folder, EARLIER_ZIPS)
+
+    let reply: unknown
+    try {
+      reply = await exportDiagnostics()
+    } finally {
+      fs.chmodSync(folder, 0o700)
+    }
+
+    expect(reply).toEqual({ ok: true, name: `${NAME}.zip` })
+    expect(fs.readdirSync(folder).sort()).toEqual([...EARLIER_ZIPS, `${NAME}.zip`])
+    expect(deps.reveal).toHaveBeenCalledExactlyOnceWith(path.join(folder, `${NAME}.zip`))
+    expect(logged).toEqual([
+      ["warn", "diagnostics", "export_failed", { stage: "prune", error: "EACCES" }],
+      ["info", "diagnostics", "exported", { files: 6, bytes: ZIP_TEXT.length }]
+    ])
   })
 
   it("is said to the window with the file system's code when its files cannot be staged, and nothing is archived", async () => {

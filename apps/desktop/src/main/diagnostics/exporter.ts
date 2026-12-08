@@ -2,17 +2,31 @@ import { execFile } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { promisify } from "node:util"
+import type { MethodResult } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
 import type { DiagnosticsExportReply } from "../../shared/ipc"
+import type { CoreState } from "../../shared/types"
 import { errorLabel, type Logger } from "../services/logger"
-import { exportFiles, type ExportInput } from "./files"
+import { exportFiles, type CoreReportFile, type ExportInput } from "./files"
+
+/** What the shell asks the core for an export, side by side: its health and its report. */
+export interface CoreAnswers {
+  health: MethodResult<"health">
+  report: MethodResult<"diagnostics.report">
+}
 
 export interface ExporterDeps {
   /** The data folder: an export is written under its `diagnostics/`. */
   home: string
   now(): number
+  /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
+  setTimer(fn: () => void, ms: number): () => void
   /** The facts that do not come from the core or the logs, read afresh for each export. */
-  facts(): Promise<Pick<ExportInput, "app">>
+  facts(): Promise<Pick<ExportInput, "app" | "settings" | "checks">>
+  /** Asks the core; rejects when no core is connected. */
+  askCore(): Promise<CoreAnswers>
+  /** How the core is doing as the shell sees it: what an export holds of a core that did not answer. */
+  coreState(): CoreState
   /** Archives a folder into a zip that keeps the folder's name. */
   archive(folder: string, zip: string): Promise<void>
   reveal(file: string): void
@@ -22,6 +36,12 @@ export interface ExporterDeps {
 const SCOPE = "diagnostics"
 /** The name of a folder an export stages its files in: the export's time, to the second. */
 const STAGED_NAME = /^kuroko-diagnostics-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z$/
+/** The name of the zip an export writes: its staged folder's, and `.zip`. */
+const ZIP_NAME = /^kuroko-diagnostics-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.zip$/
+/** How long the core has to answer for an export: as long as a window waits for any answer of the core's. */
+const REPORT_DEADLINE_MS = 15_000
+/** How many zips the diagnostics folder keeps, the newest: each holds what the logs held, so older ones go rather than pile up. */
+const KEPT_EXPORTS = 3
 
 /** Writes an export and shows it in Finder: one at a time, a call meanwhile sharing the one under way. */
 export function diagnosticsExporter(deps: ExporterDeps): () => Promise<DiagnosticsExportReply> {
@@ -54,7 +74,8 @@ async function exportOnce(deps: ExporterDeps): Promise<DiagnosticsExportReply> {
   let stage: "write" | "archive" = "write"
   let written: { files: number; bytes: number }
   try {
-    const files = exportFiles({ createdAt, ...(await deps.facts()) })
+    const core = await coreReport(deps)
+    const files = exportFiles({ createdAt, ...(await deps.facts()), core })
     stageFiles(folder, staged, files)
     stage = "archive"
     await deps.archive(staged, zip)
@@ -69,9 +90,45 @@ async function exportOnce(deps: ExporterDeps): Promise<DiagnosticsExportReply> {
   } finally {
     fs.rmSync(staged, { recursive: true, force: true })
   }
+  pruneExports(folder, zip, deps.logger)
   deps.reveal(zip)
   deps.logger.info(SCOPE, "exported", written)
   return { ok: true, name: path.basename(zip) }
+}
+
+/** The core's health and report, asked once, or the core's state once it refused or had not answered in time. */
+function coreReport(deps: ExporterDeps): Promise<CoreReportFile> {
+  return new Promise((resolve) => {
+    // A refusal says no more than a silence: either way the export holds how the core was doing, and goes on without it.
+    const unanswered = (): void => {
+      cancel()
+      resolve({ answered: false, state: deps.coreState() })
+    }
+    const cancel = deps.setTimer(unanswered, REPORT_DEADLINE_MS)
+    deps.askCore().then(({ health, report }) => {
+      cancel()
+      resolve({ answered: true, health, report })
+    }, unanswered)
+  })
+}
+
+/**
+ * Removes the zips of earlier exports but the newest, so that KEPT_EXPORTS are left with the one just written. That one
+ * stays whatever its name: a clock set back since would name it older than the others.
+ */
+function pruneExports(folder: string, zip: string, logger: ExporterDeps["logger"]): void {
+  try {
+    const others = fs
+      .readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && ZIP_NAME.test(entry.name) && entry.name !== path.basename(zip))
+      .map((entry) => entry.name)
+      .sort()
+      .reverse()
+    for (const name of others.slice(KEPT_EXPORTS - 1)) fs.rmSync(path.join(folder, name), { force: true })
+  } catch (err) {
+    // The zip just written is whole and is what was asked for: it stands, and is shown.
+    logger.warn(SCOPE, "export_failed", { stage: "prune", error: errorLabel(err) })
+  }
 }
 
 /** Writes an export's files into a folder of its own that only this user may open, and each file for this user alone. */

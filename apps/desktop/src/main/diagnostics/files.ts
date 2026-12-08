@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
+import type { DoctorCheck, MethodResult } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
+import type { CoreState, SettingsView } from "../../shared/types"
 
 /** The version of the rules of what an export may hold, which its manifest names: a change to them raises it. */
 const RULES = 1
@@ -19,16 +21,31 @@ export interface AppFacts {
   uptimeSeconds: number
 }
 
+/** What an export holds of the core: its health and its report, or the state of a core that did not answer. */
+export type CoreReportFile =
+  { answered: true; health: MethodResult<"health">; report: MethodResult<"diagnostics.report"> } | { answered: false; state: CoreState }
+
 export interface ExportInput {
   createdAt: string
   app: AppFacts
+  settings: SettingsView
+  checks: DoctorCheck[]
+  core: CoreReportFile
+}
+
+/** The shell's settings as `shell-settings.json` holds them: whether a microphone was chosen, and never which. */
+interface ShellSettingsFile extends Pick<SettingsView, "audioSource" | "stealth" | "autoLaunch" | "shortcuts" | "shortcutConflicts"> {
+  microphone: "default" | "chosen"
 }
 
 /** The files of an export by their path inside its folder: built from a list of allowed facts. */
 export function exportFiles(input: ExportInput): Map<string, string> {
   const files = new Map([
     ["README.txt", readme(input.createdAt)],
-    ["app.json", json(input.app)]
+    ["app.json", json(input.app)],
+    ["shell-settings.json", json(shellSettings(input.settings))],
+    ["checks.json", json({ checks: input.checks })],
+    ["core-report.json", json(input.core)]
   ])
   // In the order of their paths, so that two exports list their files alike.
   const listed = [...files]
@@ -36,6 +53,18 @@ export function exportFiles(input: ExportInput): Map<string, string> {
     .map(([path, text]) => ({ path, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") }))
   files.set("manifest.json", json({ rules: RULES, createdAt: input.createdAt, appVersion: input.app.appVersion, files: listed }))
   return files
+}
+
+// A device's id marks this Mac's microphone wherever the zip goes.
+function shellSettings(settings: SettingsView): ShellSettingsFile {
+  return {
+    audioSource: settings.audioSource,
+    microphone: settings.audioDeviceId === "" ? "default" : "chosen",
+    stealth: settings.stealth,
+    autoLaunch: settings.autoLaunch,
+    shortcuts: settings.shortcuts,
+    shortcutConflicts: settings.shortcutConflicts
+  }
 }
 
 // One text, so that a translation replaces it whole.

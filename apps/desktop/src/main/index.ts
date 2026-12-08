@@ -105,7 +105,15 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const exportDiagnostics = diagnosticsExporter({
     home: paths.home,
     now: () => Date.now(),
-    facts: async () => ({ app: appFacts() }),
+    setTimer,
+    facts: async () => ({ app: appFacts(), settings: settings.view(), checks: [] }),
+    askCore: async () => {
+      const client = core.client
+      if (client === null) throw new Error("no core is connected")
+      const [health, report] = await Promise.all([client.call("health", {}), client.call("diagnostics.report", {})])
+      return { health, report }
+    },
+    coreState: () => core.status.state,
     archive: archiveWithDitto,
     reveal: (file) => shell.showItemInFolder(file),
     logger
