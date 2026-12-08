@@ -8,6 +8,7 @@ import { homePaths, type HomePaths } from "../../src/platform/paths"
 import { TimeMachineError } from "../../src/platform/timeMachine"
 import { backupDueAt, createBackups, type Backups } from "../../src/server/backups"
 import {
+  backupDatabase,
   deleteChunksFrom,
   fullTextIndexes,
   MERGE_SPACER_ROWID,
@@ -18,7 +19,7 @@ import {
   writeChunk,
   type BackupState
 } from "../../src/store/index"
-import { MemoryTimeMachine, type LogRecord } from "../../src/testing/index"
+import { FakeClock, MemoryLogger, MemoryTimeMachine, type LogRecord } from "../../src/testing/index"
 import { chunkOf } from "../index/support"
 import { ACCOUNT, openBench, START, type Bench } from "../ingest/support"
 import { CountingClock, fileMode, filesHolding } from "../platform/support"
@@ -741,6 +742,21 @@ function ownFolder(named: string): string[] {
   return fs.readdirSync(path.join(named, OWN_FOLDER)).sort()
 }
 
+/**
+ * Two backups of another store in Kuroko's folder inside the one named, as a lost disk's Kuroko or another data folder naming the
+ * same folder leaves them: the store began its backups at `startedAt`, or has no record of it. Resolves to their names.
+ */
+function backupsOfAnotherStore(named: string, startedAt: string | null): string[] {
+  const own = path.join(named, OWN_FOLDER)
+  fs.mkdirSync(own)
+  const other = openBench()
+  if (startedAt !== null) startBackupState(other.db, startedAt)
+  return [5, 4].map((days) => {
+    const clock = new FakeClock(START - days * 86_400_000)
+    return path.basename(backupDatabase(other.db, { dir: own, clock, logger: new MemoryLogger() }))
+  })
+}
+
 /** Whether a copy into Kuroko's folder is under way: its unfinished file lies there only then. */
 function copyingInto(named: string): boolean {
   const own = path.join(named, OWN_FOLDER)
@@ -791,6 +807,38 @@ describe("createBackups with a second folder", () => {
     expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
     expect(filesHolding(named, phraseOf("rota-2"))).toEqual([path.join(OWN_FOLDER, fresh)])
     expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+  })
+
+  test("leaves there the backups of another store at a quiet look before it has taken any of its own", async () => {
+    const named = namedFolder()
+    const others = backupsOfAnotherStore(named, null)
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    // A store that has just begun its backups: its first is a day away, so its first look is a quiet one.
+    startBackupState(bench.db, new Date(bench.clock.now()).toISOString())
+    bench.backups.start()
+
+    await after(bench, 60_000)
+
+    expect(backupsFolder(bench)).toEqual([])
+    expect(ownFolder(named)).toEqual(others)
+  })
+
+  test("after an erasure, prunes there the backups of its own store alone: another store's, and a file that cannot be read, stay", async () => {
+    const named = namedFolder()
+    const others = backupsOfAnotherStore(named, new Date(START - 10 * 86_400_000).toISOString())
+    const unreadable = backupAt(START - 86_400_000)
+    fs.writeFileSync(path.join(named, OWN_FOLDER, unreadable), "no database")
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    const first = await erasedTwoHoursAfterABackup(bench)
+    expect(ownFolder(named)).toEqual([...others, unreadable, first].sort())
+
+    await after(bench, 300_000)
+
+    const fresh = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([fresh])
+    expect(ownFolder(named)).toEqual([...others, unreadable, fresh].sort())
+    expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
+    expect(bench.logger.records.filter((record) => record.scope === "store")).toEqual([])
   })
 
   test("makes nothing while the folder named is not there and says so once, then copies the newest there at the next quiet look once it is back", async () => {

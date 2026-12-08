@@ -10,6 +10,7 @@ import {
   copyBeforeMigrating,
   immutableUrl,
   keepOnly,
+  keepOnlyOwn,
   newestBackup,
   placeCopy,
   pruneBackups,
@@ -836,5 +837,38 @@ describe("keepOnly", () => {
         fields: { file: copyName(0), error: "SystemError", code: "ERR_FS_EISDIR" }
       }
     ])
+  })
+})
+
+describe("keepOnlyOwn", () => {
+  const STARTED = "2026-11-01T09:00:00.000Z"
+
+  /** A file under a backup's name holding a record of erasures, of a store that began its backups at `startedAt`, or with none. */
+  function recordOnly(dir: string, name: string, startedAt: string | null): void {
+    const db = new DatabaseSync(path.join(dir, name))
+    try {
+      db.exec("CREATE TABLE backup_state (id INTEGER PRIMARY KEY, started_at TEXT NOT NULL)")
+      if (startedAt !== null) db.prepare("INSERT INTO backup_state (id, started_at) VALUES (1, ?)").run(startedAt)
+    } finally {
+      db.close()
+    }
+  }
+
+  test("deletes the backups of the store it is told of that it is not told to keep, and those of no other", () => {
+    const dir = tempDir()
+    for (const hours of [0, 1, 2]) recordOnly(dir, copyName(hours), STARTED)
+    recordOnly(dir, copyName(3), "2026-10-01T09:00:00.000Z")
+    recordOnly(dir, copyName(4), null)
+    const noRecord = new DatabaseSync(path.join(dir, copyName(5)))
+    noRecord.exec("CREATE TABLE note (body TEXT)")
+    noRecord.close()
+    fs.writeFileSync(path.join(dir, copyName(6)), "no database")
+    fs.writeFileSync(path.join(dir, "notes.txt"), "")
+    const logger = new MemoryLogger()
+
+    keepOnlyOwn(dir, new Set([copyName(2)]), STARTED, logger)
+
+    expect(fs.readdirSync(dir).sort()).toEqual([...[2, 3, 4, 5, 6].map(copyName), "notes.txt"].sort())
+    expect(logger.records).toEqual([])
   })
 })

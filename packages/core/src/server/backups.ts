@@ -12,6 +12,7 @@ import {
   CopyAbandonedError,
   CopyCheckFailedError,
   keepOnly,
+  keepOnlyOwn,
   newestBackup,
   placeCopy,
   pruneBackups,
@@ -266,8 +267,9 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     // In reach again, unless a copy into it failed since: whatever puts it out of reach next is said.
     if (named !== failedInto) outOfReachSaid = undefined
     const folder = path.join(named, SECOND_FOLDER_NAME)
-    // Pruned before the copy, so that a copy given up or failed leaves there no backup the data folder has pruned.
-    if (fs.existsSync(folder)) keepOnly(folder, backupNamesIn(paths.backupsDir), logger)
+    // Pruned before the copy, so that a copy given up or failed leaves there no backup the data folder has pruned. Only this
+    // store's go: another install's, or another data folder's that names the same folder, are not its to delete.
+    if (fs.existsSync(folder)) keepOnlyOwn(folder, backupNamesIn(paths.backupsDir), stateOf().startedAt, logger)
     const newest = newestBackup(paths.backupsDir)
     // A backup taken while an erasure is owed can hold what it erased.
     if (newest === undefined || stateOf().owedSince !== null) return true

@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { backup, DatabaseSync } from "node:sqlite"
 import { pathToFileURL } from "node:url"
+import { z } from "zod"
 import type { Clock } from "../platform/clock"
 import { errorCode, KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
@@ -24,6 +25,8 @@ const UNUSED_NAME = /^(kuroko-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.db)\.u
 const ALL_PAGES = 2_147_483_647
 // The tables that keep pages of their own, those of each full-text index among them; a virtual table keeps none.
 const ORDINARY_TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' AND rootpage > 0 ORDER BY name"
+// Checked as it is read: a backup in a folder the user names can come from anywhere.
+const STARTED_AT_SCHEMA = z.object({ startedAt: z.string() })
 
 /** Raised when a copy was given up because live work began or the core is stopping; nothing of it is left. */
 export class CopyAbandonedError extends KurokoError {}
@@ -235,6 +238,17 @@ export function keepOnly(dir: string, keep: ReadonlySet<string>, logger: Logger)
   }
 }
 
+/**
+ * Deletes, as `keepOnly` does, the backups in `dir` that `keep` does not hold and whose own record, read from the copy, says their
+ * store began its backups at `startedAt`: another store's backup, and one with no record or that cannot be read, stay.
+ */
+export function keepOnlyOwn(dir: string, keep: ReadonlySet<string>, startedAt: string, logger: Logger): void {
+  for (const name of fs.readdirSync(dir)) {
+    if (backupTakenAt(name) === undefined || keep.has(name)) continue
+    if (startedAtOf(path.join(dir, name)) === startedAt) tidyAway(dir, name, logger)
+  }
+}
+
 function backupPath({ dir, clock }: BackupOptions): string {
   return path.join(dir, `kuroko-${new Date(clock.now()).toISOString().replace(/[:.]/g, "-")}.db`)
 }
@@ -302,6 +316,23 @@ function nameCopy(unfinished: string, target: string): void {
     // Nothing runs between the check and the rename, and a copy's name is its time to the millisecond: no other copy takes it.
     if (fs.existsSync(target)) throw new KurokoError(`a copy named ${path.basename(target)} is already there`)
     fs.renameSync(unfinished, target)
+  }
+}
+
+/** When the store a copy was taken of began its backups, as the copy's own record says; undefined when it says nothing of it. */
+function startedAtOf(file: string): string | undefined {
+  try {
+    const copy = new DatabaseSync(immutableUrl(file), { readOnly: true })
+    try {
+      const recorded = copy.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'backup_state'").get() !== undefined
+      const row = recorded ? copy.prepare("SELECT started_at AS startedAt FROM backup_state WHERE id = 1").get() : undefined
+      return STARTED_AT_SCHEMA.safeParse(row).data?.startedAt
+    } finally {
+      copy.close()
+    }
+  } catch {
+    // A file that cannot be read is not known to be the store's own, and stays where it is.
+    return undefined
   }
 }
 

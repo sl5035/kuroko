@@ -112,6 +112,7 @@ export {
   CopyCheckFailedError,
   immutableUrl,
   keepOnly,
+  keepOnlyOwn,
   newestBackup,
   placeCopy,
   pruneBackups,
