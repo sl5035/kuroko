@@ -1,0 +1,299 @@
+import type { ModelRunner } from "../../models/types"
+import type { Cancel, Clock } from "../../platform/clock"
+import { KurokoError } from "../../platform/errors"
+import { errorFields, type Logger } from "../../platform/logger"
+import { newId, type Random } from "../../platform/random"
+import type { NameMatch } from "../../store/aliases"
+import { insertCandidate, settleCandidate, type AskKind, type CandidateEnding, type CandidateRecord } from "../../store/candidates"
+import type { Db } from "../../store/database"
+import type { MeetingChannel, MeetingLine } from "../../store/meetings"
+import { classify, type ClassifierResult } from "./classifier"
+import { namesIn, type NameLookup } from "./names"
+import { TRIGGER_PROMPT } from "./prompt"
+import { isCandidate, judgedText, readLine, type LineFeatures } from "./rules"
+
+/** The same channel's next line beginning within this long of the end of a turn with no end mark makes the two one turn. */
+export const SUPERSEDE_GAP_MS = 1_200
+/** A turn the classifier calls unfinished is joined to the channel's next turn when that begins within this long of its end. */
+export const UNFINISHED_KEEP_MS = 10_000
+/** The classifier is asked at most this often within any `CLASSIFIER_WINDOW_MS`. */
+export const CLASSIFIER_CALLS_PER_WINDOW = 12
+export const CLASSIFIER_WINDOW_MS = 60_000
+/** A candidate's work is cancelled this long after the session took its turn's end. */
+export const CANDIDATE_DEADLINE_MS = 8_000
+/** The lines before a candidate that the classifier is shown. */
+export const LINES_BEFORE = 6
+
+/** Why the work on a candidate was let go. */
+export type CandidateEnd = "superseded" | "declined" | "deadline" | "stopped"
+
+/** What a candidate's signal aborts with. */
+export class CandidateEndedError extends KurokoError {
+  constructor(readonly why: CandidateEnd) {
+    super(`the work on a candidate ended: ${why}`)
+  }
+}
+
+/** A turn of the other side that the rules took for a question, as the classifier is shown it. */
+export interface Candidate {
+  readonly id: string
+  readonly meetingId: string
+  /** The judged text: the turn's finals, after any earlier text joined to them, cut to the last 60 words. Held in memory only. */
+  readonly text: string
+  /** The first and the last line of the other side the text was taken from; the microphone's may be numbered between. */
+  readonly firstSeq: number
+  readonly lastSeq: number
+  /** Where the turn ended, in milliseconds into the meeting. */
+  readonly turnEndMs: number
+  readonly features: LineFeatures
+  /** The known things the text names, each found as one thing alone. */
+  readonly names: readonly NameMatch[]
+  /** Whether the text holds an earlier turn's. */
+  readonly joined: boolean
+  /** When the session took the turn's end, on the monotonic clock. */
+  readonly heardAt: number
+  /**
+   * Aborts with a CandidateEndedError 8,000 ms after `heardAt`, or sooner: when the channel's next line began within 1,200 ms
+   * of a turn with no end mark, when the classifier gave any verdict but `ask` or none, when the switch was off at an `ask` or
+   * at the channel's next turn end, or when the session paused or ended. What is ready by then is its receiver's to keep.
+   */
+  readonly signal: AbortSignal
+}
+
+/** Whoever prepares answers for candidates. Told on the core's thread; what it throws is logged and changes nothing. */
+export interface CandidateListener {
+  /**
+   * The classifier's request for the candidate is started and goes out once this returns: return at once, and begin what runs
+   * beside it, such as a search, after a turn of the event loop.
+   */
+  nominated(candidate: Candidate): void
+  /** The classifier found that the candidate asks for something the records could answer, and for what; told while the switch is on. */
+  asked(candidate: Candidate, kind: AskKind): void
+}
+
+/** What the session tells while it is live, and when it stops being live. None of it throws. */
+export interface QuestionWatch {
+  /** A finished line was stored, of either channel, an echo or not: the other side's first after a turn's end may join that turn. */
+  stored(line: MeetingLine): void
+  /** A channel's turn ended `atMs` into the meeting: a turn of the other side is judged now. */
+  turnEnded(meetingId: string, channel: MeetingChannel, atMs: number): void
+  /** The session paused or is ending: the work under way is let go, and nothing waits to be joined. */
+  stop(): void
+}
+
+export interface QuestionWatchDeps {
+  db: Db
+  clock: Clock
+  random: Random
+  logger: Logger
+  runner: Pick<ModelRunner, "stream">
+  lookUp: NameLookup
+  /** Whether the user has chips on: asked at each end of a turn of the other side and before an ask is handed on. */
+  enabled(): boolean
+  listener: CandidateListener
+}
+
+const SCOPE = "live"
+
+/** The other side's lines stored since its last turn's end. */
+interface Turn {
+  /** Where its first line begins, in milliseconds into the meeting. */
+  startMs: number
+  firstSeq: number
+  lastSeq: number
+  texts: string[]
+  /** The kept lines as they were when its first line was stored, oldest first. */
+  before: readonly MeetingLine[]
+}
+
+/** A candidate whose request was started, with its record as it now stands and what ends its work. */
+interface Work {
+  candidate: Candidate
+  record: CandidateRecord
+  controller: AbortController
+  cancelDeadline: Cancel
+}
+
+// What the record of a call still under way says once its candidate ends: a candidate is declined only after its reply.
+const UNANSWERED: Readonly<Record<Exclude<CandidateEnd, "declined">, CandidateRecord["outcome"]>> = {
+  superseded: "superseded",
+  stopped: "stopped",
+  deadline: "late"
+}
+
+/** Builds what watches a core's meetings for questions; it holds the meeting it was last told of, and the calls of the last minute. */
+export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
+  const { db, clock, random, logger, runner } = deps
+  let watched: string | null = null
+  let turn: Turn | null = null
+  // The last lines of either channel that are no echo, oldest first by number: an echo is the other side's line heard twice.
+  let kept: readonly MeetingLine[] = []
+  // When the classifier was asked within the last minute, on the monotonic clock.
+  let calls: number[] = []
+  // The candidates whose work has not ended.
+  const working = new Set<Work>()
+
+  /** Lets go of what the watch holds of one meeting before it is told of another. */
+  function follow(meetingId: string): void {
+    if (meetingId === watched) return
+    letGo()
+    watched = meetingId
+  }
+
+  function letGo(): void {
+    endAll()
+    turn = null
+    kept = []
+  }
+
+  function endAll(): void {
+    for (const work of [...working]) end(work, "stopped")
+  }
+
+  /** Reads a turn of the other side that has ended, and puts it to the classifier when the rules take it for a question. */
+  function judge(meetingId: string, ended: Turn, turnEndMs: number): void {
+    const text = judgedText(ended.texts)
+    const features = readLine(text)
+    if (!isCandidate(features)) return
+    const heardAt = clock.monotonic()
+    calls = calls.filter((at) => heardAt - at < CLASSIFIER_WINDOW_MS)
+    const { firstSeq, lastSeq } = ended
+    const { words, shape, mark } = features
+    const record: CandidateRecord = {
+      id: newId(clock, random),
+      meetingId,
+      firstSeq,
+      lastSeq,
+      turnEndMs,
+      words,
+      shape,
+      mark,
+      names: 0,
+      joined: false,
+      promptVersion: TRIGGER_PROMPT.version,
+      verdict: null,
+      kind: null,
+      outcome: "pending",
+      classifyMs: null,
+      createdAt: new Date(clock.now()).toISOString()
+    }
+    if (calls.length >= CLASSIFIER_CALLS_PER_WINDOW) {
+      // Names are looked up only for a candidate the classifier is asked about.
+      const rationed: CandidateRecord = { ...record, promptVersion: null, outcome: "rationed" }
+      write(rationed, () => insertCandidate(db, rationed))
+      logCandidate(rationed)
+      return
+    }
+    calls.push(heardAt)
+    const { id } = record
+    const controller = new AbortController()
+    const { signal } = controller
+    const candidate: Candidate = { id, meetingId, text, firstSeq, lastSeq, turnEndMs, features, names: [], joined: false, heardAt, signal }
+    const work: Work = {
+      candidate,
+      record,
+      controller,
+      cancelDeadline: clock.setTimeout(() => end(work, "deadline"), CANDIDATE_DEADLINE_MS)
+    }
+    // Started before the rest: the request goes out once the core's thread is free, so what follows comes out of its 2,500 ms.
+    void classify(runner, clock, { heard: text, before: ended.before }, { signal, purposeRef: id })
+      .then((result) => answered(work, result))
+      .catch((err: unknown) => threw(work, err))
+    const names = namesIn(text, deps.lookUp)
+    work.candidate = { ...candidate, names }
+    work.record = { ...work.record, names: names.length }
+    write(work.record, () => insertCandidate(db, work.record))
+    working.add(work)
+    tell(work, () => deps.listener.nominated(work.candidate))
+  }
+
+  /** Takes what the classifier made of a candidate whose work has not ended: a call is cancelled only when its candidate ends. */
+  function answered(work: Work, result: ClassifierResult): void {
+    if (!working.has(work) || result.outcome === "cancelled") return
+    const classifyMs = Math.round(result.tookMs)
+    if (result.outcome !== "judged") {
+      settle(work, { outcome: result.outcome, verdict: null, kind: null, classifyMs }, result.failure)
+      end(work, "declined")
+      return
+    }
+    const { verdict, kind } = result
+    settle(work, { outcome: "judged", verdict, kind, classifyMs })
+    if (verdict !== "ask" || kind === null) end(work, "declined")
+    else if (!deps.enabled()) end(work, "stopped")
+    else tell(work, () => deps.listener.asked(work.candidate, kind))
+  }
+
+  /** What neither the classifier nor the taking of its answer was to throw: a candidate still asked fails, and its work ends. */
+  function threw(work: Work, err: unknown): void {
+    if (working.has(work) && work.record.outcome === "pending") {
+      settle(work, { outcome: "failed", verdict: null, kind: null, classifyMs: null }, "error")
+    }
+    logger.error(SCOPE, "classify_failed", { ...idsOf(work.record), ...errorFields(err) })
+    end(work, "declined")
+  }
+
+  /** Ends a candidate's work once: its deadline is cancelled, its signal aborted, and the record of a call under way settled. */
+  function end(work: Work, why: CandidateEnd): void {
+    if (!working.delete(work)) return
+    work.cancelDeadline()
+    work.controller.abort(new CandidateEndedError(why))
+    if (work.record.outcome !== "pending" || why === "declined") return
+    settle(work, { outcome: UNANSWERED[why], verdict: null, kind: null, classifyMs: null }, why === "deadline" ? "timeout" : undefined)
+  }
+
+  function settle(work: Work, ending: CandidateEnding, failure?: string): void {
+    work.record = { ...work.record, ...ending }
+    write(work.record, () => settleCandidate(db, work.record.id, ending))
+    logCandidate(work.record, failure)
+  }
+
+  /** Writes a candidate's row; a row that cannot be written is logged, and changes nothing else. */
+  function write(record: CandidateRecord, change: () => void): void {
+    try {
+      change()
+    } catch (err) {
+      // An isolation boundary: a candidate goes on as it was, whether or not its row could be written.
+      logger.error(SCOPE, "candidate_not_recorded", { ...idsOf(record), ...errorFields(err) })
+    }
+  }
+
+  function logCandidate(record: CandidateRecord, failure?: string): void {
+    const { outcome, verdict, kind, words, shape, mark, names, joined, classifyMs } = record
+    logger.info(SCOPE, "candidate", { ...idsOf(record), outcome, verdict, kind, words, shape, mark, names, joined, classifyMs, failure })
+  }
+
+  function tell(work: Work, call: () => void): void {
+    try {
+      call()
+    } catch (err) {
+      // An isolation boundary: whoever prepares answers can neither hold up nor undo what the watch has decided.
+      logger.error(SCOPE, "candidate_listener_failed", { ...idsOf(work.record), ...errorFields(err) })
+    }
+  }
+
+  return {
+    stored(line) {
+      follow(line.meetingId)
+      if (line.channel === "system") {
+        turn ??= { startMs: line.startMs, firstSeq: line.seq, lastSeq: line.seq, texts: [], before: kept }
+        turn.lastSeq = line.seq
+        turn.texts.push(line.text)
+      }
+      if (!line.echo) kept = [...kept, line].sort((a, b) => a.seq - b.seq).slice(-LINES_BEFORE)
+    },
+    turnEnded(meetingId, channel, atMs) {
+      follow(meetingId)
+      const ended = turn
+      if (channel !== "system" || ended === null) return
+      turn = null
+      if (deps.enabled()) judge(meetingId, ended, atMs)
+      else endAll()
+    },
+    stop: letGo
+  }
+}
+
+/** What names a candidate in a line of the log. */
+function idsOf({ meetingId, id }: CandidateRecord): { meetingId: string; candidateId: string } {
+  return { meetingId, candidateId: id }
+}
