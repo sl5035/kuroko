@@ -1,5 +1,4 @@
 import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test"
-import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -10,6 +9,7 @@ import { standInMicrophone, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "./microph
 import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
+export { openedWithStandInKey, sealedWithStandInKey } from "./keychain"
 export { filesHolding } from "./scan"
 
 const APP_FOLDER = path.resolve(__dirname, "../..")
@@ -231,16 +231,6 @@ export async function windowAt(app: ElectronApplication, ending: string): Promis
   await expect.poll(() => (found = app.windows().find((page) => page.url().endsWith(ending))) !== undefined).toBe(true)
   if (found === undefined) throw new Error(`the app has no window at an address that ends ${ending}`)
   return found
-}
-
-/**
- * Opens what Chromium sealed with its stand-in for the Keychain's key, the way Chromium does: the key is derived from a
- * fixed password, and the seal begins with the version of the scheme. A seal made with any other key does not open.
- */
-export function openedWithStandInKey(sealed: Buffer): string {
-  const key = crypto.pbkdf2Sync("mock_password", "saltysalt", 1003, 16, "sha1")
-  const opening = crypto.createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, " "))
-  return Buffer.concat([opening.update(sealed.subarray("v10".length)), opening.final()]).toString()
 }
 
 /** Connects as a client of its own, as soon as a core serves the socket; the connection has what that core said in its hello. */

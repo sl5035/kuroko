@@ -8,6 +8,7 @@ import { answerLinear } from "@kuroko/core/linear-stand-in"
 import { SETTINGS } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
+import { openedWithStandInKey, sealedWithStandInKey } from "../e2e/support/keychain"
 import { launches } from "../e2e/support/launches"
 import { linearStandInServer } from "../e2e/support/linearServer"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
@@ -281,6 +282,20 @@ describe("the search of a data folder for a key", () => {
       expect(() => filesHolding(folder, key)).toThrow(`the shell's logger cuts ${key} short`)
     }
   )
+})
+
+// A test of the whole app reads the vault's file as the shell sealed it, and writes one for the shell to find at its start.
+describe("the seal of Chromium's stand-in for the Keychain's key", () => {
+  // Longer than a block of the cipher, so that the blocks are chained and the last one is padded.
+  const TEXT = "made-up-key-for-this-test-0123456789"
+
+  it("begins with the version of the scheme, hides the text, and opens to the text it sealed", () => {
+    const sealed = sealedWithStandInKey(TEXT)
+
+    expect(sealed.subarray(0, "v10".length).toString()).toBe("v10")
+    expect(sealed.includes(TEXT)).toBe(false)
+    expect(openedWithStandInKey(sealed)).toBe(TEXT)
+  })
 })
 
 // The provider a test of the whole app has its core ask in OpenAI's place, reached here on this Mac as a core reaches it.

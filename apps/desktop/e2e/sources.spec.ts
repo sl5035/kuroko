@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { homePaths, type CoreConnection } from "@kuroko/core/client"
@@ -12,6 +13,7 @@ import {
   MODEL_KEY,
   openedWithStandInKey,
   quitApp,
+  sealedWithStandInKey,
   showSection,
   test,
   windowAt
@@ -32,6 +34,21 @@ const CARD_FORM = "Who has the card form retry?"
 const CARD_FORM_LINE = "Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist)"
 /** The issue that says so, as the tracker titles it. */
 const ISSUE_TITLE = "ENG-2 Retry the card form once"
+/** Two accounts of the made-up workspace, each under a name and with a made-up key of its own, in the order they are added. */
+const TWO_ACCOUNTS = [
+  { label: "Linear one", key: "made-up-key-for-linear-one" },
+  { label: "Linear two", key: "made-up-key-for-linear-two" }
+] as const
+/** What is typed into the second account's form for a new credential, which is never sent. */
+const TYPED = "typed-but-not-sent"
+/** A meeting a client keeps, which the core then lists as a source of its own. */
+const KEPT_MEETING = { title: "Card form hand-over", line: "the retry moves to the new card form on friday" }
+/** What the command line calls the account it makes before the app starts. */
+const NEVER_SET_UP = "Never set up"
+/** An account id of 26 characters of Crockford's base 32 that no core made, under which a vault entry is left. */
+const GONE_ACCOUNT = "01KR".padEnd(26, "0")
+/** The repository's folder, which the command line is run from. */
+const REPOSITORY = path.resolve(__dirname, "../../..")
 
 type Account = MethodResult<"sources.list">["accounts"][number]
 
@@ -75,6 +92,11 @@ function shownAs(stream: string, team: { id: string; name: string }): string {
 function vaultNames(home: string): string[] {
   const file = path.join(home, "vault.json")
   return fs.existsSync(file) ? Object.keys(JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>) : []
+}
+
+/** The tests' own environment without a variable that hands a command a credential, a provider's key or a data folder. */
+function withoutKeysOrFolder(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^KUROKO_|_API_KEY$/.test(name)))
 }
 
 test("a Linear account added in Settings is checked and read from a stand-in, answers a question about one of its issues, pauses, and leaves nothing of itself once removed", async ({
@@ -217,4 +239,98 @@ test("a Linear account added in Settings is checked and read from a stand-in, an
   await quitApp(app)
   expect(filesHolding(home, LINEAR_KEY)).toEqual([])
   expect(loggedOf(home, ["wren-lattice", "Lindqvist", "Bram Osei"])).toEqual([])
+})
+
+test("removing one of two accounts leaves the other's open form as it was, and the kept meetings' row has no control", async ({
+  home,
+  launchApp,
+  linear
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  // A client of the test's own has the stand-in answer the accounts' checks, and keeps a meeting, which is read as a source too.
+  const client = await connectWhenServed(homePaths(home).socket)
+  await client.call("settings.set", { changes: { "sources.endpoints": { linear: linear.url } } })
+  await client.call("session.start", { source: "transcript", keep: true, title: KEPT_MEETING.title })
+  await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: KEPT_MEETING.line, startMs: 0, endMs: 4_000 })
+  await client.call("session.finish", {})
+  const keptMeetings = async (): Promise<string | undefined> =>
+    (await client.call("sources.list", {})).accounts.find(({ source }) => source === "meeting")?.label
+  await expect.poll(keptMeetings, { timeout: CORE_READY_MS }).toBeDefined()
+  const meetings = await keptMeetings()
+  if (meetings === undefined) throw new Error("the core lists no account of the meetings it keeps")
+
+  // The core reads the kept meetings itself, and runs no account for them: their row has nothing to press.
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Sources")
+  const kept = settings.getByRole("region", { name: meetings, exact: true })
+  await expect(kept).toBeVisible({ timeout: ASKED_AGAIN_MS })
+  await expect(kept.getByRole("button")).toHaveCount(0)
+
+  // Two accounts added through the form, each checked by the form's own request.
+  const adding = settings.getByRole("form", { name: "Add a source" })
+  for (const { label, key } of TWO_ACCOUNTS) {
+    await adding.getByRole("textbox", { name: "Name", exact: true }).fill(label)
+    await adding.getByLabel("personal API key", { exact: true }).fill(key)
+    await adding.getByRole("button", { name: "Add", exact: true }).click()
+    const added = settings.getByRole("region", { name: label, exact: true })
+    await expect(added.getByText(`Acts as ${VIEWER}`, { exact: true })).toBeVisible({ timeout: ASKED_AGAIN_MS })
+  }
+  // The rows follow the core's order, the order the accounts were made in: the first one's row is above the second's.
+  const labels = async (): Promise<string[]> => (await client.call("sources.list", {})).accounts.map(({ label }) => label)
+  expect(await labels()).toEqual([meetings, ...TWO_ACCOUNTS.map(({ label }) => label)])
+  const [first, second] = TWO_ACCOUNTS.map(({ label }) => settings.getByRole("region", { name: label, exact: true }))
+
+  // The second's form for a new credential is open with something typed in it when the first is removed.
+  await second.getByRole("button", { name: "Replace the credential…", exact: true }).click()
+  const replacing = second.getByRole("form", { name: "Replace the credential of Linear two" })
+  const typed = replacing.getByLabel("personal API key", { exact: true })
+  await typed.fill(TYPED)
+  await first.getByRole("button", { name: "Remove…", exact: true }).click()
+  await first.getByRole("button", { name: "Remove Linear one", exact: true }).click()
+
+  // Each row is its account's: the second's is the one it was, with its form open and what was typed still in it.
+  await expect(first).toHaveCount(0)
+  expect(await labels()).toEqual([meetings, "Linear two"])
+  await expect(replacing).toBeVisible()
+  await expect(typed).toHaveValue(TYPED)
+  client.close()
+})
+
+test("on its next start the app removes an account that was never set up and drops a credential whose account is gone", async ({
+  home,
+  launchApp
+}) => {
+  // Both are staged before the app starts. A running shell drops an entry whose account is gone at every look, a removal's own among
+  // them, and removes an account never set up only in a connection's first look: neither could be staged through a running app.
+  const made = JSON.parse(
+    execFileSync("pnpm", ["--silent", "kuroko", "sources", "connect", "linear", "--label", NEVER_SET_UP, "--home", home, "--json"], {
+      cwd: REPOSITORY,
+      encoding: "utf8",
+      env: withoutKeysOrFolder(process.env)
+    })
+  ) as { accountId: string; notSet: string[] }
+  // With no credential to hand over and no core serving the folder, the command made the account on a core of its own.
+  expect(made).toEqual({ accountId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/), notSet: ["KUROKO_SOURCE_LINEAR_API_KEY"] })
+  const orphaned = { [`source.${GONE_ACCOUNT}.apiKey`]: `enc:${sealedWithStandInKey("made-up-orphaned-credential").toString("base64")}` }
+  fs.writeFileSync(path.join(home, "vault.json"), JSON.stringify(orphaned), { mode: 0o600 })
+
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const client = await connectWhenServed(homePaths(home).socket)
+  await expect.poll(async () => (await client.call("sources.list", {})).accounts, { timeout: CORE_READY_MS }).toEqual([])
+  // The shell says which account it removed for want of a credential, by its id alone.
+  const removed = `[sources] account without a credential removed ${JSON.stringify({ accountId: made.accountId })}`
+  const shellLog = path.join(homePaths(home).logsDir, "shell.log")
+  await expect.poll(() => fs.readFileSync(shellLog, "utf8").includes(removed), { timeout: CORE_READY_MS }).toBe(true)
+  await expect
+    .poll(() => vaultNames(home).filter((name) => name.startsWith(`source.${GONE_ACCOUNT}.`)), { timeout: CORE_READY_MS })
+    .toEqual([])
+  client.close()
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Sources")
+  await expect(settings.getByText(NO_SOURCE, { exact: true })).toBeVisible()
+  await expect(settings.getByRole("region", { name: NEVER_SET_UP, exact: true })).toHaveCount(0)
 })
