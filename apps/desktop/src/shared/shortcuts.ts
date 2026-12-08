@@ -56,7 +56,8 @@ export interface PressedKeys {
 }
 
 /** What a press means to the recorder. */
-export type Pressed = { shortcut: string } | { waiting: true } | { cancel: true } | { refused: "no_modifier" | "unknown_key" }
+export type Pressed =
+  { shortcut: string } | { waiting: true } | { cancel: true } | { refused: "no_modifier" | "no_control_or_option" | "unknown_key" }
 
 // The flag a press sets for each modifier held: ⌘ is the meta key, which CommandOrControl stands for on a Mac.
 const HELD_BY: Record<(typeof SHORTCUT_MODIFIERS)[number], "ctrlKey" | "altKey" | "shiftKey" | "metaKey"> = {
@@ -78,6 +79,8 @@ export function shortcutOf(keys: PressedKeys): Pressed {
   if (key === undefined) return { refused: "unknown_key" }
   // Shift with a key types a capital in every app.
   if (modifiers.every((modifier) => modifier === "Shift")) return { refused: "no_modifier" }
+  // A shortcut takes its keys from every app, and ⌘ with a key is how other apps copy, save and quit.
+  if (!modifiers.includes("Control") && !modifiers.includes("Alt")) return { refused: "no_control_or_option" }
   return { shortcut: [...modifiers, key].join("+") }
 }
 

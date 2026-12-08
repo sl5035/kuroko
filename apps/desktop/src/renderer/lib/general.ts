@@ -229,7 +229,11 @@ export type ShortcutProblem = Extract<Pressed, { refused: string }> | { refused:
 export function shortcutProblemInWords(problem: ShortcutProblem): string {
   switch (problem.refused) {
     case "no_modifier":
-      return t("Hold ⌘, ⌃ or ⌥ with the key.")
+      return t("Hold ⌃ or ⌥ with the key.")
+    case "no_control_or_option":
+      return t(
+        "Hold ⌃ or ⌥ as well: a shortcut takes its keys away from every app while Kuroko runs, and ⌘ with a key is how other apps copy, save and quit."
+      )
     case "unknown_key":
       return t("Kuroko can't use that key in a shortcut.")
     case "taken":

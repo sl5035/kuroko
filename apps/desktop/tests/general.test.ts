@@ -405,8 +405,11 @@ describe("the action that already has the keys pressed", () => {
 })
 
 describe("what is said of keys the recorder did not take", () => {
-  it("is which modifiers to hold, that the key can't be used, or which action already has the keys", () => {
-    expect(shortcutProblemInWords({ refused: "no_modifier" })).toBe("Hold ⌘, ⌃ or ⌥ with the key.")
+  it("is which modifiers to hold, and why ⌘ will not do without ⌃ or ⌥, that the key can't be used, or which action already has the keys", () => {
+    expect(shortcutProblemInWords({ refused: "no_modifier" })).toBe("Hold ⌃ or ⌥ with the key.")
+    expect(shortcutProblemInWords({ refused: "no_control_or_option" })).toBe(
+      "Hold ⌃ or ⌥ as well: a shortcut takes its keys away from every app while Kuroko runs, and ⌘ with a key is how other apps copy, save and quit."
+    )
     expect(shortcutProblemInWords({ refused: "unknown_key" })).toBe("Kuroko can't use that key in a shortcut.")
     expect(shortcutProblemInWords({ refused: "taken", by: "toggleAll", keys: "Control+Alt+K" })).toBe(
       "⌃⌥K is already the shortcut for Hide or show Kuroko."
@@ -434,6 +437,7 @@ describe("every one of General's texts", () => {
       ...SHORTCUT_ROWS.map(({ label }) => label),
       SCREENSHOT_NOTE,
       shortcutProblemInWords({ refused: "no_modifier" }),
+      shortcutProblemInWords({ refused: "no_control_or_option" }),
       shortcutProblemInWords({ refused: "unknown_key" }),
       // The others name a provider, a microphone, keys or an action, so the list holds them as they are written.
       "{name} (Bluetooth)",

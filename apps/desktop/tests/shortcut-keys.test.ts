@@ -113,18 +113,18 @@ const RECORDED_CODES = [
 
 describe("what a press writes", () => {
   it("is the modifiers held and the key, in the order macOS shows them", () => {
-    expect(shortcutOf(press("KeyK", "metaKey"))).toEqual({ shortcut: "CommandOrControl+K" })
+    expect(shortcutOf(press("KeyK", "metaKey", "ctrlKey"))).toEqual({ shortcut: "Control+CommandOrControl+K" })
     expect(shortcutOf(press("KeyK", "metaKey", "shiftKey", "altKey", "ctrlKey"))).toEqual({
       shortcut: "Control+Alt+Shift+CommandOrControl+K"
     })
     expect(shortcutOf(press("KeyK", "ctrlKey"))).toEqual({ shortcut: "Control+K" })
     expect(shortcutOf(press("KeyK", "altKey"))).toEqual({ shortcut: "Alt+K" })
-    expect(shortcutOf(press("KeyK", "metaKey", "shiftKey"))).toEqual({ shortcut: "Shift+CommandOrControl+K" })
+    expect(shortcutOf(press("KeyK", "metaKey", "shiftKey", "altKey"))).toEqual({ shortcut: "Alt+Shift+CommandOrControl+K" })
   })
 
   it("names the key as Electron does: an arrow, a mark, a key of the keypad, a function key, a digit, the space bar", () => {
-    const written = ["ArrowUp", "Comma", "Numpad5", "F12", "Digit5", "Space"].map((code) => shortcutOf(press(code, "metaKey")))
-    expect(written).toEqual(["Up", ",", "num5", "F12", "5", "Space"].map((key) => ({ shortcut: `CommandOrControl+${key}` })))
+    const written = ["ArrowUp", "Comma", "Numpad5", "F12", "Digit5", "Space"].map((code) => shortcutOf(press(code, "ctrlKey")))
+    expect(written).toEqual(["Up", ",", "num5", "F12", "5", "Space"].map((key) => ({ shortcut: `Control+${key}` })))
   })
 
   it("is nothing yet while only modifiers are pressed, on either side", () => {
@@ -154,6 +154,20 @@ describe("what a press writes", () => {
     expect(shortcutOf(press("KeyK", "shiftKey"))).toEqual({ refused: "no_modifier" })
   })
 
+  // A shortcut takes its keys from every app, and ⌘ with a key is how other apps copy, save and quit.
+  it("is a shortcut for a key with ⌃ alone or ⌥ alone, and refused for one with ⇧ alone or ⌘ alone", () => {
+    expect(shortcutOf(press("KeyK", "ctrlKey"))).toEqual({ shortcut: "Control+K" })
+    expect(shortcutOf(press("KeyK", "altKey"))).toEqual({ shortcut: "Alt+K" })
+    expect(shortcutOf(press("KeyK", "shiftKey"))).toEqual({ refused: "no_modifier" })
+    expect(shortcutOf(press("KeyK", "metaKey"))).toEqual({ refused: "no_control_or_option" })
+  })
+
+  it("takes ⇧ and ⌘ beside ⌃ or ⌥, and refuses the two together without either", () => {
+    expect(shortcutOf(press("KeyK", "ctrlKey", "shiftKey", "metaKey"))).toEqual({ shortcut: "Control+Shift+CommandOrControl+K" })
+    expect(shortcutOf(press("KeyK", "altKey", "shiftKey", "metaKey"))).toEqual({ shortcut: "Alt+Shift+CommandOrControl+K" })
+    expect(shortcutOf(press("KeyK", "shiftKey", "metaKey"))).toEqual({ refused: "no_control_or_option" })
+  })
+
   // Holding a modifier would not make such a key one a shortcut can end in.
   it("is refused as a key Kuroko can't use for a code outside the table, whatever is held", () => {
     expect(shortcutOf(press("IntlBackslash", "metaKey"))).toEqual({ refused: "unknown_key" })
@@ -161,13 +175,15 @@ describe("what a press writes", () => {
     expect(shortcutOf(press("CapsLock", "ctrlKey"))).toEqual({ refused: "unknown_key" })
   })
 
-  it("is for every code of the table and each of the 15 sets of modifiers a shortcut the settings window may set, but Shift alone", () => {
+  it("is for every code of the table a shortcut the settings window may set with each of the 12 sets of modifiers that hold ⌃ or ⌥, and refused with the other 3", () => {
     const sets = Array.from({ length: 15 }, (_, index) => FLAGS.filter((_, place) => ((index + 1) >> place) & 1))
     for (const code of RECORDED_CODES) {
       for (const held of sets) {
         const pressed = shortcutOf(press(code, ...held))
-        if (held.length === 1 && held[0] === "shiftKey") expect(pressed, code).toEqual({ refused: "no_modifier" })
-        else expect("shortcut" in pressed && isShortcut(pressed.shortcut), `${held.join("+")} ${code}`).toBe(true)
+        const named = `${held.join("+")} ${code}`
+        const withControlOrOption = held.includes("ctrlKey") || held.includes("altKey")
+        if (withControlOrOption) expect("shortcut" in pressed && isShortcut(pressed.shortcut), named).toBe(true)
+        else expect(pressed, named).toEqual({ refused: held.includes("metaKey") ? "no_control_or_option" : "no_modifier" })
       }
     }
   })
