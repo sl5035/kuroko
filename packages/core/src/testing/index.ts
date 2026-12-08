@@ -24,6 +24,7 @@ export {
   type RecordedExchange,
   type RecordedResponse,
   type SeenRequest,
+  type StandIn,
   type UnreachableExchange
 } from "./recordedHttp"
 export {

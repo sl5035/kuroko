@@ -8,6 +8,8 @@ import {
   UnrecordedRequestError,
   type RecordedExchange,
   type RecordedResponse,
+  type SeenRequest,
+  type StandIn,
   type UnreachableExchange
 } from "../../src/testing/index"
 
@@ -38,6 +40,21 @@ function post(url: string, requestBody: string | undefined, responseBody: string
 function answering(response: RecordedResponse): { http: RecordedHttp; clock: FakeClock } {
   const clock = new FakeClock(1_796_540_000_000)
   return { clock, http: recorded([{ request: { method: "GET", url: ITEMS }, response }], clock) }
+}
+
+/** A stand-in that answers every request it is handed with `response`, and the requests it was handed, in order. */
+function standingIn(response: RecordedResponse | undefined): { standIn: StandIn; handed: SeenRequest[] } {
+  const handed: SeenRequest[] = []
+  const standIn: StandIn = (request) => {
+    handed.push(request)
+    return response
+  }
+  return { standIn, handed }
+}
+
+/** The double with the same hosts allowed, which hands what no unused recording answers to the stand-in. */
+function behind(standIn: StandIn, exchanges: RecordedExchange[] = [], clock = new FakeClock()): RecordedHttp {
+  return new RecordedHttp(exchanges, { allowList: createAllowList(ALLOWED), clock, logger: new MemoryLogger(), standIn })
 }
 
 /** What a promise rejects with, or undefined when it resolves. */
@@ -562,5 +579,92 @@ describe("RecordedHttp", () => {
 
     expect(building).toThrow(KurokoError)
     expect(building).toThrow(new RegExp(`^the recording for GET api\\.example\\.com cannot be played back: status ${response.status}$`))
+  })
+})
+
+describe("RecordedHttp with a stand-in", () => {
+  test("refuses a request to a host the allow-list refuses as it does without one, and never hands it to the stand-in", async () => {
+    const { standIn, handed } = standingIn({ status: 200, body: "stood in" })
+    const logger = new MemoryLogger()
+    const http = new RecordedHttp([], { allowList: createAllowList(ALLOWED), clock: new FakeClock(), logger, standIn })
+
+    await expect(http.fetch("https://unlisted.example.invalid/v1/items")).rejects.toThrow(HostNotAllowedError)
+
+    expect(handed).toEqual([])
+    expect(http.requests).toEqual([])
+    expect(logger.records).toEqual([{ level: "warn", scope: "http", event: "refused", fields: { host: "unlisted.example.invalid" } }])
+  })
+
+  test("plays a recording that answers a request, and hands the stand-in only what no unused recording answers", async () => {
+    const { standIn, handed } = standingIn({ status: 200, body: "stood in" })
+    const http = behind(standIn, [get(ITEMS, "recorded")])
+
+    const first = await (await http.fetch(ITEMS)).text()
+    const handedFirst = handed.length
+    const second = await (await http.fetch(ITEMS)).text()
+
+    expect([first, handedFirst]).toEqual(["recorded", 0])
+    expect(second).toBe("stood in")
+    expect(handed.map(({ url }) => url)).toEqual([ITEMS])
+  })
+
+  test("answers a request no recording answers with the stand-in's status, headers and body, and keeps it among the requests", async () => {
+    const answer = { status: 201, headers: { "content-type": "application/json", etag: '"v7"' }, body: '{"items":[1,2]}' }
+    const { standIn, handed } = standingIn(answer)
+    const http = behind(standIn)
+
+    const response = await http.fetch(ITEMS, { method: "POST", headers: { Authorization: "made-up" }, body: '{"query":"items"}' })
+
+    expect(response.status).toBe(201)
+    expect(response.headers.get("etag")).toBe('"v7"')
+    expect(await response.json()).toEqual({ items: [1, 2] })
+    const asked = { method: "POST", url: ITEMS, headers: expect.objectContaining({ authorization: "made-up" }), body: '{"query":"items"}' }
+    expect(http.requests).toEqual([{ ...asked, signal: null }])
+    expect(handed).toEqual([{ ...asked, signal: null }])
+  })
+
+  test("a request the stand-in leaves unanswered fails as unrecorded, naming its method and host alone, and is kept all the same", async () => {
+    const { standIn, handed } = standingIn(undefined)
+    const http = behind(standIn)
+
+    const failure = await failureOf(http.fetch(`${ITEMS}?token=abc123`))
+
+    expect(failure).toBeInstanceOf(UnrecordedRequestError)
+    expect(failure).toMatchObject({ message: "no unused recording answers GET api.example.com" })
+    expect(http.requests.map(({ url }) => url)).toEqual([`${ITEMS}?token=abc123`])
+    expect(handed).toHaveLength(1)
+  })
+
+  test("holds the stand-in's response back for its afterMs on the double's clock, and not a millisecond less", async () => {
+    const clock = new FakeClock(1_796_540_000_000)
+    const http = behind(standingIn({ status: 200, body: "late", afterMs: 2_500 }).standIn, [], clock)
+    let arrived = false
+
+    const asking = http.fetch(ITEMS).then((response) => {
+      arrived = true
+      return response.text()
+    })
+    await clock.turn()
+    clock.advance(2_499)
+    await clock.turn()
+    const justBefore = arrived
+    clock.advance(1)
+
+    expect(await asking).toBe("late")
+    expect([justBefore, arrived]).toEqual([false, true])
+  })
+
+  test("reads a profiled host's budgets from the stand-in's headers as from a recording's", async () => {
+    const allowList = createAllowList()
+    allowList.allow("api.example.com", WINDOWED)
+    const headers = { "x-ratelimit-remaining": "4999", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }
+    const { standIn } = standingIn({ status: 200, headers })
+    const http = new RecordedHttp([], { allowList, clock: new FakeClock(), logger: new MemoryLogger(), standIn })
+
+    const before = http.rateLimit("api.example.com", "core")
+    await http.fetch(ITEMS)
+
+    expect(before).toEqual({ remaining: null, resetAt: null, retryAt: null })
+    expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4999, resetAt: 1_796_542_102_000, retryAt: null })
   })
 })

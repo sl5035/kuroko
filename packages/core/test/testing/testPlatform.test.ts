@@ -56,6 +56,20 @@ describe("createTestPlatform", () => {
     platform.http.assertAllUsed()
   })
 
+  test("its HTTP double hands the stand-in a test names what no recording answers, once the platform's allow-list holds the host", async () => {
+    const url = "https://api.example.com/v1/items"
+    const platform = createTestPlatform({
+      recordings: [{ request: { method: "GET", url }, response: { status: 200, body: "recorded" } }],
+      standIn: ({ method }) => ({ status: 200, body: `stood in for a ${method}` })
+    })
+
+    await expect(platform.http.fetch(url)).rejects.toThrow(HostNotAllowedError)
+    platform.allowList.allow("api.example.com")
+
+    expect(await (await platform.http.fetch(url)).text()).toBe("recorded")
+    expect(await (await platform.http.fetch(url)).text()).toBe("stood in for a GET")
+  })
+
   test("its random source is seeded with 1, so every run draws the same values", () => {
     const { random } = createTestPlatform()
     const expected = seededRandom(1)

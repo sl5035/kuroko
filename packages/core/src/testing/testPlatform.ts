@@ -8,7 +8,7 @@ import { memorySecrets, type Secrets } from "../platform/secrets"
 import { FakeClock } from "./fakeClock"
 import { fakeLoopDelay } from "./fakeLoopDelay"
 import { MemoryLogger } from "./memoryLogger"
-import { RecordedHttp, type RecordedExchange } from "./recordedHttp"
+import { RecordedHttp, type RecordedExchange, type StandIn } from "./recordedHttp"
 import { ScriptedSockets } from "./scriptedSockets"
 import { assertTemporaryHome } from "./tempHome"
 
@@ -26,8 +26,10 @@ export interface TestPlatformOptions {
   allowList?: AllowList
   secrets?: Secrets
   loopDelay?: LoopDelay
-  /** What the HTTP double plays back; with none, any request to an allowed host fails as unrecorded. */
+  /** What the HTTP double plays back; with none, and no stand-in, any request to an allowed host fails as unrecorded. */
   recordings?: RecordedExchange[]
+  /** What answers the HTTP double's requests that no recording answers, as a stand-in server on this Mac would. */
+  standIn?: StandIn
 }
 
 // Found from this file's own place, not the working directory, so it is the same folder wherever the tests are run from.
@@ -46,7 +48,7 @@ export function createTestPlatform(options: TestPlatformOptions = {}): TestPlatf
     random: options.random ?? seededRandom(1),
     logger,
     allowList,
-    http: new RecordedHttp(options.recordings ?? [], { allowList, clock, logger }),
+    http: new RecordedHttp(options.recordings ?? [], { allowList, clock, logger, standIn: options.standIn }),
     sockets: new ScriptedSockets({ allowList, logger }),
     secrets: options.secrets ?? memorySecrets(),
     loopDelay: options.loopDelay ?? fakeLoopDelay(),
