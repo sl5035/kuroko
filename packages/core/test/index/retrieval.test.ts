@@ -109,6 +109,11 @@ async function untilItWaitsForTheVector(): Promise<void> {
   await turnOfTheClock()
 }
 
+/** Lets the provider's call that a search or a round gave up end, which it does after they have: what its end logs is there by then. */
+async function untilTheCallItGaveUpHasEnded(): Promise<void> {
+  await eventLoopTurn()
+}
+
 describe("a search", () => {
   test("fuses what keyword search and search by meaning find, best first, and names the legs that found each hit", async () => {
     const { bench, models, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
@@ -473,6 +478,7 @@ describe("search by meaning is cut off", () => {
     const asked = signal?.aborted
     bench.clock.advance(1)
     const result = await search
+    await untilTheCallItGaveUpHasEnded()
 
     expect([before, asked]).toEqual([false, false])
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "timed_out" })
@@ -483,6 +489,7 @@ describe("search by meaning is cut off", () => {
 
   test("and an answer that comes after all changes nothing", async () => {
     const { bench, models, retrieve } = await searching([KEYS, ROLLOUT])
+    models.ignoresAbort = true
     const provider = gate()
     models.script.push(provider.opened)
     const search = retrieve({ query: "rollout on monday", limit: 10 })
@@ -612,6 +619,7 @@ describe("a search that is cancelled", () => {
     cancelling.abort(new Error("the question was withdrawn"))
 
     await expect(search).rejects.toThrow("the question was withdrawn")
+    await untilTheCallItGaveUpHasEnded()
     expect(before).toBe(false)
     expect(models.calls[0]?.signal?.aborted).toBe(true)
     expect(logger.records).toEqual([])
@@ -782,6 +790,7 @@ describe("the vectors of a round's searches", () => {
     const asked = signal?.aborted
     bench.clock.advance(1)
     const vectors = await making
+    await untilTheCallItGaveUpHasEnded()
 
     expect([before, asked]).toEqual([false, false])
     expect(vectors).toEqual(ROUND.map(() => "timed_out"))
@@ -847,6 +856,7 @@ describe("the vectors of a round's searches", () => {
     cancelling.abort(new Error("the question was withdrawn"))
 
     await expect(making).rejects.toThrow("the question was withdrawn")
+    await untilTheCallItGaveUpHasEnded()
     expect(before).toBe(false)
     expect(models.calls[0]?.signal?.aborted).toBe(true)
     expect(logger.records).toEqual([])
