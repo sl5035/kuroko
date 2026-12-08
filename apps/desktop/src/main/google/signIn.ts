@@ -1,6 +1,6 @@
 import { t } from "../../shared/i18n"
 import type { GoogleConnectReply, GoogleSignInFailure } from "../../shared/ipc"
-import type { Logger } from "../services/logger"
+import { errorLabel, type Logger } from "../services/logger"
 import type { SourceAccounts } from "../sources/accounts"
 import { CONSENT_LIMIT_MS, openLoopback } from "./loopback"
 import {
@@ -95,8 +95,10 @@ export function googleSignIn({ openExternal, fetch, randomBytes, setTimer, sourc
         // Ended as its grant came: only the sign-in that ended it connects an account.
         ended.signal.throwIfAborted()
       } catch (err) {
+        const known = ended.signal.aborted || err instanceof SignInError
         const failure: GoogleSignInFailure = ended.signal.aborted ? "cancelled" : err instanceof SignInError ? err.code : "unavailable"
-        logger.warn(SCOPE, "sign_in", { outcome: failure })
+        // A fault of the shell's own is answered as one Google's end can cause, so the log keeps its kind: a code or a name.
+        logger.warn(SCOPE, "sign_in", known ? { outcome: failure } : { outcome: failure, error: errorLabel(err) })
         return { ok: false, signIn: failure }
       } finally {
         if (endUnderWay === end) endUnderWay = null

@@ -97,8 +97,14 @@ const silent = () =>
 function signingIn({
   endpoint = granting(),
   browser = standInBrowser(),
-  reply = { ok: true, accountId: ACCOUNT }
-}: { endpoint?: ReturnType<typeof tokenEndpoint>; browser?: ReturnType<typeof standInBrowser>; reply?: SourceConnectReply } = {}) {
+  reply = { ok: true, accountId: ACCOUNT },
+  randomBytes
+}: {
+  endpoint?: ReturnType<typeof tokenEndpoint>
+  browser?: ReturnType<typeof standInBrowser>
+  reply?: SourceConnectReply
+  randomBytes?: (size: number) => Uint8Array
+} = {}) {
   const timers = manualTimers()
   const logged: unknown[][] = []
   const connected: unknown[] = []
@@ -107,7 +113,7 @@ function signingIn({
     openExternal: browser.openExternal,
     fetch: endpoint.fetch,
     // Bytes of their own at each draw, so that no two tokens of a sign-in are alike.
-    randomBytes: (size) => new Uint8Array(size).fill((draws += 1)),
+    randomBytes: randomBytes ?? ((size) => new Uint8Array(size).fill((draws += 1))),
     setTimer: timers.setTimer,
     sources: {
       connect: async (request) => {
@@ -280,6 +286,33 @@ describe("a sign-in with Google", () => {
     await expect(sentBack(address, allowed(address))).rejects.toMatchObject({ code: "ECONNREFUSED" })
     expect(endpoint.forms).toEqual([])
     expect(connected).toEqual([])
+  })
+
+  // Neither Google nor the browser is to blame for such a fault, so the log keeps what kind of fault it was.
+  it("answers unavailable for a fault of the shell's own, which its line in the log names by its kind and none of its words", async () => {
+    const { signIn, browser, connected, logged } = signingIn({
+      randomBytes: () => {
+        throw new RangeError("made-up words of a fault")
+      }
+    })
+
+    expect(await signIn.connect(CLIENT)).toEqual({ ok: false, signIn: "unavailable" })
+
+    expect(logged).toEqual([["warn", "google", "sign_in", { outcome: "unavailable", error: "RangeError" }]])
+    expect(browser.opened).toEqual([])
+    expect(connected).toEqual([])
+  })
+
+  it("is ended by closing it before the browser is opened: it answers cancelled, logs nothing but that, and opens nothing", async () => {
+    const { signIn, browser, endpoint, logged } = signingIn()
+
+    const reply = signIn.connect(CLIENT)
+    signIn.close()
+
+    expect(await reply).toEqual({ ok: false, signIn: "cancelled" })
+    expect(logged).toEqual([["warn", "google", "sign_in", { outcome: "cancelled" }]])
+    expect(browser.opened).toEqual([])
+    expect(endpoint.forms).toEqual([])
   })
 
   it("is ended by a newer one, which goes on: it answers cancelled and closes its port", async () => {
