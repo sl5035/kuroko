@@ -1012,6 +1012,23 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(opened).toEqual([TICKET, THREAD])
   })
 
+  // A read the core does not answer says nothing of the answer's lines, so what they cite is kept.
+  it("is that an answer keeps its sources when a window's read of it is given up", async () => {
+    const { relay, client, openBoth, opened, deadlines } = await readingBack(BOTH_STORED)
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+    // A core that is stuck says nothing more.
+    client.call.mockReturnValue(new Promise(() => {}))
+
+    const reading = relay.call("answer.get", { answerId: "a1" })
+    await settle()
+    deadlines[0].fn()
+
+    expect(await reading).toStrictEqual(UNAVAILABLE)
+    expect(await openBoth()).toEqual([true, true])
+    expect(opened).toEqual([TICKET, THREAD])
+  })
+
   // A window reads an answer back as it ends, and again each time a core is ready: no event names what was erased meanwhile.
   // However an answer ends, it keeps the lines shown before: one that nothing is recorded for has shown none.
   it.each(["cited", "partial", "conflicting", "failed", "cancelled"] as const)(
