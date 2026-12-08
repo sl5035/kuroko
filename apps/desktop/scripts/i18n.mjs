@@ -1,6 +1,7 @@
 // Interface text: collect every t("...") text and build the catalogs module.
 //
 //   node scripts/i18n.mjs extract   -> src/shared/i18n/locales/en.json (the English source list)
+//   node scripts/i18n.mjs check     -> exits with 1 where en.json is not what extract writes from the source as it is
 //   node scripts/i18n.mjs build     -> src/shared/i18n/catalogs.ts from locales/<code>.json
 //
 // The interface is English only, so en.json is the only file in locales/ and the catalogs are empty.
@@ -12,6 +13,7 @@ import { fileURLToPath } from "node:url"
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const shared = path.join(root, "src", "shared")
 const dir = path.join(shared, "i18n", "locales")
+const english = path.join(dir, "en.json")
 
 function files(d) {
   return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
@@ -22,7 +24,7 @@ function files(d) {
 }
 
 /** t("..."), t('...') and t(`...`) without interpolation; labels in src/shared/types.ts that are shown via t(LABELS[k]). */
-export function extract() {
+function collect() {
   const out = new Set()
   for (const file of files(path.join(root, "src"))) {
     const src = fs.readFileSync(file, "utf8")
@@ -35,10 +37,28 @@ export function extract() {
   for (const block of types.matchAll(/export const \w+_LABELS[^=]*=\s*\{([\s\S]*?)\n\}/g)) {
     for (const m of block[1].matchAll(/:\s*"((?:[^"\\]|\\.)*)"/g)) out.add(JSON.parse(`"${m[1]}"`))
   }
-  const sorted = [...out].filter((s) => s.trim()).sort()
+  return [...out].filter((s) => s.trim()).sort()
+}
+
+function listed(sorted) {
+  return `${JSON.stringify(sorted, null, 1)}\n`
+}
+
+/** Writes en.json: every text collected, sorted. */
+export function extract() {
+  const sorted = collect()
   fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(path.join(dir, "en.json"), JSON.stringify(sorted, null, 1) + "\n")
+  fs.writeFileSync(english, listed(sorted))
   return sorted
+}
+
+/** How en.json differs from what extract writes: the texts it lacks, and those it holds that no t() passes; null where it does not. */
+export function check() {
+  const sorted = collect()
+  const written = fs.readFileSync(english, "utf8")
+  if (written === listed(sorted)) return null
+  const held = JSON.parse(written)
+  return { lacks: sorted.filter((s) => !held.includes(s)), holds: held.filter((s) => !sorted.includes(s)) }
 }
 
 /** catalogs.ts imports every locales/<code>.json that exists (en.json is the source list, not a catalog). */
@@ -63,5 +83,14 @@ export function build() {
 
 const cmd = process.argv[2]
 if (cmd === "extract") console.log(`${extract().length} strings -> src/shared/i18n/locales/en.json`)
-else if (cmd === "build") console.log(`catalogs: ${build().join(", ") || "(none)"}`)
-else if (cmd) console.error("usage: node scripts/i18n.mjs extract|build")
+else if (cmd === "check") {
+  const difference = check()
+  if (difference !== null) {
+    const { lacks, holds } = difference
+    console.error(
+      `en.json is not what extract writes: it lacks ${JSON.stringify(lacks)}, and holds ${JSON.stringify(holds)} that no t() passes`
+    )
+    process.exitCode = 1
+  }
+} else if (cmd === "build") console.log(`catalogs: ${build().join(", ") || "(none)"}`)
+else if (cmd) console.error("usage: node scripts/i18n.mjs extract|check|build")
