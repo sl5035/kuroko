@@ -1,8 +1,22 @@
 import { describe, expect, test } from "vitest"
-import { factLine, recordLines, type RecordLine } from "../../src/answer/factLine"
+import { itemRecord } from "../../src/answer/entityRoute"
+import {
+  changedDuring,
+  factLine,
+  linesDuring,
+  RECORD_FIELDS,
+  recordLines,
+  recordStretches,
+  type RecordLine,
+  type StretchLine
+} from "../../src/answer/factLine"
+import type { AskedPredicate } from "../../src/answer/factQuestion"
 import { lineOf } from "../../src/answer/parse"
-import type { DatedFact } from "../../src/store/facts"
-import { stretch } from "./support"
+import { entityIdOf } from "../../src/ledger/ids"
+import { dayBounds } from "../../src/platform/clock"
+import { factsAsOf, type DatedFact } from "../../src/store/facts"
+import { ACCOUNT } from "../ingest/support"
+import { stretch, trackedBench, upToDateOn } from "./support"
 
 /** The stretch `now` took the place of, as the fold leaves it: ended as `now` began, and naming it as what ended it. */
 function replacedBy(now: DatedFact, value: Partial<DatedFact>): DatedFact {
@@ -466,5 +480,256 @@ describe("recordLines", () => {
     expect(recordLines([state({ valueText: "In\n Review\u200b" })])).toEqual([
       { text: "status: In Review, from 2026-11-03, holds today", values: ["In Review"], at: "2026-11-03", ownTime: true, holds: true }
     ])
+  })
+})
+
+// Two owners of a pull request, who held it at once for a while: tbrandt since 2026-11-02, and maya until she left on 2026-11-10.
+const TBRANDT = stretch({
+  episodeId: "owner-tbrandt",
+  valueKey: "identity-tbrandt",
+  valueText: "tbrandt",
+  validFrom: "2026-11-02T08:00:00.000Z",
+  single: false
+})
+// The fold ends such a stretch without naming what followed it.
+const MAYA_WHO_LEFT: DatedFact = {
+  ...TBRANDT,
+  episodeId: "owner-maya",
+  valueKey: "identity-maya",
+  valueText: "maya",
+  validFrom: "2026-10-01T08:00:00.000Z",
+  validTo: "2026-11-10T08:00:00.000Z"
+}
+
+describe("recordStretches", () => {
+  test("gives what recordLines gives, in its order, each line with its field and the stretch whose value it says", () => {
+    const oldestFirst = [MADE_WITH_MAYA, HANDED_OVER, ...STATES.toReversed(), ...DUE_DATES.toReversed()]
+
+    expect(recordStretches(withOwners(HANDED_OVER, MADE_WITH_MAYA))).toEqual(
+      oldestFirst.map((stretch, index) => ({ field: stretch.predicate, stretch, line: HISTORY_LINES[index] }))
+    )
+    expect(recordStretches([TBRANDT, MAYA_WHO_LEFT])).toEqual([
+      {
+        field: "owner",
+        stretch: TBRANDT,
+        line: { text: "owner: tbrandt, from 2026-11-02, holds today", values: ["tbrandt"], at: "2026-11-02", ownTime: true, holds: true }
+      }
+    ])
+  })
+
+  test("names the fields a record gives in its order: owner, status and due date", () => {
+    expect(RECORD_FIELDS).toEqual(["owner", "status", "due_date"])
+  })
+})
+
+// A made-up ticket as the fold leaves it: made with Maya Okafor, In Progress and 2026-12-18, then handed to Theo Brandt by a change
+// its tracker recorded. Each field's stretches are newest first, as the store gives them.
+const TICKET_MADE = "2026-11-20T09:00:00.000Z"
+const TICKET_HANDED_OVER = "2026-12-01T10:05:00.000Z"
+const TICKET_THEO = stretch({ validFrom: TICKET_HANDED_OVER })
+const TICKET_MAYA = replacedBy(TICKET_THEO, { ...MAYA_OKAFOR, episodeId: "owner-maya", validFrom: TICKET_MADE })
+const TICKET_DOING = state({ ...IN_PROGRESS, episodeId: "status-doing", validFrom: TICKET_MADE, basis: "created" })
+const TICKET_DUE = dueDate({
+  episodeId: "due-december-18",
+  valueKey: "2026-12-18",
+  valueText: "2026-12-18",
+  validFrom: TICKET_MADE,
+  basis: "created"
+})
+const TICKET = [TICKET_DUE, TICKET_THEO, TICKET_MAYA, TICKET_DOING]
+// The state of a pull request as versions of it showed, where its source recorded no change: merged as of noon on 2026-12-03.
+const SEEN_MERGED = { ...MERGED, validFrom: "2026-12-03T12:00:00.000Z" }
+
+/** The span from one instant up to another, each written in ISO. */
+function between(from: string, to: string): { from: number; to: number } {
+  return { from: Date.parse(from), to: Date.parse(to) }
+}
+
+function utcDay(day: string): { from: number; to: number } {
+  return dayBounds(day, "UTC")
+}
+
+function episodesOf(lines: readonly StretchLine[]): string[] {
+  return lines.map(({ stretch }) => stretch.episodeId)
+}
+
+/** The stretches, by episode, of the lines `linesDuring` gives of these fields over a span, from every line the record says. */
+function heldDuring(facts: readonly DatedFact[], fields: readonly AskedPredicate[], span: { from: number; to: number }): string[] {
+  return episodesOf(linesDuring(recordStretches(facts), facts, fields, span))
+}
+
+describe("linesDuring", () => {
+  test("gives the lines of the values held at some moment of a span: not one that began as it ends, nor one that ended as it begins", () => {
+    const said = recordStretches(TICKET)
+    const [maya, theo] = said
+    const owners = (span: { from: number; to: number }): StretchLine[] => linesDuring(said, TICKET, ["owner"], span)
+
+    expect(episodesOf(said)).toEqual(["owner-maya", "owner-theo", "status-doing", "due-december-18"])
+    expect(owners(between("2026-11-20T00:00:00.000Z", "2026-11-20T09:00:00.000Z"))).toEqual([])
+    expect(owners(between("2026-11-20T00:00:00.000Z", "2026-11-20T09:00:00.001Z"))).toEqual([maya])
+    expect(owners(between("2026-12-01T10:05:00.000Z", "2026-12-02T00:00:00.000Z"))).toEqual([theo])
+    expect(owners(between("2026-12-01T10:04:59.999Z", "2026-12-02T00:00:00.000Z"))).toEqual([maya, theo])
+  })
+
+  test.each([
+    ["2026-11-19", []],
+    ["2026-11-20", ["owner-maya"]],
+    ["2026-11-25", ["owner-maya"]],
+    ["2026-12-01", ["owner-maya", "owner-theo"]],
+    ["2026-12-02", ["owner-theo"]]
+  ] as const)("gives of the owner on the UTC day %s every value it had at some time of that day", (day, owners) => {
+    expect(heldDuring(TICKET, ["owner"], utcDay(day))).toEqual(owners)
+  })
+
+  test("gives nothing over a span with no moment, as a day the clocks jumped over is, and over its next millisecond the value then", () => {
+    expect(heldDuring(TICKET, RECORD_FIELDS, between("2026-11-25T12:00:00.000Z", "2026-11-25T12:00:00.000Z"))).toEqual([])
+    expect(heldDuring(TICKET, ["owner"], between("2026-11-25T12:00:00.000Z", "2026-11-25T12:00:00.001Z"))).toEqual(["owner-maya"])
+  })
+
+  test("gives the lines of the fields asked alone, in the record's order whatever order they are asked in", () => {
+    const day = utcDay("2026-11-25")
+
+    expect(heldDuring(TICKET, ["status"], day)).toEqual(["status-doing"])
+    expect(heldDuring(TICKET, ["due_date", "owner"], day)).toEqual(["owner-maya", "due-december-18"])
+    expect(heldDuring(TICKET, RECORD_FIELDS, day)).toEqual(["owner-maya", "status-doing", "due-december-18"])
+    expect(heldDuring(TICKET, [], day)).toEqual([])
+  })
+
+  test("gives no line of a field one of whose values ended by a change no source recorded, before the change was seen or on its day", () => {
+    const openUntilSeenMerged = replacedBy(SEEN_MERGED, {
+      episodeId: "status-open",
+      valueKey: "open",
+      valueText: "open",
+      valueCategory: "started",
+      validFrom: TICKET_MADE
+    })
+    const facts = [TICKET_THEO, TICKET_MAYA, SEEN_MERGED, openUntilSeenMerged]
+
+    expect(heldDuring(facts, RECORD_FIELDS, utcDay("2026-11-25"))).toEqual(["owner-maya"])
+    expect(heldDuring(facts, RECORD_FIELDS, utcDay("2026-12-03"))).toEqual(["owner-theo"])
+    expect(heldDuring(facts, RECORD_FIELDS, utcDay("2026-12-04"))).toEqual(["owner-theo", "status-merged"])
+  })
+
+  test("gives no line of a value a version first showed within the span, which may have begun at any time before", () => {
+    expect(heldDuring([SEEN_MERGED], RECORD_FIELDS, utcDay("2026-12-03"))).toEqual([])
+    expect(heldDuring([SEEN_MERGED], RECORD_FIELDS, utcDay("2026-12-04"))).toEqual(["status-merged"])
+    expect(heldDuring([SEEN_MERGED], RECORD_FIELDS, between("2026-12-03T12:00:00.000Z", "2026-12-04T12:00:00.000Z"))).toEqual([])
+    expect(heldDuring([SEEN_MERGED], RECORD_FIELDS, between("2026-12-03T12:00:00.001Z", "2026-12-04T12:00:00.001Z"))).toEqual([
+      "status-merged"
+    ])
+  })
+
+  test("gives no line of a field while a value it had in the span is one the lines leave out", () => {
+    const withoutMaya = recordStretches(TICKET).filter(({ stretch }) => stretch.episodeId !== "owner-maya")
+    const owners = (day: string): string[] => episodesOf(linesDuring(withoutMaya, TICKET, ["owner"], utcDay(day)))
+
+    expect(owners("2026-11-25")).toEqual([])
+    expect(owners("2026-12-01")).toEqual([])
+    expect(owners("2026-12-02")).toEqual(["owner-theo"])
+  })
+
+  test("gives no line of a field of several values at once while one that ended held, as the fold dates no such end", () => {
+    const owners = (day: string): string[] => heldDuring([TBRANDT, MAYA_WHO_LEFT], ["owner"], utcDay(day))
+
+    expect(owners("2026-10-15")).toEqual([])
+    expect(owners("2026-11-05")).toEqual([])
+    expect(owners("2026-11-10")).toEqual([])
+    expect(owners("2026-11-11")).toEqual(["owner-tbrandt"])
+  })
+
+  test("gives no line of a field on any day while a weaker source proposes a value, and the same lines beside a dispute that ended", () => {
+    const proposal = stretch({
+      episodeId: "owner-jonas",
+      valueKey: "identity-jonas",
+      valueText: "Jonas Reiter",
+      validFrom: "2026-12-02T10:00:00.000Z",
+      status: "proposed",
+      tier: 2,
+      basis: "stated"
+    })
+    const disputed: DatedFact = { ...proposal, validFrom: "2026-12-01T08:00:00.000Z", validTo: TICKET_HANDED_OVER, status: "disputed" }
+    const days = ["2026-11-19", "2026-11-25", "2026-12-01", "2026-12-02", "2026-12-03"].map(utcDay)
+
+    expect(days.map((day) => heldDuring([TICKET_DUE, proposal, TICKET_THEO, TICKET_MAYA, TICKET_DOING], ["owner"], day))).toEqual(
+      days.map(() => [])
+    )
+    expect(heldDuring([proposal, ...TICKET], RECORD_FIELDS, utcDay("2026-11-25"))).toEqual(["status-doing", "due-december-18"])
+    expect(days.map((day) => heldDuring([TICKET_DUE, TICKET_THEO, disputed, TICKET_MAYA, TICKET_DOING], RECORD_FIELDS, day))).toEqual(
+      days.map((day) => heldDuring(TICKET, RECORD_FIELDS, day))
+    )
+  })
+
+  test("gives over a millisecond the owner the timeline's read gives as of its first instant, on a record as the store keeps it", async () => {
+    const bench = await trackedBench()
+    const record = itemRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
+    if (record === undefined) throw new Error("ENG-142 names no one item")
+    const subjectId = entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-142" })
+    const said = recordStretches(record.facts)
+    const moments = [
+      "2026-11-20T08:59:59.999Z",
+      "2026-11-20T09:00:00.000Z",
+      "2026-12-01T10:04:59.999Z",
+      "2026-12-01T10:05:00.000Z",
+      "2026-12-04T15:00:00.000Z"
+    ]
+
+    const during = moments.map((at) =>
+      linesDuring(said, record.facts, ["owner"], { from: Date.parse(at), to: Date.parse(at) + 1 }).map(({ stretch }) => stretch)
+    )
+    const asOf = moments.map((at) => factsAsOf(bench.db, { subjectId, predicate: "owner" }, { at }))
+
+    expect(during.map((stretches) => stretches.map(({ episodeId }) => episodeId))).toEqual(
+      asOf.map((facts) => facts.map(({ episodeId }) => episodeId))
+    )
+    expect(during.map((stretches) => stretches.map(({ valueText }) => valueText))).toEqual([
+      [],
+      ["Maya Okafor"],
+      ["Maya Okafor"],
+      ["Theo Brandt"],
+      ["Theo Brandt"]
+    ])
+  })
+})
+
+describe("changedDuring", () => {
+  /** The stretches, by episode, of the lines `linesDuring` gives of these fields over a span, and the fields it names changed there. */
+  function changesDuring(
+    facts: readonly DatedFact[],
+    fields: readonly AskedPredicate[],
+    span: { from: number; to: number }
+  ): [string[], AskedPredicate[]] {
+    const lines = linesDuring(recordStretches(facts), facts, fields, span)
+    return [episodesOf(lines), changedDuring(lines, span)]
+  }
+
+  test("names a field one of whose values a recorded change began within the span, after its first instant, never the item's making", () => {
+    expect(changesDuring(TICKET, ["owner"], between("2026-12-01T10:04:59.999Z", "2026-12-02T10:04:59.999Z"))).toEqual([
+      ["owner-maya", "owner-theo"],
+      ["owner"]
+    ])
+    expect(changesDuring(TICKET, ["owner"], between("2026-12-01T10:05:00.000Z", "2026-12-02T10:05:00.000Z"))).toEqual([["owner-theo"], []])
+    expect(changesDuring(TICKET, RECORD_FIELDS, utcDay("2026-11-20"))).toEqual([["owner-maya", "status-doing", "due-december-18"], []])
+  })
+
+  test("names the fields in the record's order, whatever order their lines come in", () => {
+    const facts = withOwners(HANDED_OVER, MADE_WITH_MAYA)
+    const span = between("2026-10-10T00:00:00.000Z", "2026-10-13T00:00:00.000Z")
+    const lines = linesDuring(recordStretches(facts), facts, RECORD_FIELDS, span)
+
+    expect(changedDuring(lines, span)).toEqual(["owner", "status"])
+    expect(changedDuring(lines.toReversed(), span)).toEqual(["owner", "status"])
+  })
+
+  test("names a field of several values at once that gained one within the span, and none for values it held throughout", () => {
+    const added = { validFrom: "2026-11-02T10:00:00.000Z" }
+    const owners = [
+      { ...MAYA_WHO_LEFT, ...added, validTo: null },
+      { ...TBRANDT, ...added }
+    ]
+    const both = ["owner-tbrandt", "owner-maya"]
+
+    expect(changesDuring(owners, ["owner"], utcDay("2026-11-05"))).toEqual([both, []])
+    expect(changesDuring(owners, ["owner"], utcDay("2026-11-02"))).toEqual([both, ["owner"]])
+    expect(changesDuring(owners, ["owner"], between("2026-11-02T10:00:00.000Z", "2026-11-03T10:00:00.000Z"))).toEqual([both, []])
   })
 })

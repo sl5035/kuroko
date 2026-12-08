@@ -91,25 +91,81 @@ export interface RecordLine extends DatedLine {
   holds: boolean
 }
 
-// The fields a record gives, in its order, each under the name it is given there.
-const FIELDS: readonly AskedPredicate[] = ["owner", "status", "due_date"]
+/** The fields a record gives, in its order. */
+export const RECORD_FIELDS = ["owner", "status", "due_date"] as const satisfies readonly AskedPredicate[]
+// Each field under the name a record gives it.
 const FIELD_NAMES: Readonly<Record<AskedPredicate, string>> = { owner: "owner", status: "status", due_date: "due date" }
+
+/** A line of an item's own record, with the field it is of and the believed stretch whose value it says. */
+export interface StretchLine {
+  field: AskedPredicate
+  stretch: DatedFact
+  line: RecordLine
+}
 
 /**
  * What an item's own record says of its owner, status and due date: a line for each value a field held, oldest first, with the days the
  * source recorded. A field says nothing while a weaker source proposes a value, or where a value is another object's word or has none.
  */
 export function recordLines(facts: readonly DatedFact[]): RecordLine[] {
-  const stretchesOf = (field: AskedPredicate): DatedFact[] => facts.filter((fact) => fact.predicate === field)
-  return FIELDS.flatMap((field) => fieldLines(field, stretchesOf(field)))
+  return recordStretches(facts).map(({ line }) => line)
 }
 
-function fieldLines(predicate: AskedPredicate, facts: readonly DatedFact[]): RecordLine[] {
+/** What `recordLines` says, in its order, each line with its field and its stretch. */
+export function recordStretches(facts: readonly DatedFact[]): StretchLine[] {
+  const stretchesOf = (field: AskedPredicate): DatedFact[] => facts.filter((fact) => fact.predicate === field)
+  return RECORD_FIELDS.flatMap((field) => fieldLines(field, stretchesOf(field)))
+}
+
+/**
+ * The lines among `said` whose values held at some moment of `span`, of the fields asked, in the record's order. A field gives them all
+ * or none: none where one of them is a value `said` leaves out, or one whose end, or whose start within the span, no change recorded.
+ */
+export function linesDuring(
+  said: readonly StretchLine[],
+  facts: readonly DatedFact[],
+  fields: readonly AskedPredicate[],
+  { from, to }: { from: number; to: number }
+): StretchLine[] {
+  // A day the clocks jumped over has no moment, yet the value that held at the jump would overlap it.
+  if (to <= from) return []
+  return RECORD_FIELDS.filter((field) => fields.includes(field)).flatMap((field) => {
+    const stretches = facts.filter((fact) => fact.predicate === field)
+    const held = stretches.filter(
+      (fact) => fact.status === "asserted" && Date.parse(fact.validFrom) < to && (fact.validTo === null || from < Date.parse(fact.validTo))
+    )
+    const lines = said.filter(({ stretch }) => held.some(({ episodeId }) => episodeId === stretch.episodeId))
+    // A field told in part would read as every value it had then, and where no change dated an end, or a start within the span,
+    // another value may have held in it too.
+    const whole = held.every(
+      (fact) =>
+        lines.some(({ stretch }) => stretch.episodeId === fact.episodeId) &&
+        endedOn(fact, stretches) !== undefined &&
+        (fact.basis !== "observed" || Date.parse(fact.validFrom) < from)
+    )
+    return whole ? lines : []
+  })
+}
+
+/**
+ * The fields among `lines` one of whose values began within `span`, after its first instant, by a change the source recorded, in the
+ * record's order: a field that holds one value at a time then shows two values or more, and one that holds several gained one.
+ */
+export function changedDuring(lines: readonly StretchLine[], { from }: { from: number; to: number }): AskedPredicate[] {
+  return RECORD_FIELDS.filter((field) =>
+    lines.some((line) => line.field === field && line.stretch.basis === "recorded" && from < Date.parse(line.stretch.validFrom))
+  )
+}
+
+function fieldLines(predicate: AskedPredicate, facts: readonly DatedFact[]): StretchLine[] {
   if (unsettled(facts)) return []
   // Of several values at once no stretch names what ended it, so the day it ended is not known: only those that hold are said.
   const said = facts.filter((fact) => fact.status === "asserted" && (fact.single || fact.validTo === null))
-  const lines = said.toReversed().map((fact) => recordLine(predicate, fact, facts))
-  return lines.every((line): line is RecordLine => line !== undefined) ? lines : []
+  const lines = said.toReversed().map((stretch) => {
+    const line = recordLine(predicate, stretch, facts)
+    return line === undefined ? undefined : { field: predicate, stretch, line }
+  })
+  return lines.every((line): line is StretchLine => line !== undefined) ? lines : []
 }
 
 function recordLine(predicate: AskedPredicate, fact: DatedFact, facts: readonly DatedFact[]): RecordLine | undefined {
