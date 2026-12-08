@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
-import { sourceOpener } from "./answers/sources"
+import { isFileAt, sourceOpener } from "./answers/sources"
 import { settingsApplier } from "./applySettings"
 import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
@@ -166,8 +166,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     ask: (params) => relay.ask(params),
     logger
   })
-  // Only an address the core sent as a citation's gets this far, and the system browser is all that opens it.
-  const openSource = sourceOpener({ answers, openExternal: (url) => shell.openExternal(url), logger })
+  // Only an address the core sent as a citation's gets this far: the system browser opens it, or Finder shows a cited file.
+  const openSource = sourceOpener({
+    answers,
+    openExternal: (url) => shell.openExternal(url),
+    revealFile: (file) => shell.showItemInFolder(file),
+    isFile: isFileAt,
+    logger
+  })
   const screenReplies = new ScreenReplies({ tellPanel: () => windows.send("chat", "answers:screen", undefined) })
   const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
