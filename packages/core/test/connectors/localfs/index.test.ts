@@ -16,6 +16,7 @@ import { ForbiddenError, StreamGoneError, UnavailableError } from "../../../src/
 import {
   BATCH_CHARACTERS,
   BATCH_FILES,
+  BATCH_READ_MS,
   createLocalFolderConnector,
   LARGE_BATCH_FILES,
   LARGE_MANIFEST_ENTRIES,
@@ -24,7 +25,9 @@ import {
   type LocalFolderOptions
 } from "../../../src/connectors/localfs/index"
 import { contentHash, HOLD_MS, mintId, readManifest, type Manifest } from "../../../src/connectors/localfs/manifest"
-import { createTestPlatform, type MadeUpEntry, MadeUpFiles, type TestPlatform } from "../../../src/testing/index"
+import { PDF_CAP_BYTES, PDF_HEAP_MB, PDF_MEMORY_BYTES, PDF_TIME_MS } from "../../../src/connectors/localfs/pdf"
+import { PDF_TEXT_CAP, textWithinCap } from "../../../src/connectors/localfs/pdfText"
+import { createTestPlatform, FakeClock, InlineWorkers, type MadeUpEntry, MadeUpFiles, type TestPlatform } from "../../../src/testing/index"
 import { ownTempHome } from "../../platform/support"
 
 /** Where a scan's window ends unless a test says otherwise, and where the two scans after it end, a minute apart. */
@@ -71,13 +74,38 @@ function touch(file: string, at: string): void {
   fs.utimesSync(file, new Date(at), new Date(at))
 }
 
-/** Makes a file of 10,240 bytes with no block on disk, as iCloud Drive leaves a file whose content it took off this Mac. */
-function sparse(folder: string, name: string): void {
+/** Makes a file of `size` bytes with no block on disk, as iCloud Drive leaves a file whose content it took off this Mac. */
+function sparse(folder: string, name: string, size = 10_240): void {
   const file = path.join(folder, name)
   fs.writeFileSync(file, "")
-  fs.truncateSync(file, 10_240)
+  fs.truncateSync(file, size)
   touch(file, WRITTEN)
 }
+
+/**
+ * A PDF of one page in Helvetica that shows each line under the one before, with the cross-reference table a writer would count
+ * out, and a comment of `padding` bytes after its header that makes it larger and that no reader parses.
+ */
+function pdfOf(lines: readonly string[], padding = 0): Buffer {
+  const content = `BT /F1 12 Tf 14 TL 72 712 Td\n${lines.map((line) => `(${line}) Tj T*\n`).join("")}ET`
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`
+  ].map((body, at) => `${at + 1} 0 obj\n${body}\nendobj\n`)
+  const head = padding === 0 ? "%PDF-1.4\n" : `%PDF-1.4\n%${"x".repeat(padding)}\n`
+  const offsets = objects.map((_, at) => head.length + objects.slice(0, at).join("").length)
+  const table = offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")
+  const size = objects.length + 1
+  const trailer = `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${head.length + objects.join("").length}\n%%EOF\n`
+  return Buffer.from(`${head}${objects.join("")}xref\n0 ${size}\n0000000000 65535 f \n${table}${trailer}`)
+}
+
+/** The lines of a PDF's page, the second going on with the key the first broke at its end, and the text they read as. */
+const PLAN_LINES = ["The rollout of the weekly plan waits on QRT-", "5010 until the review."]
+const PLAN_TEXT = "The rollout of the weekly plan waits on QRT-5010 until the review."
 
 /** The connector of the whole folder at `folder` on a platform of doubles, reading the folder's real files unless told otherwise. */
 function connectorOf(folder: string, rest: Partial<LocalFolderOptions> = {}): Built {
@@ -570,23 +598,6 @@ describe("a scan of a folder's text and Markdown files", () => {
     expect(platform.logger.records.map(({ fields }) => fields.read)).toEqual([1, 0, 1])
   })
 
-  test("leaves a PDF unread as no_worker, and tells it once while it is unchanged", async () => {
-    const folder = folderOf({ "report.pdf": "%PDF-1.7\n", "plan.md": "# Plan\n" })
-    const { connector, platform } = connectorOf(folder)
-
-    const first = await scanned(connector)
-    const second = await scanned(connector, cursorAfter(first), LATER)
-
-    expect(failuresOf(first)).toEqual([failureOf(idOf(path.join(folder, "report.pdf")), "no_worker")])
-    // It is looked at again at each scan, as a failure for now is, and not told again: the scan stores nothing.
-    expect(second).toEqual([])
-    expect(platform.logger.records.map(({ fields }) => [fields.read, fields.failed])).toEqual([
-      [2, 1],
-      [1, 1]
-    ])
-    expect(platform.workers.runs).toEqual([])
-  })
-
   test.skipIf(AS_ROOT)(
     "stops with nothing yielded when the folder is not there, may not be read, or is another folder at the same place",
     async () => {
@@ -820,5 +831,252 @@ describe("a scan of a folder's text and Markdown files", () => {
     expect(await next).toEqual({ done: true, value: undefined })
     expect(lookedAtTheCall).toBe(0)
     expect(looked).toBeGreaterThan(0)
+  })
+})
+
+describe("a scan of a folder's PDFs, and why a file could not be read", () => {
+  test("reads a PDF's pages in the worker with 30,000 ms and 256 MB", async () => {
+    const folder = folderOf({ "Weekly plan.pdf": pdfOf(PLAN_LINES) })
+    const { connector, platform } = connectorOf(folder)
+
+    const batches = await scanned(connector)
+
+    expect([PDF_TIME_MS, PDF_HEAP_MB, PDF_MEMORY_BYTES]).toEqual([30_000, 256, 1_073_741_824])
+    // The memory bound counts the array buffers pdf.js decodes a stream into, which the heap cap does not.
+    expect(platform.workers.runs).toEqual([{ task: "pdf", limits: { timeMs: 30_000, heapMb: 256, memoryBytes: 1_073_741_824 } }])
+    // Its lines as the thread read them, with the key that a line's end broke in two made whole.
+    expect(eventsOf(batches).map(documentOf)).toMatchObject([{ title: "Weekly plan", text: PLAN_TEXT }])
+    expect(failuresOf(batches)).toEqual([])
+  })
+
+  test("reads a PDF larger than a text file may be, whole", async () => {
+    const report: MadeUpEntry = { path: "Annual report.pdf", bytes: pdfOf(PLAN_LINES, TEXT_CAP_BYTES), createdAt: 0, inode: 1 }
+
+    const batches = await scanned(madeUp([report]).connector)
+
+    expect(report.bytes?.length).toBeGreaterThan(TEXT_CAP_BYTES + 1)
+    expect(contentsOf(batches).map(({ events, failures }) => ({ texts: events.map((event) => documentOf(event).text), failures }))).toEqual(
+      [{ texts: [PLAN_TEXT], failures: [] }]
+    )
+  })
+
+  test("runs no thread for a PDF that was only touched, and records its new time", async () => {
+    const folder = folderOf({ "Weekly plan.pdf": pdfOf(PLAN_LINES) })
+    const { connector, platform } = connectorOf(folder)
+    const first = await scanned(connector)
+    touch(path.join(folder, "Weekly plan.pdf"), EDITED)
+
+    const touched = await scanned(connector, cursorAfter(first), LATER)
+
+    // Its bytes hash as the content the stream holds: that it is still the same PDF is known without parsing it.
+    expect(contentsOf(touched)).toEqual([{ events: [], failures: [] }])
+    expect(manifestOf(touched).files["Weekly plan.pdf"]?.[2]).toBe(Date.parse(EDITED))
+    expect(platform.workers.runs).toHaveLength(1)
+  })
+
+  test("records a PDF whose worker ran out of memory as too_large, and stores every other file of the scan", async () => {
+    const folder = folderOf({
+      "agenda.md": "# Agenda\n",
+      "bomb.pdf": pdfOf(["A content stream made to inflate past what the thread may hold."]),
+      "minutes.txt": "Minutes\n",
+      "report.pdf": pdfOf(PLAN_LINES)
+    })
+    const { connector, platform } = connectorOf(folder)
+    // The seam ended the first PDF's thread at its bounds, and reads the next PDF in a new one.
+    platform.workers.answer("pdf", { ok: false, reason: "out_of_memory" })
+
+    const batches = await scanned(connector)
+
+    expect(eventsOf(batches).map((event) => documentOf(event).title)).toEqual(["agenda", "minutes", "report"])
+    expect(failuresOf(batches)).toEqual([failureOf(idOf(path.join(folder, "bomb.pdf")), "too_large")])
+    expect(platform.workers.runs.map(({ task }) => task)).toEqual(["pdf", "pdf"])
+  })
+
+  test("records a PDF whose text passed the cap as too_large", async () => {
+    const folder = folderOf({ "Long report.pdf": pdfOf(PLAN_LINES) })
+    // The thread's own cap throws before any of the text crosses to the core's thread.
+    const workers = new InlineWorkers({ pdf: async () => ({ pages: textWithinCap(["x".repeat(PDF_TEXT_CAP + 1)]) }) })
+
+    const batches = await scanned(connectorOf(folder, { workers }).connector)
+
+    expect(contentsOf(batches)).toEqual([{ events: [], failures: [failureOf(idOf(path.join(folder, "Long report.pdf")), "too_large")] }])
+  })
+
+  test("records an encrypted PDF, one that ran out of time and one the parser refused, and reads none again while it is unchanged", async () => {
+    const folder = folderOf({
+      "encrypted.pdf": pdfOf(PLAN_LINES),
+      "slow.pdf": pdfOf(["A page that takes the parser longer than its thread may run."]),
+      "torn.pdf": "%PDF-1.7\n"
+    })
+    const { connector, platform } = connectorOf(folder)
+    // The first two end as a thread ends them; the third is no PDF, and the parser itself refuses it.
+    platform.workers.answer("pdf", { ok: false, reason: "threw", error: "PasswordException" })
+    platform.workers.answer("pdf", { ok: false, reason: "timeout" })
+    const first = await scanned(connector)
+
+    const second = await scanned(connector, cursorAfter(first), LATER)
+
+    expect(failuresOf(first)).toEqual([
+      failureOf(idOf(path.join(folder, "encrypted.pdf")), "encrypted"),
+      failureOf(idOf(path.join(folder, "slow.pdf")), "timeout"),
+      failureOf(idOf(path.join(folder, "torn.pdf")), "unreadable")
+    ])
+    // Each would fail again as it failed while the file is as it was: the second scan reads none of them.
+    expect(second).toEqual([])
+    expect(platform.workers.runs).toHaveLength(3)
+    expect(platform.logger.records.map(({ fields }) => fields.read)).toEqual([3, 0])
+  })
+
+  test("records a PDF with too little text as no_text, and one whose thread answered no pages as unreadable", async () => {
+    const folder = folderOf({ "Answered oddly.pdf": pdfOf(PLAN_LINES), "Scanned letter.pdf": pdfOf(["Weekly plan QRT-5010"]) })
+    const { connector, platform } = connectorOf(folder)
+    // What crosses from a thread is checked as anything that crosses a boundary is.
+    platform.workers.answer("pdf", { ok: true, value: { pages: "The rollout waits on QRT-5010." } })
+
+    const batches = await scanned(connector)
+
+    expect(failuresOf(batches)).toEqual([
+      failureOf(idOf(path.join(folder, "Answered oddly.pdf")), "unreadable"),
+      // Eighteen characters on its one page, where a page of text holds twenty at the least.
+      failureOf(idOf(path.join(folder, "Scanned letter.pdf")), "no_text")
+    ])
+  })
+
+  test("reads at the next scan a PDF that met no worker, or whose thread ended without an answer, once one answers", async () => {
+    const review = "The review of the weekly plan moved to the second week of December."
+    const folder = folderOf({ "a report.pdf": pdfOf(PLAN_LINES), "b report.pdf": pdfOf([review]) })
+    const first = idOf(path.join(folder, "a report.pdf"))
+    const second = idOf(path.join(folder, "b report.pdf"))
+    const { connector, platform } = connectorOf(folder)
+    // A core given no script to start a thread from, then a thread that ended before it answered.
+    platform.workers.answer("pdf", { ok: false, reason: "unavailable" })
+    platform.workers.answer("pdf", { ok: false, reason: "exited" })
+    const failing = await scanned(connector)
+
+    const read = await scanned(connector, cursorAfter(failing), LATER)
+
+    expect(failuresOf(failing)).toEqual([failureOf(first, "no_worker"), failureOf(second, "worker_exited")])
+    // Unchanged on disk, each is read again, as a failure for now is, and its text is yielded once a thread answers.
+    expect(eventsOf(read).map((event) => [event.objectId, documentOf(event).text])).toEqual([
+      [first, PLAN_TEXT],
+      [second, review]
+    ])
+    expect(failuresOf(read)).toEqual([])
+  })
+
+  test("records a PDF that met no worker as no_worker, and tells it once while it is unchanged", async () => {
+    const folder = folderOf({ "report.pdf": pdfOf(PLAN_LINES), "plan.md": "# Plan\n" })
+    // A core given no script to start a thread from, as a command's own core is: every run answers unavailable.
+    const workers = new InlineWorkers({})
+    const { connector, platform } = connectorOf(folder, { workers })
+
+    const first = await scanned(connector)
+    const second = await scanned(connector, cursorAfter(first), LATER)
+
+    expect(failuresOf(first)).toEqual([failureOf(idOf(path.join(folder, "report.pdf")), "no_worker")])
+    // It is read again at each scan, as a failure for now is, and not told again: the scan stores nothing.
+    expect(second).toEqual([])
+    expect(platform.logger.records.map(({ fields }) => [fields.read, fields.failed])).toEqual([
+      [2, 1],
+      [1, 1]
+    ])
+    expect(workers.runs).toHaveLength(2)
+  })
+
+  test("calls a PDF of 52,428,801 bytes too_large and lets one of 52,428,800 reach the block check", async () => {
+    const folder = folderOf({})
+    sparse(folder, "at the cap.pdf", 52_428_800)
+    sparse(folder, "past the cap.pdf", 52_428_801)
+    const { connector, platform } = connectorOf(folder)
+
+    const batches = await scanned(connector)
+
+    expect(PDF_CAP_BYTES).toBe(52_428_800)
+    // A PDF is not held to the cap of a text file: the first is read once its content is on this Mac.
+    expect(failuresOf(batches)).toEqual([
+      failureOf(idOf(path.join(folder, "at the cap.pdf")), "not_downloaded"),
+      failureOf(idOf(path.join(folder, "past the cap.pdf")), "too_large")
+    ])
+    expect(platform.workers.runs).toEqual([])
+  })
+
+  test("closes a batch once its reads took 10,000 ms, and not at 9,999", async () => {
+    const clock = new FakeClock()
+    // The thread takes 9,999 ms over the first PDF, 1 ms over the second and none over the third.
+    const took = [9_999, 1, 0]
+    const workers = new InlineWorkers({
+      pdf: async () => {
+        clock.advance(took.shift() ?? 0)
+        return { pages: [PLAN_TEXT] }
+      }
+    })
+    const reports = ["a.pdf", "b.pdf", "c.pdf"].map((name, at): MadeUpEntry => ({
+      path: name,
+      bytes: pdfOf([name]),
+      createdAt: 0,
+      inode: at + 1
+    }))
+
+    const batches = await scanned(madeUp(reports, { clock, workers }).connector)
+
+    expect(BATCH_READ_MS).toBe(10_000)
+    expect(batches.map(({ events }) => events.length)).toEqual([2, 1])
+  })
+
+  test("records a file whose read met EIO as read_error, and reads it at the next scan", async () => {
+    const plan: MadeUpEntry = {
+      path: "notes/plan.md",
+      bytes: Buffer.from("# Plan\n"),
+      modifiedAt: Date.parse(WRITTEN),
+      createdAt: 0,
+      inode: 1
+    }
+    const files = new MadeUpFiles([plan])
+    // The disk failed the read once, as one going bad or a network volume that dropped does.
+    files.fail("notes/plan.md", "EIO")
+    const { connector } = connectorOf(MADE_UP_FOLDER, { files })
+    const failing = await scanned(connector)
+
+    const read = await scanned(connector, cursorAfter(failing), LATER)
+
+    expect(contentsOf(failing)).toEqual([{ events: [], failures: [failureOf(madeUpIdOf(plan), "read_error")] }])
+    // Unchanged on disk, it is read again, as a failure for now is.
+    expect(contentsOf(read).map(({ events, failures }) => ({ events: briefly(events), failures }))).toEqual([
+      { events: [{ op: "upsert", objectId: madeUpIdOf(plan), sourceVersion: WRITTEN }], failures: [] }
+    ])
+  })
+
+  test("ends a scan whose signal aborts with nothing more yielded", async () => {
+    const paused = new Error("the account was paused")
+    const written = Date.parse(WRITTEN)
+    const agenda: MadeUpEntry = { path: "agenda.md", bytes: Buffer.from("# Agenda\n"), modifiedAt: written, createdAt: 0, inode: 1 }
+    const budget: MadeUpEntry = { path: "budget.pdf", bytes: pdfOf(PLAN_LINES), modifiedAt: written, createdAt: 0, inode: 2 }
+    const minutes: MadeUpEntry = { path: "minutes.md", bytes: Buffer.from("# Minutes\n"), modifiedAt: written, createdAt: 0, inode: 3 }
+    const whileRead = new AbortController()
+    // Called off while a thread reads the PDF: the seam ends the thread, and the run rejects with the signal's reason.
+    const workers = new InlineWorkers({
+      pdf: async () => {
+        whileRead.abort(paused)
+        return { pages: [PLAN_TEXT] }
+      }
+    })
+    const inThread = madeUp([agenda, budget, minutes], { workers, batchSize: 1 })
+    const betweenBatches = new AbortController()
+    const textsOnly = madeUp([agenda, minutes], { batchSize: 1 }).connector
+    const reading = textsOnly.sync(".", null, { end: END }, betweenBatches.signal)[Symbol.asyncIterator]()
+
+    const calledOff = await endOf(inThread.connector.sync(".", null, { end: END }, whileRead.signal))
+    const firstBatch = await reading.next()
+    betweenBatches.abort(paused)
+
+    // What was yielded before is stored; the PDF is no failure, and nothing after it is read.
+    expect(calledOff.thrown).toBe(paused)
+    expect(calledOff.batches.map(({ events, failures }) => ({ events: briefly(events), failures }))).toEqual([
+      { events: [{ op: "upsert", objectId: madeUpIdOf(agenda), sourceVersion: WRITTEN }], failures: [] }
+    ])
+    expect(inThread.platform.logger.records).toEqual([])
+    expect(firstBatch.done).toBe(false)
+    // Called off between two batches, the scan reads no further file: the minutes are never yielded.
+    await expect(reading.next()).rejects.toBe(paused)
   })
 })

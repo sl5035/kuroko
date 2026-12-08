@@ -23,6 +23,7 @@ import {
   type ReadFailure,
   type Scan
 } from "./manifest"
+import { PDF_CAP_BYTES, pdfTextOf } from "./pdf"
 import { decodeText } from "./text"
 import { folderItself, walkFolder } from "./walk"
 
@@ -59,6 +60,8 @@ export const LARGE_MANIFEST_ENTRIES = 5_000
 export const LARGE_BATCH_FILES = 500
 /** The characters of text, in UTF-16 units, at which a batch closes. */
 export const BATCH_CHARACTERS = 4_000_000
+/** The milliseconds of reads at which a batch closes: the sync job looks at the time its run took only between batches. */
+export const BATCH_READ_MS = 10_000
 
 /** The whole folder, as a container and as a stream. */
 const WHOLE_FOLDER = "."
@@ -102,8 +105,8 @@ export function createLocalFolderConnector(options: LocalFolderOptions): Connect
       }
     },
     streams: () => Promise.resolve([...containers]),
-    async *sync(stream, cursor, window) {
-      yield* scanFolder(options, stream, cursor, window)
+    async *sync(stream, cursor, window, signal) {
+      yield* scanFolder(options, stream, cursor, window, signal)
     }
   }
 }
@@ -112,7 +115,13 @@ export function createLocalFolderConnector(options: LocalFolderOptions): Connect
  * One scan of a stream from its cursor: the folder is walked whole, the files gone that no file found can be are removed first,
  * each file that changed is read, and the files gone that a new file could have been are removed last, where none was.
  */
-async function* scanFolder(options: LocalFolderOptions, stream: string, cursor: Cursor | null, window: SyncWindow): AsyncIterable<Batch> {
+async function* scanFolder(
+  options: LocalFolderOptions,
+  stream: string,
+  cursor: Cursor | null,
+  window: SyncWindow,
+  signal: AbortSignal
+): AsyncIterable<Batch> {
   const { files, clock, logger, batchSize = BATCH_FILES } = options
   // Until a folder is read in parts, the whole of it is the only stream there is.
   if (stream !== WHOLE_FOLDER) throw new StreamGoneError()
@@ -139,6 +148,7 @@ async function* scanFolder(options: LocalFolderOptions, stream: string, cursor: 
   let events: SourceEvent[] = []
   let failures: ItemFailure[] = []
   let characters = 0
+  let readMs = 0
   let changed = false
   let closesAt = batchSizeFor(entries.size, batchSize)
 
@@ -149,14 +159,17 @@ async function* scanFolder(options: LocalFolderOptions, stream: string, cursor: 
     events = []
     failures = []
     characters = 0
+    readMs = 0
     changed = false
     closesAt = batchSizeFor(entries.size, batchSize)
     return made
   }
 
-  /** Whether the batch holds as many events and failures, or as many characters of text, as it may. */
+  /** Whether the batch holds as many events and failures, or as many characters of text, as it may, or its reads took as long. */
   function isFull(): boolean {
-    return events.length + failures.length >= closesAt || characters >= BATCH_CHARACTERS
+    const counted = events.length + failures.length >= closesAt || characters >= BATCH_CHARACTERS
+    // Reads that changed nothing close no batch, however long they took: a scan yields only what it has to store.
+    return counted || (changed && readMs >= BATCH_READ_MS)
   }
 
   /** Takes a file's removal into the batch where its time has come, and keeps what its absence leaves of the file. */
@@ -209,8 +222,12 @@ async function* scanFolder(options: LocalFolderOptions, stream: string, cursor: 
       counts.unchanged += 1
       continue
     }
+    // Called off, the scan reads no further file, and rejects with the signal's reason as the sync job expects.
+    signal.throwIfAborted()
     counts.read += 1
-    keep(await readFile(files, planned, scan, claiming))
+    const startedAt = clock.monotonic()
+    keep(await readFile(options, planned, scan, claiming, signal))
+    readMs += clock.monotonic() - startedAt
     if (isFull()) yield batch()
   }
   for (const gone of plan.claimable) {
@@ -227,12 +244,13 @@ async function* scanFolder(options: LocalFolderOptions, stream: string, cursor: 
   if (changed) yield batch()
 }
 
-/** Reads a file planned for reading, and says what that leaves. Nothing it meets is thrown: a file that cannot be read is a failure. */
+/** Reads a file planned for reading, and says what that leaves. A file that cannot be read is a failure: only a scan called off rejects. */
 async function readFile(
-  files: Files,
+  { files, workers }: LocalFolderOptions,
   planned: PlannedRead,
   scan: Scan,
-  claiming: (read: PlannedRead, hash: string) => PlannedRead
+  claiming: (read: PlannedRead, hash: string) => PlannedRead,
+  signal: AbortSignal
 ): Promise<FileRead> {
   const failed = (read: PlannedRead, failure: ReadFailure): FileRead => ({
     read,
@@ -240,29 +258,30 @@ async function readFile(
     text: null,
     failed: true
   })
-  // Read in a thread of its own once the core can start one; until then it is tried again at every scan.
-  if (PDF.test(planned.file.key)) return failed(planned, "no_worker")
+  const isPdf = PDF.test(planned.file.key)
+  const cap = isPdf ? PDF_CAP_BYTES : TEXT_CAP_BYTES
   const { size, blocks } = planned.file.entry
-  if (size > TEXT_CAP_BYTES) return failed(planned, "too_large")
+  if (size > cap) return failed(planned, "too_large")
   // Opening a file whose content is not on this Mac would download it, which can take minutes, and for ever offline.
   if (blocks === 0 && size > 0) return failed(planned, "not_downloaded")
   let bytes: Uint8Array
   try {
     // A byte past the cap tells a file that grew since the walk: cut at the cap, it would decode as another text.
-    bytes = await files.readBytes(planned.file.raw, TEXT_CAP_BYTES + 1)
+    bytes = await files.readBytes(planned.file.raw, cap + 1)
   } catch (err) {
     // The error names the file's path: only its code is kept.
     const code = errorCode(err)
     return failed(planned, code === "EACCES" || code === "EPERM" ? "denied" : "read_error")
   }
-  if (bytes.length > TEXT_CAP_BYTES) return failed(planned, "too_large")
+  if (bytes.length > cap) return failed(planned, "too_large")
   const hash = contentHash(bytes)
   const read = claiming(planned, hash)
   const after = afterRead(read, { hash }, scan)
   if (after.version === null) return { read, after, text: null, failed: false }
-  const decoded = decodeText(bytes)
-  if ("failure" in decoded) return failed(read, decoded.failure)
-  return { read, after, text: decoded.text, failed: false }
+  // A PDF's bytes are handed to the thread that parses them, where a hostile file meets the thread's bounds: nothing here reads them after.
+  const parsed = isPdf ? await pdfTextOf(workers, bytes, signal) : decodeText(bytes)
+  if ("failure" in parsed) return failed(read, parsed.failure)
+  return { read, after, text: parsed.text, failed: false }
 }
 
 /** The number of events and failures at which a batch that opens on a manifest of so many entries closes. */
