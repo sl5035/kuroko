@@ -711,6 +711,13 @@ describe("changedDuring", () => {
     expect(changesDuring(TICKET, RECORD_FIELDS, utcDay("2026-11-20"))).toEqual([["owner-maya", "status-doing", "due-december-18"], []])
   })
 
+  test("names no field whose value began at the span's end or after it, whatever lines it is given", () => {
+    const lines = recordStretches(TICKET)
+
+    expect(changedDuring(lines, between("2026-11-25T00:00:00.000Z", TICKET_HANDED_OVER))).toEqual([])
+    expect(changedDuring(lines, between("2026-11-25T00:00:00.000Z", "2026-12-01T10:05:00.001Z"))).toEqual(["owner"])
+  })
+
   test("names the fields in the record's order, whatever order their lines come in", () => {
     const facts = withOwners(HANDED_OVER, MADE_WITH_MAYA)
     const span = between("2026-10-10T00:00:00.000Z", "2026-10-13T00:00:00.000Z")

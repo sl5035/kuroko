@@ -151,9 +151,10 @@ export function linesDuring(
  * The fields among `lines` one of whose values began within `span`, after its first instant, by a change the source recorded, in the
  * record's order: a field that holds one value at a time then shows two values or more, and one that holds several gained one.
  */
-export function changedDuring(lines: readonly StretchLine[], { from }: { from: number; to: number }): AskedPredicate[] {
+export function changedDuring(lines: readonly StretchLine[], { from, to }: { from: number; to: number }): AskedPredicate[] {
+  const within = (at: number): boolean => from < at && at < to
   return RECORD_FIELDS.filter((field) =>
-    lines.some((line) => line.field === field && line.stretch.basis === "recorded" && from < Date.parse(line.stretch.validFrom))
+    lines.some((line) => line.field === field && line.stretch.basis === "recorded" && within(Date.parse(line.stretch.validFrom)))
   )
 }
 
