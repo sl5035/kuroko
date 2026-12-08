@@ -40,3 +40,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The tests of packages/core include Slack's published JSON schema for app
+manifests (https://github.com/slackapi/manifest-schema,
+schemas/manifest.schema.1.0.0.json, at tag v0.7.0, fetched 2026-12-08),
+licensed under the MIT License, whose text is beside it in
+packages/core/test/connectors/slack/vendor. The manifest Kuroko gives its
+users is checked against it; it is no part of the app.

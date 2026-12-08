@@ -13,3 +13,5 @@ fixtures/workspaces/
 fixtures/recordings/
 # Linear's published schema, kept byte for byte as Linear's repository holds it.
 packages/core/test/connectors/linear/vendor/
+# Slack's published schema for app manifests, kept byte for byte as Slack's repository holds it.
+packages/core/test/connectors/slack/vendor/
