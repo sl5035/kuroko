@@ -1,6 +1,6 @@
 import { z } from "zod"
-import type { QueryVector, RetrievalFilters, Retrieve } from "../index/types"
-import type { LlmTool } from "../models/types"
+import type { EmbedQueries, QueryVector, RetrievalFilters, Retrieve } from "../index/types"
+import type { LlmTool, LlmToolCall, LlmToolResult } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { recordReads, type TrailStep } from "../store/answers"
@@ -17,6 +17,8 @@ export const SEARCH_LIMIT = 5
 export const MAX_QUERY_CHARS = 200
 /** How many chunks either side of an excerpt a read shows. */
 export const READ_REACH = 2
+/** How many calls of one round run; the rest are answered as not run. */
+export const MAX_CALLS_A_ROUND = 8
 
 /** Raised when what a tool would show has changed at its source since it was cut: the answer then ends as the fast path's would. */
 export class StaleExcerptError extends KurokoError {}
@@ -122,6 +124,87 @@ const readTool: FollowUpTool = {
 
 /** The tools a deeper search offers, in the order they are sent: the same, in the same words, on every turn of every run. */
 export const FOLLOW_UP_TOOLS: readonly FollowUpTool[] = [searchTool, readTool]
+
+/** What a round came to: a result for each call, in the order of its event, the steps it made, and its counts. */
+export interface RoundOutcome {
+  results: LlmToolResult[]
+  steps: TrailStep[]
+  ran: number
+  notRun: number
+  /** Excerpts it showed under new numbers. */
+  fresh: number
+}
+
+/**
+ * Runs one round of calls in the order of their events: of the first eight by place, those that fit a tool and that the run
+ * has not run, each once, the words of its searches embedded in one request first, and the event loop given its turn between
+ * two calls. `ran` holds the keys of the run's calls so far, and gains this round's. Throws StaleExcerptError, and what the store throws.
+ */
+export async function runRound(
+  calls: readonly LlmToolCall[],
+  round: number,
+  ran: Set<string>,
+  context: Omit<ToolContext, "vectorOf" | "shownBefore"> & { embedQueries: EmbedQueries; onStep(step: TrailStep): void }
+): Promise<RoundOutcome> {
+  const { embedQueries, onStep, ...shared } = context
+  const { clock, registry, answerId, signal } = shared
+  // The model has read the excerpts issued before its turn and no other: a number this round issues is one it has not seen.
+  const shownBefore = registry.size()
+  // A call this round is to run counts as tried for the calls after it: a turn that asks for one twice runs it once.
+  const tried = new Set(ran)
+  const taken = calls.map((call, place) => {
+    const ready = prepareCall(call, place, tried, registry)
+    if (typeof ready !== "string") tried.add(ready.key)
+    return { callId: call.id, ready }
+  })
+  const toRun = taken.flatMap(({ ready }) => (typeof ready === "string" ? [] : [ready]))
+  const queries = [...new Set(toRun.flatMap(({ query }) => (query === undefined ? [] : [query])))]
+  const vectors = queries.length === 0 ? [] : await embedQueries(queries, { signal, purposeRef: answerId })
+  const tools: ToolContext = { ...shared, shownBefore, vectorOf: (query) => vectors[queries.indexOf(query)] ?? "off" }
+  const results: LlmToolResult[] = []
+  const steps: TrailStep[] = []
+  let started = false
+  for (const { callId, ready } of taken) {
+    // The calls before it can have taken the last of the room.
+    if (typeof ready === "string" || registry.full()) {
+      results.push({ callId, text: NOT_RUN[typeof ready === "string" ? ready : "full"], failed: true })
+      continue
+    }
+    // A search handed its vector gives the event loop no turn: one between two calls lets a cancellation in before the next.
+    if (started) await clock.turn()
+    started = true
+    signal.throwIfAborted()
+    ran.add(ready.key)
+    const run = await ready.run(tools)
+    if ("notRun" in run) {
+      results.push({ callId, text: run.text, failed: true })
+      continue
+    }
+    results.push({ callId, text: run.text, ...(run.failed === true ? { failed: true } : {}) })
+    const step = { round, ...run.step }
+    steps.push(step)
+    onStep(step)
+  }
+  // Each call that ran made one step, and every other was not run.
+  return { results, steps, ran: steps.length, notRun: results.length - steps.length, fresh: registry.size() - shownBefore }
+}
+
+/** Why a call of a round is not run, as its model is told. */
+type NotRunReason = keyof typeof NOT_RUN
+
+/**
+ * A call ready to run, or why it is not: past the eighth by place, of no tool, of an input its tool refuses, tried before
+ * in the run, or with no room left for an excerpt.
+ */
+function prepareCall(call: LlmToolCall, place: number, tried: ReadonlySet<string>, registry: ExcerptRegistry): PreparedCall | NotRunReason {
+  if (place >= MAX_CALLS_A_ROUND) return "too_many"
+  const tool = FOLLOW_UP_TOOLS.find(({ definition }) => definition.name === call.name)
+  if (tool === undefined) return "unknown_tool"
+  const ready = tool.prepare(call.input)
+  if (ready === undefined) return "bad_input"
+  if (tried.has(ready.key)) return "repeated"
+  return registry.full() ? "full" : ready
+}
 
 /** Searches the store for a call's words in its sources and days, and shows what it finds. */
 async function search(context: ToolContext, { query, sources, since, until }: SearchInput): Promise<ToolRun> {
