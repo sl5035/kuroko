@@ -66,6 +66,8 @@ export interface ChipsDeps {
   settled(offer: ChipOffer, chip: ChipOutcome, chipMs: number | null): void
 }
 
+const SCOPE = "live"
+
 /** The chip that shows, and how long after its turn's end it appeared. */
 interface Shown {
   offer: ChipOffer
@@ -75,7 +77,7 @@ interface Shown {
 
 /** Builds the chips of a core; the pause, the topics and the time of the last chip are kept while it runs, across meetings. */
 export function createChips(deps: ChipsDeps): Chips {
-  const { clock } = deps
+  const { clock, logger } = deps
   let shown: Shown | null = null
   // The offers that wait for the user to stop speaking, each with what cancels its wait.
   const waiting = new Map<ChipOffer, Cancel>()
@@ -84,8 +86,12 @@ export function createChips(deps: ChipsDeps): Chips {
   const topicShownAt = new Map<string, number>()
   const dismissedTopics = new Set<string>()
   let lastWordAt = -Infinity
+  // The chips dismissed or expired since the last that was opened, or since the last pause began.
+  let unopened = 0
+  let paused = false
 
-  function blockedAt(topic: string | null, now: number): "topic" | null {
+  function blockedAt(topic: string | null, now: number): "paused" | "topic" | null {
+    if (paused) return "paused"
     if (topic === null) return null
     const cooling = now - (topicShownAt.get(topic) ?? -Infinity) < TOPIC_COOL_DOWN_MS
     return cooling || dismissedTopics.has(topic) ? "topic" : null
@@ -136,13 +142,26 @@ export function createChips(deps: ChipsDeps): Chips {
     deps.tell(state())
   }
 
-  /** Settles the chip that shows, if one does; whoever takes it away tells the state. */
+  /** Settles the chip that shows, if one does, and counts it toward a pause; whoever takes it away tells the state. */
   function takeAway(chip: ChipOutcome): void {
     if (shown === null) return
     const { offer, chipMs, cancelExpiry } = shown
     cancelExpiry()
     shown = null
     deps.settled(offer, chip, chipMs)
+    if (chip === "opened") unopened = 0
+    if (chip !== "dismissed" && chip !== "expired") return
+    unopened += 1
+    if (unopened < UNOPENED_BEFORE_PAUSE) return
+    unopened = 0
+    paused = true
+    logger.info(SCOPE, "suggestions_paused", { pauseMs: PAUSE_MS })
+    // Ended by its timer, not by comparing the clock: a system timer can run just before the clock reads its due time, and
+    // the end it tells must hold.
+    clock.setTimeout(() => {
+      paused = false
+      deps.tell(state())
+    }, PAUSE_MS)
   }
 
   /** Settles each offer that waits for the user to stop speaking and matches, and cancels its wait. */
@@ -156,9 +175,10 @@ export function createChips(deps: ChipsDeps): Chips {
   }
 
   function state(): ChipState {
-    if (!deps.enabled() || shown === null) return { chip: null, paused: false }
+    if (!deps.enabled()) return { chip: null, paused: false }
+    if (shown === null) return { chip: null, paused }
     const { answerId, meetingId, heard } = shown.offer
-    return { chip: { answerId, meetingId, heard }, paused: false }
+    return { chip: { answerId, meetingId, heard }, paused }
   }
 
   return {

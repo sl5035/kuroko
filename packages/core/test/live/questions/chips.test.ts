@@ -82,6 +82,20 @@ function offer(bench: ChipsBench, n: number, fields: Partial<ChipOffer> = {}): v
   bench.chips.offer(offered)
 }
 
+/** Shows the chip of answer n at `at`, and has it end unopened: dismissed at once, or left to expire 45,000 ms later. */
+async function unopened(
+  bench: ChipsBench,
+  n: number,
+  at: number,
+  how: "dismissed" | "expired",
+  fields: Partial<ChipOffer> = {}
+): Promise<void> {
+  await reach(bench, at)
+  offer(bench, n, fields)
+  if (how === "dismissed") bench.chips.dismissed(`answer-${n}`)
+  else await reach(bench, at + 45_000)
+}
+
 /** Moves the clock to `ms` on the monotonic clock, letting whatever was due go on first: a test steps to each moment it reads. */
 async function reach(bench: ChipsBench, ms: number): Promise<void> {
   await bench.clock.turn()
@@ -98,6 +112,8 @@ function states(bench: ChipsBench): { at: number; chip: string | null; paused: b
 function showing(bench: ChipsBench): string | null {
   return bench.chips.state().chip?.answerId ?? null
 }
+
+const PAUSED_LINE = { level: "info", scope: "live", event: "suggestions_paused", fields: { pauseMs: 600_000 } }
 
 describe("chips, one at a time", () => {
   test("shows an offer at once when nothing holds it back, telling the chip with its answer, meeting and heard line, its time from the turn's end in whole ms", async () => {
@@ -221,6 +237,245 @@ describe("chips, one at a time", () => {
       { at: 0, chip: "answer-1", paused: false },
       { at: 1_000, chip: null, paused: false },
       { at: 3_600_000, chip: "answer-4", paused: false }
+    ])
+  })
+})
+
+describe("chips, paused", () => {
+  test.each<[string, ("dismissed" | "expired")[]]>([
+    ["three expired", ["expired", "expired", "expired"]],
+    ["three dismissed", ["dismissed", "dismissed", "dismissed"]],
+    ["dismissed, expired and dismissed", ["dismissed", "expired", "dismissed"]]
+  ])(
+    "pauses chips 600,000 ms after %s in a row: paused told and logged, an offer at 599,999 ms paused with no chip, the end told at 600,000 and an offer shown, and the row begun again",
+    async (_what, ends) => {
+      const bench = openChipsBench()
+
+      for (const [index, how] of ends.entries()) await unopened(bench, index + 1, index * 50_000, how)
+      const pausedAt = bench.clock.monotonic()
+      const paused = {
+        state: bench.chips.state(),
+        told: states(bench).at(-1),
+        log: [...bench.logger.records],
+        timers: bench.clock.pendingTimers
+      }
+      const toldBefore = bench.told.length
+      await reach(bench, pausedAt + 599_999)
+      offer(bench, 4)
+      const held = {
+        settled: bench.settled.at(-1),
+        blocked: bench.chips.blocked(null),
+        state: bench.chips.state(),
+        told: bench.told.length
+      }
+      await reach(bench, pausedAt + 600_000)
+      const ended = { state: bench.chips.state(), told: states(bench).slice(toldBefore), timers: bench.clock.pendingTimers }
+      offer(bench, 5)
+      const shown = states(bench).at(-1)
+      bench.chips.dismissed("answer-5")
+
+      expect(paused).toEqual({
+        state: { chip: null, paused: true },
+        told: { at: pausedAt, chip: null, paused: true },
+        log: [PAUSED_LINE],
+        timers: 1
+      })
+      expect(held).toEqual({
+        settled: { at: pausedAt + 599_999, answerId: "answer-4", chip: "paused", chipMs: null },
+        blocked: "paused",
+        state: { chip: null, paused: true },
+        told: toldBefore
+      })
+      expect(ended).toEqual({
+        state: { chip: null, paused: false },
+        told: [{ at: pausedAt + 600_000, chip: null, paused: false }],
+        timers: 0
+      })
+      expect(shown).toEqual({ at: pausedAt + 600_000, chip: "answer-5", paused: false })
+      // The pause began the row again: one chip dismissed after it pauses nothing.
+      expect(bench.chips.state()).toEqual({ chip: null, paused: false })
+      expect(bench.logger.records).toEqual([PAUSED_LINE])
+    }
+  )
+
+  test("starts the row again at a chip that is opened: two unopened, one opened and two unopened pause nothing, and one more unopened does", async () => {
+    const bench = openChipsBench()
+
+    await unopened(bench, 1, 0, "expired")
+    await unopened(bench, 2, 50_000, "dismissed")
+    await reach(bench, 100_000)
+    offer(bench, 3)
+    const opened = bench.chips.opened("answer-3")
+    await unopened(bench, 4, 150_000, "dismissed")
+    await unopened(bench, 5, 200_000, "expired")
+    const afterTwo = { state: bench.chips.state(), log: bench.logger.records.length }
+    await unopened(bench, 6, 250_000, "dismissed")
+
+    expect(opened).toBe(true)
+    expect(afterTwo).toEqual({ state: { chip: null, paused: false }, log: 0 })
+    // The end that begins the pause is told once, with it.
+    expect(states(bench).filter(({ at }) => at === 250_000)).toEqual([
+      { at: 250_000, chip: "answer-6", paused: false },
+      { at: 250_000, chip: null, paused: true }
+    ])
+    expect(bench.logger.records).toEqual([PAUSED_LINE])
+  })
+
+  test("counts a replaced chip toward no pause: four chips of four topics 30,000 ms apart, none opened and each replaced by the next, pause nothing", async () => {
+    const bench = openChipsBench()
+
+    for (const n of [1, 2, 3, 4]) {
+      await reach(bench, (n - 1) * 30_000)
+      offer(bench, n)
+    }
+
+    expect(bench.settled.map(({ answerId, chip }) => `${answerId} ${chip}`)).toEqual([
+      "answer-1 replaced",
+      "answer-2 replaced",
+      "answer-3 replaced"
+    ])
+    expect(bench.chips.state()).toEqual({ chip: { answerId: "answer-4", meetingId: MEETING, heard: heardFor(4) }, paused: false })
+    expect(bench.logger.records).toEqual([])
+  })
+
+  test("leaves the row as it was at a replaced chip: chips that end expired, replaced, expired and expired pause at the last of them", async () => {
+    const bench = openChipsBench()
+
+    await unopened(bench, 1, 0, "expired")
+    await reach(bench, 50_000)
+    offer(bench, 2)
+    await unopened(bench, 3, 80_000, "expired")
+    const beforeLast = bench.chips.state().paused
+    await unopened(bench, 4, 130_000, "expired")
+
+    expect(bench.settled.map(({ at, answerId, chip }) => `${answerId} ${chip} at ${at}`)).toEqual([
+      "answer-1 expired at 45000",
+      "answer-2 replaced at 80000",
+      "answer-3 expired at 125000",
+      "answer-4 expired at 175000"
+    ])
+    expect(beforeLast).toBe(false)
+    expect(states(bench).at(-1)).toEqual({ at: 175_000, chip: null, paused: true })
+    expect(bench.logger.records).toEqual([PAUSED_LINE])
+  })
+
+  test("leaves the row as it was at a chip that expired with the switch off: two expired, one off and one expired pause chips, as the state says only with it on", async () => {
+    const bench = openChipsBench()
+    await unopened(bench, 1, 0, "expired")
+    await unopened(bench, 2, 50_000, "expired")
+
+    await reach(bench, 100_000)
+    offer(bench, 3)
+    bench.on = false
+    await reach(bench, 145_000)
+    bench.on = true
+    const afterOff = { state: bench.chips.state(), log: bench.logger.records.length }
+    await unopened(bench, 4, 150_000, "expired")
+    const paused = bench.chips.state()
+    bench.on = false
+    const pausedOff = bench.chips.state()
+    offer(bench, 5)
+
+    expect(bench.settled.map(({ answerId, chip }) => `${answerId} ${chip}`)).toEqual([
+      "answer-1 expired",
+      "answer-2 expired",
+      "answer-3 off",
+      "answer-4 expired",
+      "answer-5 off"
+    ])
+    expect(afterOff).toEqual({ state: { chip: null, paused: false }, log: 0 })
+    expect(paused).toEqual({ chip: null, paused: true })
+    expect(states(bench).at(-1)).toEqual({ at: 195_000, chip: null, paused: true })
+    expect(pausedOff).toEqual({ chip: null, paused: false })
+  })
+
+  test("leaves the row as it was at an offer taken before its chip could show: two expired, one taken and one expired pause chips", async () => {
+    const bench = openChipsBench()
+    await unopened(bench, 1, 0, "expired")
+    await unopened(bench, 2, 50_000, "expired")
+
+    await reach(bench, 99_500)
+    bench.chips.userSpoke()
+    await reach(bench, 100_000)
+    offer(bench, 3)
+    bench.chips.opened("answer-3")
+    await unopened(bench, 4, 110_000, "expired")
+
+    expect(bench.settled.map(({ answerId, chip }) => `${answerId} ${chip}`)).toEqual([
+      "answer-1 expired",
+      "answer-2 expired",
+      "answer-3 taken",
+      "answer-4 expired"
+    ])
+    expect(states(bench).at(-1)).toEqual({ at: 155_000, chip: null, paused: true })
+  })
+
+  test("leaves the row as it was at a chip whose answer can no longer be shown: two expired, one erased and one expired pause chips", async () => {
+    const bench = openChipsBench()
+    await unopened(bench, 1, 0, "expired")
+    await unopened(bench, 2, 50_000, "expired")
+
+    await reach(bench, 100_000)
+    offer(bench, 3)
+    bench.chips.withdrawn("answer-3")
+    const afterErased = bench.chips.state()
+    await unopened(bench, 4, 130_000, "expired")
+
+    expect(bench.settled.map(({ answerId, chip }) => `${answerId} ${chip}`)).toEqual([
+      "answer-1 expired",
+      "answer-2 expired",
+      "answer-3 erased",
+      "answer-4 expired"
+    ])
+    expect(afterErased).toEqual({ chip: null, paused: false })
+    expect(states(bench).at(-1)).toEqual({ at: 175_000, chip: null, paused: true })
+  })
+
+  test("leaves the row as it was at a chip whose meeting's session ended, and keeps a pause past a session's end: two dismissed, one ended and one dismissed pause chips", async () => {
+    const bench = openChipsBench()
+    await unopened(bench, 1, 0, "dismissed")
+    await unopened(bench, 2, 30_000, "dismissed")
+
+    await reach(bench, 60_000)
+    offer(bench, 3)
+    bench.chips.left(MEETING)
+    await unopened(bench, 4, 90_000, "dismissed", { meetingId: "meeting-2" })
+    bench.chips.left("meeting-2")
+    const afterLeft = { state: bench.chips.state(), blocked: bench.chips.blocked("object:fixture:issue-4") }
+    offer(bench, 5, { meetingId: "meeting-3", topic: "object:fixture:issue-4" })
+    await reach(bench, 689_999)
+    const toldBefore = bench.told.length
+    await reach(bench, 690_000)
+
+    expect(bench.settled.map(({ answerId, chip }) => `${answerId} ${chip}`)).toEqual([
+      "answer-1 dismissed",
+      "answer-2 dismissed",
+      "answer-3 ended",
+      "answer-4 dismissed",
+      "answer-5 paused"
+    ])
+    // A pause is looked at before the topic, though this one was dismissed.
+    expect(afterLeft).toEqual({ state: { chip: null, paused: true }, blocked: "paused" })
+    expect(states(bench).slice(toldBefore)).toEqual([{ at: 690_000, chip: null, paused: false }])
+  })
+
+  test("looks at the pause again after a wait: an offer that waits as the third chip in a row is dismissed is settled paused when the user stops", async () => {
+    const bench = openChipsBench()
+    await unopened(bench, 1, 0, "dismissed")
+    await unopened(bench, 2, 30_000, "dismissed")
+
+    await reach(bench, 60_000)
+    offer(bench, 3)
+    await reach(bench, 90_500)
+    bench.chips.userSpoke()
+    await reach(bench, 91_000)
+    offer(bench, 4)
+    bench.chips.dismissed("answer-3")
+    await reach(bench, 92_000)
+
+    expect(bench.settled.slice(-2)).toEqual([
+      { at: 91_000, answerId: "answer-3", chip: "dismissed", chipMs: 0 },
+      { at: 92_000, answerId: "answer-4", chip: "paused", chipMs: null }
     ])
   })
 })
