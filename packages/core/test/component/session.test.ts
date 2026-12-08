@@ -1257,7 +1257,8 @@ describe("a core started on such a folder by a build that brings a migration", (
   )
 
   test("marks only the migrations that erase when a start that migrates finds no meeting to erase", async () => {
-    const version = MIGRATIONS.length - 1
+    // The schema before the record's own migration, which erases: the start then marks at least one, whatever migrations follow.
+    const version = MIGRATIONS.findIndex((migration) => migration.name === "backup_state")
     const temp = ownTempHome()
     const migrations = MIGRATIONS.slice(0, version)
     openStore({ paths: temp.paths, clock: new FakeClock(START), logger: new MemoryLogger(), vecExtensionPath: null, migrations }).close()
