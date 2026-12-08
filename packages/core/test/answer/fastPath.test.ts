@@ -163,6 +163,18 @@ async function cutBench(versions: SourceEvent[]): Promise<Bench> {
   return bench
 }
 
+/** Number 14 of the code host renamed thirty times: its history runs past its first chunk, and no line of it says the state. */
+function renamedThirtyTimes(): Promise<Bench> {
+  const renames = Array.from({ length: 30 }, (_, n) => ({
+    field: "title",
+    from: `Move the writes, draft ${n}`,
+    to: `Move the writes, draft ${n + 1}`,
+    at: at(n),
+    actorRef: null
+  }))
+  return cutBench([numberFourteen("issue", 30, { changes: renames })])
+}
+
 describe("the search of the fast path", () => {
   test("is asked the question as it was put, for at most twelve chunks, with the signal that cancels the answer", async () => {
     const bench = await seededBench()
@@ -1472,6 +1484,22 @@ describe("a plain question about one property of the one issue it names", () => 
     expect(reads(bench)).toEqual([{ at: "2026-12-04T15:00:00.000Z", actor: "answer", purposeRef: "answer-1", chunkId: last }])
   })
 
+  test("cites the chunk that says the line's value, not a later one of the issue's history that holds the line's key and not its value", async () => {
+    const object: ObjectRef = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+    // Every chunk's title holds the key, and the state is in small letters: only the line's values tell the chunks apart.
+    const bench = await renamedThirtyTimes()
+    const [first, ...later] = ownUnitChunks(bench.db, object)
+    const plan = planOver(bench, [])
+
+    const ending = await plan.start({ question: "What is the status of #14?" })
+
+    expect(later.length).toBeGreaterThan(0)
+    expect(ending).toEqual({ state: "cited", reason: null })
+    expect(plan.handed).toEqual([{ ...RECORD_LINE, text: "#14 is open" }])
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk }) => [n, chunk.id])).toEqual([[1, first?.id]])
+    expect(reads(bench)).toEqual([{ at: "2026-12-04T15:00:00.000Z", actor: "answer", purposeRef: "answer-1", chunkId: first?.id }])
+  })
+
   test.each([
     [STATUS_QUESTION, "ENG-142 is In Review (since 2026-12-03; was In Progress)"],
     ["When is ENG-142 due?", "ENG-142 is due 2026-12-18"],
@@ -1828,15 +1856,8 @@ describe("recordChunk", () => {
 
   test("cites a chunk only for values it says itself: a later chunk of history alone that says none is passed over", async () => {
     const object: ObjectRef = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
-    // Renamed thirty times: its history runs past its first chunk, and no line of it says the state, which is in small letters.
-    const renames = Array.from({ length: 30 }, (_, n) => ({
-      field: "title",
-      from: `Move the writes, draft ${n}`,
-      to: `Move the writes, draft ${n + 1}`,
-      at: at(n),
-      actorRef: null
-    }))
-    const bench = await cutBench([numberFourteen("issue", 30, { changes: renames })])
+    // The state is in small letters, so only the values hold the line to the chunk that says it.
+    const bench = await renamedThirtyTimes()
     const chunks = ownUnitChunks(bench.db, object)
 
     const cited = recordChunk(bench.db, object, { text: "#14 is open", values: ["open"] })
