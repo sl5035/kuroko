@@ -669,14 +669,14 @@ describe("a poll of a Notion stream", () => {
     expect(cursorOf(batches.at(-1)).through).toBe("2026-10-10T09:59:00.000Z")
   })
 
-  test("reads on as the first read does from a cursor whose first read has not ended", async () => {
-    const platform = platformOn([HANDBOOK_PAGE, markdownOf(HANDBOOK, "What the team keeps."), ...PEOPLE])
+  test("refuses a cursor whose first read has not ended, and asks Notion nothing", async () => {
+    const platform = platformOn([])
 
-    const batches = await pollAll(seamsOn(platform), readStreamCursor(null, HANDBOOK))
+    const { batches, failure } = await ended(seamsOn(platform), readStreamCursor(null, HANDBOOK))
 
-    expect(documents(batches)).toEqual([`page:${HANDBOOK}`])
-    expect(new Set(batches.flatMap(({ events }) => events.map(({ via }) => via)))).toEqual(new Set(["backfill"]))
-    expect(cursorOf(batches.at(-1))).toMatchObject({ through: END, began: END })
+    expect(failure).toEqual(new Error("through = null: a stream is not polled before its first read is through"))
+    expect(batches).toEqual([])
+    expect(platform.http.requests).toEqual([])
   })
 
   test("yields as its last a batch whose last result takes it to 20 requests, asking for no pause", async () => {

@@ -10,7 +10,6 @@ import {
   batchFull,
   cutBatch,
   failPage,
-  firstRead,
   PAGE_SIZE,
   pageOf,
   readLeft,
@@ -104,11 +103,7 @@ export async function* pollStream(
   signal: AbortSignal
 ): AsyncIterable<Batch> {
   const { through } = cursor
-  if (through === null) {
-    // Nothing is looked for by search before the first read is through: it reads on from where it got to.
-    yield* firstRead(seams, root, cursor, window, signal)
-    return
-  }
+  if (through === null) throw new Error("through = null: a stream is not polled before its first read is through")
   const call = startCall(seams, root, cursor, window, signal, "poll")
   const stopAt = new Date(Date.parse(through) - SEARCH_OVERLAP_MS).toISOString()
   const chosen = await chosenPage(call)
