@@ -23,11 +23,8 @@ import {
   type UnreachableExchange
 } from "../../../src/testing/index"
 
-// Google's replies here are written from its pages on OAuth for installed apps and from its answers to made-up requests, as of
-// 2026-12-06, not recorded: a refresh answers `access_token`, `expires_in`, `scope` and `token_type` "Bearer", and the `id_token`
-// beside them, which the pages do not promise of a refresh; a refused grant is a 400 `invalid_grant`, an unknown client a 401
-// `invalid_client`; a revocation answers 200, or 400 `invalid_token` for a token Google does not hold. Made up: the client, the grant
-// and Maya Okafor.
+// Google's replies here are written from its pages on OAuth for installed apps and its answers to made-up requests, as of 2026-12-06,
+// not recorded: those pages do not promise the `id_token` a refresh answers here, and revoking a token Google does not hold answers 400.
 
 /** Where the clock of every test stands. */
 const NOW = Date.parse("2026-12-07T15:00:00.000Z")

@@ -17,10 +17,8 @@ import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
 import { FakeClock, MemoryLogger, RecordedHttp, type RecordedResponse } from "../../../src/testing/index"
 
-// Google's answers here are written from its reference as of 2026-12-06, not recorded with a token: the output its calendar
-// server's `tools/list` publishes for `list_events`, pages of events with the token of the next, an event's `start` and `end`
-// each a `date` or a `dateTime`. A page with no `events` is how Google's JSON writes an empty list, unverified on this server.
-// Made up: the tokens, the events, the people, every address and every word put where Google writes its own.
+// Google's answers here are written from its reference as of 2026-12-06, not recorded: what `tools/list` publishes for `list_events`,
+// and a page with no `events` for an empty list, as Google's JSON writes one, unverified on this server. Every value in them is made up.
 
 /** Where the clock of every test stands. */
 const NOW = Date.parse("2026-12-07T15:00:00.000Z")

@@ -14,10 +14,8 @@ import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
 import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
 
-// Google's replies here are written from its pages on OAuth for installed apps, as of 2026-12-06, not recorded: a refresh answers
-// `access_token`, `expires_in`, `scope`, `token_type` "Bearer" and the `id_token` beside them, which the pages do not promise of a
-// refresh; a refused grant is a 400 `invalid_grant`, an unknown client a 401 `invalid_client`. Made up: the client, the grant and
-// Maya Okafor.
+// Google's replies here are written from its pages on OAuth for installed apps as of 2026-12-06, not recorded, with made-up values.
+// A refresh's answer holds an `id_token` beside its `access_token`, which those pages do not promise of a refresh.
 
 /** Where the clock of every test stands. */
 const NOW = Date.parse("2026-12-07T15:00:00.000Z")

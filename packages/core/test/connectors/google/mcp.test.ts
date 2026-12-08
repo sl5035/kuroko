@@ -23,11 +23,8 @@ import {
   type UnreachableExchange
 } from "../../../src/testing/index"
 
-// Google's answers here are written from its reference as of 2026-12-06, not recorded with a token: the output its calendar
-// server's `tools/list` publishes for `list_events`, its guide to approvals (`resultType` "input_required", error -32021, a reason
-// in `_meta["google.com/error"]`), what both of its servers answered calls with no valid token (a 401 whose body is a tool's
-// failure), and the 403 for a rate that Google's REST APIs write, which the calendar server is not known to send. Made up: the
-// tokens, the events, Maya Okafor, and every word put where Google writes its own.
+// Google's answers here are written from its reference as of 2026-12-06, not recorded: `list_events`, its guide to approvals, a call with
+// no valid token as both its servers answered one, and the 403 of a rate its REST APIs write, which this server is not known to send.
 
 /** Where the clock of every test stands. */
 const NOW = Date.parse("2026-12-07T15:00:00.000Z")

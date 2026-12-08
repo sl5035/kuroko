@@ -104,9 +104,8 @@ function json(body: unknown, status = 200): RecordedResponse {
   return { status, headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
 }
 
-// Google's token endpoint answers a refresh as its reference writes it, not recorded: a grant of about an hour, and the refusal
-// of a grant revoked or run out. Made up: the client and the grant. A sign-in makes the account with its grant, which a check
-// refreshes: nothing chooses what it reads, rests it, reads it now or takes a credential in its place.
+// Google's token endpoint answers a refresh as its reference writes it, not recorded, for a made-up client and grant. A sign-in makes
+// the account and a check refreshes its grant: nothing chooses what it reads, rests it, reads it now or takes a credential in its place.
 describe("the controls of a Google account's row, asked of a core", () => {
   const SECRETS: Record<SourceSecretSlot<"google">, string> = {
     clientId: "made-up-client.apps.googleusercontent.com",

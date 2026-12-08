@@ -169,9 +169,8 @@ export function requestCalendarRead(seams: Asking, accountId?: string): void {
 }
 
 /**
- * Forgets the account's access token and, for a Google account whose three secrets are held, asks Google to revoke its grant: the
- * request reaches the HTTP seam before this returns, and how it ends is only logged. Called once the account's removal is stored and
- * before its secrets are forgotten; nothing waits for it or fails with it.
+ * Forgets the account's access token and, for a Google account with its three secrets, hands the HTTP seam the revocation of its grant
+ * before it returns, and only logs how that ends; called once the removal is stored and before the secrets are forgotten.
  */
 export function releaseGoogleGrant(seams: ReleaseSeams, account: Pick<SourceAccount, "id" | "source">): void {
   const { http, clock, logger, secrets, tokens } = seams

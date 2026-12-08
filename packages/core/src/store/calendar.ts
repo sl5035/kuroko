@@ -61,9 +61,8 @@ const ATTENDEES_SCHEMA = z.array(
 )
 
 /**
- * Stores a read of one account's window: each row is inserted, or rewritten where it differs (fetched_at alone is rewritten where it does
- * not); a row of `leftOut`, and one whose start lies in [from, to) and that the read did not return, is deleted. Returns how many rows
- * it deleted or rewrote with other content: an erasure, for which its caller asks the log's emptying in the same transaction.
+ * Stores a read of one account's window: inserts or rewrites its rows, and deletes those of `leftOut` and the unread ones that start in
+ * [from, to); returns how many it deleted or rewrote beyond fetched_at, an erasure for which its caller asks the log's emptying.
  */
 export function replaceCalendarWindow(
   db: Db,
