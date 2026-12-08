@@ -906,36 +906,41 @@ describe("dev.checkLine", () => {
     expect(llm.requests).toHaveLength(1)
   })
 
-  test("is refused with conflict for an object that two accounts hold, also while an edit at its source leaves one account's chunk to be cut again, and once it is: a chunk left over does not make the other's the one the entry names", async () => {
-    const { bench, llm, check } = await checking()
-    connect(bench.db, OTHER_ACCOUNT)
-    append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
-    await deriveQueued(bench)
-    const said = (): string[][] => chunksHolding(bench.db, ISSUE).map((chunk) => [chunk.accountId, chunk.text])
-    // One account's ticket goes to someone else. An edit takes no chunk away: until the background work has run, that
-    // account's chunk still names who had it.
-    append(bench, [issue("issue-1", { fields: { status: "In Progress", assignee: "Priya Raman" } }, { occurredAt: at(30) })])
-    const stillSays = said()
+  // An object's chunks are listed by account, OTHER_ACCOUNT's first: the copy the edit reaches is listed last, and then first.
+  test.each<[string, string]>([
+    ["last", ACCOUNT],
+    ["first", OTHER_ACCOUNT]
+  ])(
+    "is refused with conflict for an object that two accounts hold, also while an edit at its source leaves the copy listed %s to be cut again, and once it is: a chunk left over does not make the other's the one the entry names",
+    async (_listed, edited) => {
+      const { bench, llm, check } = await checking()
+      connect(bench.db, OTHER_ACCOUNT)
+      append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
+      await deriveQueued(bench)
+      const said = (): string[][] => chunksHolding(bench.db, ISSUE).map((chunk) => [chunk.accountId, chunk.text])
+      // One account's ticket goes to someone else. An edit takes no chunk away: until the background work has run, that
+      // account's chunk still names who had it.
+      const reassigned = issue("issue-1", { fields: { status: "In Progress", assignee: "Priya Raman" } }, { occurredAt: at(30) })
+      append(bench, [reassigned], { accountId: edited })
+      const stillSays = said()
 
-    const withOneLeftOver = await check(ASSIGNED)
-    await deriveQueued(bench)
-    const onceCutAgain = await check(ASSIGNED)
+      const withOneLeftOver = await check(ASSIGNED)
+      await deriveQueued(bench)
+      const onceCutAgain = await check(ASSIGNED)
 
-    const [theo, priya] = [expect.stringContaining("Assignee: Theo Brandt"), expect.stringContaining("Assignee: Priya Raman")]
-    const several = errorOf(1, "conflict", "dev.checkLine was given a pack whose entry 2 names several chunks")
-    expect(stillSays).toEqual([
-      [OTHER_ACCOUNT, theo],
-      [ACCOUNT, theo]
-    ])
-    expect(withOneLeftOver).toEqual(several)
-    expect(said()).toEqual([
-      [OTHER_ACCOUNT, theo],
-      [ACCOUNT, priya]
-    ])
-    expect(onceCutAgain).toEqual(several)
-    expect(llm.requests).toEqual([])
-    expect(reads(bench)).toEqual([])
-  })
+      const [theo, priya] = [expect.stringContaining("Assignee: Theo Brandt"), expect.stringContaining("Assignee: Priya Raman")]
+      const several = errorOf(1, "conflict", "dev.checkLine was given a pack whose entry 2 names several chunks")
+      expect(stillSays).toEqual([
+        [OTHER_ACCOUNT, theo],
+        [ACCOUNT, theo]
+      ])
+      expect(withOneLeftOver).toEqual(several)
+      expect(said()).toEqual([OTHER_ACCOUNT, ACCOUNT].map((account) => [account, account === edited ? priya : theo]))
+      expect(onceCutAgain).toEqual(several)
+      expect(llm.requests).toEqual([])
+      expect(reads(bench)).toEqual([])
+    }
+  )
 
   test("is refused with invalid_params for a pack whose two entries are two messages of one thread: sent twice, their chunk would be two excerpts with one text", async () => {
     const { llm, check } = await checking()
