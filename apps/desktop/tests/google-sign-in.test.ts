@@ -331,6 +331,25 @@ describe("a sign-in with Google", () => {
     expect(connected).toHaveLength(1)
   })
 
+  it("is ended by closing it after it ended an older one: it answers cancelled, closes its port and asks Google for nothing", async () => {
+    const { signIn, browser, endpoint, connected } = signingIn()
+    const first = signIn.connect(CLIENT)
+    await browser.nth(1)
+    const second = signIn.connect(CLIENT)
+    const ended = watched(second)
+    expect(await first).toEqual({ ok: false, signIn: "cancelled" })
+    const address = await browser.nth(2)
+
+    signIn.close()
+    await settled()
+
+    expect(ended.settled).toBe(true)
+    expect(await second).toEqual({ ok: false, signIn: "cancelled" })
+    await expect(sentBack(address, allowed(address))).rejects.toMatchObject({ code: "ECONNREFUSED" })
+    expect(endpoint.forms).toEqual([])
+    expect(connected).toEqual([])
+  })
+
   it("is ended by closing it, as at quitting: it answers cancelled, closes its port and asks Google for nothing", async () => {
     const { signIn, browser, endpoint, connected } = signingIn()
     const reply = signIn.connect(CLIENT)

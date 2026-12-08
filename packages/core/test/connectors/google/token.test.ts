@@ -461,6 +461,28 @@ describe("the access tokens the core holds", () => {
     expect([wordOf(failure), taken.value]).toEqual(["unavailable", "made-up-taken"])
     expect(seams.http.requests).toHaveLength(2)
   })
+
+  test("forget only the refresh that failed: one a drop began while it ran is still shared, and its token reused", async () => {
+    const seams = seamsOn([
+      post(TOKEN_URL, { status: 503, afterMs: 1_000 }),
+      post(TOKEN_URL, { ...json(granted("made-up-after-drop")), afterMs: 2_000 })
+    ])
+    const tokens = createAccessTokens(seams)
+
+    const failing = failureOf(tokens.get(ACCOUNT, CREDENTIAL, TOKEN_URL, NEVER))
+    await turns(seams.clock)
+    tokens.drop(ACCOUNT)
+    const afterDrop = tokens.get(ACCOUNT, CREDENTIAL, TOKEN_URL, NEVER)
+    await turns(seams.clock)
+    seams.clock.advance(1_000)
+    const failure = await failing
+    const sharing = tokens.get(ACCOUNT, CREDENTIAL, TOKEN_URL, NEVER)
+    seams.clock.advance(1_000)
+    const values = [(await afterDrop).value, (await sharing).value, (await tokens.get(ACCOUNT, CREDENTIAL, TOKEN_URL, NEVER)).value]
+
+    expect([wordOf(failure), ...values]).toEqual(["unavailable", "made-up-after-drop", "made-up-after-drop", "made-up-after-drop"])
+    expect(seams.http.requests).toHaveLength(2)
+  })
 })
 
 describe("revoking a grant", () => {
