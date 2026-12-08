@@ -1033,6 +1033,19 @@ describe("what is printed after an answer's lines", () => {
     expect(printed([LINE_TOLD])).toEqual(["checks:", "  line 1: checking", TIMINGS_PRINTED, ""])
   })
 
+  test.each([
+    ["needs_deep_search", "the question needs a deeper search, which was not started this time"],
+    ["deep_unavailable", "a deeper search was due, and only an OpenAI model can run one so far"],
+    ["limit_reached", "the deeper search reached its limit of time, input or rounds before it had an answer"]
+  ] as const)(
+    "says why nothing is recorded of an answer whose deeper search was not started, could not run or was cut (%s)",
+    (reason, why) => {
+      const end = { answerId: "01JE0ANSWER", ...END_TOLD, outcome: "not_recorded", reason } as const
+
+      expect(describeAnswerEnd(end, [], []).split("\n")).toEqual([`not recorded: ${why}`, TIMINGS_PRINTED, ""])
+    }
+  )
+
   test("says how long it took until a line was first confirmed, between the time to the first line and the total, and nothing of it when no line was", () => {
     const timings = { retrievalMs: 35, firstTextMs: 300, firstLineMs: 300, firstConfirmedMs: 1_300, totalMs: 1_300 }
     const took = (confirmedAfter: number | null): string =>

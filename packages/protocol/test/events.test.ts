@@ -2,7 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import { EVENT_NAME_SCHEMA, EVENT_NAMES, type EventName, type EventParams, EVENTS, isEventName, WINDOW_EVENTS } from "../src/events"
 import type { MeetingChannel, SessionState } from "../src/session"
 import { SETTING_KEYS, type SettingKey } from "../src/settings"
-import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "../src/shapes"
+import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES, TRAIL_TOOLS } from "../src/shapes"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
 type LineReason =
@@ -47,6 +47,7 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "meetings.changed": { meetingId: "made-up-meeting" },
   "sources.changed": { accountIds: ["01JE0ACCT00000000000000001"] },
   "answer.state": { answerId: "01JE0ANSWER", state: "retrieving", question: "When does the rollout start?" },
+  "answer.step": { answerId: "01JE0ANSWER", step: { round: 1, tool: "search", say: "rollout start date", found: 2 } },
   "answer.line": {
     answerId: "01JE0ANSWER",
     line: {
@@ -66,7 +67,8 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "answers.changed": { answerIds: ["01JE0ANSWER"] },
   "facts.changed": { subjectIds: ["made-up-subject"] }
 }
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
+const STEP = SAMPLES["answer.step"].step
 const ANSWER_LINE = SAMPLES["answer.line"].line
 const CHECK = SAMPLES["answer.check"]
 const DONE = SAMPLES["answer.done"]
@@ -248,13 +250,15 @@ describe("the event table", () => {
     expect(EVENTS[event].params.safeParse({ ...SAMPLES[event], answerId: "" }).success).toBe(false)
   })
 
-  it("answer.state tells of the two stages before an answer's first line and of the wait for its lines' checks, and of no other", () => {
+  it("answer.state tells of the two stages before an answer's first line, of a deeper search and of the wait for its lines' checks, and of no other", () => {
     const { params } = EVENTS["answer.state"]
 
-    for (const state of ["generating", "checking"]) {
+    for (const state of ["generating", "following_up", "checking"]) {
       expect(params.parse({ answerId: "01JE0ANSWER", state })).toStrictEqual({ answerId: "01JE0ANSWER", state })
     }
-    for (const state of ["running", "done", "cited", ""]) expect(params.safeParse({ answerId: "01JE0ANSWER", state }).success).toBe(false)
+    for (const state of ["running", "done", "cited", "searching", ""]) {
+      expect(params.safeParse({ answerId: "01JE0ANSWER", state }).success).toBe(false)
+    }
   })
 
   it("answer.state names the question the answer is for with its first stage, as the words it came to", () => {
@@ -271,10 +275,31 @@ describe("the event table", () => {
       "the question over again with the wait for the checks",
       { answerId: "01JE0ANSWER", state: "checking", question: "When does it start?" }
     ],
+    ["the question over again with the deeper search", { answerId: "01JE0ANSWER", state: "following_up", question: "When does it start?" }],
     ["a question that is not a string", { answerId: "01JE0ANSWER", state: "retrieving", question: ["When does it start?"] }],
     ["the meeting beside the question: the answer is asked for by its id", { ...SAMPLES["answer.state"], meetingId: "made-up-meeting" }]
   ])("answer.state rejects %s", (_label, value) => {
     expect(EVENTS["answer.state"].params.safeParse(value).success).toBe(false)
+  })
+
+  it("answer.step tells of a search a deeper search ran, by its words, or of an item it read around, by its title, and of what each showed", () => {
+    const { params } = EVENTS["answer.step"]
+    const steps = [STEP, { round: 2, tool: "read", say: "#launch: The rollout starts on Monday.", found: 3 }, { ...STEP, found: 0 }]
+
+    expect(TRAIL_TOOLS).toEqual(["search", "read"])
+    for (const step of steps) expect(params.parse({ answerId: "01JE0ANSWER", step })).toStrictEqual({ answerId: "01JE0ANSWER", step })
+  })
+
+  it.each([
+    ["a step of round 0: the rounds of a deeper search are numbered from 1", { ...STEP, round: 0 }],
+    ["a step of a round between two rounds", { ...STEP, round: 1.5 }],
+    ["a step of a tool no deeper search has", { ...STEP, tool: "timeline" }],
+    ["a step that showed fewer than no excerpts", { ...STEP, found: -1 }],
+    ["a step without its words", { ...STEP, say: undefined }],
+    ["a step that carries what it showed beside how many it showed", { ...STEP, excerpts: ["The rollout starts on Monday."] }],
+    ["the words alone in place of the step", STEP.say]
+  ])("answer.step rejects %s", (_label, step) => {
+    expect(EVENTS["answer.step"].params.safeParse({ answerId: "01JE0ANSWER", step }).success).toBe(false)
   })
 
   it("answer.line carries a headline or a bullet, with the excerpts it cites or the word that it rests on the screen alone", () => {
@@ -396,6 +421,8 @@ describe("the event table", () => {
       { ...DONE, outcome: "cancelled", timings: unreached, legs: null },
       { ...DONE, outcome: "not_recorded", reason: "nothing_found", legs: { ...LEGS, vector: "off" } },
       { ...DONE, outcome: "not_recorded", reason: "unsupported" },
+      { ...DONE, outcome: "not_recorded", reason: "deep_unavailable" },
+      { ...DONE, outcome: "not_recorded", reason: "limit_reached" },
       { ...DONE, outcome: "failed", error: "not_configured" },
       { ...DONE, outcome: "failed", error: "internal", timings: unreached, legs: null }
     ]
@@ -416,6 +443,8 @@ describe("the event table", () => {
     ["an abstention without its reason", { ...DONE, outcome: "not_recorded" }],
     ["a failure without its error", { ...DONE, outcome: "failed" }],
     ["a reason beside an outcome that is no abstention", { ...DONE, reason: "nothing_found" }],
+    ["the reason of a deeper search that could not run, beside an outcome that is no abstention", { ...DONE, reason: "deep_unavailable" }],
+    ["the reason of a deeper search that reached its limit, beside an outcome that is no abstention", { ...DONE, reason: "limit_reached" }],
     ["an error beside an outcome that is no failure", { ...DONE, outcome: "cancelled", error: "internal" }],
     ["an abstention that carries an error in place of its reason", { ...DONE, outcome: "not_recorded", error: "internal" }],
     ["a reason no abstention gives", { ...DONE, outcome: "not_recorded", reason: "outranked" }],
@@ -498,6 +527,7 @@ describe("the event table", () => {
       | "meetings.changed"
       | "sources.changed"
       | "answer.state"
+      | "answer.step"
       | "answer.line"
       | "answer.check"
       | "answer.citations"
@@ -530,8 +560,12 @@ describe("the event table", () => {
     expectTypeOf<EventParams<"sources.changed">>().toEqualTypeOf<{ accountIds: string[] }>()
     expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{
       answerId: string
-      state: "retrieving" | "generating" | "checking"
+      state: "retrieving" | "generating" | "following_up" | "checking"
       question?: string | undefined
+    }>()
+    expectTypeOf<EventParams<"answer.step">>().toEqualTypeOf<{
+      answerId: string
+      step: { round: number; tool: "search" | "read"; say: string; found: number }
     }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
       answerId: string
@@ -563,7 +597,15 @@ describe("the event table", () => {
     expectTypeOf<EventParams<"answer.done">>().toEqualTypeOf<{
       answerId: string
       outcome: "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
-      reason?: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | undefined
+      reason?:
+        | "nothing_found"
+        | "source_stale"
+        | "model_said_so"
+        | "needs_deep_search"
+        | "unsupported"
+        | "deep_unavailable"
+        | "limit_reached"
+        | undefined
       error?: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | undefined
       timings: {
         retrievalMs: number | null

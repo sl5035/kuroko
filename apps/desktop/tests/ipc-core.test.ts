@@ -768,7 +768,8 @@ describe("what the relay notes of the answers the app asks for", () => {
       { n: 2, chunkId: "c2", source: "meeting" }
     ],
     timings: { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, firstConfirmedMs: null, totalMs: 900 },
-    verdict: null
+    verdict: null,
+    trail: []
   }
   const TICKET = "https://linear.example/issue/ENG-101"
   const THREAD = "https://slack.example/archives/C01/p1792492500000000"

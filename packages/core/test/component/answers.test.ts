@@ -684,7 +684,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       lines: answer.lines.map((line) => ({ ...line, state: "not_confirmed", reason: "not_stated" })),
       citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
       timings: answer.done.timings,
-      verdict: null
+      verdict: null,
+      trail: []
     }
     expect(before).toEqual(stored)
     expect(await core.client.call("answer.get", { answerId: answer.answerId })).toEqual({ ...stored, verdict: "right" })

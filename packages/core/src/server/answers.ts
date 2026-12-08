@@ -77,7 +77,9 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
         lines: shownLines(text, answer.lines).map(lineOf),
         citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
         timings,
-        verdict
+        verdict,
+        // No answer follows up with a deeper search yet, so none has a step to give.
+        trail: []
       }
     }
   }

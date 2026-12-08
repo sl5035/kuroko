@@ -58,6 +58,9 @@ const MEETING_KEPT = { n: 2, chunkId: "c2", source: "meeting", title: "Cutover c
 /** The same two as the core's store names them: the piece and its kind alone. */
 const TICKET_STORED = { n: 1, chunkId: "c1", source: "linear", title: null, ts: null, linked: null }
 const MEETING_STORED = { n: 2, chunkId: "c2", source: "meeting", title: null, ts: null, linked: null }
+/** Two steps of a deeper search: a search by the words it went by, and a read around an excerpt by the excerpt's title. */
+const SEARCHED: AnswerView["trail"][number] = { round: 1, tool: "search", say: "billing migration owner", found: 2 }
+const READ: AnswerView["trail"][number] = { round: 2, tool: "read", say: "ENG-101", found: 3 }
 
 const asked = (answerId: string, question: string | null = QUESTION, aboutScreen = false, heard = false): AnswerAction => ({
   type: "asked",
@@ -69,8 +72,10 @@ const asked = (answerId: string, question: string | null = QUESTION, aboutScreen
 /** The core was left to take the question from a meeting: the window that asked has no words for it. */
 const askedForWhatWasHeard = (answerId: string): AnswerAction => asked(answerId, null, false, true)
 const said = (said: AnswerEvent): AnswerAction => ({ type: "said", said })
-const state = (answerId: string, to: "retrieving" | "generating" | "checking"): AnswerAction =>
+const state = (answerId: string, to: "retrieving" | "generating" | "following_up" | "checking"): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: to } })
+const step = (answerId: string, taken: AnswerView["trail"][number]): AnswerAction =>
+  said({ event: "answer.step", params: { answerId, step: taken } })
 /** The first thing the core says of an answer: that its search runs, and the question it is for. */
 const began = (answerId: string, question: string): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: "retrieving", question } })
@@ -99,6 +104,7 @@ function stored(answerId: string, over: Partial<MethodResult<"answer.get">> = {}
     ],
     timings: TIMINGS,
     verdict: null,
+    trail: [],
     ...over
   }
   return { type: "read", answer }
@@ -127,6 +133,7 @@ describe("an answer a window asked for", () => {
         error: null,
         lines: [],
         sources: [],
+        trail: [],
         legs: null,
         verdict: null,
         stored: false,
@@ -258,8 +265,59 @@ describe("what the core says of an answer as it works one out", () => {
   it("is every event the protocol has for an answer that a window may hear, the word of a settled check among them, and no other", () => {
     const ofAnAnswer = WINDOW_EVENTS.filter((name) => name.startsWith("answer."))
 
-    expect(ofAnAnswer).toEqual(["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"])
+    expect(ofAnAnswer).toEqual(["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"])
     for (const event of WINDOW_EVENTS) expect(isAnswerEvent({ event } as CoreEvent)).toBe(ofAnAnswer.includes(event))
+  })
+})
+
+describe("a deeper search an answer follows up with", () => {
+  // The core follows up only on an answer that has shown no line.
+  const followingUp = [asked("a1"), state("a1", "retrieving"), state("a1", "generating"), state("a1", "following_up")]
+
+  it("leaves the answer running, and takes each step as it is told, in the order told", () => {
+    const [answer] = shown(...followingUp, step("a1", SEARCHED), step("a1", READ))
+
+    expect(answer).toMatchObject({ state: "following_up", trail: [SEARCHED, READ], lines: [], stored: false })
+    expect(unsettled(after(...followingUp))).toEqual(["a1"])
+  })
+
+  // A deeper search tells `generating` again as it asks its model for the answer, and the answer's first line comes after it.
+  it("is writing once the core says so, with the steps it took, and stays writing as a line comes", () => {
+    const writing = [...followingUp, step("a1", SEARCHED), state("a1", "generating")]
+
+    expect(shown(...writing)[0]).toMatchObject({ state: "generating", trail: [SEARCHED] })
+    expect(shown(...writing, line("a1", HEADLINE))[0]).toMatchObject({ state: "generating", trail: [SEARCHED], lines: [HEADLINE] })
+  })
+
+  it("is writing once a line has come, also when the window missed being told that the deeper search was over", () => {
+    expect(shown(...followingUp, step("a1", SEARCHED), line("a1", HEADLINE))[0]).toMatchObject({ state: "generating", lines: [HEADLINE] })
+  })
+
+  it("ends with the steps it took, and takes no step after its end: one that comes then was overtaken", () => {
+    const ended = after(...followingUp, step("a1", SEARCHED), done("a1", { outcome: "not_recorded", reason: "limit_reached" }))
+
+    expect(shownAnswers(ended)[0]).toMatchObject({ state: "not_recorded", reason: "limit_reached", trail: [SEARCHED] })
+    expect(answersReducer(ended, step("a1", READ))).toEqual(ended)
+  })
+
+  // A window made in the middle of a deeper search heard none of the steps before it: the core stores them all.
+  it("is the steps the core stored once the answer has ended, in place of the ones heard, and none where it stored none", () => {
+    const heard = [...followingUp, step("a1", READ), done("a1")]
+
+    expect(shown(...heard, stored("a1", { trail: [SEARCHED, READ] }))[0]).toMatchObject({ trail: [SEARCHED, READ], stored: true })
+    expect(shown(...heard, stored("a1", { lines: [], trail: [] }))[0]).toMatchObject({ trail: [], stored: true })
+  })
+
+  // The core stores an answer's steps as it ends, so one that still runs is read back with none.
+  it("keeps the steps it heard while the answer still runs, when the answer is read back as running", () => {
+    const [answer] = shown(...followingUp, step("a1", SEARCHED), storedRunning("a1"))
+
+    expect(answer).toMatchObject({ state: "following_up", trail: [SEARCHED], stored: false })
+  })
+
+  it("holds no step for an answer that did not follow up, as it runs or once it is read back", () => {
+    expect(shown(asked("a1"), line("a1", HEADLINE))[0].trail).toEqual([])
+    expect(shown(asked("a1"), line("a1", HEADLINE), done("a1"), stored("a1"))[0].trail).toEqual([])
   })
 })
 
@@ -506,6 +564,7 @@ describe("the answers of this run, for a window that is made again", () => {
       error: null,
       lines: [HEADLINE, BULLET],
       sources: [TICKET_STORED, MEETING_STORED],
+      trail: [],
       legs: null,
       verdict: "wrong",
       stored: true,
@@ -615,6 +674,7 @@ describe("an answer the core says has changed, read again", () => {
         error: null,
         lines: [],
         sources: [],
+        trail: [],
         legs: null,
         verdict: null,
         stored: true,
@@ -640,7 +700,7 @@ describe("an answer the core says has changed, read again", () => {
   it("takes nothing more once it has gone: what the core said or had stored of it was overtaken", () => {
     const went = after(...held, gone)
 
-    for (const late of [line("a1", BULLET), cited("a1", [TICKET]), done("a1"), stored("a1"), state("a1", "generating")]) {
+    for (const late of [line("a1", BULLET), cited("a1", [TICKET]), done("a1"), stored("a1"), state("a1", "generating"), step("a1", READ)]) {
       expect(answersReducer(went, late)).toEqual(went)
     }
     expect(answersReducer(went, { type: "described", answerId: "a1", chunkId: "c2", facts })).toEqual(went)
@@ -777,6 +837,16 @@ describe("a core whose process has gone", () => {
       const [, answer] = shown(...midAnswer, state("a2", "checking"), coreIs(gone))
 
       expect(answer).toMatchObject({ state: "failed", error: "interrupted", lines: [unchecked(HEADLINE)], stored: false })
+    }
+  )
+
+  it.each(["restarting", "failed", "stopped"] as const)(
+    "ends an answer that followed up with a deeper search as interrupted too, with the steps it had taken (%s)",
+    (gone) => {
+      const deeper = [asked("a2"), state("a2", "retrieving"), state("a2", "generating"), state("a2", "following_up"), step("a2", SEARCHED)]
+      const [, answer] = shown(asked("a1"), line("a1", CONFIRMED), done("a1"), ...deeper, coreIs(gone))
+
+      expect(answer).toMatchObject({ state: "failed", error: "interrupted", lines: [], trail: [SEARCHED], stored: false })
     }
   )
 

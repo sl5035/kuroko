@@ -37,7 +37,7 @@ type LineReason = NonNullable<AnswerLine["reason"]>
 const REASONS = ABSTAIN_REASON_SCHEMA.options
 const ERRORS = ANSWER_ERROR_SCHEMA.options
 const LEG_STATUSES = LEG_STATUS_SCHEMA.options
-const STATES = ["retrieving", "generating", "checking", ...ANSWER_OUTCOMES] as const
+const STATES = ["retrieving", "generating", "following_up", "checking", ...ANSWER_OUTCOMES] as const
 
 const CITING: AnswerLine = {
   n: 1,
@@ -75,6 +75,7 @@ const WITHDRAWN: AnswerLine = {
 const STANDING: Record<AnswerView["state"], string> = {
   retrieving: "Searching…",
   generating: "Writing…",
+  following_up: "Searching further…",
   checking: "Checking…",
   cited: "Cited",
   partial: "Partial",
@@ -87,8 +88,11 @@ const WHY_NOT_RECORDED: Record<Reason, string> = {
   nothing_found: "Nothing in your sources matches the question.",
   source_stale: "The sources changed while Kuroko was answering, so it did not answer from them. Ask again in a moment.",
   model_said_so: "The model read what was found and said that the answer is not recorded there.",
-  needs_deep_search: "The question needs a deeper search, which Kuroko does not have yet.",
-  unsupported: "The model's answer did not hold up against its sources, so none of it is shown."
+  needs_deep_search:
+    "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen.",
+  unsupported: "The model's answer did not hold up against its sources, so none of it is shown.",
+  deep_unavailable: "The question needs a deeper search, which Kuroko can run only with an OpenAI key so far.",
+  limit_reached: "The deeper search reached its limit before it found an answer."
 }
 const WHAT_FAILED: Record<AnswerError, string> = {
   not_configured: "No model is set up to answer, or its provider refused the key. Add a key under Keys in Settings.",
@@ -186,7 +190,9 @@ describe("how an answer ended, beyond the words for it", () => {
     expect(endInWords(ended({ state: "conflicting" }))).toBe("Nothing says which of them holds.")
     expect(endInWords(ended({ state: "cited" }))).toBeNull()
     expect(endInWords(ended({ state: "cancelled", lines: [] }))).toBeNull()
-    for (const state of ["retrieving", "generating"] as const) expect(endInWords(ended({ state, lines: [], stored: false }))).toBeNull()
+    for (const state of ["retrieving", "generating", "following_up"] as const) {
+      expect(endInWords(ended({ state, lines: [], stored: false }))).toBeNull()
+    }
   })
 
   // An answer is partial when its headline did not pass, and when no line of it rests on a source at all.
@@ -352,7 +358,7 @@ describe("what is said of the lines", () => {
   })
 
   it("is said once the answer has ended, however it ended, and not while it runs: what is being read then moves once", () => {
-    for (const state of ["retrieving", "generating", "checking"] as const) expect(under(state, [NOT_STATED])).toBeNull()
+    for (const state of ["retrieving", "generating", "following_up", "checking"] as const) expect(under(state, [NOT_STATED])).toBeNull()
     for (const state of ANSWER_OUTCOMES) expect(under(state, [NOT_STATED])).toBe(NOT_CONFIRMED)
   })
 

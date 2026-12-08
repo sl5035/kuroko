@@ -554,7 +554,8 @@ describe("answer.get", () => {
         ],
         citations: [{ n, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }],
         timings: NO_TIME,
-        verdict: "right"
+        verdict: "right",
+        trail: []
       })
     )
   })

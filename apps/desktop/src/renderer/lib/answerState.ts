@@ -10,11 +10,12 @@ type LineCheck = Pick<EventParams<"answer.check">, "state" | "reason">
 /** What the core says of an answer as it works one out. */
 export type AnswerEvent = Extract<
   CoreEvent,
-  { event: "answer.state" | "answer.line" | "answer.check" | "answer.citations" | "answer.done" }
+  { event: "answer.state" | "answer.step" | "answer.line" | "answer.check" | "answer.citations" | "answer.done" }
 >
 
 const ANSWER_EVENTS: ReadonlySet<CoreEvent["event"]> = new Set<AnswerEvent["event"]>([
   "answer.state",
+  "answer.step",
   "answer.line",
   "answer.check",
   "answer.citations",
@@ -60,8 +61,8 @@ export interface AnswerView {
   aboutScreen: boolean
   /** Whether the core took the question from what the other side said in a meeting, as far as this window knows. */
   heard: boolean
-  /** Where it stands: the search runs, the model is awaited, the checks of its lines are, or how it ended. */
-  state: "retrieving" | "generating" | "checking" | AnswerEnd["outcome"]
+  /** Where it stands: the search runs, the model is awaited, a deeper search runs, the checks of its lines are, or how it ended. */
+  state: "retrieving" | "generating" | "following_up" | "checking" | AnswerEnd["outcome"]
   /** Why nothing is recorded, for an answer that ended so. */
   reason: StoredAnswer["reason"]
   /** What failed, for an answer that failed. */
@@ -72,6 +73,11 @@ export interface AnswerView {
    */
   lines: AnswerLine[]
   sources: AnswerSource[]
+  /**
+   * The steps of its deeper search, in the order they ran: those heard while it ran, then the ones the core stored. None
+   * for an answer that did not follow up, and none once its text is erased.
+   */
+  trail: EventParams<"answer.step">["step"][]
   /** How each leg of its search ended. Only the end of an answer says so: null for one this window did not hear end. */
   legs: AnswerEnd["legs"]
   /** What the user made of it, or null until they say. */
@@ -112,7 +118,7 @@ const MOST_SHOWN = 100
 const MOST_HEARD = 20
 
 function running({ state }: AnswerView): boolean {
-  return state === "retrieving" || state === "generating" || state === "checking"
+  return state === "retrieving" || state === "generating" || state === "following_up" || state === "checking"
 }
 
 /** Whether a core in this state has lost its process, and with it whatever it was working out. */
@@ -142,6 +148,7 @@ function unknown(answerId: string): AnswerView {
     error: null,
     lines: [],
     sources: [],
+    trail: [],
     legs: null,
     verdict: null,
     stored: false,
@@ -185,6 +192,9 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
     case "answer.state":
       // The first thing said of an answer names its question: one the core took from a meeting is known from there.
       return running(answer) ? { ...answer, state: params.state, question: params.question ?? answer.question } : answer
+    case "answer.step":
+      // A window that was made since hears the steps from then on: the ones before come with what is stored at the end.
+      return running(answer) ? { ...answer, trail: [...answer.trail, params.step] } : answer
     case "answer.line":
       if (!running(answer)) return answer
       // A line ends the search, whoever wrote it: a window that was made since was not told that it is. One that comes
@@ -213,9 +223,9 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
   }
 }
 
-/** What is stored is what the answer came to: its lines and its sources take the place of what was heard as it ran. */
+/** What is stored is what the answer came to: its lines, its sources and its steps take the place of what was heard as it ran. */
 function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
-  const { question, state, reason, error, lines, citations, verdict } = stored
+  const { question, state, reason, error, lines, citations, verdict, trail } = stored
   if (answer.gone) return answer
   if (state === "running") return { ...answer, question }
   // Lines that are gone went with a source that was deleted, which can be any of these: what was told of them goes too.
@@ -225,7 +235,7 @@ function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
     const told = known.find((kept) => kept.n === n && kept.chunkId === chunkId)
     return told ?? { n, chunkId, source, title: null, ts: null, linked: null }
   })
-  return { ...answer, question, state, reason, error, lines, sources, verdict, stored: true }
+  return { ...answer, question, state, reason, error, lines, sources, trail, verdict, stored: true }
 }
 
 /** Changes an answer that is held, and nothing when it is not: what is said of one this window let go of is dropped. */

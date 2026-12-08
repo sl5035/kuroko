@@ -274,7 +274,11 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
         { n: 2, chunkId: "decaf", source: "gdrive" }
       ],
       timings: TIMINGS,
-      verdict: "right"
+      verdict: "right",
+      trail: [
+        { round: 1, tool: "search", say: "rollout start date", found: 2 },
+        { round: 2, tool: "read", say: "#launch: The rollout starts on Monday.", found: 3 }
+      ]
     }
   },
   "usage.summary": {
@@ -1564,13 +1568,15 @@ describe("the method table", () => {
 
   describe("answer.get", () => {
     const { result } = METHODS["answer.get"]
-    const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null }
+    const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null, trail: [] }
     // The second line of the stored answer, taken back: it keeps its number and its kind, and loses what it said.
     const withdrawn = { ...STORED_ANSWER.lines[1], text: "", citations: [], state: "withdrawn", reason: "contradicted" }
 
     it("accepts an answer in every state it can be stored in", () => {
       const ended = [
         { ...running, state: "not_recorded", reason: "nothing_found", timings: { ...TIMINGS, firstTextMs: null, firstLineMs: null } },
+        { ...running, state: "not_recorded", reason: "deep_unavailable", timings: TIMINGS },
+        { ...running, state: "not_recorded", reason: "limit_reached", timings: TIMINGS, trail: STORED_ANSWER.trail },
         { ...running, state: "failed", error: "not_configured", timings: TIMINGS },
         { ...running, state: "failed", error: "interrupted" },
         { ...STORED_ANSWER, state: "cancelled" },
@@ -1620,6 +1626,12 @@ describe("the method table", () => {
       }
     })
 
+    it("accepts the steps of a deeper search in the order they ran, and none for an answer that did not follow up or whose text is erased", () => {
+      const steps = [...STORED_ANSWER.trail, { round: 2, tool: "search", say: "rollout moved", found: 0 }]
+
+      for (const trail of [[], steps]) expect(result.parse({ ...STORED_ANSWER, trail })).toStrictEqual({ ...STORED_ANSWER, trail })
+    })
+
     it.each([
       ["its text", { text: "The deploy follows on Tuesday." }],
       ["a citation", { citations: [2] }],
@@ -1662,7 +1674,14 @@ describe("the method table", () => {
         { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 } }
       ],
       ["a verdict that is neither of the two", { ...STORED_ANSWER, verdict: "unsure" }],
-      ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }]
+      ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }],
+      ["nothing of its deeper search, which has no step where there was none", { ...STORED_ANSWER, trail: undefined }],
+      ["null in place of the steps of a search that did not follow up", { ...STORED_ANSWER, trail: null }],
+      ["a step of a tool no deeper search has", { ...STORED_ANSWER, trail: [{ ...STORED_ANSWER.trail[0], tool: "timeline" }] }],
+      [
+        "a step that carries what it showed beside how many it showed",
+        { ...STORED_ANSWER, trail: [{ ...STORED_ANSWER.trail[0], excerpts: ["The rollout starts on Monday."] }] }
+      ]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -2472,7 +2491,15 @@ describe("the method table", () => {
       askedAt: string
       question: string
       state: "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
-      reason: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | null
+      reason:
+        | "nothing_found"
+        | "source_stale"
+        | "model_said_so"
+        | "needs_deep_search"
+        | "unsupported"
+        | "deep_unavailable"
+        | "limit_reached"
+        | null
       error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
       lines: {
         n: number
@@ -2504,6 +2531,7 @@ describe("the method table", () => {
         totalMs: number
       } | null
       verdict: "right" | "wrong" | null
+      trail: { round: number; tool: "search" | "read"; say: string; found: number }[]
     }>()
     expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()
     expectTypeOf<MethodResult<"usage.summary">["usage"][number]>().toEqualTypeOf<{
