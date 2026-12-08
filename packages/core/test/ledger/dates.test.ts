@@ -638,8 +638,8 @@ describe("resolveDatePhrase, through chrono", () => {
 
 describe("resolveDatePhrase on five lists", () => {
   const LISTS = [
-    ["the research's phrases", REPORT_PHRASES],
-    ["the second reader's 240 and its seven nights", SECOND_PASS_PHRASES],
+    ["the 75 phrases chrono-node was tried on before it was chosen", REPORT_PHRASES],
+    ["a second author's 240 phrases and seven nights the clocks change", SECOND_PASS_PHRASES],
     ["the third list", THIRD_PHRASES],
     ["the fourth list", FOURTH_PHRASES],
     ["the fifth list", FIFTH_PHRASES]

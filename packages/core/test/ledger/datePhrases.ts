@@ -1,6 +1,5 @@
-// Date phrases with the day a careful reader means: null where the words name no day on the side asked, "*" where they have two
-// readings, so that a day for them is a wrong date, or a list of the answers that are each right. Made up; no phrase comes from a
-// real workspace. A week starts on Monday.
+// Made-up date phrases with the day a careful reader means, in weeks that start on Monday: null where the words name no day on the side
+// asked, "*" where they have two readings, so that a day for them is a wrong date, or a list of the answers that are each right.
 
 export interface PhraseGroup {
   label: string
@@ -11,10 +10,10 @@ export interface PhraseGroup {
   cases: readonly (readonly [phrase: string, want: string | null | readonly (string | null)[]])[]
 }
 
-/** The phrases the research that chose chrono-node ran: 36 through its first resolver, and 39 that chrono read alone. */
+/** The 75 phrases chrono-node was tried on before it was chosen: 36 run through an earlier resolver, and 39 chrono read alone. */
 export const REPORT_PHRASES: readonly PhraseGroup[] = [
   {
-    label: "the report's 36, Wednesday 2026-11-04 10:00 New York",
+    label: "the 36 run through an earlier resolver, Wednesday 2026-11-04 10:00 New York",
     at: "2026-11-04T15:00:00.000Z",
     timeZone: "America/New_York",
     direction: "future",
@@ -53,7 +52,7 @@ export const REPORT_PHRASES: readonly PhraseGroup[] = [
     ]
   },
   {
-    label: "the report's 36, asked of the past",
+    label: "the 36 run through an earlier resolver, asked of the past",
     at: "2026-11-04T15:00:00.000Z",
     timeZone: "America/New_York",
     direction: "past",
@@ -66,7 +65,7 @@ export const REPORT_PHRASES: readonly PhraseGroup[] = [
     ]
   },
   {
-    label: "the report's 39 read by chrono alone",
+    label: "the 39 chrono read alone, Wednesday 2026-11-04 10:00 New York",
     at: "2026-11-04T15:00:00.000Z",
     timeZone: "America/New_York",
     direction: "future",
@@ -110,7 +109,7 @@ export const REPORT_PHRASES: readonly PhraseGroup[] = [
     ]
   },
   {
-    label: "the report's 39 read by chrono alone, asked of the past",
+    label: "the 39 chrono read alone, asked of the past",
     at: "2026-11-04T15:00:00.000Z",
     timeZone: "America/New_York",
     direction: "past",
@@ -122,7 +121,7 @@ export const REPORT_PHRASES: readonly PhraseGroup[] = [
   }
 ]
 
-/** The second reader's 240 phrases, then the seven nights of a change of the clocks that the first resolver read a day off. */
+/** 240 phrases a second author wrote to probe the resolver, then seven nights the clocks change that an earlier resolver read a day off. */
 export const SECOND_PASS_PHRASES: readonly PhraseGroup[] = [
   {
     label: "Wednesday 2026-11-04 10:00 New York",
