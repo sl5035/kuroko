@@ -2,7 +2,7 @@ import fs from "node:fs"
 import type { z } from "zod"
 import type { CheckResult, Connector } from "../../connectors/contract"
 import { failureCode, isoTime } from "../../ingest/encoding"
-import { KurokoError } from "../../platform/errors"
+import { errorFields } from "../../platform/logger"
 import { connectorSuite, type RecordedObject, type RecordedSource } from "../connectorSuite"
 import type { RecordedExchange } from "../recordedHttp"
 import { recordedSourceFileSchema, recordedSourcePath, type RecordedSourceFile } from "../recordedSource"
@@ -339,7 +339,8 @@ async function judged(session: Session, tape: Tape, { shown, sections }: Pass, r
 /** What a check that failed is said with: the error's own words where Kuroko wrote them, as the log tells one, else its code alone. */
 function wordsOf(err: unknown): string {
   // An error of another make can quote what the source said: a parser's message holds the text it could not read.
-  return err instanceof KurokoError || (err instanceof Error && err.name === "RpcError") ? err.message : `ended as ${failureCode(err)}`
+  const { message } = errorFields(err)
+  return typeof message === "string" ? message : `ended as ${failureCode(err)}`
 }
 
 /**
