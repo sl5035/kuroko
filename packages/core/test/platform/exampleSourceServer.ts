@@ -13,9 +13,8 @@ const pageSchema = z.object({ items: z.array(z.unknown()) })
 const itemSchema = z.object({ id: z.string(), changedAt: z.string() })
 
 /**
- * The example source on a port of this Mac, answering as the file written for it has it: the feed and the check as they are
- * before the removals that only asking by id shows, the listing and the answers by id as after them. `asked` is the path of
- * every request, in order.
+ * The example source on a port of this Mac, as its written file has it: the feed and the check before the removals that only
+ * asking by id shows, the listing and the answers by id after them. `asked` is the path of every request, in order.
  */
 export async function exampleSourceServer(): Promise<{ address: string; asked: string[] }> {
   const written = loadRecordedSource("example", "written")
