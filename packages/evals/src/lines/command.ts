@@ -75,9 +75,8 @@ const EXIT_KEPT = 0
 const EXIT_NOT_KEPT = 1
 
 /**
- * Puts every labelled line to the checker of a core of its own, with the key the environment holds, prints the score and how long
- * the calls took, and keeps the replies and the score unless a line got no verdict or a call failed. Resolves to the exit status:
- * 0 when they were kept, 1 when not.
+ * Puts every labelled line to the checker of a core of its own, with the key the environment holds, prints the score and the calls' times,
+ * and keeps the replies and the score unless a line got no verdict or a call failed. Resolves to the exit status: 0 if kept, 1 if not.
  */
 export async function recordLineChecks(host: EvalHost, seams: LineCheckSeams): Promise<number> {
   const keys = secretsFromEnv(host.env)
@@ -135,9 +134,8 @@ export async function replayLineChecks(
 }
 
 /**
- * Runs `use` against a core of its own on a temporary data folder, which is gone when it ends, and resolves to what `use` came to
- * and the checker's calls. The core holds the workspace and the one provider's key, and loads no vector extension: it embeds
- * nothing, so every model call is the check of a line.
+ * Runs `use` against a core of its own on a temporary data folder, gone when it ends, and resolves to what `use` came to and the checker's
+ * calls. The core holds the workspace and one provider's key and loads no vector extension: it embeds nothing, so every call checks a line.
  */
 async function onOwnCore<T>(
   { workspaceDir, core }: Pick<LineCheckSeams, "workspaceDir" | "core">,

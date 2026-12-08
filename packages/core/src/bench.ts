@@ -1,7 +1,6 @@
 /**
  * What the evaluation takes of the core's own parts, under the package's name: a benchmark's store, embedding work and searches, how far
- * a search looks, the reader of the environment's keys, a provider's failure and how long a role's calls took. It only hands them on;
- * nothing in the core imports it.
+ * a search looks, the reader of the environment's keys, a provider's failure and a role's call times. Nothing in the core imports it.
  */
 export { searchKeyword, STOP_WORD_COUNT } from "./index/keyword"
 export { createRetriever, LEG_DEPTH, searchDepths } from "./index/retrieval"
