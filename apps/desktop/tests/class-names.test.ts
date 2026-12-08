@@ -63,9 +63,11 @@ describe("a text colour among merged class names", () => {
 
 // Each is a merge the interface makes, written as it makes it: a caller's own classes after the look they are merged over.
 describe("a caller's own classes, merged over a look", () => {
-  /** A ghost button's look before its size, as the interface's button writes it: what every button has, then the ghost's colours. */
-  const GHOST =
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-[color,background-color,transform] duration-150 ease-out motion-safe:active:scale-[0.97] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/70 disabled:pointer-events-none disabled:opacity-40 text-fg-2 hover:bg-white/10 hover:text-white"
+  /** What every button has before its variant's colours and its size, as the interface's button writes it. */
+  const BUTTON =
+    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-[color,background-color,transform] duration-150 ease-out motion-safe:active:scale-[0.97] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/70 disabled:pointer-events-none disabled:opacity-40"
+  const GHOST = `${BUTTON} text-fg-2 hover:bg-white/10 hover:text-white`
+  const SECONDARY = `${BUTTON} bg-white/[0.14] text-fg hover:bg-white/20`
   const without = (classes: string, ...gone: string[]): string =>
     classes
       .split(" ")
@@ -87,6 +89,12 @@ describe("a caller's own classes, merged over a look", () => {
   it("take the place of the look's colours and leave it the size of its text: the toolbar's Discard", () => {
     expect(cn(`${GHOST} h-8 px-3 text-body`, "h-8 rounded-full px-3 text-red-300 hover:text-red-200")).toBe(
       `${without(GHOST, "rounded-md", "text-fg-2", "hover:text-white")} text-body h-8 rounded-full px-3 text-red-300 hover:text-red-200`
+    )
+  })
+
+  it("leave the secondary look its colour and the size of its text: the toolbar's Stop", () => {
+    expect(cn(`${SECONDARY} h-8 px-3 text-body`, "h-8 gap-1.5 rounded-full px-3")).toBe(
+      `${without(SECONDARY, "gap-1.5", "rounded-md")} text-body h-8 gap-1.5 rounded-full px-3`
     )
   })
 
