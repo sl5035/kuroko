@@ -21,6 +21,7 @@ import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
 import { microphoneLister } from "./capture/microphones"
+import { systemAudioTracker } from "./capture/systemAudio"
 import { captureChannel, captureWindow } from "./capture/window"
 import { archiveWithDitto, diagnosticsExporter } from "./diagnostics/exporter"
 import type { AppFacts } from "./diagnostics/files"
@@ -113,6 +114,9 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     },
     fileBytes: (file) => fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0,
     mediaAccess: (device) => systemPreferences.getMediaAccessStatus(device),
+    systemAudio: () => systemAudio.heard(),
+    keychain: safeStorage,
+    vault,
     logger
   }
   // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.
@@ -128,7 +132,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     now: () => Date.now(),
     setTimer,
     turn: () => new Promise((resolve) => setImmediate(resolve)),
-    facts: async () => ({ app: appFacts(), settings: settings.view(), checks: await shellChecks(shellCheckDeps) }),
+    facts: async () => ({ app: appFacts(), settings: settings.view(), checks: await shellChecks(shellCheckDeps, { keys: false }) }),
     askCore: async () => {
       const client = core.client
       if (client === null) throw new Error("no core is connected")
@@ -179,9 +183,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     makeChannel: captureChannel,
     setTimer,
     // The meeting takes the audio: each frame goes to the core, or is kept while the core is away.
-    sink: (frame) => meeting.hear(frame),
+    sink: (frame) => {
+      meeting.hear(frame)
+      systemAudio.frame(frame)
+    },
     logger
   })
+  // What the last capture heard of system audio, for the shell's checks: macOS lets no app read whether it may record it.
+  const systemAudio = systemAudioTracker(capture)
   // The settings window's list of the microphones: each listing makes a capture window of its own, which opens no device.
   const listMicrophones = microphoneLister({
     makeWindow: () => captureWindow(windows.createCapture()),
@@ -263,7 +272,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       microphones: { list: listMicrophones, allow: allowMicrophone },
       shortcuts,
       signInToGoogle,
-      doctor: { shellChecks: () => shellChecks(shellCheckDeps) },
+      doctor: { shellChecks: () => shellChecks(shellCheckDeps, { keys: true }) },
       diagnostics: { export: exportDiagnostics }
     })
     instrument({ logger, settings, windows })

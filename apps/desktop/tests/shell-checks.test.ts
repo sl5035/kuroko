@@ -2,6 +2,8 @@ import path from "node:path"
 import { DOCTOR_CHECK_SCHEMA, type DoctorCheck } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
 import { shellChecks, type ShellCheckDeps } from "../src/main/doctor/shellChecks"
+import type { KeychainStorage } from "../src/main/vault/secretBox"
+import type { VaultName } from "../src/main/vault/vault"
 import { SHELL_DOCTOR_CODES } from "../src/shared/doctor"
 
 /** A data folder, made up: nothing is read from it, as the stand-ins below answer for the disk. */
@@ -9,6 +11,25 @@ const HOME = "/Users/made-up/Library/Application Support/Kuroko"
 const DATABASE = path.join(HOME, "db", "kuroko.db")
 
 type Device = "microphone" | "screen"
+
+/** The name of the secret of an account as the vault holds it, the account's id ending in `n`. */
+function secretOf(n: number, slot: "token" | "apiKey"): string {
+  return `source.01JE0ACCT0000000000000000${n}.${slot}`
+}
+
+const OPENAI = "openai.apiKey"
+const DEEPGRAM = "deepgram.apiKey"
+const GITHUB = secretOf(1, "token")
+// The name of an account's token is 39 characters and that of its API key 40: with a comma and a space between each two,
+// these six come to 200 characters.
+const SIX_NAMES = [
+  "anthropic.apiKey",
+  "assemblyai.apiKey",
+  secretOf(1, "token"),
+  secretOf(2, "token"),
+  secretOf(3, "token"),
+  secretOf(4, "apiKey")
+]
 
 /** An error as Node gives one of a file, with its code. */
 function failure(code: string): Error {
@@ -29,9 +50,24 @@ function macOSSays(answers: Record<Device, string>): Pick<ShellCheckDeps, "media
   return { mediaAccess: (device) => answers[device] }
 }
 
+/** Stands in for Electron's safeStorage: it seals a text by turning it round, and opens what it sealed. */
+function keychain(changed: Partial<KeychainStorage> = {}): KeychainStorage {
+  return {
+    isAsyncEncryptionAvailable: () => Promise.resolve(true),
+    encryptStringAsync: (plain) => Promise.resolve(Buffer.from([...plain].reverse().join(""))),
+    decryptStringAsync: (sealed) => Promise.resolve({ result: [...sealed.toString()].reverse().join(""), shouldReEncrypt: false }),
+    ...changed
+  }
+}
+
+/** A vault that holds keys under these names, in this order, or that cannot be read: each key opens but those of `closed`. */
+function vaultHolding(held: string[] | null, closed: readonly string[] = []): ShellCheckDeps["vault"] {
+  return { held: () => held, open: (name) => Promise.resolve(closed.includes(name) ? null : "made-up key") }
+}
+
 /**
- * The shell's checks over stand-ins for the disk and for macOS, each answering as the test says: by default a disk with
- * room and no database on it yet, and both devices allowed. Each line logged is kept.
+ * The shell's checks over stand-ins that answer as the test says: by default a disk with room and no database on it yet, both
+ * devices allowed, system audio heard, a Keychain that seals and opens, and two saved keys that open. Each line logged is kept.
  */
 function checksOn(changed: Partial<ShellCheckDeps> = {}) {
   const logged: unknown[][] = []
@@ -39,10 +75,13 @@ function checksOn(changed: Partial<ShellCheckDeps> = {}) {
     home: HOME,
     ...disk(120_000_000_000, 0),
     ...macOSSays({ microphone: "granted", screen: "granted" }),
+    systemAudio: () => "heard",
+    keychain: keychain(),
+    vault: vaultHolding([OPENAI, GITHUB]),
     logger: { warn: (...line: unknown[]) => void logged.push(["warn", ...line]) },
     ...changed
   }
-  return { logged, checks: () => shellChecks(deps) }
+  return { logged, checks: (options = { keys: true }) => shellChecks(deps, options) }
 }
 
 /** The check of an id among those made, which the test needs there. */
@@ -53,8 +92,8 @@ function checkOf(checks: DoctorCheck[], id: string): DoctorCheck {
 }
 
 describe("the shell's checks", () => {
-  it("are the disk's, the microphone's and the screen's, in that order", async () => {
-    expect((await checksOn().checks()).map(({ id }) => id)).toEqual(["disk", "microphone", "screen"])
+  it("are the disk's, the microphone's, the screen's, system audio's, the Keychain's and the saved keys', in that order", async () => {
+    expect((await checksOn().checks()).map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain", "keys"])
   })
 
   // A window shows them beside the core's, and an export writes them out: each must be a check the protocol takes.
@@ -62,7 +101,14 @@ describe("the shell's checks", () => {
     const codesOf = new Map<string, readonly string[]>(Object.entries(SHELL_DOCTOR_CODES))
     const checks = [
       ...(await checksOn().checks()),
-      ...(await checksOn({ ...disk(1, 0), ...macOSSays({ microphone: "denied", screen: "weird" }) }).checks())
+      ...(await checksOn({
+        ...disk(1, 0),
+        ...macOSSays({ microphone: "denied", screen: "weird" }),
+        systemAudio: () => "refused",
+        keychain: keychain({ isAsyncEncryptionAvailable: () => Promise.resolve(false) }),
+        vault: vaultHolding([...SIX_NAMES, OPENAI], [...SIX_NAMES, OPENAI])
+      }).checks()),
+      ...(await checksOn({ vault: vaultHolding(null) }).checks())
     ]
 
     for (const check of checks) {
@@ -72,7 +118,13 @@ describe("the shell's checks", () => {
   })
 
   it("log nothing while every reading answers", async () => {
-    const { logged, checks } = checksOn({ ...disk(1, 0), ...macOSSays({ microphone: "denied", screen: "not-determined" }) })
+    const { logged, checks } = checksOn({
+      ...disk(1, 0),
+      ...macOSSays({ microphone: "denied", screen: "not-determined" }),
+      systemAudio: () => "never",
+      keychain: keychain({ isAsyncEncryptionAvailable: () => Promise.resolve(false) }),
+      vault: vaultHolding([OPENAI, GITHUB], [GITHUB])
+    })
 
     await checks()
 
@@ -184,5 +236,140 @@ describe("the checks of the microphone and the screen", () => {
     expect(checkOf(made, "screen")).toEqual({ id: "screen", status: "unknown", code: "unknown", fields: {} })
     expect(checkOf(made, "microphone")).toEqual({ id: "microphone", status: "ok", code: "granted", fields: {} })
     expect(logged).toEqual([["warn", "doctor", "reading_failed", { check: "screen", error: "TypeError" }]])
+  })
+})
+
+describe("the check of system audio", () => {
+  // Only what the last capture heard can tell: macOS lets no app read whether it may record system audio.
+  it.each([
+    ["ok", "heard"],
+    ["warn", "silent"],
+    ["fail", "refused"],
+    ["warn", "failed"],
+    ["unknown", "never"]
+  ] as const)("has the status %s when what the last capture heard of system audio is %s", async (status, heard) => {
+    const checks = await checksOn({ systemAudio: () => heard }).checks()
+
+    expect(checkOf(checks, "system_audio")).toEqual({ id: "system_audio", status, code: heard, fields: {} })
+  })
+})
+
+describe("the Keychain check", () => {
+  it("says the Keychain seals and opens keys when a text it sealed opens as it was", async () => {
+    expect(checkOf(await checksOn().checks(), "keychain")).toEqual({ id: "keychain", status: "ok", code: "keychain_ok", fields: {} })
+  })
+
+  it("seals a text of its own and no key, and opens what it sealed", async () => {
+    const storage = keychain()
+    const encryptStringAsync = vi.fn(storage.encryptStringAsync)
+    const decryptStringAsync = vi.fn(storage.decryptStringAsync)
+
+    await checksOn({ keychain: { ...storage, encryptStringAsync, decryptStringAsync } }).checks()
+
+    expect(encryptStringAsync.mock.calls).toEqual([["kuroko-keychain-probe"]])
+    expect(decryptStringAsync.mock.calls).toEqual([[Buffer.from("eborp-niahcyek-okoruk")]])
+  })
+
+  it("says the Keychain is unavailable when macOS says it cannot seal, which is no failed reading", async () => {
+    const encryptStringAsync = vi.fn((plain: string) => Promise.resolve(Buffer.from(plain)))
+    const { logged, checks } = checksOn({
+      keychain: keychain({ isAsyncEncryptionAvailable: () => Promise.resolve(false), encryptStringAsync })
+    })
+
+    expect(checkOf(await checks(), "keychain")).toEqual({ id: "keychain", status: "fail", code: "keychain_unavailable", fields: {} })
+    expect(encryptStringAsync).not.toHaveBeenCalled()
+    expect(logged).toEqual([])
+  })
+
+  it("says the Keychain is unavailable when what it sealed opens to another text", async () => {
+    const { logged, checks } = checksOn({
+      keychain: keychain({ decryptStringAsync: () => Promise.resolve({ result: "another text", shouldReEncrypt: false }) })
+    })
+
+    expect(checkOf(await checks(), "keychain")).toEqual({ id: "keychain", status: "fail", code: "keychain_unavailable", fields: {} })
+    expect(logged).toEqual([])
+  })
+
+  // The box the vault seals keys with puts an error of its own in place of the Keychain's when a text does not open.
+  it.each([
+    [
+      "asking whether it can seal",
+      { isAsyncEncryptionAvailable: () => Promise.reject(new TypeError("quokka-word keychain")) },
+      "TypeError"
+    ],
+    ["sealing", { encryptStringAsync: () => Promise.reject(failure("ERR_SEALING")) }, "ERR_SEALING"],
+    ["opening", { decryptStringAsync: () => Promise.reject(failure("ERR_OPENING")) }, "Error"]
+  ])("says the Keychain is unavailable when it fails at %s, logged by the error's code or name alone", async (_step, changed, error) => {
+    const { logged, checks } = checksOn({ keychain: keychain(changed) })
+
+    expect(checkOf(await checks(), "keychain")).toEqual({ id: "keychain", status: "fail", code: "keychain_unavailable", fields: {} })
+    expect(logged).toEqual([["warn", "doctor", "reading_failed", { check: "keychain", error }]])
+  })
+})
+
+describe("the check of the saved keys", () => {
+  it("says every saved key opens, and how many there are", async () => {
+    const checks = await checksOn({ vault: vaultHolding([OPENAI, GITHUB, DEEPGRAM]) }).checks()
+
+    expect(checkOf(checks, "keys")).toEqual({ id: "keys", status: "ok", code: "keys_open", fields: { keys: 3 } })
+  })
+
+  it("says how many saved keys no longer open, and names them in the vault's order", async () => {
+    const checks = await checksOn({ vault: vaultHolding([OPENAI, GITHUB, DEEPGRAM], [DEEPGRAM, OPENAI]) }).checks()
+
+    expect(checkOf(checks, "keys")).toEqual({
+      id: "keys",
+      status: "warn",
+      code: "keys_not_opening",
+      fields: { count: 2, names: `${OPENAI}, ${DEEPGRAM}` }
+    })
+  })
+
+  // A later build may save a key under a name this one cannot read: the vault keeps it as it was written.
+  it("opens each key the vault holds under a name this build reads, and counts only those", async () => {
+    const open = vi.fn((_name: VaultName) => Promise.resolve<string | null>("made-up key"))
+
+    const checks = await checksOn({ vault: { held: () => [OPENAI, "mistral.apiKey", GITHUB], open } }).checks()
+
+    expect(open.mock.calls).toEqual([[OPENAI], [GITHUB]])
+    expect(checkOf(checks, "keys")).toEqual({ id: "keys", status: "ok", code: "keys_open", fields: { keys: 2 } })
+  })
+
+  it("says vault.json cannot be read when the vault cannot read it, and opens nothing", async () => {
+    const open = vi.fn((_name: VaultName) => Promise.resolve<string | null>("made-up key"))
+
+    const checks = await checksOn({ vault: { held: () => null, open } }).checks()
+
+    expect(checkOf(checks, "keys")).toEqual({ id: "keys", status: "warn", code: "vault_unreadable", fields: {} })
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  // The protocol holds a check's text to 200 characters.
+  it("names every key that no longer opens while their names come to 200 characters", async () => {
+    const checks = await checksOn({ vault: vaultHolding(SIX_NAMES, SIX_NAMES) }).checks()
+
+    expect(SIX_NAMES.join(", ")).toHaveLength(200)
+    expect(checkOf(checks, "keys").fields).toEqual({ count: 6, names: SIX_NAMES.join(", ") })
+  })
+
+  it("leaves out of the names the one that would take them to 201 characters, and counts it", async () => {
+    const longer = [...SIX_NAMES.slice(0, 4), secretOf(3, "apiKey"), secretOf(4, "apiKey")]
+
+    const checks = await checksOn({ vault: vaultHolding(longer, longer) }).checks()
+
+    expect(longer.join(", ")).toHaveLength(201)
+    expect(checkOf(checks, "keys").fields).toEqual({ count: 6, names: longer.slice(0, 5).join(", ") })
+  })
+
+  // Opening a key can seal it again, which writes vault.json: an export reads nothing of the vault.
+  it("is left out of an export's checks, which neither list nor open the saved keys", async () => {
+    const held = vi.fn((): string[] | null => [OPENAI])
+    const open = vi.fn((_name: VaultName) => Promise.resolve<string | null>("made-up key"))
+
+    const checks = await checksOn({ vault: { held, open } }).checks({ keys: false })
+
+    expect(checks.map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain"])
+    expect(held).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
   })
 })

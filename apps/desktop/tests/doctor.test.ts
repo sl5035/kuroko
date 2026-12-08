@@ -38,7 +38,10 @@ const FIELDS = {
   until: null,
   error: "schema_drift",
   freeBytes: 120_000_000_000,
-  neededBytes: 5_000_000_000
+  neededBytes: 5_000_000_000,
+  keys: 3,
+  count: 2,
+  names: "openai.apiKey, deepgram.apiKey"
 }
 
 // A check of each kind, by the id the core gives it: a kind that checks several things names the one it checked after a dot.
@@ -227,6 +230,53 @@ describe("what Diagnostics says a check of the shell's found", () => {
   it("shows a check of the disk by its code when its fields lack the sizes its words name", () => {
     expect(said(found("disk", "disk_low", { freeBytes: 4_999_999_999 }))).toEqual({ label: "Disk", sentence: "disk_low" })
     expect(said(found("disk", "disk_ok", { freeBytes: "120000000000" })).sentence).toBe("disk_ok")
+  })
+
+  // macOS lets no app read whether it may record system audio: only what the last meeting heard of it can tell.
+  it.each([
+    ["heard", "The last meeting that listened to system audio since Kuroko started heard sound from it."],
+    [
+      "silent",
+      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check Screen & System Audio Recording in System Settings."
+    ],
+    ["refused", "macOS refused system audio to the last meeting."],
+    ["failed", "System audio failed to open in the last meeting."],
+    ["never", "No meeting has listened to system audio since Kuroko started, and macOS does not say whether Kuroko may record it."]
+  ])("says of system audio, for the code %s, what the last meeting that listened to it found", (code, sentence) => {
+    expect(said(found("system_audio", code))).toEqual({ label: "System audio", sentence })
+  })
+
+  it.each([
+    ["keychain_ok", "The Keychain seals and opens keys."],
+    ["keychain_unavailable", "The Keychain did not answer, so Kuroko can neither save nor read keys."]
+  ])("says of the Keychain, for the code %s, whether keys can be saved and read", (code, sentence) => {
+    expect(said(found("keychain", code))).toEqual({ label: "Keychain", sentence })
+  })
+
+  it("says that every saved key opens, and how many there are", () => {
+    expect(said(found("keys", "keys_open", { keys: 3 }))).toEqual({ label: "Saved keys", sentence: "Every saved key opens: 3 in all." })
+  })
+
+  it("says that no key is saved when there is none to open", () => {
+    expect(said(found("keys", "keys_open", { keys: 0 })).sentence).toBe("No key is saved.")
+  })
+
+  it.each([
+    [1, "1 saved key no longer opens: save it again under Keys or Sources."],
+    [2, "2 saved keys no longer open: save them again under Keys or Sources."]
+  ])("says how many saved keys no longer open, %i, and where to save them again", (count, sentence) => {
+    expect(said(found("keys", "keys_not_opening", { count, names: "openai.apiKey, deepgram.apiKey" })).sentence).toBe(sentence)
+  })
+
+  it("says when vault.json cannot be read", () => {
+    expect(said(found("keys", "vault_unreadable"))).toEqual({ label: "Saved keys", sentence: "Kuroko cannot read vault.json." })
+  })
+
+  it("shows a check of the saved keys by its code when its fields lack the count its words name", () => {
+    expect(said(found("keys", "keys_open")).sentence).toBe("keys_open")
+    expect(said(found("keys", "keys_not_opening", { count: "2", names: "openai.apiKey, deepgram.apiKey" })).sentence).toBe(
+      "keys_not_opening"
+    )
   })
 })
 

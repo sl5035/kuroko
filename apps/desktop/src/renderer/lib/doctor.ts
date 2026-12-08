@@ -179,6 +179,39 @@ const SCREEN_WORDS: Record<ShellDoctorCodes["screen"], Words> = {
   unknown: () => t("macOS did not say whether Kuroko may capture the screen.")
 }
 
+// macOS lets no app read whether it may record system audio: only what the last meeting heard of it can tell.
+const SYSTEM_AUDIO_WORDS: Record<ShellDoctorCodes["system_audio"], Words> = {
+  heard: () => t("The last meeting that listened to system audio since Kuroko started heard sound from it."),
+  silent: () =>
+    t(
+      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check Screen & System Audio Recording in System Settings."
+    ),
+  refused: () => t("macOS refused system audio to the last meeting."),
+  failed: () => t("System audio failed to open in the last meeting."),
+  never: () => t("No meeting has listened to system audio since Kuroko started, and macOS does not say whether Kuroko may record it.")
+}
+
+const KEYCHAIN_WORDS: Record<ShellDoctorCodes["keychain"], Words> = {
+  keychain_ok: () => t("The Keychain seals and opens keys."),
+  keychain_unavailable: () => t("The Keychain did not answer, so Kuroko can neither save nor read keys.")
+}
+
+const KEYS_WORDS: Record<ShellDoctorCodes["keys"], Words> = {
+  keys_open: (fields) => {
+    const keys = numberIn(fields, "keys")
+    if (keys === null) return null
+    return keys === 0 ? t("No key is saved.") : t("Every saved key opens: {keys} in all.", { keys: counted(keys) })
+  },
+  keys_not_opening: (fields) => {
+    const count = numberIn(fields, "count")
+    if (count === null) return null
+    return count === 1
+      ? t("1 saved key no longer opens: save it again under Keys or Sources.")
+      : t("{count} saved keys no longer open: save them again under Keys or Sources.", { count: counted(count) })
+  },
+  vault_unreadable: () => t("Kuroko cannot read vault.json.")
+}
+
 /** The name of the source a check's fields name: as its maker writes it, or as the core names a source this build lacks. */
 function sourceNameIn(fields: Fields): string | null {
   const source = textIn(fields, "source")
@@ -196,6 +229,9 @@ function knownCheck(
   if (id === "disk") return { label: t("Disk"), words: DISK_WORDS }
   if (id === "microphone") return { label: t("Microphone"), words: MICROPHONE_WORDS }
   if (id === "screen") return { label: t("Screen"), words: SCREEN_WORDS }
+  if (id === "system_audio") return { label: t("System audio"), words: SYSTEM_AUDIO_WORDS }
+  if (id === "keychain") return { label: t("Keychain"), words: KEYCHAIN_WORDS }
+  if (id === "keys") return { label: t("Saved keys"), words: KEYS_WORDS }
   // A kind that checks several things names the one it checked after a dot: a provider, or an account by its id.
   const keyed = /^([a-z_]+)\.(.+)$/.exec(id)
   if (keyed === null) return null

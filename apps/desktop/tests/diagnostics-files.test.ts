@@ -492,19 +492,37 @@ describe("the shell half of the canary sweep", () => {
       new Error(`EACCES: /Users/canary-user/Library/Kuroko on canary-host.local as canary-user, key ${KEY}, token ${TOKEN}`)
     )
     logger.error("core", `start failed: KurokoError: ${"a".repeat(500)} ${PLANTED.shellTail}`)
-    // The shell's checks as Diagnostics runs them, with two readings that fail in words of their own, logged by the shell's logger.
-    const checks = await shellChecks({
-      home,
-      freeBytes: () => {
-        throw Object.assign(new Error(`EACCES: permission denied, statfs '/Users/canary-user/${PLANTED.reading}'`), { code: "EACCES" })
+    // The shell's checks as an export runs them, with three readings that fail in words of their own, logged by the shell's logger.
+    const checks = await shellChecks(
+      {
+        home,
+        freeBytes: () => {
+          throw Object.assign(new Error(`EACCES: permission denied, statfs '/Users/canary-user/${PLANTED.reading}'`), { code: "EACCES" })
+        },
+        fileBytes: () => 0,
+        mediaAccess: (device) => {
+          if (device === "screen") throw new Error(`${PLANTED.reading} on canary-host.local`)
+          return "granted"
+        },
+        systemAudio: () => "silent",
+        keychain: {
+          isAsyncEncryptionAvailable: () => Promise.resolve(true),
+          encryptStringAsync: () => Promise.reject(new Error(`${PLANTED.reading} in the keychain of canary-user`)),
+          decryptStringAsync: () => Promise.reject(new Error(`${PLANTED.reading} in the keychain of canary-user`))
+        },
+        // An export opens no saved key: a vault it read would fail the sweep.
+        vault: {
+          held: () => {
+            throw new Error("an export listed the saved keys")
+          },
+          open: () => {
+            throw new Error("an export opened a saved key")
+          }
+        },
+        logger
       },
-      fileBytes: () => 0,
-      mediaAccess: (device) => {
-        if (device === "screen") throw new Error(`${PLANTED.reading} on canary-host.local`)
-        return "granted"
-      },
-      logger
-    })
+      { keys: false }
+    )
     logger.info("app", "quitting")
     const logged = await loggedUpTo(file, "[app] quitting")
     // A line of a stack the shell's logger once wrote as it came, and one cut short as the app stopped.
@@ -541,14 +559,21 @@ describe("the shell half of the canary sweep", () => {
     expect(textOf(unknown, "logs/core.log")).toContain('"hosts":"[20 characters left out]"')
     for (const files of [known, unknown]) {
       expect(textOf(files, "logs/core.log").split("\n")).toHaveLength(7)
-      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(11)
+      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(12)
       expect(textOf(files, "logs/shell.log")).toContain(
         'INFO  [settings] changed {"source":"both","device":"<microphone>","stealth":true}\n'
       )
       expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"disk","error":"EACCES"}\n')
       expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"screen","error":"Error"}\n')
+      expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"keychain","error":"Error"}\n')
       expect(JSON.parse(textOf(files, "checks.json"))).toEqual({ checks })
-      expect(checks.map(({ id, code }) => `${id} ${code}`)).toEqual(["disk disk_unknown", "microphone granted", "screen unknown"])
+      expect(checks.map(({ id, code }) => `${id} ${code}`)).toEqual([
+        "disk disk_unknown",
+        "microphone granted",
+        "screen unknown",
+        "system_audio silent",
+        "keychain keychain_unavailable"
+      ])
       expect(JSON.parse(textOf(files, "manifest.json"))).toMatchObject({ linesLeftOut: { core: 1, shell: 2 } })
       expectNothingPlantedIn(files)
     }
