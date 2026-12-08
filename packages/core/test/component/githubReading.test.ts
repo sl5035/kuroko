@@ -11,7 +11,7 @@ import {
 } from "../../src/testing/index"
 import { filesHolding } from "../platform/support"
 import { ownTestCore } from "../server/support"
-import { caughtUp, checked, type Listed, ownConnection, settled } from "./support"
+import { caughtUp, checked, type Listed, ownConnection, settled, vectorsHeld } from "./support"
 
 const RECORDED = loadRecordedSource("github", "written")
 const GITHUB = "https://api.github.com"
@@ -143,6 +143,7 @@ describe("a core that reads an account of GitHub from the responses written from
   test("removes the account from the listing, the search and the core's keys at once, and its vectors in the background", async () => {
     const { testCore, client, platform, accountId } = await readingGithub()
     const before = await client.call("health", {})
+    const heldBefore = vectorsHeld(testCore)
     const chunks = (await listed(testCore, accountId))?.chunks
     const foundBefore = await foundOfTheIssue(testCore)
 
@@ -154,9 +155,11 @@ describe("a core that reads an account of GitHub from the responses written from
 
     expect(foundBefore.some((title) => title.includes(ISSUE))).toBe(true)
     expect(before.vectors).toEqual({ embedded: chunks, waiting: 0 })
+    expect(heldBefore).toEqual([chunks, chunks])
     expect([keysAtOnce, listedAtOnce, foundAtOnce]).toEqual([["openai.apiKey"], undefined, []])
     expect(done.jobs).toEqual({ pending: 0, running: 0, failed: 0 })
     expect(done.vectors).toEqual({ embedded: 0, waiting: 0 })
+    expect(vectorsHeld(testCore)).toEqual([0, 0])
     expect(await foundOfTheIssue(testCore)).toEqual([])
     expect(filesHolding(testCore.home, TOKEN)).toEqual([])
     platform.logger.assertNoContent([...(RECORDED.planted ?? []), ISSUE, "mokafor", TOKEN])

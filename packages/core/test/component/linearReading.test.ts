@@ -4,7 +4,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { answerLinear, FakeClock, LINEAR_WORKSPACE, type StandIn, type TestCore } from "../../src/testing/index"
 import { filesHolding } from "../platform/support"
 import { ownTestCore } from "../server/support"
-import { caughtUp, checked, type Listed, ownConnection, settled } from "./support"
+import { caughtUp, checked, type Listed, ownConnection, settled, vectorsHeld } from "./support"
 
 // An address on this Mac, the only kind the setting takes in place of a source's own: nothing listens there, the double answers.
 const STAND_IN = "http://127.0.0.1:7777"
@@ -111,6 +111,7 @@ describe("a core that reads an account of Linear from the made-up workspace, at 
       accountId,
       accountId
     )
+    const kinds = db.all<{ kind: string }>("SELECT DISTINCT kind FROM source_event WHERE account_id = ? ORDER BY kind", accountId)
 
     expect(account?.streams.map(({ stream, lastOkAt, lastError }) => ({ stream, lastOkAt, lastError }))).toEqual(
       ["people", `issues:${ENG.id}`, `comments:${ENG.id}`, `projects:${ENG.id}`].map((stream) => ({
@@ -123,6 +124,8 @@ describe("a core that reads an account of Linear from the made-up workspace, at 
     expect({ events: account?.events, chunks: account?.chunks }).toEqual(stored)
     expect(stored?.events).toBeGreaterThan(0)
     expect(stored?.chunks).toBeGreaterThan(0)
+    // Each stream stored its own kind of item: comments, the projects as documents, issues, and the people as persons.
+    expect(kinds.map(({ kind }) => kind)).toEqual(["comment", "document", "issue", "person"])
   })
 
   test("finds, when asked about the card form, a chunk that holds the issue's title, who has it, who had it and since when", async () => {
@@ -153,6 +156,7 @@ describe("a core that reads an account of Linear from the made-up workspace, at 
   test("removes the account from the listing, the search and the core's keys at once, and its vectors in the background", async () => {
     const { testCore, client, platform, accountId } = await readingLinear()
     const before = await client.call("health", {})
+    const heldBefore = vectorsHeld(testCore)
     const chunks = (await listed(testCore, accountId))?.chunks
 
     await client.call("sources.remove", { accountId })
@@ -162,9 +166,11 @@ describe("a core that reads an account of Linear from the made-up workspace, at 
     const done = await jobsDone(testCore)
 
     expect(before.vectors).toEqual({ embedded: chunks, waiting: 0 })
+    expect(heldBefore).toEqual([chunks, chunks])
     expect([keysAtOnce, listedAtOnce, foundAtOnce]).toEqual([["openai.apiKey"], undefined, []])
     expect(done.jobs).toEqual({ pending: 0, running: 0, failed: 0 })
     expect(done.vectors).toEqual({ embedded: 0, waiting: 0 })
+    expect(vectorsHeld(testCore)).toEqual([0, 0])
     expect(await foundOfTheCardForm(testCore)).toEqual([])
     expect(filesHolding(testCore.home, KEY)).toEqual([])
     platform.logger.assertNoContent(["wren-lattice", "card form", "Lindqvist", "Bram Osei", KEY])
