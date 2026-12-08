@@ -1,7 +1,7 @@
 import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
-import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
+import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
   chunkSays,
@@ -53,14 +53,16 @@ import {
   ended,
   KICKOFF_MESSAGE,
   KICKOFF_TITLE,
-  MENTION_MESSAGE,
   MENTION_TITLE,
+  mentionBench,
   NOW,
   OWNER_ISSUE,
   OWNER_TITLE,
   pause,
   QUESTION,
+  RECORD_HEADLINE,
   retrieverOf,
+  ROTATION,
   said,
   ScriptedRunner,
   seededBench,
@@ -71,6 +73,7 @@ import {
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
+  upToDateAfter,
   upToDateOn,
   verdict,
   type ReplyStep,
@@ -162,6 +165,7 @@ function reads(bench: Bench): unknown[] {
 
 /** The made-up ticket ENG-142, as an object of its tracker's account. */
 const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+const SUBJECT = entityIdOf(TICKET)
 // A sentence of 58 characters 40 times over: with it the ticket's text is more than the 1,600 characters a chunk holds.
 const FILLER = "The rotation needs the vault's new policy in place first. ".repeat(40)
 
@@ -1982,22 +1986,9 @@ describe("chunkSays", () => {
 })
 
 describe("packedRecord", () => {
-  const SUBJECT = entityIdOf(TICKET)
-
-  /** The seams a core hands a record's reading, over the bench's own log, and the subjects it was asked to bring up to date, in order. */
-  function reading(bench: Bench): { seams: RecordSeams; broughtUpToDate: string[] } {
-    const broughtUpToDate: string[] = []
-    const upToDate = upToDateOn(bench)
-    const bringUpToDate: BringUpToDate = (subjectId) => {
-      broughtUpToDate.push(subjectId)
-      upToDate(subjectId)
-    }
-    return { seams: { db: bench.db, bringUpToDate }, broughtUpToDate }
-  }
-
   test("gives the item's record, cited as the last of its chunks, read from versions no job has read yet", async () => {
     const bench = await trackedBench()
-    const { seams, broughtUpToDate } = reading(bench)
+    const { seams, broughtUpToDate } = upToDateAfter(bench)
     const unread = subjectFacts(bench.db, SUBJECT)
 
     const record = packedRecord(seams, "ENG-142")
@@ -2020,7 +2011,7 @@ describe("packedRecord", () => {
     const bench = await cutBench([numberFourteen("issue", 30, { changes: renames })])
     const chunks = ownUnitChunks(bench.db, object)
 
-    const record = packedRecord(reading(bench).seams, "#14")
+    const record = packedRecord(upToDateAfter(bench).seams, "#14")
 
     expect(chunks.length).toBeGreaterThan(1)
     expect(chunks.at(-1)?.text).not.toContain("open")
@@ -2033,7 +2024,7 @@ describe("packedRecord", () => {
   test("says the item's own words whatever the accounts call a person", async () => {
     const bench = await trackedBench()
     append(bench, [person("u-theo", { displayName: "theodor brandt", handle: "theo", email: "theo@example.test" })])
-    const { seams } = reading(bench)
+    const { seams } = upToDateAfter(bench)
 
     const record = packedRecord(seams, "ENG-142")
 
@@ -2048,8 +2039,8 @@ describe("packedRecord", () => {
     append(bench, [trackedTicket(4)])
     const uncut = openBench(new FakeClock(NOW))
     append(uncut, [trackedTicket(0), trackedTicket(1)])
-    const newer = reading(bench)
-    const none = reading(uncut)
+    const newer = upToDateAfter(bench)
+    const none = upToDateAfter(uncut)
 
     expect(packedRecord(newer.seams, "ENG-142")).toBe("behind")
     expect(ownUnitChunks(uncut.db, TICKET)).toEqual([])
@@ -2072,7 +2063,7 @@ describe("packedRecord", () => {
   ])("gives nothing, and brings nothing up to date, for a key that %s", async (_what, key, arrange, named) => {
     const bench = await trackedBench()
     arrange(bench)
-    const { seams, broughtUpToDate } = reading(bench)
+    const { seams, broughtUpToDate } = upToDateAfter(bench)
 
     expect(resolveName(bench.db, key).map((match) => (match.kind === "entity" ? match.type : match.kind))).toEqual(named)
     expect(packedRecord(seams, key)).toBeUndefined()
@@ -2082,7 +2073,7 @@ describe("packedRecord", () => {
   test("gives nothing for an item no stretch of which holds, whose absence took its one chunk with it", async () => {
     const bench = await trackedBench()
     append(bench, [removal("absent", trackedTicket(3), "2026-12-04T13:00:00.000Z")])
-    const { seams, broughtUpToDate } = reading(bench)
+    const { seams, broughtUpToDate } = upToDateAfter(bench)
 
     const record = packedRecord(seams, "ENG-142")
 
@@ -2117,8 +2108,8 @@ describe("packedRecord", () => {
     ])
     const stayed = await cutBench([trackedTicket(0, ownedByMaya(state, "s-link"))])
 
-    const record = packedRecord(reading(moved).seams, "ENG-142")
-    const unsaid = packedRecord(reading(stayed).seams, "ENG-142")
+    const record = packedRecord(upToDateAfter(moved).seams, "ENG-142")
+    const unsaid = packedRecord(upToDateAfter(stayed).seams, "ENG-142")
 
     const [chunk] = ownUnitChunks(moved.db, TICKET)
     const said = recordLines(subjectFacts(moved.db, SUBJECT)).map(({ text }) => text)
@@ -2140,7 +2131,7 @@ describe("packedRecord", () => {
 
   test("rests every line on a claim read from the item itself, in whatever role", async () => {
     const bench = await trackedBench()
-    const { seams } = reading(bench)
+    const { seams } = upToDateAfter(bench)
 
     const record = packedRecord(seams, "ENG-142")
 
@@ -2177,20 +2168,7 @@ describe("packedRecord", () => {
 })
 
 describe("the record of an item a packed excerpt names by key", () => {
-  const SUBJECT = entityIdOf(TICKET)
-  // It names no key, so the record does not answer it: it is searched for, and the search answers with the mention.
-  const ROTATION = "Who is rotating the signing keys?"
-  /** A line that only the ticket's record states: its owner now, and since when, and who had it before. */
-  const RECORD_HEADLINE = "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor)"
   const ASKED_AT = "2026-12-04T15:00:00.000Z"
-
-  /** The route's bench with the message that names the ticket by its key, cut into a window of its own. */
-  async function mentionBench(): Promise<Bench> {
-    const bench = await trackedBench()
-    append(bench, [MENTION_MESSAGE])
-    await deriveQueued(bench)
-    return bench
-  }
 
   /** The route's bench with the made-up billing issue, and a message in the mention's place that names the ticket and then that issue. */
   async function twoItemsBench(): Promise<Bench> {
@@ -2201,18 +2179,6 @@ describe("the record of an item a packed excerpt names by key", () => {
     ])
     await deriveQueued(bench)
     return bench
-  }
-
-  /** Brings a subject up to date on the bench's own log once `ms` have passed on its clock, noting each subject it is asked for. */
-  function upToDateAfter(bench: Bench, ms = 0): { bringUpToDate: BringUpToDate; broughtUpToDate: string[] } {
-    const broughtUpToDate: string[] = []
-    const upToDate = upToDateOn(bench)
-    const bringUpToDate: BringUpToDate = (subjectId) => {
-      broughtUpToDate.push(subjectId)
-      bench.clock.advance(ms)
-      upToDate(subjectId)
-    }
-    return { bringUpToDate, broughtUpToDate }
   }
 
   /** The headline as the plan hands it on, citing the excerpt numbered so. */

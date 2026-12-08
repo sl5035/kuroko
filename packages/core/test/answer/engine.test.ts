@@ -44,11 +44,14 @@ import {
   KICKOFF_TITLE,
   MENTION_MESSAGE,
   MENTION_TITLE,
+  mentionBench,
   NOW,
   OWNER_TITLE,
   pause,
   QUESTION,
+  RECORD_HEADLINE,
   retrieverOf,
+  ROTATION,
   said,
   ScriptedRunner,
   seededBench,
@@ -120,6 +123,8 @@ const STATED_BY_THE_DESIGN = [said(verdict("SUPPORTED", ["E3.2"])), ended()]
 const TWO_LINES = `${OWNER_LINE}\n${CAP_LINE}\n`
 /** What an answer's log line counts of its lines when it showed none: by what each line's check came to, and those never shown. */
 const NONE_COUNTED = { lines: 0, confirmed: 0, notConfirmed: 0, withdrawn: 0, unavailable: 0, droppedHeld: 0, droppedWithdrawn: 0 }
+/** The made-up ticket ENG-142, as an object of its tracker's account. */
+const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
 /** The fields of the log line an engine wrote of its one answer. */
 const logged = ({ records }: MemoryLogger) => records.find((record) => record.event === "timing")?.fields
 
@@ -3665,8 +3670,6 @@ describe("the lines of a stored answer", () => {
 })
 
 describe("an answer that code composed from the record", () => {
-  /** The made-up ticket ENG-142, as an object of its tracker's account. */
-  const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
   /** The line the record answers who owns the ticket with, as it is told and as it is read back. */
   const SHOWN: AnswerLine = {
     n: 1,
@@ -3961,25 +3964,13 @@ describe("an answer that code composed from the record", () => {
 })
 
 describe("an answer whose model was sent a tracker's record", () => {
-  /** The made-up ticket ENG-142, as an object of its tracker's account. */
-  const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
   const SUBJECT = entityIdOf(TICKET)
-  // It names no key, so the record does not answer it: it is searched for, and the search answers with the mention.
-  const ROTATION = "Who is rotating the signing keys?"
-  /** A line that only the ticket's record states, citing it: its owner now, and since when, and who had it before. */
-  const RECORD_LINE = "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor) [E2]"
+  /** The line that only the ticket's record states, citing it. */
+  const RECORD_LINE = `${RECORD_HEADLINE} [E2]`
   /** A line that the mention states, citing the mention alone. */
   const MENTION_LINE = "Maya Okafor is rotating the signing keys [E1]"
   /** A line that the kick-off states, citing it: the kick-off names no key. */
   const KICKOFF_LINE = "Maya Okafor is leading the billing migration [E1]"
-
-  /** The tracked ticket's bench with the message that names the ticket by its key, cut into a window of its own. */
-  async function mentionBench(): Promise<Bench> {
-    const bench = await trackedBench()
-    append(bench, [MENTION_MESSAGE])
-    await deriveQueued(bench)
-    return bench
-  }
 
   /** Asks an engine whose model replies with this one line, and returns the answer's id once the answer has ended. */
   async function answered({ engine, runner, told }: Setup, line: string, question = ROTATION): Promise<string> {

@@ -1,6 +1,6 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
-import type { BringUpToDate } from "../../src/answer/entityRoute"
+import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
 import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
@@ -125,6 +125,21 @@ export function upToDateOn(bench: Bench): BringUpToDate {
   return (subjectId) => bringFactsUpToDate(bench, subjectId)
 }
 
+/**
+ * Brings a subject up to date on the bench's own log once `ms` have passed on its clock, noting each subject it is asked for, in order;
+ * given alone, as a core hands it to its engine, and in the seams a core hands a record's reading.
+ */
+export function upToDateAfter(bench: Bench, ms = 0): { seams: RecordSeams; bringUpToDate: BringUpToDate; broughtUpToDate: string[] } {
+  const broughtUpToDate: string[] = []
+  const upToDate = upToDateOn(bench)
+  const bringUpToDate: BringUpToDate = (subjectId) => {
+    broughtUpToDate.push(subjectId)
+    bench.clock.advance(ms)
+    upToDate(subjectId)
+  }
+  return { seams: { db: bench.db, bringUpToDate }, bringUpToDate, broughtUpToDate }
+}
+
 /** What the ticket's record says once Maya Okafor has handed it to Theo Brandt and it is in review, each line with its day. */
 export const TRACKED_RECORD: readonly DatedLine[] = [
   { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
@@ -139,6 +154,18 @@ export const MENTION_MESSAGE = message("m-mention", {
   text: "Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142."
 })
 export const MENTION_TITLE = "#launch, 2026-10-10 09:00"
+/** A question that names no key, so the ticket's record does not answer it: it is searched for, and the search answers with the mention. */
+export const ROTATION = "Who is rotating the signing keys?"
+/** A line that only the ticket's record states: its owner now, and since when, and who had it before. */
+export const RECORD_HEADLINE = "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor)"
+
+/** The tracked ticket's bench with the message that names the ticket by its key, cut into a window of its own. */
+export async function mentionBench(): Promise<Bench> {
+  const bench = await trackedBench()
+  append(bench, [MENTION_MESSAGE])
+  await deriveQueued(bench)
+  return bench
+}
 
 /** The id of the stored chunk with this title. */
 export function chunkTitled(db: Db, title: string): string {
