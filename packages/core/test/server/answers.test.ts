@@ -986,6 +986,31 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     for (const log of logs) log.assertNoContent(ITEM_WORDS)
   })
 
+  // The store keeps nothing of what a withdrawn line said and names no object for such an answer, so no erasure reaches it there.
+  test.each([
+    [
+      "its source then deleted the item it cites",
+      (bench: Bench) => void append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:01:00.000Z")])
+    ],
+    ["nothing was deleted", () => {}]
+  ])("shows nothing of a prepared answer that ended with every line it told withdrawn, and lets it go: %s", async (_after, erase) => {
+    const { bench, answers, llm, published, peer } = await preparing()
+    await peer.request("setting", "settings.set", { changes: { "answer.withdraw": true } })
+    llm.reply((request) => [`${HEADLINE} [E${excerptTitled(request, OWNER_TITLE)}]\n`])
+    llm.checkReply(contradicting)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+
+    erase(bench)
+    const shown = answers.reveal(answerId)
+
+    const withdrawn = [{ n: 1, kind: "headline", state: "withdrawn", reason: "contradicted" }]
+    expect(readAnswer(bench.db, answerId)).toMatchObject({ text: null, lines: withdrawn })
+    const told = JSON.stringify(published)
+    expect({ shown, told: ITEM_WORDS.filter((word) => told.includes(word)) }).toEqual({ shown: false, told: [] })
+    expect(answers.reveal(answerId)).toBe(false)
+  })
+
   test("shows nothing of a prepared answer whose item was deleted while it was worked out, once it has ended", async () => {
     const { bench, answers, llm, published, logs } = await preparing()
     llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 1_000 }, ...ownerReply(request).slice(1)])

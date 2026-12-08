@@ -98,13 +98,16 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
 }
 
 /**
- * Whether an erasure took the words of a held answer that has ended: it told a line, and the store keeps none of its lines, or
- * counts erased an object it drew on, as it does an account's objects from the removal's mark, before a later step nulls the lines.
+ * Whether a held answer that has ended keeps nothing it may show of what it told: it told a line, and the store keeps none of its
+ * lines, or none standing, or counts erased an object it drew on, as it does an account's objects from the removal's mark.
  */
 function emptiedWhileHeld(db: Db, answerId: string, kept: readonly AnswerEvent[]): boolean {
   const ended = kept.some((event) => event.type === "end")
   const toldLine = kept.some((event) => event.type === "line")
-  return ended && toldLine && ((readAnswer(db, answerId)?.lines ?? null) === null || answerHasErasedObject(db, answerId))
+  const stored = readAnswer(db, answerId)
+  // No line left standing: the store kept nothing of what was told, so no erasure can reach it there.
+  const keptNothing = stored === undefined || stored.lines === null || stored.text === null
+  return ended && toldLine && (keptNothing || answerHasErasedObject(db, answerId))
 }
 
 export interface AnswerDependencies {

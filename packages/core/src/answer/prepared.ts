@@ -6,8 +6,8 @@ export interface PreparedAnswers {
   /** Starts an answer to `question` in the meeting, stored as `suggested`; `observe` is told each event of it until it is shown. */
   prepare(question: string, meetingId: string, observe: AnswerSink): string
   /**
-   * Shows a prepared answer that waits to be shown: what was told of it is told now, in order, and the rest as it comes. False
-   * for any other id, and for one that has ended since an erasure took what it said: that one is let go, and nothing of it told.
+   * Shows a prepared answer that waits to be shown: what was told of it is told now, in order, and the rest as it comes. False for
+   * any other id, and for one that ended with none of the lines it told left, withdrawn or taken by an erasure: let go, none of it told.
    */
   reveal(answerId: string): boolean
   /** Stops an answer still being worked out, which ends as cancelled before this returns; false when none with that id runs. */

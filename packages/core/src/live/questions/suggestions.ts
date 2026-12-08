@@ -23,8 +23,8 @@ export interface Suggestions extends CandidateListener {
   /** The session's state changed: a chip shows only while it is live, and what was prepared and never shown goes once it is idle. */
   sessionChanged(meetingId: string, state: LiveState): void
   /**
-   * For a request to answer what the other side last said: that line's prepared answer, shown now if it waits to be shown, its
-   * work neither failed nor was cancelled, and no erasure emptied it. A candidate of that line not yet prepared for gets none later.
+   * For a press of Answer: the prepared answer of the line it takes, shown now if it waits to be shown, neither failed nor was cancelled,
+   * and, ended having told a line, keeps one standing that no erasure took. A candidate of that line not yet prepared for gets none later.
    */
   adoptHeard(meetingId: string): string | undefined
   /**
@@ -196,7 +196,7 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
     return deps.enabled() ? "ended" : "off"
   }
 
-  /** Shows a prepared answer the user asked for, by its chip or by pressing Answer; false when an erasure emptied it meanwhile. */
+  /** Shows a prepared answer the user asked for, by its chip or by pressing Answer; false when it ended keeping no line it told. */
   function show(entry: Entry, answerId: string): boolean {
     if (!answers.reveal(answerId)) {
       // Its chip goes, counting toward no pause.
