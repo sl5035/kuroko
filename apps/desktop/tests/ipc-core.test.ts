@@ -646,6 +646,33 @@ describe("the core's events, for the windows", () => {
     expect(asked).toEqual([stopped, finished])
   })
 
+  // The relay is handed the windows to tell and nothing else of them: a chip it passes on can show no window and take no focus.
+  it("pass on the chip to every window as the core told it, in one message and nothing more", async () => {
+    const core = supervised()
+    const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
+    relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers: { asked: () => {}, cited: () => {}, changed: () => {}, readBack: () => {}, askedAmong: () => [], forget: () => {} },
+      windows: { broadcast },
+      setTimer: heldTimers().setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    core.supervisor.start()
+    const client = await core.ready()
+    broadcast.mockClear()
+
+    client.emit("suggestion.state", {
+      chip: { answerId: "a1", meetingId: "m1", heard: "Who owns the billing migration now?" },
+      paused: false
+    })
+
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith("core:event", {
+      event: "suggestion.state",
+      params: { chip: { answerId: "a1", meetingId: "m1", heard: "Who owns the billing migration now?" }, paused: false }
+    })
+  })
+
   // Another part of the shell may have this connection send it an event that no window may hear.
   it("pass on no other event, though the connection tells of one", async () => {
     const { client, sent } = await readyBridge()
@@ -1146,6 +1173,61 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(await open({ answerId: "a1", n: 3 })).toBe(false)
     expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
     expect(answers.ids()).toEqual(["a1"])
+  })
+
+  // The core tells what it told so far of a chip's answer inside the call that opens the chip, so its sources come first.
+  it("is the answer of a chip the core opened: listed for a window made again, its sources opened, and nothing of one refused", async () => {
+    const core = supervised()
+    const answers = new RunAnswers()
+    const relay = relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers,
+      windows: { broadcast: () => {} },
+      setTimer: heldTimers().setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    const opened: string[] = []
+    const frame = {}
+    const panel = { mainFrame: frame }
+    registerIpc({
+      core: core.supervisor,
+      relay,
+      answers,
+      openSource: sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } }),
+      windows: { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast: () => {}, on: () => {} },
+      settings: { onChange: () => {}, on: () => {} },
+      meeting: { onNotice: () => {} },
+      capture: { onStatus: () => {} }
+    } as never)
+    const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+      const handler = fake.handlers.get(channel)
+      if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
+      return handler({ sender: panel, senderFrame: frame }, ...args)
+    }
+    const client = fakeClient()
+    client.call.mockImplementation(async (method, params) => {
+      if (method !== "suggestion.open") return {}
+      const { answerId } = params as { answerId: string }
+      client.emit("answer.citations", { ...CITED, answerId })
+      if (answerId === "a1") return {}
+      throw new RpcError("not_found", "no answer waits to be shown under that id")
+    })
+    core.supervisor.start()
+    await core.ready(client)
+
+    const shown = await invoke("core:call", "suggestion.open", { answerId: "a1" })
+    const refused = await invoke("core:call", "suggestion.open", { answerId: "a2" })
+
+    expect([shown, refused]).toStrictEqual([
+      { ok: true, result: {} },
+      { ok: false, error: { code: "not_found" } }
+    ])
+    expect(await invoke("answers:ids")).toEqual(["a1"])
+    expect(await invoke("answers:open-source", { answerId: "a1", n: 1 })).toBe(true)
+    // Its sources were told as for the other, and the app did not ask for it.
+    expect(await invoke("answers:open-source", { answerId: "a2", n: 1 })).toBe(false)
+    expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
   })
 })
 

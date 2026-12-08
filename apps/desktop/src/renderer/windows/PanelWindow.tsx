@@ -5,7 +5,7 @@ import { screenQuestion } from "@shared/answers"
 import { AUDIO_SOURCE_LABELS, type AudioSource, type PanelTab } from "@shared/types"
 import { t } from "@shared/i18n"
 import { api, shortcutLabel } from "@/lib/api"
-import { useAnswers, type AnswersView } from "@/lib/answers"
+import { useAnswers, useSuggestion, type AnswersView } from "@/lib/answers"
 import { MOST_QUESTION_CHARACTERS } from "@/lib/answerState"
 import { goneInWords } from "@/lib/answerText"
 import { useWindowDrag } from "@/lib/drag"
@@ -13,12 +13,14 @@ import { useLiveTranscript, useMeeting } from "@/lib/meeting"
 import { liveMeetingId } from "@/lib/meetingState"
 import { boxAfterAsk } from "@/lib/panel"
 import { useStickToBottom } from "@/lib/scroll"
+import { chipOfLiveMeeting, type Suggestion } from "@/lib/suggestions"
 import { toTurns, type Interim, type TranscriptLine, type Turn } from "@/lib/transcript"
 import { useEvent, useSettings } from "@/lib/hooks"
 import { copyText } from "@/lib/clipboard"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { PanelAnswer } from "./PanelAnswer"
+import { PanelSuggestion } from "./PanelSuggestion"
 
 /** The panel under the toolbar: only the composer until there is something to show, then answers or the transcript. */
 export function PanelWindow() {
@@ -30,6 +32,8 @@ export function PanelWindow() {
   const [settings, update] = useSettings()
   const [tab, setTab] = useState<PanelTab>("answers")
   const transcript = useLiveTranscript(meeting.meetingId)
+  const suggestion = useSuggestion()
+  const chip = chipOfLiveMeeting(suggestion.chip, liveMeetingId(meeting))
 
   useEffect(() => {
     void api.invoke("windows:state").then((s) => setTab(s.panelTab))
@@ -60,6 +64,13 @@ export function PanelWindow() {
         if (taken) choose("answers")
       })
     })
+  /** A chip's answer shows on the Answers tab as an Answer's does, once the core has shown it. */
+  const openChip = (offered: Suggestion) => {
+    answerList.pin()
+    void answers.openSuggestion(offered).then((opened) => {
+      if (opened) choose("answers")
+    })
+  }
 
   return (
     <div className="flex h-screen w-full flex-col p-[4px]">
@@ -85,6 +96,8 @@ export function PanelWindow() {
             </span>
           </div>
         )}
+        {/* Above both tabs, and above the composer while the panel is collapsed, whose height is measured with it. */}
+        {chip && <PanelSuggestion heard={chip.heard} onOpen={() => openChip(chip)} onDismiss={() => suggestion.dismiss(chip.answerId)} />}
         {/* Both tabs stay mounted: an answer keeps arriving and scroll positions survive tab switches. */}
         <div className={cn("min-h-0 flex-1 flex-col", tab === "answers" ? "flex" : "hidden")}>
           <Answers view={answers} list={answerList} />

@@ -14,11 +14,12 @@ import {
   type AnswerVerdict,
   type AnswerView
 } from "./answerState"
-import { core } from "./core"
+import { core, useCoreCall, useCoreStatus } from "./core"
 import { plainError } from "./errors"
 import { useEvent } from "./hooks"
 import { boxQuestion } from "./panel"
 import { NO_REFUSAL, refusalReducer } from "./refusal"
+import { chipAnswer, type SuggestionView } from "./suggestions"
 import { failureInWords } from "./unread"
 
 /** What is said of a request the bridge could not carry at all. */
@@ -47,6 +48,11 @@ export interface AnswersView {
   answerHeard: (() => Promise<boolean>) | null
   /** Has the shell capture the screen and ask the core the question about it, and says whether the core took the question. */
   askAboutScreen(question: string): Promise<boolean>
+  /**
+   * Has the core show the answer a chip offers, and says whether it did: it is then shown as heard, under the line heard, as
+   * `chipAnswer` gives it. What was told of it so far came before the core's reply, as an answer's events can come first.
+   */
+  openSuggestion(chip: { answerId: string; heard: string }): Promise<boolean>
   /**
    * Has the core ask an answer's question once more, as it was asked: the core knows in which meeting, and whether it
    * took the question from there. About the screen it is put again with a picture, where the first went with one.
@@ -173,6 +179,14 @@ export function useAnswers(meetingId: string | null): AnswersView {
     },
     [asked, refuse]
   )
+  const openSuggestion = useCallback((chip: { answerId: string; heard: string }) => {
+    tell({ type: "asked" })
+    return core.call("suggestion.open", { answerId: chip.answerId }).then((reply) => {
+      // Nothing is said of a chip that did not open: the core takes away one whose answer went, and one of a core that went goes too.
+      if (reply.ok) dispatch(chipAnswer(chip))
+      return reply.ok
+    })
+  }, [])
   const askAgain = useCallback(
     (answerId: string) => {
       const first = held.current.find((known) => known.answerId === answerId)
@@ -235,10 +249,27 @@ export function useAnswers(meetingId: string | null): AnswersView {
     ask,
     answerHeard,
     askAboutScreen,
+    openSuggestion,
     askAgain,
     openSource,
     describeSource,
     stop,
     judge
   }
+}
+
+/**
+ * Follows the core's chip: read once the core is ready, again when a setting changed, and taken from each `suggestion.state`.
+ * While the core is not ready there is none: a chip and a pause are a running core's, and go with it.
+ */
+export function useSuggestion(): SuggestionView {
+  const ready = useCoreStatus()?.state === "ready"
+  const suggestion = useCoreCall("suggestion.get", {})
+  useEvent("core:event", (said) => {
+    if (said.event === "settings.changed") suggestion.changed()
+    if (said.event === "suggestion.state") suggestion.take(said.params)
+  })
+  const dismiss = useCallback((answerId: string) => void core.call("suggestion.dismiss", { answerId }), [])
+  const held = ready ? suggestion.data : null
+  return { chip: held?.chip ?? null, paused: held?.paused ?? false, dismiss }
 }
