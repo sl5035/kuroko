@@ -1,13 +1,17 @@
+import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioChannel, type AudioFrame } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { syncStream } from "../../src/ingest/sync"
+import { reconnectDelayMs } from "../../src/live/session"
 import type { SttProviderName } from "../../src/live/stt/types"
+import { memorySecrets } from "../../src/platform/secrets"
 import { createKeytermSource, KEYTERM_PEOPLE_MS } from "../../src/server/keyterms"
-import { writeSetting, writeSettings } from "../../src/store/index"
-import { createTestPlatform } from "../../src/testing/index"
+import { setAccountStatus, writeSetting, writeSettings } from "../../src/store/index"
+import { createTestPlatform, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
 import { ACCOUNT, NEVER, openBench, type Bench } from "../ingest/support"
+import { textsOf } from "../live/stt/support"
 import { planOf } from "../store/support"
-import { clockAfter, SMALL_WORKSPACE } from "./support"
+import { clockAfter, liveParts, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "./support"
 
 // What the sample workspace gives, in the order the terms are chosen in, with the clock just after its last moment.
 const FROM_SAMPLE = [
@@ -40,6 +44,71 @@ function storeReadsOfACall(bench: Bench, provider: SttProviderName): string[] {
   return planOf(bench.db, (db) => createKeytermSource({ ...bench, db })(provider))
     .split(" || ")
     .filter((steps) => steps !== SETTING_READ)
+}
+
+const FRAME_SAMPLES = AUDIO_SAMPLE_RATE_HZ / 50
+const PROVIDERS = [
+  ["Deepgram", "deepgram"],
+  ["AssemblyAI", "assemblyai"]
+] as const
+// What a client sends while no audio flows, as the clock moves on: the tests read every other text.
+const KEEP_ALIVE = JSON.stringify({ type: "KeepAlive" })
+
+/**
+ * A session at one provider, whose key alone the core holds, with the provider's own client on a scripted socket: the system
+ * channel has been sent a frame, and its stream's connection is up.
+ */
+function listening(bench: Bench, provider: SttProviderName) {
+  const key = `${provider}.apiKey` as const
+  const parts = liveParts({ bench, secrets: { [key]: STT_KEYS[key] } })
+  const { session } = parts.sessionService
+  const { meetingId } = session.start({ connectionId: "connection-1", keep: false, source: "audio" })
+  session.audio("connection-1", { channel: AUDIO_CHANNEL_SYSTEM, firstSample: 0, samples: new Int16Array(FRAME_SAMPLES) })
+  const socket = parts.sockets.last()
+  socket.open()
+  return { ...parts, meetingId, socket }
+}
+
+/** Has AssemblyAI say that its session has begun, which is when its client sends key terms; Deepgram's says nothing of the kind. */
+function begun(socket: ScriptedSocket, provider: SttProviderName): ScriptedSocket {
+  if (provider === "assemblyai") socket.deliver(JSON.stringify({ type: "Begin", id: "made-up-session", expires_at: 1796432400 }))
+  return socket
+}
+
+/** Has the provider say a line that ends a turn, so many seconds into the stream. */
+function endTurn(socket: ScriptedSocket, provider: SttProviderName, second: number): void {
+  if (provider === "deepgram") {
+    const words = [{ word: "thanks", punctuated_word: "Thanks.", start: second, end: second + 0.2 }]
+    const results = { type: "Results", is_final: true, speech_final: true, channel: { alternatives: [{ transcript: "Thanks.", words }] } }
+    socket.deliver(JSON.stringify(results))
+  } else {
+    const words = [{ text: "Thanks.", start: second * 1000, end: second * 1000 + 200 }]
+    socket.deliver(JSON.stringify({ type: "Turn", end_of_turn: true, turn_is_formatted: true, transcript: "Thanks.", words }))
+  }
+}
+
+/** Has Deepgram take the change of key terms that awaits its answer: its client sends no other while one waits. */
+function taken(socket: ScriptedSocket): void {
+  socket.deliver(JSON.stringify({ type: "ConfigureSuccess" }))
+}
+
+/** The address a socket was opened at, with what it encodes decoded: a term in it shows however it was written. */
+function addressOf(socket: ScriptedSocket): string {
+  return decodeURIComponent(socket.url.replaceAll("+", " "))
+}
+
+/** Every text a socket was sent but those that keep its connection alive, in order. */
+function told(socket: ScriptedSocket): unknown[] {
+  return textsOf(socket).filter((text) => JSON.stringify(text) !== KEEP_ALIVE)
+}
+
+/** Has the provider end a stream's connection, and opens the connection of the stream the session opens in its place. */
+function reopened(parts: ReturnType<typeof listening>, provider: SttProviderName): ScriptedSocket {
+  parts.socket.peerClose(1011, "made-up internal error")
+  parts.bench.clock.advance(reconnectDelayMs(1))
+  const socket = parts.sockets.last()
+  socket.open()
+  return begun(socket, provider)
 }
 
 describe("the key terms for a provider", () => {
@@ -150,5 +219,198 @@ describe("the key terms for a provider", () => {
 describe("how long ago an event may have named a person for their name to be a key term", () => {
   test("is 30 days: 2,592,000,000 ms", () => {
     expect(KEYTERM_PEOPLE_MS).toBe(2_592_000_000)
+  })
+})
+
+// The provider's own client runs on a scripted socket, under a session handed the wiring's function.
+describe("a session at Deepgram", () => {
+  test("sends a stream at most 50 terms, in a Configure message, and none in the address", async () => {
+    const bench = await sampleBench()
+    // 57 to be had: 49 of the user's own and the 8 the sample gives.
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": numbered(49) }, bench.logger)
+    const { socket } = listening(bench, "deepgram")
+
+    expect(told(socket)).toEqual([{ type: "Configure", keyterms: [...numbered(49), "Jonas Reiter"] }])
+    expect(addressOf(socket)).not.toMatch(/keyterm|made-up term|jonas/i)
+  })
+
+  test("replaces the terms at a turn's end 60,000 ms after the stream was given them, and not at one a millisecond before", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const { socket } = listening(bench, "deepgram")
+    const counts = [told(socket).length]
+    taken(socket)
+    writeSettings(bench.db, { "stt.ownTerms": ["Quollworks"] }, bench.logger)
+
+    bench.clock.advance(59_999)
+    endTurn(socket, "deepgram", 1)
+    counts.push(told(socket).length)
+    bench.clock.advance(1)
+    endTurn(socket, "deepgram", 2)
+    counts.push(told(socket).length)
+    taken(socket)
+    writeSettings(bench.db, { "stt.ownTerms": ["Numbat Labs"] }, bench.logger)
+    bench.clock.advance(59_999)
+    endTurn(socket, "deepgram", 3)
+    counts.push(told(socket).length)
+    bench.clock.advance(1)
+    endTurn(socket, "deepgram", 4)
+    counts.push(told(socket).length)
+
+    expect(counts).toEqual([1, 1, 2, 2, 3])
+    expect(told(socket)).toEqual([
+      { type: "Configure", keyterms: ["Tallybrook", ...FROM_SAMPLE] },
+      { type: "Configure", keyterms: ["Quollworks", ...FROM_SAMPLE] },
+      { type: "Configure", keyterms: ["Numbat Labs", ...FROM_SAMPLE] }
+    ])
+  })
+
+  test("never sends a blocked term, alone or as part of a longer one, as the stream opens or later", async () => {
+    const bench = await sampleBench()
+    const changes = { "stt.keyterms": true, "stt.ownTerms": ["Okafor", "Tallybrook"], "stt.blockedTerms": ["okafor", "ENG"] }
+    writeSettings(bench.db, changes, bench.logger)
+    const { socket } = listening(bench, "deepgram")
+    taken(socket)
+    writeSettings(bench.db, { "stt.ownTerms": ["Okafor-Brandt review", "Quollworks"] }, bench.logger)
+    bench.clock.advance(60_000)
+    endTurn(socket, "deepgram", 1)
+
+    const fromSample = ["Jonas Reiter", "Ines Calder", "Theo Brandt", "Sam Whitlock", "Billing migration", "ledger-service"]
+    expect(told(socket)).toEqual([
+      { type: "Configure", keyterms: ["Tallybrook", ...fromSample] },
+      { type: "Configure", keyterms: ["Quollworks", ...fromSample] }
+    ])
+    const texts = socket.sent.filter((frame) => typeof frame === "string")
+    expect([addressOf(socket), ...texts].join(" ")).not.toMatch(/okafor/i)
+  })
+
+  test("sends none while the switch is off, at the opening and at any turn's end", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const { socket } = listening(bench, "deepgram")
+    bench.clock.advance(60_000)
+    endTurn(socket, "deepgram", 1)
+
+    expect(told(socket)).toEqual([])
+    expect(addressOf(socket)).not.toMatch(/keyterm|tallybrook/i)
+  })
+
+  test("clears the provider's list at the next turn's end once the switch is turned off in a meeting, and leaves the stream's row marked", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const { socket } = listening(bench, "deepgram")
+    taken(socket)
+    writeSettings(bench.db, { "stt.keyterms": false }, bench.logger)
+    bench.clock.advance(60_000)
+    endTurn(socket, "deepgram", 1)
+
+    expect(told(socket)).toEqual([
+      { type: "Configure", keyterms: ["Tallybrook", ...FROM_SAMPLE] },
+      { type: "Configure", keyterms: [] }
+    ])
+    expect(bench.db.all("SELECT keyterms FROM stt_usage")).toEqual([{ keyterms: 1 }])
+  })
+
+  test("sends a stream that is opened after a source was removed nothing of that source", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    const { socket } = listening(bench, "deepgram")
+
+    expect(told(socket)).toEqual([{ type: "Configure", keyterms: ["Tallybrook"] }])
+  })
+})
+
+describe("a session at AssemblyAI", () => {
+  test("sends a stream at most 100 terms, in an UpdateConfiguration message once the session has begun, and none in the address", async () => {
+    const bench = await sampleBench()
+    // 107 to be had: 99 of the user's own and the 8 the sample gives.
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": numbered(99) }, bench.logger)
+    const { socket } = listening(bench, "assemblyai")
+    const beforeBegin = told(socket)
+    begun(socket, "assemblyai")
+
+    expect(beforeBegin).toEqual([])
+    expect(told(socket)).toEqual([{ type: "UpdateConfiguration", keyterms_prompt: [...numbered(99), "Jonas Reiter"] }])
+    expect(addressOf(socket)).not.toMatch(/keyterm|made-up term|jonas/i)
+  })
+
+  test("sends none while the switch is off: after the session has begun and at a turn's end 60,000 ms later, the socket was sent no text but KeepAlive", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const { socket } = listening(bench, "assemblyai")
+    begun(socket, "assemblyai")
+    bench.clock.advance(60_000)
+    endTurn(socket, "assemblyai", 1)
+
+    expect(told(socket)).toEqual([])
+    expect(textsOf(socket).length).toBeGreaterThan(0)
+    expect(addressOf(socket)).not.toMatch(/keyterm|tallybrook/i)
+  })
+})
+
+describe("a stream opened in place of one that failed", () => {
+  test.each(PROVIDERS)("is sent no term at %s while the switch is off, and neither was the stream before it", async (_name, provider) => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const parts = listening(bench, provider)
+    begun(parts.socket, provider)
+    const second = reopened(parts, provider)
+
+    expect(parts.sockets.sockets).toHaveLength(2)
+    expect([told(parts.socket), told(second)]).toEqual([[], []])
+    expect(addressOf(second)).not.toMatch(/keyterm|tallybrook/i)
+  })
+
+  test.each(PROVIDERS)("is sent no term at %s once the switch was turned off in the meeting", async (_name, provider) => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"] }, bench.logger)
+    const parts = listening(bench, provider)
+    begun(parts.socket, provider)
+    writeSettings(bench.db, { "stt.keyterms": false }, bench.logger)
+    const second = reopened(parts, provider)
+
+    // The stream before it kept the list it was given: it ended no turn after the switch was turned off.
+    expect(told(parts.socket)).toHaveLength(1)
+    expect(told(second)).toEqual([])
+  })
+
+  test("is sent no term while the stored list of blocked terms cannot be read, and the log says so without a term", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"], "stt.blockedTerms": ["Okafor"] }, bench.logger)
+    const parts = listening(bench, "deepgram")
+    // As a build with other limits, or a hand on the file, would leave it: a term of 51 characters.
+    writeSetting(bench.db, "stt.blockedTerms", ["Okafor", "q".repeat(51)])
+    const second = reopened(parts, "deepgram")
+
+    expect(told(parts.socket)).toHaveLength(1)
+    expect(told(second)).toEqual([])
+    const failed = bench.logger.records.filter((record) => record.event === "keyterms_failed")
+    expect(failed.map(({ level, scope, fields }) => ({ level, scope, fields }))).toEqual([
+      {
+        level: "error",
+        scope: "live",
+        fields: { meetingId: parts.meetingId, error: "KurokoError", message: "setting stt.blockedTerms does not match its schema" }
+      }
+    ])
+    bench.logger.assertNoContent(["Okafor", "Tallybrook"])
+  })
+})
+
+describe("a whole core's meeting session", () => {
+  test("gives each stream as it opens the terms a window saved, and none while key terms are switched off", async () => {
+    const stt = new ScriptedStt()
+    const { client, platform } = await ownTestCore({ stt, secrets: memorySecrets(STT_KEYS) })
+    const frame = (channel: AudioChannel): AudioFrame => ({ channel, firstSample: 0, samples: new Int16Array(FRAME_SAMPLES) })
+    await client.call("settings.update", { changes: { "stt.ownTerms": ["Tallybrook"] } })
+    await client.call("session.start", { source: "audio", keep: false })
+    client.sendAudio(frame(AUDIO_CHANNEL_SYSTEM))
+    // The core serves a connection in order, so by this answer it has taken every frame sent before it.
+    await client.call("settings.update", { changes: { "stt.keyterms": true } })
+    client.sendAudio(frame(AUDIO_CHANNEL_MICROPHONE))
+    await client.call("session.get", {})
+
+    expect(stt.streams.map((stream) => stream.keyterms)).toEqual([[], ["Tallybrook"]])
+    platform.logger.assertNoContent(["Tallybrook"])
   })
 })
