@@ -93,6 +93,7 @@ export {
   deleteChunksFrom,
   deleteChunksNaming,
   meetingChunkRowids,
+  ownUnitChunks,
   readChunk,
   unitChunkHashes,
   writeChunk,
