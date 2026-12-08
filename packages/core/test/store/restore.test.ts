@@ -430,6 +430,30 @@ describe("swapInBackup", () => {
     expect(notesIn(paths.dbFile)).toEqual(["backed up"])
   })
 
+  // A failed deletion after an erasure, or a forced restore, leaves backups in the data folder that count different erasures.
+  test.each<[string, readonly string[], readonly string[]]>([
+    ["first", [EARLIER, LATER], [EARLIER]],
+    ["last", [EARLIER], [EARLIER, LATER]]
+  ])(
+    "holds the restore where the database is gone to the backup in the data folder that counts the most erasures, whose name comes %s",
+    (_where, erasedInFirst, erasedInSecond) => {
+      const { paths } = ownTempHome()
+      // The same names made in the same order: however a disk lists a folder, one case reads the most first and the other last.
+      fs.renameSync(
+        backupHolding(["kept"], erasedInFirst, paths.backupsDir),
+        path.join(paths.backupsDir, "kuroko-2026-12-08T10-00-00-000Z.db")
+      )
+      fs.renameSync(
+        backupHolding(["kept"], erasedInSecond, paths.backupsDir),
+        path.join(paths.backupsDir, "kuroko-2026-12-08T11-00-00-000Z.db")
+      )
+
+      const refusal = thrownBy(() => swap(paths, backupHolding(["backed up"], [EARLIER])))
+
+      expect(refusal).toMatchObject({ name: "RestoreRefusedError", message: expect.stringContaining(`erased on ${LATER};`) })
+    }
+  )
+
   test("passes over a backup in the data folder that cannot be read, says so, and holds the restore to the others", () => {
     const { home, paths } = ownTempHome()
     backupHolding(["taken after the erasure"], [EARLIER, LATER], paths.backupsDir)
