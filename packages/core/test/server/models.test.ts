@@ -2,7 +2,7 @@ import { MODELS_NOT_LISTED } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { ProviderError, type ListedModel } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
-import type { ScriptedLlm } from "../../src/testing/index"
+import type { LogRecord, MemoryLogger, ScriptedLlm } from "../../src/testing/index"
 import { aborted, eventLoopTurn, greetedPeer, ownTestCore, requestOf } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
@@ -23,6 +23,13 @@ async function listingBegun(provider: ScriptedLlm): Promise<AbortSignal> {
   const [signal] = provider.listings
   if (signal === undefined) throw new Error("the stand-in was never handed a listing")
   return signal
+}
+
+/** Lets the core run until it has logged that a listing failed, which it does with no answer to wait for once the caller is gone. */
+async function listingFailed(logger: MemoryLogger): Promise<LogRecord[]> {
+  const failed = (): LogRecord[] => logger.records.filter(({ scope, event }) => scope === "models" && event === "list_failed")
+  for (let turns = 0; turns < 500 && failed().length === 0; turns++) await eventLoopTurn()
+  return failed()
 }
 
 describe("models.list", () => {
@@ -112,8 +119,8 @@ describe("models.list", () => {
     ])
   })
 
-  test("calls the listing off when the connection that asked for it closes", async () => {
-    const { core, providers } = await keyedCore()
+  test("calls the listing off when the connection that asked for it closes, and logs it as cancelled, not as out of time", async () => {
+    const { core, providers, platform } = await keyedCore()
     providers.openai.listReply(LISTED, [{ pauseMs: 20_000 }])
     const peer = await greetedPeer(core.socketPath)
     peer.sendJson(requestOf(1, "models.list", { provider: "openai" }))
@@ -122,8 +129,24 @@ describe("models.list", () => {
 
     peer.close()
     await aborted(signal)
+    const logged = await listingFailed(platform.logger)
 
     expect([whileAsked, signal.aborted]).toEqual([false, true])
+    expect(logged).toEqual([{ level: "warn", scope: "models", event: "list_failed", fields: { provider: "openai", failure: "cancelled" } }])
+  })
+
+  test("asks the provider again at each call, and answers with what it lists then", async () => {
+    const { client, providers } = await keyedCore()
+    providers.openai.listReply(LISTED)
+    await client.call("models.list", { provider: "openai" })
+    providers.openai.listReply([{ id: "made-up-numbat-3", name: "Made-up Numbat 3", kind: "answer", deprecated: false }])
+
+    const again = await client.call("models.list", { provider: "openai" })
+
+    expect(again).toEqual({
+      models: [{ id: "made-up-numbat-3", name: "Made-up Numbat 3", kind: "answer", deprecated: false, priced: false }]
+    })
+    expect(providers.openai.listings).toHaveLength(2)
   })
 
   test("is answered internal when the listing fails as no provider does, which is not logged as a failure of the provider's", async () => {
