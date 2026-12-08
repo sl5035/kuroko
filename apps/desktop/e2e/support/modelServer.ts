@@ -53,10 +53,12 @@ type ServedRequest =
 export interface ScriptedModelServer {
   /** The address a core is given in place of OpenAI's own. */
   url: string
-  /** Every request that was served, in the order they came. One that was refused is not among them. */
+  /** Every request that was served, in the order they came. One that was refused is not among them, nor is a listing of the models. */
   requests(): ServedRequest[]
   /** How many requests were refused because they came without the key. */
   refused(): number
+  /** How many times it listed its models for the key. */
+  listings(): number
   /**
    * Keeps back the reply to every question and every turn of a deeper search from now on, so that an answer stays in the making.
    * `arrived` resolves once one has come, and `release` sends the replies, the kept ones first. A line check and a verdict never are.
@@ -77,6 +79,10 @@ interface EmbeddingsRequest {
   base64: boolean
 }
 
+/** The models the provider lists for the key, in its order: names no provider gives a model, one of them for vectors. */
+export const LISTED_MODELS = ["made-up-wombat-2", "made-up-quoll-mini", "text-embedding-made-up"]
+/** When each listed model was made, as OpenAI writes it: seconds since 1970. */
+const LISTED_ON = 1_764_979_200
 /** What the answer engine's model says when the excerpts do not answer the question. */
 const NOT_RECORDED = "NOT_RECORDED"
 /** What it says when the answer takes more than the excerpts it was sent: a deeper search follows. */
@@ -398,6 +404,11 @@ function embeddingsOf({ model, dimensions, texts, base64 }: EmbeddingsRequest): 
   return { object: "list", data, model, usage: { prompt_tokens: tokens, total_tokens: tokens } }
 }
 
+/** What the list of models answers, as OpenAI's does: each model's id, the kind of object it is, when it was made and whose it is. */
+function modelsListed(): unknown {
+  return { object: "list", data: LISTED_MODELS.map((id) => ({ id, object: "model", created: LISTED_ON, owned_by: "made-up" })) }
+}
+
 function answer(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, JSON_TYPE).end(JSON.stringify(body))
 }
@@ -409,11 +420,13 @@ function refuse(response: ServerResponse, status: number, code: string, message:
 
 /**
  * Plays OpenAI's part on a port of this Mac: answers a question from its excerpts, a deeper search's turn with a search then from what
- * that showed, a line check from its segments, and makes vectors. It refuses a request without `key`: no test reaches a real provider.
+ * that showed, a line check from its segments, makes vectors of words and lists three made-up models. It serves a request that brings
+ * `key` and refuses any other, so no test reaches a real provider.
  */
 export async function scriptedModelServer(key: string): Promise<{ models: ScriptedModelServer; close(): Promise<void> }> {
   const served: ServedRequest[] = []
   let refused = 0
+  let listings = 0
   // Replies are sent once this resolves, which is at once unless a test holds them.
   let released: Promise<void> = Promise.resolve()
   let release = (): void => {}
@@ -494,7 +507,11 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     const { pathname } = new URL(request.url ?? "/", "http://localhost")
     if (request.method === "POST" && pathname === "/v1/responses") return reply(body, response)
     if (request.method === "POST" && pathname === "/v1/embeddings") return embed(body, response)
-    refuse(response, 404, "not_found", "This provider serves its text endpoint and its embeddings endpoint alone.")
+    if (request.method === "GET" && pathname === "/v1/models") {
+      listings += 1
+      return answer(response, 200, modelsListed())
+    }
+    refuse(response, 404, "not_found", "This provider serves its text endpoint, its embeddings endpoint and its list of models alone.")
   }
 
   const server = http.createServer((request, response) => {
@@ -509,6 +526,7 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
       url: `http://localhost:${port}/v1`,
       requests: () => [...served],
       refused: () => refused,
+      listings: () => listings,
       holdReplies() {
         released = new Promise((resolve) => (release = resolve))
         return { arrived: new Promise((resolve) => (arrived = resolve)), release: () => release() }

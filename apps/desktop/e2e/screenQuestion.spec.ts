@@ -25,7 +25,7 @@ test("what came of the shortcut's question reaches a panel the press itself made
   home,
   launchApp
 }) => {
-  // The settings file is the one place the shortcut can be bound in yet.
+  // The test binds the shortcut in the settings file before the app starts, so the app registers it as it starts.
   fs.mkdirSync(path.join(home, "shell"), { recursive: true })
   fs.writeFileSync(path.join(home, "shell", "settings.json"), JSON.stringify({ shortcuts: { screenshot: SHORTCUT } }))
   const shortcutsInTest = test.info().outputPath("shortcutsInTest.cjs")
