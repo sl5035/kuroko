@@ -173,6 +173,17 @@ describe("the answers of this run", () => {
     expect(answers.sourceOf("asked-elsewhere", 1)).toBeNull()
   })
 
+  // A window may read back any answer by its id, also one the core's other clients asked for.
+  it("neither list nor open the sources of an answer the app did not ask for, though a window reads it back", () => {
+    const answers = new RunAnswers()
+    answers.cited("asked-elsewhere", [{ n: 1, url: TICKET }])
+
+    answers.readBack({ answerId: "asked-elsewhere", state: "cited", lines: [{ citations: [1] }] })
+
+    expect(answers.ids()).toEqual([])
+    expect(answers.sourceOf("asked-elsewhere", 1)).toBeNull()
+  })
+
   // An event can be heard before the call that asked the question has been answered with the answer's id.
   it("keep what the core said of an answer before the app was told the answer's id", () => {
     const answers = new RunAnswers()
