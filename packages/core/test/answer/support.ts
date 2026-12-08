@@ -8,6 +8,7 @@ import { bringFactsUpToDate } from "../../src/ingest/facts"
 import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
+import type { DatedFact } from "../../src/store/facts"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { append, at, deriveQueued, document, issue, message, openBench, type Bench } from "../ingest/support"
 
@@ -197,6 +198,30 @@ export const CHUNK_EVENT_TIMES: EventTimes = new Map([
   [2, "2026-10-01T09:52:00.000Z"],
   [3, "2026-10-20T11:30:00.000Z"]
 ])
+
+/** A whole believed row, by default Theo Brandt's ownership of ENG-101 from a change its tracker recorded on 2026-10-10. */
+export function stretch(change: Partial<DatedFact> = {}): DatedFact {
+  return {
+    subjectId: "entity-eng-101",
+    predicate: "owner",
+    episodeId: "owner-theo",
+    valueKind: "identity",
+    valueKey: "identity-theo",
+    valueText: "Theo Brandt",
+    valueCategory: null,
+    validFrom: "2026-10-10T09:30:00.000Z",
+    validTo: null,
+    closedBy: null,
+    status: "asserted",
+    tier: 1,
+    single: true,
+    recordedAt: "2026-12-06T09:00:00.000Z",
+    retractedAt: null,
+    retractReason: null,
+    basis: "recorded",
+    ...change
+  }
+}
 
 export interface SearchOptions {
   /** How each leg is said to have ended; every one of them well when omitted. */

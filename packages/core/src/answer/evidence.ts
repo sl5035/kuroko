@@ -15,6 +15,15 @@ export interface Excerpt {
   cut: boolean
 }
 
+/** A line of a tracker's record, and when a checker dates it. */
+export interface DatedLine {
+  text: string
+  /** The day the value it says began, as YYYY-MM-DD, or the day a version first showed it. */
+  at: string
+  /** Whether `at` is when the value began: a change the source recorded, or the making of the item. */
+  ownTime: boolean
+}
+
 /** What an answer may rest on. */
 export interface EvidencePack {
   excerpts: Excerpt[]
