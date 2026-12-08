@@ -1375,6 +1375,22 @@ describe("an item set aside to be read again", () => {
     }
   )
 
+  test.each(["comment", "document"])(
+    "an item set aside as a %s, which is neither of an item's two kinds, is not answered by an issue of the same id, and is counted as failing once more",
+    async (kind) => {
+      const tracker = new ScriptedSource({ source: SOURCE })
+      tracker.stream("issues").answers("b", issue("b"))
+      const desk = openDesk(tracker)
+      const { db } = desk.bench
+      setAside(db, "b", { kind })
+
+      queueRefetches(desk.bench, OWN, ["issues"])
+      await rereadDue(desk)
+
+      expect(failing(db)).toEqual([failed("b", "unanswered", 2, after(3_600_000), { kind })])
+    }
+  )
+
   test("an entry of gone, or a failure, under the item's other kind answers it too", async () => {
     const tracker = new ScriptedSource({ source: SOURCE })
     tracker.stream("issues").answers("c", "deleted").answers("d", { failure: "item_unread" })
