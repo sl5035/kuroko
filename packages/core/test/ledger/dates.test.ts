@@ -206,6 +206,10 @@ describe("resolveDatePhrase, by the table", () => {
     expect(read("by the end of the quarter", WEDNESDAY)).toEqual(day("2026-12-31"))
     expect(read("the quarter", NEW_YEARS_EVE)).toEqual(day("2026-12-31"))
     expect(read("Q2", EARLY_JANUARY, "past")).toEqual(day("2026-06-30"))
+    // A year written is never moved, where the side asked would move a quarter of no written year.
+    expect(read("Q4 2027", WEDNESDAY)).toEqual(day("2027-12-31"))
+    expect(read("Q2 2026", WEDNESDAY)).toEqual(OTHER_SIDE)
+    expect(read("Q2 2026", EARLY_JANUARY, "past")).toEqual(day("2026-06-30"))
     // The calendar's days begin in the year 1.
     expect(read("Q1 0000", WEDNESDAY, "past")).toEqual(UNCLEAR)
     expect(read("Q1 0001", WEDNESDAY, "past")).toEqual(day("0001-03-31"))
@@ -231,10 +235,11 @@ describe("resolveDatePhrase, by the table", () => {
 
   test("refuses words that point to the other side, before chrono reads them", () => {
     const behind = ["last Friday", "two weeks ago", "yesterday", "the day before yesterday", "the past week"]
-    for (const phrase of [...behind, "the previous Friday", "earlier this week", "over the past eighteen months"]) {
+    // Side words are read before a weekend, which would be a span.
+    for (const phrase of [...behind, "the previous Friday", "earlier this week", "over the past eighteen months", "last weekend"]) {
       expect(read(phrase, WEDNESDAY), phrase).toEqual(OTHER_SIDE)
     }
-    const ahead = ["next Monday", "tomorrow", "in 3 days", "end of next week"]
+    const ahead = ["next Monday", "tomorrow", "in 3 days", "end of next week", "next weekend"]
     for (const phrase of [...ahead, "the coming week", "a week from now", "later this week", "in 2 weeks", "in a month", "in two years"]) {
       expect(read(phrase, WEDNESDAY, "past"), phrase).toEqual(OTHER_SIDE)
     }
@@ -288,6 +293,9 @@ describe("resolveDatePhrase, by the table", () => {
     expect(read("EOD", { at, timeZone: NEW_YORK })).toEqual(day("2026-11-04"))
     expect(read("EOD", { at, timeZone: "UTC" })).toEqual(day("2026-11-05"))
     expect(read("EOD", { at: Date.parse("2026-04-01T18:45:00.000Z"), timeZone: "Asia/Kolkata" })).toEqual(day("2026-04-02"))
+    // A day begins at its first instant, midnight in New York, and not a millisecond before.
+    expect(read("EOD", { at: Date.parse("2026-11-04T05:00:00.000Z"), timeZone: NEW_YORK })).toEqual(day("2026-11-04"))
+    expect(read("EOD", { at: Date.parse("2026-11-04T04:59:59.999Z"), timeZone: NEW_YORK })).toEqual(day("2026-11-03"))
   })
 
   test("reads a phrase of 80 characters, and leaves one of 81 unread", () => {
@@ -348,6 +356,9 @@ describe("resolveDatePhrase, through chrono", () => {
         ["we'll ship by Friday", UNREAD],
         ["Friday at half past three", UNREAD],
         ["tomorrow at half past nine", UNREAD],
+        // "Past" before an hour in digits tells the time too, and a count from today is left to chrono, which reads it in part.
+        ["Friday at half past 3", UNREAD],
+        ["3 days from today", UNREAD],
         // The same words read whole are days.
         ["Friday", day("2026-11-06")],
         ["Nov 21", day("2026-11-21")]
@@ -388,6 +399,11 @@ describe("resolveDatePhrase, through chrono", () => {
         ["12/01/2026", UNCLEAR],
         ["12.11.2026", UNCLEAR],
         ["11.13.2026", day("2026-11-13")],
+        // Dashes before a year, and a year of two digits.
+        ["12-11-2026", UNCLEAR],
+        ["11-13-2026", day("2026-11-13")],
+        ["12/01/26", UNCLEAR],
+        ["11/21/26", day("2026-11-21")],
         // 12 January and 1 December are both Tuesdays, 7 January and 1 July both Thursdays: the weekday cannot choose.
         ["Tuesday 1/12", UNCLEAR],
         ["Thursday 1/7", UNCLEAR],
