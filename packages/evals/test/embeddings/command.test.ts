@@ -1,8 +1,16 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createTestPlatform, FakeClock, ProviderError, ScriptedLlm, startTestCore, type TestCore } from "@kuroko/core/testing"
-import { describe, expect, onTestFinished, test } from "vitest"
+import {
+  createTestPlatform,
+  FakeClock,
+  ProviderError,
+  ScriptedLlm,
+  startTestCore,
+  type TestCore,
+  type TestPlatform
+} from "@kuroko/core/testing"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { type EvalHost, run, type RunSeams, SMALL_WORKSPACE_DIR } from "../../src/cli"
 import {
   COLD_GAP_MS,
@@ -15,7 +23,7 @@ import {
   TIME_EMBEDDINGS,
   type TimingCore
 } from "../../src/embeddings/command"
-import { fakeHost } from "../support"
+import { fakeHost, ownTempFolder } from "../support"
 
 const MODEL = "text-embedding-3-small"
 const KEY = "made-up-openai-key"
@@ -138,7 +146,27 @@ describe("pnpm eval time-embeddings", () => {
     expect(counted).toEqual({ starts: 1, stops: 1 })
   })
 
-  test("makes a cold call once 25,000 ms have passed with no request: from the setting up, and from the last call's answer", async () => {
+  test("tells the 95th percentile from the slowest in a phase of twenty calls: of 20 down to 1 ms, 19 ms and 20 ms", async () => {
+    const testCore = await ownTestCore()
+    const { clock } = testCore.platform
+    const { openai } = testCore.providers
+    // By nearest rank, the 95th percentile of fewer than twenty times is the slowest. The opening call is answered at once.
+    const pauses = Array.from({ length: 20 }, (_, call) => 20 - call)
+    openai.embedReply([])
+    for (const pauseMs of pauses) openai.embedReply([{ pauseMs }])
+    const { host, stdout } = keyedHost()
+
+    const exit = timeEmbeddings([MODEL, "--cold", "0", "--warm", "20"], host, lentCore(testCore).seams)
+    for (const [call, pauseMs] of pauses.entries()) {
+      await until(testCore, () => openai.embedRequests.length === call + 2)
+      clock.advance(pauseMs)
+    }
+
+    expect(await exit).toBe(0)
+    expect(stdout().split("\n")[2]).toBe("  warm, back to back    20 calls   median 10.00 ms   95th percentile 19.00 ms   slowest 20.00 ms")
+  })
+
+  test("makes each cold call, asking the questions in turn, once 25,000 ms have passed with no request: from the setting up, and from the last call's answer", async () => {
     const testCore = await ownTestCore()
     const { clock } = testCore.platform
     const { openai } = testCore.providers
@@ -162,6 +190,8 @@ describe("pnpm eval time-embeddings", () => {
     // The second cold call, then the opening call and the warm one, back to back.
     expect(await exit).toBe(0)
     expect([beforeTheFirst, beforeTheSecond, openai.embedRequests.length]).toEqual([0, 1, 4])
+    // Each phase asks from the first question on: the cold calls the first two, the opening call and the warm one the first.
+    expect(openai.embedRequests.map(({ texts }) => texts)).toEqual([[QUESTIONS[0]], [QUESTIONS[1]], [QUESTIONS[0]], [QUESTIONS[0]]])
   })
 
   test("asks the ten made-up questions in turn, as questions, from the first again after the tenth, and prints none of them", async () => {
@@ -329,7 +359,12 @@ describe("ownTimingCore", () => {
     return { platform, providers, adapters: { openai: () => providers.openai, anthropic: () => providers.anthropic } }
   }
 
-  test("starts a core that serves the development methods on a new folder in the temporary one, and removes it at its stop", async () => {
+  /** How often the core on that platform logged its stop: one that is only let go of keeps its socket serving, and logs none. */
+  function stopsLogged(platform: TestPlatform): number {
+    return platform.logger.records.filter(({ scope, event }) => scope === "core" && event === "stopped").length
+  }
+
+  test("starts a core that serves the development methods on a new folder in the temporary one, and at its stop stops the core and removes the folder", async () => {
     const { platform, adapters } = doubles()
     const timing = await stoppedAfterTest(ownTimingCore({ platform, adapters }))
 
@@ -340,10 +375,11 @@ describe("ownTimingCore", () => {
       dimensions: 512,
       ms: 0
     })
+    const stopsBefore = stopsLogged(platform)
 
     await timing.stop()
 
-    expect(fs.existsSync(timing.home)).toBe(false)
+    expect([stopsBefore, stopsLogged(platform), fs.existsSync(timing.home)]).toEqual([0, 1, false])
   })
 
   test("is stopped, and its folder removed, by a run that a refused call ends", async () => {
@@ -357,7 +393,22 @@ describe("ownTimingCore", () => {
       startCore: () => Promise.resolve(timing)
     })
 
-    expect([status, stderr(), fs.existsSync(timing.home)]).toEqual([1, RATE_LIMITED, false])
+    expect([status, stderr(), stopsLogged(platform), fs.existsSync(timing.home)]).toEqual([1, RATE_LIMITED, 1, false])
     await expect(timing.client.call("health", {})).rejects.toMatchObject({ code: "unavailable" })
+  })
+
+  test("removes its folder, and rethrows, when its core fails to start", async () => {
+    const { platform, adapters } = doubles()
+    // A temporary folder of the test's own, so long that the socket's path under it is past the 103 bytes a socket's may have.
+    const temporary = path.join(ownTempFolder(), "a-folder-of-this-test-s-own-whose-name-is-too-long-for-a-socket-under-it")
+    fs.mkdirSync(temporary)
+    onTestFinished(() => {
+      vi.unstubAllEnvs()
+    })
+    vi.stubEnv("TMPDIR", temporary)
+
+    await expect(ownTimingCore({ platform, adapters })).rejects.toMatchObject({ name: "SocketPathTooLongError" })
+
+    expect(fs.readdirSync(temporary)).toEqual([])
   })
 })
