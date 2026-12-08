@@ -1,10 +1,8 @@
 import { inspect } from "node:util"
 import { describe, expect, test } from "vitest"
-import { ConnectorError, RateLimitedError, SchemaDriftError, SecretNotHeldError } from "../../../src/connectors/errors"
-import { allowSource } from "../../../src/connectors/registry"
+import { RateLimitedError, SecretNotHeldError } from "../../../src/connectors/errors"
 import {
   conversationPace,
-  createSlackClient,
   PACE_MS,
   paced,
   paceWait,
@@ -16,27 +14,19 @@ import {
   type ErrorMeanings,
   type Pace,
   type SlackClient,
-  type SlackClientOptions,
   type SlackMethod,
   type SlackQuery
 } from "../../../src/connectors/slack/client"
-import { createAllowList } from "../../../src/platform/http"
-import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
+import type { RecordedResponse } from "../../../src/testing/index"
+import { API, authTest, clientOf, failureOf, get, json, NEVER, NOW, platformOn, TOKEN, turns, wordOf } from "./scripted"
 
 // Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: the pages of the seven methods
 // (their addresses, verbs, examples and error lists), the Web API's page (every answer is a 200 with `ok`, and `error` when it
 // failed) and the page on rate limits (a 429 with `retry-after` in seconds). Made up: Maya Okafor of the workspace at
 // tallybrook.slack.com, and its private channel `ledger`.
 
-const API = "https://slack.com/api"
 /** The address of a stand-in for Slack on this Mac, as the setting that puts one in Slack's place holds it. */
 const STAND_IN = "http://localhost:4010"
-/** Where the clock of every test stands. */
-const NOW = Date.parse("2024-12-06T12:00:00.000Z")
-/** A user token of Slack's form and of no real one's length, so that no secret scan takes it for one. */
-const TOKEN = "xoxp-made-up-token"
-/** A signal nothing aborts. */
-const NEVER = new AbortController().signal
 /** A made-up text, put where Slack writes words of its own: nothing of it may be repeated. */
 const PLANTED = "heron-lantern glows at dusk"
 /** Every error of Slack's that means the same whatever the request, by the word its failure is told in. */
@@ -99,54 +89,9 @@ const ME = {
   user_id: "U0123ABCD"
 }
 
-/** A reply whose body is JSON. */
-function json(body: unknown, status = 200, headers: Record<string, string> = {}): RecordedResponse {
-  return { status, headers, body: JSON.stringify(body) }
-}
-
-/** A GET of an address after `/api/`, and the reply played back for it, at Slack's own address unless `api` names another. */
-function get(sent: string, response: RecordedResponse, api = API): RecordedExchange {
-  return { request: { method: "GET", url: `${api}/${sent}` }, response }
-}
-
-/** auth.test, and the reply played back for it. */
-function authTest(response: RecordedResponse, api = API): RecordedExchange {
-  return { request: { method: "POST", url: `${api}/auth.test` }, response }
-}
-
-/**
- * A platform whose clock stands at NOW and whose HTTP double plays `recordings` back. Slack's host is allowed with its profile,
- * as a core allows it; with `endpoint`, the host of that address is, in its place.
- */
-function platformOn(recordings: RecordedExchange[], endpoint?: string): TestPlatform {
-  const allowList = createAllowList()
-  allowSource(allowList, { hosts: SLACK_HOSTS, rateProfile: SLACK_RATE_PROFILE }, endpoint)
-  return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
-}
-
-/** A client on a platform's seams that holds the made-up token, unless `rest` says otherwise. */
-function clientOf(platform: TestPlatform, rest: Partial<SlackClientOptions> = {}): SlackClient {
-  const { http, clock, logger } = platform
-  return createSlackClient({ http, clock, logger, userToken: () => Promise.resolve(TOKEN), ...rest })
-}
-
 /** Sends a request as its caller writes it. */
 function ask(client: SlackClient, { method, query }: Asked, meanings: ErrorMeanings = {}, signal = NEVER): ReturnType<SlackClient["get"]> {
   return client.get(method, query, meanings, signal)
-}
-
-/** What a promise rejects with, or undefined when it resolves. */
-function failureOf(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(
-    () => undefined,
-    (err: unknown) => err
-  )
-}
-
-/** A failure in a word: a typed error's code, with where a reply did not fit. Anything else stays as it is, for a comparison to show. */
-function wordOf(failure: unknown): unknown {
-  if (failure instanceof SchemaDriftError) return `${failure.code} at ${failure.path}`
-  return failure instanceof ConnectorError ? failure.code : failure
 }
 
 /**
@@ -166,11 +111,6 @@ async function outcomes(responses: RecordedResponse[], meanings: ErrorMeanings =
 function errorsOf(codes: readonly string[], meanings: ErrorMeanings = {}, asked = PEOPLE): Promise<unknown[]> {
   const failures = codes.map((error) => json({ ok: false, error }))
   return outcomes(failures, meanings, asked)
-}
-
-/** Gives the code under test its turns with no time passing: it runs on until it waits for a reply or for the clock. */
-async function turns(platform: TestPlatform): Promise<void> {
-  for (let turn = 0; turn < 20; turn++) await platform.clock.turn()
 }
 
 /** What goes at `now`, with `paceUntil` owed, before a request must wait: how many, the wait of the next, and what is owed then. */
