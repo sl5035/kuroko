@@ -1859,6 +1859,23 @@ describe("a reply that asks for calls", () => {
     expect(calls(db)).toMatchObject([{ outcome: "ok", errorCode: null, firstTokenMs: 0, totalMs: 19_998 }])
   })
 
+  test("ends the silence of empty pieces at a call, as at a piece of text: an end 9,999 ms after the call is no stall", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply(["Let me look.", { pauseMs: 6_000 }, "", { pauseMs: 3_000 }, { call: SEARCH }, { pauseMs: 9_999 }, { end: {} }])
+
+    const reply = reading(runner.stream("answer.deep", WITH_TOOLS))
+    await clock.turn()
+    clock.advance(6_000)
+    await clock.turn()
+    clock.advance(3_000)
+    await clock.turn()
+    clock.advance(9_999)
+
+    expect(await reply.ended).toBeUndefined()
+    expect(reply.events.map((event) => event.type)).toEqual(["text", "tool_call", "end"])
+    expect(calls(db)).toMatchObject([{ outcome: "ok", errorCode: null, firstTokenMs: 0, totalMs: 18_999 }])
+  })
+
   test("ends a reply as stalled 10,000 ms after its last call, to the millisecond", async () => {
     const { runner, openai, clock, db } = openModelBench()
     openai.reply([{ call: SEARCH }, { pauseMs: HOUR }, "late"])
