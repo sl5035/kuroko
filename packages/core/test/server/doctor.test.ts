@@ -3,10 +3,11 @@ import path from "node:path"
 import { type DoctorCheck, JSON_RPC_SUCCESS_RESPONSE_SCHEMA, METHODS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { ProviderName } from "../../src/models/types"
+import { createAllowList } from "../../src/platform/http"
 import { doctorHandlers } from "../../src/server/doctor"
 import type { CallContext } from "../../src/server/rpc"
 import { type Db, MIGRATIONS, openDatabase, queueUnit, type SqlValue, truncateLog, writeChunk } from "../../src/store/index"
-import { MemoryLogger } from "../../src/testing/index"
+import { FakeClock, MemoryLogger, RecordedHttp } from "../../src/testing/index"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { at, NEVER, openBench, START, TurnHoldingClock, type Bench } from "../ingest/support"
 import { closing, tempDir } from "../store/support"
@@ -16,28 +17,51 @@ import { eventLoopTurn, greetedPeer, liveParts, modelsOver, serveRpc } from "./s
 const OPENAI_EMBEDDING = { model: "text-embedding-3-small", dimensions: 512 }
 // The tables whose rows SQLite keeps in pages of their own: a virtual table keeps its rows in tables of this kind.
 const TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' AND rootpage > 0 ORDER BY name"
+// A server whose reply tells the doctor of its clock, and what that reply's Date says: 14:00:00 on 8 December 2026.
+const SERVER = "api.example.com"
+const SERVER_DATE = "Tue, 08 Dec 2026 14:00:00 GMT"
+const SERVER_DATE_AT = Date.UTC(2026, 11, 8, 14)
 
-/**
- * The doctor's methods as a core builds them over a bench, checking `db`, the bench's store unless the test names another:
- * with the models a bench builds, which hold a made-up key for each provider named, and the session a core runs on the bench.
- */
-function doctorOn(bench: Bench, keys: readonly ProviderName[] = [], db: Db = bench.db) {
-  const { models } = modelsOver(bench, keys)
-  const { sessionService } = liveParts({ bench })
-  return { sessionService, handlers: doctorHandlers({ ...bench, db, vectorSearch: db.vectorSearch, models, sessionService }) }
+interface DoctorOptions {
+  /** The providers the models hold a made-up key for; none when omitted. */
+  keys?: readonly ProviderName[]
+  /** The store the doctor checks; the bench's own when omitted. */
+  db?: Db
+  /** What tells the doctor of servers' clocks; a double that no reply has reached when omitted. */
+  http?: RecordedHttp
 }
 
 /**
- * The doctor's method on a socket, over a bench's store, with the models a bench builds: they hold a made-up key for each
- * provider named. Each call of what it answers with runs the checks once.
+ * The doctor's methods as a core builds them over a bench: with the models a bench builds, the session a core runs on the
+ * bench, and what the options name.
  */
-async function doctorOver(bench: Bench, keys: readonly ProviderName[] = []): Promise<() => Promise<DoctorCheck[]>> {
-  const { socketPath } = await serveRpc(doctorOn(bench, keys).handlers)
+function doctorOn(bench: Bench, { keys = [], db = bench.db, http = unreplied(bench) }: DoctorOptions = {}) {
+  const { models } = modelsOver(bench, keys)
+  const { sessionService } = liveParts({ bench })
+  return { sessionService, handlers: doctorHandlers({ ...bench, db, vectorSearch: db.vectorSearch, models, sessionService, http }) }
+}
+
+/** The doctor's method on a socket, over what `doctorOn` builds: each call of what it answers with runs the checks once. */
+async function doctorOver(bench: Bench, options: DoctorOptions = {}): Promise<() => Promise<DoctorCheck[]>> {
+  const { socketPath } = await serveRpc(doctorOn(bench, options).handlers)
   const peer = await greetedPeer(socketPath)
   return async () => {
     const { result } = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request(1, "doctor.run", {}))
     return METHODS["doctor.run"].result.parse(result).checks
   }
+}
+
+/** A double of the HTTP seam on a bench's clock that no reply has reached: it knows nothing of any server's clock. */
+function unreplied({ clock, logger }: Bench): RecordedHttp {
+  return new RecordedHttp([], { allowList: createAllowList(), clock, logger })
+}
+
+/** A double of the HTTP seam on `clock` that has had one reply of the server, whose Date said `SERVER_DATE`. */
+async function repliedOn(clock: FakeClock, logger: MemoryLogger): Promise<RecordedHttp> {
+  const reply = { request: { method: "GET", url: `https://${SERVER}/v1` }, response: { status: 200, headers: { date: SERVER_DATE } } }
+  const http = new RecordedHttp([reply], { allowList: createAllowList([SERVER]), clock, logger })
+  await http.fetch(`https://${SERVER}/v1`)
+  return http
 }
 
 /** Has the doctor's methods check every table once, over a socket, as the command line asks them to. */
@@ -143,7 +167,7 @@ describe("doctor.run, on the database", () => {
 
 describe("doctor.run, on search by meaning", () => {
   test("says it is off when the vector extension did not load, though a key gives a model that embeds", async () => {
-    const run = await doctorOver(openBench(), ["openai"])
+    const run = await doctorOver(openBench(), { keys: ["openai"] })
 
     const [, vectors] = await run()
 
@@ -154,7 +178,7 @@ describe("doctor.run, on search by meaning", () => {
     ["no key at all", []],
     ["only the key of a provider that has no model that embeds", ["anthropic"]]
   ])("says that no model embeds while the core holds %s", async (_label, keys) => {
-    const run = await doctorOver(openVectorBench(), keys)
+    const run = await doctorOver(openVectorBench(), { keys })
 
     const [, vectors] = await run()
 
@@ -163,7 +187,7 @@ describe("doctor.run, on search by meaning", () => {
 
   test("names the model in use and counts its chunks that have their vector and those that wait, as health does, and no other model's", async () => {
     const bench = openVectorBench()
-    const run = await doctorOver(bench, ["openai"])
+    const run = await doctorOver(bench, { keys: ["openai"] })
     const [, noIndexYet] = await run()
     const index = wordIndex(bench.db, OPENAI_EMBEDDING)
     for (const name of ["heron", "egret"]) embedded(bench.db, index, chunkOf(`${name} count`))
@@ -189,6 +213,55 @@ describe("doctor.run, on search by meaning", () => {
   })
 })
 
+describe("doctor.run, on the clock", () => {
+  test.each([
+    [59_999, "ok", "clock_ok"],
+    [60_000, "warn", "clock_off"],
+    [-60_000, "warn", "clock_off"],
+    [299_999, "warn", "clock_off"],
+    [300_000, "fail", "clock_wrong"],
+    [-300_000, "fail", "clock_wrong"]
+  ] as const)("holds this Mac's clock to the server's that last told its time: %i ms ahead is %s", async (macAheadMs, status, code) => {
+    const bench = openBench(new FakeClock(SERVER_DATE_AT + macAheadMs))
+    const run = await doctorOver(bench, { http: await repliedOn(bench.clock, bench.logger) })
+
+    const [, , clock] = await run()
+
+    expect(clock).toEqual({ id: "clock", status, code, fields: { host: SERVER, macAheadMs } })
+  })
+
+  test("says that no server has told its time while no reply carried a Date", async () => {
+    const run = await doctorOver(openBench())
+
+    const [, , clock] = await run()
+
+    expect(clock).toEqual({ id: "clock", status: "unknown", code: "no_server_time", fields: {} })
+  })
+
+  test("holds this Mac's clock to a server's time told 3,599,999 ms ago, and to none told 3,600,000 ms ago", async () => {
+    const bench = openBench(new FakeClock(SERVER_DATE_AT))
+    const run = await doctorOver(bench, { http: await repliedOn(bench.clock, bench.logger) })
+
+    bench.clock.advance(3_599_999)
+    const [, , lastHour] = await run()
+    bench.clock.advance(1)
+    const [, , older] = await run()
+
+    expect(lastHour).toEqual({ id: "clock", status: "ok", code: "clock_ok", fields: { host: SERVER, macAheadMs: 0 } })
+    expect(older).toEqual({ id: "clock", status: "unknown", code: "no_server_time", fields: {} })
+  })
+
+  test("holds this Mac's clock to no time told at a moment it has not reached, as after the clock was set back", async () => {
+    const bench = openBench(new FakeClock(SERVER_DATE_AT))
+    // The reply came a millisecond after the moment this Mac's clock now reads: the double took it on a clock that far ahead.
+    const run = await doctorOver(bench, { http: await repliedOn(new FakeClock(SERVER_DATE_AT + 1), bench.logger) })
+
+    const [, , clock] = await run()
+
+    expect(clock).toEqual({ id: "clock", status: "unknown", code: "no_server_time", fields: {} })
+  })
+})
+
 describe("doctor.checkStore", () => {
   test("has SQLite check each table once, one after another in the order of their names, and answers ok with how many", async () => {
     const bench = openVectorBench()
@@ -196,7 +269,7 @@ describe("doctor.checkStore", () => {
     const { db, ran } = noting(bench.db)
     const tables = bench.db.all<{ name: string }>(TABLES)
 
-    const check = await checkedOver(doctorOn(bench, [], db).handlers)
+    const check = await checkedOver(doctorOn(bench, { db }).handlers)
 
     expect(check).toEqual({ id: "store", status: "ok", code: "store_checked", fields: { tables: tables.length } })
     expect(quickChecks(ran)).toEqual(tables.map(({ name }) => `PRAGMA quick_check("${name}")`))
@@ -211,7 +284,7 @@ describe("doctor.checkStore", () => {
   ])("fails on the first table %s, names it, and checks no table after it", async (_label, damaged) => {
     const { db, ran } = noting(damagedDatabase(damaged))
 
-    const check = await checkedOver(doctorOn(openBench(), [], db).handlers)
+    const check = await checkedOver(doctorOn(openBench(), { db }).handlers)
 
     expect(check).toEqual({ id: "store", status: "fail", code: "store_damaged", fields: { table: "t" } })
     expect(quickChecks(ran)).toEqual(['PRAGMA quick_check("a")', 'PRAGMA quick_check("q""q")', 'PRAGMA quick_check("t")'])
@@ -222,7 +295,7 @@ describe("doctor.checkStore", () => {
     async (state) => {
       const bench = openBench()
       const { db, ran } = noting(bench.db)
-      const { handlers, sessionService } = doctorOn(bench, [], db)
+      const { handlers, sessionService } = doctorOn(bench, { db })
       sessionService.session.start({ connectionId: "connection-1", keep: true, source: "transcript" })
       if (state === "paused") sessionService.session.pause()
 
@@ -242,7 +315,7 @@ describe("doctor.checkStore", () => {
     const walked = (): unknown => ({ checked: quickChecks(ran).length, waiting: clock.waiting })
 
     // The first table is checked at once, and the walk then waits for a turn of the event loop, which the clock holds.
-    const checking = Promise.resolve(doctorOn(bench, [], db).handlers["doctor.checkStore"]({}, callOn(caller.signal)))
+    const checking = Promise.resolve(doctorOn(bench, { db }).handlers["doctor.checkStore"]({}, callOn(caller.signal)))
     const ended = checking.catch((err: unknown) => err)
     const firstTable = walked()
     caller.abort()
@@ -261,7 +334,7 @@ describe("doctor.checkStore", () => {
     const clock = new TurnHoldingClock(START)
     const bench = openBench(clock)
     const { db, ran } = noting(bench.db)
-    const { handlers, sessionService } = doctorOn(bench, [], db)
+    const { handlers, sessionService } = doctorOn(bench, { db })
 
     const checking = Promise.resolve(handlers["doctor.checkStore"]({}, callOn(NEVER)))
     sessionService.session.start({ connectionId: "connection-1", keep: true, source: "transcript" })
@@ -276,7 +349,7 @@ describe("doctor.checkStore", () => {
 describe("doctor.run, in the log", () => {
   test("logs each check once as it ends, by its id, status and code and how long it took, and nothing it found", async () => {
     const bench = openVectorBench()
-    const run = await doctorOver(bench, ["openai"])
+    const run = await doctorOver(bench, { keys: ["openai"] })
     embedded(bench.db, wordIndex(bench.db, OPENAI_EMBEDDING), chunkOf("heron count"))
     bench.clock.advance(250)
 
@@ -284,7 +357,8 @@ describe("doctor.run, in the log", () => {
 
     expect(bench.logger.records.filter(({ scope }) => scope === "doctor")).toEqual([
       { level: "info", scope: "doctor", event: "checked", fields: { id: "store", status: "ok", code: "store_ok", ms: 0 } },
-      { level: "info", scope: "doctor", event: "checked", fields: { id: "vectors", status: "ok", code: "vectors_ok", ms: 0 } }
+      { level: "info", scope: "doctor", event: "checked", fields: { id: "vectors", status: "ok", code: "vectors_ok", ms: 0 } },
+      { level: "info", scope: "doctor", event: "checked", fields: { id: "clock", status: "unknown", code: "no_server_time", ms: 0 } }
     ])
     bench.logger.assertNoContent(["heron count", "text-embedding-3-small", "A made-up workspace"])
   })

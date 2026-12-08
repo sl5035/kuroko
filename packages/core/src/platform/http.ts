@@ -71,6 +71,24 @@ export interface Http {
   rateLimit(host: string, resource?: string): RateLimitState
   /** What a response this seam returned says when, by its host's profile, it refuses for asking too often; else null. */
   limited(response: Response): RateLimited | null
+  /** What the newest response that carried a Date header said of its server's clock; null before any did. */
+  serverTime(): ServerTime | null
+}
+
+/** What a server's own clock said, by the Date header of the newest response that carried one. */
+export interface ServerTime {
+  host: string
+  /** This Mac's time as the response arrived less the server's, in milliseconds: positive when this Mac's clock is ahead. */
+  macAheadMs: number
+  /** When the response arrived, by this Mac's clock, in epoch milliseconds. */
+  at: number
+}
+
+/** The servers' clocks as responses tell of them, kept alike by the real seam and its recorded double. */
+export interface ServerTimes {
+  /** Takes in one response; one with no Date header of the form servers send leaves what was known. */
+  record(host: string, response: Response): void
+  read(): ServerTime | null
 }
 
 /** Rate-limit bookkeeping per host, shared by the real seam and its recorded double so both read responses alike. */
@@ -238,11 +256,26 @@ export function createRateLimits(clock: Clock, profileOf: (host: string) => Rate
   }
 }
 
+/** Reads a response's Date against `clock`, this Mac's time as the response arrives. */
+export function createServerTimes(clock: Clock): ServerTimes {
+  let newest: ServerTime | null = null
+  return {
+    record(host, response) {
+      const date = httpDate(response.headers.get("date"))
+      if (date === null) return
+      const at = clock.now()
+      newest = { host, macAheadMs: at - date, at }
+    },
+    read: () => (newest === null ? null : { ...newest })
+  }
+}
+
 /** The real HTTP seam; `fetch` stands in for the network in tests of the seam itself. */
 export function createHttp(options: { allowList: AllowList; clock: Clock; logger: Logger; fetch?: Fetch }): Http {
   const { allowList, clock, logger } = options
   const send = options.fetch ?? globalThis.fetch
   const limits = createRateLimits(clock, (host) => allowList.profile(host))
+  const serverTimes = createServerTimes(clock)
   // A request follows its caller's signal only while the request is held, which nothing else does once its response is
   // handed back. Each is kept for as long as that response's body, so that a call-off still ends a read under way.
   const requests = new WeakMap<ReadableStream, Request>()
@@ -254,11 +287,13 @@ export function createHttp(options: { allowList: AllowList; clock: Clock; logger
       const durationMs = Math.round(clock.monotonic() - startedAt)
       logger.info("http", "request", { host, method: request.method.toUpperCase(), status: response.status, durationMs })
       limits.record(host, response)
+      serverTimes.record(host, response)
       if (response.body !== null) requests.set(response.body, request)
       return response
     },
     rateLimit: limits.read,
-    limited: limits.limited
+    limited: limits.limited,
+    serverTime: serverTimes.read
   }
 }
 

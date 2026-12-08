@@ -264,7 +264,8 @@ export const DOCTOR_STATUSES = ["ok", "warn", "fail", "unknown"] as const
  */
 export const DOCTOR_CODES = {
   store: ["store_ok", "store_checked", "store_damaged", "meeting_live"],
-  vectors: ["vectors_ok", "vectors_off", "no_embedding_model"]
+  vectors: ["vectors_ok", "vectors_off", "no_embedding_model"],
+  clock: ["clock_ok", "clock_off", "clock_wrong", "no_server_time"]
 } as const
 
 /** The codes of each kind of the core's checks, as types: the typecheck asks a table of words keyed by them for every code. */

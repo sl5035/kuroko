@@ -3,12 +3,20 @@ import { type DoctorCheck, type DoctorCodes, RpcError } from "@kuroko/protocol"
 import type { ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
+import type { Http } from "../platform/http"
 import type { Logger } from "../platform/logger"
 import type { Db } from "../store/database"
 import { schemaVersion } from "../store/migrate"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import type { ServiceHandlers } from "./rpc"
 import type { SessionService } from "./session"
+
+/** How far this Mac's clock may stand from a server's, either way, before the clock check warns. */
+export const CLOCK_WARN_MS = 60_000
+/** How far this Mac's clock may stand from a server's, either way, before the clock check fails. */
+export const CLOCK_FAIL_MS = 300_000
+/** How old a server's time may be and still be compared: an older one says nothing of this Mac's clock now. */
+export const SERVER_TIME_KEPT_MS = 3_600_000
 
 export interface DoctorDependencies {
   /** The database: `db.file` names its file, whose log file's size is reported beside it. */
@@ -18,6 +26,8 @@ export interface DoctorDependencies {
   models: Pick<ModelRunner, "embedding">
   /** Where the meeting session stands: no table is checked while a meeting is in session. */
   sessionService: Pick<SessionService, "standing">
+  /** What servers' replies said of their clocks: this Mac's is held to the newest. */
+  http: Pick<Http, "serverTime">
   clock: Clock
   logger: Logger
 }
@@ -42,7 +52,7 @@ export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHa
   }
 
   return {
-    "doctor.run": () => ({ checks: [storeCheck, vectorsCheck].map(logged) }),
+    "doctor.run": () => ({ checks: [storeCheck, vectorsCheck, clockCheck].map(logged) }),
     async "doctor.checkStore"(_params, { signal }) {
       const startedAt = clock.monotonic()
       return { check: ended(await tablesCheck(dependencies, signal), startedAt) }
@@ -93,6 +103,21 @@ function vectorsCheck({ db, vectorSearch, models }: DoctorDependencies): DoctorC
   const index = findVectorIndex(db, embedding)
   const { embedded, waiting } = index === undefined ? { embedded: 0, waiting: 0 } : countVectors(db, index)
   return doctorCheck("vectors", "ok", "vectors_ok", { model: embedding.model, embedded, waiting })
+}
+
+/**
+ * Holds this Mac's clock to the time a server last told in a reply, if it told it in the last hour by this Mac's clock: one
+ * told longer ago, or at a moment the clock has not reached since it was set back, says nothing of the clock now.
+ */
+function clockCheck({ http, clock }: DoctorDependencies): DoctorCheck {
+  const told = http.serverTime()
+  const now = clock.now()
+  if (told === null || told.at > now || now - told.at >= SERVER_TIME_KEPT_MS) return doctorCheck("clock", "unknown", "no_server_time")
+  const { host, macAheadMs } = told
+  const apart = Math.abs(macAheadMs)
+  if (apart < CLOCK_WARN_MS) return doctorCheck("clock", "ok", "clock_ok", { host, macAheadMs })
+  if (apart < CLOCK_FAIL_MS) return doctorCheck("clock", "warn", "clock_off", { host, macAheadMs })
+  return doctorCheck("clock", "fail", "clock_wrong", { host, macAheadMs })
 }
 
 /** A check of one of the core's kinds, with a code the typecheck holds to that kind's list. */

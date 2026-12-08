@@ -427,7 +427,8 @@ function learning(http: Http, learnt: Learnt, part: Part, moment: Moment): Http 
       }
     },
     rateLimit: (host, resource) => http.rateLimit(host, resource),
-    limited: (response) => http.limited(response)
+    limited: (response) => http.limited(response),
+    serverTime: () => http.serverTime()
   }
 }
 

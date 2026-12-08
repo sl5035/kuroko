@@ -6,7 +6,7 @@ import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 const KEY = "made-up-openai-key-0123456789"
 
 describe("doctor.run, called on a whole core over its socket", () => {
-  test("answers with the check of the database and then that of search by meaning, which a core that holds no key has no model for", async () => {
+  test("checks the database, then search by meaning, which no key gives a model, then the clock, which no server has told", async () => {
     const { client } = await ownTestCore()
 
     const { checks } = await client.call("doctor.run", {})
@@ -18,7 +18,8 @@ describe("doctor.run, called on a whole core over its socket", () => {
         code: "store_ok",
         fields: { schemaVersion: MIGRATIONS.length, databaseBytes: expect.any(Number), logBytes: expect.any(Number) }
       },
-      { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} }
+      { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} },
+      { id: "clock", status: "unknown", code: "no_server_time", fields: {} }
     ])
   })
 

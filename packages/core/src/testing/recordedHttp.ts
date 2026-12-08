@@ -4,11 +4,14 @@ import {
   allowedRequest,
   type AllowList,
   createRateLimits,
+  createServerTimes,
   type Fetch,
   type Http,
   type RateLimited,
   type RateLimits,
-  type RateLimitState
+  type RateLimitState,
+  type ServerTime,
+  type ServerTimes
 } from "../platform/http"
 import type { Logger } from "../platform/logger"
 
@@ -60,6 +63,7 @@ export class RecordedHttp implements Http {
   private readonly unused: Array<RecordedExchange | UnreachableExchange>
   private readonly seen: SeenRequest[] = []
   private readonly limits: RateLimits
+  private readonly serverTimes: ServerTimes
   private readonly allowList: AllowList
   private readonly clock: Clock
   private readonly logger: Logger
@@ -78,6 +82,7 @@ export class RecordedHttp implements Http {
       if (response !== "unreachable") assertPlayable("recording", request, response)
     }
     this.limits = createRateLimits(seams.clock, (host) => seams.allowList.profile(host))
+    this.serverTimes = createServerTimes(seams.clock)
     this.allowList = seams.allowList
     this.clock = seams.clock
     this.logger = seams.logger
@@ -112,6 +117,7 @@ export class RecordedHttp implements Http {
     if (afterMs !== undefined) await this.clock.sleep(afterMs, signal)
     const response = new Response(late ?? bodyOf(body), { status, headers })
     this.limits.record(host, response)
+    this.serverTimes.record(host, response)
     return response
   }
 
@@ -121,6 +127,10 @@ export class RecordedHttp implements Http {
 
   limited(response: Response): RateLimited | null {
     return this.limits.limited(response)
+  }
+
+  serverTime(): ServerTime | null {
+    return this.serverTimes.read()
   }
 
   /** What the stand-in gives a request no recording answers, held to what a recording is held to when it is built. */

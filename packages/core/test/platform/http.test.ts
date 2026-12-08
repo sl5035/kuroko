@@ -13,7 +13,8 @@ import {
   keptRetryAt,
   type Fetch,
   type Http,
-  type RateProfile
+  type RateProfile,
+  type ServerTime
 } from "../../src/platform/http"
 import { FakeClock, MemoryLogger, RecordedHttp } from "../../src/testing/index"
 import { portOf } from "./support"
@@ -1268,6 +1269,93 @@ describe("a response that limits", () => {
 
     expect(await ask()).toBeNull()
     expect(http.rateLimit("api.example.com")).toEqual({ remaining: 0, resetAt: null, retryAt: START + 30_000 })
+  })
+})
+
+describe("servers' clocks", () => {
+  // The moment the first Date of each case names, 14:00:00 on 8 December 2026, and where this Mac's clock starts.
+  const DATED = "Tue, 08 Dec 2026 14:00:00 GMT"
+  const DATED_AT = Date.UTC(2026, 11, 8, 14)
+  const HOSTS = ["api.example.com", "other.example.com"]
+
+  /** A reply to a GET of a host's `/v1`: it arrives so many milliseconds after `DATED_AT`, with this Date if it has one. */
+  interface DatedReply {
+    host: string
+    afterMs: number
+    date?: string
+  }
+
+  const headersOf = ({ date }: DatedReply): Record<string, string> => (date === undefined ? {} : { date })
+  const ON_TIME: DatedReply = { host: "api.example.com", afterMs: 1_500, date: DATED }
+  // What the first reply of most cases says: this Mac's clock stood 1,500 ms ahead of the server's as it arrived.
+  const FIRST = { host: "api.example.com", macAheadMs: 1_500, at: DATED_AT + 1_500 }
+  const LATER = { host: "api.example.com", afterMs: 9_000 }
+
+  // The real seam and its double keep servers' clocks through the one bookkeeping they share, and are held to the same cases.
+  const SEAMS: [name: string, on: (replies: DatedReply[]) => { http: Http; clock: FakeClock }][] = [
+    [
+      "the real seam",
+      (replies) => setup({ hosts: HOSTS, start: DATED_AT, respond: inTurn(...replies.map((reply) => withHeaders(headersOf(reply)))) })
+    ],
+    [
+      "the recorded double",
+      (replies) => {
+        const clock = new FakeClock(DATED_AT)
+        const exchanges = replies.map((reply) => ({
+          request: { method: "GET", url: `https://${reply.host}/v1` },
+          response: { status: 200, headers: headersOf(reply) }
+        }))
+        return { clock, http: new RecordedHttp(exchanges, { allowList: createAllowList(HOSTS), clock, logger: new MemoryLogger() }) }
+      }
+    ]
+  ]
+
+  describe.each(SEAMS)("as %s keeps them", (_seam, on) => {
+    test.each<[string, DatedReply[], ServerTime | null]>([
+      ["keeps how far this Mac's clock stood ahead of a server's as its reply arrived, by the reply's Date", [ON_TIME], FIRST],
+      ["knows nothing of a server's clock while no reply carried a Date", [{ ...ON_TIME, date: undefined }], null],
+      ["keeps what it knew when a later reply carries no Date", [ON_TIME, LATER], FIRST],
+      [
+        "keeps what it knew when a later reply's Date is not of the form servers send",
+        [ON_TIME, { ...LATER, date: "2026-12-08T14:00:07Z" }],
+        FIRST
+      ],
+      [
+        "keeps what it knew when a later reply's Date names a day that does not exist",
+        [ON_TIME, { ...LATER, date: "Tue, 99 Dec 2026 14:00:07 GMT" }],
+        FIRST
+      ],
+      [
+        "takes what a later reply's Date says in place of what it knew",
+        [ON_TIME, { ...LATER, date: "Tue, 08 Dec 2026 14:00:11 GMT" }],
+        { host: "api.example.com", macAheadMs: -2_000, at: DATED_AT + 9_000 }
+      ],
+      [
+        "takes what a later reply of another host says, and names that host",
+        [ON_TIME, { ...LATER, host: "other.example.com", date: "Tue, 08 Dec 2026 14:00:11 GMT" }],
+        { host: "other.example.com", macAheadMs: -2_000, at: DATED_AT + 9_000 }
+      ]
+    ])("%s", async (_label, replies, kept) => {
+      const { http, clock } = on(replies)
+      const before = http.serverTime()
+
+      for (const { host, afterMs } of replies) {
+        clock.advance(DATED_AT + afterMs - clock.now())
+        await http.fetch(`https://${host}/v1`)
+      }
+
+      expect([before, http.serverTime()]).toEqual([null, kept])
+    })
+
+    test("hands out a copy of what it keeps", async () => {
+      const { http, clock } = on([ON_TIME])
+      clock.advance(1_500)
+      await http.fetch("https://api.example.com/v1")
+
+      Object.assign(http.serverTime() ?? {}, { macAheadMs: 0 })
+
+      expect(http.serverTime()).toEqual(FIRST)
+    })
   })
 })
 
