@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { describe, expect, onTestFinished, test } from "vitest"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
 import {
   canonicalPath,
@@ -366,6 +366,28 @@ describe("nodeFiles, for what lstat says of a name and a file's first bytes", ()
       modifiedAt: fs.lstatSync(root).mtimeMs,
       ...asTheSystemKeepsIt(root)
     })
+  })
+
+  test("looks at two names of a folder at once, and never more", async () => {
+    const { root } = folders()
+    for (let note = 1; note <= 10; note += 1) fs.writeFileSync(path.join(root, `note-${note}.md`), "a line")
+    const lstat = fs.promises.lstat
+    const underWay = { now: 0, most: 0 }
+    // Counted at Node itself: a volume that stops answering holds as many of Node's four file threads as calls are under way.
+    const looks = vi.spyOn(fs.promises, "lstat").mockImplementation(async (...args) => {
+      underWay.now += 1
+      underWay.most = Math.max(underWay.most, underWay.now)
+      try {
+        return await lstat(...args)
+      } finally {
+        underWay.now -= 1
+      }
+    })
+    onTestFinished(() => looks.mockRestore())
+
+    expect(await nodeFiles(root).entries(".")).toHaveLength(10)
+    expect(looks).toHaveBeenCalledTimes(10)
+    expect(underWay.most).toBe(2)
   })
 
   test("reports a symbolic link as one and lists nothing behind it", async () => {
