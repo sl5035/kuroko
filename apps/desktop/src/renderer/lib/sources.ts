@@ -489,7 +489,7 @@ export function credentialReplyInWords(reply: SourceCredentialReply): Credential
 /** What removing an account takes away, which is asked before it is done. */
 export function removalInWords({ label }: Pick<Source, "label">): string {
   return t(
-    "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source.",
+    "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source.",
     { label }
   )
 }

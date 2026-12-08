@@ -105,11 +105,11 @@ describe("the meetings the list shows", () => {
 })
 
 describe("what a window says before it deletes a meeting", () => {
-  // The core erases the lines from the database it has open. A copy of the database made before an update still holds them.
-  it("is where the lines are erased, where a backup can still hold them, and how to erase them there", () => {
+  // The core erases the lines from the database it has open. The backups made before still hold them until the core replaces them.
+  it("is where the lines are erased, which backups still hold them, and when Kuroko replaces those", () => {
     const said = deletionInWords()
     expect(said).toBe(
-      "Delete this meeting? Its lines are erased from Kuroko's database and from search. A backup of the database that Kuroko made before an update can still hold them until newer backups replace it. To erase them there too, delete the files in the backups folder of Kuroko's data folder."
+      "Delete this meeting? Its lines are erased from Kuroko's database and from search. Kuroko's backups made before now still hold them until it replaces those backups: within the hour while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it."
     )
     expect(said).not.toMatch(/for good/)
   })
