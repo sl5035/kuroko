@@ -405,6 +405,21 @@ describe("answer.ask", () => {
 
     for (const log of logs) log.assertNoContent(["billing", "migration", "Brandt", "Okafor", "ENG-101", "In Review", "ledger"])
   })
+
+  test("tells answers.changed of an answer whose end keeps none of the lines it told, its source having deleted the item they cite meanwhile", async () => {
+    const { bench, llm, peer, published } = await answering()
+    llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 1_000 }, ...ownerReply(request).slice(1)])
+    const answerId = await ask(peer)
+    while (((await peer.nextJson()) as Told).method !== "answer.line") continue
+
+    append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T14:59:00.000Z")])
+    bench.clock.advance(1_000)
+    await toldUntilDone(peer)
+
+    expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(published.map(({ event }) => event).slice(-2)).toEqual(["answer.done", "answers.changed"])
+    expect(published.at(-1)).toEqual({ event: "answers.changed", params: { answerIds: [answerId] } })
+  })
 })
 
 describe("answer.ask with the meeting the question is asked in", () => {
@@ -1037,9 +1052,9 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     ],
     ["the user removed the account it copied from", (bench: Bench) => disconnectAccount(bench, ACCOUNT)]
   ])(
-    "shows a prepared answer still worked out as it stands, as a typed one, after an erasure took what it drew on; its end keeps no line: %s",
+    "shows a prepared answer still worked out as it stands, as a typed one, after an erasure took what it drew on; its end keeps no line, and answers.changed names it: %s",
     async (_erasure, erase) => {
-      const { bench, answers, llm, peer } = await preparing()
+      const { bench, answers, llm, peer, published } = await preparing()
       llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 1_000 }, ...ownerReply(request).slice(1)])
       const { answerId, observed } = prepared(answers)
       await until(observed, (event) => event.type === "line")
@@ -1054,6 +1069,10 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
       expect(told.find(({ method }) => method === "answer.line")?.params).toMatchObject({ answerId, line: { n: 1, text: HEADLINE } })
       expect(told.at(-1)).toMatchObject({ method: "answer.done", params: { answerId, outcome: "cited" } })
       expect(read).toMatchObject({ result: { answerId, state: "cited", lines: [] } })
+      expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cited", text: null, lines: null })
+      expect(published.filter(({ event }) => event === "answers.changed")).toEqual([
+        { event: "answers.changed", params: { answerIds: [answerId] } }
+      ])
     }
   )
 

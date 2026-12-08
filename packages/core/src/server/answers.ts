@@ -46,6 +46,10 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
     sink(event) {
       if (event.type === "end") running.delete(event.answerId)
       held.sink(event)
+      // Whoever was told its lines learns that none is stored: an erasure took what it drew on while it ran. A held one told nobody.
+      if (event.type === "end" && held.kept(event.answerId) === undefined && endedWithoutItsLines(db, event)) {
+        tellAnswersChanged(publish, [event.answerId])
+      }
     }
   })
   return {
@@ -108,6 +112,13 @@ function emptiedWhileHeld(db: Db, answerId: string, kept: readonly AnswerEvent[]
   // No line left standing: the store kept nothing of what was told, so no erasure can reach it there.
   const keptNothing = stored === undefined || stored.lines === null || stored.text === null
   return ended && toldLine && (keptNothing || answerHasErasedObject(db, answerId))
+}
+
+/** Whether an answer that has just ended told a line and the store keeps none of its lines, as it does once an erasure took them. */
+function endedWithoutItsLines(db: Db, end: AnswerEnd): boolean {
+  if (end.timings.firstLineMs === null) return false
+  const stored = readAnswer(db, end.answerId)
+  return stored !== undefined && stored.state !== "running" && stored.lines === null
 }
 
 export interface AnswerDependencies {
