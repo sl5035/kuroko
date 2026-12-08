@@ -532,9 +532,15 @@ test("the Key terms section starts switched off, and what is switched and saved 
   await settings.getByRole("textbox", { name: "Your own terms" }).fill("Tallybrook\n  Quoll   Ledger \n\nOkapi census")
   await settings.getByRole("button", { name: "Save" }).click()
   await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  // Not to be switched on while a list cannot be saved: what is typed into Never send would not go with the switch.
+  const neverSend = settings.getByRole("textbox", { name: "Never send" })
+  const tooShort = "“Q” is too short to save: a term has at least 2 characters."
+  await neverSend.fill("Q")
+  await expect(settings.getByRole("alert")).toHaveText(tooShort)
+  await expect(toggle).toBeDisabled()
   // Switched on over a term that was typed into Never send and not saved: the term goes to the core with the switch, in
   // the one call, so no stream can be opened meanwhile on the blocked terms the core held before.
-  await settings.getByRole("textbox", { name: "Never send" }).fill("okapi")
+  await neverSend.fill("okapi")
   await expect(settings.getByText("Not saved yet")).toBeVisible()
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-checked", "true")
@@ -548,6 +554,10 @@ test("the Key terms section starts switched off, and what is switched and saved 
   // One list, at the stream's opening: the user's own terms without the one that holds a blocked word.
   expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]]])
 
+  // A list that cannot be saved never keeps the terms from being switched off.
+  await neverSend.fill("Q")
+  await expect(settings.getByRole("alert")).toHaveText(tooShort)
+  await expect(toggle).toBeEnabled()
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-checked", "false")
   await meeting()
