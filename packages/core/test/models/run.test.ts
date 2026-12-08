@@ -1692,7 +1692,7 @@ describe("the meter's row for a reply", () => {
     expect(kept).toEqual([0, 1])
   })
 
-  test("has no cost when the settings name a model the catalog has no price for, and no purpose when the caller named none", async () => {
+  test("has no cost when the settings name a model Kuroko has no price for, and no purpose when the caller named none", async () => {
     const { runner, openai, settings, db } = openModelBench()
     settings["models.roles"].extract = { provider: "openai", model: "made-up-unlisted", effort: "low" }
     openai.reply(["Extracted.", { end: { inputTokens: 900, outputTokens: 30 } }])

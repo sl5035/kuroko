@@ -14,7 +14,7 @@ export interface MeteredCall {
   /** What the provider counted of the call; nothing when it gave no count. */
   usage: LlmUsage
   /**
-   * What tells the call's cost: `priced` by the catalog from the usage, `free` when the provider counts the call and does
+   * What tells the call's cost: `priced` from the usage as Kuroko prices it, `free` when the provider counts the call and does
    * not bill it, `unknown` when a provider was reached and gave no count.
    */
   cost: "priced" | "free" | "unknown"
@@ -37,7 +37,7 @@ export interface Meter {
   record(call: MeteredCall): void
 }
 
-/** The meter of a core: every model call, however it ended, becomes one row that holds no content, with the cost the catalog gives it. */
+/** The meter of a core: every model call, however it ended, becomes one row that holds no content, with the cost Kuroko prices it at. */
 export function createMeter(deps: { db: Db; clock: Clock; random: Random; logger: Logger; costOf: CostOf }): Meter {
   const { db, clock, random, logger, costOf } = deps
   return {

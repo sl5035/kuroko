@@ -69,7 +69,7 @@ describe("the meter", () => {
     expect(calls(db).map((call) => call.budget)).toEqual([budget])
   })
 
-  test("asks the catalog what the call cost, by its provider, its model and all it used, and keeps the answer as it is", () => {
+  test("asks what Kuroko prices the call at, by its provider, its model and all it used, and keeps the answer as it is", () => {
     const asked: Parameters<CostOf>[] = []
     const { db, meter } = setup((...call) => {
       asked.push(call)
@@ -84,7 +84,7 @@ describe("the meter", () => {
     expect(calls(db)).toMatchObject([{ provider: "anthropic", model: "made-up-bilby-5", costUsd: 0.004321 }])
   })
 
-  test("keeps a call the catalog has no price for without a cost, which is not the same as a call that cost nothing", () => {
+  test("keeps a call Kuroko has no price for without a cost, which is not the same as a call that cost nothing", () => {
     const { db, logger, meter } = setup()
 
     meter.record(metered({ model: "made-up-unlisted" }))
@@ -97,7 +97,7 @@ describe("the meter", () => {
     expect(logger.records).toEqual([])
   })
 
-  test("keeps a call no provider gave a count of without a cost, and asks the catalog nothing: what it cost cannot be told", () => {
+  test("keeps a call no provider gave a count of without a cost, and asks for no price: what it cost cannot be told", () => {
     const asked: Parameters<CostOf>[] = []
     const { db, meter } = setup((...call) => {
       asked.push(call)
@@ -189,7 +189,7 @@ describe("the meter", () => {
     ])
   })
 
-  test("does not fail a call the catalog could not price either, and goes on keeping the calls after it", () => {
+  test("does not fail a call Kuroko could not price either, and goes on keeping the calls after it", () => {
     const { db, logger, meter } = setup((_provider, model, usage) => {
       if (model === "made-up-unpriceable") throw new TypeError("made-up fault in a price list")
       return madeUpCost(_provider, model, usage)
