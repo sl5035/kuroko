@@ -6,7 +6,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 
 - **A data folder has one owner.** A core takes the folder's lock (`run/core.lock`) before it opens anything, and a second start fails with `HomeInUseError`. The socket accepting a connection is the signal that the core is ready.
 - **An event reaches only the connections subscribed to it at that moment** (`server/rpc.ts`). Nothing is kept for a client that is away, so after a reconnect a client subscribes and reads the state again.
-- **Development methods** (`dev: true`, today only `dev.seed`) are off unless a core is started with them. Any other core answers one exactly as a method that does not exist, and no window may call one.
+- **Development methods** (`dev: true`) are off unless a core is started with them. Any other core answers one exactly as a method that does not exist, and no window may call one. There are two. `dev.seed` loads a workspace folder. `dev.embedQuestion` embeds one question with the embedding model in use, as a search by meaning does, but in one try and free of the search's time limits: nothing cuts it at 900 ms, though the runner still ends a request at 20,000 ms. It answers the model, the vector's length and how long the call took by the core's clock. A core with no embedding model refuses it as `not_configured`, and a provider's failure is refused with the code an answer that failed so is given (`not_configured`, `rate_limited` or `provider_error`) and the provider error's words. `pnpm eval time-embeddings` times a model with it ([command-line.md](command-line.md)).
 
 ## The store and the event log
 
