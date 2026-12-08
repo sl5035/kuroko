@@ -199,7 +199,7 @@ const NO_LASTING_CORE =
   "no core serves this data folder, and one started for this command forgets the credential as it stops: run `kuroko serve --dev` first"
 const NO_CORE_TO_ERASE =
   "no core serves this data folder, and an account is erased in the background, by a core that goes on running: run `kuroko serve` first"
-const NO_BACKUP = "no backup is in this data folder's backups"
+const NO_BACKUP = "no backup is in this data folder's backups: name one with --from <file>"
 const RESTORE_WHILE_SERVED = "a core serves this data folder: quit Kuroko, or stop `kuroko serve`, then restore"
 // The flags each verb of `sources` takes: those of the listing, and beside them its own.
 const SOURCE_FLAGS = { home: TEXT, json: SWITCH } as const

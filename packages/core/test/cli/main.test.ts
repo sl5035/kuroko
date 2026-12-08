@@ -2616,7 +2616,7 @@ describe("kuroko restore", () => {
 
     expect(await runCommand(["restore", ...homeFlag(home)], host)).toBe(1)
 
-    expect(host.stderr()).toBe("kuroko: KurokoError: no backup is in this data folder's backups\n")
+    expect(host.stderr()).toBe("kuroko: KurokoError: no backup is in this data folder's backups: name one with --from <file>\n")
     expect(host.stdout()).toBe("")
     expect(await notesIn(home)).toBe(SINCE)
   })
