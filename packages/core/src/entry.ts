@@ -55,12 +55,18 @@ export function describeFailure(err: unknown): string {
 
 /**
  * Runs a core until a signal or the shutdown method stops it, and resolves to the exit status: 0 after a clean stop, 1 when
- * it could not start or could not close what it held. Its keys come from the environment, whatever seams `platform` brings.
+ * it could not start or could not close what it held. Its keys come from the environment, whatever seams `platform` brings,
+ * and its worker threads start from `workerScript`.
  */
-export async function runCore(args: EntryArgs, host: EntryHost, platform: Partial<Platform> = {}): Promise<number> {
+export async function runCore(args: EntryArgs, host: EntryHost, platform: Partial<Platform> = {}, workerScript?: string): Promise<number> {
   let core: Core
   try {
-    core = await startCore({ ...args, backups: true, platform: { ...platform, secrets: memorySecrets(secretsFromEnv(host.env)) } })
+    core = await startCore({
+      ...args,
+      backups: true,
+      platform: { ...platform, secrets: memorySecrets(secretsFromEnv(host.env)) },
+      workerScript
+    })
   } catch (err) {
     host.stderr.write(`kuroko core: start failed: ${describeFailure(err)}\n`)
     return EXIT_FAILED
@@ -76,8 +82,8 @@ export async function runCore(args: EntryArgs, host: EntryHost, platform: Partia
   return EXIT_OK
 }
 
-/** The whole life of a core's process, from its arguments to its exit status; `platform` is handed on to `runCore`. */
-export async function runEntry(args: string[], host: EntryHost, platform?: Partial<Platform>): Promise<number> {
+/** The whole life of a core's process, from its arguments to its exit status; `platform` and `workerScript` are handed on to `runCore`. */
+export async function runEntry(args: string[], host: EntryHost, platform?: Partial<Platform>, workerScript?: string): Promise<number> {
   let parsed: EntryArgs
   try {
     parsed = parseEntryArgs(args)
@@ -86,5 +92,5 @@ export async function runEntry(args: string[], host: EntryHost, platform?: Parti
     host.stderr.write(`kuroko core: ${err.message}; ${USAGE}\n`)
     return EXIT_USAGE
   }
-  return runCore(parsed, host, platform)
+  return runCore(parsed, host, platform, workerScript)
 }

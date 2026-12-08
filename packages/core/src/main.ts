@@ -87,6 +87,8 @@ export interface StartCoreOptions {
   coreVersion?: string
   /** Whether the core serves the methods the protocol marks as development ones; when omitted it does not. */
   devMethods?: boolean
+  /** The file the core's worker threads are started from; with none, no task runs in a thread and each answers `unavailable`. */
+  workerScript?: string
   /** The speech-to-text providers a session may use, in place of the real ones. */
   sttProviders?: SttProviderTable
   /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
@@ -131,6 +133,8 @@ interface Parts {
   startedAt: number
   coreVersion: string
   devMethods: boolean
+  /** Whether the core was given a file to start its worker threads from. */
+  workerScript: boolean
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
   connectors: ConnectorRegistry
@@ -260,7 +264,7 @@ export async function startCore(options: StartCoreOptions): Promise<Core> {
 /** Opens the log and the store of a folder whose lock is held, and serves them. */
 async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions): Promise<Core> {
   const overrides = options.tmutil === false ? { ...options.platform, timeMachine: inertTimeMachine() } : options.platform
-  const platform = createPlatform({ paths, overrides })
+  const platform = createPlatform({ paths, overrides, workerScript: options.workerScript })
   const { clock, logger } = platform
   const startedAt = clock.monotonic()
   let db: Db | undefined
@@ -295,6 +299,7 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       startedAt,
       coreVersion,
       devMethods,
+      workerScript: options.workerScript !== undefined,
       sttProviders,
       adapters: withCassette(adapters, cassette),
       connectors,
@@ -411,7 +416,8 @@ function prepareMeetings(
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
 async function serve(parts: Parts): Promise<Core> {
-  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors, keepsBackups } = parts
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, workerScript, sttProviders, adapters, connectors, keepsBackups } =
+    parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -678,7 +684,7 @@ async function serve(parts: Parts): Promise<Core> {
   }
 
   try {
-    logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
+    logger.info(SCOPE, "ready", { ...state, workerScript, secrets: secrets.names().length, startMs: uptimeMs() })
     // Within the guard: the backups write their record as they begin, and a start that cannot write it must not go on serving.
     if (keepsBackups) backups.start()
   } catch (err) {
