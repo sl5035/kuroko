@@ -4,12 +4,17 @@ import type { Cancel, Clock } from "./clock"
 import { errorCode, KurokoError } from "./errors"
 import { errorFields, type LogFields, type Logger } from "./logger"
 
-/** The bounds one task runs within: past either, its thread is ended. */
+/** The bounds one task runs within: past any of them, its thread is ended. */
 export interface WorkerLimits {
   /** Milliseconds from the task's start, on the seam's clock. */
   timeMs: number
-  /** The most the thread's heap may grow to, in megabytes. It does not count array buffers. */
+  /** The most the thread's heap may grow to, in megabytes, besides the 8 of its young generation. It does not count array buffers. */
   heapMb: number
+  /**
+   * How far the process's resident memory may grow above where it stood when the task began, in bytes: growth that reaches it
+   * ends the thread. It counts the array buffers the heap cap does not, and is read every 100 ms on the seam's clock.
+   */
+  memoryBytes: number
 }
 
 /** How a task ended. `value` is whatever the task returned, as structured clone carries it: the caller validates it with zod. */
@@ -63,6 +68,11 @@ const REPLY_SCHEMA = z.discriminatedUnion("ok", [
 // What a thread answers for a task it does not have, and for a message that names none.
 const UNKNOWN_TASK = "UnknownTask"
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
+// Between two readings a task can pass its memory bound by what it takes in this time.
+const MEMORY_READ_MS = 100
+// Node lets a thread past its heap cap take 16 MB more as it ends, and V8 ends the whole process past that: a young
+// generation left to grow to 192 MB can promote more than that in one collection.
+const YOUNG_GENERATION_MB = 8
 
 /**
  * Answers false in the main thread and does nothing there. In any other thread answers true, and serves the tasks only where
@@ -119,21 +129,28 @@ interface Run {
   answer(outcome: WorkerOutcome): void
 }
 
-/** The run a thread holds now: its thread, when it was posted, and what calls off its time limit. */
+/** The run a thread holds now: its thread, when it was posted, and what calls off its time limit and its reading of memory. */
 interface Underway {
   run: Run
   worker: Worker
   startedAt: number
-  cancelLimit: Cancel
+  cancelLimits: Cancel
 }
 
 /**
  * The real seam. A thread is started from `script` with `workerData: WORKER_DATA`, `resourceLimits.maxOldGenerationSizeMb` set to the
- * task's `heapMb`, its own stdout and stderr (read and dropped, never passed to the process's), and `execArgv` when given. With no
- * script every task answers `unavailable`.
+ * task's `heapMb` and a young generation of 8 MB, its own stdout and stderr (read and dropped, never passed to the process's), and
+ * `execArgv` when given. With no script every task answers `unavailable`. `residentMemory` stands in for the process's own reading
+ * in tests of the seam itself.
  */
-export function createWorkers(options: { script: string | null; clock: Clock; logger: Logger; execArgv?: readonly string[] }): Workers {
-  const { script, clock, logger, execArgv } = options
+export function createWorkers(options: {
+  script: string | null
+  clock: Clock
+  logger: Logger
+  execArgv?: readonly string[]
+  residentMemory?: () => number
+}): Workers {
+  const { script, clock, logger, execArgv, residentMemory = () => process.memoryUsage.rss() } = options
   const waiting: Run[] = []
   // Every thread that has not exited, the ones being ended among them: close() waits for each.
   const threads = new Set<Worker>()
@@ -148,7 +165,7 @@ export function createWorkers(options: { script: string | null; clock: Clock; lo
     try {
       worker = new Worker(script, {
         workerData: WORKER_DATA,
-        resourceLimits: { maxOldGenerationSizeMb: heapMb },
+        resourceLimits: { maxOldGenerationSizeMb: heapMb, maxYoungGenerationSizeMb: YOUNG_GENERATION_MB },
         stdout: true,
         stderr: true,
         ...(execArgv === undefined ? {} : { execArgv: [...execArgv] })
@@ -166,6 +183,7 @@ export function createWorkers(options: { script: string | null; clock: Clock; lo
     worker.on("exit", () => {
       threads.delete(worker)
       gone(worker, "exited")
+      next()
     })
     return worker
   }
@@ -176,8 +194,10 @@ export function createWorkers(options: { script: string | null; clock: Clock; lo
     void worker.terminate()
   }
 
+  // A thread being ended can still take memory, which must not count against the next task: no task begins until
+  // every thread but the one kept has exited.
   function next(): void {
-    while (underway === null) {
+    while (underway === null && [...threads].every((worker) => worker === kept?.worker)) {
       const run = waiting.shift()
       if (run === undefined) return
       begin(run)
@@ -194,7 +214,12 @@ export function createWorkers(options: { script: string | null; clock: Clock; lo
       end(worker)
       finish({ ok: false, reason: "timeout" })
     }, run.limits.timeMs)
-    underway = { run, worker, startedAt: clock.monotonic(), cancelLimit }
+    const cancelReading = limitMemory(worker, run.limits.memoryBytes)
+    const cancelLimits = (): void => {
+      cancelLimit()
+      cancelReading()
+    }
+    underway = { run, worker, startedAt: clock.monotonic(), cancelLimits }
     try {
       const { bytes, buffer } = movable(run.input)
       worker.postMessage({ task: run.task, input: bytes } satisfies WorkerRequest, [buffer])
@@ -202,6 +227,22 @@ export function createWorkers(options: { script: string | null; clock: Clock; lo
       // An input that cannot be handed over, such as one handed over before, reached no thread: the next run may.
       finish(UNAVAILABLE, errorFields(err))
     }
+  }
+
+  // A task can fill array buffers, which no heap cap counts, so the whole process's memory is read while it runs.
+  function limitMemory(worker: Worker, memoryBytes: number): Cancel {
+    const before = residentMemory()
+    let cancelNext: Cancel = () => {}
+    const readLater = (): void => {
+      cancelNext = clock.setTimeout(() => {
+        const grownBytes = residentMemory() - before
+        if (grownBytes < memoryBytes) return readLater()
+        end(worker)
+        finish({ ok: false, reason: "out_of_memory" }, { grownBytes })
+      }, MEMORY_READ_MS)
+    }
+    readLater()
+    return () => cancelNext()
   }
 
   function replied(worker: Worker, message: unknown): void {
@@ -224,9 +265,9 @@ export function createWorkers(options: { script: string | null; clock: Clock; lo
   /** Takes the run under way off its thread, logged with how it ended, and hands it back to be settled. */
   function release(ending: string, fields: LogFields): Run | null {
     if (underway === null) return null
-    const { run, startedAt, cancelLimit } = underway
+    const { run, startedAt, cancelLimits } = underway
     underway = null
-    cancelLimit()
+    cancelLimits()
     logger.info("workers", "run", { task: run.task, outcome: ending, durationMs: Math.round(clock.monotonic() - startedAt), ...fields })
     return run
   }

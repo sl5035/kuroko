@@ -11,7 +11,7 @@ import { createTestPlatform, FakeClock, MemoryLogger } from "../../src/testing/i
 import { logRecords, ownTempHome, unusedLoopbackHost } from "./support"
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
-const WORKER_LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 32 }
+const WORKER_LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 32, memoryBytes: 1_073_741_824 }
 
 // These tests drive the real network seams, so an address either ends in .invalid, a name that never resolves,
 // or is a loopback port on which nothing listens.

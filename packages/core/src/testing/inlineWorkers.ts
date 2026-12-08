@@ -1,3 +1,4 @@
+import { WORKER_TASKS } from "../connectors/localfs/tasks"
 import type { WorkerLimits, WorkerOutcome, Workers, WorkerTask, WorkerTasks } from "../platform/workers"
 
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
@@ -8,8 +9,8 @@ export class InlineWorkers implements Workers {
   readonly runs: Array<{ task: string; limits: WorkerLimits }> = []
   private readonly scripted = new Map<string, WorkerOutcome[]>()
 
-  /** With no tasks, every run that is not scripted answers `unavailable`, as in a core that has no script to start a thread from. */
-  constructor(private readonly tasks: WorkerTasks = {}) {}
+  /** The core's own tasks when none are given; with `{}`, every run that is not scripted answers `unavailable`, as in a core with no script. */
+  constructor(private readonly tasks: WorkerTasks = WORKER_TASKS) {}
 
   /** Has the next run of the task answer this outcome, without running it. */
   answer(task: string, outcome: WorkerOutcome): void {

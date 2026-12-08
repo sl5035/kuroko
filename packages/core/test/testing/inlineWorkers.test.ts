@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { WorkerLimits, WorkerOutcome } from "../../src/platform/workers"
 import { InlineWorkers } from "../../src/testing/index"
 
-const LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 256 }
+const LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 256, memoryBytes: 1_073_741_824 }
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
 
 /** Asks for a task with nothing to call it off. */
@@ -20,13 +20,13 @@ describe("InlineWorkers", () => {
         return text.toUpperCase()
       }
     })
-    const limits = { timeMs: 5_000, heapMb: 64 }
+    const limits = { timeMs: 5_000, heapMb: 64, memoryBytes: 536_870_912 }
 
     const outcome = await workers.run("upper", new TextEncoder().encode("weekly plan"), limits, new AbortController().signal)
 
     expect(outcome).toEqual({ ok: true, value: "WEEKLY PLAN" })
     expect(read).toEqual(["weekly plan"])
-    expect(workers.runs).toEqual([{ task: "upper", limits: { timeMs: 5_000, heapMb: 64 } }])
+    expect(workers.runs).toEqual([{ task: "upper", limits: { timeMs: 5_000, heapMb: 64, memoryBytes: 536_870_912 } }])
   })
 
   test("answers the name of what a task threw, and not its message", async () => {
@@ -108,8 +108,18 @@ describe("InlineWorkers", () => {
     const [scripted, unserved] = [new Uint8Array(8), new Uint8Array(8)]
 
     expect(await ask(workers, "pdf", scripted)).toEqual({ ok: false, reason: "out_of_memory" })
-    expect(await ask(workers, "pdf", unserved)).toEqual(UNAVAILABLE)
+    expect(await ask(workers, "summarise", unserved)).toEqual(UNAVAILABLE)
     expect([scripted.byteLength, unserved.byteLength]).toEqual([0, 0])
+  })
+
+  test("runs the core's own PDF task when it is given no tasks", async () => {
+    const workers = new InlineWorkers()
+
+    expect(await ask(workers, "pdf", new TextEncoder().encode("Weekly plan QRT-5010, which is no PDF"))).toEqual({
+      ok: false,
+      reason: "threw",
+      error: "InvalidPDFException"
+    })
   })
 
   test("goes on answering after its close, as a test platform outlives the cores that close it", async () => {

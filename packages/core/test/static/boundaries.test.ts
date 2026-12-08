@@ -98,7 +98,7 @@ describe("packages/core/src", () => {
     async (specifier) => {
       const refusal = finding(
         "kuroko/package-imports",
-        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk."
+        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk, unpdf."
       )
 
       expect(await lint(UNTYPED, "packages/core/src/platform/http.ts", `import "${specifier}"`)).toEqual([refusal])
@@ -584,6 +584,27 @@ describe("the model SDKs", () => {
 
     for (const code of [`import "${library}"`, `await import("${library}")`, `import "${library}/resources/replies"`]) {
       for (const file of [...EVALS_SOURCE, ...TESTS]) expect(await lint(UNTYPED, file, code), `${file}: ${code}`).toEqual([refusal])
+    }
+  })
+})
+
+describe("the libraries that run in a worker thread", () => {
+  const PDF_TEXT = "packages/core/src/connectors/localfs/pdfText.ts"
+
+  it("may import unpdf in connectors/localfs/pdfText.ts, and in no other file of the core's source", async () => {
+    const refusal = finding("kuroko/package-imports", `Only ${PDF_TEXT} may import unpdf: it runs in a worker thread.`)
+    // The folder's connector, the seam that starts the thread, the wiring, an SDK's adapter and the double that runs tasks.
+    const others = [
+      "packages/core/src/connectors/localfs/index.ts",
+      "packages/core/src/platform/workers.ts",
+      "packages/core/src/main.ts",
+      "packages/core/src/models/openai.ts",
+      "packages/core/src/testing/inlineWorkers.ts"
+    ]
+
+    for (const code of ['import "unpdf"', 'await import("unpdf")', "await import(`unpdf`)"]) {
+      expect(await lint(UNTYPED, PDF_TEXT, code), code).toEqual([])
+      for (const file of others) expect(await lint(UNTYPED, file, code), `${file}: ${code}`).toEqual([refusal])
     }
   })
 })

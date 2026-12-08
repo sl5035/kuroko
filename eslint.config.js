@@ -175,8 +175,17 @@ const MODEL_SDKS = [
   { library: "@anthropic-ai/sdk", adapter: `${CORE_SRC}/models/anthropic.ts` }
 ]
 
-// The libraries the core may import besides Node's own modules. A model SDK joins them only through the table above.
-const CORE_LIBRARIES = ["@kuroko/protocol", "sqlite-vec", "ws", "zod", ...MODEL_SDKS.map(({ library }) => library)]
+// Each library that reads what a stranger wrote, with the one file that may import it: that file runs only in a worker
+// thread, where a hostile file meets the thread's bounds and not the core's.
+const THREAD_LIBRARIES = [{ library: "unpdf", file: `${CORE_SRC}/connectors/localfs/pdfText.ts` }]
+
+// The libraries the core may import besides Node's own modules. A model SDK or a thread's library joins them only through
+// a table above.
+const CORE_LIBRARIES = [
+  ...["@kuroko/protocol", "sqlite-vec", "ws", "zod"],
+  ...MODEL_SDKS.map(({ library }) => library),
+  ...THREAD_LIBRARIES.map(({ library }) => library)
+]
 
 // The built-in modules that leave time, randomness, the network and other processes alone, with their subpaths.
 // Every other one is platform/'s only: a list of the dangerous ones would miss the next one Node adds.
@@ -191,8 +200,16 @@ function refuseModelSdks(adapter) {
   }))
 }
 
-/** What a file of the core's source is refused from outside the core; `adapter` is the file itself when it is a model SDK's. */
-function coreImports(adapter) {
+/** The refusal of every thread's library to a file that is not the one that runs it; `file` is that file itself when it is one. */
+function refuseThreadLibraries(file) {
+  return THREAD_LIBRARIES.filter((entry) => entry.file !== file).map((entry) => ({
+    target: `^${entry.library}(/.*)?$`,
+    message: `Only ${entry.file} may import ${entry.library}: it runs in a worker thread.`
+  }))
+}
+
+/** What a file of the core's source is refused from outside the core; `file` is the file itself when it owns a library above. */
+function coreImports(file) {
   return [
     "error",
     { target: "^electron(/|$)", message: "The core runs without Electron." },
@@ -200,7 +217,8 @@ function coreImports(adapter) {
     { target: "^(@kuroko/evals|packages/evals)(/|$)", message: "The core never imports the evaluation code." },
     // By its own name the core could reach its test doubles from code that ships.
     { target: "^@kuroko/core(/|$)", message: "Code inside the core imports its own files by relative path." },
-    ...refuseModelSdks(adapter),
+    ...refuseModelSdks(file),
+    ...refuseThreadLibraries(file),
     {
       // Everything else must be on the list: the core's own source and manifest, a built-in module, or a listed library.
       target: `^(?!${CORE_SRC}(/|$)|packages/core/package\\.json$|node:|(${[...BARE_BUILTINS, ...CORE_LIBRARIES].join("|")})$)`,
@@ -537,8 +555,9 @@ export default tseslint.config(
     files: [`${CORE_SRC}/**`],
     rules: { "kuroko/package-imports": coreImports(), "kuroko/core-layers": ["error", CORE_LAYERS] }
   },
-  // An adapter is refused what every file of the core is, but for the SDK that is its own.
+  // An adapter is refused what every file of the core is, but for the SDK that is its own; so is a thread's library's file.
   ...MODEL_SDKS.map(({ adapter }) => ({ files: [adapter], rules: { "kuroko/package-imports": coreImports(adapter) } })),
+  ...THREAD_LIBRARIES.map(({ file }) => ({ files: [file], rules: { "kuroko/package-imports": coreImports(file) } })),
   {
     // The test harness starts a whole core, so it alone among the test doubles may import main.ts.
     files: [`${CORE_SRC}/testing/core.ts`],

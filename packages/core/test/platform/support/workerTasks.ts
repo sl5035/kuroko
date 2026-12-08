@@ -1,3 +1,4 @@
+import { getHeapStatistics } from "node:v8"
 import { threadId } from "node:worker_threads"
 import { serveWorkerTasks, type WorkerTasks } from "../../../src/platform/workers"
 
@@ -29,6 +30,7 @@ function supportTasks(): WorkerTasks {
     },
     exit: async () => process.exit(3),
     threadId: async () => threadId,
+    heapLimit: async () => getHeapStatistics().heap_size_limit,
     busy: async () => {
       underWay += 1
       const count = underWay
