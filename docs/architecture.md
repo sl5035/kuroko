@@ -7,7 +7,7 @@ This page says how Kuroko is put together and why. The detail is in [core.md](co
 Kuroko is a meeting copilot that runs on one Mac for one person. It listens to a meeting through the Mac's audio. When its user asks, it shows a short answer with its sources, or says the answer isn't recorded. No bot joins the call.
 
 - **Everything Kuroko stores stays on the Mac.** There is no Kuroko server, account or telemetry.
-- **No AI model runs on the Mac.** Answers, embeddings and speech-to-text are cloud APIs called with the user's own keys.
+- **No AI model runs on the Mac.** Answers a model writes, embeddings and speech-to-text are cloud APIs called with the user's own keys.
 - **Nothing leaves the Mac except what the user configured.** Every connection the core opens goes to a hostname on a list the code enforces.
 - **Cite or abstain.** Only text that passed its checks is shown.
 - **It works while its user is talking to other people.** A late answer costs a glance. An interruption, a wrong answer shown with confidence, or data sent somewhere unexpected costs the conversation. So every ambiguity resolves toward staying quiet and saying "not recorded".

@@ -18,7 +18,7 @@ The OpenAI and Deepgram paths have been run by hand against the real services. T
 
 ## How it works
 
-- **One Mac, one user, your own keys.** Answers, embeddings and speech-to-text are cloud APIs you configure. No AI model runs on your Mac. Everything Kuroko stores stays there: there is no Kuroko server and no telemetry.
+- **One Mac, one user, your own keys.** Answers a model writes, embeddings and speech-to-text are cloud APIs you configure. No AI model runs on your Mac. Everything Kuroko stores stays there: there is no Kuroko server and no telemetry.
 - **Three parts.** The windows draw and capture audio. The app's main process keeps the windows, the macOS permissions and a vault for your keys, sealed with the Keychain. A separate process, the core, holds everything Kuroko knows and does the searching and the answering. They talk over a private socket, with no network port.
 - **Cite or abstain.** An answer shows its sources, or says the answer isn't recorded.
 
