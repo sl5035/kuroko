@@ -26,9 +26,8 @@ export interface KeytermRules {
 }
 
 /**
- * Chooses the key terms from groups of candidates, the group that matters most first, until the list is full: a group is
- * asked for only while there is room. A candidate is left out when it is shorter than 2 characters, longer than 50 or of more
- * than six words, when a term chosen before it is the same name, or when it holds a blocked one.
+ * Chooses up to `limit` terms from the groups in their order, asking a group only while there is room, and leaves out a candidate
+ * that is too short, too long or of too many words, is the same name as one chosen before it, or holds a blocked one.
  */
 export function chooseKeyterms(groups: readonly (() => readonly string[])[], { limit, blocked }: KeytermRules): string[] {
   const banned = blocked.map(foldName).filter((folded) => folded !== "")
