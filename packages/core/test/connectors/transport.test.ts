@@ -13,6 +13,7 @@ import {
   type ConnectorError
 } from "../../src/connectors/errors"
 import {
+  jsonOrNothing,
   keptPath,
   readBody,
   readItems,
@@ -770,6 +771,18 @@ describe("serverDate", () => {
     ["an empty date", { date: "" }]
   ])("a reply with %s is schema_drift at headers.date", (_label, headers) => {
     expect(thrownBy(() => serverDate(reply(200, headers)))).toMatchObject({ code: "schema_drift", path: "headers.date" })
+  })
+})
+
+describe("jsonOrNothing", () => {
+  test("reads a text that is JSON, and gives undefined, which no JSON text gives, for one that is not", () => {
+    expect(["null", "0", `"words"`, `{"events":[],"nextPageToken":"made-up"}`].map((text) => jsonOrNothing(text))).toEqual([
+      null,
+      0,
+      "words",
+      { events: [], nextPageToken: "made-up" }
+    ])
+    expect(["", "undefined", "{", "made-up words that are no JSON"].map((text) => jsonOrNothing(text))).toEqual(Array(4).fill(undefined))
   })
 })
 

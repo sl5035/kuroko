@@ -139,6 +139,16 @@ export function serverDate(reply: Reply): string {
   return new Date(sentAt).toISOString()
 }
 
+/** A text read as JSON; undefined, which no JSON text gives, for one that is none. */
+export function jsonOrNothing(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // The parser's message quotes the text, which may be a source's: what is no JSON is read as nothing, and none of it is kept.
+    return undefined
+  }
+}
+
 /** The request as the runtime writes it; KurokoError, in words that quote nothing of it, for one the runtime cannot write. */
 function requestOf({ url, method = "GET", headers, body }: SourceRequest): Request {
   try {

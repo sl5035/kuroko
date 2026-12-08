@@ -3,7 +3,7 @@ import type { Clock } from "../../platform/clock"
 import type { Http, RateProfile } from "../../platform/http"
 import { personRef } from "../contract"
 import { AuthFailedError, SchemaDriftError } from "../errors"
-import { readBody, replyError, send, type Reply } from "../transport"
+import { jsonOrNothing, readBody, replyError, send, type Reply } from "../transport"
 
 const TOKEN_HOST = "oauth2.googleapis.com"
 const CALENDAR_HOST = "calendarmcp.googleapis.com"
@@ -194,14 +194,4 @@ function identityOf(idToken: string, clientId: string): AccessToken["identity"] 
   const { sub, email, email_verified: verified } = claims.data
   // An address Google does not vouch for may be anyone's, so the person is then named by their id.
   return { ref: personRef(SOURCE, sub), name: verified === false || email === undefined ? sub : email }
-}
-
-/** A text read as JSON; undefined for one that is none. */
-function jsonOrNothing(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    // The parser's message quotes the text: what is no JSON names nobody, and nothing of it is kept.
-    return undefined
-  }
 }

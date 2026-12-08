@@ -3,7 +3,7 @@ import type { Clock } from "../../platform/clock"
 import { KurokoError } from "../../platform/errors"
 import type { Http } from "../../platform/http"
 import { RateLimitedError, SchemaDriftError } from "../errors"
-import { readBody, replyError, send, type Reply } from "../transport"
+import { jsonOrNothing, readBody, replyError, send, type Reply } from "../transport"
 
 /** The version of the Model Context Protocol each call is written in and names. */
 export const MCP_PROTOCOL_VERSION = "2026-07-28"
@@ -196,14 +196,4 @@ function structuredText(content: unknown[] | undefined): Record<string, unknown>
 function blockedByAdmin(meta: unknown): boolean {
   const told = failureSchema.safeParse(meta)
   return told.success && told.data["google.com/error"].details.some(({ reason }) => reason === ADMIN_POLICY_BLOCK)
-}
-
-/** A text read as JSON; undefined for one that is none. */
-function jsonOrNothing(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    // The parser's message quotes the text, which is Google's: what is no JSON is read as nothing, and none of it is kept.
-    return undefined
-  }
 }
