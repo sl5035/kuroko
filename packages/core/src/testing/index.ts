@@ -64,5 +64,13 @@ export {
   type SyncStep
 } from "./scriptedSource"
 export { ScriptedStt, ScriptedSttStream, type ScriptedLine, type ScriptedSttOptions } from "./scriptedStt"
+export { answerSlack } from "./slackStandIn"
+export {
+  SLACK_WORKSPACE,
+  type SlackWorkspace,
+  type SlackWorkspaceConversation,
+  type SlackWorkspaceMessage,
+  type SlackWorkspaceUser
+} from "./slackWorkspace"
 export { assertTemporaryHome, tempHome, type TempHome } from "./tempHome"
 export { createTestPlatform, type TestPlatform, type TestPlatformOptions } from "./testPlatform"
