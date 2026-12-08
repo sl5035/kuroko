@@ -66,7 +66,7 @@ function Suggestions() {
       </p>
       <p className="max-w-prose text-body text-fg-2">
         {t(
-          "Each line of the other side that Kuroko's rules take for a question goes to the model that serves Classifying, with the six lines said before it, twelve a minute at most. For each one that model calls a question, Kuroko searches your sources and sends the answer model and the model that checks a line what it sends when you ask, whether or not you open the answer: twelve answers an hour at most."
+          "Each line of the other side that Kuroko's rules take for a question goes to the model that serves Classifying, with the six lines said before it, twelve a minute at most. For each one that model calls a question, Kuroko searches your sources, sending that line to the embedding model, and sends the answer model and the model that checks a line what it sends when you ask, whether or not you open the answer: twelve answers an hour at most."
         )}
       </p>
       <SettingsUnread unread={unread} retry={settings.reload} />

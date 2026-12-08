@@ -90,3 +90,18 @@ describe("the chip's code", () => {
     expect(pattern.test(example)).toBe(true)
   })
 })
+
+/** The switch for suggestions, with its words on what turning it on sends. */
+const SWITCH = path.join("src", "renderer", "windows", "SettingsMeetings.tsx")
+
+// With suggestions on, a line of the other side goes to each of these before the user asks anything.
+describe("the switch's words", () => {
+  it.each(["the model that serves Classifying", "the embedding model", "the answer model", "the model that checks a line"])(
+    "name %s",
+    (model) => {
+      const words = read([SWITCH], interfaceSource()).map(({ text }) => text)
+
+      expect(words.join("\n")).toContain(model)
+    }
+  )
+})
